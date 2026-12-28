@@ -1,4 +1,4 @@
-import {typedDependencyEndpointId,typedGeometryStageEndpointId,typedDependencyScalarControllerBranch,orderedGeneratedReadOwnsStage,type BindingVersionGraph,type ScalarEvaluation} from "@nuinuicad/nui-language";
+import {typedDependencyEndpointId,typedDependencyEdgeIdentity,typedGeometryStageEndpointId,typedDependencyScalarControllerBranch,orderedGeneratedReadOwnsStage,type BindingVersionGraph,type ScalarEvaluation} from "@nuinuicad/nui-language";
 import {forGroupOwnedTemplateElements,forGroupGeneratedElementId} from "./forGroupExpansion";
 import type {EvaluationResult} from "./evaluationTypes";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
@@ -93,6 +93,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   };
   const graphEdges=input.scalarExpressionPayload?.conditionalDependencyGraph?.edges??[];
   const orderedReads=input.scalarExpressionPayload?.conditionalDependencyGraph?.orderedGeneratedOccurrenceReads??[];
+  const logicalActivations=new Map((input.scalarExpressionPayload?.conditionalDependencyGraph?.retainedLogicalActivations??[]).map(read=>[read.edgeIdentity,read.alternatives]));
   const indexedReadsByEndpoint=new Map<string,(typeof orderedReads)[number][]>();
   const indexedBindingsByEndpoint=new Map<string,Set<string>>();
   const edgesByEndpoint=new Map<string,(typeof graphEdges)[number][]>();
@@ -117,6 +118,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     for(const edge of graphEdges){
       const key=typedDependencyEndpointId(edge.from),list=edgesByEndpoint.get(key)??[];
       list.push(edge);edgesByEndpoint.set(key,list);indexGuards(edge.activation);
+      for(const activation of logicalActivations.get(typedDependencyEdgeIdentity(edge))??[])indexGuards(activation);
     }
     for(const read of orderedReads){
       const reads=indexedReadsByEndpoint.get(read.sourceEndpointId)??[];
@@ -450,9 +452,11 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         for(const edge of edgesByEndpoint.get(key)??[]){
           if(--proofBudget<0)return undefined;
           if(edge.reason||edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner||edge.generatedSelectionStage||edge.moduleCarryDemandOnly||(indexedReadsByEndpoint.get(key)??[]).some(read=>orderedGeneratedReadOwnsStage(read,edge)))continue;
-          if(edge.requiredness==="conditional"){
-            if(!edge.activation?.guards.length)continue;
-            const selection=guardLocals(edge.activation);if(!selection)continue;
+          const alternatives=logicalActivations.get(typedDependencyEdgeIdentity(edge));
+          if(alternatives||edge.requiredness==="conditional"){
+            const candidates=alternatives??(edge.activation?.guards.length?[edge.activation]:[]);
+            const selection=candidates.map(guardLocals).find(result=>result!==undefined);
+            if(!selection)continue;
             for(const id of selection.reached)validated.add(id);
           }
           pending.push(typedDependencyEndpointId(edge.to));

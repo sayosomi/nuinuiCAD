@@ -317,3 +317,128 @@ it("explicit index cannot turn a forward authored generated property into a reta
     expect(out.errors).toHaveLength(2);
   }
 });
+
+const logicalCases=[
+  {name:"and dynamic unreachable",expression:"(j<0)&&(Probe#x>0)",expected:7,admissions:2},
+  {name:"or dynamic unreachable indexed",expression:"(j>0)||(Probe[j-1]#x>0)",expected:1,admissions:2},
+  {name:"and dynamic reached",expression:"(j>0)&&(Probe#x>0)",expected:1,admissions:6},
+  {name:"or dynamic reached indexed",expression:"(j<0)||(Probe[j-1]#x>0)",expected:1,admissions:6},
+  {name:"and literal unreachable indexed",expression:"false&&(Probe[j-1]#x>0)",expected:7,admissions:2},
+  {name:"or literal unreachable",expression:"true||(Probe#x>0)",expected:1,admissions:2},
+  {name:"and literal reached",expression:"true&&(Probe#x>0)",expected:1,admissions:6},
+  {name:"or literal reached",expression:"false||(Probe[j-1]#x>0)",expected:1,admissions:6},
+  {name:"and previous pending scalar unreachable",before:["const P:number=Probe#x"],expression:"(j<0)&&(P>0)",expected:7,admissions:4},
+  {name:"or builtin unreachable",expression:"(j>0)||(distance(Probe,Anchor)>0)",expected:1,admissions:2},
+  {name:"and indexed builtin reached",expression:"(j>0)&&(distance(Probe[j-1],Anchor)>=0)",expected:1,admissions:6},
+  {name:"and distinct actual Module LHS",expression:"(X==1)&&(Probe#x>0)",expected:[1,7],admissions:4},
+] as const;
+it.each(logicalCases)("$name does not retain an unselected RHS",async row=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+    ...("before" in row?row.before:[]),`const N:boolean=${row.expression}`,"point Follow=coordinate(x:if(N){1}else{7},y:X)");
+  const expected=(typeof row.expected==="number"?[row.expected,row.expected]:row.expected).map((x,index)=>[x,index+1]);
+  for(const result of await evaluate([...mod,...caller()])){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual(expected);
+  }
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{});
+    const receipt=wire.scheduleReceipt,decoded=inspectRuntimePublication(wire.payload);
+    if(!receipt||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+    expect(receipt.status).toBe("complete");
+    expect(receipt.events.filter(e=>e.kind==="retainedEventAdmit")).toHaveLength(row.admissions);
+    expect(nativeFrameLedger(prepared.input,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeDefined();
+  }finally{process.dispose();}
+});
+
+it.each([cases[1],cases[5]].flatMap(row=>[false,true].flatMap(reached=>["&&","||"].map(operator=>({row,reached,operator})))))(
+  "logical ambiguity/poison $row.name $operator reached=$reached produces a complete failure receipt",async({row,reached,operator})=>{
+    const mod=moduleFor(row.inner);
+    mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+      `const N:boolean=(j${reached===(operator==="&&")?">":"<"}0)${operator}(${operator==="&&"?"Probe#x":"Probe[j-1]#x"}>0)`,"point Follow=coordinate(x:if(N){1}else{7},y:X)");
+    const compiled=await compile([...mod,...caller()]);
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+    const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+    try{
+      const wire=await process.requestWithWireReceipt(prepared.input,{});
+      const receipt=wire.scheduleReceipt,decoded=inspectRuntimePublication(wire.payload);
+      if(!receipt||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+      expect(receipt.status).toBe("complete");
+      expect(receipt.events.filter(e=>e.kind==="retainedEventAdmit")).toHaveLength(reached?6:2);
+      expect(nativeFrameLedger(prepared.input,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeDefined();
+      expect(wire.payload.errors.length).toBeGreaterThan(0);
+    }finally{process.dispose();}
+  });
+
+it("retained logical proof is not an ordinary SCC edge change and rejects swapped or stripped activation",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,"const N:boolean=(j>0)&&(Probe#x>0)","point Follow=coordinate(x:if(N){1}else{7},y:X)");
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!;
+  const logical=graph.retainedLogicalActivations!;
+  expect(logical.length).toBeGreaterThan(0);
+  expect(graph.edges.some(edge=>edge.from.kind==="binding"&&edge.from.name==="N"&&edge.kind==="geometry-property"&&edge.requiredness==="required"&&!edge.activation)).toBe(true);
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),receipt=wire.scheduleReceipt,decoded=inspectRuntimePublication(wire.payload);
+    if(!receipt||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+    expect(nativeFrameLedger(prepared.input,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeDefined();
+    const stripped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,retainedLogicalActivations:[]}}};
+    expect(nativeFrameLedger(stripped,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeUndefined();
+    const swapped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+      retainedLogicalActivations:logical.map(read=>({...read,alternatives:read.alternatives.map(path=>({guards:path.guards.map(guard=>({...guard,branch:guard.branch==="then"?"else":"then"}))}))}))}}};
+    await expect(process.requestWithWireReceipt(swapped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const removed={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+      retainedLogicalActivations:logical.map(read=>({...read,alternatives:[]}))}}};
+    await expect(process.requestWithWireReceipt(removed,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+  }finally{process.dispose();}
+});
+
+it("short-circuit selection is exact to the original child frame with a retained ancestor producer",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+    "for k in range(min:1,max:2,step:1){","const N:boolean=(k>1)&&(Probe#x>0)",
+    "point Follow=coordinate(x:if(N){1}else{7},y:X)","}");
+  for(const out of await evaluate([...mod,...caller()])){
+    expect(out.errors).toEqual([]);
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual([[7,1],[1,1],[7,2],[1,2]]);
+  }
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),receipt=wire.scheduleReceipt,decoded=inspectRuntimePublication(wire.payload);
+    if(!receipt||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+    expect(receipt.events.filter(e=>e.kind==="retainedEventAdmit")).toHaveLength(6);
+    expect(nativeFrameLedger(prepared.input,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeDefined();
+  }finally{process.dispose();}
+});
+it("indexed logical RHS decoder binds the actual branch and forbids stripped or swapped guard",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,"const N:boolean=(j<0)||(Probe[j-1]#x>0)","point Follow=coordinate(x:if(N){1}else{7},y:X)");
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!,reads=graph.orderedGeneratedOccurrenceReads!;
+  expect(reads.some(read=>read.activation?.guards.some(guard=>guard.branch==="else"))).toBe(true);
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const valid=await process.requestWithWireReceipt(prepared.input,{});
+    expect(valid.payload.errors).toEqual([]);
+    for(const orderedGeneratedOccurrenceReads of [
+      reads.map(read=>({...read,activation:undefined})),
+      reads.map(read=>({...read,activation:read.activation?{guards:read.activation.guards.map(guard=>({...guard,branch:"then"}))}:undefined}))
+    ]){
+      const forged={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,orderedGeneratedOccurrenceReads}}};
+      await expect(process.requestWithWireReceipt(forged,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    }
+  }finally{process.dispose();}
+});

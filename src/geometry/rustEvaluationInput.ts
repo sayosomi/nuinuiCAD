@@ -69,7 +69,7 @@ export type EvaluateDocumentInput = {
   scalarExpressionPayload?: {
     numericBindings: readonly NumericBindingRuntimeEntry[];
     geometryCarryPropertyReads?: TypedDependencyGraph["geometryCarryPropertyReads"];
-    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges"> & { orderedGeneratedOccurrenceReads?:readonly import("@nuinuicad/nui-language").OrderedGeneratedOccurrenceRead[]; moduleDemand?: ModuleDemandWire & { ordinaryBindingIds: readonly string[]; queryEndpointIds?: readonly string[] } };
+    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges"> & { orderedGeneratedOccurrenceReads?:readonly import("@nuinuicad/nui-language").OrderedGeneratedOccurrenceRead[]; retainedLogicalActivations?:readonly {edgeIdentity:string;alternatives:readonly import("@nuinuicad/nui-language").TypedDependencyActivation[]}[]; moduleDemand?: ModuleDemandWire & { ordinaryBindingIds: readonly string[]; queryEndpointIds?: readonly string[] } };
   };
   bindingVersions?: RustBindingMutationPayload;
   propertyBindings?: readonly PropertyBindingRuntimeEntry[];
@@ -255,7 +255,7 @@ export const buildRustEvaluationInput = (
                       ...request,selector:moduleGeneratedIndexSelector(edge,request)
                     }))}:{}),
                   }))
-                  : options.typedDependencyGraph.edges, ...(options.typedDependencyGraph.orderedGeneratedOccurrenceReads?.size?{orderedGeneratedOccurrenceReads:[...options.typedDependencyGraph.orderedGeneratedOccurrenceReads.values()].flat()}:{}), ...(moduleDemandWithCensus?{moduleDemand:moduleDemandWithCensus}:{}) } }
+                  : options.typedDependencyGraph.edges, ...(options.typedDependencyGraph.orderedGeneratedOccurrenceReads?.size?{orderedGeneratedOccurrenceReads:[...options.typedDependencyGraph.orderedGeneratedOccurrenceReads.values()].flat()}:{}), ...(options.typedDependencyGraph.retainedLogicalActivationByEdge?.size?{retainedLogicalActivations:[...options.typedDependencyGraph.retainedLogicalActivationByEdge].map(([edgeIdentity,alternatives])=>({edgeIdentity,alternatives}))}:{}), ...(moduleDemandWithCensus?{moduleDemand:moduleDemandWithCensus}:{}) } }
               : {})
           }
         }

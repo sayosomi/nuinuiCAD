@@ -136,6 +136,7 @@ import {
   typedDependencyBindingHasActiveGeometryPrerequisite,
   typedDependencyControllerCandidates,
   typedDependencyEndpointId,
+  typedDependencyEdgeIdentity,
   orderedGeneratedReadOwnsStage,
   type TypedDependencyGraph
 } from "@nuinuicad/nui-language";
@@ -3090,7 +3091,11 @@ export const evaluateElements = (
       }
       return locals;
     };
-    const edgeSelected=(edge:import("@nuinuicad/nui-language").TypedDependencyEdge)=>selectedGuardLocals(edge.activation,edge.requiredness==="conditional")!==undefined;
+    const edgeSelected=(edge:import("@nuinuicad/nui-language").TypedDependencyEdge)=>{
+      const alternatives=graph.retainedLogicalActivationByEdge?.get(typedDependencyEdgeIdentity(edge));
+      return alternatives?alternatives.some(activation=>selectedGuardLocals(activation,true)!==undefined):
+        selectedGuardLocals(edge.activation,edge.requiredness==="conditional")!==undefined;
+    };
     const visited=new Set<string>(),pending=[endpoint];
     while(pending.length){
       const key=pending.pop()!;if(visited.has(key))continue;visited.add(key);

@@ -209,6 +209,7 @@ export type OrderedGeneratedOccurrenceRead={
   targetSourceOrder:number;
   stageFenceOnly?:true;
   stageEdgeKind?:TypedDependencyKind;
+  stageActivation?:TypedDependencyActivation;
   activation?:TypedDependencyActivation;
 };
 
@@ -216,8 +217,8 @@ export const orderedGeneratedReadOwnsStage=(read:OrderedGeneratedOccurrenceRead,
   const target=edge.to;
   return read.stageFenceOnly===true&&read.stageEdgeKind===edge.kind&&target.kind==="geometry-stage"&&
   read.templateElementId===target.ownerId&&read.stagePath.length===target.stagePath.length&&read.stagePath.every((step,i)=>step===target.stagePath[i])&&
-  (read.activation?.guards.length??0)===(edge.activation?.guards.length??0)&&
-  (read.activation?.guards??[]).every((guard,i)=>{
+  ((read.stageActivation??read.activation)?.guards.length??0)===(edge.activation?.guards.length??0)&&
+  ((read.stageActivation??read.activation)?.guards??[]).every((guard,i)=>{
     const other=edge.activation!.guards[i]!;
     return guard.controllerId===other.controllerId&&guard.branch===other.branch&&guard.staticSelection===other.staticSelection;
   });
@@ -248,6 +249,8 @@ export type TypedDependencyGraph = {
   readonly temporalCarryDemandEdges?: readonly TypedDependencyEdge[];
   readonly moduleCarryPhases?:readonly ModuleCarryPhase[];
   readonly orderedGeneratedOccurrenceReads?:ReadonlyMap<string,readonly OrderedGeneratedOccurrenceRead[]>;
+  /** Logical RHS activation for retained admission; ordinary graph/SCC stays unchanged. */
+  readonly retainedLogicalActivationByEdge?:ReadonlyMap<string,readonly TypedDependencyActivation[]>;
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -355,6 +358,14 @@ const appendActivationGuard = (
   guards: [...(activation?.guards ?? []), guard]
 });
 
+const logicalRhsGuard=(node:Extract<TypedScalarExpression,{kind:"binary"}>):TypedDependencyActivationGuard|undefined=>{
+  if(node.operator!=="&&"&&node.operator!=="||")return undefined;
+  const branch=node.operator==="&&"?"then":"else";
+  const selected=node.left.kind==="booleanLiteral"?node.left.value:undefined;
+  return {controllerId:`scalar:${node.span.start}`,branch,...(selected===undefined?{controllerExpression:node.left}:
+    {staticSelection:selected===(branch==="then")?"selected":"unselected"})};
+};
+
 const scalarMatchArmGuard = (
   node: Extract<TypedScalarExpression, { kind: "valueMatch" }>,
   arm: Extract<TypedScalarExpression, { kind: "valueMatch" }>["arms"][number]
@@ -410,8 +421,8 @@ const replaceScalarBindingReference=(expression:TypedScalarExpression,bindingId:
 export const referencesIn = (
   expression: TypedScalarExpression,
   collections: ReadonlyMap<string, ScalarProgramCollection> = new Map(),
-  canonicalRootText = false
-): readonly TypedDependencyReferenceNode[] => referencesInSelectedCollections(expression, collections, canonicalRootText);
+  canonicalRootText = false,retainedLogical=false
+): readonly TypedDependencyReferenceNode[] => referencesInSelectedCollections(expression, collections, canonicalRootText,undefined,undefined,undefined,retainedLogical);
 
 const referencesInSelectedCollections = (
   expression: TypedScalarExpression,
@@ -419,7 +430,7 @@ const referencesInSelectedCollections = (
   canonicalRootText: boolean,
   projectCollectionExpression?: CollectionExpressionProjection,
   projectCollectionRead?:CollectionReadProjection,
-  rootCollectionRead?:ScalarCollectionRead
+  rootCollectionRead?:ScalarCollectionRead,retainedLogical=false
 ): readonly TypedDependencyReferenceNode[] => {
   const result: TypedDependencyReferenceNode[] = [];
   const visit = (
@@ -444,7 +455,10 @@ const referencesInSelectedCollections = (
           branch: "right",
           ...(rightSelection ? { staticSelection: rightSelection } : { controllerExpression: node.left })
         }), localBindingIds);
-      } else visit(node.right, lazy, activation, localBindingIds);
+      } else {
+        const guard=retainedLogical?logicalRhsGuard(node):undefined;
+        visit(node.right,lazy||!!guard,guard?appendActivationGuard(activation,guard):activation,localBindingIds);
+      }
     }
     else if (node.kind === "group") visit(node.expression, lazy, activation, localBindingIds);
     else if (node.kind === "valueIf") {
@@ -592,7 +606,7 @@ const referencesInSelectedCollections = (
 
 export const geometryPropertiesIn = (
   expression: TypedScalarExpression,
-  options?: { readonly authoredOnly?: boolean; readonly collections?: ReadonlyMap<string, ScalarProgramCollection> }
+  options?: { readonly authoredOnly?: boolean; readonly collections?: ReadonlyMap<string, ScalarProgramCollection>;readonly retainedLogical?:boolean }
 ): readonly TypedDependencyGeometryPropertyNode[] => {
   const result: TypedDependencyGeometryPropertyNode[] = [];
   const walkSelectedRecord = (
@@ -676,7 +690,7 @@ export const geometryPropertiesIn = (
           branch: "right",
           ...(rightSelection ? { staticSelection: rightSelection } : { controllerExpression: node.left })
         }));
-      } else visit(node.right, lazy, activation);
+      } else {const guard=options?.retainedLogical?logicalRhsGuard(node):undefined;visit(node.right,lazy||!!guard,guard?appendActivationGuard(activation,guard):activation);}
     }
     else if (node.kind === "group") {
       // All inherited properties are still required for evaluation/dependencies.
@@ -1197,7 +1211,7 @@ type GeometryReferenceRead = {
 
 // Keep the resolved operand identity and the selected scalar-expression path
 // together. Geometry prerequisites obey the same lazy activation as scalar reads.
-const geometryReferenceReadsIn = (expression: TypedScalarExpression): GeometryReferenceRead[] => {
+const geometryReferenceReadsIn = (expression: TypedScalarExpression,retainedLogical=false): GeometryReferenceRead[] => {
   const result: GeometryReferenceRead[] = [];
   const visit = (node: TypedScalarExpression, guards: readonly TypedDependencyActivationGuard[] = []): void => {
     if (node.kind === "unary") visit(node.operand, guards);
@@ -1211,7 +1225,7 @@ const geometryReferenceReadsIn = (expression: TypedScalarExpression): GeometryRe
           branch: "right",
           ...(rightSelection ? { staticSelection: rightSelection } : { controllerExpression: node.left })
         }]);
-      } else visit(node.right, guards);
+      } else {const guard=retainedLogical?logicalRhsGuard(node):undefined;visit(node.right,guard?[...guards,guard]:guards);}
     } else if (node.kind === "group") visit(node.expression, guards);
     else if (node.kind === "collectionIndex") {
       if (node.collectionSelection) visit(node.collectionSelection.index, guards);
@@ -1633,6 +1647,59 @@ export const buildTypedDependencyGraph = ({
       id: encodeIdentityTuple([endpointId(from),namespace??"",valueId,String(expression.span.start),String(expression.span.end)]),
       sourceEndpointId:endpointId(from),target:{kind:"collection",valueId,length},expression
     } : undefined;
+  const generatedModuleScopeCache=new Map<ElementId,boolean>();
+  const isGeneratedModuleScopedTemplate=(template:ElementId)=>{
+    const cached=generatedModuleScopeCache.get(template);if(cached!==undefined)return cached;
+    let current=elementsById.get(template),module=current?.type==="moduleInstance";
+    const seen=new Set<ElementId>();
+    while(current?.parentGroupId&&!seen.has(current.parentGroupId)){
+      seen.add(current.parentGroupId);current=elementsById.get(current.parentGroupId);
+      if(current?.type==="moduleInstance")module=true;
+      else if(module&&current?.type==="forGroup"){generatedModuleScopeCache.set(template,true);return true;}
+    }
+    generatedModuleScopeCache.set(template,false);return false;
+  };
+  const retainedLogicalSource=(source:TypedDependencyEndpoint)=>{
+    const owner=source.kind==="binding"?moduleBindingOwnerById?.get(source.id):source.kind==="version"?moduleBindingOwnerById?.get(source.bindingId):source.kind==="element"?source.id:undefined;
+    return owner!==undefined&&isGeneratedModuleScopedTemplate(owner);
+  };
+  const retainedLogicalActivationByEdge=new Map<string,TypedDependencyActivation[]>();
+  const retainedLogicalOrdinaryPath=new Set<string>();
+  const registerLogicalActivation=(edge:TypedDependencyEdge,namespace:string|undefined,retained:TypedDependencyActivation|undefined)=>{
+    if(!retained||!retainedLogicalSource(edge.from))return;
+    const ordinary=edge.activation?scopeActivationToSource(edge.activation,edge.from,namespace):undefined;
+    const scoped=scopeActivationToSource(retained,edge.from,namespace)!;
+    const key=typedDependencyEdgeIdentity({...edge,activation:ordinary});
+    if(JSON.stringify(scoped)===JSON.stringify(ordinary??{guards:[]}))retainedLogicalOrdinaryPath.add(key);
+    else{
+      const paths=retainedLogicalActivationByEdge.get(key)??[];
+      if(!paths.some(path=>JSON.stringify(path)===JSON.stringify(scoped)))paths.push(scoped);
+      retainedLogicalActivationByEdge.set(key,paths);
+    }
+  };
+  const scalarReadIdentity=(reference:TypedDependencyReferenceNode)=>JSON.stringify([reference.span,reference.bindingId]);
+  const generatedPropertyIdentity=(reference:TypedDependencyGeometryPropertyNode)=>JSON.stringify([reference.span,reference.elementId,reference.forGroupOccurrenceTemplateElementId,reference.forGroupOccurrenceIndex,reference.geometryValueOccurrence]);
+  type LogicalProjection={bindings:Map<string,TypedDependencyActivation>;properties:Map<string,TypedDependencyActivation>;geometryReads:GeometryReferenceRead[]};
+  const logicalProjectionCache=new WeakMap<TypedScalarExpression,LogicalProjection|undefined>();
+  const logicalProjection=(expression:TypedScalarExpression):LogicalProjection|undefined=>{
+    if(logicalProjectionCache.has(expression))return logicalProjectionCache.get(expression);
+    const pending:unknown[]=[expression];let logical=false;
+    while(pending.length&&!logical){
+      const node=pending.pop();
+      if(!node||typeof node!=="object")continue;
+      if(Array.isArray(node)){pending.push(...node);continue;}
+      const row=node as Record<string,unknown>;
+      if(row.kind==="binary"&&(row.operator==="&&"||row.operator==="||")){logical=true;break;}
+      pending.push(...Object.values(row).filter(value=>value&&typeof value==="object"));
+    }
+    if(!logical){logicalProjectionCache.set(expression,undefined);return undefined;}
+    const result:LogicalProjection={
+      bindings:new Map(referencesIn(expression,new Map(),false,true).map(reference=>[scalarReadIdentity(reference),reference.activation??{guards:[]} ])),
+      properties:new Map(geometryPropertiesIn(expression,{retainedLogical:true}).map(reference=>[generatedPropertyIdentity(reference),reference.activation??{guards:[]} ])),
+      geometryReads:geometryReferenceReadsIn(expression,true)
+    };
+    logicalProjectionCache.set(expression,result);return result;
+  };
   const deferredStageEdges: Array<{
     kind: TypedDependencyKind;
     from: TypedDependencyEndpoint;
@@ -1644,12 +1711,13 @@ export const buildTypedDependencyGraph = ({
     occurrenceNamespace?: string;
     styleProperty?: string;
     targetSourceOrder?:number;
+    retainedActivation?:TypedDependencyActivation;
   } & DemandMetadata> = [];
   // Indexed scalar property readers need the completed generation owner,
   // but not an independently evaluated template-stage edge.
   const deferredGenerationEdges: Array<{
     from:TypedDependencyEndpoint;ownerId:ElementId;requiredness:TypedDependencyRequiredness;
-    activation?:TypedDependencyActivation;occurrenceNamespace?:string;targetSourceOrder?:number;
+    activation?:TypedDependencyActivation;occurrenceNamespace?:string;targetSourceOrder?:number;retainedActivation?:TypedDependencyActivation;
   } & DemandMetadata> = [];
   const orderedGeneratedOccurrenceReads=new Map<string,OrderedGeneratedOccurrenceRead[]>();
   const deferredGeometryValueEdges: Array<{
@@ -1773,7 +1841,7 @@ export const buildTypedDependencyGraph = ({
       binding?generatedReadOwnership?.staticBindingOwner(moduleBindingOwnerById?.get(binding)):undefined;
     return owner!==undefined&&owner!==producer.instance;
   };
-  const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string,readerSourceOrder?:number,orderedDirectAuthority=false):boolean=>{
+  const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string,readerSourceOrder?:number,orderedDirectAuthority=false,retainedActivation?:TypedDependencyActivation):boolean=>{
     if(!reference.forGroupOccurrenceTemplateElementId||!reference.forGroupOccurrenceIndex)return false;
     // Scheduling an expansion is not authority to read a future occurrence.
     // Ordered scalar readers already carry the compiler's authored execution
@@ -1792,7 +1860,7 @@ export const buildTypedDependencyGraph = ({
         ...(namespace?{occurrenceNamespace:namespace}:{})});
       return true;
     }
-    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,...(orderedDirectAuthority?{targetSourceOrder:reference.targetSourceOrder}:{}),
+    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,...(orderedDirectAuthority?{targetSourceOrder:reference.targetSourceOrder,retainedActivation}:{}),
       generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,
         stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],
       requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{}),
@@ -1826,10 +1894,11 @@ export const buildTypedDependencyGraph = ({
   }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
+    const logical=retainedLogicalSource(from)?logicalProjection(statement.declaration.initializer):undefined;
     const indexedIdentity=(reference:TypedDependencyGeometryPropertyNode)=>JSON.stringify([reference.span,reference.forGroupOccurrenceTemplateElementId,reference.forGroupOccurrenceIndex,reference.activation]);
     const directIndexed=new Set(geometryPropertiesIn(statement.declaration.initializer).filter(reference=>reference.forGroupOccurrenceIndex).map(indexedIdentity));
     for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
-      if (addIndexedInputOwnerDependency(from, reference)||deferIndexedGeometryOwner(from,reference,undefined,statement.sourceOrder,directIndexed.has(indexedIdentity(reference)))) continue;
+      if (addIndexedInputOwnerDependency(from, reference)||deferIndexedGeometryOwner(from,reference,undefined,statement.sourceOrder,directIndexed.has(indexedIdentity(reference)),logical?.properties.get(generatedPropertyIdentity(reference)))) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId && reference.targetSourceOrder !== null) {
@@ -1839,6 +1908,7 @@ export const buildTypedDependencyGraph = ({
           ownerId,
           stagePath: reference.stagePath ?? ["final"],
           styleProperty: reference.property,
+          retainedActivation:logical?.properties.get(generatedPropertyIdentity(reference)),
           span: reference.span,
           requiredness,
           ...(reference.activation ? { activation: reference.activation } : {})
@@ -1859,7 +1929,8 @@ export const buildTypedDependencyGraph = ({
     // selected branch can be scheduled later by either evaluator.
     for (const reference of referencesIn(statement.declaration.initializer, scalarCollectionsById)) {
       if (!reference.bindingId || !bindingAnalysis.catalog.bindingsById.has(reference.bindingId)) continue;
-      add({ kind: "initializer", from, to: bindingEndpoint(bindingAnalysis, reference.bindingId), span: reference.span, reason: reasonFor(reference.bindingId), requiredness: reference.lazy ? "conditional" : "required", ...(reference.activation ? { activation: reference.activation } : {}) });
+      const edge:TypedDependencyEdge={ kind: "initializer", from, to: bindingEndpoint(bindingAnalysis, reference.bindingId), span: reference.span, reason: reasonFor(reference.bindingId), requiredness: reference.lazy ? "conditional" : "required", ...(reference.activation ? { activation: reference.activation } : {}) };
+      registerLogicalActivation(edge,undefined,logical?.bindings.get(scalarReadIdentity(reference))??edge.activation??{guards:[]});add(edge);
     }
   }
   if (bindingAnalysis) for (const issue of bindingAnalysis.issues) {
@@ -2165,6 +2236,7 @@ export const buildTypedDependencyGraph = ({
     // Module lowering has already projected field/property occurrences into
     // typed binding nodes. They need no legacy source-splice occurrence join;
     // the resolved typed nodes retain the original statement-relative spans.
+    const logical=source.typedExpression&&isGeneratedModuleScopedTemplate(elementId)?logicalProjection(source.typedExpression):undefined;
     const references = source.typedExpression && materialized
       ? referencesIn(source.typedExpression, scalarCollectionsById).filter(reference => reference.bindingId !== null)
         .map(typed => ({ typed, source: { bindingId: typed.bindingId!, span: typed.span } }))
@@ -2174,7 +2246,7 @@ export const buildTypedDependencyGraph = ({
     for (const reference of references) {
       const typed = reference.typed;
       const sourceReference = reference.source;
-      add({
+      const edge:TypedDependencyEdge={
         kind: "numeric-expression",
         from: elementEndpoint(elementsById, elementId, statementIndex),
         to: bindingEndpoint(bindingAnalysis, sourceReference.bindingId),
@@ -2182,7 +2254,8 @@ export const buildTypedDependencyGraph = ({
         reason: reasonFor(sourceReference.bindingId),
         requiredness: typed?.lazy ? "conditional" : "required",
         ...(typed?.activation ? { activation: typed.activation } : {})
-      }, key);
+      };
+      registerLogicalActivation(edge,key,(typed?logical?.bindings.get(scalarReadIdentity(typed)):undefined)??edge.activation??{guards:[]});add(edge,key);
     }
     if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression)) {
       if (reference.geometryCarryBindingId && reference.elementName) geometryCarryPropertyReads.push({
@@ -2191,7 +2264,7 @@ export const buildTypedDependencyGraph = ({
         ...(reference.geometryCarryPointKey ? { pointKey: reference.geometryCarryPointKey } : {})
       });
       const reader=elementEndpoint(elementsById,elementId,statementIndex);
-      if (addIndexedInputOwnerDependency(reader, reference, key)||deferIndexedGeometryOwner(reader,reference,key,undefined,true)) continue;
+      if (addIndexedInputOwnerDependency(reader, reference, key)||deferIndexedGeometryOwner(reader,reference,key,undefined,true,logical?.properties.get(generatedPropertyIdentity(reference)))) continue;
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId) {
         deferredStageEdges.push({...demandMetadata(),
@@ -2200,6 +2273,7 @@ export const buildTypedDependencyGraph = ({
           ownerId,
           stagePath: reference.stagePath ?? ["final"],
           styleProperty: reference.property,
+          retainedActivation:logical?.properties.get(generatedPropertyIdentity(reference)),
           span: reference.span,
           requiredness: reference.lazy ? "conditional" : "required",
           ...(reference.activation ? { activation: reference.activation } : {}),
@@ -2607,11 +2681,12 @@ export const buildTypedDependencyGraph = ({
     bindingEdgeKind:TypedDependencyKind="initializer",
     orderedDirectAuthority=false
   ) => {
+    const logical=orderedDirectAuthority&&retainedLogicalSource(from)?logicalProjection(expression):undefined;
     for (const reference of referencesInSelectedCollections(expression, scalarCollectionsById,false,undefined,(read,activation)=>
       addScalarCollectionRead(from,read,[...guards,...(activation?.guards??[])],occurrenceNamespace))) {
       if (!reference.bindingId || ignoredBindingIds.has(reference.bindingId) || !bindingAnalysis?.catalog.bindingsById.has(reference.bindingId)) continue;
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
-      add({
+      const edge:TypedDependencyEdge={
         kind: bindingEdgeKind,
         from,
         to: bindingEndpoint(bindingAnalysis, reference.bindingId),
@@ -2619,7 +2694,8 @@ export const buildTypedDependencyGraph = ({
         reason: reasonFor(reference.bindingId),
         requiredness: mergedGuards.length || reference.lazy ? "conditional" : "required",
         ...(mergedGuards.length ? { activation: { guards: mergedGuards } } : {})
-      }, occurrenceNamespace);
+      };
+      if(orderedDirectAuthority)registerLogicalActivation(edge,occurrenceNamespace,logical?.bindings.get(scalarReadIdentity(reference))??edge.activation??{guards:[]});add(edge,occurrenceNamespace);
     }
     for (const reference of geometryPropertiesIn(expression)) {
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
@@ -2631,6 +2707,7 @@ export const buildTypedDependencyGraph = ({
           ownerId: reference.elementId,
           stagePath: reference.stagePath ?? ["final"],
           styleProperty: reference.property,
+          retainedActivation:logical?.properties.get(generatedPropertyIdentity(reference)),
           span: reference.span,
           requiredness,
           ...(mergedGuards.length ? { activation: { guards: mergedGuards } } : {}),
@@ -2658,6 +2735,7 @@ export const buildTypedDependencyGraph = ({
             ...(reference.forGroupOccurrenceIndex?{generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],...(orderedDirectAuthority?{targetSourceOrder:reference.targetSourceOrder??undefined}:{})}:{}),
             stagePath: reference.stagePath ?? ["final"],
             styleProperty: reference.property,
+            retainedActivation:logical?.properties.get(generatedPropertyIdentity(reference)),
             span: reference.span,
             requiredness,
             ...(mergedGuards.length ? { activation: { guards: mergedGuards } } : {}),
@@ -2667,11 +2745,10 @@ export const buildTypedDependencyGraph = ({
       }
       if (reference.forGroupOccurrenceIndex) addScalarProgramDependencies(from, reference.forGroupOccurrenceIndex, mergedGuards, occurrenceNamespace, ignoredBindingIds);
     }
-    for (const { target, guards: argumentGuards } of geometryReferenceReadsIn(expression)) {
-      if (target) {
-        addResolvedGeometryTargetDependency(from, target, [...guards, ...argumentGuards], occurrenceNamespace, ignoredBindingIds);
-      }
-    }
+    geometryReferenceReadsIn(expression).forEach(({target,guards:argumentGuards},index)=>{
+      if(target)addResolvedGeometryTargetDependency(from,target,[...guards,...argumentGuards],occurrenceNamespace,ignoredBindingIds,
+        orderedDirectAuthority,logical?{guards:logical.geometryReads[index]?.guards??argumentGuards}:undefined);
+    });
   };
   // The same cascade that owns paint presentation selects the winning read.
   // A Style cell is independent of its recipient's computed geometry.
@@ -2898,7 +2975,8 @@ export const buildTypedDependencyGraph = ({
     target: ScalarExpressionResolvedGeometryTarget,
     guards: readonly TypedDependencyActivationGuard[],
     occurrenceNamespace?: string,
-    ignoredBindingIds: ReadonlySet<BindingId> = new Set()
+    ignoredBindingIds: ReadonlySet<BindingId> = new Set(),
+    orderedDirectAuthority=false,retainedActivation?:TypedDependencyActivation
   ): void => {
     if (target.kind === "geometryCollectionIndex") {
       addGeometryCollectionOwnerDependency(from, target.collectionValueId, guards, occurrenceNamespace);
@@ -2926,7 +3004,8 @@ export const buildTypedDependencyGraph = ({
         kind: "geometry",
         from,
         ownerId: target.templateElementId,
-        ...(target.index?{generatedOccurrenceDemands:[{templateElementId:target.templateElementId,stagePath:target.stagePath??["final"],index:target.index}]}:{}),
+        ...(target.index?{generatedOccurrenceDemands:[{templateElementId:target.templateElementId,stagePath:target.stagePath??["final"],index:target.index}],...(orderedDirectAuthority?{targetSourceOrder:target.targetSourceOrder}:{})}:{}),
+        retainedActivation,
         stagePath: target.stagePath ?? ["final"],
         span: null,
         requiredness: guards.length ? "conditional" : "required",
@@ -2939,6 +3018,7 @@ export const buildTypedDependencyGraph = ({
         kind: "geometry",
         from,
         ownerId: target.statementId,
+        retainedActivation,
         stagePath: target.stagePath ?? ["final"],
         span: null,
         requiredness: guards.length ? "conditional" : "required",
@@ -3002,18 +3082,20 @@ export const buildTypedDependencyGraph = ({
   }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
-    for (const { target, guards } of geometryReferenceReadsIn(statement.declaration.initializer)) {
-      if (target) addResolvedGeometryTargetDependency(from, target, guards);
-    }
+    const logical=retainedLogicalSource(from)?logicalProjection(statement.declaration.initializer):undefined;
+    geometryReferenceReadsIn(statement.declaration.initializer).forEach(({target,guards},index)=>{
+      if(target)addResolvedGeometryTargetDependency(from,target,guards,undefined,new Set(),true,logical?{guards:logical.geometryReads[index]?.guards??guards}:undefined);
+    });
   }
   const materializedModuleElementIds = new Set(moduleMaterialization?.executionStatements.flatMap(entry =>
     entry.instancePath.length > 0 ? [entry.runtimeElementId] : []) ?? []);
   for (const { elementId, source, namespace } of numericOccurrences.values()) {
     if (!source.typedExpression) continue;
     const from = elementEndpoint(elementsById, elementId, elementStatementIndex.get(elementId) ?? 0);
-    for (const { target, guards } of geometryReferenceReadsIn(source.typedExpression)) {
-      if (target) addResolvedGeometryTargetDependency(from, target, guards, namespace);
-    }
+    const logical=retainedLogicalSource(from)?logicalProjection(source.typedExpression):undefined;
+    geometryReferenceReadsIn(source.typedExpression).forEach(({target,guards},index)=>{
+      if(target)addResolvedGeometryTargetDependency(from,target,guards,namespace,new Set(),true,logical?{guards:logical.geometryReads[index]?.guards??guards}:undefined);
+    });
     const owner = elementsById.get(elementId);
     const parent = owner?.parentGroupId && elementsById.get(owner.parentGroupId);
     if (materializedModuleElementIds.has(elementId)) continue;
@@ -3392,22 +3474,12 @@ export const buildTypedDependencyGraph = ({
     },deferred.occurrenceNamespace);
     return true;
   };
-  const isGeneratedModuleScopedTemplate=(template:ElementId)=>{
-    let current=elementsById.get(template),module=false;
-    const seen=new Set<ElementId>();
-    while(current?.parentGroupId&&!seen.has(current.parentGroupId)){
-      seen.add(current.parentGroupId);current=elementsById.get(current.parentGroupId);
-      if(current?.type==="moduleInstance")module=true;
-      else if(module&&current?.type==="forGroup")return true;
-    }
-    return false;
-  };
   for(const deferred of deferredGenerationEdges){
     if(addGenerationOwnerDependency(deferred)||!isGeneratedModuleScopedTemplate(deferred.ownerId)||deferred.targetSourceOrder===undefined||deferred.temporalCarryDemand||deferred.moduleCarryDemandOnly||deferred.moduleConservativeSchedulingOwner)continue;
     const sourceEndpointId=typedDependencyEndpointId(deferred.from),reads=orderedGeneratedOccurrenceReads.get(sourceEndpointId)??[];
     for(const request of deferred.generatedOccurrenceDemands??[]){
       reads.push({sourceEndpointId,templateElementId:request.templateElementId,index:request.index,stagePath:request.stagePath,targetSourceOrder:deferred.targetSourceOrder,
-        ...(deferred.activation?{activation:scopeActivationToSource(deferred.activation,deferred.from,deferred.occurrenceNamespace)}:{})});
+        ...((deferred.retainedActivation??deferred.activation)?{activation:scopeActivationToSource(deferred.retainedActivation??deferred.activation,deferred.from,deferred.occurrenceNamespace)}:{})});
     }
     if(reads.length)orderedGeneratedOccurrenceReads.set(sourceEndpointId,reads);
   }
@@ -3439,17 +3511,19 @@ export const buildTypedDependencyGraph = ({
     };
     const activation=deferred.activation?scopeActivationToSource(deferred.activation,deferred.from,deferred.occurrenceNamespace):undefined;
     const identity=typedDependencyEdgeIdentity({...stageEdge,activation});
-    if(!hasGenerationOwner&&(deferred.from.kind==="binding"||deferred.from.kind==="element"||deferred.from.kind==="version")&&isGeneratedModuleScopedTemplate(deferred.ownerId)&&deferred.targetSourceOrder!==undefined&&deferred.generatedOccurrenceDemands?.length&&
-       !deferred.temporalCarryDemand&&!deferred.moduleCarryDemandOnly&&!deferred.moduleConservativeSchedulingOwner){
+    const indexedMetadata=!hasGenerationOwner&&(deferred.from.kind==="binding"||deferred.from.kind==="element"||deferred.from.kind==="version")&&isGeneratedModuleScopedTemplate(deferred.ownerId)&&deferred.targetSourceOrder!==undefined&&!!deferred.generatedOccurrenceDemands?.length&&
+       !deferred.temporalCarryDemand&&!deferred.moduleCarryDemandOnly&&!deferred.moduleConservativeSchedulingOwner;
+    if(indexedMetadata){
       const sourceEndpointId=typedDependencyEndpointId(deferred.from),reads=orderedGeneratedOccurrenceReads.get(sourceEndpointId)??[];
       const indexed=indexedStageReads.get(identity)??[];
-      for(const request of deferred.generatedOccurrenceDemands){
+      for(const request of deferred.generatedOccurrenceDemands??[]){
         const read:OrderedGeneratedOccurrenceRead={sourceEndpointId,templateElementId:request.templateElementId,index:request.index,stagePath:request.stagePath,
-          targetSourceOrder:deferred.targetSourceOrder,stageFenceOnly:true,stageEdgeKind:deferred.kind,...(activation?{activation}:{})};
+          targetSourceOrder:deferred.targetSourceOrder!,stageFenceOnly:true,stageEdgeKind:deferred.kind,stageActivation:activation??{guards:[]},...((deferred.retainedActivation??deferred.activation)?{activation:scopeActivationToSource(deferred.retainedActivation??deferred.activation,deferred.from,deferred.occurrenceNamespace)}:{})};
         reads.push(read);indexed.push(read);
       }
       orderedGeneratedOccurrenceReads.set(sourceEndpointId,reads);indexedStageReads.set(identity,indexed);
     }else directStageIdentities.add(identity);
+    if(!indexedMetadata)registerLogicalActivation(stageEdge,deferred.occurrenceNamespace,deferred.retainedActivation??stageEdge.activation??{guards:[]});
     add(stageEdge,deferred.occurrenceNamespace);
   }
   for(const [identity,reads] of indexedStageReads)if(directStageIdentities.has(identity))for(const read of reads)delete read.stageFenceOnly;
@@ -4036,6 +4110,12 @@ export const buildTypedDependencyGraph = ({
   if(temporalEdges.length)Object.defineProperty(result,"temporalCarryDemandEdges",{value:temporalEdges});
   if(moduleCarryPhases.length)Object.defineProperty(result,"moduleCarryPhases",{value:moduleCarryPhases});
   if(orderedGeneratedOccurrenceReads.size)Object.defineProperty(result,"orderedGeneratedOccurrenceReads",{value:orderedGeneratedOccurrenceReads});
+  for(const key of retainedLogicalOrdinaryPath)retainedLogicalActivationByEdge.delete(key);
+  if(retainedLogicalActivationByEdge.size){
+    const identities=new Set(edges.map(typedDependencyEdgeIdentity));
+    for(const key of retainedLogicalActivationByEdge.keys())if(!identities.has(key))retainedLogicalActivationByEdge.delete(key);
+    if(retainedLogicalActivationByEdge.size)Object.defineProperty(result,"retainedLogicalActivationByEdge",{value:retainedLogicalActivationByEdge});
+  }
   if(moduleBindingOwnerById?.size)
     Object.defineProperty(result,"moduleBindingOwnerById",{value:moduleBindingOwnerById});
   return result;

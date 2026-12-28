@@ -42,6 +42,15 @@ struct RawConditionalDependencyGraph {
     module_demand: Option<RawModuleDemand>,
     #[serde(default)]
     ordered_generated_occurrence_reads: Vec<RawOrderedGeneratedOccurrenceRead>,
+    #[serde(default)]
+    retained_logical_activations: Vec<RawRetainedLogicalActivation>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawRetainedLogicalActivation {
+    edge_identity: String,
+    alternatives: Vec<RawConditionalDependencyActivation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +65,7 @@ struct RawOrderedGeneratedOccurrenceRead {
     #[serde(default)]
     stage_fence_only: bool,
     stage_edge_kind: Option<String>,
+    stage_activation: Option<RawConditionalDependencyActivation>,
 }
 
 #[derive(Debug)]
@@ -68,6 +78,7 @@ pub(crate) struct OrderedGeneratedOccurrenceRead {
     stage_fence_only: bool,
     stage_edge_kind: Option<String>,
     activation: Option<ConditionalDependencyActivation>,
+    stage_activation: Option<ConditionalDependencyActivation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -384,6 +395,7 @@ pub(crate) struct ConditionalDependencyGraph {
     geometry_prerequisite_nodes: Vec<GeometryPrerequisiteNode>,
     module_demand: Option<ModuleDemandScope>,
     ordered_generated_occurrence_reads: HashMap<String, Vec<OrderedGeneratedOccurrenceRead>>,
+    retained_logical_activations: HashMap<usize, Vec<ConditionalDependencyActivation>>,
 }
 
 /// Execution demand over the compiler's existing active dependency graph.
@@ -697,6 +709,38 @@ pub(crate) fn decode_conditional_dependency_graph(
         }
     }
     let mut graph = ConditionalDependencyGraph::from_edges(edges);
+    if !raw.retained_logical_activations.is_empty() {
+        let identities = graph
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(index, edge)| (retained_edge_identity(edge), index))
+            .collect::<HashMap<_, _>>();
+        for read in raw.retained_logical_activations {
+            let index = identities
+                .get(&read.edge_identity)
+                .copied()
+                .ok_or_else(|| "unproved retained logical edge".to_owned())?;
+            let alternatives = read
+                .alternatives
+                .into_iter()
+                .map(|activation| {
+                    decode_activation(Some(activation)).map(|activation| activation.unwrap())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if alternatives.is_empty()
+                || alternatives
+                    .iter()
+                    .any(|activation| activation.guards.is_empty())
+                || graph
+                    .retained_logical_activations
+                    .insert(index, alternatives)
+                    .is_some()
+            {
+                return Err("invalid retained logical edge alternatives".into());
+            }
+        }
+    }
     if raw.ordered_generated_occurrence_reads.len() > 100_000 {
         return Err("ordered generated occurrence read budget exceeded".into());
     }
@@ -717,7 +761,11 @@ pub(crate) fn decode_conditional_dependency_graph(
                 .and_then(|value| value.get("kind"))
                 .and_then(Value::as_str)
                 != Some("number")
-            || read.stage_fence_only && read.stage_edge_kind.as_deref() != Some("geometry-property")
+            || read.stage_fence_only
+                && !matches!(
+                    read.stage_edge_kind.as_deref(),
+                    Some("geometry-property" | "geometry")
+                )
         {
             return Err("invalid ordered generated occurrence read".into());
         }
@@ -736,6 +784,7 @@ pub(crate) fn decode_conditional_dependency_graph(
                 stage_fence_only: read.stage_fence_only,
                 stage_edge_kind: read.stage_edge_kind,
                 activation: decode_activation(read.activation)?,
+                stage_activation: decode_activation(read.stage_activation)?,
             });
     }
     if demand_indices.values().any(|selector| {
@@ -1020,6 +1069,35 @@ pub(crate) fn geometry_value_endpoint_id(occurrence: &GeometryValueOccurrence) -
 
 fn endpoint_key(endpoint: &ConditionalDependencyEndpoint) -> String {
     format!("{}:{}", endpoint.kind, endpoint.id)
+}
+fn retained_edge_identity(edge: &ConditionalDependencyEdge) -> String {
+    let activation = edge
+        .activation
+        .as_ref()
+        .map(|a| {
+            format!(
+                "|{}",
+                a.guards
+                    .iter()
+                    .map(|guard| format!(
+                        "{}:{}:{}:{}",
+                        guard.controller_id,
+                        guard.controller_kind.as_deref().unwrap_or("scalar"),
+                        guard.branch,
+                        guard.static_selection.as_deref().unwrap_or("dynamic")
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(">")
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{}|{}|{}{}",
+        endpoint_key(&edge.from),
+        edge.kind,
+        endpoint_key(&edge.to),
+        activation
+    )
 }
 
 fn diagnostic_endpoint_id(endpoint: &ConditionalDependencyEndpoint) -> String {
@@ -1351,6 +1429,7 @@ struct OrderedReadGuardAuthority<'a> {
     selection: Option<&'static str>,
     binder: Option<&'a str>,
     controller_start: Option<u64>,
+    logical: bool,
 }
 
 type OrderedPropertyKey = (String, String, Vec<String>, u64);
@@ -1404,23 +1483,89 @@ fn ordered_property_key(read: &OrderedGeneratedOccurrenceRead) -> OrderedPropert
 /// Validate the compiler's direct, typed lazy guard path without evaluating
 /// any branch. An indirect collection projection without direct typed guard
 /// authority is deliberately not a retained indexed read.
+#[derive(Hash, PartialEq, Eq)]
+enum LogicalReadKey {
+    Binding(String),
+    Stage(String, Vec<String>),
+}
+#[derive(Default)]
+struct DirectGuardAuthority<'a> {
+    indexed: HashMap<OrderedPropertyKey, Vec<Vec<OrderedReadGuardAuthority<'a>>>>,
+    logical: HashMap<LogicalReadKey, Vec<Vec<OrderedReadGuardAuthority<'a>>>>,
+}
+fn logical_read_wire_key(node: &Value) -> Option<LogicalReadKey> {
+    let kind = node.get("kind").and_then(Value::as_str)?;
+    if kind == "reference" {
+        return Some(LogicalReadKey::Binding(
+            node.get("bindingId")?.as_str()?.to_owned(),
+        ));
+    }
+    if !matches!(kind, "geometryProperty" | "forGroupOccurrence") {
+        return None;
+    }
+    if node.get("forGroupInputBindingId").is_some() {
+        return None;
+    }
+    if node
+        .get("forGroupOccurrenceIndex")
+        .is_some_and(|value| !value.is_null())
+        || node.get("index").is_some_and(|value| !value.is_null())
+    {
+        return None;
+    }
+    let owner = node
+        .get("forGroupOccurrenceTemplateElementId")
+        .or_else(|| node.get("templateElementId"))
+        .or_else(|| node.get("elementId"))?
+        .as_str()?
+        .to_owned();
+    let stage = match node.get("stagePath") {
+        None => vec!["final".into()],
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(|step| step.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+    };
+    Some(LogicalReadKey::Stage(owner, stage))
+}
+fn logical_edge_key(edge: &ConditionalDependencyEdge) -> Option<LogicalReadKey> {
+    match edge.to.kind.as_str() {
+        "binding" => Some(LogicalReadKey::Binding(edge.to.id.clone())),
+        "geometry-stage" => Some(LogicalReadKey::Stage(
+            edge.to.owner_id.clone()?,
+            edge.to.stage_path.clone(),
+        )),
+        _ => None,
+    }
+}
 fn direct_guard_authority<'a>(
     roots: &[&'a Value],
     budget: &mut usize,
-) -> Result<HashMap<OrderedPropertyKey, Vec<Vec<OrderedReadGuardAuthority<'a>>>>, String> {
+) -> Result<DirectGuardAuthority<'a>, String> {
     let mut pending = roots
         .iter()
         .map(|value| (*value, Vec::<OrderedReadGuardAuthority>::new()))
         .collect::<Vec<_>>();
-    let mut authorities: HashMap<OrderedPropertyKey, Vec<Vec<OrderedReadGuardAuthority>>> =
-        HashMap::new();
+    let mut authorities = DirectGuardAuthority::default();
     while let Some((node, path)) = pending.pop() {
         if *budget == 0 {
             return Err("ordered generated occurrence evidence budget exceeded".into());
         }
         *budget -= 1;
         if let Some(key) = indexed_property_wire_key(node) {
-            authorities.entry(key).or_default().push(path.clone());
+            authorities
+                .indexed
+                .entry(key)
+                .or_default()
+                .push(path.clone());
+        }
+        if let Some(key) = logical_read_wire_key(node) {
+            authorities
+                .logical
+                .entry(key)
+                .or_default()
+                .push(path.clone());
         }
         let Some(object) = node.as_object() else {
             if let Some(array) = node.as_array() {
@@ -1453,6 +1598,11 @@ fn direct_guard_authority<'a>(
                     selection,
                     binder,
                     controller_start: span,
+                    logical: kind == Some("binary")
+                        && matches!(
+                            node.get("operator").and_then(Value::as_str),
+                            Some("&&" | "||")
+                        ),
                 });
                 pending.push((value, current));
             }
@@ -1484,6 +1634,35 @@ fn direct_guard_authority<'a>(
                         node.get(child),
                     );
                 }
+            }
+            Some("binary")
+                if matches!(
+                    node.get("operator").and_then(Value::as_str),
+                    Some("&&" | "||")
+                ) =>
+            {
+                let controller = node.get("left");
+                let required = node.get("operator").and_then(Value::as_str) == Some("&&");
+                let literal = controller
+                    .filter(|value| {
+                        value.get("kind").and_then(Value::as_str) == Some("booleanLiteral")
+                    })
+                    .and_then(|value| value.get("value"))
+                    .and_then(Value::as_bool);
+                branch(
+                    "right",
+                    controller,
+                    if required { "then" } else { "else" }.into(),
+                    literal.map(|value| {
+                        if value == required {
+                            "selected"
+                        } else {
+                            "unselected"
+                        }
+                    }),
+                    None,
+                    node.get("right"),
+                );
             }
             Some("binary") if node.get("operator").and_then(Value::as_str) == Some("??") => {
                 let controller = node.get("left");
@@ -1554,14 +1733,9 @@ fn direct_guard_authority<'a>(
 
 fn direct_guard_matches(
     source: &str,
-    read: &OrderedGeneratedOccurrenceRead,
+    guards: &[ConditionalDependencyGuard],
     path: &[OrderedReadGuardAuthority],
 ) -> bool {
-    let guards = read
-        .activation
-        .as_ref()
-        .map(|a| a.guards.as_slice())
-        .unwrap_or_default();
     guards.len() == path.len()
         && guards.iter().zip(path).all(|(guard, expected)| {
             guard.branch == expected.branch
@@ -1588,8 +1762,9 @@ impl OrderedGeneratedOccurrenceRead {
             && edge.to.owner_id.as_deref() == Some(self.template_element_id.as_str())
             && edge.to.stage_path == self.stage_path
             && activation_path_matches(
-                self.activation
+                self.stage_activation
                     .as_ref()
+                    .or(self.activation.as_ref())
                     .map(|a| a.guards.as_slice())
                     .unwrap_or_default(),
                 edge.activation
@@ -1658,6 +1833,7 @@ impl ConditionalDependencyGraph {
             geometry_prerequisite_nodes,
             module_demand: None,
             ordered_generated_occurrence_reads: HashMap::new(),
+            retained_logical_activations: HashMap::new(),
         }
     }
 
@@ -3117,7 +3293,19 @@ impl ConditionalDependencyGraph {
                 &target.id
             };
             let mut receipts = Vec::new();
-            let active = if edge.requiredness.as_deref() != Some("conditional") {
+            let active = if let Some(alternatives) =
+                self.retained_logical_activations.get(&entry.edge_index)
+            {
+                could_wait(&target.kind, id)
+                    && alternatives.iter().any(|activation| {
+                        retained_guard_locals(Some(activation), &mut evaluate).is_some_and(
+                            |(_locals, selected)| {
+                                receipts = selected;
+                                true
+                            },
+                        )
+                    })
+            } else if edge.requiredness.as_deref() != Some("conditional") {
                 edge_is_active(edge, branches)
             } else if !could_wait(&target.kind, id) {
                 false
@@ -3142,7 +3330,9 @@ impl ConditionalDependencyGraph {
         &self,
         input: &super::types::EvaluationInput,
     ) -> Result<(), String> {
-        if self.ordered_generated_occurrence_reads.is_empty() {
+        if self.ordered_generated_occurrence_reads.is_empty()
+            && self.retained_logical_activations.is_empty()
+        {
             return Ok(());
         }
         let failure = || "unproved ordered generated occurrence read".to_owned();
@@ -3230,7 +3420,29 @@ impl ConditionalDependencyGraph {
             .collect::<HashMap<_, _>>();
         let mut budget = 1_000_000usize;
         let mut proved_templates = HashSet::new();
-        for (source, reads) in &self.ordered_generated_occurrence_reads {
+        let mut sources = self
+            .ordered_generated_occurrence_reads
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>();
+        let mut logical_by_source: HashMap<
+            String,
+            Vec<(usize, &Vec<ConditionalDependencyActivation>)>,
+        > = HashMap::new();
+        for (index, alternatives) in &self.retained_logical_activations {
+            let source = endpoint_key(&self.edges[*index].from);
+            sources.insert(source.clone());
+            logical_by_source
+                .entry(source)
+                .or_default()
+                .push((*index, alternatives));
+        }
+        for source in &sources {
+            let reads = self
+                .ordered_generated_occurrence_reads
+                .get(source)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             let direct_authority = direct_guard_authority(
                 expressions
                     .get(source)
@@ -3241,12 +3453,56 @@ impl ConditionalDependencyGraph {
             for read in reads {
                 let source_order = source_orders.get(source).ok_or_else(failure)?;
                 let key = ordered_property_key(read);
+                let full_guards = read
+                    .activation
+                    .as_ref()
+                    .map(|a| a.guards.as_slice())
+                    .unwrap_or_default();
+                let ordinary_guards = read
+                    .stage_activation
+                    .as_ref()
+                    .or(read.activation.as_ref())
+                    .map(|a| a.guards.as_slice())
+                    .unwrap_or_default();
                 if !source_order.is_finite()
-                    || !direct_authority.get(&key).is_some_and(|paths| {
-                        paths
-                            .iter()
-                            .any(|path| direct_guard_matches(source, read, path))
+                    || !direct_authority.indexed.get(&key).is_some_and(|paths| {
+                        paths.iter().any(|path| {
+                            if !direct_guard_matches(source, full_guards, path) {
+                                return false;
+                            }
+                            if !read.stage_fence_only {
+                                return true;
+                            }
+                            let ordinary = path
+                                .iter()
+                                .filter(|guard| !guard.logical)
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            direct_guard_matches(source, ordinary_guards, &ordinary)
+                        })
                     })
+                {
+                    return Err(failure());
+                }
+                // A stage fence must not hide a coincident authored ordinary
+                // unindexed read of this same stage under the same path.
+                if read.stage_fence_only
+                    && direct_authority
+                        .logical
+                        .get(&LogicalReadKey::Stage(
+                            read.template_element_id.clone(),
+                            read.stage_path.clone(),
+                        ))
+                        .is_some_and(|paths| {
+                            paths.iter().any(|path| {
+                                let ordinary = path
+                                    .iter()
+                                    .filter(|guard| !guard.logical)
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                direct_guard_matches(source, ordinary_guards, &ordinary)
+                            })
+                        })
                 {
                     return Err(failure());
                 }
@@ -3286,6 +3542,42 @@ impl ConditionalDependencyGraph {
                                 .iter()
                                 .any(|entry| read.matches_stage(&self.edges[entry.edge_index]))
                         })
+                {
+                    return Err(failure());
+                }
+            }
+            for (index, alternatives) in logical_by_source.get(source).into_iter().flatten() {
+                let edge = &self.edges[*index];
+                let key = logical_edge_key(edge).ok_or_else(failure)?;
+                let paths = direct_authority.logical.get(&key).ok_or_else(failure)?;
+                let ordinary = edge
+                    .activation
+                    .as_ref()
+                    .map(|a| a.guards.as_slice())
+                    .unwrap_or_default();
+                let applicable = paths
+                    .iter()
+                    .filter(|path| {
+                        let nonlogical = path
+                            .iter()
+                            .filter(|guard| !guard.logical)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        direct_guard_matches(source, ordinary, &nonlogical)
+                    })
+                    .collect::<Vec<_>>();
+                if applicable.is_empty()
+                    || applicable.iter().any(|path| {
+                        !path.iter().any(|guard| guard.logical)
+                            || !alternatives
+                                .iter()
+                                .any(|a| direct_guard_matches(source, &a.guards, path))
+                    })
+                    || alternatives.iter().any(|a| {
+                        !applicable
+                            .iter()
+                            .any(|path| direct_guard_matches(source, &a.guards, path))
+                    })
                 {
                     return Err(failure());
                 }
