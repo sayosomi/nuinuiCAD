@@ -34,7 +34,7 @@ import type {
   ModuleGeometrySourceTarget,
   ModuleSemanticAnalysis
 } from "../dsl/moduleSemanticTypes";
-import { rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
+import { collectionIndexPointSelector, rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
 import { captureGeometryCarryProgram } from "../dsl/geometryCarryProgramCapture";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -8387,7 +8387,7 @@ export const compileModuleScalarRuntime = ({
         resolvedGeometryBuiltinForRoot,
         (valueId) => collectionValueIdFor(valueId, null),
         (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
-        undefined,
+        target => recordParameterCollectionForTargetContext(target,null),
         rootInputForStatement(statementIndex),
         undefined, undefined, undefined,
         optionalIterationOwnerId ? {
@@ -8675,6 +8675,8 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (source.kind !== "collectionIndex" || !("target" in source)) return source;
+    const selector=collectionIndexPointSelector(source.target);
+    if(!selector)return null;
     const currentPath = source.currentPath ?? [];
     const context = contextsByKey.get(pathKey(currentPath));
     const loweredIndex = context
@@ -8711,6 +8713,7 @@ export const compileModuleScalarRuntime = ({
     if (source.value && !value) return null;
     return {
       kind: "collectionIndex",
+      ...selector,
       collectionValueId: collectionValueIdFor(source.target.collectionValueId, context ?? null),
       collectionLength: source.target.collectionLength ?? (source.value || members.length === 0 ? null : members.length),
       targetSourceOrder: geometryCollectionInputOrder(value, context?.path ?? [], source.target.targetSourceOrder),

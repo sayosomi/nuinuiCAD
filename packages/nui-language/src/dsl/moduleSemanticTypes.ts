@@ -229,6 +229,9 @@ export type ModuleGeometrySourceTarget =
   | {
       kind: "collectionIndex";
       collectionValueId: string;
+      /** The lexical carry's physical owner and stable binding, when this
+       * index reads an immutable carry rather than an authored array. */
+      carrySource?: { bindingId: BindingId; ownerStatementIndex: number; ownerStatementId: StatementIdentity };
       collectionLength: number | null;
       targetSourceOrder: number;
       elementInterfaceType: ModuleGeometryInterfaceType;
@@ -340,6 +343,18 @@ export const unwrapModuleGeometrySourceTarget = (target: ModuleGeometrySourceTar
   }
   pointKey ??= "pointKey" in current ? current.pointKey : undefined;
   return { target: current, ...(pointKey ? { pointKey } : {}) };
+};
+
+/** The runtime selector is legal only for the authored line/path endpoint
+ * in a point-valued collection access. Whole-member requests have no selector. */
+export const collectionIndexPointSelector = (
+  target:Extract<ModuleGeometrySourceTarget,{kind:"collectionIndex"}>
+):{pointKey?:"start"|"end"}|null=>{
+  if(target.pointKey===undefined)return {};
+  if((target.pointKey!=="start"&&target.pointKey!=="end")||
+    target.expectedGeometryKind!=="point"||target.stagePath!==undefined||
+    (target.elementInterfaceType!=="line"&&target.elementInterfaceType!=="path"))return null;
+  return {pointKey:target.pointKey};
 };
 
 /** The declared path remains the owner, but an already-resolved alias
