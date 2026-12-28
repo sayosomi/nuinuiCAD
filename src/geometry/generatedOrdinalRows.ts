@@ -178,34 +178,41 @@ export const pendingScopedOrdinal=(
   return {scope:roster.scope.runtimeOwner,template,producer};
 };
 
-type RetainedEvent={wait:ScopedOrdinalWait;run:(receipt:ScopedCountReceipt)=>void};
+type RetainedEvent={wait:ScopedOrdinalWait;waits?:readonly ScopedOrdinalWait[];dependencies?:readonly string[];run:(receipt:ScopedCountReceipt)=>void};
 /** Admission and retirement are scheduler-owned, keyed by exact consumer.
- * Only actual count receipts wake a pending event; quiescence fails the rest. */
+ * Only actual count/dependency receipts wake a pending event; quiescence fails the rest. */
 export class RetainedScopedOrdinalEvents {
-  private readonly byScope=new Map<ElementId,Map<ElementId,RetainedEvent>>();
-  has(scope:ElementId,consumer:ElementId):boolean{return this.byScope.get(scope)?.has(consumer)===true;}
-  retain(consumer:ElementId, event:RetainedEvent):void{
-    const list=this.byScope.get(event.wait.scope)??new Map<ElementId,RetainedEvent>();
-    if(list.has(consumer))throw Error("Duplicate retained generated consumer");
-    list.set(consumer,event);
-    this.byScope.set(event.wait.scope,list);
+  private readonly events=new Map<string,RetainedEvent>();
+  private readonly byScope=new Map<ElementId,Set<string>>();
+  private readonly dependents=new Map<string,Set<string>>();
+  event(consumer:string):RetainedEvent|undefined{return this.events.get(consumer);}
+  retain(consumer:string,event:RetainedEvent):void{
+    if(this.events.has(consumer))throw Error("Duplicate retained generated consumer");
+    this.events.set(consumer,event);
+    for(const wait of event.waits??[event.wait]){
+      const list=this.byScope.get(wait.scope)??new Set<string>();list.add(consumer);this.byScope.set(wait.scope,list);
+    }
+    for(const dependency of event.dependencies??[]){
+      const list=this.dependents.get(dependency)??new Set<string>();list.add(consumer);this.dependents.set(dependency,list);
+    }
   }
   settle(scope:ElementId,counts:ScopedGeneratedExpectedCounts):void{
-    const list=this.byScope.get(scope);
-    if(!list)return;
-    for(const [consumer,event] of list){
-      const receipt=counts.receipt(scope,event.wait.template);
-      if(receipt.kind==="pending")continue;
-      list.delete(consumer);
-      event.run(receipt);
+    const ready=[...(this.byScope.get(scope)??[])];
+    for(let cursor=0;cursor<ready.length;cursor++){
+      const key=ready[cursor]!,event=this.events.get(key);
+      if(!event||(event.dependencies??[]).some(id=>this.events.has(id)))continue;
+      const waits=event.waits??[event.wait],receipts=waits.map(wait=>counts.receipt(wait.scope,wait.template));
+      if(receipts.some(receipt=>receipt.kind==="pending"))continue;
+      this.events.delete(key);
+      for(const wait of waits)this.byScope.get(wait.scope)?.delete(key);
+      for(const dependency of event.dependencies??[])this.dependents.get(dependency)?.delete(key);
+      event.run(receipts.find(receipt=>receipt.kind==="failed"||receipt.kind==="complete"&&receipt.count!==1)??{kind:"complete",count:1});
+      ready.push(...(this.dependents.get(key)??[]));this.dependents.delete(key);
     }
-    if(!list.size)this.byScope.delete(scope);
   }
   failRemaining():void{
-    for(const list of this.byScope.values())for(const [id,event] of list){
-      list.delete(id);
-      event.run({kind:"failed"});
-    }
-    this.byScope.clear();
+    const events=[...this.events.values()];
+    this.events.clear();this.byScope.clear();this.dependents.clear();
+    for(const event of events)event.run({kind:"failed"});
   }
 }
