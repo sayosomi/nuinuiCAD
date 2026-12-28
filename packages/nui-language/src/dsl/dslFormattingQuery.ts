@@ -154,9 +154,10 @@ const canonicalCallEdits = (
   for (const pair of pairs) {
     if (pair.delimiter !== "(" || (pair.open !== callOpen && precedingIdentifierEnd(code, pair.open) === null)) continue;
     if (containsBlankLine(lines, pair, pair.open === callOpen ? pairs : [])) continue;
-    const comments = commentsInRange(lines, starts, pair.open + 1, pair.close);
-    if (comments.some((comment) =>
-      comment.kind === "block" && lineIndexAt(starts, comment.from) !== lineIndexAt(starts, comment.to - 1)
+    // Comment segments are line-local. Their end offsets cannot tell us
+    // whether a block spans lines or where it is safe to insert a comma.
+    if (lines.some((line, index) =>
+      index > pair.openLine && index <= pair.closeLine && line.startsInBlockComment
     )) continue;
 
     const scanned = scanCallArgs(code, { start: pair.open + 1, end: pair.close }, { allowOptionalKeys: true });
@@ -232,7 +233,7 @@ const canonicalCallEdits = (
       } else {
         const firstLineComment = tailComments.find((comment) => comment.kind === "line");
         const lastBlockBeforeLineComment = firstLineComment
-          ? tailComments.filter((comment) => comment.kind === "block" && comment.to < firstLineComment.from).at(-1)
+          ? tailComments.filter((comment) => comment.kind === "block" && comment.to <= firstLineComment.from).at(-1)
           : undefined;
         const commaPosition = firstLineComment
           ? lastBlockBeforeLineComment?.to ?? lastValueEnd
@@ -240,7 +241,7 @@ const canonicalCallEdits = (
         const closingNeedsNewLine = lineIndexAt(starts, tailComments.at(-1)!.to - 1) === pair.closeLine;
         const sameLineComment = firstLineComment !== undefined &&
           lineIndexAt(starts, commaPosition) === lineIndexAt(starts, firstLineComment.from);
-        if (firstLineComment && sameLineComment && code.slice(commaPosition, firstLineComment.from).trim() === "") {
+        if (firstLineComment && sameLineComment && source.slice(commaPosition, firstLineComment.from).trim() === "") {
           edits.push({ from: commaPosition, to: firstLineComment.from, text: ", " });
           if (closingNeedsNewLine) edits.push({ from: pair.close, to: pair.close, text: `\n${closingPrefix}` });
         } else if (commaPosition === pair.close && closingNeedsNewLine) {
@@ -427,6 +428,22 @@ const formatStatementIndentation = (
   return output.join("\n");
 };
 
+// Moving a delimiter can leave a comment on its own line, which may end a
+// logical statement after a blank line. Recheck that boundary on the actual
+// replacement and compare unmasked comments before returning the edit.
+const preservesStatementAndComments = (source: string, replacement: string): boolean => {
+  if (!/\/[/*]|\n[ \t]*\n/.test(source)) return true;
+  const projected = createLogicalStatementSourceMap({ normalizedSource: replacement, sourceRevision: 0 });
+  if (projected.invalidContinuationLines.length || projected.statements.length !== 1) return false;
+  const { range } = projected.statements[0]!;
+  if (range.from !== 0 || range.to !== replacement.length) return false;
+  const before = scanDslSource(source).lines.flatMap(line => line.comments);
+  const after = projected.lexicalLines.flatMap(line => line.comments);
+  return before.length === after.length && before.every((comment, index) =>
+    comment.kind === after[index]!.kind && comment.text === after[index]!.text
+  );
+};
+
 const applyStatementFormatting = (
   source: string,
   statement: LogicalStatement,
@@ -457,7 +474,8 @@ const applyStatementFormatting = (
     }
   }
   const formatted = formatStatementIndentation(canonical, initialBlockDepth, options, continuationLines);
-  return formatted === statementText ? null : formatted;
+  if (formatted === statementText || !preservesStatementAndComments(statementText, formatted)) return null;
+  return formatted;
 };
 
 const isNamedArgumentFragment = (code: string): boolean => {

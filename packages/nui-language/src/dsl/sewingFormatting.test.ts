@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileFreshCanonicalText } from "../document/canonicalDocument";
 import { queryDslFormatting, type DslFormattingSourceRange } from "./dslFormattingQuery";
+import { scanDslSource } from "./dslTokens";
 
 const edits = (normalizedSource: string, selectionRange?: DslFormattingSourceRange) =>
   queryDslFormatting({ normalizedSource, options: { tabSize: 2, insertSpaces: true }, selectionRange });
@@ -138,6 +139,24 @@ marks:[slot:Slot])`;
       expect(output).toContain(`rim: Rim], ${comment}\n  marks: [slot: Slot],`);
       expect(compileFreshCanonicalText(output).status).toBe("valid");
       expect(format(output)).toBe(format(source));
+    }
+  });
+
+  it.each([
+    "panel P(outline:[\nbase:Base,\n\nrim:Rim],\n/* tail */)",
+    "panel P(outline:[\nbase:Base,\n\nrim:Rim] // end\n/* tail */)",
+    "panel 1枚目(outline:[base:Base,rim:Rim] /* memo */// end\n)",
+    "panel 1枚目(outline:[base:Base,rim:Rim] /* x\n y */// end\n)",
+    "panel P(outline:[base:Base,rim:Rim] /* one *//* two */// end\n)",
+  ])("retains a single valid declaration and exact trailing comments in %s", panel => {
+    const before = geometry + panel;
+    const comments = (text: string) => scanDslSource(text).lines.flatMap(line => line.comments.map(c => c.text));
+    expect(compileFreshCanonicalText(before).status).toBe("valid");
+    for (const selection of [undefined, { from: geometry.length, to: before.length }]) {
+      const output = format(before, selection);
+      expect(comments(output)).toEqual(comments(before));
+      expect(compileFreshCanonicalText(output).status).toBe("valid");
+      expect(format(output)).toBe(format(before));
     }
   });
 
