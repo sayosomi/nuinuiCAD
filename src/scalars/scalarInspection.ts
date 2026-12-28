@@ -323,7 +323,7 @@ export type ScalarInspectionFrame<S extends CaptureSelector = ScalarInspectionSe
 
 type ScalarFrameOwner = { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string } |
   { elementId: string; parameterKey: string } | { recipeId: string; parameterKey: string };
-type OutputFrameOwner = { statementIndex: number; statementId: string; parameterKey: string };
+type OutputFrameOwner = { statementIndex: number; statementId: string; parameterKey: string; generatedProperties?: ReadonlySet<TypedScalarExpression> };
 export type ScalarInspectionCapture<S extends CaptureSelector = ScalarInspectionSelector> = {
   beginDrawableAttempt: (elementId: string) => boolean;
   beginTransformationAttempt: (recipeId: string) => boolean;
@@ -469,9 +469,10 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
           const potentialWideChildren = node.kind === "call" ? node.args.length : node.kind === "valueMatch" ? node.arms.length : 0;
           if (potentialWideChildren > remainingNodes) { limits.onExhausted(); return undefined; }
         }
+        const outputGenerated=selector.mode==="output"&&"statementIndex" in owner&&owner.generatedProperties?.has(node)&&node.kind==="geometryProperty";
         if ((selector.ownerKind === "drawableNumeric" || selector.ownerKind==="drawableProperty") && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node) ||
-            selector.mode === "output" && !isOutputNumericInspectionNode(node)) return undefined;
+            selector.mode === "output" && !isOutputNumericInspectionNode(node) && !outputGenerated) return undefined;
         const choiceComparison = node.kind === "binary" && limits?.isLoopChoiceComparison?.(node);
         const geometryField = node.kind === "geometryProperty" && limits?.isLoopGeometryProperty?.(node);
         const indexedProperty = boundedGeneratedProperty && limits?.proveBorrowedMappedProperty?.(node);
@@ -482,7 +483,7 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
           ? { elementId: graphLine.elementId, slot: graphLine.argumentSlot } : undefined;
         const children = choiceComparison || geometryField || graphProperty ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
           indexedProperty || selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
-          boundedGeneratedRoot && node !== root ? undefined : proveGenerated, graphArgument);
+          outputGenerated ? id=>id===node.forGroupOccurrenceTemplateElementId : boundedGeneratedRoot && node !== root ? undefined : proveGenerated, graphArgument);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witnesses = choiceComparison && node.kind === "binary" ? [node.left, node.right]
