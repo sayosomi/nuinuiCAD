@@ -682,7 +682,22 @@ export const recordFieldValueSourceFor = (
     }
     return null;
   };
-  const recordValueExpression = recordValueExpressionForTarget(recordTarget);
+  // Whole-record aliases have no independent geometry producer. Resolve the
+  // owner and selected value expression together before inspecting a field.
+  // In particular a control-result alias must not retain its original
+  // reference expression while the occurrence has already moved to its owner.
+  let recordValueExpression = recordValueExpressionForTarget(recordTarget);
+  const seenOwners = new Set<object>();
+  while (recordValueExpression?.kind === "reference" &&
+    !recordValueExpression.reference.fieldProjection &&
+    recordValueExpression.reference.target) {
+    if (seenOwners.has(recordValueExpression)) {
+      recordValueExpression = null;
+      break;
+    }
+    seenOwners.add(recordValueExpression);
+    recordValueExpression = recordValueExpressionForTarget(recordValueExpression.reference.target);
+  }
   const expression = fieldExpressionFor(recordValueExpression, fieldPath);
   return { expression, recordValueExpression, fieldContextPath, fieldOccurrencePath, fieldRecordTarget, mapBinders };
 };
@@ -1061,7 +1076,7 @@ export const sourceAliasForTarget = (
     let fieldContextPath = resolvedPath;
     const fieldGeometryType=dslRequiredValueTypeOf(target.valueType);
     if (!isDslGeometryValueType(fieldGeometryType)) return undefined;
-    if (!expression && (recordValueExpression?.kind === "if" || recordValueExpression?.kind === "match" || recordValueExpression?.kind === "none")) {
+    if (!expression && (recordValueExpression?.kind === "if" || recordValueExpression?.kind === "match" || recordValueExpression?.kind === "coalesce" || recordValueExpression?.kind === "none")) {
       return lowerAliasWithPointKey({ kind: "value",
         occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, target.fieldPath ?? [target.field], fieldOccurrencePath),
         geometryType: fieldGeometryType.kind === "point" ? "point" : "line", interfaceType: fieldGeometryType.kind
