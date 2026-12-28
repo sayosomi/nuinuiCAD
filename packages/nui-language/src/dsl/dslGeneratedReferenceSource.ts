@@ -155,16 +155,33 @@ export const emptyExtractRightDiagnosticSourceFor = (authored: ParseDslResult, d
 /** Member publication identity is derived from the same parsed head and
  * generated member sequence; no runtime ID is synthesized here. All parts
  * must have one distinct real pre-projection source ID, ordinal and name. */
-export const generatedMemberCensus = (
-  statements: readonly DslStatement[], statementIds: ReadonlyMap<number, string>, headIndex: number
+type GeneratedMemberCensusInventory = {
+  indicesByHead:ReadonlyMap<number,readonly number[]>;
+  statementIdCounts:ReadonlyMap<string,number>;
+};
+const prepareGeneratedMemberCensus=(statements:readonly DslStatement[],statementIds:ReadonlyMap<number,string>):GeneratedMemberCensusInventory=>{
+  const indicesByHead=new Map<number,number[]>();
+  for(const [index,statement] of statements.entries()){
+    if(statement.kind!=="element"||!statement.extractPart)continue;
+    const head=statement.extractPart.declarationIndex,indices=indicesByHead.get(head);
+    if(indices)indices.push(index);else indicesByHead.set(head,[index]);
+  }
+  const statementIdCounts=new Map<string,number>();
+  for(const id of statementIds.values())statementIdCounts.set(id,(statementIdCounts.get(id)??0)+1);
+  return {indicesByHead,statementIdCounts};
+};
+const generatedMemberCensusFromInventory = (
+  statements: readonly DslStatement[], statementIds: ReadonlyMap<number, string>, headIndex: number,
+  indices:Iterable<number>, countsFor:(used:ReadonlySet<string>)=>ReadonlyMap<string,number>
 ) => {
   const head = statements[headIndex];
   const id = statementIds.get(headIndex);
   if (head?.kind !== "extract" || !id || !head.parts.length || new Set(head.parts.map(part => part.name)).size !== head.parts.length) return null;
   const members = new Map<number, { id: string; name: string; index: number }>();
   const usedIds = new Set([id]);
-  for (const [index, statement] of statements.entries()) {
-    if (statement.kind !== "element" || statement.extractPart?.declarationIndex !== headIndex) continue;
+  for (const index of indices) {
+    const statement=statements[index];
+    if(statement?.kind!=="element"||statement.extractPart?.declarationIndex!==headIndex)return null;
     const { declaration, partIndex } = statement.extractPart;
     const memberId = statementIds.get(index);
     if (declaration !== head.declaration || !memberId || usedIds.has(memberId) || members.has(partIndex) ||
@@ -176,10 +193,26 @@ export const generatedMemberCensus = (
   }
   // A distinct part ID cannot be a second occurrence of any unrelated
   // authored statement in this same compiler authority either.
-  const counts = new Map<string, number>();
-  for (const candidate of statementIds.values()) if (usedIds.has(candidate)) counts.set(candidate, (counts.get(candidate) ?? 0) + 1);
+  const counts=countsFor(usedIds);
   return members.size === head.parts.length && head.parts.every((part, ordinal) => members.get(ordinal)?.name === part.name) &&
     [...usedIds].every(candidate => counts.get(candidate) === 1) ? { id, members } : null;
+};
+
+export const generatedMemberCensus=(statements:readonly DslStatement[],statementIds:ReadonlyMap<number,string>,headIndex:number)=>{
+  const indices=function*(){
+    for(const [index,statement] of statements.entries())if(statement.kind==="element"&&statement.extractPart?.declarationIndex===headIndex)yield index;
+  };
+  return generatedMemberCensusFromInventory(statements,statementIds,headIndex,indices(),usedIds=>{
+    const counts=new Map<string,number>();
+    for(const id of statementIds.values())if(usedIds.has(id))counts.set(id,(counts.get(id)??0)+1);
+    return counts;
+  });
+};
+
+/** Reuse the exact same census for many heads in one immutable Source view. */
+export const createGeneratedMemberCensusLookup=(statements:readonly DslStatement[],statementIds:ReadonlyMap<number,string>)=>{
+  const inventory=prepareGeneratedMemberCensus(statements,statementIds);
+  return (headIndex:number)=>generatedMemberCensusFromInventory(statements,statementIds,headIndex,inventory.indicesByHead.get(headIndex)??[],()=>inventory.statementIdCounts);
 };
 
 /** One generated source leaf, including an occupied sibling of a withheld

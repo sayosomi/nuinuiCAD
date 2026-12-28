@@ -288,7 +288,8 @@ const selectionSubjects={
   elements:"Ordinary identities; count/selection lifetime belongs to Canvas.",
   binding:"Typed Source binding, not a Canvas physical hit.",
   canvas:"Mixed ordered ordinary/generated members, not an ordinary singleton.",
-  generated:"Exact generated occurrence and visibility token."
+  generated:"Exact generated occurrence and visibility token.",
+  range:"Exact logical container membership subject, never ordinary element selection."
 } satisfies Record<CadSelectionSubject["kind"],string>;
 const selectionMembers={ordinary:"Authored/materialized drawable identity",generated:"Occurrence path and token"} satisfies Record<CanvasSelectionMember["kind"],string>;
 const selectionModes={replace:"Unmodified short click",add:"Shift",toggle:"Ctrl/Cmd",range:"Explicit range command, not a Canvas Shift short click"} satisfies Record<CanvasSelectionMode,string>;
