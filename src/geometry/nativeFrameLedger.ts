@@ -1,6 +1,6 @@
 import type { BindingVersionGraph, ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
-import type { NativeScheduleEvent, NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
+import { parseNativeScheduleReceipt, type NativeScheduleEvent, type NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
 import { equalFinite } from "./runtimePublicationEquality";
 
 type LoopEnter = Extract<NativeScheduleEvent,{kind:"loopEnter"}>;
@@ -32,6 +32,10 @@ const carryIds=(event:Carry)=>event.values.map(value=>value.bindingId);
 export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt,graph?:BindingVersionGraph,
   generatedBinding?:(id:string)=>boolean)=>{
   if(receipt.status!=="complete")return undefined;
+  const sparseCarryOwners=new Set(input.scalarExpressionPayload?.conditionalDependencyGraph?.moduleDemand?.carryPhases.map(phase=>phase.ownerElementId));
+  const hasRetained=receipt.events.some(event=>event.kind==="retainedEventAdmit"||event.kind==="retainedEventBegin"||event.kind==="retainedEventEnd");
+  if(hasRetained&&!parseNativeScheduleReceipt(receipt,sparseCarryOwners))return undefined;
+
   const owners=new Map((input.bindingVersions?.forGroupOwners??[]).map(owner=>[owner.elementId,owner]));
   const plans=new Map((input.bindingVersions?.immutableForGroups??[]).map(plan=>[plan.ownerStatementId,plan]));
   const localDeclarations=new Map((input.scalarProgram?.statements??[]).map(row=>[row.bindingId,row]));
@@ -52,6 +56,9 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   const byId=new Map<number,Invocation>(),byRuntime=new Map<string,Invocation>();
   const latestVersions=new Map<string,Version["version"]>();
   const generatedRows:Extract<NativeScheduleEvent,{kind:"generatedRow"}>[]=[];
+  const retainedAdmissions:Extract<NativeScheduleEvent,{kind:"retainedEventAdmit"}>[]=[];
+  const retainedBegins=new Map<number,Extract<NativeScheduleEvent,{kind:"retainedEventBegin"}>>();
+
   for(const event of receipt.events){
     if(event.kind==="loopEnter"){
       if(byId.has(event.invocationId)||byRuntime.has(event.runtimeForGroupId))return undefined;
@@ -62,6 +69,8 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       continue;
     }
     if(event.kind==="generatedRow"){generatedRows.push(event);continue;}
+    if(event.kind==="retainedEventAdmit"){retainedAdmissions.push(event);continue;}
+    if(event.kind==="retainedEventBegin"){retainedBegins.set(event.tokenId,event);continue;}
     if(event.kind==="loopExit"){
       if(!event.completed)return undefined;
       continue;
@@ -102,7 +111,78 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       frame.commits.set(kind,event);
     }
   }
-  const sparseCarryOwners=new Set(input.scalarExpressionPayload?.conditionalDependencyGraph?.moduleDemand?.carryPhases.map(phase=>phase.ownerElementId));
+  // Token shape validation did not establish compiler ownership. Reconcile
+  // original event endpoint, source clock, full Module scope and producer
+  // identity against actual invocation/row evidence before accepting it.
+  if(hasRetained){
+    const elements=new Map(input.elements.map(element=>[element.id,element]));
+    const sourceOrders=new Map(input.sourceStatementIndices?.map(row=>[row.elementId,row.statementIndex])??[]);
+    for(const row of input.bindingVersions?.elementSourceOrders??[])sourceOrders.set(row.elementId,row.sourceOrder);
+    const rows=new Map(generatedRows.map(row=>[row.generatedElementId,row]));
+    const pathFor=(invocationId:number,ordinal:number)=>{
+      const enter=byId.get(invocationId)?.enter;
+      return enter?[...enter.ancestorOccurrencePath,{templateForGroupId:enter.templateForGroupId,iterationIndex:ordinal}]:undefined;
+    };
+    const prefix=(path:NonNullable<ReturnType<typeof pathFor>>,head:NonNullable<ReturnType<typeof pathFor>>)=>
+      head.every((step,index)=>step.templateForGroupId===path[index]?.templateForGroupId&&step.iterationIndex===path[index]?.iterationIndex);
+    const generatedModuleOwner=(template:string)=>{
+      let current=elements.get(template),nearest:string|undefined;
+      const seen=new Set<string>();
+      while(current?.parentGroupId&&!seen.has(current.parentGroupId)){
+        const id=current.parentGroupId;
+        seen.add(id);current=elements.get(id);
+        if(current?.type==="moduleInstance"&&!nearest)nearest=id;
+        if(current?.type==="forGroup"&&nearest)return nearest;
+      }
+      return undefined;
+    };
+    const loopOwner=(template:string)=>{
+      let current=elements.get(template);
+      const seen=new Set<string>();
+      while(current?.parentGroupId&&!seen.has(current.parentGroupId)){
+        const id=current.parentGroupId;seen.add(id);
+        current=elements.get(id);
+        if(current?.type==="forGroup")return id;
+      }
+      return undefined;
+    };
+    for(const token of retainedAdmissions){
+      const invocation=byId.get(token.invocationId),scope=rows.get(token.scope),producer=rows.get(token.producer);
+      const consumerPath=pathFor(token.invocationId,token.ordinal);
+      const scopePath=scope&&pathFor(scope.invocationId,scope.ordinal),producerPath=producer&&pathFor(producer.invocationId,producer.ordinal);
+      if(!invocation?.frames.has(token.ordinal)||!scope||!producer||!consumerPath||!scopePath||!producerPath||
+        elements.get(scope.templateElementId)?.type!=="moduleInstance"||
+        generatedModuleOwner(token.targetTemplate)!==scope.templateElementId||
+        producer.templateElementId!==token.targetTemplate||!prefix(consumerPath,scopePath)||!prefix(producerPath,scopePath))return undefined;
+      const begin=retainedBegins.get(token.tokenId),ownerLoop=loopOwner(token.targetTemplate);
+      if(!begin||!ownerLoop||byId.get(producer.invocationId)?.enter.templateForGroupId!==ownerLoop)return undefined;
+      if(begin.receipt.count!==null){
+        // Runtime minting proves actual invocation completeness, not row
+        // length. Correlate the claimed terminal cardinality to the actual
+        // prepared loop receipts in this exact scope; inactive/invalid
+        // invocations have no members to add.
+        let preparedMembers=0;
+        for(const row of byId.values())if(row.enter.templateForGroupId===ownerLoop&&prefix(row.enter.ancestorOccurrencePath,scopePath)){
+          preparedMembers+=row.enter.members.length;
+        }
+        if(!Number.isSafeInteger(preparedMembers)||preparedMembers!==begin.receipt.count)return undefined;
+      }
+
+      if(token.endpoint.kind==="bindingVersion"){
+        const version=versionRows.get(token.endpoint.versionId);
+        const owner=owners.get(invocation.enter.templateForGroupId);
+        if(!version||version.bindingId!==token.endpoint.bindingId||version.sourceOrder!==token.sourceOrder||!owner||
+          !versionsByOwner.get(owner.ownerStatementId)?.has(token.endpoint.versionId))return undefined;
+        const outcome=invocation.frames.get(token.ordinal)?.versions.get(token.endpoint.versionId);
+        if(!outcome||begin.receipt.count!==1&&outcome.status==="executed")return undefined;
+
+      }else{
+        const row=rows.get(token.endpoint.runtimeElementId);
+        if(!row||row.templateElementId!==token.endpoint.templateElementId||row.invocationId!==token.invocationId||
+          row.ordinal!==token.ordinal||sourceOrders.get(row.templateElementId)!==token.sourceOrder)return undefined;
+      }
+    }
+  }
   const generatedVersions=new Map<string,Map<string,string>>();
   for(const invocation of byId.values()){
     const template=input.elements.find(element=>element.id===invocation.enter.templateForGroupId);

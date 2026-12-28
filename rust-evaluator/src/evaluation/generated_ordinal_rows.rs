@@ -110,6 +110,20 @@ pub(crate) enum ScopedCountReceipt {
     Complete(usize),
 }
 
+/// Terminal evidence can only be minted by the actual scope count ledger.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TerminalScopedCountReceipt {
+    scope: String,
+    template: String,
+    count: Option<usize>,
+}
+impl TerminalScopedCountReceipt {
+    pub(crate) fn matches(&self, scope: &str, template: &str) -> bool {
+        self.scope == scope && self.template == template
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct InvocationReceipt {
     count: ScopedCountReceipt,
@@ -223,6 +237,23 @@ impl ScopedGeneratedExpectedCounts {
                     .insert(template, loop_template.to_owned());
             }
         }
+    }
+
+    pub(crate) fn terminal_receipt(
+        &self,
+        scope: &str,
+        template: &str,
+    ) -> Option<TerminalScopedCountReceipt> {
+        let count = match self.receipt(scope, template) {
+            ScopedCountReceipt::Complete(count) => Some(count),
+            ScopedCountReceipt::Failed => None,
+            ScopedCountReceipt::Pending => return None,
+        };
+        Some(TerminalScopedCountReceipt {
+            scope: scope.into(),
+            template: template.into(),
+            count,
+        })
     }
 
     pub(crate) fn receipt(&self, scope: &str, template: &str) -> ScopedCountReceipt {
@@ -613,6 +644,25 @@ pub(crate) fn record_scoped_generated_loop<I: IntoIterator<Item = String>>(
         parent_frame,
     );
     release_retained_sources(state, &runtime_owner, false);
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_test_receipt(
+    scope: &str,
+    template: &str,
+    count: usize,
+) -> TerminalScopedCountReceipt {
+    let mut counts = ScopedGeneratedExpectedCounts::default();
+    counts.record(
+        scope.into(),
+        "L",
+        "runtime".into(),
+        None,
+        ScopedCountReceipt::Complete(count),
+        vec![template.into()],
+        None,
+    );
+    counts.terminal_receipt(scope, template).unwrap()
 }
 
 #[cfg(test)]

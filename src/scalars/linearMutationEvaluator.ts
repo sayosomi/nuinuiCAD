@@ -51,6 +51,50 @@ export type LinearMutationEvaluation = {
   historyByVersionId: ReadonlyMap<BindingVersionId, BindingVersionRuntimeHistory>;
 };
 
+export type RetainedOrderedFrameSelection={
+  requiredBindings:ReadonlySet<BindingId>;
+  pendingBindings:ReadonlySet<BindingId>;
+  requiredControls:ReadonlySet<string>;
+  pendingControls:ReadonlySet<string>;
+  collectionCarries:ReadonlySet<string>;
+};
+export type RetainedOrderedFrameContext={
+  frame:ForGroupExecutionFrame<ScalarEvaluation>;
+  control:(owner:string)=>"then"|"else"|null|undefined;
+  settleControl:(owner:string,branch:"then"|"else"|null)=>void;
+  collectionSnapshots:ReadonlyMap<string,ScalarProgramCollectionSnapshot>;
+};
+
+/** Snapshot only the compiler-selected ordered facts. Absent controls remain
+ * explicitly pending or unavailable; collection values do not fall through
+ * to another frame. Local slots/controls are admitted once. */
+export const captureRetainedOrderedFrame=(
+  frame:ForGroupExecutionFrame<ScalarEvaluation>,selection:RetainedOrderedFrameSelection,
+  conditionalResult:(owner:string)=>"then"|"else"|null|undefined,
+  collectionSnapshots:ReadonlyMap<string,ScalarProgramCollectionSnapshot>
+):RetainedOrderedFrameContext=>{
+  const values=new Map<string,"then"|"else"|null>(),pending=new Set(selection.pendingControls);
+  for(const owner of pending)if(conditionalResult(owner)!==undefined)throw Error("Retained control already settled");
+  for(const owner of selection.requiredControls){
+    if(pending.has(owner))continue;
+    const value=conditionalResult(owner);
+    if(value===undefined)throw Error("Missing retained control");
+    values.set(owner,value);
+  }
+  const selectedCollections=new Map<string,ScalarProgramCollectionSnapshot>();
+  for(const id of selection.collectionCarries){
+    const value=collectionSnapshots.get(id);
+    if(!value)throw Error("Missing retained collection carry");
+    selectedCollections.set(id,value);
+  }
+  return {frame:frame.retain(selection.requiredBindings,selection.pendingBindings),
+    control:owner=>values.get(owner),
+    settleControl:(owner,branch)=>{
+      if(!pending.delete(owner))throw Error("Unadmitted retained control");
+      values.set(owner,branch);
+    },collectionSnapshots:selectedCollections};
+};
+
 export type IncrementalLinearMutationEvaluator = {
   setModuleDemand: (sparseBindingIds:ReadonlySet<BindingId>,demandedBindingIds:ReadonlySet<BindingId>)=>void;
   advanceTo: (
@@ -62,6 +106,7 @@ export type IncrementalLinearMutationEvaluator = {
   ) => void;
   /** Records Task 25's already-evaluated result exactly once for this owner. */
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
+  retainOrderedFrame: (frame:ForGroupExecutionFrame<ScalarEvaluation>,selection:RetainedOrderedFrameSelection)=>RetainedOrderedFrameContext;
   resolveCurrent: (bindingId: BindingId) => ScalarEvaluation;
   peekCurrent:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveCollectionValueId: (collectionValueId: string, sourceOrder: number) => string | undefined;
@@ -936,6 +981,7 @@ export const createIncrementalLinearMutationEvaluator = (
     setModuleDemand,
     advanceTo,
     registerConditionalResult,
+    retainOrderedFrame:(frame,selection)=>captureRetainedOrderedFrame(frame,selection,conditionalResultFor,activeCollectionCarrySnapshots),
     resolveCurrent,
     peekCurrent:id=>currentByBindingId.get(id),
     resolveCollectionValueId: (collectionValueId, sourceOrder) =>

@@ -60,6 +60,7 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
   const project=(receipt:NativeScheduleReceipt)=>{
     const invocations=new Map(receipt.events.flatMap(event=>event.kind==="loopEnter"?[[event.invocationId,event.runtimeForGroupId] as const]:[]));
     const groups=new Map<string,unknown[]>();
+    const retainedTokens=new Map<number,{owner:string;ordinal:number;endpoint:unknown}>();
     const push=(key:unknown,row:unknown)=>{
       const id=JSON.stringify(key),events=groups.get(id)??[];
       events.push(row);groups.set(id,events);
@@ -67,6 +68,20 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
     for(const event of receipt.events){
       if(event.kind==="moduleDemand"){
         push([event.kind,event.owner,event.ordinal,event.key],event.selection);
+        continue;
+      }
+      if(event.kind==="retainedEventAdmit"){
+        const owner=invocations.get(event.invocationId);
+        if(owner===undefined||retainedTokens.has(event.tokenId))return undefined;
+        retainedTokens.set(event.tokenId,{owner,ordinal:event.ordinal,endpoint:event.endpoint});
+        push([owner,event.ordinal,"retained",event.endpoint],{kind:event.kind,sourceOrder:event.sourceOrder,scope:event.scope,targetTemplate:event.targetTemplate,producer:event.producer});
+        continue;
+      }
+      if(event.kind==="retainedEventBegin"||event.kind==="retainedEventEnd"){
+        const token=retainedTokens.get(event.tokenId);
+        if(!token)return undefined;
+        push([token.owner,token.ordinal,"retained",token.endpoint],event.kind==="retainedEventBegin"?{kind:event.kind,receipt:event.receipt}:{kind:event.kind,completed:event.completed});
+        if(event.kind==="retainedEventEnd")retainedTokens.delete(event.tokenId);
         continue;
       }
       const owner=event.invocationId===null?null:invocations.get(event.invocationId);
@@ -100,7 +115,7 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
         push([owner,ordinal,event.kind],rest);
       }
     }
-    return groups;
+    return retainedTokens.size?undefined:groups;
   };
   const a=project(before),b=project(after);
   return !!a&&!!b&&equalFinite(a,b);

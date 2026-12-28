@@ -59,6 +59,37 @@ pub(crate) struct CollectionCarrySnapshot {
     pub(crate) error: Option<ScalarEvaluation>,
 }
 
+/// Minimal original ordered state for a scheduler-admitted retained event.
+pub(crate) struct RetainedOrderedFrameSelection<'a> {
+    pub(crate) required_bindings: &'a HashSet<String>,
+    pub(crate) pending_bindings: &'a HashSet<String>,
+    pub(crate) required_controls: &'a HashSet<String>,
+    pub(crate) pending_controls: &'a HashSet<String>,
+    pub(crate) collection_carries: &'a HashSet<String>,
+}
+pub(crate) struct RetainedOrderedFrameContext {
+    pub(crate) environment: super::ForGroupExecutionEnvironment<ScalarEvaluation>,
+    controls: HashMap<String, Option<String>>,
+    pending_controls: HashSet<String>,
+    pub(crate) collection_snapshots: HashMap<String, CollectionCarrySnapshot>,
+}
+impl RetainedOrderedFrameContext {
+    pub(crate) fn control(&self, owner: &str) -> Option<&Option<String>> {
+        self.controls.get(owner)
+    }
+    pub(crate) fn settle_control(
+        &mut self,
+        owner: &str,
+        branch: Option<String>,
+    ) -> Result<(), super::ForGroupExecutionError> {
+        if !self.pending_controls.remove(owner) {
+            return Err(super::ForGroupExecutionError::InvalidRetainedOperation);
+        }
+        self.controls.insert(owner.into(), branch);
+        Ok(())
+    }
+}
+
 pub(crate) struct ScalarMutationResolver<'a> {
     geometry_requests: super::geometry_builtin_runtime::GeometryMaterializationRequests,
     geometry_collection_generation_by_owner: HashMap<String, usize>,
@@ -1043,6 +1074,43 @@ impl<'a> ScalarMutationResolver<'a> {
     }
     pub(super) fn pop_loop_conditional_results(&mut self) {
         self.loop_conditional_results.pop();
+    }
+    pub(crate) fn retain_ordered_frame(
+        &self,
+        environment: &super::ForGroupExecutionEnvironment<ScalarEvaluation>,
+        selection: RetainedOrderedFrameSelection<'_>,
+    ) -> Result<RetainedOrderedFrameContext, super::ForGroupExecutionError> {
+        use super::ForGroupExecutionError;
+        let mut controls = HashMap::new();
+        for owner in selection.pending_controls {
+            if self.conditional_result(owner).is_some() {
+                return Err(ForGroupExecutionError::InvalidRetainedOperation);
+            }
+        }
+        for owner in selection.required_controls {
+            if selection.pending_controls.contains(owner) {
+                continue;
+            }
+            let value = self
+                .conditional_result(owner)
+                .ok_or_else(|| ForGroupExecutionError::MissingRetainedBinding(owner.clone()))?;
+            controls.insert(owner.clone(), value.clone());
+        }
+        let mut collection_snapshots = HashMap::new();
+        for id in selection.collection_carries {
+            let snapshot = self
+                .collection_carry_snapshots
+                .get(id)
+                .ok_or_else(|| ForGroupExecutionError::MissingRetainedBinding(id.clone()))?;
+            collection_snapshots.insert(id.clone(), snapshot.clone());
+        }
+        Ok(RetainedOrderedFrameContext {
+            environment: environment
+                .retain_frame(selection.required_bindings, selection.pending_bindings)?,
+            controls,
+            pending_controls: selection.pending_controls.clone(),
+            collection_snapshots,
+        })
     }
     pub(super) fn conditional_result(&self, owner_id: &str) -> Option<&Option<String>> {
         self.loop_conditional_results

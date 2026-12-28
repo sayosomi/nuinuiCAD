@@ -1,6 +1,7 @@
 //! Request-scoped schedule evidence. The ordinary geometry payload remains
 //! the runtime publication; this journal observes actual scheduler entries
 //! and exits before any output tables are serialized. No second evaluator.
+use super::generated_ordinal_rows::TerminalScopedCountReceipt;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -42,6 +43,36 @@ pub struct NativeScheduleReceipt {
     status: ReceiptStatus,
     coverage: Vec<&'static str>,
     events: Vec<ScheduleEvent>,
+}
+
+/// Authored event identity. A retained event is not a second loop or carry commit.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Hash)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum RetainedEndpoint {
+    BindingVersion {
+        version_id: String,
+        binding_id: String,
+    },
+    Element {
+        template_element_id: String,
+        runtime_element_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RetainedEventToken {
+    token_id: usize,
+    invocation_id: usize,
+    ordinal: usize,
+    endpoint: RetainedEndpoint,
+    source_order: usize,
+    scope: String,
+    target_template: String,
+    producer: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -94,6 +125,24 @@ enum ScheduleEvent {
         invocation_id: usize,
         ordinal: usize,
         version: Value,
+    },
+    RetainedEventAdmit {
+        token_id: usize,
+        invocation_id: usize,
+        ordinal: usize,
+        endpoint: RetainedEndpoint,
+        source_order: usize,
+        scope: String,
+        target_template: String,
+        producer: String,
+    },
+    RetainedEventBegin {
+        token_id: usize,
+        receipt: TerminalScopedCountReceipt,
+    },
+    RetainedEventEnd {
+        token_id: usize,
+        completed: bool,
     },
     GeometryValue {
         invocation_id: Option<usize>,
@@ -366,6 +415,10 @@ pub(crate) struct ScheduleJournal {
     open: Vec<OpenInvocation>,
     roots: std::collections::HashMap<String, usize>,
     retired: std::collections::HashSet<usize>,
+    retained_events: std::collections::HashMap<usize, RetainedEventToken>,
+    retained_endpoints: std::collections::HashSet<(usize, usize, RetainedEndpoint)>,
+    active_retained: Option<(RetainedEventToken, bool)>,
+    next_retained_token: usize,
     members: usize,
     wire_bytes: usize,
     status: ReceiptStatus,
@@ -378,6 +431,10 @@ impl ScheduleJournal {
             open: Vec::new(),
             roots: Default::default(),
             retired: Default::default(),
+            retained_events: Default::default(),
+            retained_endpoints: Default::default(),
+            active_retained: None,
+            next_retained_token: 0,
             members: 0,
             wire_bytes: 0,
             status: ReceiptStatus::Complete,
@@ -489,6 +546,21 @@ impl ScheduleJournal {
     }
 
     fn push_event(&mut self, event: ScheduleEvent) {
+        if self.active_retained.is_some()
+            && !matches!(
+                event,
+                ScheduleEvent::BindingVersion { .. }
+                    | ScheduleEvent::LocalScalar { .. }
+                    | ScheduleEvent::GeometryValue { .. }
+                    | ScheduleEvent::GeometryControl { .. }
+                    | ScheduleEvent::Transformation { .. }
+                    | ScheduleEvent::RetainedEventEnd { .. }
+            )
+        {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        }
+
         if self.status != ReceiptStatus::Complete {
             return;
         }
@@ -584,18 +656,131 @@ impl ScheduleJournal {
         });
     }
 
+    /// Called only at scheduler admission in the real original frame.
+    pub(crate) fn retain_event(
+        &mut self,
+        endpoint: RetainedEndpoint,
+        source_order: usize,
+        scope: &str,
+        target_template: &str,
+        producer: &str,
+    ) -> Option<RetainedEventToken> {
+        if self.status != ReceiptStatus::Complete {
+            return None;
+        }
+        if self.active_retained.is_some()
+            || scope.is_empty()
+            || target_template.is_empty()
+            || producer.is_empty()
+        {
+            self.status = ReceiptStatus::Incomplete;
+            return None;
+        }
+        let (Some(invocation_id), Some(ordinal)) = self.frame_context() else {
+            self.status = ReceiptStatus::Incomplete;
+            return None;
+        };
+        if !self
+            .retained_endpoints
+            .insert((invocation_id, ordinal, endpoint.clone()))
+        {
+            self.status = ReceiptStatus::Incomplete;
+            return None;
+        }
+        let token = RetainedEventToken {
+            token_id: self.next_retained_token,
+            invocation_id,
+            ordinal,
+            endpoint,
+            source_order,
+            scope: scope.into(),
+            target_template: target_template.into(),
+            producer: producer.into(),
+        };
+        self.next_retained_token += 1;
+        self.push_event(ScheduleEvent::RetainedEventAdmit {
+            token_id: token.token_id,
+            invocation_id,
+            ordinal,
+            endpoint: token.endpoint.clone(),
+            source_order,
+            scope: scope.into(),
+            target_template: target_template.into(),
+            producer: producer.into(),
+        });
+        if self.status != ReceiptStatus::Complete {
+            return None;
+        }
+        self.retained_events.insert(token.token_id, token.clone());
+        Some(token)
+    }
+
+    /// The proof is minted by ScopedGeneratedExpectedCounts, never the visible
+    /// rows or a guessed future count. Foreign or duplicate release invalidates
+    /// the evidence instead of relabelling an ordinary live-frame event.
+    pub(crate) fn begin_retained_event(
+        &mut self,
+        token: &RetainedEventToken,
+        receipt: &TerminalScopedCountReceipt,
+    ) -> bool {
+        if self.status != ReceiptStatus::Complete {
+            return false;
+        }
+        if self.active_retained.is_some()
+            || self.retained_events.get(&token.token_id) != Some(token)
+            || !receipt.matches(&token.scope, &token.target_template)
+        {
+            self.status = ReceiptStatus::Incomplete;
+            return false;
+        }
+        self.retained_events.remove(&token.token_id);
+        self.push_event(ScheduleEvent::RetainedEventBegin {
+            token_id: token.token_id,
+            receipt: receipt.clone(),
+        });
+        if self.status != ReceiptStatus::Complete {
+            return false;
+        }
+        self.active_retained = Some((token.clone(), false));
+        true
+    }
+
+    pub(crate) fn end_retained_event(&mut self, token: &RetainedEventToken, completed: bool) {
+        let Some((active, version_observed)) = self.active_retained.take() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        if &active != token
+            || matches!(token.endpoint, RetainedEndpoint::BindingVersion { .. })
+                && !version_observed
+        {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        }
+        self.push_event(ScheduleEvent::RetainedEventEnd {
+            token_id: token.token_id,
+            completed,
+        });
+    }
+
     pub(crate) fn binding_version(&mut self, version: Value) {
         if self.status != ReceiptStatus::Complete {
             return;
         }
-        let Some((invocation_id, ordinal)) = self
-            .open
-            .last()
-            .and_then(|open| open.active.map(|ordinal| (open.id, ordinal)))
-        else {
+        let (Some(invocation_id), Some(ordinal)) = self.frame_context() else {
             self.status = ReceiptStatus::Incomplete;
             return;
         };
+        if let Some((token, observed)) = self.active_retained.as_mut() {
+            if *observed
+                || !matches!(&token.endpoint,RetainedEndpoint::BindingVersion{version_id,binding_id}
+                if version["versionId"].as_str()==Some(version_id.as_str()) && version["bindingId"].as_str()==Some(binding_id.as_str()))
+            {
+                self.status = ReceiptStatus::Incomplete;
+                return;
+            }
+            *observed = true;
+        }
         self.push_event(ScheduleEvent::BindingVersion {
             invocation_id,
             ordinal,
@@ -604,6 +789,9 @@ impl ScheduleJournal {
     }
 
     fn frame_context(&self) -> (Option<usize>, Option<usize>) {
+        if let Some((token, _)) = self.active_retained.as_ref() {
+            return (Some(token.invocation_id), Some(token.ordinal));
+        }
         self.open
             .last()
             .map_or((None, None), |open| (Some(open.id), open.active))
@@ -813,7 +1001,8 @@ impl ScheduleJournal {
                 GeometryValue { invocation_id, .. }
                 | GeometryControl { invocation_id, .. }
                 | Transformation { invocation_id, .. } => invocation_id.as_mut(),
-                ModuleDemand { .. } => None,
+                RetainedEventAdmit { invocation_id, .. } => Some(invocation_id),
+                RetainedEventBegin { .. } | RetainedEventEnd { .. } | ModuleDemand { .. } => None,
             };
             if let Some(id) = slot {
                 *id = positions[id];
@@ -827,11 +1016,22 @@ impl ScheduleJournal {
     }
 
     pub(crate) fn finish(mut self) -> NativeScheduleReceipt {
-        if self.status == ReceiptStatus::Complete && !self.open.is_empty() {
+        if self.status == ReceiptStatus::Complete
+            && (!self.open.is_empty()
+                || !self.retained_events.is_empty()
+                || self.active_retained.is_some())
+        {
             self.status = ReceiptStatus::Incomplete;
         }
         if self.status == ReceiptStatus::Complete && !self.retired.is_empty() {
-            self.compact_attempts();
+            // A retired attempt could have admitted or resumed a retained
+            // token outside its physical interval. Do not compact a mixed
+            // journal until the scheduler retires the corresponding token.
+            if self.retained_endpoints.is_empty() {
+                self.compact_attempts();
+            } else {
+                self.status = ReceiptStatus::Incomplete;
+            }
         }
         NativeScheduleReceipt {
             schema_version: 1,
@@ -933,5 +1133,134 @@ mod tests {
         let receipt = journal.finish();
         assert_eq!(receipt.status, ReceiptStatus::Overflow);
         assert!(receipt.events.is_empty());
+    }
+    fn retained_fixture() -> (ScheduleJournal, RetainedEventToken, usize) {
+        let prepared = PreparedForGroupIterations {
+            member_reads: vec![],
+            range_bounds: Some([0.0, 0.0, 1.0]),
+            iteration_values: vec![0.0],
+            iteration_value_overrides: vec![None],
+            geometry_members: PreparedGeometryMembers::Ordinary(vec![None]),
+        };
+        let mut journal = ScheduleJournal::new();
+        let outer = journal
+            .enter_loop(&json!({"id":"R"}), &json!({"id":"R"}), &[], "i", &prepared)
+            .unwrap();
+        journal.begin_iteration(0);
+        let row = |template: &str,
+                   runtime: &str,
+                   owner: &str,
+                   path: Vec<ForGroupGeneratedOccurrenceStep>| {
+            super::super::types::ForGroupGeneratedRow {
+                for_group_id: owner.into(),
+                template_element_id: template.into(),
+                generated_element_id: runtime.into(),
+                iteration_index: 0,
+                occurrence_path: path,
+                variable_name: "i".into(),
+                variable_value: 0.0,
+                element_name: template.into(),
+                element_type: "freePoint".into(),
+            }
+        };
+        let outer_path = vec![ForGroupGeneratedOccurrenceStep {
+            template_for_group_id: "R".into(),
+            iteration_index: 0,
+        }];
+        journal.generated_row(&row("M", "M:0", "R", outer_path.clone()));
+        let inner = journal
+            .enter_loop(
+                &json!({"id":"L"}),
+                &json!({"id":"L:0"}),
+                &outer_path,
+                "j",
+                &prepared,
+            )
+            .unwrap();
+        journal.begin_iteration(0);
+        let mut inner_path = outer_path;
+        inner_path.push(ForGroupGeneratedOccurrenceStep {
+            template_for_group_id: "L".into(),
+            iteration_index: 0,
+        });
+        journal.generated_row(&row("P", "P:0", "L:0", inner_path));
+        let token = journal
+            .retain_event(
+                RetainedEndpoint::BindingVersion {
+                    version_id: "v".into(),
+                    binding_id: "N".into(),
+                },
+                4,
+                "M:0",
+                "P",
+                "P:0",
+            )
+            .unwrap();
+        journal.end_iteration(true);
+        journal.exit_loop(Some(inner), true);
+        (journal, token, outer)
+    }
+    fn retained_version() -> Value {
+        json!({"versionId":"v","statementId":"statement","bindingId":"N","status":"executed","evaluation":{"status":"ok","type":{"kind":"number"},"value":{"kind":"number","value":12}}})
+    }
+
+    #[test]
+    fn retained_event_journals_original_closed_frame_after_actual_terminal_receipt() {
+        let (mut journal, token, outer) = retained_fixture();
+        let receipt = super::super::generated_ordinal_rows::terminal_test_receipt("M:0", "P", 1);
+        assert!(journal.begin_retained_event(&token, &receipt));
+        journal.binding_version(retained_version());
+        journal.end_retained_event(&token, true);
+        journal.end_iteration(true);
+        journal.exit_loop(Some(outer), true);
+        let result = journal.finish();
+        assert_eq!(result.status, ReceiptStatus::Complete);
+        assert!(
+            matches!(result.events.iter().find(|event|matches!(event,ScheduleEvent::BindingVersion{..})),
+            Some(ScheduleEvent::BindingVersion{invocation_id,ordinal,..}) if *invocation_id==token.invocation_id && *ordinal==token.ordinal)
+        );
+    }
+
+    #[test]
+    fn retained_event_rejects_foreign_duplicate_and_incomplete_release() {
+        for invalid in [
+            "foreign",
+            "duplicate",
+            "unfinished",
+            "wrong-version",
+            "structural",
+        ] {
+            let (mut journal, token, outer) = retained_fixture();
+            let receipt = super::super::generated_ordinal_rows::terminal_test_receipt(
+                if invalid == "foreign" { "other" } else { "M:0" },
+                "P",
+                1,
+            );
+            if invalid == "foreign" {
+                assert!(!journal.begin_retained_event(&token, &receipt));
+            } else {
+                assert!(journal.begin_retained_event(&token, &receipt));
+                if invalid == "wrong-version" {
+                    let mut version = retained_version();
+                    version["versionId"] = json!("foreign");
+                    journal.binding_version(version);
+                } else if invalid == "structural" {
+                    journal.end_iteration(true);
+                } else {
+                    journal.binding_version(retained_version());
+                    if invalid == "duplicate" {
+                        journal.end_retained_event(&token, true);
+                        assert!(!journal.begin_retained_event(&token, &receipt));
+                    }
+                }
+            }
+            journal.end_iteration(true);
+            journal.exit_loop(Some(outer), true);
+            assert_eq!(
+                journal.finish().status,
+                ReceiptStatus::Incomplete,
+                "{invalid}"
+            );
+        }
     }
 }

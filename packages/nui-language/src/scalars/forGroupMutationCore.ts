@@ -40,6 +40,7 @@ export type ForGroupExecutionFrame<T> = {
   readonly iterationValue: number;
   read: (bindingId: string) => T | number | undefined;
   visibleBindings: () => ReadonlyMap<string, T | number>;
+  retain: (required:ReadonlySet<string>,pending:ReadonlySet<string>)=>ForGroupExecutionFrame<T>;
   declareLocal: (bindingId: string, value: T) => void;
   commit: (bindingId: string, value: T) => void;
 };
@@ -149,19 +150,21 @@ export const createForGroupExecutionEnvironment = <T>(initialSlots: LoopExecutio
         locals: new Map()
       };
       frames.push(active);
+      const makeFrame=():ForGroupExecutionFrame<T>=>{
+        const frame:ForGroupExecutionFrame<T> = {
+          loopScopeId:active.loopScopeId,iterationBindingId:active.iterationBindingId,
+          iterationIndex:active.iterationIndex,iterationValue:active.iterationValue,
+          read,visibleBindings,declareLocal,commit,
+          retain:(required,pending)=>{
+            if(frames.at(-1)!==active)throw new ForGroupExecutionError("Retained frame is not the actual active invocation");
+            return retainForGroupExecutionFrame(frame,new Set([...required,...frames.map(frame=>frame.iterationBindingId)]),pending);
+          }
+        };
+        return frame;
+      };
       try {
         for (const statement of plan.generatedStatements) {
-          const frame: ForGroupExecutionFrame<T> = {
-            loopScopeId: active.loopScopeId,
-            iterationBindingId: active.iterationBindingId,
-            iterationIndex: active.iterationIndex,
-            iterationValue: active.iterationValue,
-            read,
-            visibleBindings,
-            declareLocal,
-            commit
-          };
-          const outcome = executeStatement(frame, {
+          const outcome = executeStatement(makeFrame(), {
             loopScopeId: active.loopScopeId,
             iterationBindingId: active.iterationBindingId,
             iterationIndex: active.iterationIndex,
@@ -170,16 +173,7 @@ export const createForGroupExecutionEnvironment = <T>(initialSlots: LoopExecutio
           });
           if (outcome === "stopped") return "stopped";
         }
-        const completion = plan.onIterationComplete?.({
-          loopScopeId: active.loopScopeId,
-          iterationBindingId: active.iterationBindingId,
-          iterationIndex: active.iterationIndex,
-          iterationValue: active.iterationValue,
-          read,
-          visibleBindings,
-          declareLocal,
-          commit
-        }, {
+        const completion = plan.onIterationComplete?.(makeFrame(), {
           loopScopeId: active.loopScopeId,
           iterationBindingId: active.iterationBindingId,
           iterationIndex: active.iterationIndex,
@@ -196,4 +190,33 @@ export const createForGroupExecutionEnvironment = <T>(initialSlots: LoopExecutio
   };
 
   return { run, read, seed, finalValues: () => new Map(outerSlots) };
+};
+
+/** Detached lexical owner for only the scheduler-admitted immutable local
+ * events. Missing values are never read from a newer active loop. Retained
+ * locals are writable once; carry commits/re-entry belong to the original
+ * ordinary scheduler and are not possible through this capability. */
+const retainForGroupExecutionFrame=<T>(
+  frame:ForGroupExecutionFrame<T>,required:ReadonlySet<string>,pending:ReadonlySet<string>
+):ForGroupExecutionFrame<T>=>{
+  const slots=new Map<string,T|number>();
+  const deferred=new Set(pending);
+  const {loopScopeId,iterationBindingId,iterationIndex,iterationValue}=frame;
+  for(const id of pending)if(frame.read(id)!==undefined)throw new ForGroupExecutionError(`Retained local ${id} already exists`);
+  for(const id of new Set([...required,iterationBindingId])){
+    if(deferred.has(id))continue;
+    const value=frame.read(id);
+    if(value===undefined)throw new ForGroupExecutionError(`Missing retained binding ${id}`);
+    slots.set(id,value);
+  }
+  return {loopScopeId,iterationBindingId,iterationIndex,iterationValue,
+    read:id=>slots.get(id),
+    visibleBindings:()=>new Map(slots),
+    retain:()=>{throw new ForGroupExecutionError("Cannot retain a detached frame again");},
+    declareLocal:(id,value)=>{
+      if(!deferred.delete(id)||slots.has(id))throw new ForGroupExecutionError(`Unadmitted retained local ${id}`);
+      slots.set(id,value);
+    },
+    commit:()=>{throw new ForGroupExecutionError("Cannot commit a carry from a retained frame");}
+  };
 };
