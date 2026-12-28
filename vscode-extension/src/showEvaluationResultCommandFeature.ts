@@ -1,3 +1,4 @@
+import { evaluateOutputNumericInspection } from "../../src/output/outputCore";
 import {calculationOnlyInspectionEndpoint,calculationOnlyQueryEndpointFor} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
@@ -11,6 +12,7 @@ import {
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslSelectedLegacyNumericEvaluationResult,
   queryDslTransformationNumericEvaluationResult,
+  queryDslOutputNumericEvaluationResult,
   queryDslEvaluationResult,
   queryDslGraphExampleEvaluationResult,
   queryDslGraphPublicValueEvaluationResult,
@@ -575,14 +577,16 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const ordinaryOperand = graph ? null : queryDslOrdinaryConstructionOperandEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset ?? ordinaryOperand?.offset;
     const local = graph ? null : queryDslLocalRangeInspectionSite(semantic, caret);
+    const output = graph ? null : queryDslOutputNumericEvaluationResult(semantic,caret);
     const moduleSites = selectedRoot ? queryDslSavedModuleRangeConstInstances(semantic, selectedRoot.artifact, caret)
-      : graph || local ? null : queryDslLocalModuleRangeConstInstances(semantic, caret);
+      : graph || local || output ? null : queryDslLocalModuleRangeConstInstances(semantic, caret);
     const batch = moduleSites && parseModuleLoopInspectionBatchSelector({
       kind:"module-instances", instances:moduleSites.map(localLoopInspectionSelectorFor)
     }) || undefined;
     const publicationTarget = graph && !selectedRoot ? queryDslGraphExampleEvaluationResult(semantic, caret) ?? queryDslGraphPublicValueEvaluationResult(semantic, caret) : null;
     const higherPriorityTarget = publicationTarget ? {kind: "graphPublication" as const, value: publicationTarget}
       : local ? { kind: "localRange" as const, value: local }
+      : output ? {kind:"outputNumeric" as const,value:output}
       : batch ? {kind:"moduleLoopBatch" as const, expression:moduleSites![0]!.expression}
       : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
@@ -617,9 +621,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
     const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" &&
-      target.kind !== "drawableLegacyNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
+      target.kind !== "drawableLegacyNumeric" && target.kind !== "outputNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
     const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
-      target.kind === "generatedLegacyRange" ? undefined : target.value.selector;
+      target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
     const calculationOnlyQueryEndpointId=target.kind==="graphPublication"
       ? undefined
@@ -772,6 +776,16 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, undefined, { includeLength: true });
       const selected = rows?.[0];
       return selected ? setResults([successRowForSelectedInspection(selected, evaluated.evaluation, locale)]) : setReason(text.noValue);
+    }
+    if (target.kind === "outputNumeric") {
+      try {
+        const result = evaluateOutputNumericInspection(semantic,target.value,evaluated.evaluation);
+        if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
+        const selected = readDslScalarInspectionRows(semantic,target.value,result)?.[0];
+        return selected ? setResults([successRowFor(selected.value,{expression:selected.expression})]) : setReason(text.noValue);
+      } catch {
+        return selectionIsCurrent() && proofIsCurrent(proof) ? setReason(text.noValue) : close();
+      }
     }
     if (target.kind === "transformationNumeric") {
       const selected = readDslTransformationNumericInspection(semantic, target.value, evaluated.evaluation.inspectionResult);

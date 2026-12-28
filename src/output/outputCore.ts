@@ -5,8 +5,10 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, parseDslAuthoredGeometryOperandReference,
   runtimeDescendantIds, runtimeAncestors, selectGeometrySetTemplates, selectGeometrySetOccurrences,
-  printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity
+  printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity,
+  currentOutputNumericInspection, type DslOutputNumericEvaluationResultTarget
 } from "@nuinuicad/nui-language";
+import { createScalarInspectionCapture, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
 import { generatedOccurrenceRowFor, resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
 import type { ScalarEvaluation,LayoutPlacementTarget,GeometrySetTemplateSelection } from "@nuinuicad/nui-language";
@@ -1085,6 +1087,98 @@ const statementIndexById = (compiledDocument: LastGoodDslDocument) => new Map([
 
 const scalarError = (message: string): ScalarEvaluation => ({ status: "error", type: { kind: "number" }, issueCode: message });
 
+/** One typed producer for normal output planning and explicit Source inspection. */
+const evaluateTypedOutputNumeric = (
+  root: Parameters<typeof evaluateTypedExpression>[0],
+  compiledDocument: LastGoodDslDocument, evaluation: EvaluationResult,
+  observer?: Pick<ScalarInspectionFrame, "observe">
+): ScalarEvaluation => {
+  // Ordinary output retains its existing geometry context. The explicit
+  // direct-property lane needs only published geometry; do not enumerate
+  // all elements just to observe one selected arithmetic expression.
+  let elementsById = observer ? undefined : new Map(compiledDocument.document.elements.map(element => [element.id, element]));
+  const elementMap = () => elementsById ??= new Map(compiledDocument.document.elements.map(element => [element.id, element]));
+  const geometryFor = () => ({
+    computedGeometry: evaluation.computedGeometry,
+    baseTransformationGeometry: evaluation.preMutationGeometry,
+    transformationStageGeometry: evaluation.transformationStageGeometry,
+    elementsById: elementMap(),
+    forGroupGeneratedRows: evaluation.forGroupGeneratedRows,
+    activities: new Map()
+  });
+  const geometry = observer ? undefined : geometryFor();
+  const environment: ScalarEvaluationEnvironment = {
+    ...(observer ? {onExpressionEvaluated:observer.observe} : {}),
+    lookupBinding: (bindingId) => evaluation.computedScalarBindings?.get(bindingId) ?? scalarError(`missing scalar binding ${bindingId}`),
+    lookupGeometryProperty: (reference) => {
+      const resolveIndex = (index: Parameters<typeof evaluateTypedExpression>[0]) =>
+        evaluateTypedExpression(index, environment);
+      const templateId = reference.forGroupOccurrenceTemplateElementId;
+      const field = reference.property === "style.width" ? "widthPx" :
+        reference.property === "style.fillOpacity" ? "fillOpacity" : undefined;
+      if (field && reference.type?.kind === "number" && reference.targetSourceOrder !== null) {
+        // The evaluation has already applied the Style cascade. Numeric
+        // output inputs read that exact published drawable, not its shape.
+        const id = templateId
+          ? generatedOccurrenceRowFor(geometry ?? geometryFor(), templateId, reference.forGroupOccurrenceIndex ?? null,
+            Number.POSITIVE_INFINITY, resolveIndex)?.generatedElementId
+          : reference.elementId;
+        const result = id && evaluation.computedGeometry.has(id) && evaluation.effectiveEnabledElementIds?.has(id) !== false
+          ? effectiveDrawingModifierResolutionsFromResult(evaluation).get(id)?.[field].value
+          : undefined;
+        return typeof result === "number" && Number.isFinite(result)
+          ? {status: "ok", type: {kind: "number"}, value: {kind: "number", value: result}}
+          : scalarError("effective Style property is unavailable");
+      }
+      if (templateId) {
+        return resolveDocumentGeometryProperty(geometry ?? geometryFor(), reference, Number.POSITIVE_INFINITY, undefined, resolveIndex);
+      }
+      if (!reference.elementId || reference.targetSourceOrder === null) return scalarError("geometry property is unavailable");
+      const result = computedReferencePathValue(evaluation.computedGeometry.get(reference.elementId), reference.property);
+      return typeof result === "number" && Number.isFinite(result)
+        ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value: result } }
+        : scalarError("geometry property is unavailable");
+    },
+    lookupGeometryTarget: (target) => {
+      const geometry = evaluation.computedGeometry.get(target.statementId);
+      if (!geometry) return undefined;
+      if (!target.pointKey) return geometry;
+      return resolveDerivedPoint(
+        geometry,
+        target.pointKey,
+        elementMap()
+      ) ?? undefined;
+    }
+  };
+  return evaluateTypedExpression(root, environment);
+};
+
+/** The caller supplies the exact current canonical evaluation. This function
+ * neither evaluates the document nor constructs an output plan. */
+export const evaluateOutputNumericInspection = (
+  compiledDocument: LastGoodDslDocument, target: DslOutputNumericEvaluationResultTarget,
+  evaluation: EvaluationResult
+) => {
+  const slot = currentOutputNumericInspection(compiledDocument,target);
+  if (!slot || evaluation.errors.length || evaluation.geometryValueErrors?.length) return undefined;
+  const selector = target.selector;
+  const capture = createScalarInspectionCapture(selector, {
+    get: id => {
+      const location = compiledDocument.statementMap.byElementId.get(id);
+      const element = location && compiledDocument.sourceElementsByStatementIndex.get(location.statementIndex);
+      return element?.id === id ? element : undefined;
+    }
+  });
+  if (!capture.beginOutputAttempt?.(selector.statementIndex,selector.statementId)) return undefined;
+  const frame = capture.frame({statementIndex:selector.statementIndex,statementId:selector.statementId,
+    parameterKey:selector.parameterKey},slot.root);
+  if (!frame) return undefined;
+  const scalar = evaluateTypedOutputNumeric(slot.root,compiledDocument,evaluation,frame);
+  capture.accept(frame,scalar.status === "ok" && scalar.type.kind === "number" &&
+    scalar.value.kind === "number" && Number.isFinite(scalar.value.value));
+  return capture.result(scalar);
+};
+
 const resolveNumeric = ({
   value,
   occurrence,
@@ -1099,58 +1193,7 @@ const resolveNumeric = ({
   if (typeof value === "number") return finite(value, occurrence);
   const binding = compiledDocument.numericBindings?.get(occurrence);
   if (binding?.typedExpression) {
-    const elementsById = new Map(compiledDocument.document.elements.map(element => [element.id, element]));
-    const geometry = {
-      computedGeometry: evaluation.computedGeometry,
-      baseTransformationGeometry: evaluation.preMutationGeometry,
-      transformationStageGeometry: evaluation.transformationStageGeometry,
-      elementsById,
-      forGroupGeneratedRows: evaluation.forGroupGeneratedRows,
-      activities: new Map()
-    };
-    const environment: ScalarEvaluationEnvironment = {
-      lookupBinding: (bindingId) => evaluation.computedScalarBindings?.get(bindingId) ?? scalarError(`missing scalar binding ${bindingId}`),
-      lookupGeometryProperty: (reference) => {
-        const resolveIndex = (index: Parameters<typeof evaluateTypedExpression>[0]) =>
-          evaluateTypedExpression(index, environment);
-        const templateId = reference.forGroupOccurrenceTemplateElementId;
-        const field = reference.property === "style.width" ? "widthPx" :
-          reference.property === "style.fillOpacity" ? "fillOpacity" : undefined;
-        if (field && reference.type?.kind === "number" && reference.targetSourceOrder !== null) {
-          // The evaluation has already applied the Style cascade. Numeric
-          // output inputs read that exact published drawable, not its shape.
-          const id = templateId
-            ? generatedOccurrenceRowFor(geometry, templateId, reference.forGroupOccurrenceIndex ?? null,
-              Number.POSITIVE_INFINITY, resolveIndex)?.generatedElementId
-            : reference.elementId;
-          const result = id && evaluation.computedGeometry.has(id) && evaluation.effectiveEnabledElementIds?.has(id) !== false
-            ? effectiveDrawingModifierResolutionsFromResult(evaluation).get(id)?.[field].value
-            : undefined;
-          return typeof result === "number" && Number.isFinite(result)
-            ? {status: "ok", type: {kind: "number"}, value: {kind: "number", value: result}}
-            : scalarError("effective Style property is unavailable");
-        }
-        if (templateId) {
-          return resolveDocumentGeometryProperty(geometry, reference, Number.POSITIVE_INFINITY, undefined, resolveIndex);
-        }
-        if (!reference.elementId || reference.targetSourceOrder === null) return scalarError("geometry property is unavailable");
-        const result = computedReferencePathValue(evaluation.computedGeometry.get(reference.elementId), reference.property);
-        return typeof result === "number" && Number.isFinite(result)
-          ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value: result } }
-          : scalarError("geometry property is unavailable");
-      },
-      lookupGeometryTarget: (target) => {
-        const geometry = evaluation.computedGeometry.get(target.statementId);
-        if (!geometry) return undefined;
-        if (!target.pointKey) return geometry;
-        return resolveDerivedPoint(
-          geometry,
-          target.pointKey,
-          elementsById
-        ) ?? undefined;
-      }
-    };
-    const scalar = evaluateTypedExpression(binding.typedExpression, environment);
+    const scalar = evaluateTypedOutputNumeric(binding.typedExpression, compiledDocument, evaluation);
     if (scalar.status !== "ok" || scalar.value.kind !== "number") throw new OutputPlanError(`Cannot resolve ${occurrence}.`);
     return finite(scalar.value.value, occurrence);
   }
