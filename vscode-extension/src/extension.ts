@@ -1,3 +1,4 @@
+import {nativeShowQuickPick} from "./nativeQuickInput";
 import { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
 import { readBundledPrintCalibrationSource } from "./printCalibrationSource";
 import { createCanvasCustomEditorLifecycle, revealExistingCanvas } from "./canvasCustomEditorLifecycle";
@@ -5324,6 +5325,18 @@ export const activate = (
         }
         pending.selection = proof;
         completeCanvasDefinitionShortcut();
+        return;
+      }
+      if(message.type==="canvasBelongingRangeChoiceRequest"){
+        const current=()=>session.surfaceKind==="canvas"&&sessions.get(session.documentUri,"canvas")===session&&
+          isOpenDocument(session.document)&&session.document.version===message.documentVersion;
+        if(!current()||!Number.isSafeInteger(message.requestId)||message.items.length<2||
+          new Set(message.items.map(item=>item.key)).size!==message.items.length)return;
+        const selected=await nativeShowQuickPick(message.items.map(item=>({...item})),{
+          placeHolder:extensionDisplayLanguage().startsWith("ja")?"所属範囲を選択":"Select belonging range"
+        });
+        if(current())void session.panel.webview.postMessage({type:"canvasBelongingRangeChoiceResult",
+          requestId:message.requestId,documentVersion:message.documentVersion,key:selected?.key??null} satisfies ExtensionToVscodeMessage);
         return;
       }
       if (message.type === "canvasObservationPublication") {
