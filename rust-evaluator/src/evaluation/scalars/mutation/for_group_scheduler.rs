@@ -1532,7 +1532,7 @@ impl ScalarMutationResolver<'_> {
                             statement: &statement,
                             ..context.clone()
                         };
-                        let trace_start = state.condition_evaluation_traces.len();
+                        let trace_start = state.condition_evaluation_traces.revision();
                         let outcome = execute_statement(
                             self,
                             environment,
@@ -1552,10 +1552,9 @@ impl ScalarMutationResolver<'_> {
                                 .active_frame_geometry_ids
                                 .get(template_element_id)
                                 .and_then(|id| {
-                                    crate::evaluation::module_demand::ordinary_condition_receipt(
-                                        &state.condition_evaluation_traces[trace_start..],
-                                        id,
-                                    )
+                                    state
+                                        .condition_evaluation_traces
+                                        .branch_since(id, trace_start)
                                 })
                             {
                                 selections.insert(template_element_id.clone(), branch);
@@ -1787,7 +1786,7 @@ impl ScalarMutationResolver<'_> {
             }
             let at_exit = matches!(context.statement, ForGroupExecutionStatement::Exit { .. });
             let statement = context.statement;
-            let trace_start = state.condition_evaluation_traces.len();
+            let trace_start = state.condition_evaluation_traces.revision();
             let outcome =
                 execute_statement(self, environment, context, ordinary_frame.as_ref(), state);
             if let ForGroupExecutionStatement::Element {
@@ -1799,10 +1798,9 @@ impl ScalarMutationResolver<'_> {
                     .active_frame_geometry_ids
                     .get(template_element_id)
                     .and_then(|id| {
-                        crate::evaluation::module_demand::ordinary_condition_receipt(
-                            &state.condition_evaluation_traces[trace_start..],
-                            id,
-                        )
+                        state
+                            .condition_evaluation_traces
+                            .branch_since(id, trace_start)
                     })
                 {
                     selections.insert(template_element_id.clone(), branch);

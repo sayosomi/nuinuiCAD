@@ -577,7 +577,7 @@ pub(crate) struct EvaluationState {
     pub(crate) generated_occurrence_input_inspection:
         Option<super::generated_occurrence_input_inspection::GeneratedOccurrenceInputInspection>,
     pub(crate) geometry_mutation_executions: Vec<GeometryMutationExecution>,
-    pub(crate) condition_evaluation_traces: Vec<Value>,
+    pub(crate) condition_evaluation_traces: super::control_boolean_runtime::ConditionReceipts,
     pub(crate) instance_base_geometry: HashMap<ElementId, Vec<Value>>,
     pub(crate) errors: Vec<DependencyError>,
     pub(crate) geometry_value_errors: Vec<GeometryValueEvaluationError>,

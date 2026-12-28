@@ -350,6 +350,7 @@ export const evaluateElements = (
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   const runtimeElementsById = new Map(elementsById);
   const runtimeElements = [...evaluatedElements];
+  const generatedRuntimeIndexes = moduleDemand && new Map<ElementId,number>();
   let drawingModifierRuntime = effectiveDrawingModifierRuntimeById(
     elements,
     options.drawingModifiers
@@ -2864,10 +2865,11 @@ export const evaluateElements = (
   const pushGeneratedVisibilityState = (
     generatedElement: CadElement,
     templateElement: CadElement,
-    forGroupElement: CadElement
+    forGroupElement: CadElement,
+    firstAdmission:boolean
   ) => {
     const drawableScope=!moduleDemand?.isSparseTemplate(templateElement.id);
-    if (drawableScope&&(orderedVisibleEntries.size || orderedEnabledEntries.size)) {
+    if (firstAdmission&&drawableScope&&(orderedVisibleEntries.size || orderedEnabledEntries.size)) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
@@ -2879,6 +2881,18 @@ export const evaluateElements = (
     if (baseEffectiveEnabledIds.has(templateElement.id)) {
       effectiveEnabledIds.add(generatedElement.id);
     }
+  };
+
+  // Demand replay re-enters the live generated container, but its
+  // exact occurrence remains a single runtime metadata admission.
+  const admitGeneratedRuntimeElement = (generatedElement:CadElement,templateElement:CadElement|undefined,forGroupElement:CadElement) => {
+    const index=generatedRuntimeIndexes?.get(generatedElement.id);
+    if(index===undefined){
+      generatedRuntimeIndexes?.set(generatedElement.id,runtimeElements.length);
+      runtimeElements.push(generatedElement);
+    }else runtimeElements[index]=generatedElement;
+    runtimeElementsById.set(generatedElement.id,generatedElement);
+    if(templateElement)pushGeneratedVisibilityState(generatedElement,templateElement,forGroupElement,index===undefined);
   };
 
   const attributeGeneratedControlErrors = (start: number, element: CadElement, templateId: ElementId) => {
@@ -4533,9 +4547,7 @@ export const evaluateElements = (
           if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
-          if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
-          runtimeElementsById.set(generatedElement.id, generatedElement);
-          pushGeneratedVisibilityState(generatedElement, templateElement, element);
+          admitGeneratedRuntimeElement(generatedElement,templateElement,element);
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
             const errorStart = errors.length;
             const previousTrace = conditionEvaluationTraces.get(generatedElement.id);
@@ -4672,11 +4684,7 @@ export const evaluateElements = (
               const templateElement = elementsById.get(templateElementId);
               if(moduleDemand?.nestedFrameReceipts(templateElementId,occurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
                 expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))continue;
-              if(!moduleDemand?.isSparseTemplate(templateElementId)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
-              runtimeElementsById.set(generatedElement.id, generatedElement);
-              if (templateElement) {
-                pushGeneratedVisibilityState(generatedElement, templateElement, element);
-              }
+              admitGeneratedRuntimeElement(generatedElement,templateElement,element);
               const errorStart = errors.length;
               const previousTrace = conditionEvaluationTraces.get(generatedElement.id);
               evaluateGeneratedDrawable(

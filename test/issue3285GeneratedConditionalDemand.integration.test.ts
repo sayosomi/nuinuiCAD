@@ -5,6 +5,7 @@ import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,docume
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 import {prepareRustEvaluation} from "../src/geometry/rustEvaluationRunner";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
+import {forGroupGeneratedElementId} from "../src/geometry/forGroupExpansion";
 import {createRustStdioParityClient} from "./evaluationParitySupport";
 import {RustEvaluationProcess} from "../src/node/rustEvaluationProcess";
 import {inspectRuntimePublication} from "../src/geometry/runtimePublicationEvidence";
@@ -256,4 +257,48 @@ it.each(["unconditional","explicit","inline"] as const)("ordinary intermediary n
   expect(out.computedGeometry.filter(row=>row.name?.endsWith("Guide")).map(row=>row.kind==="point"&&row.x)).toEqual(mode==="unconditional"?[10,20,11,21,12,22]:mode==="explicit"?[10,11,12,22]:[12,22]);
   expect(out.computedGeometry.filter(row=>row.name?.endsWith("Poison"))).toEqual([]);
  }
+});
+
+it.each([false,true])("nested ordinary carry demand replay admits each container exactly once (condition=%s)",async conditional=>{
+ const compiled=await compile([
+  "module M(x:number){","const P:number=x","export {P}","}",
+  "for j in range(min:0,max:1,step:1){",
+  "for i in range(min:0,max:1,step:1) carry sum:number=0 {",
+  "const instance I=M(x:i+j*10)","const A:number=I.P",
+  ...(conditional?["if(i>0){","point Reader=coordinate(x:A+sum,y:0)","} else {","point Other=coordinate(x:A+sum,y:0)","}"]:["point Reader=coordinate(x:A+sum,y:0)"]),
+  "next sum=sum+A","}","}",
+  "point Base=coordinate(x:10,y:20)","point Subject=coordinate(x:Base#x+3,y:Base#y+4)"
+ ]);
+ if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+ const elements=compiled.document.elements;
+ const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined,purpose:"canvas-authoring"});
+ const prepared=prepareRustEvaluation(elements,options);
+ const loops=elements.filter(element=>element.type==="forGroup");
+ expect(loops).toHaveLength(2);
+ const containers=[0,1].map(ordinal=>forGroupGeneratedElementId({forGroupId:loops[0]!.id,templateElementId:loops[1]!.id,iterationIndex:ordinal}));
+ const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+ try{
+  const wire=await process.requestWithWireReceipt(prepared.input,{});
+  const native=wire.payload as EvaluationPayload;
+  for(const payload of [evaluateElementsReferencePayload(elements,options),native]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.filter(row=>row.name?.endsWith(" Reader")).map(row=>row.kind==="point"&&row.x)).toEqual(conditional?[1,21]:[0,1,10,21]);
+   if(conditional){
+    expect(payload.computedGeometry.filter(row=>row.name?.endsWith(" Other")).map(row=>row.kind==="point"&&row.x)).toEqual([0,10]);
+    expect(payload.conditionEvaluationTraces).toHaveLength(4);
+    expect(new Set(payload.conditionEvaluationTraces?.map(row=>row.elementId)).size).toBe(4);
+   }
+   for(const id of containers)expect(payload.effectiveVisibleElementIds.filter(candidate=>candidate===id)).toHaveLength(1);
+   expect(new Set(payload.effectiveVisibleElementIds).size).toBe(payload.effectiveVisibleElementIds.length);
+   expect(new Set(payload.effectiveEnabledElementIds).size).toBe(payload.effectiveEnabledElementIds.length);
+  }
+  const invocations=wire.scheduleReceipt?.events.filter(event=>event.kind==="loopEnter")??[];
+  expect(invocations.map(event=>event.runtimeForGroupId)).toEqual([loops[0]!.id,...containers]);
+  const decoded=inspectRuntimePublication(native);
+  if(decoded.status!=="decoded")throw Error(decoded.status);
+  const proof=nativeRuntimePublicationCensus(compiled,prepared,decoded.result,"canvas-authoring",true,wire.scheduleReceipt);
+  expect(proof.status).toBe("static-census");
+  if(proof.status==="static-census")expect(verifyStaticRuntimePublicationCensus(proof.census,decoded.result)).toEqual({status:"static-census-matches"});
+  expect(inspectRuntimePublication({...native,effectiveVisibleElementIds:[...native.effectiveVisibleElementIds,containers[0]!]})).toEqual({status:"duplicate-publication",field:"effectiveVisibleElementIds"});
+ }finally{process.dispose();}
 });

@@ -285,31 +285,6 @@ pub(crate) struct OrdinaryFrameDemand {
     pub(crate) endpoint_ids: HashSet<String>,
     inactive_elements: HashSet<ElementId>,
 }
-/// A freshly executed conditional group's typed receipt belongs to exactly
-/// one runtime element (and hence one generated invocation/ordinal). An error
-/// receipt is not pending: neither branch can be active.
-pub(crate) fn ordinary_condition_receipt(
-    traces: &[serde_json::Value],
-    runtime_id: &str,
-) -> Option<Option<&'static str>> {
-    let receipt = traces
-        .iter()
-        .find(|entry| entry["elementId"] == runtime_id)?;
-    let value = &receipt["trace"]["finalEvaluation"];
-    Some(
-        if value["status"] == "ok"
-            && value["type"]["kind"] == "boolean"
-            && value["value"]["kind"] == "boolean"
-        {
-            value["value"]["value"]
-                .as_bool()
-                .map(|flag| if flag { "then" } else { "else" })
-        } else {
-            None
-        },
-    )
-}
-
 impl ModuleDemandExecution {
     pub(super) fn new(
         graph: &ConditionalDependencyGraph,

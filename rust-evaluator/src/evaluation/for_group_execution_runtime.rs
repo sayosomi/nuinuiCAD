@@ -672,35 +672,20 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let drawable_scope = !self
             .module_demand
             .is_some_and(|demand| demand.is_sparse_template(&template_id));
-        if let (Some(admissions), Some(loop_id)) = (
-            self.visibility_admissions.as_mut(),
-            loop_id.filter(|_| drawable_scope),
-        ) {
-            admissions.push(GeneratedVisibilityAdmission {
-                id: generated_id.clone(),
-                loop_id: loop_id.to_owned(),
-                template_id: template_id.clone(),
-            });
-        }
-        if drawable_scope
-            && instance_is_visible
-            && self.effective_visible_element_ids.contains(&template_id)
-        {
-            self.effective_visible_element_ids
-                .push(generated_id.clone());
-        }
-        if let Some(index) = self
-            .module_demand
-            .filter(|demand| demand.is_sparse_template(&template_id))
-            .and_then(|_| state.elements_by_id.get(&generated_id).copied())
-        {
-            state.elements[index] = generated_element.clone();
-        } else {
-            state
-                .elements_by_id
-                .insert(generated_id.clone(), state.elements.len());
-            state.elements.push(generated_element.clone());
-        }
+        admit_generated_runtime_element(
+            state,
+            &generated_element,
+            GeneratedRuntimeAdmission {
+                id: &generated_id,
+                template_id: &template_id,
+                loop_id,
+                instance_is_visible,
+                drawable_scope,
+                may_replay: self.module_demand.is_some(),
+            },
+            self.effective_visible_element_ids,
+            self.visibility_admissions.as_deref_mut(),
+        );
         if let Some(condition_group_id) =
             inactive_conditional_group_id(&generated_element, state, self.conditional_group_states)
         {
