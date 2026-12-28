@@ -201,7 +201,8 @@ export const vscodeCanvasContextDataFor = (
   multiCopy?: { generation: number; documentUri: string; incarnationId: string },
   ordinaryDefinition?: { generation: number; documentUri: string; incarnationId: string },
   selectionReadOnly = false,
-  snapshot?: CanvasSnapshotMenuSelection
+  snapshot?: CanvasSnapshotMenuSelection,
+  belongingRange?:{available:boolean;selected:boolean}
 ): string => vscodeWebviewContextDataFor(kind, {
   ...(kind === "element" && !selectionReadOnly && snapshot ? {
     ...(snapshot.readOnlyPublic?{"nuinuiCAD.canvasPublicSnapshotReady":true}:{"nuinuiCAD.canvasSnapshotReady":true}),
@@ -240,6 +241,7 @@ export const vscodeCanvasContextDataFor = (
     "nuinuiCAD.canvasGeneratedSelectionIncarnation": generatedSelection.incarnationId
   } : {}),
   "nuinuiCAD.canvasCanSelectInstance": canSelectInstance,
+  ...(belongingRange?{"nuinuiCAD.canvasCanSelectBelongingRange":belongingRange.available,"nuinuiCAD.canvasHasRangeSelection":belongingRange.selected}:{}),
   ...(displayState ? {
     "nuinuiCAD.showCanvasPointNames": displayState.showCanvasPointNames,
     "nuinuiCAD.showCanvasGeometryNames": displayState.showCanvasGeometryNames,
@@ -415,6 +417,7 @@ export type GeometryReferenceRetargetCanvasResult = GeometryReferenceRetargetCan
 );
 
 export type VscodeToExtensionMessage =
+  | {type:"canvasBelongingRangeChoiceRequest";requestId:number;documentVersion:number;items:readonly {key:string;label:string;description:string}[]}
   | LockedBezierStartLengthRequest
   | LockedBezierStartLengthCancel
   | VscodeCanvasLayerViewUpdate
@@ -605,6 +608,7 @@ export type VscodeBenchmarkConfig = {
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
+  | {type:"canvasBelongingRangeChoiceResult";requestId:number;documentVersion:number;key:string|null}
   | LockedBezierStartLengthResult
   | VscodeCanvasHoverReceipt
   | VscodeCanvasLayerViewRestore

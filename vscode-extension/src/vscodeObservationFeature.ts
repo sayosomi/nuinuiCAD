@@ -85,6 +85,8 @@ export const registerVscodeObservationFeature = (
     contextUpdate = contextUpdate
       .catch(() => undefined)
       .then(() => Promise.all([
+        vscode.commands.executeCommand("setContext","nuinuiCAD.canvasCanSelectBelongingRange",activeCanvas&&activeDocument?.canvas?.canvasCanSelectBelongingRange===true),
+        vscode.commands.executeCommand("setContext","nuinuiCAD.canvasHasRangeSelection",activeCanvas&&activeDocument?.canvas?.canvasHasRangeSelection===true),
         vscode.commands.executeCommand(
           "setContext",
           VSCODE_CANVAS_HAS_SELECTION_CONTEXT_KEY,

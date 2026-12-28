@@ -37,6 +37,8 @@ export type VscodeCanvasObservationSnapshot = {
   /** Selected ordinary coordinate points that can be converted in the current evaluation. */
   coordinatePointConversionTargetIds?: readonly string[];
   canvasCanSelectInstance: boolean;
+  canvasCanSelectBelongingRange?:boolean;
+  canvasHasRangeSelection?:boolean;
   /** Source ownership used by agent-facing adapters to project runtime IDs into stable snapshot IDs. */
   selectedElementSources?: readonly VscodeCanvasObservationElementSource[];
   selectionSubject: VscodeCanvasObservationSelectionSubject;
