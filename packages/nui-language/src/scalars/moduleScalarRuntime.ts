@@ -238,7 +238,8 @@ export type ModuleScalarRuntimeCompilation = {
   conditionalOwnerStatementIdByElementId: ReadonlyMap<ElementId, string>;
   forGroupMutationOwnerByElementId: ReadonlyMap<ElementId, Extract<BindingControlOwner, { kind: "forGroup" }> & { elementId: ElementId }>;
   geometryValueProgram: GeometryValueProgram;
-  geometryCarryNextPrograms: ReadonlyMap<string, GeometryValueProgramNode>;
+  geometryCarryOperandPrograms: ReadonlyMap<string, GeometryValueProgramNode>;
+  geometryCarryPointCollectionTargets: ReadonlyMap<string, ScalarExpressionResolvedGeometryTarget>;
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryInputAuthoredOccurrenceSitesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>;
   /** Selected-only public export lowering. No unused public operand is
@@ -2653,7 +2654,7 @@ export const compileModuleScalarRuntime = ({
   documentScalarSourceName,
   documentRecordDefaultAnalysis,
   numericConstructionInputs,
-  geometryCarryNextValues = [],
+  geometryCarryOperandValues = [],
   collectionCarryInputs = [],
   collectionCarryValues = [],
   collectionCarrySemanticValues = [],
@@ -2679,7 +2680,7 @@ export const compileModuleScalarRuntime = ({
   documentScalarSourceName?: (bindingId: BindingId) => string | null | undefined;
   documentRecordDefaultAnalysis?: import("./typedDeclarationAnalysis").TypedDeclarationAnalysis;
   numericConstructionInputs?: Pick<ReturnType<typeof import("../dsl/rootNumericConstructionInputs").rootNumericConstructionInputs>, "resolveUnindexedSlot" | "occurrenceProperty" | "occurrenceTargetsForStatement">;
-  geometryCarryNextValues?: readonly import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic[];
+  geometryCarryOperandValues?: readonly import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic[];
   collectionCarryInputs?: readonly (ImmutableCollectionCarry & {
     ownerStatementId: string;
     ownerStatementIndex: number;
@@ -8960,7 +8961,8 @@ export const compileModuleScalarRuntime = ({
   for (const [bindingId, initializer] of moduleInitializers) initializers.set(bindingId, initializer);
 
   const geometryValueProgramEntries: GeometryValueProgramEntry[] = [];
-  const geometryCarryNextPrograms = new Map<string, GeometryValueProgramNode>();
+  const geometryCarryOperandPrograms = new Map<string, GeometryValueProgramNode>();
+  const geometryCarryPointCollectionTargets = new Map<string, ScalarExpressionResolvedGeometryTarget>();
 
   const scalarMatchAliasReference = (reference:import("../dsl/moduleSemanticTypes").ModuleGeometryReferenceSemantic,captures:ReadonlyMap<BindingId,BindingId>,seen=new Set<string>()):typeof reference => {
     const target=reference.target;
@@ -9893,9 +9895,54 @@ export const compileModuleScalarRuntime = ({
     if (value.ownerModuleDefinitionStatementId !== null) continue;
     addGeometryValueProgramEntry(value);
   }
-  for (const value of geometryCarryNextValues) {
+  // The selected member is always an actual typed collection target. Use
+  // the same #3315 lowering (including selector, instance path, stage and
+  // index binding), without the scalar builtin fixed-alias optimization.
+  const pointCarryCollectionIdsByDocument = new Map<string|undefined, Set<string>>();
+  for (const carry of geometryCollectionCarryInputs) {
+    const documentId = carry.ownerDocumentId ?? rootDocumentId;
+    const ids = pointCarryCollectionIdsByDocument.get(documentId) ?? new Set<string>();
+    ids.add(carry.collectionValueId);
+    pointCarryCollectionIdsByDocument.set(documentId, ids);
+  }
+  const pointCarryCollectionTarget = (
+    reference: import("../dsl/moduleSemanticTypes").ModuleGeometryReferenceSemantic,
+    context: InstanceContext | undefined
+  ): ScalarExpressionResolvedGeometryTarget | undefined => {
+    const source = reference.target;
+    if (source?.kind !== "collectionIndex" || reference.expectedGeometryKind !== "point") return undefined;
+    const selector = collectionIndexPointSelector(source);
+    if (!selector || (source.elementInterfaceType !== "point" && !selector.pointKey)) return undefined;
+    const path = context?.path ?? [];
+    const collection = moduleGeometryRuntime?.resolveGeometryArrayCollectionForValueId?.(source.collectionValueId, path);
+    if (!collection && !pointCarryCollectionIdsByDocument.get(context?.definitionDocumentId ?? rootDocumentId)?.has(source.collectionValueId)) return undefined;
+    const input = lowerGeometryInputTarget({
+      kind: "collectionIndex", target: source, currentPath: path, members: [],
+      ...(collection ? { value: collection } : {})
+    });
+    if (input?.kind !== "collectionIndex" || input.index.type?.kind !== "number" || input.pointKey !== selector.pointKey) return undefined;
+    return {
+      kind: "geometryCollectionIndex",
+      statementId: input.collectionValueId,
+      statementIndex: input.targetSourceOrder,
+      collectionValueId: input.collectionValueId,
+      collectionLength: input.collectionLength,
+      targetSourceOrder: input.targetSourceOrder,
+      index: input.index,
+      geometryType: source.elementInterfaceType,
+      ...selector
+    };
+  };
+  for (const value of geometryCarryOperandValues) {
+    if (value.declaredInterfaceType === "point" && value.initializer?.target?.kind === "collectionIndex") {
+      const target = pointCarryCollectionTarget(value.initializer, undefined);
+      if (target) {
+        geometryCarryPointCollectionTargets.set(value.statementId, target);
+        continue;
+      }
+    }
     const construction = addGeometryValueProgramEntry(value, undefined, false);
-    if (construction) geometryCarryNextPrograms.set(value.statementId, construction);
+    if (construction) geometryCarryOperandPrograms.set(value.statementId, construction);
   }
   for (const recordValue of moduleSemanticAnalysis.rootRecordValuesByStatementId.values()) {
     if (!recordValue.target || !recordValue.valueExpression || !recordValue.value.typeIdentity) continue;
@@ -10495,6 +10542,9 @@ export const compileModuleScalarRuntime = ({
     expectedGeometryType: ModuleGeometryInterfaceType
   ): ScalarExpressionResolvedGeometryTarget | undefined => {
     if (!reference.target || !moduleGeometryRuntime) return undefined;
+    if (expectedGeometryType === "point" && reference.target.kind === "collectionIndex") {
+      return pointCarryCollectionTarget(reference, context);
+    }
     return resolvedGeometryBuiltinForContext({
       builtinName: "immutable-carry",
       callSpan: reference.span,
@@ -10515,7 +10565,11 @@ export const compileModuleScalarRuntime = ({
         ? moduleGeometryTargetFor(context, carry.geometryNext, expectedGeometryType)
         : undefined;
       const nextProgramId = `geometry-carry-next:${encodeURIComponent(carry.bindingId)}:root`;
-      const nextProgram = carry.geometryNextExpression
+      const selectedReference = carry.geometryNextExpression?.kind === "reference" &&
+        expectedGeometryType === "point" && carry.geometryNextExpression.reference.target?.kind === "collectionIndex"
+        ? pointCarryCollectionTarget(carry.geometryNextExpression.reference, context) : undefined;
+      if (selectedReference) nextTarget = selectedReference;
+      const nextProgram = carry.geometryNextExpression && !selectedReference
         ? lowerGeometryValueExpression({
             statementId: nextProgramId, statementIndex: carry.nextStatementIndex, name: carry.name,
             declaredInterfaceType: expectedGeometryType, ownerModuleDefinitionStatementId: context.definition.statementId,
@@ -11088,7 +11142,8 @@ export const compileModuleScalarRuntime = ({
       return capturedCarryGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence)) || frameLocal || conditionalLocal
         ? { ...entry, lazy: true, ...(frameOwnerIds.length ? { frameOwnerIds } : {}) } : entry;
     }),
-    geometryCarryNextPrograms,
+    geometryCarryOperandPrograms,
+    geometryCarryPointCollectionTargets,
     geometryInputTargetsByRuntimeElementId,
     geometryInputAuthoredOccurrenceSitesByRuntimeElementId,
     lowerSelectedGeneratedExportInput: (source,statementIndex)=>{

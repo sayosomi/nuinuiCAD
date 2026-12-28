@@ -967,14 +967,18 @@ impl ScalarMutationResolver<'_> {
         carry: &ValidatedImmutableGeometryCarry,
         value: &super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
     ) {
-        self.install_geometry_carry_value(state, &carry.binding_id, &carry.initializer, value);
+        let geometry_type = match &carry.initializer {
+            ValidatedImmutableGeometryCarryTargetPlan::Target(target) => &target.geometry_type,
+            _ => &carry.declared_type,
+        };
+        self.install_geometry_carry_value(state, &carry.binding_id, geometry_type, value);
     }
 
     fn install_geometry_carry_value(
         &self,
         state: &mut EvaluationState,
         binding_id: &str,
-        target: &super::super::types::ScalarExpressionResolvedGeometryTarget,
+        geometry_type: &super::super::types::GeometryInterfaceType,
         value: &super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
     ) {
         let occurrence = GeometryValueOccurrence {
@@ -992,7 +996,7 @@ impl ScalarMutationResolver<'_> {
             binding_id.to_owned(),
             GeometryInputTarget::GeometryValue {
                 occurrence,
-                geometry_type: geometry_type_name(&target.geometry_type),
+                geometry_type: geometry_type_name(geometry_type),
                 point_key: None,
                 stage_path: None,
             },
@@ -1023,6 +1027,7 @@ impl ScalarMutationResolver<'_> {
     > {
         match plan {
             ValidatedImmutableGeometryCarryTargetPlan::Target(_)
+            | ValidatedImmutableGeometryCarryTargetPlan::CollectionIndex(_)
             | ValidatedImmutableGeometryCarryTargetPlan::Construction { .. } => Ok(plan),
             ValidatedImmutableGeometryCarryTargetPlan::If {
                 condition,
@@ -1194,13 +1199,15 @@ impl ScalarMutationResolver<'_> {
                 }
                 let _scope = state.actual_reads.carry(&carry.binding_id, &mut seeds);
                 let mut target = None;
-                let resolved = resolve_for_group_geometry_carry_target_with_receipt(
-                    state,
-                    &resolver,
-                    f64::INFINITY,
-                    &carry.initializer,
-                    &mut target,
-                );
+                let resolved = match &carry.initializer {
+                    ValidatedImmutableGeometryCarryTargetPlan::Target(initializer) =>
+                        resolve_for_group_geometry_carry_target_with_receipt(
+                            state, &resolver, f64::INFINITY, initializer, &mut target,
+                        ),
+                    ValidatedImmutableGeometryCarryTargetPlan::CollectionIndex(initializer) =>
+                        resolve_point_collection_carry(state, &resolver, source_order as f64, initializer, &mut target),
+                    _ => Err(super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError::InvalidArgument),
+                };
                 if observing {
                     geometry_receipt.push(json!({"bindingId":carry.binding_id,"target":target,
                         "status":if resolved.is_ok(){"value"}else{"unavailable"}}));
@@ -1477,6 +1484,11 @@ impl ScalarMutationResolver<'_> {
                     state,
                     carry.next_source_order,
                 );
+                if let Ok(ValidatedImmutableGeometryCarryTargetPlan::CollectionIndex(target)) = selected_plan {
+                    let mut observed_target = None;
+                    let resolved=resolve_point_collection_carry(state,&snapshot_resolver,carry.next_source_order as f64,target,&mut observed_target);
+                    return (carry,None,resolved,observed_target);
+                }
                 let selected_target = match selected_plan {
                     Ok(ValidatedImmutableGeometryCarryTargetPlan::Target(target)) => Some(target.clone()),
                     Ok(ValidatedImmutableGeometryCarryTargetPlan::Construction {
@@ -1653,7 +1665,10 @@ impl ScalarMutationResolver<'_> {
                     self.install_geometry_carry_value(
                         state,
                         &carry.binding_id,
-                        &selected_target.expect("resolved geometry carry has a selected target"),
+                        selected_target
+                            .as_ref()
+                            .map(|target| &target.geometry_type)
+                            .unwrap_or(&carry.declared_type),
                         &value,
                     );
                 }
@@ -3111,6 +3126,61 @@ pub(super) fn resolve_collection_carry_snapshot_with_context(
         collection_carry_snapshots: captured_snapshots,
         error: None,
     })
+}
+
+/// Select and materialize one member through the established geometry input
+/// lane, then capture its point in this carry frame. Never convert a
+/// collection ID to a drawable ID or infer a point from a path name.
+fn resolve_point_collection_carry(
+    state: &mut EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    source_order: f64,
+    target: &GeometryInputTarget,
+    observed_target: &mut Option<Value>,
+) -> Result<
+    super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
+    super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError,
+> {
+    use super::super::geometry_builtin_runtime::{
+        GeometryBuiltinRuntimeError as Error, GeometryBuiltinRuntimeTarget as Target,
+    };
+    let GeometryInputTarget::CollectionIndex {
+        collection_value_id,
+        ..
+    } = target
+    else {
+        return Err(Error::InvalidArgument);
+    };
+    let (ordinal, mut member) =
+        crate::evaluation::line_geometry_input::materialize_geometry_collection_index_for_carry(
+            target,
+            resolver,
+            state,
+            source_order,
+        )
+        .map_err(Error::EvaluationIssue)?;
+    if let GeometryInputTarget::Drawable { element_id, .. } = &mut member {
+        if let Some(exact) = resolver.current_geometry_element_id(element_id) {
+            *element_id = exact;
+        }
+    }
+    if state.schedule_journal.is_some() {
+        *observed_target = Some(
+            json!({"kind":"collectionIndex","collectionValueId":collection_value_id,
+            "index":ordinal,"member":crate::evaluation::schedule_journal::geometry_target_receipt(&member)}),
+        );
+    }
+    if !matches!(&member, GeometryInputTarget::Coordinate { .. })
+        && !matches!(&member, GeometryInputTarget::Drawable { geometry_type, .. } |
+            GeometryInputTarget::GeometryValue { geometry_type, .. } if geometry_type == "point")
+    {
+        return Err(Error::InvalidArgument);
+    }
+    let (x, y) = crate::evaluation::geometry_value_runtime::point_from_input_target(
+        &member, state, None, None,
+    )
+    .ok_or(Error::CollectionIndexUnavailable)?;
+    Ok(Target::GeometryValuePoint { x, y })
 }
 
 fn geometry_type_name(geometry_type: &super::super::types::GeometryInterfaceType) -> String {

@@ -391,6 +391,9 @@ export type CompiledDslDocument = {
   numericConstructionInputReferences?: ReadonlyMap<number, NumericConstructionInputSourceReference>;
   /** Exact source receipts for immutable geometry carry reads. */
   sourceCarryReferenceSites?: readonly {statementIndex:number;span:DslSpan;bindingId:BindingId}[];
+  /** Local exact source-phase proof for selected point carry operands. A
+   * saved graph snapshot does not own the compiler's root seed/next sites. */
+  sourceGeometryCarryOperands?: readonly import("./moduleSemanticTypes").ModuleGeometryValueSemantic[];
   /** Compiler-owned authored collection carry expressions, not runtime values. */
   sourceCarryCollectionValues?: readonly (GenericArrayValueSemantic | GeometryArrayValueSemantic)[];
   /** Source-only semantic projection used by host-neutral Definition Query. */
@@ -2043,11 +2046,30 @@ const compileDslDocumentCore = (
   const sourceCarryReferenceSites: NonNullable<CompiledDslDocument["sourceCarryReferenceSites"]>[number][] = [];
   const geometryCarryNextConstructionId = (bindingId: string, branchPath: readonly string[]) =>
     `geometry-carry-next:${encodeURIComponent(bindingId)}:${branchPath.length ? branchPath.map(encodeURIComponent).join("/") : "root"}`;
-  const geometryCarryNextConstructionRequests: NonNullable<Parameters<typeof analyzeModuleSemantics>[0]["geometryCarryNextConstructions"]>[number][] = [];
+  const geometryCarrySeedOperandId = (bindingId: string) =>
+    `geometry-carry-seed:${encodeURIComponent(bindingId)}`;
+  const geometryCarryOperandConstructionRequests: NonNullable<Parameters<typeof analyzeModuleSemantics>[0]["geometryCarryOperandConstructions"]>[number][] = [];
   for (const declaration of immutableCarryCompilation?.declarations ?? []) {
     if (!includeStatement(parsed.statements[declaration.ownerStatementIndex]!, declaration.ownerStatementIndex)) continue;
     const valueType = dslRequiredValueTypeOf(declaration.valueType);
     if (!valueType || !isDslGeometryValueType(valueType)) continue;
+    // Only the selected member of a point-valued indexed operand uses this
+    // additional seed semantic site; all existing seed forms retain their
+    // established owner. Resolution, not this syntactic admission, proves
+    // which collection and point selector the target denotes.
+    if (valueType.kind === "point" && !declaration.fieldPath &&
+        geometryArrayModuleOwnerIndexOf(parsed.statements, declaration.ownerStatementIndex) === null) {
+      const seed = parseScalarExpression(" ".repeat(declaration.initializerSpan.start) + declaration.initializer,
+        declaration.initializerSpan, { rolePostfix: options.stagedRootScalarReferenceRoles }).ast;
+      if (seed?.kind === "collectionIndex" ||
+          (seed?.kind === "referenceAccess" && seed.postfix.some(part => part.kind === "index"))) {
+        geometryCarryOperandConstructionRequests.push({
+          statementId: geometryCarrySeedOperandId(declaration.bindingId),
+          statementIndex: declaration.ownerStatementIndex,
+          span: declaration.initializerSpan, expectedInterfaceType: "point"
+        });
+      }
+    }
     const next = immutableCarryCompilation?.nexts.find((candidate) =>
       candidate.ownerStatementIndex === declaration.ownerStatementIndex &&
       candidate.carryName === (declaration.fieldPath ? declaration.name.slice(0, declaration.name.indexOf(".")) : declaration.name) &&
@@ -2072,7 +2094,7 @@ const compileDslDocumentCore = (
         // projection below; the Module geometry resolver sees the record owner.
         if (declaration.fieldPath && node.kind !== "call" && node.kind !== "collectionIndex" &&
             !(node.kind === "referenceAccess" && node.postfix.some(part => part.kind === "index"))) return;
-        geometryCarryNextConstructionRequests.push({
+        geometryCarryOperandConstructionRequests.push({
           statementId: geometryCarryNextConstructionId(declaration.bindingId, branchPath),
           statementIndex: next.statementIndex,
           span: node.span,
@@ -4549,8 +4571,8 @@ const compileDslDocumentCore = (
         spans,
         logicalTextByStatementIndex,
         documentScalarBindings,
-        geometryCarryNextConstructions: geometryCarryNextConstructionRequests,
-        resolveGeometryCarryNextScalar: ({ statementIndex, name }) => {
+        geometryCarryOperandConstructions: geometryCarryOperandConstructionRequests,
+        resolveGeometryCarryOperandScalar: ({ statementIndex, name }) => {
           const scalarBindings = documentScalarAnalysis?.bindingAnalysis;
           const scopeId = sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(statementIndex) ??
             sourceLexicalNamespace?.scopeIndex.rootScopeId;
@@ -6232,7 +6254,7 @@ const compileDslDocumentCore = (
       })),
       ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
         ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
-      geometryCarryNextValues: locallyAnalyzedSourceSemanticCompilation?.geometryCarryNextValues,
+      geometryCarryOperandValues: locallyAnalyzedSourceSemanticCompilation?.geometryCarryOperandValues,
       collectionCarryInputs: moduleCollectionCarryInputs,
       geometryCollectionCarryInputs: moduleGeometryCollectionCarryInputs,
       collectionCarryValues: carryCollectionRuntime.values,
@@ -7253,9 +7275,11 @@ const compileDslDocumentCore = (
       const declaredGeometryType = dslRequiredValueTypeOf(declaration.valueType);
       if (!declaredGeometryType || !isDslGeometryValueType(declaredGeometryType)) return null;
       const sourceStatementId = geometryCarryNextConstructionId(declaration.bindingId, branchPath);
-      const sourceConstruction = moduleScalarCompilation?.geometryCarryNextPrograms.get(sourceStatementId) ??
+      const selectedMember = moduleScalarCompilation?.geometryCarryPointCollectionTargets.get(sourceStatementId);
+      if (selectedMember) return selectedMember;
+      const sourceConstruction = moduleScalarCompilation?.geometryCarryOperandPrograms.get(sourceStatementId) ??
         buildRootGeometryValueProgram({
-          values: locallyAnalyzedSourceSemanticCompilation?.geometryCarryNextValues ?? [],
+          values: locallyAnalyzedSourceSemanticCompilation?.geometryCarryOperandValues ?? [],
           elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map()
         }).find((entry) => entry.sourceStatementId === sourceStatementId)?.construction;
       if (!sourceConstruction) return rootExecutionOrderGeometryTarget(geometryTargetForCarryExpression(
@@ -7336,7 +7360,8 @@ const compileDslDocumentCore = (
         (candidate.fieldPath?.join(".") ?? "") === (declaration.fieldPath?.join(".") ?? "")
       );
       if (!next) continue;
-      const initializerTarget = rootExecutionOrderGeometryTarget(
+      const initializerTarget = moduleScalarCompilation?.geometryCarryPointCollectionTargets.get(geometryCarrySeedOperandId(declaration.bindingId)) ??
+        rootExecutionOrderGeometryTarget(
         geometryTargetForCarryExpression(declaration.initializer, declaration.ownerStatementIndex, declaration.bindingId, declaration.initializerSpan)
       );
       const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
@@ -8299,6 +8324,10 @@ const compileDslDocumentCore = (
   return {
     ...(numericConstructionInputReferences.size ? { numericConstructionInputReferences } : {}),
     ...(sourceCarryReferenceSites.length ? {sourceCarryReferenceSites} : {}),
+    ...(locallyAnalyzedSourceSemanticCompilation?.geometryCarryOperandValues?.length
+      ? {sourceGeometryCarryOperands:locallyAnalyzedSourceSemanticCompilation.geometryCarryOperandValues.filter(
+        value=>value.declaredInterfaceType==="point"&&value.initializer?.target?.kind==="collectionIndex")}
+      : {}),
     ...(sourceCarryCollectionValues.length ? {sourceCarryCollectionValues} : {}),
     document,
     ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
