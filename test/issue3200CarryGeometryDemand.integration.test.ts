@@ -121,4 +121,29 @@ describe("#3200 immutable geometry dependencies at the expansion boundary",()=>{
       expect.soft(payload.computedScalarBindingVersions?.some(entry=>entry.bindingId===unrelated!.id)??false,engine).toBe(false);
     }
   });
+  it("ordinary frame preparation and sparse member demand coexist in one evaluation", async () => {
+    const source = [
+      "nui 1","module T(N:number){",
+      "const A:point=coordinate(x:23+N,y:41)","const B:point=coordinate(x:31+N,y:47)","const C:point[]=[A,B]",
+      "for i in range(min:0,max:0,step:1) carry Index:number=0{","const Copy:number=Index","point Result=from(source:C[Copy])","next Index=1","}",
+      "const FinalIndex:number=Index","point Final=from(source:C[FinalIndex])","}",
+      "instance One=T(N:0)","instance Two=T(N:100)",
+      "module S(good:number,bad:number){",
+      "const A:point=coordinate(x:good,y:0)","const B:point=coordinate(x:bad,y:0)","const C:point[]=[A,B]",
+      "for i in range(min:0,max:0,step:1) carry Index:number=0{","const Copy:number=Index","point Selected=from(source:C[Copy])","next Index=Index","}",
+      "const Out:number=Selected[0]#x","export {Out}","}",
+      "instance I=S(good:13,bad:1/0)","point Reader=coordinate(x:I.Out,y:0)"
+    ].join("\n");
+    const f=fixtureFromSource(source,true,true),id=f.elements.find(e=>e.name==="I")!.id;
+    const opts={...optionsFor(f),calculationOnlyModuleIds:new Set([id])};
+    for (const [engine,payload] of [["TS",evaluateElementsReferencePayload(f.elements,opts)],["Rust",await rust.evaluate(f.elements,opts)]] as const) {
+      expect.soft(payload.errors,engine).toEqual([]);
+      expect.soft(payload.geometryValueErrors??[],engine).toEqual([]);
+      const read=(name:string)=>payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith(name)?[[g.x,g.y]]:[]);
+      expect.soft(read("Result"),engine).toEqual([[23,41],[123,41]]);
+      expect.soft(read("Final"),engine).toEqual([[31,47],[131,47]]);
+      expect.soft(read("Reader"),engine).toEqual([[13,0]]);
+    }
+  });
+
 });
