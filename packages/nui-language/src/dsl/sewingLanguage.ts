@@ -9,6 +9,7 @@ import type { DslSpan } from "./dslTypes";
 import { publicSlotTarget } from "./moduleSemanticEditor";
 import { bindSewingSource, sewingCallee, type SewingDocument, type SewingSource } from "./sewingBindings";
 import {
+  resolveSourceGeneratedPart,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPathSegments,
   resolveSourceOutputLayerPath,
@@ -196,10 +197,8 @@ export function addSewingOccurrences(
       }
       if (role === "fabric" && ref.path.segments.length > 1) {
         const fabric = bindSewingSource(doc, index, value, "fabric");
-        if (!fabric || segments.segments.length !== 2) return;
-        const alias = resolveSourceLexicalDeclaration(namespace, index, ref.path.segments[0]);
-        if (alias.kind !== "resolved") return;
-        read(segments.segments[0], local(alias.declaration.statementId));
+        if (!fabric?.importId || segments.segments.length !== 2) return;
+        read(segments.segments[0], local(fabric.importId));
         read(segments.segments[1], local(fabric.statementId, fabric.documentId));
         return;
       }
@@ -221,14 +220,8 @@ export function addSewingOccurrences(
       );
       if (members.length !== 1) return;
       if (target.kind === "extract") {
-        const part = doc.statements.findIndex(
-          (s) =>
-            s.kind === "element" &&
-            s.extractPart?.declarationIndex === target.statementIndex &&
-            s.name === members[0].name
-        );
-        const elementId = compiled.statementMap?.elementIdByStatementIndex.get(part);
-        if (elementId) read(members[0].nameRange, { kind: "element", elementId });
+        const part = resolveSourceGeneratedPart(namespace, target, members[0].name);
+        if (part.kind === "resolved") read(members[0].nameRange, identify(part.declaration));
         return;
       }
       if (target.kind !== "moduleInstance") return;

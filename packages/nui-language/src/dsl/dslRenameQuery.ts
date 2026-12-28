@@ -609,7 +609,12 @@ const projectSourceRenameEdits = (
       after.moduleRuntimeContext.rootDocumentId !== compiled.moduleRuntimeContext.rootDocumentId
     ))
   ) return { ok: false, rejection: candidateSemanticFailure() };
-  if (compiled.moduleRuntimeContext) {
+  // A sewing document can import just fabrics. The graph, stable IDs and
+  // occurrences above are still required when neither side has Modules.
+  const sewingOnly = declaration.kind === "sewing" && !compiled.moduleSemanticAnalysis && !after.moduleSemanticAnalysis &&
+    !compiled.statements.some(s => s.kind === "moduleDefinition" || s.kind === "moduleInstance") &&
+    !after.statements.some(s => s.kind === "moduleDefinition" || s.kind === "moduleInstance");
+  if (compiled.moduleRuntimeContext && !sewingOnly) {
     if (!compiled.moduleSemanticAnalysis || !after.moduleSemanticAnalysis) {
       return { ok: false, rejection: unavailableRenameRejection() };
     }

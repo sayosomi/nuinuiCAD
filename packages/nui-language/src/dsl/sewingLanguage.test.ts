@@ -192,3 +192,30 @@ it("offers only applicable statements, keys and choice spellings at the caret", 
   expect(labels(sample.replace("A.rim", "A.|rim"))).toEqual(["rim"]);
   expect(labels(sample.replace("A.rim", "A.rim, // A.|\n   "))).toBeUndefined();
 });
+
+it.each([true, false])("renames generated parts used in panel geometry (module %s)", (inside) => {
+  const body = [
+    "line Edge=segment(start:(0,0),end:(8,0))",
+    "extract Parts(source:Edge,parts:[lower:start..end])",
+    "panel Cut(outline:[rim:Parts.lower],marks:[center:Parts.lower#start])"
+  ].join("\n");
+  const text = "nui 1\n" + (inside ? "module Pattern() {\n" + body + "\nexport { Cut }\n}" : body);
+  for (const pos of [text.indexOf("lower"), text.lastIndexOf("lower")])
+    expect(rename(text, pos, "bottom")).toBe(text.replaceAll("lower", "bottom"));
+  for (const [operand, prefix, candidate] of [
+    ["Parts.lower", "Parts.", "lower"],
+    ["Parts.lower#start", "Parts.lower#", "end"]
+  ]) {
+    const partial = text.replace(operand, prefix);
+    const result = queryDslCompletion({ ...snapshot(partial), position: text.indexOf(operand) + prefix.length });
+    expect(result?.candidates.map((c) => c.label)).toContain(candidate);
+  }
+});
+
+it("offers artwork containers instead of individual lines", () => {
+  const text = sample.replace("  chamber", "  texture Face(target:A,source:,layers:[Ink])\n  chamber");
+  const position = text.indexOf("source:,") + 7;
+  const labels = queryDslCompletion({ ...snapshot(text), position })?.candidates.map((c) => c.label);
+  expect(labels).toContain("item");
+  expect(labels).not.toContain("Dup");
+});

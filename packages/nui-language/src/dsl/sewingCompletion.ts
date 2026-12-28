@@ -6,6 +6,7 @@ import { isAuthoredDslIdentifierChar } from "./dslTokens";
 import { bindSewingSource, sewingCallee } from "./sewingBindings";
 import { acceptsAssemblyTarget, panelForPiece, sewingDocument, sewingLookupIndex, sewingRole } from "./sewingLanguage";
 import {
+  resolveSourceGeneratedPart,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
   resolveSourceOutputLayerPath
@@ -168,6 +169,11 @@ export function sewingCompletion(
     const found = resolveSourceLexicalPath(ns, lookup, parseDslReferenceToken(receiver));
     if (found.kind !== "resolved" || extra.length) return result();
     const declaration = found.declaration;
+    if (declaration.statement.kind === "extract" && !side && ["point", "geometry"].includes(role)) {
+      for (const { name } of declaration.statement.parts)
+        if (resolveSourceGeneratedPart(ns, declaration, name).kind === "resolved") add(name, "geometry", "property");
+      return result();
+    }
     if (declaration.kind === "moduleInstance" && !side && ["panel", "point", "geometry"].includes(role)) {
       const callee = sewingCallee(doc, declaration.statementId);
       const def = callee?.definition;
@@ -207,7 +213,9 @@ export function sewingCompletion(
     const found = resolveSourceLexicalPath(ns, site, parseDslReferenceToken(receiver), { authoredRolePath: true });
     if (found.kind !== "resolved" || extra.length) return result();
     const target = found.declaration;
-    if (member) {
+    if (member && target.kind === "extract") {
+      if (resolveSourceGeneratedPart(ns, target, member).kind !== "resolved") return result();
+    } else if (member) {
       if (target.kind !== "moduleInstance") return result();
       const callee = sewingCallee(doc, target.statementId);
       const entry = callee?.definition.exports.find((e) => e.name === member && e.kind === "geometry");
@@ -235,11 +243,12 @@ export function sewingCompletion(
       const node = edge.targetDocumentId && doc.graph.nodes.get(edge.targetDocumentId);
       if (!node || !node.valid || edge.status !== "resolved") continue;
       for (const entry of node.publicApi.publicEntriesByName.values()) {
-        const qualified = edge.alias + "::" + entry.name;
+        const alias = (chain.startsWith("::") ? "::" : "") + edge.alias + "::";
+        const qualified = alias + entry.name;
         if (entry.family !== "fabric" || !bindSewingSource(doc, site, qualified, "fabric")) continue;
         saved = true;
         if (!chain) add(qualified, "fabric");
-        else if (chain === edge.alias + "::") add(entry.name, "fabric");
+        else if (chain === alias) add(entry.name, "fabric");
       }
     }
   }
@@ -273,7 +282,7 @@ export function sewingCompletion(
     } else if (role === "number") {
       if (row.kind === "typedDeclaration" && row.valueType?.kind === "number") add(d.name, "number");
     } else if (role === "layers") add(d.name, "layer", "layer");
-    else if (role === "source" && ["namespace", "moduleInstance", "group", "geometry", "geometrySet"].includes(d.kind))
+    else if (role === "source" && ["namespace", "moduleInstance", "group", "geometrySet"].includes(d.kind))
       add(d.name, d.kind);
     else if (["geometry", "point", "order"].includes(role)) {
       if (row.kind === "element" && (role !== "geometry" || row.category !== "point"))
@@ -284,7 +293,8 @@ export function sewingCompletion(
         (role !== "geometry" || row.valueType?.kind !== "point")
       )
         add(d.name, "geometry", "geometry");
-      if (d.kind === "namespace" || (role !== "order" && d.kind === "moduleInstance")) add(d.name, d.kind, "module");
+      if (d.kind === "namespace" || (role !== "order" && (d.kind === "moduleInstance" || d.kind === "extract")))
+        add(d.name, d.kind, "module");
     }
   }
   return result();

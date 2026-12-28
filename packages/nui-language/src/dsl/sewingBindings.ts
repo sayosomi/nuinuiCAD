@@ -21,6 +21,7 @@ export type SewingBinding = {
   statementId: string;
   documentId?: DocumentId;
   instanceId?: string;
+  importId?: string;
 };
 
 export const sewingReference = (value: string) => {
@@ -64,7 +65,7 @@ export const bindSewingSource = (
     const document = graph.nodes.get(documentId)?.artifact;
     const declaration = document?.sourceLexicalNamespace.allDeclarations.find(item => item.statementId === statementId)?.statement;
     if (declaration?.kind === "sewing" && declaration.operation === operation && declaration.exported) {
-      return { declaration, documentId, statementId };
+      return { declaration, documentId, statementId, importId: lookup.namespace.statementId };
     }
     return;
   }
