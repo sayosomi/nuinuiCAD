@@ -41,6 +41,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/runtimePublicationNativeEvidence.integration.test.ts"),
   resolve(repositoryRoot, "test/authoredFromMoveOrder.integration.test.ts"),
   resolve(repositoryRoot, "test/printCalibrationPdf.integration.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/printCalibrationPicker.test.ts"),
   resolve(repositoryRoot, "test/relativePathStationNative.integration.test.ts"),
   resolve(repositoryRoot, "test/nativeScheduleReceipt.integration.test.ts"),
   resolve(repositoryRoot, "src/vscode/VSCodeDrawingCanvas.test.tsx"),

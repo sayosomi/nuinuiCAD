@@ -213,6 +213,7 @@ const register = (displayLanguage = "en", graph?: {
     requestRustEvaluation: vi.fn(),
     exportValidity: { statusFor: () => "unavailable", revalidate: async () => false, forget: () => undefined },
     printCalibrationProfiles: createPrintCalibrationProfiles({get:()=>undefined,update:async()=>undefined}),
+    readPrintCalibrationSource: vi.fn(),
     exportOutput: async () => undefined,
     activeNuiTextEditorForCommand: () => editor,
     outputPreviewRevealSourceTargetForEditor: () => graph?.target() ?? { ...resolvedTarget, normalizedSourceOffset: revealOffset },

@@ -29,6 +29,7 @@ import type {
 import { POINT_HIT_RADIUS_PX, type ScreenPoint } from "./DrawingCanvasHitTest";
 import { canvasDirectionArrowGeometryForPath } from "./canvasDirectionArrow";
 import { LabelTextRuns } from "./LabelTextRuns";
+import { sourceOwnerCaptionText } from "../model/sourceLexicalCaptions";
 
 type CanvasOverlayProps = {
   labelFontFamily?: string;
@@ -66,6 +67,7 @@ type CanvasOverlayProps = {
   /** Overlay lines that the active line/numeric pick would actually accept. */
   pickCandidateLineIds: Set<ElementId>;
   selectedElementId: ElementId | null;
+  generatedPrimaryElementId?: ElementId | null;
   canvasTheme: CanvasTheme;
   effectiveDrawingModifierStrokes?: ReadonlyMap<ElementId, DrawingModifierStroke>;
   showCanvasPointNames: boolean;
@@ -127,6 +129,7 @@ export const CanvasOverlay = ({
   draftPointPickReferenceKeys = new Set(),
   pickCandidateLineIds,
   selectedElementId,
+  generatedPrimaryElementId,
   canvasTheme,
   effectiveDrawingModifierStrokes,
   showCanvasPointNames,
@@ -252,7 +255,10 @@ export const CanvasOverlay = ({
       fill="var(--canvas-foreground)"
       style={{ fontSize: 12, pointerEvents: "none" }}
     >
-      {candidate.name}
+      {candidate.elementId === generatedPrimaryElementId && candidate.elementId === selectedElementId &&
+        candidate.ownerCaptions?.some(caption => caption.kind === "instance")
+        ? `${sourceOwnerCaptionText(candidate.ownerCaptions)} › ${candidate.name}`
+        : candidate.name}
     </text>
   );
   const selectedFixedPoint = draggablePointIds?.size && selectedElementId !== null &&

@@ -1,4 +1,5 @@
 import { choosePrintCalibration } from "./printCalibrationPicker";
+import { evaluatePrintCalibrationPlan } from "./printCalibrationSheet";
 import { resolveOutputExportSavePath } from "./outputExportSavePath";
 import type { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
 import type { PrintCalibrationFactors } from "../../src/output/printCalibration";
@@ -141,9 +142,10 @@ export type OutputPreviewFeatureHost = {
   ) => Promise<EvaluationPayload>;
   exportValidity: OutputPreviewExportValidity;
   printCalibrationProfiles: ReturnType<typeof createPrintCalibrationProfiles>;
+  readPrintCalibrationSource: () => Promise<string>;
   exportOutput: (request: {
     path: string;
-    payload: VscodeOutputPreviewExportRequest["payload"] | {kind:"printCalibrationSheet"};
+    payload: VscodeOutputPreviewExportRequest["payload"];
     pdfCalibration?: PrintCalibrationFactors;
   }) => Promise<void>;
   activeNuiTextEditorForCommand: () => vscode.TextEditor | undefined;
@@ -771,7 +773,11 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       }
       const calibration = message.format === "pdf" ? await choosePrintCalibration({
         profiles: host.printCalibrationProfiles,displayLanguage:displayLanguage(),documentPath:session.document.fileName,
-        exportSheet:path=>host.exportOutput({path,payload:{kind:"printCalibrationSheet"}})
+        exportSheet: async path => {
+          const source = await host.readPrintCalibrationSource();
+          const payload = await evaluatePrintCalibrationPlan(source, host.requestRustEvaluation);
+          await host.exportOutput({path, payload});
+        }
       }) : null;
       if (calibration === undefined) {
         postExportResult(session,message.requestId,"cancelled");

@@ -102,24 +102,6 @@ pub fn export_output_with_label_font(
             }
             pdf::encode_pdf_with_font(&payload, face, input.pdf_calibration)?
         }
-        Some("printCalibrationSheet") => {
-            if input.pdf_calibration.is_some() {
-                return Err("A calibration measurement sheet must not be compensated.".into());
-            }
-            if input
-                .payload
-                .as_object()
-                .map_or(true, |value| value.len() != 1)
-            {
-                return Err("Invalid calibration measurement sheet request.".into());
-            }
-            let face = if require_local && face.is_none() {
-                Some(label_font::local_face()?)
-            } else {
-                face
-            };
-            pdf::encode_calibration_sheet(face)?
-        }
         Some(kind) => return Err(format!("Unsupported output payload kind: {kind}")),
         None => return Err("Output payload kind is required".to_owned()),
     };
