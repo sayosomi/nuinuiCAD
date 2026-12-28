@@ -300,13 +300,26 @@ it("exports one symmetric front, two backs and independent paired inserts with c
   expect(json.inserts["Joint.R"]).not.toHaveProperty("rangeMm");
   expect(json.chambers.Right).toMatchObject({fill:"beforeInsert",pressurePa:85});
   const changed = await plan(symmetrical.replace("pressurePa:65","pressurePa:70").replace("center:Face.slot","center:Face.slot,insetMm:1,width:7"));
-  const directed = await plan(symmetrical.replace("root:Root","root:reverse(Root)"));
-  expect(directed.inserts["Joint.R"].root.reverse).toBe(true);
+  expect(json.inserts["Joint.R"].root.reverse).toBe(true);
   expect(changed.chambers.Left.pressurePa).toBe(70);
   expect(changed.chambers.Right).toEqual(json.chambers.Right);
   expect(changed.inserts["Joint.L"]).toMatchObject({center:"slot.L",widthMm:7,insetMm:1});
   await expect(plan(symmetrical.replace("x:-10,y:15","x:-10,y:16"))).rejects.toThrow(/合印/);
   await expect(plan(symmetrical.replace("x:-10,y:15","x:0,y:20"))).rejects.toThrow(/範囲外/);
+});
+
+it("honors reverse on a sewn root that already follows the host direction", async () => {
+  const aligned = symmetrical.replace("Base=segment(start:(0,0),end:(8,0))", "Base=segment(start:(8,0),end:(0,0))");
+  const automatic = await plan(aligned);
+  const directed = await plan(aligned.replace("root:Root", "root:reverse(Root)"));
+  for (const side of ["L", "R"]) {
+    const joint = "Joint." + side;
+    expect(automatic.inserts[joint].root.reverse).toBe(false);
+    expect(directed.inserts[joint]).toEqual({
+      ...automatic.inserts[joint],
+      root: { seam: "Root." + side, reverse: true }
+    });
+  }
 });
 
 it("matches individually drawn panels and seams on both sides of the seven-piece assembly", async () => {

@@ -69,6 +69,7 @@ function compatible(knots: XY[], ease: string, tolerance: number) {
 
 export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values) {
   const { field, where, choice } = v;
+  if (!plan.seams.length) throw Error(where(plan.source) + " には sew で縫い目を1本以上指定してください。");
   const panel = (p: Piece) => panels.get(p)!;
   const path = (m: Member) => panel(m.piece).paths.find((p) => p.section.id === memberId(m))!;
   const mark = (m: Member) => {

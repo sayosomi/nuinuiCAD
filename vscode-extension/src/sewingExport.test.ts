@@ -44,7 +44,8 @@ async function run<T>(
     target: string;
     invoke: () => Promise<void>;
     doc: ReturnType<typeof documentFor>;
-  }) => Promise<T>
+  }) => Promise<T>,
+  savedCut = library
 ) {
   mocks.showSaveDialog.mockReset();
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-sewing-"));
@@ -58,7 +59,7 @@ async function run<T>(
   const host = createVscodeModuleMultiDocumentHost();
   try {
     await writeFile(file, source);
-    await writeFile(join(folder, "cut.nui"), library);
+    await writeFile(join(folder, "cut.nui"), savedCut);
     await writeFile(join(folder, "other.nui"), library.replace("48", "51"));
     mocks.actualNativeRustProcess = native;
     setup(false, editorFor(doc), [doc], undefined, () => host.start());
@@ -166,6 +167,44 @@ it("reports a private panel reference against the importing source", async () =>
     const message = mocks.showErrorMessage.mock.calls.flat().join(" ");
     expect(message).toContain("root.nui:5:");
     expect(message).toContain("A.Base");
+  });
+});
+
+it("locates a bad assembly reference in the saved dependency before offering to save", async () => {
+  const saved = library + `
+assembly Broken(
+  fabric:Fabric,
+  front:Missing,
+) {
+}`;
+  await run(imported, async ({ invoke, target }) => {
+    await writeFile(target, "previous");
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(await readFile(target, "utf8")).toBe("previous");
+    const message = mocks.showErrorMessage.mock.calls.flat().join(" ");
+    expect(message).toContain("cut.nui:12:9 ");
+    expect(message).toContain("Missing");
+  }, saved);
+});
+
+it("rejects a dart-only assembly before opening the save dialog", async () => {
+  const disk = `nui 1
+${fabric}
+arc Upper=arc(center:(0,0),radius:20,start:0,end:180)
+arc Lower=arc(center:(0,0),radius:20,start:180,end:360)
+panel Disk(outline:[top:Upper,bottom:Lower])
+assembly Solo(fabric:Fabric,front:Only) {
+  piece Only(panel:Disk)
+  dart Fold(left:Only.top,right:Only.bottom)
+  chamber Main(parts:[Only],pressurePa:150)
+}`;
+  await run(disk, async ({ invoke, target }) => {
+    await writeFile(target, "previous");
+    await invoke();
+    expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).toMatch(/6 行目 Solo.*sew/);
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(await readFile(target, "utf8")).toBe("previous");
   });
 });
 

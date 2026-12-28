@@ -3707,6 +3707,7 @@ compare individually. The default tolerance is 0.2 mm. Use
 `ease: @stretchShorter` for intentional easing. To disambiguate direction,
 write `reverse(Back.top)` in a section list.
 
+An assembly needs at least one seam declared with `sew`.
 The main chamber includes the front piece. Seams must connect all the
 pieces in a chamber, directly or through other pieces. A dart closes a
 fold in one piece and cannot connect it to another. Only pieces in the
