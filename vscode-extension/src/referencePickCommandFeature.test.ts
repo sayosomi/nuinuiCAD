@@ -1904,6 +1904,28 @@ namespace Outer {
     feature.dispose();
   });
 
+  it.each(["base: Old","base"] as const)("#1897 reports an unproved authored field without opening Canvas (%s)", async field => {
+    const text=["nui 1",'import "./unavailable.nui" as lib',"point Old=coordinate(x:0,y:0)",
+      "instance Demo=lib::Shape(",`  ${field}, // comment`,")"].join("\n");
+    const offset=text.indexOf("  "+field)+2+field.length;
+    const editor=createEditorForSource(text,offset);
+    mocks.activeTextEditor=editor;
+    const session=createLanguageAnalysisSession(text);
+    const ensureCanvas=vi.fn();
+    const feature=registerVscodeReferencePickFeature({
+      languageAnalysisSessionFor:()=>session,ensureCanvas,displayLanguageFor:()=>"ja-JP"
+    });
+    try {
+      await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+      expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "nuinuiCAD: 現在の入力欄では、安全な参照確定を確認できません。Sourceは変更していません。"
+      );
+      expect(ensureCanvas).not.toHaveBeenCalled();
+      expect(mocks.bridgeFactory).not.toHaveBeenCalled();
+      expect(editor.document.getText()).toBe(text);
+    } finally { feature.dispose(); }
+  });
+
   it("does not start the migrated ordinary construction bridge without Host graph authority",async()=>{
     const editor=createEditor();mocks.activeTextEditor=editor;mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession=createLanguageAnalysisSession(source);

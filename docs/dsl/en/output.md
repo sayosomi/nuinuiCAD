@@ -159,13 +159,14 @@ safe edges and joining labels appear only where a neighboring page exists.
 ### Local printer calibration
 
 PDF export offers a choice of no compensation or a named, device-local
-printer calibration profile. The measurement-sheet option in the PDF
-export picker can create an uncorrected A4 measurement sheet without a
-separate Source file. Print that sheet at **100% / actual size** with fit
-to page disabled. Measure the horizontal and vertical sides of the 180 mm
-square from line center to line center; enter both measurements in the
-profile. The two stored factors are calculated independently, as the
-reference length divided by the measured length. Use a different profile
+printer calibration profile. The **Save A4 calibration PDF** option in the PDF export picker
+creates an uncorrected A4 calibration sheet from the bundled pattern. Print
+it at **100% / actual size** with fit to page disabled. Choose its 180, 150,
+100 or 50 mm square and measure the horizontal and vertical sides from line
+center to line center; enter the reference dimension and both measurements
+in the profile. You can also enter a custom reference dimension. The two
+stored factors are calculated independently, as the reference length
+divided by the measured length. Use a different profile
 for a different printer, paper or driver setup and measure again.
 
 An explicitly chosen device default is offered first the next time.

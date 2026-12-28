@@ -1077,3 +1077,40 @@ describe("#2651 explicit Module geometry export targets", () => {
     for (const text of ["base:", "other:", "Draft:", "draft,", "Size:"]) expect(at(text)).toEqual({ kind: "none" });
   });
 });
+
+describe("#1897 neutral caret versus unproved authored operand", () => {
+  it.each(["base: Old", "base"] as const)("preserves exact refusal for unavailable Module field %s", field => {
+    const text = [
+      "nui 1", 'import "./unavailable.nui" as lib',
+      "point Old=coordinate(x:0,y:0)",
+      "instance Demo=lib::Shape(",
+      `  ${field}, // comment within the unfinished call`,
+      "", "  // a standalone comment", ")", "", "// trailing comment"
+    ].join("\n");
+    const compiled=compileWithIds(text,17,true);
+    const start=text.indexOf("  "+field)+2;
+    const at=(position:number)=>queryDslReferencePickTargetResolution({
+      source:{normalizedSource:text,sourceRevision:17}, position, semantic:{sourceRevision:17,compiled}
+    });
+    for(const position of [start,start+1,start+field.length]){
+      expect(at(position)).toEqual({kind:"none",reason:"unproved-field"});
+      expect(queryAt(text,compiled,position)).toBeNull();
+    }
+    for(const position of [0,text.indexOf("instance Demo"),text.indexOf("lib::Shape"),
+      text.indexOf("// comment within")+4,text.indexOf("\n\n  //")+1,
+      text.indexOf("// a standalone")+4,text.indexOf("// trailing")+4,text.length]){
+      expect(at(position),`neutral caret at ${position}`).toEqual({kind:"none"});
+    }
+  });
+
+  it("retains the existing unsupported-operand proof without publishing a target", () => {
+    const text = [
+      "nui 1", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+      "line L=segment(start:A,end:B)", "const V:number=L#missing"
+    ].join("\n");
+    const compiled=compileWithIds(text,17,true),position=text.indexOf("#missing")+2;
+    expect(queryDslReferencePickTargetResolution({
+      source:{normalizedSource:text,sourceRevision:17},position,semantic:{sourceRevision:17,compiled}
+    })).toEqual({kind:"none",reason:"unproved-field"});
+  });
+});

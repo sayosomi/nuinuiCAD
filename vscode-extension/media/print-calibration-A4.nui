@@ -1,0 +1,17 @@
+nui 1
+
+namespace Sheet {
+  line Square180 = polyline(points: [(0,0),(180,0),(180,180),(0,180)], closed: true)
+  line Square150 = polyline(points: [(15,15),(165,15),(165,165),(15,165)], closed: true)
+  line Square100 = polyline(points: [(40,40),(140,40),(140,140),(40,140)], closed: true)
+  line Square50 = polyline(points: [(65,65),(115,65),(115,115),(65,115)], closed: true)
+  text Scale180 = label(text: "180 x 180 mm", anchor: (75,176), size: 5)
+  text Scale150 = label(text: "150 x 150 mm", anchor: (75,161), size: 5)
+  text Scale100 = label(text: "100 x 100 mm", anchor: (75,136), size: 5)
+  text Scale50 = label(text: "50 x 50 mm", anchor: (77.5,90), size: 5)
+}
+group All = Sheet::*
+layout L {
+  place All(at: (5,5))
+}
+print A4(layout: L, layers: [default], paper: a4, overlap: 10)

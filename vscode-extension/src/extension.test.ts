@@ -16709,7 +16709,16 @@ describe("VS Code production document lifecycle", () => {
     const format=mode==="svg"?"svg":"pdf",kind=format==="svg"?"svg":"print",outputKey=kind+":output-a";
     await messageHandlerFor(panel)({type:"outputPreviewExportAvailability",documentVersion:document.version,outputKey,format});
     mocks.showQuickPick.mockClear();
+    const requestCount=()=>mocks.rustProcesses.flatMap(process=>process.request.mock.calls).length;
+    const beforeRequests=requestCount();
     if(mode==="measurement-sheet"){
+      const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+      onTestFinished(()=>rust.dispose());
+      mocks.evaluateRust=rust.evaluateInput;
+      // The real production closure reads the installed resource path. Use
+      // this checkout's asset root instead of the ordinary fake extension.
+      Object.assign(mocks.contexts.at(-1)!,{extensionPath:join(process.cwd(),"vscode-extension")});
       mocks.showQuickPick.mockImplementationOnce(async items=>(await items).find((item:{calibrationAction?:string})=>item.calibrationAction==="sheet"))
         .mockResolvedValueOnce(undefined);
     }else if(mode==="cancel-picker")mocks.showQuickPick.mockResolvedValueOnce(undefined);
@@ -16727,7 +16736,20 @@ describe("VS Code production document lifecycle", () => {
       expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"outputPreviewExportResult",requestId:6,
         status:mode==="cancel-picker"?"cancelled":"failed"});
     }else if(mode==="measurement-sheet"){
-      expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({path:"/tmp/device-output.pdf",payload:{kind:"printCalibrationSheet"}});
+      expect(requestCount()).toBe(beforeRequests+1);
+      const [request]=mocks.rustProcesses[0]!.exportOutput.mock.calls;
+      expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledTimes(1);
+      expect(request?.[0]).toMatchObject({path:"/tmp/device-output.pdf",payload:{
+        kind:"print",paper:{widthMm:210,heightMm:297},overlapMm:10,pages:[expect.any(Object)],
+        drawables:expect.arrayContaining([
+          expect.objectContaining({kind:"polyline",name:"Square180"}),
+          expect.objectContaining({kind:"polyline",name:"Square150"}),
+          expect.objectContaining({kind:"polyline",name:"Square100"}),
+          expect.objectContaining({kind:"polyline",name:"Square50"})
+        ])
+      }});
+      expect(request?.[0]).not.toHaveProperty("pdfCalibration");
+      expect(request?.[0]).not.toMatchObject({payload:{drawables:expect.arrayContaining([expect.objectContaining({name:"Seam"})])}});
       expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"outputPreviewExportResult",requestId:6,status:"cancelled"});
     }else{
       expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({path:"/tmp/device-output."+format,payload});
@@ -16735,6 +16757,7 @@ describe("VS Code production document lifecycle", () => {
         fsPath:format==="svg"?"/tmp/normal_print_Art.svg":"/tmp/normal_print_A4.pdf"
       })}));
     }
+    if(mode!=="measurement-sheet")expect(requestCount()).toBe(beforeRequests);
     if(mode==="svg")expect(mocks.showQuickPick).not.toHaveBeenCalled();
     expect(mocks.globalStateUpdates.filter(update=>update.key===key)).toEqual([]);
     expect(mocks.globalStateValues[key]).toEqual(state);
