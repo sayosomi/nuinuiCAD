@@ -689,7 +689,30 @@ fn validate_typed_expression_runtime_targets(
                                 && !std::ptr::eq(expression, node)
                                 && !optional_direct
                         });
-                        if (field.declared_type != &ScalarType::Number && !optional_direct)
+                        // An ordered root Record projection already proves
+                        // the exact scalar field and owning frame. An authored
+                        // numeric expression may consume a boolean, string or
+                        // choice field inside a condition or comparison.
+                        // Keep the narrower legacy Module/generic and optional
+                        // admission rules; do not admit an untyped field.
+                        let ordered_required_scalar =
+                            record_iteration.versions.is_some_and(|versions| {
+                                versions
+                                    .for_group_owners_by_element_id
+                                    .get(field.owner_id)
+                                    .is_some_and(|owner| {
+                                        !owner.module_execution_owner
+                                            && owner.record_projection.is_some()
+                                    })
+                            }) && matches!(
+                                field.declared_type,
+                                ScalarType::Boolean
+                                    | ScalarType::String
+                                    | ScalarType::Choice { .. }
+                            );
+                        if (field.declared_type != &ScalarType::Number
+                            && !optional_direct
+                            && !ordered_required_scalar)
                             || module_indirect
                             || r#type.as_ref() != Some(field.declared_type)
                             || local_binding_ids.contains(&binding_id.as_str())
