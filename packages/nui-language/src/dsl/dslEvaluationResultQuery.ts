@@ -34,7 +34,8 @@ import { coordinateComponent } from "./dslParameterSpanScanner";
 import { layoutScaleAttrKey, placeScaleAttrKey, placeAngleAttrKey, placeAtAttrKey, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
 import { isNumericExpression } from "../geometry/numericExpressions";
 import { isLineLikeElement, isPointElement } from "../model/pointAnchors";
-import { isGeometryDeclarationCategory } from "./dslConstructions";
+import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForElement } from "../geometry/numericGeometryProperties";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { scanScalarSourceLiteral } from "../scalars/literalScanner";
@@ -4972,7 +4973,7 @@ export type OutputNumericInspectionSelector = ScalarInspectionAddress & {
 const authoredOutputInspection = Symbol("authored output inspection");
 const generatedOutputInspection = Symbol("actual generated output inspection");
 type OutputGeneratedPropertyProof = { node: TypedScalarGeometryPropertyReferenceNode; index: TypedScalarExpression;
-  brackets: DslSpan; template: CadElement; loop: CadElement; property: "x"|"y"|"length" };
+  brackets: DslSpan; template: CadElement; loop: CadElement; property: string; computedKind: RuntimeDrawablePublicationKind };
 export type OutputGeneratedPropertyObservation = { node: TypedScalarGeometryPropertyReferenceNode; index: TypedScalarExpression;
   templateId: string; loopId: string; generatedId: string; ordinal: number; value: number };
 type GeneratedOutputInspectionReceipt = { target:DslOutputNumericEvaluationResultTarget;
@@ -5040,6 +5041,30 @@ const currentOutputNumericSlot = (compiled: CompiledDslDocument, index: number, 
   return {statementId,binding,root,logical,arg};
 };
 
+// Explicitly audited direct construction/property pairs, not a wildcard
+// over a public numeric family. The normal numeric catalog and the exact
+// singleton runtime publication contract remain their respective authorities.
+const generatedOutputPointProperties = ["x","y"] as const;
+const generatedOutputPathProperties = ["length","startAngleDeg","endAngleDeg"] as const;
+const generatedOutputArcProperties = [...generatedOutputPathProperties,"radius","sweepAngleDeg","startRadiusAngleDeg","endRadiusAngleDeg"] as const;
+const generatedOutputPropertyFamilies: Partial<Record<CadElement["type"],{
+  category:string; construction:string; properties:readonly string[]
+}>> = {
+  freePoint:{category:"point",construction:"coordinate",properties:generatedOutputPointProperties},
+  offsetPoint:{category:"point",construction:"offset",properties:generatedOutputPointProperties},
+  polarOffsetPoint:{category:"point",construction:"polar",properties:generatedOutputPointProperties},
+  line:{category:"line",construction:"segment",properties:generatedOutputPathProperties},
+  angleLengthLine:{category:"line",construction:"polar",properties:generatedOutputPathProperties},
+  arcLine:{category:"arc",construction:"arc",properties:generatedOutputArcProperties},
+  threePointArcLine:{category:"arc",construction:"through",properties:generatedOutputArcProperties},
+  cornerRadiusArcLine:{category:"arc",construction:"corner",properties:generatedOutputArcProperties},
+  bezierCurve:{category:"curve",construction:"bezier",properties:[...generatedOutputPathProperties,"startHandleLength","endHandleLength"]},
+  polyline:{category:"line",construction:"polyline",properties:generatedOutputPathProperties},
+  joinedPath:{category:"line",construction:"join",properties:generatedOutputPathProperties},
+  offsetLine:{category:"line",construction:"offset",properties:generatedOutputPathProperties},
+  text:{category:"text",construction:"label",properties:["fontSize"]}
+};
+
 /** The compiler already resolved this exact output slot's template. Prove
  * its direct authored owner and named outer scope using bounded known maps,
  * not another generated declaration census or a guessed runtime id. */
@@ -5102,8 +5127,13 @@ const outputGeneratedPropertyProof = (compiled: CompiledDslDocument, useIndex:nu
       !loopStatement.opensBlock||loopStatement.forCarries?.length||map.elementIdByStatementIndex.get(loopIndex)!==loop.id||
       map.byElementId.get(loop.id)?.statementIndex!==loopIndex||map.statementIdByStatementIndex?.get(loopIndex)!==loop.id)return null;
     const property=node.property;
-    if(!(template.type==="freePoint"&&statement.category==="point"&&statement.construction==="coordinate"&&(property==="x"||property==="y")||
-      template.type==="line"&&statement.category==="line"&&statement.construction==="segment"&&property==="length"))return null;
+    const family=generatedOutputPropertyFamilies[template.type];
+    const publication=runtimeElementPublicationContract(template.type);
+    if(!family||family.category!==statement.category||family.construction!==statement.construction||
+      constructionFor(statement.category,statement.construction)?.elementType!==template.type||
+      !family.properties.includes(property)||!numericGeometryPropertySupportedByStaticTarget(numericGeometryStaticTargetForElement(template),property)||
+      publication.kind!=="drawable"||publication.allowedKinds.length!==1)return null;
+    const computedKind=publication.allowedKinds[0]!;
     const scopeId=namespace.scopeIndex.scopeOfStatement.get(index),scope=scopeId&&namespace.scopeIndex.scopes.get(scopeId),outer=scope&&scope.parentId;
     if(!scope||scope.kind!=="forGroup"||scope.openingStatementIndex!==loopIndex||scope.entryStatementIndex>index||scope.exitStatementIndex<=index||scope.exitStatementIndex>useIndex||
       !outer||namespace.scopeIndex.scopeOfStatement.get(loopIndex)!==outer||staticSourceOwnerForScope(namespace,outer,spend)?.boundary.kind!=="root")return null;
@@ -5128,7 +5158,7 @@ const outputGeneratedPropertyProof = (compiled: CompiledDslDocument, useIndex:nu
         sourceNamespaceScopeIdForDeclaration(resolved.lookup.declaration)!==outer)return null;
     }else if(outer!==namespace.scopeIndex.rootScopeId)return null;
     if(!proveIndex(indexNode))return null;
-    return {node,index:indexNode,brackets:{start:node.elementNameSpan.end+before.indexOf("["),end:indexNode.span.end+after.indexOf("]")+1},template,loop,property};
+    return {node,index:indexNode,brackets:{start:node.elementNameSpan.end+before.indexOf("["),end:indexNode.span.end+after.indexOf("]")+1},template,loop,property,computedKind};
   };
   const memo=(node:TypedScalarExpression)=>{if(!proofs.has(node))proofs.set(node,prove(node));return proofs.get(node)??undefined;};
   const collection:CollectionInspectionProof=Object.assign(()=>false,{
@@ -5189,7 +5219,7 @@ export const currentOutputNumericInspection = (compiled: CompiledDslDocument,tar
   const checked:OutputGeneratedPropertyProof[]=[];
   for(const expected of proof.generated){
     const actual=generated.prove(expected.node);
-    if(!actual||actual.index!==expected.index||actual.template!==expected.template||actual.loop!==expected.loop||actual.property!==expected.property||!sameSpan(actual.brackets,expected.brackets))return null;
+    if(!actual||actual.index!==expected.index||actual.template!==expected.template||actual.loop!==expected.loop||actual.property!==expected.property||actual.computedKind!==expected.computedKind||!sameSpan(actual.brackets,expected.brackets))return null;
     checked.push(actual);
   }
   if(!generated.valid()||checked.length&&proof.node!==slot.root&&!checked.some(entry=>entry.node===proof.node))return null;
