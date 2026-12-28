@@ -12,5 +12,5 @@
     "noEmit": true,
     "strict": true
   },
-  "include": ["vite.config.ts", "eslint.config.js", "scripts/**/*.ts"]
+  "include": ["vite.config.ts", "eslint.config.js", "scripts/**/*.ts", "src/vite-env.d.ts"]
 }

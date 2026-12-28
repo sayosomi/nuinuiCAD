@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +8,7 @@ const outputDirectory = resolve(repositoryRoot, "vscode-extension/dist");
 mkdirSync(outputDirectory, { recursive: true });
 
 const extensionEnvironmentDefines = {
+  __NUI_RESVG_WASM__: JSON.stringify(readFileSync(new URL(import.meta.resolve("@resvg/resvg-wasm/index_bg.wasm"))).toString("base64")),
   "import.meta.env.VITE_EVALUATION_ENGINE": "undefined",
   "import.meta.env.DEV": "false"
 };
