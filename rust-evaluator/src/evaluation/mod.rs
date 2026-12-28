@@ -1916,6 +1916,23 @@ fn evaluate_element_by_type_with_numeric_observer(
                 target_element_ids: mutation_target_ids,
             });
     }
+    if let Some(journal) = state.schedule_journal.as_mut() {
+        use schedule_journal::GeneratedElementOutcome;
+        let observed = if state.errors.len() > error_count_before_element_evaluation {
+            Some((GeneratedElementOutcome::Failed, None))
+        } else if state.computed_geometry.contains_key(&id) {
+            Some((GeneratedElementOutcome::Computed, None))
+        } else if element_type(&element) == Some("conditionalGroup") {
+            conditional_group_states
+                .get(&id)
+                .map(|branch| (GeneratedElementOutcome::Condition, *branch))
+        } else {
+            None
+        };
+        if let Some((outcome, branch)) = observed {
+            journal.generated_element_outcome(&id, condition_context.lookup_id, outcome, branch);
+        }
+    }
     if !state.pre_mutation_geometry.contains_key(&capture_id) {
         if let Some(geometry) = state.computed_geometry.get(&capture_id) {
             state

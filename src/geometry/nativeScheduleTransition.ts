@@ -70,6 +70,11 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
         push([event.kind,event.owner,event.ordinal,event.key],event.selection);
         continue;
       }
+      if(event.kind==="scopedLoopCount"){
+        const proof=event.proof;
+        push(["scopedLoopCount",proof.scope,proof.templateLoop,proof.runtimeLoop],proof);
+        continue;
+      }
       if(event.kind==="retainedEventAdmit"){
         const owner=invocations.get(event.invocationId);
         if(owner===undefined||retainedTokens.has(event.tokenId))return undefined;

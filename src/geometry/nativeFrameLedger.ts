@@ -1,4 +1,6 @@
-import type { BindingVersionGraph, ScalarEvaluation } from "@nuinuicad/nui-language";
+import {typedDependencyEndpointId,typedGeometryStageEndpointId,type BindingVersionGraph,type ScalarEvaluation} from "@nuinuicad/nui-language";
+import {forGroupOwnedTemplateElements,forGroupGeneratedElementId} from "./forGroupExpansion";
+import type {EvaluationResult} from "./evaluationTypes";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import { parseNativeScheduleReceipt, type NativeScheduleEvent, type NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
 import { equalFinite } from "./runtimePublicationEquality";
@@ -30,7 +32,7 @@ const carryIds=(event:Carry)=>event.values.map(value=>value.bindingId);
  * also requires the range census to verify the projected frame endpoints.
  * Final geometry, conditions and transitions are separate proof obligations. */
 export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt,graph?:BindingVersionGraph,
-  generatedBinding?:(id:string)=>boolean)=>{
+  generatedBinding?:(id:string)=>boolean,native?:EvaluationResult)=>{
   if(receipt.status!=="complete")return undefined;
   const sparseCarryOwners=new Set(input.scalarExpressionPayload?.conditionalDependencyGraph?.moduleDemand?.carryPhases.map(phase=>phase.ownerElementId));
   const hasRetained=receipt.events.some(event=>event.kind==="retainedEventAdmit"||event.kind==="retainedEventBegin"||event.kind==="retainedEventEnd");
@@ -58,6 +60,9 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   const generatedRows:Extract<NativeScheduleEvent,{kind:"generatedRow"}>[]=[];
   const retainedAdmissions:Extract<NativeScheduleEvent,{kind:"retainedEventAdmit"}>[]=[];
   const retainedBegins=new Map<number,Extract<NativeScheduleEvent,{kind:"retainedEventBegin"}>>();
+  const scopedProofs:Extract<NativeScheduleEvent,{kind:"scopedLoopCount"}>["proof"][]=[];
+  const drawableOutcomes=new Map<string,Extract<NativeScheduleEvent,{kind:"generatedElementOutcome"}>>();
+
 
   for(const event of receipt.events){
     if(event.kind==="loopEnter"){
@@ -71,6 +76,9 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     if(event.kind==="generatedRow"){generatedRows.push(event);continue;}
     if(event.kind==="retainedEventAdmit"){retainedAdmissions.push(event);continue;}
     if(event.kind==="retainedEventBegin"){retainedBegins.set(event.tokenId,event);continue;}
+    if(event.kind==="scopedLoopCount"){scopedProofs.push(event.proof);continue;}
+    if(event.kind==="generatedElementOutcome"){drawableOutcomes.set(event.runtimeElementId,event);continue;}
+
     if(event.kind==="loopExit"){
       if(!event.completed)return undefined;
       continue;
@@ -146,6 +154,43 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       }
       return undefined;
     };
+    const templatesByLoop=new Map<string,Set<string>>();
+    const ownedBy=(loop:string)=>{
+      let owned=templatesByLoop.get(loop);
+      if(!owned){owned=new Set(forGroupOwnedTemplateElements(input.elements,loop).map(row=>row.id));templatesByLoop.set(loop,owned);}
+      return owned;
+    };
+    for(const proof of scopedProofs){
+      const scope=rows.get(proof.scope),scopePath=scope&&pathFor(scope.invocationId,scope.ordinal);
+      if(!scope||!scopePath||scope.templateElementId!==proof.scopeTemplate||
+        generatedModuleOwner(proof.templateLoop)!==scope.templateElementId||elements.get(proof.templateLoop)?.type!=="forGroup"||
+        !prefix(proof.occurrencePath,scopePath)||!equalFinite([...ownedBy(proof.templateLoop)].sort(),[...proof.ownedTemplates].sort())||
+        proof.parentTemplateLoop!==null&&loopOwner(proof.templateLoop)!==proof.parentTemplateLoop)return undefined;
+    }
+    // Actual retained endpoints must have an authored selected dependency
+    // path to the original producer. Unknown conditional data edges are not
+    // treated as selected; statement controllers themselves have required
+    // graph dependencies.
+    const selectedEdges=new Map<string,string[]>();
+    for(const edge of input.scalarExpressionPayload?.conditionalDependencyGraph?.edges??[]){
+      if(edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner||
+        edge.requiredness==="conditional"&&(!edge.activation?.guards.length||edge.activation.guards.some(guard=>guard.staticSelection!=="selected")))continue;
+      const key=typedDependencyEndpointId(edge.from),list=selectedEdges.get(key)??[];
+      list.push(typedDependencyEndpointId(edge.to));selectedEdges.set(key,list);
+    }
+    const requiresProducer=(start:string,template:string)=>{
+      const target=`element:${template}`;
+      const stage=typedGeometryStageEndpointId(template,["final"]);
+      const pending=[start],seen=new Set<string>();
+      while(pending.length){
+        const key=pending.pop()!;
+        if(key===target||key===stage)return true;
+        if(seen.has(key))continue;
+        seen.add(key);
+        for(const next of selectedEdges.get(key)??[])pending.push(next);
+      }
+      return false;
+    };
     for(const token of retainedAdmissions){
       const invocation=byId.get(token.invocationId),scope=rows.get(token.scope),producer=rows.get(token.producer);
       const consumerPath=pathFor(token.invocationId,token.ordinal);
@@ -156,30 +201,45 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         producer.templateElementId!==token.targetTemplate||!prefix(consumerPath,scopePath)||!prefix(producerPath,scopePath))return undefined;
       const begin=retainedBegins.get(token.tokenId),ownerLoop=loopOwner(token.targetTemplate);
       if(!begin||!ownerLoop||byId.get(producer.invocationId)?.enter.templateForGroupId!==ownerLoop)return undefined;
-      if(begin.receipt.count!==null){
-        // Runtime minting proves actual invocation completeness, not row
-        // length. Correlate the claimed terminal cardinality to the actual
-        // prepared loop receipts in this exact scope; inactive/invalid
-        // invocations have no members to add.
-        let preparedMembers=0;
-        for(const row of byId.values())if(row.enter.templateForGroupId===ownerLoop&&prefix(row.enter.ancestorOccurrencePath,scopePath)){
-          preparedMembers+=row.enter.members.length;
-        }
-        if(!Number.isSafeInteger(preparedMembers)||preparedMembers!==begin.receipt.count)return undefined;
-      }
-
+      // parseNativeScheduleReceipt independently proved actual count
+      // chronology before Begin, including every real settled parent frame.
+      // Never re-prove this from the final roster retrospectively.
+      const producerOutcome=drawableOutcomes.get(token.producer);
+      if(producerOutcome?.outcome!=="computed"||producerOutcome.templateElementId!==token.targetTemplate)return undefined;
       if(token.endpoint.kind==="bindingVersion"){
         const version=versionRows.get(token.endpoint.versionId);
         const owner=owners.get(invocation.enter.templateForGroupId);
         if(!version||version.bindingId!==token.endpoint.bindingId||version.sourceOrder!==token.sourceOrder||!owner||
-          !versionsByOwner.get(owner.ownerStatementId)?.has(token.endpoint.versionId))return undefined;
+          !versionsByOwner.get(owner.ownerStatementId)?.has(token.endpoint.versionId)||
+          !requiresProducer(`binding:${token.endpoint.bindingId}`,token.targetTemplate))return undefined;
         const outcome=invocation.frames.get(token.ordinal)?.versions.get(token.endpoint.versionId);
         if(!outcome||begin.receipt.count!==1&&outcome.status==="executed")return undefined;
 
       }else{
-        const row=rows.get(token.endpoint.runtimeElementId);
-        if(!row||row.templateElementId!==token.endpoint.templateElementId||row.invocationId!==token.invocationId||
-          row.ordinal!==token.ordinal||sourceOrders.get(row.templateElementId)!==token.sourceOrder)return undefined;
+        const endpoint=token.endpoint;
+        const row=rows.get(endpoint.runtimeElementId);
+        const template=elements.get(endpoint.templateElementId);
+        const outcome=drawableOutcomes.get(endpoint.runtimeElementId);
+        if(!template||!ownedBy(invocation.enter.templateForGroupId).has(template.id)||
+          endpoint.runtimeElementId!==forGroupGeneratedElementId({forGroupId:invocation.enter.runtimeForGroupId,templateElementId:template.id,iterationIndex:token.ordinal})||
+          sourceOrders.get(template.id)!==token.sourceOrder||(!row&&template.type!=="conditionalGroup")||
+          row&&(row.templateElementId!==template.id||row.invocationId!==token.invocationId||row.ordinal!==token.ordinal)||
+          !requiresProducer(`element:${template.id}`,token.targetTemplate)||
+          !outcome||outcome.templateElementId!==template.id||outcome.invocationId!==token.invocationId||outcome.ordinal!==token.ordinal||!native)return undefined;
+        // Terminal element/control evidence must agree with real runtime
+        // publication, not merely token Begin/End.
+        switch(outcome.outcome){
+          case "computed":if(!native.computedGeometry.has(endpoint.runtimeElementId))return undefined;break;
+          case "condition":{
+            const result=native.conditionEvaluationTraces?.get(endpoint.runtimeElementId)?.finalEvaluation;
+            const branch=result?.status==="ok"&&result.value.kind==="boolean"?(result.value.value?"then":"else"):null;
+            if(branch!==outcome.branch)return undefined;
+            break;
+          }
+          case "inactive":if(!native.conditionInactiveElementIds?.has(endpoint.runtimeElementId))return undefined;break;
+          case "failed":if(!native.errors.some(error=>error.elementId===endpoint.runtimeElementId))return undefined;break;
+        }
+
       }
     }
   }

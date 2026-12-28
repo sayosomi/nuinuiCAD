@@ -1,5 +1,6 @@
 import { ascendingRangeValues, parseScalarEvaluationJson, type DslNonArrayValueType, type GeometryValueOccurrence, type ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { ForGroupGeneratedOccurrenceStep } from "../geometry/evaluationTypes";
+import {ScopedGeneratedExpectedCounts} from "../geometry/generatedOrdinalRows";
 import { equalFinite, isRuntimePublicationData } from "../geometry/runtimePublicationEquality";
 
 /** Auxiliary native request evidence, not a drawing publication. Keep it
@@ -22,6 +23,13 @@ type LoopExit = {kind:"loopExit";invocationId:number;completed:boolean};
 type FrameEnter={kind:"frameEnter";invocationId:number;ordinal:number};
 type FrameExit={kind:"frameExit";invocationId:number;ordinal:number;completed:boolean};
 type Version={kind:"bindingVersion";invocationId:number;ordinal:number;version:{versionId:string;statementId:string;bindingId:string;status:"executed"|"poisoned"|"inactive-control"|"skipped-control";evaluation?:ScalarEvaluation}};
+export type ScopedLoopCountProof={scope:string;scopeTemplate:string;templateLoop:string;runtimeLoop:string;
+  parentTemplateLoop:string|null;parentRuntimeLoop:string|null;parentOrdinal:number|null;
+  count:number|null;reason:"prepared"|"inactive"|"invalidRange"|"failed";ownedTemplates:string[];occurrencePath:ForGroupGeneratedOccurrenceStep[]};
+type ScopedLoopCount={kind:"scopedLoopCount";proof:ScopedLoopCountProof};
+type GeneratedElementOutcome={kind:"generatedElementOutcome";invocationId:number;ordinal:number;runtimeElementId:string;templateElementId:string;
+  outcome:"computed"|"condition"|"failed"|"inactive";branch:"then"|"else"|null};
+
 type RetainedEndpoint={kind:"bindingVersion";versionId:string;bindingId:string} |
   {kind:"element";templateElementId:string;runtimeElementId:string};
 type RetainedEventAdmit={kind:"retainedEventAdmit";tokenId:number;invocationId:number;ordinal:number;
@@ -39,7 +47,7 @@ type TypedCarry={kind:"typedCarry";invocationId:number;ordinal:number|null;owner
 type GeneratedRow={kind:"generatedRow";invocationId:number;ordinal:number;generatedElementId:string;templateElementId:string};
 type RecordFields={kind:"recordFields";invocationId:number;ordinal:number;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
 export type NativeDemandFact={kind:"moduleDemand";owner:string|null;ordinal:number|null;key:string;selection:string};
-export type NativeScheduleEvent = RetainedEventAdmit|RetainedEventBegin|RetainedEventEnd|NativeDemandFact|RecordFields|GeneratedRow| GeometryValue|GeometryControl|Transformation|LocalScalar|TypedCarry| LoopEnter|LoopExit|FrameEnter|FrameExit|Version|ScalarCarrySeed|ScalarCarryCommit;
+export type NativeScheduleEvent = GeneratedElementOutcome|ScopedLoopCount|RetainedEventAdmit|RetainedEventBegin|RetainedEventEnd|NativeDemandFact|RecordFields|GeneratedRow| GeometryValue|GeometryControl|Transformation|LocalScalar|TypedCarry| LoopEnter|LoopExit|FrameEnter|FrameExit|Version|ScalarCarrySeed|ScalarCarryCommit;
 export type NativeScheduleReceipt = {schemaVersion:1;status:"complete"|"overflow"|"incomplete";
   coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields","moduleDemand"];events:NativeScheduleEvent[]};
 
@@ -141,8 +149,13 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
   type Open={enter:LoopEnter;next:number;active?:number;failed:boolean;seedOwner?:string;seedValues?:{bindingId:string;evaluation:ScalarEvaluation}[];committed:boolean;typedSeeds:Map<string,{owner:string;ids:string[]}>;typedCommits:Set<string>;versions:Set<string>};
   const stack:Open[]=[],seen=new Set<string>(),generatedRows=new Set<string>();let totalMembers=0;
   const demandKeys=new Set<string>();
-  type Retained={admit:RetainedEventAdmit;versions:Set<string>;ancestorBinders:Set<string>;versionObserved:boolean};
+  type Retained={admit:RetainedEventAdmit;versions:Set<string>;ancestorBinders:Set<string>;outcome?:boolean;count?:number|null};
   const retained=new Map<number,Retained>(),retainedEndpoints=new Set<string>();
+  const scopedCounts=new ScopedGeneratedExpectedCounts(),scopedInvocations=new Set<string>();
+  const publishedRows=new Map<string,{template:string;framePath:ForGroupGeneratedOccurrenceStep[]}>();
+  const computedProducers=new Set<string>();
+  const observedOutcomes=new Set<string>();
+
   let activeRetained:Retained|undefined,nextToken=0;
 
   for(const [eventIndex,event] of root.events.entries()){
@@ -159,23 +172,63 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
     }
     if(demandKeys.size)return undefined;
     const open=stack.at(-1);
+    if(row.kind==="scopedLoopCount"){
+      const p=record(row.proof);
+      if(activeRetained||!open||!keys(row,["kind","proof"])||!p||
+        !keys(p,["scope","scopeTemplate","templateLoop","runtimeLoop","parentTemplateLoop","parentRuntimeLoop","parentOrdinal","count","reason","ownedTemplates","occurrencePath"])||
+        !id(p.scope)||!id(p.scopeTemplate)||!id(p.templateLoop)||!id(p.runtimeLoop)||!path(p.ownedTemplates)||
+        !oneOf(p.reason,["prepared","inactive","invalidRange","failed"])||
+        (p.reason==="failed"?p.count!==null:!index(p.count))||
+        (p.reason==="inactive"||p.reason==="invalidRange")&&p.count!==0||
+        !Array.isArray(p.occurrencePath)||!(p.occurrencePath as unknown[]).every(value=>{
+          const step=record(value);return !!step&&keys(step,["templateForGroupId","iterationIndex"])&&id(step.templateForGroupId)&&index(step.iterationIndex);
+        }))return undefined;
+      const owned=p.ownedTemplates as string[];
+      if(new Set(owned).size!==owned.length)return undefined;
+      const module=publishedRows.get(p.scope);
+      const occurrencePath=p.occurrencePath as ForGroupGeneratedOccurrenceStep[];
+      if(!module||module.template!==p.scopeTemplate||!module.framePath.every((step,index)=>
+        step.templateForGroupId===occurrencePath[index]?.templateForGroupId&&step.iterationIndex===occurrencePath[index]?.iterationIndex))return undefined;
+      const physicalParent=p.reason==="prepared"?stack.at(-2):open;
+      if(!physicalParent||physicalParent.active===undefined||
+        !equalFinite(occurrencePath,[...physicalParent.enter.ancestorOccurrencePath,{templateForGroupId:physicalParent.enter.templateForGroupId,iterationIndex:physicalParent.active}]))return undefined;
+      if(p.reason==="prepared"&&(open.enter.templateForGroupId!==p.templateLoop||open.enter.runtimeForGroupId!==p.runtimeLoop||
+        open.active!==undefined||open.next!==0||open.enter.members.length!==p.count||!equalFinite(open.enter.ancestorOccurrencePath,occurrencePath)))return undefined;
+      if(p.runtimeLoop!==`${p.templateLoop}@${physicalParent.enter.runtimeForGroupId}:${physicalParent.active}`)return undefined;
+      // A scope root starts directly in the Module owner's publication
+      // frame; nested scopes prove their concrete parent invocation.
+      const scopeRoot=equalFinite(module.framePath,occurrencePath);
+      if(scopeRoot?(p.parentTemplateLoop!==null||p.parentRuntimeLoop!==null||p.parentOrdinal!==null):
+        p.parentTemplateLoop!==physicalParent.enter.templateForGroupId||p.parentRuntimeLoop!==physicalParent.enter.runtimeForGroupId||p.parentOrdinal!==physicalParent.active)return undefined;
+      const identity=JSON.stringify([p.scope,p.templateLoop,p.runtimeLoop]);
+      if(scopedInvocations.has(identity))return undefined;
+      scopedInvocations.add(identity);
+      scopedCounts.record(p.scope,p.templateLoop,p.runtimeLoop,scopeRoot?undefined:p.parentTemplateLoop as string,
+        p.count===null?"failed":p.count as number,owned,
+        scopeRoot?undefined:{runtimeLoop:p.parentRuntimeLoop as string,ordinal:p.parentOrdinal as number});
+      continue;
+    }
     if(row.kind==="retainedEventAdmit"){
       const endpoint=record(row.endpoint);
       if(activeRetained||!open||open.active===undefined||row.invocationId!==open.enter.invocationId||row.ordinal!==open.active||
         !keys(row,["kind","tokenId","invocationId","ordinal","endpoint","sourceOrder","scope","targetTemplate","producer"])||
-        row.tokenId!==nextToken||!index(row.sourceOrder)||!id(row.scope)||!generatedRows.has(row.scope)||!id(row.targetTemplate)||!id(row.producer)||!generatedRows.has(row.producer)||!endpoint)return undefined;
+        row.tokenId!==nextToken||!index(row.sourceOrder)||!id(row.scope)||!generatedRows.has(row.scope)||!id(row.targetTemplate)||!id(row.producer)||!generatedRows.has(row.producer)||!computedProducers.has(row.producer)||!endpoint)return undefined;
+      const producer=publishedRows.get(row.producer),scope=publishedRows.get(row.scope);
+      if(!producer||producer.template!==row.targetTemplate||!scope||
+        !scope.framePath.every((step,index)=>step.templateForGroupId===producer.framePath[index]?.templateForGroupId&&step.iterationIndex===producer.framePath[index]?.iterationIndex)||
+        !scopedCounts.hasOwner(row.scope,row.targetTemplate)||scopedCounts.receipt(row.scope,row.targetTemplate).kind!=="pending")return undefined;
       let endpointKey:string;
       if(endpoint.kind==="bindingVersion"){
         if(!keys(endpoint,["kind","versionId","bindingId"])||!id(endpoint.versionId)||!id(endpoint.bindingId)||open.versions.has(endpoint.versionId))return undefined;
         endpointKey=endpoint.versionId;
       }else if(endpoint.kind==="element"){
-        if(!keys(endpoint,["kind","templateElementId","runtimeElementId"])||!id(endpoint.templateElementId)||!id(endpoint.runtimeElementId)||!generatedRows.has(endpoint.runtimeElementId))return undefined;
+        if(!keys(endpoint,["kind","templateElementId","runtimeElementId"])||!id(endpoint.templateElementId)||!id(endpoint.runtimeElementId)||endpoint.runtimeElementId!==`${endpoint.templateElementId}@${open.enter.runtimeForGroupId}:${open.active}`)return undefined;
         endpointKey=endpoint.runtimeElementId;
       }else return undefined;
       const identity=JSON.stringify([row.invocationId,row.ordinal,endpoint.kind,endpointKey]);
       if(retainedEndpoints.has(identity))return undefined;
       retainedEndpoints.add(identity);
-      retained.set(nextToken++,{admit:row as unknown as RetainedEventAdmit,versions:open.versions,ancestorBinders:new Set(stack.map(frame=>frame.enter.iterationBindingId)),versionObserved:false});
+      retained.set(nextToken++,{admit:row as unknown as RetainedEventAdmit,versions:open.versions,ancestorBinders:new Set(stack.map(frame=>frame.enter.iterationBindingId))});
       continue;
     }
     if(row.kind==="retainedEventBegin"){
@@ -184,17 +237,41 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
       if(activeRetained||!existing||!keys(row,["kind","tokenId","receipt"])||!receipt||!keys(receipt,["scope","template","count"])||
         receipt.scope!==existing.admit.scope||receipt.template!==existing.admit.targetTemplate||
         (receipt.count!==null&&!index(receipt.count)))return undefined;
+      const terminal=scopedCounts.receipt(existing.admit.scope,existing.admit.targetTemplate);
+      if(terminal.kind==="pending"||(terminal.kind==="failed"?receipt.count!==null:receipt.count!==terminal.count))return undefined;
       retained.delete(existing.admit.tokenId);
-      activeRetained=existing;continue;
+      activeRetained=existing;activeRetained.count=receipt.count as number|null;continue;
     }
     if(row.kind==="retainedEventEnd"){
       if(!activeRetained||row.tokenId!==activeRetained.admit.tokenId||!keys(row,["kind","tokenId","completed"])||typeof row.completed!=="boolean"||
-        activeRetained.admit.endpoint.kind==="bindingVersion"&&!activeRetained.versionObserved)return undefined;
+        activeRetained.outcome===undefined||activeRetained.outcome!==row.completed)return undefined;
       activeRetained=undefined;continue;
     }
-    if(activeRetained&&!(["bindingVersion","localScalar","geometryValue","geometryControl","transformation"] as unknown[]).includes(row.kind))return undefined;
+    if(activeRetained&&!(["bindingVersion","localScalar","geometryValue","geometryControl","transformation","generatedElementOutcome"] as unknown[]).includes(row.kind))return undefined;
     const eventInvocationId=activeRetained?.admit.invocationId??open?.enter.invocationId??null;
     const eventOrdinal=activeRetained?.admit.ordinal??open?.active??null;
+    if(row.kind==="generatedElementOutcome"){
+      if(eventInvocationId===null||eventOrdinal===null||row.invocationId!==eventInvocationId||row.ordinal!==eventOrdinal||
+        !keys(row,["kind","invocationId","ordinal","runtimeElementId","templateElementId","outcome","branch"])||
+        !id(row.runtimeElementId)||!id(row.templateElementId)||!oneOf(row.outcome,["computed","condition","failed","inactive"])||
+        (row.outcome==="condition"?(row.branch!==null&&!oneOf(row.branch,["then","else"])):row.branch!==null))return undefined;
+      const identity=JSON.stringify([row.invocationId,row.ordinal,row.runtimeElementId]);
+      if(observedOutcomes.has(identity))return undefined;
+      observedOutcomes.add(identity);
+      if(activeRetained){
+        const endpoint=activeRetained.admit.endpoint;
+        if(endpoint.kind!=="element"||activeRetained.outcome!==undefined||endpoint.templateElementId!==row.templateElementId||endpoint.runtimeElementId!==row.runtimeElementId)return undefined;
+        const completed=row.outcome==="computed"||row.outcome==="inactive"||row.outcome==="condition"&&row.branch!==null;
+        if(completed&&activeRetained.count!==1&&row.outcome!=="inactive")return undefined;
+        activeRetained.outcome=completed;
+      }else if(!open||row.runtimeElementId!==`${row.templateElementId}@${open.enter.runtimeForGroupId}:${open.active}`)return undefined;
+      if(row.outcome==="computed"){
+        if(!generatedRows.has(row.runtimeElementId))return undefined;
+        computedProducers.add(row.runtimeElementId);
+      }
+      continue;
+    }
+
 
     if(row.kind==="recordFields"){
       if(!open||row.invocationId!==open.enter.invocationId||!index(row.ordinal)||row.ordinal!==open.active||
@@ -205,7 +282,8 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
       if(!open||row.invocationId!==open.enter.invocationId||!index(row.ordinal)||row.ordinal!==open.active||
         !keys(row,["kind","invocationId","ordinal","generatedElementId","templateElementId"])||
         !id(row.generatedElementId)||!id(row.templateElementId)||generatedRows.has(row.generatedElementId))return undefined;
-      generatedRows.add(row.generatedElementId);continue;
+      generatedRows.add(row.generatedElementId);
+      publishedRows.set(row.generatedElementId,{template:row.templateElementId,framePath:[...open.enter.ancestorOccurrencePath,{templateForGroupId:open.enter.templateForGroupId,iterationIndex:row.ordinal}]});continue;
     }
     if(row.kind==="typedCarry"){
       if(!geometry||!open||row.invocationId!==open.enter.invocationId||row.ordinal!==(open.active??null)||
@@ -300,8 +378,10 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
       if(needsValue&&record(version.evaluation)?.status!==(version.status==="executed"?"ok":"error"))return undefined;
       if(activeRetained){
         const endpoint=activeRetained.admit.endpoint;
-        if(endpoint.kind!=="bindingVersion"||activeRetained.versionObserved||endpoint.versionId!==version.versionId||endpoint.bindingId!==version.bindingId)return undefined;
-        activeRetained.versionObserved=true;
+        if(endpoint.kind!=="bindingVersion"||activeRetained.outcome!==undefined||endpoint.versionId!==version.versionId||endpoint.bindingId!==version.bindingId)return undefined;
+        const completed=version.status==="executed"||version.status==="inactive-control"||version.status==="skipped-control";
+        if(version.status==="executed"&&activeRetained.count!==1)return undefined;
+        activeRetained.outcome=completed;
       }
       versions.add(version.versionId);continue;
     }

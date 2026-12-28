@@ -241,6 +241,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 ancestor_element_id_map,
                 ancestor_occurrence_path,
                 super::generated_ordinal_rows::ScopedCountReceipt::Complete(iteration_values.len()),
+                super::generated_ordinal_rows::ScopedLoopCountReason::Prepared,
                 || owned_template_ids_vec.iter().cloned(),
             );
         }
@@ -777,6 +778,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     ancestor_element_id_map,
                     occurrence_path,
                     super::generated_ordinal_rows::ScopedCountReceipt::Complete(0),
+                    super::generated_ordinal_rows::ScopedLoopCountReason::Inactive,
                     || for_group_owned_template_ids(self.original_elements, &template_id),
                 );
             }
@@ -902,6 +904,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                             ancestor_element_id_map,
                             occurrence_path,
                             super::generated_ordinal_rows::ScopedCountReceipt::Failed,
+                            super::generated_ordinal_rows::ScopedLoopCountReason::Failed,
                             || for_group_owned_template_ids(self.original_elements, &template_id),
                         );
                     }
@@ -960,6 +963,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                         ancestor_element_id_map,
                         occurrence_path,
                         receipt,
+                        super::generated_ordinal_rows::ScopedLoopCountReason::preparation_error(
+                            receipt,
+                        ),
                         || for_group_owned_template_ids(self.original_elements, &template_id),
                     );
                     return;

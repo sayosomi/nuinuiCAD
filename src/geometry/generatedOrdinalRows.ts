@@ -109,6 +109,8 @@ export class ScopedGeneratedExpectedCounts {
     }
   }
 
+  hasOwner(scope:ElementId,template:ElementId):boolean{return this.scopes.get(scope)?.templateOwners.has(template)===true;}
+
   receipt(scope:ElementId,template:ElementId):ScopedCountReceipt {
     const state=this.scopes.get(scope);
     const owner=state?.templateOwners.get(template);
@@ -170,7 +172,7 @@ export const pendingScopedOrdinal=(
   counts:ScopedGeneratedExpectedCounts, hasProducer:(id:ElementId)=>boolean
 ):ScopedOrdinalWait|undefined=>{
   if(roster.scope.kind!=="generated-module"||roster.rows.length!==1||
-    counts.receipt(roster.scope.runtimeOwner,template).kind!=="pending")return undefined;
+    !counts.hasOwner(roster.scope.runtimeOwner,template)||counts.receipt(roster.scope.runtimeOwner,template).kind!=="pending")return undefined;
   const producer=roster.rows[0]!.generatedElementId;
   if(!hasProducer(producer))return undefined;
   return {scope:roster.scope.runtimeOwner,template,producer};

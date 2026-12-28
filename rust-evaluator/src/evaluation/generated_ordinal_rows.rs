@@ -103,11 +103,41 @@ pub(crate) fn implicit_geometry_ordinal_count(
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ScopedLoopCountReason {
+    Prepared,
+    Inactive,
+    InvalidRange,
+    Failed,
+}
+impl ScopedLoopCountReason {
+    pub(crate) fn preparation_error(receipt: ScopedCountReceipt) -> Self {
+        if receipt == ScopedCountReceipt::Complete(0) {
+            Self::InvalidRange
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScopedCountReceipt {
     Pending,
     Failed,
     Complete(usize),
+}
+
+/// A scheduler can retain an event only while a known actual scope is
+/// incomplete, not for an already settled or unknown unrelated scope.
+pub(crate) struct PendingScopedCountReceipt {
+    scope: String,
+    template: String,
+}
+impl PendingScopedCountReceipt {
+    pub(crate) fn matches(&self, scope: &str, template: &str) -> bool {
+        self.scope == scope && self.template == template
+    }
 }
 
 /// Terminal evidence can only be minted by the actual scope count ledger.
@@ -121,6 +151,9 @@ pub(crate) struct TerminalScopedCountReceipt {
 impl TerminalScopedCountReceipt {
     pub(crate) fn matches(&self, scope: &str, template: &str) -> bool {
         self.scope == scope && self.template == template
+    }
+    pub(crate) fn count(&self) -> Option<usize> {
+        self.count
     }
 }
 
@@ -239,6 +272,26 @@ impl ScopedGeneratedExpectedCounts {
         }
     }
 
+    pub(crate) fn pending_receipt(
+        &self,
+        scope: &str,
+        template: &str,
+    ) -> Option<PendingScopedCountReceipt> {
+        if self
+            .scopes
+            .get(scope)?
+            .template_owners
+            .contains_key(template)
+            && self.receipt(scope, template) == ScopedCountReceipt::Pending
+        {
+            Some(PendingScopedCountReceipt {
+                scope: scope.into(),
+                template: template.into(),
+            })
+        } else {
+            None
+        }
+    }
     pub(crate) fn terminal_receipt(
         &self,
         scope: &str,
@@ -582,6 +635,7 @@ pub(crate) fn record_scoped_generated_loop<I: IntoIterator<Item = String>>(
     frame: &HashMap<String, String>,
     path: &[ForGroupGeneratedOccurrenceStep],
     count: ScopedCountReceipt,
+    reason: ScopedLoopCountReason,
     owned_templates: impl FnOnce() -> I,
 ) {
     let Ok(Some((owner, row))) = scope_owner(state, template, |id| frame.get(id).cloned()) else {
@@ -634,18 +688,60 @@ pub(crate) fn record_scoped_generated_loop<I: IntoIterator<Item = String>>(
     } else {
         None
     };
+    let owned_templates: Vec<String> = owned_templates().into_iter().collect();
+    if let Some(journal) = state.schedule_journal.as_mut() {
+        journal.scoped_loop_count(super::schedule_journal::ScopedLoopCountProof {
+            scope: runtime_owner.clone(),
+            scope_template: owner,
+            template_loop: template.into(),
+            runtime_loop: runtime.into(),
+            parent_template_loop: parent_loop.clone(),
+            parent_runtime_loop: parent_frame.as_ref().map(|(id, _)| id.clone()),
+            parent_ordinal: parent_frame.as_ref().map(|(_, ordinal)| *ordinal),
+            count: match count {
+                ScopedCountReceipt::Complete(count) => Some(count),
+                _ => None,
+            },
+            reason,
+            owned_templates: owned_templates.clone(),
+            occurrence_path: path.to_vec(),
+        });
+    }
     state.scoped_generated_expected_counts.record(
         runtime_owner.clone(),
         template,
         runtime.to_owned(),
         parent_loop,
         count,
-        owned_templates(),
+        owned_templates,
         parent_frame,
     );
     release_retained_sources(state, &runtime_owner, false);
 }
 
+#[cfg(test)]
+pub(crate) fn pending_test_receipt(scope: &str, template: &str) -> PendingScopedCountReceipt {
+    let mut counts = ScopedGeneratedExpectedCounts::default();
+    counts.record(
+        scope.into(),
+        "outer",
+        "outerRuntime".into(),
+        None,
+        ScopedCountReceipt::Complete(2),
+        vec![],
+        None,
+    );
+    counts.record(
+        scope.into(),
+        "child",
+        "first".into(),
+        Some("outer".into()),
+        ScopedCountReceipt::Complete(1),
+        vec![template.into()],
+        Some(("outerRuntime".into(), 0)),
+    );
+    counts.pending_receipt(scope, template).unwrap()
+}
 #[cfg(test)]
 pub(crate) fn terminal_test_receipt(
     scope: &str,
