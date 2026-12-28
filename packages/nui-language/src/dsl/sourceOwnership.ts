@@ -4,7 +4,7 @@ import type { CadElement, ElementId } from "../types/geometry";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { CompiledDslDocument, StatementInfo, StatementMap } from "./dslDocument";
 import type { DslReferencePickSourceAnchor } from "./dslReferencePickQuery";
-import type { ModuleMaterialization, ModuleOrigin } from "./moduleMaterialization";
+import type { MaterializedExecutionStatement, ModuleMaterialization, ModuleOrigin } from "./moduleMaterialization";
 import {
   sameDocumentSourceIdentity,
   type DocumentId,
@@ -396,22 +396,22 @@ export const exactMaterializedExecutionRoster=(
 
 /** The complete concrete-call census of one qualified Module definition.
  * Consumers must distinguish an exact empty census from missing evidence. */
-export const exactModuleDefinitionRuntimePaths = (
+const exactModuleDefinitionRuntimePathsForRoster = (
   document: SourceOwnershipDocument,
-  definition: DocumentQualifiedSemanticIdentity<StatementIdentity>
+  definition: DocumentQualifiedSemanticIdentity<StatementIdentity>,
+  roster: readonly MaterializedExecutionStatement[] | null
 ): readonly { source: readonly string[]; runtime: readonly string[] }[] | null => {
   const context=document.moduleRuntimeContext,materialization=document.moduleMaterialization;
   if(!context?.valid||context.analysis.graph!==context.graph||!materialization||
-     materialization.rootDocumentId!==context.rootDocumentId||!context.definitionFor(definition))return null;
-  const roster=exactMaterializedExecutionRoster(materialization,origin=>origin.kind==="moduleInstance"&&
-    origin.moduleDefinitionIdentity?.documentId===definition.documentId&&origin.moduleDefinitionIdentity.localIdentity===definition.localIdentity);
-  if(!roster)return null;
+     materialization.rootDocumentId!==context.rootDocumentId||!context.definitionFor(definition)||!roster)return null;
   const paths:{source:readonly string[];runtime:readonly string[]}[]=[];
   const runtimePaths=new Set<string>();
   const same=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((part,i)=>part===b[i]);
   for(const entry of roster){
     const origin=entry.origin;
-    if(entry.type!=="moduleInstance"||origin?.kind!=="moduleInstance")return null;
+    if(entry.type!=="moduleInstance"||origin?.kind!=="moduleInstance"||
+      origin.moduleDefinitionIdentity?.documentId!==definition.documentId||
+      origin.moduleDefinitionIdentity.localIdentity!==definition.localIdentity)return null;
     const owner=sourceOwnerForRuntimeElementId(document,entry.runtimeElementId);
     if(!owner||owner.kind!=="moduleInstance"||owner.origin!==origin||
        !same(entry.instancePath,origin.instancePath)||
@@ -422,6 +422,40 @@ export const exactModuleDefinitionRuntimePaths = (
     runtimePaths.add(key);paths.push({source:origin.instancePath,runtime});
   }
   return paths;
+};
+
+export const exactModuleDefinitionRuntimePaths = (
+  document: SourceOwnershipDocument,
+  definition: DocumentQualifiedSemanticIdentity<StatementIdentity>
+): readonly { source: readonly string[]; runtime: readonly string[] }[] | null => {
+  const materialization=document.moduleMaterialization;
+  const roster=materialization?exactMaterializedExecutionRoster(materialization,origin=>origin.kind==="moduleInstance"&&
+    origin.moduleDefinitionIdentity?.documentId===definition.documentId&&origin.moduleDefinitionIdentity.localIdentity===definition.localIdentity):null;
+  return exactModuleDefinitionRuntimePathsForRoster(document,definition,roster);
+};
+
+/** One exact runtime roster for consumers proving many authored container
+ * declarations at publication. No definition repeatedly scans the full
+ * materialization, and a corrupt global roster cannot be narrowed away. */
+export const createExactModuleDefinitionRuntimePathsLookup=(document:SourceOwnershipDocument)=>{
+  const materialization=document.moduleMaterialization;
+  const roster=materialization?exactMaterializedExecutionRoster(materialization,()=>true):null;
+  const byDefinition=new Map<string,MaterializedExecutionStatement[]>();
+  const key=(identity:DocumentQualifiedSemanticIdentity<StatementIdentity>)=>
+    JSON.stringify([identity.documentId,identity.localIdentity]);
+  for(const entry of roster??[]){
+    const identity=entry.origin?.kind==="moduleInstance"?entry.origin.moduleDefinitionIdentity:undefined;
+    if(!identity)continue;
+    const k=key(identity),rows=byDefinition.get(k);
+    if(rows)rows.push(entry);else byDefinition.set(k,[entry]);
+  }
+  const cache=new Map<string,ReturnType<typeof exactModuleDefinitionRuntimePaths>>();
+  return (definition:DocumentQualifiedSemanticIdentity<StatementIdentity>)=>{
+    if(!roster)return null;
+    const k=key(definition);
+    if(!cache.has(k))cache.set(k,exactModuleDefinitionRuntimePathsForRoster(document,definition,byDefinition.get(k)??[]));
+    return cache.get(k)??null;
+  };
 };
 
 const sourceRosterKey=(documentId:DocumentId,statementIndex:number)=>JSON.stringify([documentId,statementIndex]);

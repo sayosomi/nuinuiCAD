@@ -1,10 +1,11 @@
 import { expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, createDslSemanticOccurrenceIndex, selectGeometrySetTemplates, selectGeometrySetOccurrences } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, createDslSemanticOccurrenceIndex, selectGeometrySetTemplates, selectGeometrySetOccurrences,selectContainerDeclarationTemplates, type ContainerMembershipDeclaration } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
+import { resolveContainerMembershipFrames } from "../src/model/containerRevealMembership";
 
 const library=[
   "nui 1","export module Eye(X:number) {",
@@ -267,6 +268,103 @@ it("interleaves repeated siblings in wildcard and Module aggregate order, withou
       const shifted=(dx:number)=>expectedModule.map(([x,y])=>[x!+dx,y]);
       expect(positions("Wild")).toEqual([[0,0],[1,0],[1,1],[1,5],...shifted(200),[2,0],[2,1],[2,5],...shifted(300),...expectedModule,[999,0]]);
       expect(positions("Explicit")).toEqual([[999,0],...expectedModule,[0,0]]);
+    }
+  }finally{await rust.dispose();}
+});
+
+it.each(["root","example"] as const)("#3302 %s aggregate memberships preserve native saved Graph Group order and split concrete generated Module invocations",async(context)=>{
+  const library=[
+    "nui 1","export module Piece(X:number) {"," namespace Shape {",
+    "  line A=segment(start:(X,10),end:(X+5,10))",
+    "  for j in range(min:0,max:1,step:1) {","   line B=segment(start:(X+j*10,20),end:(X+j*10,30))","  }",
+    "  const Invisible:point=coordinate(x:X+999,y:999)"," }",
+    " group Inside=Shape::*"," export { Out:Shape::A }","}"
+  ].join("\n");
+  const source=[
+    "nui 1",'import "./piece.nui" as lib',...(context==="example"?["example {"]:[]),"namespace Outer {",
+    " line Root=segment(start:(0,0),end:(5,0))"," namespace Inner {",
+    "  for k in range(min:0,max:1,step:1) {","   instance M=lib::Piece(X:100+k*100)","  }",
+    "  instance Single=lib::Piece(X:300)"," }","}",
+    "namespace Other {"," namespace Inner {","  line Decoy=segment(start:(1000,1000),end:(1005,1000))"," }","}",
+    "group Collection=Outer::*","group Mixed=[Collection,Outer::Root,Outer::Inner::Single.Out]","group Empty=[]",...(context==="example"?["}"]:[])
+  ].join("\n");
+  const rootId=documentIdFromHost("file:///tmp/3302/main.nui"),libraryId=documentIdFromHost("file:///tmp/3302/piece.nui");
+  const root={kind:"root-current" as const,documentId:rootId,normalizedSource:source,sourceRevision:33};
+  const graph=await buildMultiDocumentImportGraph({root,namespaceTransition:true,declarationContributors:[moduleDeclarationContributor],
+    loader:{async loadSavedDependency(){return{status:"loaded",snapshot:{kind:"dependency-saved",documentId:libraryId,
+      normalizedSource:library,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture-3302-v1")}}}}});
+  expect(graph.valid).toBe(true);
+  const runtime=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  const artifact=graph.nodes.get(rootId)!.artifact;
+  const compiled=compileDslDocument(source,{namespaceTransition:true,sourceRevision:33,preparsed:artifact.parsed,
+    assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:runtime});
+  expect(compiled.diagnostics).toEqual([]);
+  if(!compiled.document)throw Error("Missing current graph geometry");
+  const {elements,evaluationLimitIndex}=compiled.document;
+  const target=(kind:ContainerMembershipDeclaration["kind"],name:string,saved=false):ContainerMembershipDeclaration=>{
+    const documentId=saved?libraryId:rootId;
+    const index=saved?runtime.documentFor(libraryId)!.sourceLexicalNamespace:compiled.sourceLexicalNamespace!;
+    const rows=index.allDeclarations.filter(row=>row.kind===kind&&row.name===name);
+    if(rows.length!==1)throw Error("Missing canonical source identity");
+    return {kind,documentId,statementId:rows[0]!.statementId,statementIndex:rows[0]!.statementIndex};
+  };
+  const aggregate=target("geometrySet","Collection"),mixed=target("geometrySet","Mixed");
+  const namespace=target("namespace","Outer"),inside=target("geometrySet","Inside",true),shape=target("namespace","Shape",true);
+  const repeated=target("moduleInstance","M"),single=target("moduleInstance","Single");
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("Missing native evaluator");
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex});
+  const prepared=prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const evaluation of [evaluateElements(elements,options),await evaluatePreparedRust(prepared,rust.evaluateInput)]){
+      expect(evaluation.errors).toEqual([]);
+      const framesFor=(declaration:ContainerMembershipDeclaration)=>{
+        const result=resolveContainerMembershipFrames(selectContainerDeclarationTemplates(compiled,declaration),elements,evaluation);
+        if(result.status!=="ready")throw Error(JSON.stringify(result));
+        return result.frames;
+      };
+      const coordinates=(frames:ReturnType<typeof framesFor>)=>frames.map(frame=>frame.members.map(member=>{
+        const g=evaluation.computedGeometry.get(member.elementId);
+        if(g?.kind!=="line")throw Error("Unexpected fixture geometry");
+        return [g.start.x,g.start.y,g.end.x,g.end.y];
+      }));
+      const calls=[100,200,300].map(x=>[[x,10,x+5,10],[x,20,x,30],[x+10,20,x+10,30]]);
+      const expected=[[0,0,5,0],...calls.flat()];
+      expect(coordinates(framesFor(aggregate))).toEqual([expected]);
+      expect(coordinates(framesFor(mixed))).toEqual([expected]);
+      expect(coordinates(framesFor(namespace))).toEqual([expected]);
+      expect(coordinates(framesFor(inside))).toEqual(calls);
+      expect(coordinates(framesFor(shape))).toEqual(calls);
+      expect(coordinates(framesFor(repeated))).toEqual(calls.slice(0,2));
+      expect(coordinates(framesFor(single))).toEqual(calls.slice(2));
+      expect(framesFor(target("geometrySet","Empty"))).toEqual([]);
+      expect(framesFor(namespace)[0]!.owner).toBeUndefined();
+      expect(framesFor(repeated).map(frame=>frame.owner?.ordinal)).toEqual([0,1]);
+      expect(framesFor(inside).map(frame=>frame.owner?.runtimeElementId)).toEqual([
+        ...framesFor(repeated).map(frame=>frame.owner?.runtimeElementId),framesFor(single)[0]!.owner?.runtimeElementId
+      ]);
+      for(const frame of framesFor(repeated)){
+        const row=evaluation.forGroupGeneratedRows?.find(row=>row.generatedElementId===frame.owner?.runtimeElementId);
+        expect(row).toBe(frame.owner?.generatedOccurrence);
+        expect(row?.elementType).toBe("moduleInstance");
+      }
+
+      // The original output-facing Group selector retains its exact ordered
+      // member identities and qualified saved-module context.
+      const existing=selectGeometrySetOccurrences(selectGeometrySetTemplates(compiled,{
+        documentId:rootId,groupStatementId:mixed.statementId,instancePath:[]
+      }),evaluation);
+      if(existing.status!=="ready")throw Error(existing.reason);
+      expect(framesFor(mixed)[0]!.members.map(member=>member.elementId)).toEqual(existing.members.map(member=>member.elementId));
+      expect(selectContainerDeclarationTemplates(compiled,{...inside,documentId:rootId})).toMatchObject({status:"invalid"});
+      expect(selectContainerDeclarationTemplates(compiled,{...shape,statementIndex:inside.statementIndex})).toMatchObject({status:"invalid"});
+      const materialization=compiled.moduleMaterialization!;
+      const sourceOwnerRow=materialization.executionStatements.find(row=>row.type==="line"&&row.origin?.sourceDocumentId===libraryId)!;
+      const broken={...compiled,moduleMaterialization:{...materialization,
+        executionStatements:materialization.executionStatements.filter(row=>row!==sourceOwnerRow)}};
+      expect(selectContainerDeclarationTemplates(broken,aggregate)).toMatchObject({status:"invalid"});
     }
   }finally{await rust.dispose();}
 });

@@ -1322,11 +1322,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     ) : overlayPoints;
   }, [canvasViewport, overlayPoints, projectedDrawing, viewportSize, visualDragAction, lockedCandidateEvaluation, lockedOverlay.overlayPoints]);
   const moduleInstanceSelectionFrames = useMemo(() => moduleInstanceSelectionFrameOverlays({
-    selectedElementIds,
+    selectedElementIds:selectedElementIds.filter(id=>!hostAdapter.temporaryInstanceRevealFrameIds?.has(id)),
     elements,
     evaluation,
     moduleMaterialization: canvasModuleMaterialization ?? moduleSemanticContext.moduleMaterialization,
-    canvasLayerPresentation: hostAdapter.canvasLayerPresentation,
+    canvasLayerPresentation: hostAdapter.canvasLayerPresentation,showCanvasPoints,
     viewportSize,
     canvasViewport
   }), [
@@ -1334,7 +1334,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     elements,
     evaluation,
     hostAdapter.canvasLayerPresentation,
-    canvasModuleMaterialization,
+    hostAdapter.temporaryInstanceRevealFrameIds,
+    showCanvasPoints,canvasModuleMaterialization,
     moduleSemanticContext.moduleMaterialization,
     selectedElementIds,
     viewportSize,

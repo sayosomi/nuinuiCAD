@@ -5,7 +5,7 @@ import type {
   EvaluationResult,
 } from "../types/geometry";
 import type { CanvasDrawingBounds } from "./canvasDrawingBounds";
-import { evaluationWithCanvasPresentationVisibility } from "./canvasDrawingBounds";
+import { canvasDrawablePresentationElementIds,evaluationWithCanvasPresentationVisibility } from "./canvasDrawingBounds";
 import { containerCanvasGeometry } from "./containerCanvasGeometry";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 
@@ -22,6 +22,8 @@ type ModuleInstanceCanvasGeometryInput = {
   evaluation: EvaluationResult;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots">;
   canvasLayerPresentation?: CanvasLayerPresentation;
+  /** Frame/Fit only: use the actual current drawable presentation, including Points. */
+  showCanvasPoints?:boolean;
 };
 
 /**
@@ -34,13 +36,15 @@ export const moduleInstanceCanvasGeometry = ({
   elements,
   evaluation,
   moduleMaterialization,
-  canvasLayerPresentation
+  canvasLayerPresentation,showCanvasPoints
 }: ModuleInstanceCanvasGeometryInput): ModuleInstanceCanvasGeometry | null => {
   const snapshot = moduleMaterialization?.instanceBaseGeometrySnapshots.find(
     (candidate) => candidate.instanceId === instanceId
   );
   if (!snapshot) return null;
-  const presentationEvaluation = evaluationWithCanvasPresentationVisibility({
+  const presentationEvaluation = showCanvasPoints!==undefined?{
+    ...evaluation,effectiveVisibleElementIds:canvasDrawablePresentationElementIds({elements,evaluation,canvasLayerPresentation,showCanvasPoints})
+  }:evaluationWithCanvasPresentationVisibility({
     elements,
     evaluation,
     canvasLayerPresentation
