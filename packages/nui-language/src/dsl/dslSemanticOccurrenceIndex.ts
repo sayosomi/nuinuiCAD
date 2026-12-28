@@ -1982,9 +1982,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (!physical) return;
     const source = compiled.spans.sourceMap.source;
     const record = reference.target.record;
-    const exportMember = record.kind === "deferredModuleRecordExport"
-      ? physicalRange(compiled, statementIndex, record.memberSpan) : null;
-    if (record.kind === "deferredModuleRecordExport" && (!exportMember || exportMember.to >= physical.to)) return;
+    const exportOwner=record.kind==="deferredModuleRecordExport"?record:
+      record.kind==="recordCollectionIndex"&&record.collectionTarget.kind==="deferredModuleCollectionExport"
+        ?record.collectionTarget:null;
+    const exportMember=exportOwner?physicalRange(compiled,statementIndex,exportOwner.memberSpan):null;
+    if(exportOwner&&(!exportMember||exportMember.to>=physical.to))return;
     const parsed = parseDslSourceReferenceAt(source, physical.from, physical.to, {rolePostfix:true});
     if (parsed.kind !== "valid" || parsed.end !== physical.to) return;
     const members = parsed.reference.postfix?.filter(selector =>
@@ -2358,8 +2360,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       }
       addSpecialScalarOccurrences(statementIndex, expression);
       for (const reference of expression.optionalMembers ?? []) {
-        if (reference.target?.kind === "deferredModuleExportProperty" &&
-            reference.target.optionalUseStatementIndex === statementIndex) addOptionalMember(statementIndex, reference);
+        if (reference.target?.kind === "recordField" ||
+            (reference.target?.kind === "deferredModuleExportProperty" &&
+             reference.target.optionalUseStatementIndex === statementIndex)) addOptionalMember(statementIndex, reference);
       }
     }
   }
