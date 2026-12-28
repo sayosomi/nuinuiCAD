@@ -5782,6 +5782,21 @@ export const compileModuleScalarRuntime = ({
         // malformed value defensively at this runtime boundary.
       }
     }
+    // Nested constructor operands need their collection-field projections
+    // registered from the same resolved Record expression that initializes
+    // each scalar leaf. The direct scalar field list does not include an
+    // indexed whole Record used as a constructor argument.
+    const appendNestedRecordFieldProjections=(value:ModuleRecordValueSemantic,context:InstanceContext|null)=>{
+      if(value.valueExpression?.kind!=="constructor")return;
+      const analysis=(context?sourceNamespaceForContext(context):sourceNamespace)?.recordSemanticAnalysis;
+      const definition=analysis?.definitionsByStatementId.get(value.value.typeIdentity??"");
+      if(!definition)return;
+      for(const {field,path,type} of scalarFieldPathsFor(definition,[],analysis)){
+        if(path.length<2)continue;
+        const expression=moduleRecordFieldExpressionFor(value.valueExpression,{identity:field,name:"",type,fieldPath:path});
+        appendRecordFieldProjection(expression,context);
+      }
+    };
     const appendOptionalMemberProjection = (
       expression: ModuleScalarExpressionSemantic | null,
       context: InstanceContext | null
@@ -6420,6 +6435,7 @@ export const compileModuleScalarRuntime = ({
       }
     }
     for (const recordValue of context.definition.recordValues) {
+      appendNestedRecordFieldProjections(recordValue,context);
       for (const field of recordValue.fieldExpressions) {
         appendRecordFieldProjection(field.expression, context);
         appendOptionalMemberProjection(field.expression, context);
@@ -6672,6 +6688,7 @@ export const compileModuleScalarRuntime = ({
       }
     }
     for (const recordValue of moduleSemanticAnalysis.rootRecordValuesByStatementId.values()) {
+      appendNestedRecordFieldProjections(recordValue,null);
       for (const field of recordValue.fieldExpressions) {
         appendRecordFieldProjection(field.expression, null);
         appendOptionalMemberProjection(field.expression, null);
@@ -7878,7 +7895,7 @@ export const compileModuleScalarRuntime = ({
         if (bindingId) lowerForContext(value.expression, context, bindingId);
       } else if (value?.kind === "record" && value.expression?.kind === "constructor") {
         lowerRecordConstructorFields(value.expression.constructor.fields, fieldPath, bindingForPath, context);
-      } else if (value?.kind === "record" && (value.expression?.kind === "reference" || value.expression?.kind === "none")) {
+      } else if (value?.kind === "record" && (value.expression?.kind === "reference" || value.expression?.kind === "collectionIndex" || value.expression?.kind === "none")) {
         const type = dslRequiredValueTypeOf(field.expectedType);
         const analysis = sourceNamespaceForContext(context)?.recordSemanticAnalysis;
         const definition = type?.kind === "record" ? analysis?.definitionsByStatementId.get(type.identity ?? "") : null;
@@ -8996,7 +9013,7 @@ export const compileModuleScalarRuntime = ({
     return undefined;
   };
 
-  for (const slot of documentRecordDefaultAnalysis?.deferredRecordDefaultProjections ?? []) {
+  for (const slot of documentRecordDefaultAnalysis?.deferredRecordFieldProjections ?? []) {
     const source = moduleSemanticAnalysis.rootRecordValuesByStatementId.get(slot.recordValueStatementId)?.valueExpression;
     const identity = slot.fieldPath.at(-1);
     const semantic = source && identity ? moduleRecordFieldExpressionFor(source, {
@@ -9005,9 +9022,9 @@ export const compileModuleScalarRuntime = ({
     if (!semantic) {
       unresolvedForeignRecordDefaults.add(slot.bindingId);
       recordDefaultDiagnostics.push({
-        severity: "error", code: "record-default-definition-unavailable",
+        severity: "error", code: slot.selectedOperand?"record-field-projection-unavailable":"record-default-definition-unavailable",
         line: statements[slot.statementIndex]?.line ?? 1, column: 1,
-        message: "record field default を含む値のフィールドを取得できません。"
+        message: slot.selectedOperand?"選択したRecordのフィールドを取得できません。":"record field default を含む値のフィールドを取得できません。"
       });
       continue;
     }
