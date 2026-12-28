@@ -308,6 +308,16 @@ const payloadLocation = (
   }
 );
 
+const fabricDeclarationContributor: MultiDocumentDeclarationContributor<never> = ({ source, parsed, statementIdByStatementIndex }) =>
+  parsed.statements.flatMap((statement, index) => {
+    if (statement.kind !== "sewing" || statement.operation !== "fabric" || statement.enclosing || !statement.name) return [];
+    return [{
+      family: "fabric" as const, name: statement.name, exported: statement.exported,
+      identity: qualifySemanticIdentity(source.documentId, statementIdByStatementIndex.get(index)!),
+      declaration: qualifySourceLocation(sourceIdentityOf(source), physicalRange(statement.namePhysicalSpan) ?? statement.documentRange),
+    }];
+  });
+
 export const hasCurrentSupportedVersion = (parsed: ParseDslResult) => {
   const versions = parsed.statements.filter(
     (statement): statement is Extract<DslStatement, { kind: "version" }> => statement.kind === "version"
@@ -422,7 +432,7 @@ const analyzeParsedMultiDocumentSource = <Metadata>(
       ownerId: statementId, members, useStatementIndex, recipes: [], stageDeclarations: prefixes.get(statementId)
     })
   });
-  const declarations = [recordDeclarationContributor, ...(options.declarationContributors ?? [])].flatMap((contributor) =>
+  const declarations = [recordDeclarationContributor, fabricDeclarationContributor, ...(options.declarationContributors ?? [])].flatMap((contributor) =>
     contributor({ source, parsed, statementIdByStatementIndex })
   );
   const syntaxValid =

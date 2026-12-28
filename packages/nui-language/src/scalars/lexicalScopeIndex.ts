@@ -16,7 +16,7 @@
 import type { DslSpan, DslStatement } from "../dsl/dslTypes";
 import { dslRequiredValueTypeOf, nominalRecordTypeOfDslValueType, type DslNonArrayValueType, type DslValueType } from "../dsl/dslValueTypes";
 
-export type ScopeKind = "root" | "group" | "namespace" | "then" | "else" | "forGroup" | "module" | "layout" | "extract" | "example";
+export type ScopeKind = "root" | "group" | "namespace" | "then" | "else" | "forGroup" | "module" | "assembly" | "layout" | "extract" | "example";
 export type ScopeId = string;
 
 export type LexicalScope = {
@@ -132,6 +132,8 @@ export const buildLexicalScopeIndex = (
         scopeId = `module:${resolveStatementId(enclosing.statementIndex, parent)}`;
       } else if (parent.kind === "extract") {
         scopeId = `extract:${resolveStatementId(enclosing.statementIndex, parent)}`;
+      } else if (parent.kind === "sewing" && parent.operation === "assembly") {
+        scopeId = `assembly:${resolveStatementId(enclosing.statementIndex, parent)}`;
       } else if (parent.kind === "layout") {
         scopeId = `layout:${resolveStatementId(enclosing.statementIndex, parent)}`;
       } else {
@@ -185,6 +187,8 @@ export const buildLexicalScopeIndex = (
       if (conditionalGroupsWithElse.has(index)) registerScope(`if:${stableId}:else`, "else", parentId, index);
     } else if (statement.kind === "moduleDefinition") {
       registerScope(`module:${resolveStatementId(index, statement)}`, "module", parentId, index);
+    } else if (statement.kind === "sewing" && statement.operation === "assembly") {
+      registerScope(`assembly:${resolveStatementId(index, statement)}`, "assembly", parentId, index);
     } else if (statement.kind === "layout") {
       registerScope(`layout:${resolveStatementId(index, statement)}`, "layout", parentId, index);
     }
