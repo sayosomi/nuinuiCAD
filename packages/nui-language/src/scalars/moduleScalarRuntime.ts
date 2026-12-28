@@ -146,6 +146,16 @@ const optionalCollectionMatchBinderType = (
   return type ? { kind: "scalar", type } : null;
 };
 
+// Project the presence of the original optional collection/Record. This
+// must not substitute the presence of a selected field or member.
+const recordCollectionPresenceExpression = (
+  valueId: string, span: DslSpan = { start: 0, end: 0 }
+): TypedScalarExpression => ({
+  kind: "optionalMember", span, receiverSpan: span, operatorSpan: span, memberSpan: span, member: "length",
+  type: { kind: "optional", valueType: { kind: "number" } },
+  target: { kind: "collectionLength", collectionValueId: valueId, collectionLength: null, targetSourceOrder: -1 }
+});
+
 const collectionMatchArm = (
   label: string,
   valueId: string,
@@ -4847,11 +4857,7 @@ export const compileModuleScalarRuntime = ({
           const leftId=`${id}:left`,rightId=`${id}:right`;
           project(node.left,leftId,`${sourceId}:left`,captures,aliases);
           project(node.right,rightId,`${sourceId}:right`,captures,aliases);
-          const span={start:0,end:0};
-          // Choose by presence of the original Record collection, not by
-          // absence of the projected field/ordinal (which may be out of range).
-          const scrutinee:TypedScalarExpression={kind:"optionalMember",span,receiverSpan:span,operatorSpan:span,memberSpan:span,member:"length",
-            type:{kind:"optional",valueType:{kind:"number"}},target:{kind:"collectionLength",collectionValueId:`${sourceId}:left`,collectionLength:null,targetSourceOrder:-1}};
+          const scrutinee = recordCollectionPresenceExpression(`${sourceId}:left`);
           moduleCollectionValues.push({valueId:id,kind:"match",scrutinee,arms:[{label:"none",valueId:rightId},{label:"some",valueId:leftId,binderId:moduleCollectionBinderIdFor([id],"presence"),binderType:{kind:"number"}}],sourceOrder});
           return;
         }
@@ -4974,8 +4980,7 @@ export const compileModuleScalarRuntime = ({
           appendValue(value.left,leftValueId,current,`${sourceId}:left`,seen,captures,aliases);
           appendValue(value.right,rightValueId,current,`${sourceId}:right`,seen,captures,aliases);
           if(fieldProjection){
-            const controlSpan={start:0,end:0};
-            const scrutinee:TypedScalarExpression={kind:"optionalMember",span:controlSpan,receiverSpan:controlSpan,operatorSpan:controlSpan,memberSpan:controlSpan,member:"length",type:{kind:"optional",valueType:{kind:"number"}},target:{kind:"collectionLength",collectionValueId:`${sourceId}:left`,collectionLength:null,targetSourceOrder:-1}};
+            const scrutinee = recordCollectionPresenceExpression(`${sourceId}:left`);
             moduleCollectionValues.push({valueId:id,kind:"match",scrutinee,arms:[{label:"none",valueId:rightValueId},{label:"some",valueId:leftValueId,binderId:moduleCollectionBinderIdFor([id],"presence"),binderType:{kind:"number"}}],sourceOrder});
           }else moduleCollectionValues.push({ valueId: id, kind: "coalesce", leftValueId, rightValueId, sourceOrder });
           return;
@@ -9696,6 +9701,11 @@ export const compileModuleScalarRuntime = ({
         }
       }
     }
+    const hasWholeRecordCoalesce = (expression: ModuleRecordValueExpressionSemantic | null): boolean => !!expression &&
+      (expression.kind === "coalesce" ||
+        (expression.kind === "if" && (hasWholeRecordCoalesce(expression.thenBranch) || hasWholeRecordCoalesce(expression.elseBranch))) ||
+        (expression.kind === "match" && expression.arms.some(arm => hasWholeRecordCoalesce(arm.expression))));
+    const needsRecordControl = hasWholeRecordCoalesce(selectedExpression);
     for (const { field, path: fieldPath, valueType } of recordFieldPathsFor(recordDefinition, recordAnalysis)) {
       // An optional record field uses the same canonical occurrence/program
       // as an ordinary geometry field. Keep an explicit none producer instead
@@ -9703,8 +9713,8 @@ export const compileModuleScalarRuntime = ({
       const requiredType = dslRequiredValueTypeOf(valueType);
       if (!isDslGeometryValueType(requiredType)) continue;
       const fieldValue = recordFieldValueExpressionAt(selectedExpression, fieldPath, requiredType.kind);
-      if (fieldValue?.kind !== "geometry" || !fieldValue.expression ||
-          (fieldValue.expression.kind === "reference" && !isDslOptionalValueType(valueType))) continue;
+      if (!needsRecordControl && (fieldValue?.kind !== "geometry" || !fieldValue.expression ||
+          (fieldValue.expression.kind === "reference" && !isDslOptionalValueType(valueType)))) continue;
       const occurrence = geometryValueOccurrenceForRecordField(selectedTarget, fieldPath, path);
       const virtualValue: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic = {
         statementId: occurrence.sourceStatementId,
@@ -9716,11 +9726,52 @@ export const compileModuleScalarRuntime = ({
         exported: false,
         initializer: null,
         construction: null,
-        valueExpression: fieldValue.expression,
+        valueExpression: fieldValue?.kind === "geometry" ? fieldValue.expression : null,
         backingTarget: null
       };
       const executionPosition = runtimeEventPositionForValue(executionPath ?? path, statementIndex);
-      const construction = lowerGeometryValueExpression(virtualValue, fieldValue.expression, context, executionPosition);
+      const project = (expression: ModuleRecordValueExpressionSemantic, recordId: string, captures: ReadonlyMap<BindingId, BindingId> = new Map()): GeometryValueProgramNode | undefined => {
+        // Do not invent a separate value-selection path for nested control.
+        // The already-lowered Record collection is the authority for branch
+        // identity and presence, including the outer if or match.
+        const control = hasWholeRecordCoalesce(expression)
+          ? moduleCollectionValues.find(value => value.valueId === recordId)
+          : undefined;
+        if (expression.kind === "coalesce") {
+          if (control?.kind !== "coalesce" || !expression.left || !expression.right) return undefined;
+          const leftId = control.leftValueId;
+          const left = project(expression.left, leftId, captures);
+          const right = project(expression.right, control.rightValueId, captures);
+          if (!left || !right) return undefined;
+          const scrutinee = recordCollectionPresenceExpression(leftId, expression.span);
+          return { kind: "match", scrutinee, arms: [
+            { label: "some", expression: left },
+            { label: "none", expression: right }
+          ] };
+        }
+        if (control?.kind === "if" && expression.kind === "if") {
+          const thenBranch = expression.thenBranch ? project(expression.thenBranch, control.thenValueId, captures) : { kind: "none" as const };
+          const elseBranch = expression.elseBranch ? project(expression.elseBranch, control.elseValueId, captures) : { kind: "none" as const };
+          return thenBranch && elseBranch ? { kind: "if", condition: control.condition, thenBranch, elseBranch } : undefined;
+        }
+        if (control?.kind === "match" && expression.kind === "match") {
+          const arms = expression.arms.flatMap(arm => {
+            const selected = control.arms.find(candidate => candidate.label === arm.label);
+            const binder = arm.label === "some" && arm.binder
+              ? optionalMatchBinderId(expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
+              : undefined;
+            const armCaptures = binder && selected?.binderId ? new Map([...captures, [binder, selected.binderId]]) : captures;
+            const projection = arm.expression && selected ? project(arm.expression, selected.valueId, armCaptures) : undefined;
+            return projection ? [{ label: arm.label, ...(selected?.binderId ? { binderId: selected.binderId } : {}), expression: projection }] : [];
+          });
+          return arms.length === expression.arms.length ? { kind: "match", scrutinee: control.scrutinee, arms } : undefined;
+        }
+        const field = recordFieldValueExpressionAt(expression, fieldPath, requiredType.kind);
+        return field?.kind === "geometry" && field.expression
+          ? lowerGeometryValueExpression(virtualValue, field.expression, context, executionPosition, captures)
+          : undefined;
+      };
+      const construction = project(selectedExpression, recordValueCollectionIdFor(path, statementId));
       if (!construction) continue;
       if (geometryValueProgramEntries.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(occurrence))) continue;
       if (lazy) lazyGeometryValuePrograms.set(geometryValueOccurrenceKey(occurrence), construction);
