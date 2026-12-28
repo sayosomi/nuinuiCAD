@@ -433,3 +433,139 @@ it.each([
   expect(edited.plan.proposedSource).toBe(source.replace(`Old${selector}`, `New${selector}`));
   expect(canRetargetGeometryReferenceAtSource(snapshotFor(source, REVISION + 1, compiled), from + 1)).toBe(false);
 });
+
+describe("#2527 immutable geometry retarget",()=>{
+  const fixture = [
+    "nui 1",
+    "point D = coordinate(x: 30, y: 0)",
+    "const A: point = coordinate(x: 1, y: 0)",
+    "const B: point = coordinate(x: 21, y: 0)",
+    "namespace G {",
+    "  const A: point = coordinate(x: 10, y: 0)",
+    "  point Shadow = from(source: A)",
+    "  point Root = from(source: ::A)",
+    "}",
+    "const Alias: point = A",
+    "point Use = offset(from: A, dx: 1, dy: 0)",
+    "point N = coordinate(x: A#x, y: 0)",
+    "point ViaAlias = from(source: Alias)"
+  ].join("\n");
+  it("uses the const identity rather than its drawable backing, retaining shadow and alias ownership",()=>{
+    const compiled=compileWithIds(fixture,REVISION,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const snapshot=snapshotFor(fixture,REVISION,compiled);
+    const selected=fixture.indexOf("from: A, dx:")+6;
+    expect(canRetargetGeometryReferenceAtSource(snapshot,selected)).toBe(true);
+    const aliasCaret=fixture.indexOf("Alias: point = A")+"Alias: point = ".length;
+    expect(canRetargetGeometryReferenceAtSource(snapshot,aliasCaret)).toBe(true);
+    expect(queryDslGeometryReferenceRetargetTarget(snapshot,aliasCaret)?.identityKey)
+      .toBe(queryDslGeometryReferenceRetargetTarget(snapshot,selected)?.identityKey);
+    const target=queryDslGeometryReferenceRetargetTarget(snapshot,selected)!;
+    expect(target).toBeTruthy();
+    expect(target.identity.kind).toBe("module");
+    expect(target.occurrences).toHaveLength(4);
+    expect(target.candidates.some(candidate=>candidate.name==="Alias")).toBe(false);
+    const replacement=target.candidates.find(candidate=>candidate.name==="B")!;
+    const result=planDslGeometryReferenceRetargetEditsResult(snapshot,selected,replacement.identity);
+    expect(result.status).toBe("ok");
+    if(result.status!=="ok")return;
+    expect(result.plan.edits).toHaveLength(4);
+    expect(result.plan.proposedSource).toBe(fixture.replace("source: ::A","source: B")
+      .replace("Alias: point = A","Alias: point = B").replace("from: A, dx:","from: B, dx:").replace("x: A#x","x: B#x"));
+    expect(planDslGeometryReferenceRetargetEditsResult({...snapshot,source:{...snapshot.source,sourceRevision:REVISION+1}},selected,replacement.identity))
+      .toMatchObject({status:"rejected",rejection:{reason:"stale-source"}});
+    expect(canRetargetGeometryReferenceAtSource(snapshot,fixture.indexOf("const A:")+6)).toBe(false);
+    // A second same-name declaration is not the selected declaration.
+    const sameName=target.candidates.find(candidate=>candidate.name==="A")!;
+    expect(sameName.identityKey).not.toBe(target.identityKey);
+    const other=planDslGeometryReferenceRetargetEditsResult(snapshot,selected,sameName.identity);
+    expect(other.status).toBe("ok");
+    if(other.status==="ok")expect(other.plan.proposedSource).toContain("from: G::A, dx:");
+  });
+  it("keeps directional strict-line alias and endpoint uses compatible",()=>{
+    const source=[
+      "nui 1","const L: line = segment(start: (0,0), end: (10,0))",
+      "const M: line = segment(start: (20,0), end: (30,0))",
+      "const C: path = segment(start: (40,0), end: (50,0))",
+      "const Strict: line = L","const Broad: path = L","point P = from(source: L#end)",
+      "const PathAlias: path = C","point Q = from(source: PathAlias#end)"
+    ].join("\n");
+    const compiled=compileWithIds(source,REVISION,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const snap=snapshotFor(source,REVISION,compiled);
+    const caret=source.indexOf("L#end");
+    const target=queryDslGeometryReferenceRetargetTarget(snap,caret)!;
+    expect(target.occurrences).toHaveLength(3);
+    expect(target.candidates.map(c=>c.name)).toContain("M");
+    expect(target.candidates.map(c=>c.name)).not.toContain("C");
+    const plan=planDslGeometryReferenceRetargetEditsResult(snap,caret,candidateNamed(target,"M").identity);
+    expect(plan.status).toBe("ok");
+    if(plan.status==="ok")expect(plan.plan.proposedSource).toContain("const Strict: line = M");
+    const pathCaret=source.indexOf("PathAlias: path = C")+18;
+    const pathTarget=queryDslGeometryReferenceRetargetTarget(snap,pathCaret)!;
+    expect(pathTarget.candidates.map(c=>c.name)).toContain("M");
+  });
+  it("uses the existing concrete geometry-value attribute authority",()=>{
+    const source=[
+      "nui 1","const A: path = arc(center: (7,8), radius: 4, start: 0, end: 90, direction: @counterclockwise)",
+      "const B: path = arc(center: (20,8), radius: 5, start: 0, end: 90, direction: @counterclockwise)",
+      "const C: path = B","const D: path = segment(start: (0,0), end: (5,0))",
+      "point Center = offset(from: A#center, dx: 1, dy: 0)","point Radius = coordinate(x: A#radius, y: 0)"
+    ].join("\n");
+    const compiled=compileWithIds(source,REVISION,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const snap=snapshotFor(source,REVISION,compiled);
+    const caret=source.indexOf("A#center");
+    const target=queryDslGeometryReferenceRetargetTarget(snap,caret)!;
+    expect(target.candidates.map(c=>c.name)).toEqual(["B"]);
+    const plan=planDslGeometryReferenceRetargetEditsResult(snap,caret,candidateNamed(target,"B").identity);
+    expect(plan.status).toBe("ok");
+    if(plan.status==="ok")expect(plan.plan.proposedSource).toBe(source.replace("A#center","B#center").replace("A#radius","B#radius"));
+  });
+  it("never silently removes an unsupported reference or accepts an incomplete document",()=>{
+    const source=fixture+"\nexample {\n  point ExampleUse = from(source: A)\n}";
+    const compiled=compileWithIds(source,REVISION,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const caret=source.indexOf("from: A, dx:")+6;
+    expect(queryDslGeometryReferenceRetargetTarget(snapshotFor(source,REVISION,compiled),caret)).toBeNull();
+    const incomplete=fixture+"\npoint Bad = from(source: <?>)";
+    expect(queryDslGeometryReferenceRetargetTarget(snapshotFor(incomplete,REVISION,compileWithIds(incomplete,REVISION,true)),caret)).toBeNull();
+  });
+});
+
+it.each(["line","const-line"] as const)("#2527 retargets the exact bare endpoint initializer and other endpoint use %s",mode=>{
+ const source=["nui 1",`${mode==="line"?"line A":"const A: line"} = segment(start: (0,0), end: (1,0))`,
+  "const B: line = segment(start: (2,0), end: (3,0))","const End: point = A#end","point P = from(source: A#end)"].join("\n");
+ const compiled=compileWithIds(source,REVISION,true),snap=snapshotFor(source,REVISION,compiled);
+ expect(compiled.diagnostics).toEqual([]);
+ const caret=source.lastIndexOf("A#end");
+ const target=queryDslGeometryReferenceRetargetTarget(snap,caret)!;
+ expect(target?.occurrences).toHaveLength(2);
+ expect(canRetargetGeometryReferenceAtSource(snap,source.indexOf("A#end"))).toBe(true);
+ const plan=planDslGeometryReferenceRetargetEditsResult(snap,caret,candidateNamed(target,"B").identity);
+ expect(plan.status).toBe("ok");
+ if(plan.status==="ok")expect(plan.plan.proposedSource).toBe(source.replaceAll("A#end","B#end"));
+});
+it("#2527 excludes direct and indirect const alias cycles from the replacement catalogue",()=>{
+ const source=["nui 1","const A: point = coordinate(x: 1,y: 2)","const Middle: point = A",
+  "const Cycle: point = Middle","const Safe: point = coordinate(x: 4,y: 5)","point P = from(source: A)"].join("\n");
+ const snap=snapshotFor(source,REVISION,compileWithIds(source,REVISION,true));
+ const target=queryDslGeometryReferenceRetargetTarget(snap,source.lastIndexOf("A)"))!;
+ expect(target.candidates.map(c=>c.name)).not.toContain("Middle");
+ expect(target.candidates.map(c=>c.name)).not.toContain("Cycle");
+ expect(target.candidates.map(c=>c.name)).toContain("Safe");
+});
+
+it.each(["reverse A()","move A(from:(0,0),to:(0,1))"])("#2527 excludes const when another use is a drawable-only mutation target: %s",mutation=>{
+  const source=["nui 1","line A=segment(start:(0,0),end:(10,0))",
+    "line C=segment(start:(20,0),end:(30,0))",
+    "const B:line=segment(start:(40,0),end:(50,0))",mutation,"point Test=from(source:A#end)"].join("\n");
+  const compiled=compileWithIds(source,REVISION,true);
+  expect(compiled.diagnostics).toEqual([]);
+  const snapshot=snapshotFor(source,REVISION,compiled);
+  const target=queryDslGeometryReferenceRetargetTarget(snapshot,source.indexOf("A#end"))!;
+  expect(target).toBeTruthy();
+  expect(target.candidates.map(c=>c.name)).not.toContain("B");
+  expect(target.candidates.map(c=>c.name)).toContain("C");
+  expect(planDslGeometryReferenceRetargetEditsResult(snapshot,source.indexOf("A#end"),candidateNamed(target,"C").identity).status).toBe("ok");
+});

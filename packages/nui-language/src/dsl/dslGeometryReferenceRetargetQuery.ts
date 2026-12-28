@@ -1,3 +1,5 @@
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { geometryValueSupportsDerivedPoint, numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { parseDslSnapshot } from "./dslParser";
@@ -140,7 +142,7 @@ type SourceGeometryCandidate = {
   statementIndex: number;
   ownerModuleDefinitionIndex: number | null;
   declaration: SourceLexicalDeclaration;
-  category: DslGeometryDeclarationCategory;
+  category: DslGeometryDeclarationCategory | null;
   moduleExportAliases: ModuleExportAlias[];
 };
 
@@ -167,6 +169,7 @@ type ModuleSemanticParameter = ModuleDefinitionSemantic["parameters"][number];
 
 type ParsedOccurrence = DslGeometryReferenceRetargetOccurrence & {
   semanticOccurrence: DslSemanticOccurrence;
+  requiresDrawable?: true;
   authoredModuleReceiver?: { instanceStatementId: string; source: string };
 };
 
@@ -242,19 +245,64 @@ const exportGeometryIdentity = (
   ? publicSlotTarget(exported.sourceSlot, definition.statementId)
   : { kind: "moduleSource", statementId: exported.exportedStatementId });
 
+const ordinaryStaticRoot = (compiled:CompiledDslDocument,index:number):boolean =>
+  !!compiled.sourceLexicalNamespace && staticSourceOwnerForStatement(compiled.sourceLexicalNamespace,index)?.boundary.kind==="root";
+
+/** The exact authored geometry-value declaration owns its own identity,
+ * even when its initializer forwards an existing drawable or other value. */
+const rootGeometryConstFor = (compiled:CompiledDslDocument,index:number) => {
+  const statement=compiled.statements[index];
+  if(!compiled.document||compiled.diagnostics.some(d=>d.severity==="error")||
+      statement?.kind!=="typedDeclaration"||statement.bindingKind!=="const"||!ordinaryStaticRoot(compiled,index))return null;
+  const kind=statement.valueType?.kind;
+  const type=kind==="point"||kind==="line"||kind==="path"?kind:null;
+  const id=compiled.statementMap?.statementIdByStatementIndex?.get(index);
+  const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  const value=id&&analysis?.geometryValuesByStatementId.get(id);
+  if(!type||!id||!value||analysis?.geometryValuesByStatementIndex.get(index)!==value||
+      value.statementId!==id||value.statementIndex!==index||value.name!==statement.name||
+      value.declaredValueType?.kind!==type||value.declaredInterfaceType!==type||
+      value.ownerModuleDefinitionStatementId!==null||value.ownerModuleDefinitionStatementIndex!==null)return null;
+  return {statement,type,id,value};
+};
+
+const constIdentityIndex = (compiled:CompiledDslDocument,identity:DslSemanticIdentity):number|undefined=>{
+  if(identity.kind!=="module"||identity.target.kind!=="moduleSource"||
+    identity.target.documentId&&identity.target.documentId!==compiled.moduleRuntimeContext?.rootDocumentId)return undefined;
+  const index=compiled.statementMap?.statementIndexByStatementId?.get(identity.target.statementId);
+  return index!==undefined&&rootGeometryConstFor(compiled,index)?index:undefined;
+};
+
+/** A candidate alias must not depend on an owner that this very edit
+ * rewrites to the candidate. Follow resolved declaration identities only,
+ * including a projected endpoint; never follow spelling or backing IDs. */
+const aliasChainReachesEditedOwner=(compiled:CompiledDslDocument,index:number,owners:ReadonlySet<number>):boolean=>{
+  const seen=new Set<number>();
+  for(let current=index;;){
+    if(owners.has(current)||seen.has(current))return true;
+    seen.add(current);
+    const initializer=rootGeometryConstFor(compiled,current)?.value.initializer;
+    const target=initializer?.target;
+    if(initializer?.resolution!=="resolved"||!target||
+      (target.kind!=="geometryValue"&&target.kind!=="sourceGeometry")||
+      target.identity&&target.identity.documentId!==compiled.moduleRuntimeContext?.rootDocumentId||
+      compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex)!==target.statementId)return false;
+    current=target.statementIndex;
+  }
+};
+
 const geometryCandidatesFor = (compiled: CompiledDslDocument): GeometryCandidate[] => {
   const namespace = compiled.sourceLexicalNamespace;
   const candidates = new Map<string, GeometryCandidate>();
   if (!namespace) return [];
 
   for (const declaration of namespace.allDeclarations) {
-    if (
-      declaration.kind !== "geometry" ||
-      declaration.statement.kind !== "element" ||
-      !isGeometryDeclarationCategory(declaration.statement.category)
-    ) continue;
-    const interfaceType = moduleGeometryInterfaceTypeOfElement(declaration.statement);
-    if (!interfaceType) continue;
+    const drawable = declaration.kind === "geometry" && declaration.statement.kind === "element" &&
+      isGeometryDeclarationCategory(declaration.statement.category) ? declaration.statement : null;
+    const immutable = declaration.kind === "typedDeclaration" ? rootGeometryConstFor(compiled,declaration.statementIndex) : null;
+    if (!drawable && !immutable) continue;
+    const interfaceType = immutable?.type ?? moduleGeometryInterfaceTypeOfElement(drawable);
+    if (!interfaceType || immutable && immutable.id!==declaration.statementId) continue;
     const identity = semanticIdentityForModuleTarget(compiled, {
       kind: "moduleSource",
       statementId: declaration.statementId
@@ -269,7 +317,7 @@ const geometryCandidatesFor = (compiled: CompiledDslDocument): GeometryCandidate
       statementIndex: declaration.statementIndex,
       ownerModuleDefinitionIndex: moduleOwnerIndexOf(compiled.statements, declaration.statementIndex),
       declaration,
-      category: declaration.statement.category,
+      category: drawable && isGeometryDeclarationCategory(drawable.category) ? drawable.category : null,
       moduleExportAliases: []
     });
   }
@@ -317,7 +365,7 @@ const geometryCandidatesFor = (compiled: CompiledDslDocument): GeometryCandidate
           statementId: exported.exportedStatementId
         });
         const drawable = underlying && candidates.get(dslSemanticIdentityKey(underlying));
-        if (!drawable || !("declaration" in drawable)) continue;
+        if (!drawable || !("declaration" in drawable) || drawable.category===null) continue;
         const identity = exportGeometryIdentity(compiled, definition, exported);
         if (!identity) continue;
         const identityKey = dslSemanticIdentityKey(identity);
@@ -489,37 +537,68 @@ const resolveCandidatePath = (
 
 const candidateSupportsOccurrence = (
   candidate: GeometryCandidate,
-  occurrence: ParsedOccurrence
+  occurrence: ParsedOccurrence,
+  constInvolved: boolean
 ) => {
+  // A transformation target is a mutation destination, not a read-only
+  // geometry operand. Keep the canonical authored Pick role alongside its
+  // type so a non-drawable const never enters this candidate catalogue.
+  if (occurrence.requiresDrawable && "declaration" in candidate && candidate.category===null) return false;
   if (occurrence.role === "numericPropertyBase") {
     const target = "declaration" in candidate
-      ? numericGeometryStaticTargetForConstruction(
-          candidate.category,
-          candidate.declaration.statement.kind === "element"
-            ? candidate.declaration.statement.construction
-            : ""
-        )
+      ? candidate.category===null ? numericStaticTargetForGeometryValueStatement(candidate.declaration.statement)
+        : numericGeometryStaticTargetForConstruction(candidate.category,
+          candidate.declaration.statement.kind === "element" ? candidate.declaration.statement.construction : "")
       : numericGeometryStaticTargetForModuleInterface(candidate.interfaceType);
-    return isModuleGeometryInterfaceAssignable(candidate.interfaceType, "path") &&
-      occurrence.property !== null &&
-      numericGeometryPropertySupportedByStaticTarget(target, occurrence.property);
+    return (constInvolved||isModuleGeometryInterfaceAssignable(candidate.interfaceType,"path")) &&
+      occurrence.property !== null && !!target && numericGeometryPropertySupportedByStaticTarget(target, occurrence.property);
   }
-
   if (occurrence.role === "endpoint") {
     if (!isModuleGeometryInterfaceAssignable(candidate.interfaceType, "path") || !occurrence.property || !isLineEndpointPointKey(occurrence.property)) return false;
-    return "declaration" in candidate
-      ? isDerivedPointKeyForGeometryCategory(candidate.category, occurrence.property)
-      : true;
   }
-
-  if (occurrence.property) {
-    if ("declaration" in candidate) {
-      return isDerivedPointKeyForGeometryCategory(candidate.category, occurrence.property);
-    }
-    return isLineEndpointPointKey(occurrence.property) &&
-      isModuleGeometryInterfaceAssignable(candidate.interfaceType, "path");
+  if(occurrence.property){
+    if("declaration" in candidate) return candidate.category===null
+      ? geometryValueSupportsDerivedPoint(candidate.declaration.statement,occurrence.property)
+      : isDerivedPointKeyForGeometryCategory(candidate.category,occurrence.property);
+    return isLineEndpointPointKey(occurrence.property)&&isModuleGeometryInterfaceAssignable(candidate.interfaceType,"path");
   }
   return isModuleGeometryInterfaceAssignable(candidate.interfaceType, occurrence.expectedGeometryInterface);
+};
+
+/** A bare immutable geometry alias has no Canvas Pick activation site.
+ * Consume its exact compiler-owned resolved initializer as an occupied
+ * geometry use, never its backing drawable or a guessed name. */
+const immutableAliasOccurrence = (source:SourceSnapshot,compiled:CompiledDslDocument,
+  occurrence:DslSemanticOccurrence,index:number):ParsedOccurrence|null=>{
+  const owner=rootGeometryConstFor(compiled,index);
+  const initializer=owner?.value.initializer;
+  const target=initializer?.target;
+  if(!owner||initializer?.resolution!=="resolved"||!target||
+      (target.kind!=="geometryValue"&&target.kind!=="sourceGeometry")||
+      target.identity&&target.identity.documentId!==compiled.moduleRuntimeContext?.rootDocumentId||
+      compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex)!==target.statementId)return null;
+  const identity=semanticIdentityForModuleTarget(compiled,{kind:"moduleSource",statementId:target.statementId});
+  if(!identity||dslSemanticIdentityKey(identity)!==dslSemanticIdentityKey(occurrence.identity))return null;
+  const physical=exactPhysicalSpan(compiled.spans,owner.statement,initializer.span);
+  if(physical?.sourceRevision!==source.sourceRevision||physical.segments.length!==1)return null;
+  const range=physical.segments[0]!;
+  const roles=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const parsed=parseDslSourceReferenceAt(source.normalizedSource,range.from,range.to,{rolePostfix:roles});
+  if(parsed.kind!=="valid"||parsed.end!==range.to||parsed.reference.occurrenceRange)return null;
+  const property=target.pointKey??null;
+  const postfix=parsed.reference.postfix??[];
+  if(property){
+    if(owner.type!=="point")return null;
+    const authored=roles?parseDslAuthoredGeometryOperandReference(source.normalizedSource.slice(range.from,range.to)):null;
+    if(roles?authored?.property!==property||postfix.length!==1||postfix[0]?.kind!=="geometry"||postfix[0].optional
+      :parsed.reference.property!==property)return null;
+  }else if(parsed.reference.property||postfix.length)return null;
+  const ranges=readDslReferencePathSegments(source.normalizedSource,parsed.reference.pathRange.start,parsed.reference.pathRange.end);
+  if(ranges.kind!=="valid"||ranges.segments.length!==parsed.reference.path.segments.length||
+    ranges.segments.at(-1)?.start!==occurrence.from||ranges.segments.at(-1)?.end!==occurrence.to)return null;
+  return {semanticOccurrence:occurrence,semanticRange:{from:occurrence.from,to:occurrence.to},
+    pathRange:{from:parsed.reference.pathRange.start,to:parsed.reference.pathRange.end},statementIndex:index,
+    expectedGeometryInterface:owner.type,role:property&&isLineEndpointPointKey(property)?"endpoint":"geometry",property};
 };
 
 const parseOccurrence = (
@@ -545,7 +624,7 @@ const parseOccurrence = (
       .filter((position, index, positions) => position >= 0 && position <= source.normalizedSource.length && positions.indexOf(position) === index)
       .map((position) => queryDslReferencePickTarget({ source, position, semantic }))
       .find((target): target is DslReferencePickTarget => Boolean(target && target.sourceAnchor.statementIndex === statementIndex && target.range.from <= occurrence.from && target.range.to >= occurrence.to));
-  if (!pickTarget) return null;
+  if (!pickTarget) return immutableAliasOccurrence(source,compiled,occurrence,statementIndex);
 
   const text = source.normalizedSource;
   let start = pickTarget.range.from;
@@ -616,6 +695,7 @@ const parseOccurrence = (
   if (pickTarget.sourceAnchor.statementIndex !== statementIndex) return null;
   return {
     semanticOccurrence: occurrence,
+    ...(pickTarget.syntax==="transformationTarget"?{requiresDrawable:true as const}:{}),
     ...(authoredModuleReceiver ? { authoredModuleReceiver } : {}),
     semanticRange: { from: occurrence.from, to: occurrence.to },
     pathRange: { from: parsed.reference.pathRange.start, to: member?.nameRange.end ?? parsed.reference.pathRange.end },
@@ -729,6 +809,11 @@ const targetFor = (
   const parsedOccurrences = referenceOccurrences.map((occurrence) => parseOccurrence(exact.source, exact.compiled, occurrence));
   if (parsedOccurrences.some((occurrence): occurrence is null => occurrence === null)) return null;
   const occurrences = parsedOccurrences as ParsedOccurrence[];
+  const targetCandidate=candidateByIdentity.get(identityKey)!;
+  const targetConst="declaration" in targetCandidate&&targetCandidate.category===null;
+  const rootUses=occurrences.every(occurrence=>ordinaryStaticRoot(exact.compiled,occurrence.statementIndex));
+  if(targetConst&&!rootUses)return null;
+
   const target = {
     sourceRevision: exact.source.sourceRevision,
     identity: selected.identity,
@@ -752,13 +837,18 @@ const targetFor = (
       .map((occurrence) => exact.compiled.statementMap?.elementIdByStatementIndex.get(occurrence.statementIndex))
       .filter((elementId): elementId is string => elementId !== undefined)
   );
+  const editedOwners=new Set(occurrences.map(occurrence=>occurrence.statementIndex));
   const applicableCandidates: DslGeometryReferenceRetargetCandidate[] = [];
   for (const candidate of candidates) {
     if (candidate.identityKey === identityKey) continue;
+    const candidateConst="declaration" in candidate&&candidate.category===null;
+    if((targetConst||candidateConst)&&(!rootUses||!ordinaryStaticRoot(exact.compiled,candidate.statementIndex)||
+      !ordinaryStaticRoot(exact.compiled,targetCandidate.statementIndex)))continue;
+    if(candidateConst&&aliasChainReachesEditedOwner(exact.compiled,candidate.statementIndex,editedOwners))continue;
     if (candidate.identity.kind === "element" && ownerElementIds.has(candidate.identity.elementId)) continue;
     if (!compilerGeometryIdentityIsUsable(exact.compiled, candidate.identity)) continue;
     const resolutions = occurrences.map((occurrence) =>
-      candidateSupportsOccurrence(candidate, occurrence)
+      candidateSupportsOccurrence(candidate, occurrence,targetConst||candidateConst)
         ? resolveCandidatePath(exact.compiled, occurrence, candidate)
         : null
     );
@@ -809,6 +899,12 @@ export const canRetargetGeometryReferenceAtSource = (
     const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
     const parameter = analysis?.definitionsByStatementId.get(definitionStatementId)?.parameters[parameterIndex];
     interfaceType = parameter ? moduleGeometryInterfaceTypeOf(parameter.type) : null;
+  }
+  const immutableIndex=constIdentityIndex(compiled,identity);
+  if(immutableIndex!==undefined){
+    const useIndex=statementIndexAt(compiled,selected.from,selected.to);
+    if(useIndex===null||!ordinaryStaticRoot(compiled,useIndex))return false;
+    return parseOccurrence(source,compiled,selected,"selected-occurrence")!==null;
   }
   if (statementIndex !== undefined) {
     const declaration = compiled.statements[statementIndex];
