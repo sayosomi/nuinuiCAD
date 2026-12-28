@@ -423,6 +423,11 @@ const collectExtensionSources = (extensionSource: string, fileSystem: DogfoodFil
     files.add(`extension/${entry.name}`);
   }
 
+  // The current build must ship the standalone calibration Source. Older
+  // already-verified snapshots may predate it, so keep their manifest valid.
+  const calibrationSource = "media/print-calibration-A4.nui";
+  throwIfNotExists(fileSystem, join(extensionSource, calibrationSource), `required extension runtime file ${calibrationSource}`);
+
   for (const directoryName of ["syntaxes", "media"]) {
     for (const relativePath of collectTreeFiles(join(extensionSource, directoryName), `extension/${directoryName}`, fileSystem)) {
       files.add(relativePath);
