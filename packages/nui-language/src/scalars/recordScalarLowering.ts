@@ -768,9 +768,14 @@ export const planRecordScalarLowering = ({
       const needsSemanticProjection = recordValueNeedsSemanticProjection(selectedRecordExpression);
       for (const { field, path, type: expectedType } of scalarRecordFieldPaths(analysis, definition)) {
         const bindingId = recordScalarBindingIdForPath(value.statementId, path);
-        const member = computedMemberFor(field);
-        const ast = needsSemanticProjection || member ? null : projectRecordFieldExpression(selectedRecordExpression, field, path);
-        if (!ast && !needsSemanticProjection && !member) {
+        // A selected or aliased record already owns its computed values.
+        // Read its actual field rather than constructing a new self receiver.
+        const computedMember = computedMemberFor(field);
+        const selectedComputed = computedMember && (selectedRecordExpression.kind === "collectionIndex" || selectedRecordExpression.kind === "reference");
+        const member = selectedComputed ? null : computedMember;
+        const semanticProjection = needsSemanticProjection || selectedComputed;
+        const ast = semanticProjection || member ? null : projectRecordFieldExpression(selectedRecordExpression, field, path);
+        if (!ast && !semanticProjection && !member) {
           complete = false;
           continue;
         }
@@ -795,7 +800,7 @@ export const planRecordScalarLowering = ({
           appendComputedInitializer(value, bindingId, path, expectedType, member);
           continue;
         }
-        if (needsSemanticProjection) {
+        if (semanticProjection) {
           // Resolve all fields on each real constructor before projecting.
           // Neither definition-scope defaults nor typed earlier argument
           // expressions belong in a later field's lexical traversal.
@@ -1561,11 +1566,12 @@ export const resolveComputedRecordSelf = (
   receiver: RecordComputedReceiver,
   node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
   analysis: RecordSemanticAnalysis,
-  plan: RecordScalarLoweringPlan
+  plan: RecordScalarLoweringPlan,
+  allowOptionalTraversal = false
 ): AdditionalRecordScalarPropertyResolution | null => {
   if (node.elementName !== "self") return null;
   const member = node.occurrenceIndex ? null :
-    resolveRecordMember(receiver.definition, id => analysis.definitionsByStatementId.get(id), node.property);
+    resolveRecordMember(receiver.definition, id => analysis.definitionsByStatementId.get(id), node.property, allowOptionalTraversal);
   const path = member?.type && !member.property && member.collectionIndex === undefined
     ? [...receiver.fieldPrefix, ...member.fieldPath] : null;
   const bindingId = path ? receiver.validationOnly
@@ -1586,6 +1592,37 @@ export const resolveComputedRecordSelf = (
   };
 };
 
+/** A computed self field is a nominal field slot, including optional
+ * presence already encoded by the flattened scalar field binding. Validate
+ * every guard against its receiver before using that same slot. */
+export const resolveComputedRecordSelfGuarded = (
+  receiver: RecordComputedReceiver,
+  node: Extract<ScalarExpressionAst, {kind:"optionalMember"}>,
+  analysis: RecordSemanticAnalysis,
+  plan: RecordScalarLoweringPlan
+): {property:Extract<ScalarExpressionAst,{kind:"geometryProperty"}>;resolution:AdditionalRecordScalarPropertyResolution}|null => {
+  const members:string[]=[];
+  let base:ScalarExpressionAst=node;
+  while(base.kind==="optionalMember"){members.unshift(base.member);base=base.receiver;}
+  if(base.kind!=="geometryProperty" || base.elementName!=="self") return null;
+  const property={...base,span:node.span,property:[base.property,...members].join("."),
+    propertySpan:{start:base.propertySpan.start,end:node.memberSpan.end}};
+  let prior=base.property, traversed=false;
+  for(const member of members){
+    const resolved=resolveRecordMember(receiver.definition,id=>analysis.definitionsByStatementId.get(id),prior,traversed);
+    if(!resolved||!isDslOptionalValueType(resolved.valueType)||!isDslRecordValueType(dslRequiredValueTypeOf(resolved.valueType))||
+        member.includes(".")||member.includes("[")){
+      return {property,resolution:{resolution:{kind:"resolvedType",bindingId:null,type:null},
+        issue:{code:"record-computed-invalid-self-member",span:node.memberSpan,
+          message:"計算フィールドの optional self member の受け手または field が不正です。",
+          presentation:{key:"diagnostic.record-computed-invalid-self-member",parameters:{field:property.property}}}}};
+    }
+    prior+=`.${member}`;traversed=true;
+  }
+  const resolution=resolveComputedRecordSelf(receiver,property,analysis,plan,true);
+  return resolution?{property,resolution}:null;
+};
+
 /**
  * Rewrites only record-owned dotted property syntax to the ordinary scalar
  * reference AST shape. Existing geometry properties remain unchanged.
@@ -1602,7 +1639,8 @@ export const prepareRecordScalarExpression = ({
   referenceResolutions,
   collectionIndexResolutionSpanStarts,
   skipPropertySpanStarts,
-  additionalPropertyResolver
+  additionalPropertyResolver,
+  additionalOptionalMemberResolver
 }: {
   ast: ScalarExpressionAst;
   statementIndex: number;
@@ -1613,6 +1651,7 @@ export const prepareRecordScalarExpression = ({
   collectionIndexResolutionSpanStarts?: ReadonlySet<number>;
   skipPropertySpanStarts?: ReadonlySet<number>;
   additionalPropertyResolver?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => AdditionalRecordScalarPropertyResolution | null;
+  additionalOptionalMemberResolver?: (node:Extract<ScalarExpressionAst,{kind:"optionalMember"}>)=>{property:Extract<ScalarExpressionAst,{kind:"geometryProperty"}>;resolution:AdditionalRecordScalarPropertyResolution}|null;
 }): PreparedRecordScalarExpression => {
   type PropertyNode = Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   // The initial property walk already emits dependencies for these exact
@@ -1766,8 +1805,12 @@ export const prepareRecordScalarExpression = ({
           index: rewrite(node.index, boundNames)
         };
       }
-      case "optionalMember":
-        return node;
+      case "optionalMember": {
+        const guarded=additionalOptionalMemberResolver?.(node);
+        if(!guarded)return node;
+        additionalPropertiesBySpanStart.set(node.span.start,guarded.resolution);
+        return rewrite(guarded.property,boundNames);
+      }
       case "call":
         return {
           ...node,
@@ -1788,6 +1831,7 @@ export const prepareRecordScalarExpression = ({
     ...propertyResolution,
     ast: rewritten,
     references,
+    issues: [...propertyResolution.issues,...[...additionalPropertiesBySpanStart.values()].flatMap(property=>property.issue?[property.issue]:[])],
     dependencies: [
       ...propertyResolution.dependencies,
       ...[...additionalPropertiesBySpanStart.values()].flatMap((property) => property.dependency ? [property.dependency] : [])

@@ -433,10 +433,9 @@ export const createScalarProgramCollectionResolver = (
             : resolveBinding(bindingId);
         }
       });
-      if (mapped.status === "error") return mapped;
-      return scalarExpressionTypesEqual(mapped.type, mappedField.type) && scalarValueMatchesType(mapped.type, mapped.value)
-        ? mapped
-        : { status: "error", type: mappedField.type, issueCode: "evaluation-runtime-value-type-mismatch" };
+      // A Record map assigns its body to the declared nominal field just
+      // like a scalar declaration. Required T can initialize T?, not vice versa.
+      return resultForDeclaredType(mapped, mappedField.type);
     }
     if (collection.kind !== "literal") return { status: "error", type: field.type, issueCode: "evaluation-collection-index-unavailable" };
     const member = collection.members[index];

@@ -166,7 +166,7 @@ import type {
   RecordTypeIdentity,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
-import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember } from "./recordSemanticAnalysis";
+import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember, readableRecordFields } from "./recordSemanticAnalysis";
 import {
   qualifySemanticIdentity,
   qualifySourceLocation,
@@ -6734,7 +6734,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   target: recordReference.target,
                   typeIdentity: elementType.identity,
                   definition
-                }, reference.property)
+                }, reference.property, reference.allowOptionalTraversal ?? false)
               : null;
             if (definition && !member) {
               return { target: null, type: null, resolution: "invalid", diagnostic: issue(
@@ -6751,7 +6751,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 definition
               }, reference);
               const primitiveField = fieldTarget && dslRequiredValueTypeOf(fieldTarget.valueType)?.kind;
-              if (fieldTarget && indexedOptionalRecord && fieldTarget.type && !fieldTarget.property &&
+              if (fieldTarget && (indexedOptionalRecord || reference.allowOptionalTraversal === true) && fieldTarget.type && !fieldTarget.property &&
                   (primitiveField === "number" || primitiveField === "boolean" || primitiveField === "string")) {
                 return { target: { ...fieldTarget, record: {
                   ...recordReference.target,
@@ -7316,7 +7316,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             property: reference.receiver.property,
             elementNameSpan: reference.receiver.elementNameSpan,
             propertySpan: reference.receiver.propertySpan,
-            span: reference.receiver.span
+            span: reference.receiver.span,
+            ...(reference.receiver.occurrenceIndex ? {
+              occurrenceIndex: reference.receiver.occurrenceIndex,
+              occurrenceIndexSpan: reference.receiver.occurrenceIndexSpan,
+              occurrenceRange: reference.receiver.occurrenceRange
+            } : {})
           });
           return base.target?.kind === "recordField"
             ? base.target.valueType
@@ -7403,7 +7408,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             elementNameSpan: reference.receiver.elementNameSpan,
             propertySpan: { start: reference.receiver.propertySpan.start, end: reference.memberSpan.end },
             span: reference.span,
-            allowOptionalTraversal: true
+            allowOptionalTraversal: true,
+            ...(reference.receiver.occurrenceIndex ? {
+              occurrenceIndex: reference.receiver.occurrenceIndex,
+              occurrenceIndexSpan: reference.receiver.occurrenceIndexSpan,
+              occurrenceRange: reference.receiver.occurrenceRange
+            } : {})
           }
         : reference.receiver.kind === "collectionIndex"
           ? {
@@ -8481,7 +8491,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const recordValueFieldExpressionsFor = (
     expression: ModuleRecordValueExpressionSemantic, definition: RecordDefinitionSemantic
   ): ModuleRecordValueSemantic["fieldExpressions"] => [
-    ...definition.fields.map(field => {
+    ...(expression.kind === "constructor" ? definition.fields : readableRecordFields(definition)).map(field => {
       const type = scalarExpressionTypeOfDslValueType(field.type);
       return {
         field: field.identity,
