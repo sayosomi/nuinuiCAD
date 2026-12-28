@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { accessSync, constants, statSync } from "node:fs";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -9,7 +10,7 @@ import {
   normalizeParityPayload,
   optionsFor
 } from "./evaluationParitySupport";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -73,7 +74,28 @@ describe("Rust geometry-value if/match scalar selectors", () => {
   let rustStdio: ReturnType<typeof createRustStdioParityClient> | undefined;
 
   beforeAll(() => {
-    rustStdio = createRustStdioParityClient(repoRoot);
+    // This suite is owned by the selected shared immutable stdio prebuild.
+    // A missing or invalid injection must never enter the helper's ambient
+    // executable or worker-local Cargo fallback.
+    let binary: unknown;
+    try {
+      binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    } catch (error) {
+      throw new Error("rustStdioParityBinaryPath injection is missing", { cause: error });
+    }
+    if (typeof binary !== "string" || binary.trim().length === 0 || !isAbsolute(binary)) {
+      throw new Error("rustStdioParityBinaryPath must be a non-empty absolute executable file path");
+    }
+    try {
+      const stats = statSync(binary);
+      if (!stats.isFile() || (process.platform !== "win32" && (stats.mode & 0o111) === 0)) {
+        throw new Error("not an executable file");
+      }
+      accessSync(binary, constants.X_OK);
+    } catch (error) {
+      throw new Error("rustStdioParityBinaryPath must point to an executable file", { cause: error });
+    }
+    rustStdio = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
   }, 30_000);
 
   afterAll(() => rustStdio?.dispose());
