@@ -191,7 +191,8 @@ export type RecordScalarPropertyIssue = {
     | "record-field-unavailable"
     | "record-value-forward-reference"
     | "record-value-ambiguous"
-    | "record-field-invalid-traversal";
+    | "record-field-invalid-traversal"
+    | "module-optional-value-required";
   span: DslSpan;
   message: string;
   presentation?: DslDiagnosticPresentation;
@@ -397,6 +398,19 @@ const scalarRecordMemberFor = (
   }
   const scalar = scalarExpressionTypeOfDslValueType(type);
   return scalar && field ? { kind: "resolved", field: field.identity, fieldName: field.name, fieldPath, type: scalar } : { kind: "nonScalar" };
+};
+
+/** A field backing slot proves storage, not ordinary receiver presence.
+ * Both scalar lowering entrances must use the authored declared nominal type
+ * before asking for a slot. Explicit optional members have their own typed
+ * semantic path and never enter this ordinary admission. */
+const ordinaryScalarRecordReceiverBlock = (
+  value: RecordValueSemantic
+): "optionalValueRequired" | "incompatible" | null => {
+  const type = value.declaredValueType;
+  if (isDslOptionalValueType(type)) return "optionalValueRequired";
+  return isDslRecordValueType(type) && type.identity === value.typeIdentity
+    ? null : "incompatible";
 };
 
 export const recordScalarDeclarationVersionIdFor = (
@@ -1022,6 +1036,15 @@ export const recordScalarSourceBindingResolverFor = ({
     };
   }
   if (member.kind === "nonScalar") return null;
+  const receiverBlock = ordinaryScalarRecordReceiverBlock(value);
+  if (receiverBlock) {
+    return {
+      kind: "blocked",
+      reason: receiverBlock,
+      declarationKind: "recordValue",
+      statementId: value.statementId
+    };
+  }
   const bindingId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(value.statementId)?.get(recordFieldPathKey(member.fieldPath))
     ?? (member.fieldPath.length === 1 ? plan.fieldBindingIdsByValueStatementId.get(value.statementId)?.get(member.field.fieldIndex) : undefined);
   return bindingId
@@ -1146,6 +1169,11 @@ export const resolveRecordScalarProperties = ({
       return;
     }
     if (member.kind === "nonScalar") return;
+    const receiverBlock = ordinaryScalarRecordReceiverBlock(value);
+    if (receiverBlock) {
+      claimInvalid(node, blockedRecordPropertyIssue(node, receiverBlock));
+      return;
+    }
     const expectedType = member.type;
 
     // A coalesced whole-record value is present by construction, but its
@@ -1253,8 +1281,16 @@ export const resolveRecordScalarProperties = ({
 
 const blockedRecordPropertyIssue = (
   node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
-  reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private"
+  reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private" | "optionalValueRequired"
 ): RecordScalarPropertyIssue => {
+  if (reason === "optionalValueRequired") {
+    return {
+      code: "module-optional-value-required",
+      span: node.span,
+      message: `optional record 値「${node.elementName}」は optional member access または明示的な optional 解決が必要です。`,
+      presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: node.elementName, target: node.elementName } }
+    };
+  }
   if (reason === "forward") {
     return {
       code: "record-value-forward-reference",
