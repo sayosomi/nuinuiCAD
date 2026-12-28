@@ -1402,38 +1402,6 @@ export const buildModuleGeometryArrayRuntime = ({
     return value ? collectionNodeForValue(value) : null;
   };
 
-  const endpointCollection = (node: RuntimeGeometryCollectionNode, pointKey: string): RuntimeGeometryCollectionNode | null => {
-    switch (node.kind) {
-      case "leaf": {
-        const aliases = node.aliases.map(alias => aliasWithPointKey(alias, pointKey));
-        return aliases.every((alias): alias is Exclude<GeometryAlias, { kind: "collectionIndex" }> => alias != null && alias.kind !== "collectionIndex")
-          ? { ...node, aliases } : null;
-      }
-      case "none": return node;
-      case "if": {
-        const thenBranch = endpointCollection(node.thenBranch, pointKey);
-        const elseBranch = endpointCollection(node.elseBranch, pointKey);
-        return thenBranch && elseBranch ? { ...node, thenBranch, elseBranch } : null;
-      }
-      case "match": {
-        const arms = node.arms.flatMap(arm => {
-          const value = endpointCollection(arm.value, pointKey);
-          return value ? [{ ...arm, value }] : [];
-        });
-        return arms.length === node.arms.length ? { ...node, arms } : null;
-      }
-      case "coalesce": {
-        const leftBranch = endpointCollection(node.leftBranch, pointKey);
-        const rightBranch = endpointCollection(node.rightBranch, pointKey);
-        return leftBranch && rightBranch ? { ...node, leftBranch, rightBranch } : null;
-      }
-      // These sources are materialized only when evaluated. Do not replace
-      // them with an eager or spelling-based endpoint approximation.
-      case "carryReference":
-      case "geometryValueMap": return null;
-    }
-  };
-
   const indexedTargetFor = (
     target: Extract<ModuleGeometryReferenceSemantic["target"], { kind: "collectionIndex" }> | undefined,
     resolved: RuntimeArrayValue | null,
@@ -1444,8 +1412,7 @@ export const buildModuleGeometryArrayRuntime = ({
   ): PointAnchor | RuntimeGeometryInputTarget | null => {
     if (!target || !resolved) return null;
     if (resolved.collection) {
-      const value = target.pointKey ? endpointCollection(resolved.collection, target.pointKey) : resolved.collection;
-      if (!value) return null;
+      const value = resolved.collection;
       const members = value.kind === "leaf" ? value.aliases : [];
       return {
         kind: "collectionIndex",
@@ -1468,7 +1435,7 @@ export const buildModuleGeometryArrayRuntime = ({
         return {
           kind: "collectionIndex",
           target,
-          members: aliases,
+          members: sourceAliases,
           currentPath
         } satisfies GeometryInputTargetSource;
       }
@@ -1485,7 +1452,7 @@ export const buildModuleGeometryArrayRuntime = ({
       // it or its neighboring list members as unresolved names.
     }
     if (expectedGeometryKind === "line" && aliases.some((alias) => alias.kind === "point")) return null;
-    const members = aliases.flatMap((alias) => {
+    const members = sourceAliases.flatMap((alias) => {
       const lowered = geometryInputTargetForAlias(alias);
       return lowered ? [lowered] : [];
     });
@@ -1493,14 +1460,40 @@ export const buildModuleGeometryArrayRuntime = ({
       ? {
           kind: "collectionIndex",
           target,
-          members: aliases,
+          members: sourceAliases,
           currentPath
         } satisfies GeometryInputTargetSource
       : null;
   };
 
+  // An immutable carry is installed by its owning loop, not by authored
+  // array materialization. Keep its exact source receipt for the common
+  // per-instance collection-index lowering, regardless of geometry role.
+  const deferredCarryIndexFor = (
+    target: Extract<ModuleGeometryReferenceSemantic["target"], { kind: "collectionIndex" }>,
+    statementIndex: number,
+    currentPath: readonly string[],
+    role: "point" | "line"
+  ): GeometryInputTargetSource | null => {
+    const carry = target.carrySource;
+    if (!carry || target.expectedGeometryKind !== role ||
+        target.collectionValueId !== immutableCarryCollectionValueId(carry.bindingId)) return null;
+    const moduleContext = currentPath.length > 0 ? contextsByPath.get(pathKey(currentPath)) : undefined;
+    if (!moduleContext) return null;
+    const runtimeSource = sourceForPath(currentPath);
+    if (moduleContext.definitionDocumentId && runtimeSource.documentId !== moduleContext.definitionDocumentId) return null;
+    const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
+    if (ownerIndex === null || runtimeSource.stableStatementIdByIndex.get(ownerIndex) !== moduleContext.definitionStatementId ||
+        runtimeSource.stableStatementIdByIndex.get(carry.ownerStatementIndex) !== carry.ownerStatementId ||
+        moduleOwnerIndexOf(runtimeSource.statements, carry.ownerStatementIndex) !== ownerIndex) return null;
+    const selectedType = target.pointKey ? "point" : target.elementInterfaceType;
+    if (!isModuleGeometryInterfaceAssignable(selectedType, target.expectedInterfaceType ?? (role === "point" ? "point" : "path"))) return null;
+    return { kind: "collectionIndex", target, members: [], currentPath };
+  };
+
   const resolveLineReferenceTargetAt = (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometryReferenceSemantic["target"]) => {
     if (target?.kind === "collectionIndex") {
+      if (target.carrySource) return deferredCarryIndexFor(target, statementIndex, currentPath, "line");
       const value = parseGeometryArrayDeferredModuleExportId(target.collectionValueId)
         ? lowerValueById(target.collectionValueId, currentPath, new Set())
         : resolveWholeReference(target.source, statementIndex, currentPath, new Set()).value;
@@ -1532,30 +1525,7 @@ export const buildModuleGeometryArrayRuntime = ({
 
   const resolvePointReferenceAt = (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometryReferenceSemantic["target"], asInputTarget = false): PointAnchor | RuntimeGeometryInputTarget | null => {
     if (target?.kind === "collectionIndex") {
-      // Immutable Module geometry carries are supplied by the scalar runtime,
-      // so they are not present in this authored-array resolver. Keep their
-      // resolved collection identity and defer only the index to the consumer
-      // target lowering path.
-      const moduleContext = currentPath.length > 0
-        ? contextsByPath.get(pathKey(currentPath))
-        : undefined;
-      const runtimeSource = sourceForPath(currentPath);
-      const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
-      const ownerStatementId = ownerIndex === null
-        ? undefined
-        : runtimeSource.stableStatementIdByIndex.get(ownerIndex);
-      if (
-        moduleContext &&
-        ownerStatementId === moduleContext.definitionStatementId &&
-        target.collectionValueId.startsWith("carry-collection:")
-      ) {
-        return {
-          kind: "collectionIndex",
-          target,
-          members: [],
-          currentPath
-        } satisfies GeometryInputTargetSource;
-      }
+      if (target.carrySource) return deferredCarryIndexFor(target, statementIndex, currentPath, "point");
       const value = parseGeometryArrayDeferredModuleExportId(target.collectionValueId)
         ? lowerValueById(target.collectionValueId, currentPath, new Set())
         : resolveWholeReference(target.source, statementIndex, currentPath, new Set()).value;

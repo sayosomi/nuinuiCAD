@@ -258,6 +258,7 @@ pub(super) struct ModuleDemandExecution {
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
     frame_demands: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
+    frame_module_owners: HashMap<ElementId, ElementId>,
     expanded_frame_demand_owners: Vec<ElementId>,
     frame_selections: HashMap<ElementId, HashMap<usize, HashMap<String, String>>>,
     pending_frame_controllers: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
@@ -431,6 +432,30 @@ impl ModuleDemandExecution {
                 }
             }
         }
+        // Nearest actual Module invocation for each loop template. A nested
+        // sparse call must not borrow a parent's (or sibling's) readiness edge.
+        let module_ids = elements
+            .iter()
+            .filter(|element| super::types::element_type(element) == Some("moduleInstance"))
+            .filter_map(element_id)
+            .collect::<HashSet<_>>();
+        let mut frame_module_owners = HashMap::new();
+        for id in &loop_ids {
+            let mut seen = HashSet::new();
+            let mut parent = parent_by_id.get(id);
+            while let Some(owner) = parent {
+                if !seen.insert(owner) {
+                    break;
+                }
+                if module_ids.contains(owner) {
+                    if sparse_instance_ids.contains(owner) {
+                        frame_module_owners.insert(id.clone(), owner.clone());
+                    }
+                    break;
+                }
+                parent = parent_by_id.get(owner);
+            }
+        }
         let mut sparse_frame_owners = HashSet::new();
         for id in &sparse_instance_ids {
             let mut parent = parent_by_id.get(id);
@@ -563,6 +588,7 @@ impl ModuleDemandExecution {
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
             frame_demands: HashMap::new(),
+            frame_module_owners,
             expanded_frame_demand_owners: Vec::new(),
             frame_selections: HashMap::new(),
             pending_frame_controllers: HashMap::new(),
@@ -1300,6 +1326,61 @@ impl ModuleDemandExecution {
         self.requested_instance_ids = requested;
         self.projection = Some(projection);
         Ok(true)
+    }
+
+    /// Union only already-proved frame endpoints for scheduling rank. Actual
+    /// evaluation admission remains per frame and per current demand receipt.
+    pub(super) fn selected_geometry_preparations(
+        &self,
+        graph: &ConditionalDependencyGraph,
+    ) -> HashSet<usize> {
+        let mut selected_by_template: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for (owner, frames) in &self.frame_demands {
+            let template = self
+                .carry_scopes
+                .get(owner)
+                .map(|scope| scope.template.as_str())
+                .unwrap_or(owner);
+            if !self.frame_module_owners.contains_key(template) {
+                continue;
+            }
+            let selected = selected_by_template.entry(template).or_default();
+            for endpoints in frames.values() {
+                selected.extend(
+                    endpoints
+                        .iter()
+                        .filter(|id| id.starts_with("geometry-value:"))
+                        .map(String::as_str),
+                );
+            }
+        }
+        // An exact generated nested frame has a canonical ancestor roster;
+        // its geometry prerequisites may need to release before an enclosing
+        // loop starts, but only for that proven selected occurrence.
+        for frame in &self.nested_frames {
+            for owner in &frame.ancestors {
+                if !self.frame_module_owners.contains_key(owner) {
+                    continue;
+                }
+                selected_by_template.entry(owner).or_default().extend(
+                    frame
+                        .endpoints
+                        .iter()
+                        .filter(|id| id.starts_with("geometry-value:"))
+                        .map(String::as_str),
+                );
+            }
+        }
+        let mut result = HashSet::new();
+        for (template, selected) in selected_by_template {
+            graph.selected_geometry_preparation_indices(
+                template,
+                &self.frame_module_owners[template],
+                &selected,
+                &mut result,
+            );
+        }
+        result
     }
 
     fn endpoint_demanded(&self, id: &str) -> bool {

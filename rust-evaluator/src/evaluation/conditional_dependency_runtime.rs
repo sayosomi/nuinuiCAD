@@ -4115,16 +4115,66 @@ impl ConditionalDependencyGraph {
         ready
     }
 
+    /// Scheduling-only frame preparation. The selected frame closure supplies
+    /// the demanded endpoints; neither this query nor the resulting ranks add
+    /// any demand. The source loop and exact materialized Module owner must
+    /// agree with the compiler-authored conservative preparation edge.
+    pub(crate) fn selected_geometry_preparation_indices(
+        &self,
+        frame_template: &str,
+        instance_owner: &str,
+        selected_endpoints: &HashSet<&str>,
+        result: &mut HashSet<usize>,
+    ) {
+        let key = format!("element:{frame_template}");
+        let Some(index) = self.geometry_prerequisite_index_by_key.get(&key) else {
+            return;
+        };
+        for entry in &self.geometry_prerequisite_nodes[*index].outgoing {
+            let edge = &self.edges[entry.edge_index];
+            if edge.from.kind == "element"
+                && edge.from.id == frame_template
+                && edge.to.kind == "geometry-value"
+                && edge.module_conservative_scheduling_owner.as_deref() == Some(instance_owner)
+                && edge.span.is_none()
+                && edge.reason.is_none()
+                && edge.module_completion.is_none()
+                && !edge.generated_selection_stage
+                && !edge.temporal_carry_demand
+                && !edge.module_carry_demand_only
+                && selected_endpoints.contains(endpoint_key(&edge.to).as_str())
+            {
+                result.insert(entry.edge_index);
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn project(
         &self,
         element_ids: &[ElementId],
         evaluation_limit_index: usize,
         branch_selections: &HashMap<String, String>,
     ) -> ActivatedConditionalDependencies {
+        self.project_with_selected_preparations(
+            element_ids,
+            evaluation_limit_index,
+            branch_selections,
+            &HashSet::new(),
+        )
+    }
+
+    pub(crate) fn project_with_selected_preparations(
+        &self,
+        element_ids: &[ElementId],
+        evaluation_limit_index: usize,
+        branch_selections: &HashMap<String, String>,
+        selected_preparations: &HashSet<usize>,
+    ) -> ActivatedConditionalDependencies {
         let mut endpoint_by_id = HashMap::<String, &ConditionalDependencyEndpoint>::new();
         let mut dependencies_by_node = HashMap::<String, Vec<String>>::new();
         let mut endpoint_order = Vec::<String>::new();
-        for edge in &self.edges {
+        for (index, edge) in self.edges.iter().enumerate() {
             let from = endpoint_key(&edge.from);
             let to = endpoint_key(&edge.to);
             if !endpoint_by_id.contains_key(&from) {
@@ -4135,7 +4185,10 @@ impl ConditionalDependencyGraph {
                 endpoint_order.push(to.clone());
                 endpoint_by_id.insert(to.clone(), &edge.to);
             }
-            if !edge_is_active(edge, branch_selections) {
+            if !(edge_is_active(edge, branch_selections)
+                || selected_preparations.contains(&index)
+                    && edge_activation_is_ready(edge, branch_selections))
+            {
                 continue;
             }
             let dependencies = dependencies_by_node.entry(from).or_default();
@@ -4987,6 +5040,87 @@ mod tests {
         assert_eq!(cycle.element_id, "a");
         assert_eq!(cycle.missing_dependency_id, "element:b");
         assert_eq!(cycle.message, "依存関係 cycle: A -> B -> A");
+    }
+
+    #[test]
+    fn selected_frame_preparation_only_changes_the_proved_owner_rank() {
+        let mut a = required_edge(
+            endpoint("element", "loop", "Loop"),
+            endpoint("geometry-value", "a", "A"),
+        );
+        a.module_conservative_scheduling_owner = Some("inner".to_owned());
+        let mut b = required_edge(
+            endpoint("element", "loop", "Loop"),
+            endpoint("geometry-value", "b", "B"),
+        );
+        b.module_conservative_scheduling_owner = Some("inner".to_owned());
+        let mut foreign = required_edge(
+            endpoint("element", "loop", "Loop"),
+            endpoint("geometry-value", "foreign", "Foreign"),
+        );
+        foreign.module_conservative_scheduling_owner = Some("sibling".to_owned());
+        // A deliberately cyclic unavailable alternative must not affect the
+        // selected acyclic route. If it is actually selected, fail closed.
+        let graph = ConditionalDependencyGraph::from_edges(vec![
+            a,
+            b,
+            foreign,
+            required_edge(
+                endpoint("geometry-value", "b", "B"),
+                endpoint("element", "loop", "Loop"),
+            ),
+        ]);
+        let ids = vec!["loop".to_owned()];
+        let mut indices = HashSet::new();
+        graph.selected_geometry_preparation_indices(
+            "loop",
+            "wrong",
+            &HashSet::from(["geometry-value:a"]),
+            &mut indices,
+        );
+        assert!(indices.is_empty());
+        graph.selected_geometry_preparation_indices(
+            "loop",
+            "inner",
+            &HashSet::from(["geometry-value:a", "geometry-value:foreign"]),
+            &mut indices,
+        );
+        assert_eq!(indices, HashSet::from([0]));
+        let selected =
+            graph.project_with_selected_preparations(&ids, ids.len(), &HashMap::new(), &indices);
+        assert!(selected.cycles.is_empty());
+        let rank = |key: &str| {
+            selected
+                .dependency_order
+                .iter()
+                .position(|id| id == key)
+                .unwrap()
+        };
+        assert!(rank("geometry-value:a") < rank("element:loop"));
+        assert!(rank("element:loop") < rank("geometry-value:b"));
+        // No selected preparation becomes an execution-demand edge.
+        let demand = graph
+            .project_module_demand(
+                &HashSet::from(["inner".to_owned()]),
+                &["element:loop".to_owned()],
+                &HashSet::new(),
+                &HashMap::new(),
+            )
+            .unwrap();
+        assert!(!demand.endpoint_ids.contains("geometry-value:a"));
+        assert!(!demand.endpoint_ids.contains("geometry-value:b"));
+        indices.clear();
+        graph.selected_geometry_preparation_indices(
+            "loop",
+            "inner",
+            &HashSet::from(["geometry-value:b"]),
+            &mut indices,
+        );
+        assert_eq!(indices, HashSet::from([1]));
+        assert!(!graph
+            .project_with_selected_preparations(&ids, ids.len(), &HashMap::new(), &indices)
+            .cycles
+            .is_empty());
     }
 
     #[test]

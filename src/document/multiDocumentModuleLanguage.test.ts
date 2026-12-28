@@ -2,7 +2,7 @@ import { isLastGoodDslDocument, reconcileStatements } from "@nuinuicad/nui-langu
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElements } from "../geometry/evaluate";
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, planDslRenameEditsResult, queryDslCompletion } from "@nuinuicad/nui-language";
+import { compileDslDocument, planDslRenameEditsResult, queryDslCompletion, createDslSemanticOccurrenceIndex } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, queryDslGeometryHoverTarget,queryDslGeometryHoverDeclarationRange,sourceOwnerByRuntimeElementId,isInsideGeneratedForGroup } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -90,6 +90,38 @@ const buildRoot = async (
   });
   return { graph, analysis, context, compiled };
 };
+
+it("#3203 graph nominal field authority rejects unproved ordinals and stale owners",async()=>{
+  const lib=savedSource("3203-library","3203-library-v1",[
+    "nui 1","record Private(xs:number,other:number=5)","record Hidden(xs:number)",
+    "export module Factory(){","const P:Private=Private(xs:7)","export {Public:P}","}"
+  ].join("\n"));
+  const root=rootSource("3203-root",[
+    "nui 1",'import "./library.nui" as lib',"instance A=lib::Factory()",
+    "point Marker=coordinate(x:A.Public.xs,y:0)"
+  ].join("\n"));
+  const {compiled,graph}=await buildRoot(root,new Map([[`${root.documentId}|./library.nui`,lib]]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  const occurrence=createDslSemanticOccurrenceIndex(compiled).occurrences.find(row=>row.kind==="reference"&&row.identity.kind==="recordField");
+  if(occurrence?.identity.kind!=="recordField")throw Error("Expected exact nominal field occurrence");
+  const field=occurrence.identity.field;
+  const resolve=createMultiDocumentModuleIdentityResolver(compiled);
+  const identity=resolve(occurrence.identity);
+  expect(identity?.documentId).toBe(lib.documentId);
+  expect(resolve({kind:"recordField",field:{...field,fieldIndex:999}})).toBeNull();
+  expect(resolve({kind:"recordField",field:{...field,recordStatementId:"unproved-nominal" as typeof field.recordStatementId}})).toBeNull();
+  const view=projectMultiDocumentModuleSemanticDocumentView({compiled,source:root});
+  expect(view.publicMemberDeclarations?.filter(row=>row.identity.documentId===lib.documentId&&row.identity.localIdentity.startsWith("recordField:"))).toEqual(
+    expect.arrayContaining([expect.objectContaining({identity})]));
+  const hidden=graph.nodes.get(lib.documentId)!.artifact.sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId;
+  const hiddenDefinition=[...hidden?.values()??[]].find(row=>row.name==="Hidden")!;
+  const hiddenIdentity=resolve({kind:"recordField",field:hiddenDefinition.fields[0]!.identity});
+  expect(view.publicMemberDeclarations?.some(row=>row.identity.localIdentity===hiddenIdentity?.localIdentity)).toBe(false);
+  // Even a real graph subject cannot be borrowed by a source snapshot
+  // with a different revision.
+  const stale={...compiled,spans:{...compiled.spans,sourceMap:{...compiled.spans.sourceMap,sourceRevision:root.sourceRevision+1}}};
+  expect(createMultiDocumentModuleIdentityResolver(stale)(occurrence.identity)).toBeNull();
+});
 
 const authoredIdsFor = (graph: MultiDocumentImportGraph<unknown>, documentId: DocumentId) => {
   const artifact = graph.nodes.get(documentId)!.artifact;
