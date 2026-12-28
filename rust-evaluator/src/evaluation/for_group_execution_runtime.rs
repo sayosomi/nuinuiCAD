@@ -805,6 +805,64 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.effective_enabled_order.push(generated_id.clone());
         }
         let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
+        super::loop_member_runtime::LoopMemberFrames::capture_scalar(
+            state,
+            &template_id,
+            &generated_id,
+            current_occurrence_path,
+            |_, target, range| {
+                use super::scalars::LoopRead;
+                match environment.read(&target.binder_id) {
+                    Some(LoopRead::TypedIteration(value)) => Some(value),
+                    Some(LoopRead::Iteration(value)) if range => {
+                        Some(super::loop_member_runtime::range_value(value))
+                    }
+                    _ => {
+                        let ancestors = self.generic_ancestor_bindings.as_ref()?;
+                        let position = ancestors
+                            .binding_ids
+                            .iter()
+                            .rposition(|id| id == &target.binder_id)?;
+                        if let Some(value) = ancestors
+                            .value_overrides
+                            .get(position)
+                            .and_then(Option::as_ref)
+                        {
+                            return Some(value.clone());
+                        }
+                        if !range {
+                            return None;
+                        }
+                        let values = &ancestors.variables[ancestors
+                            .variables
+                            .len()
+                            .saturating_sub(ancestors.binding_ids.len())..];
+                        values
+                            .get(position)
+                            .and_then(|value| value.get("value"))
+                            .and_then(Value::as_f64)
+                            .map(super::loop_member_runtime::range_value)
+                    }
+                }
+            },
+            Some(&loop_binding_resolver),
+        );
+        if let (Some(demand), Some(leaf)) = (self.module_demand, current_occurrence_path.last()) {
+            let runtime_owner = ancestor_element_id_map
+                .get(&leaf.template_for_group_id)
+                .map(String::as_str)
+                .unwrap_or(&leaf.template_for_group_id);
+            if demand.capture_only_generated(
+                &leaf.template_for_group_id,
+                runtime_owner,
+                &template_id,
+                leaf.iteration_index,
+                current_occurrence_path,
+                &state.for_group_generated_rows,
+            ) {
+                return Ok(ForGroupExecutionRunOutcome::Completed);
+            }
+        }
         // Publication only. Never feed these reads back into frame admission.
         if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
             demand.record_generated_reads(

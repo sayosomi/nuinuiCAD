@@ -1,3 +1,5 @@
+import {materializedLoopMemberTarget} from "../dsl/moduleMaterialization";
+import { loopMemberReferencesForAst, resolveLoopMemberSourceTarget } from "../dsl/moduleSemanticAnalysis";
 import { collectionMatchBinderPropertyMetadata } from "../dsl/moduleScalarExpression";
 import { staticSourceOwnerForStatement } from "../dsl/sourceLexicalNamespaceIndex";
 import { projectLocalNameOfCall } from "../dsl/dslReferenceNameSemantics";
@@ -21,7 +23,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, projectAuthoredLoopMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -270,6 +272,11 @@ const collectTypedDeclarationReferences = (
         if (!boundNames.has(node.name)) references.push({ name: node.name, span: { start: node.span.start, end: node.nameSpan.end + 1 }, lazy });
         visit(node.index, lazy, boundNames);
         return;
+      case "referenceAccess": {
+        const loopMember = projectAuthoredLoopMember(node);
+        if (loopMember?.ordinal) visit(loopMember.ordinal,lazy,boundNames);
+        return;
+      }
       case "geometryProperty":
         if (node.occurrenceIndex) visit(node.occurrenceIndex, lazy, boundNames);
         return;
@@ -509,6 +516,11 @@ export const referenceResolutionsForAst = (
     }
     if (node.kind === "geometryProperty") {
       if (node.occurrenceIndex) visit(node.occurrenceIndex, boundNames);
+      return;
+    }
+    if(node.kind==="referenceAccess"){
+      const ordinal=projectAuthoredLoopMember(node)?.ordinal;
+      if(ordinal)visit(ordinal,boundNames);
       return;
     }
     if (node.kind === "optionalMember") return;
@@ -1507,6 +1519,11 @@ export const analyzeTypedDeclarations = ({
   const sourceOrderByElementId = new Map<string, number>();
   for (const [statementIndex, elementId] of reconciledContainers.elementIdByStatementIndex) sourceOrderByElementId.set(elementId, statementIndex);
   const nameContext = createElementNameContext([...reconciledContainers.elements]);
+  let loopMemberElements:ReadonlyMap<string,import("../types/geometry").CadElement>|undefined;
+  const loopMemberRuntimeFor:import("./typedExpressionAst").ScalarExpressionTypecheckContext["loopMemberRuntimeFor"]=source=>
+    materializedLoopMemberTarget(source,loopMemberElements??=new Map(reconciledContainers.elements.map(element=>[element.id,element])),{
+      statementIds:stableStatementIdByIndex,elementIds:reconciledContainers.elementIdByStatementIndex
+    });
   for (const binding of catalog.bindings) {
     if (!isScalarTypedBinding(binding) || !analyzesInitializer(binding.id, binding.resolutionMode)) continue;
     const additional = additionalInitializerByBindingId.get(binding.id);
@@ -1520,6 +1537,9 @@ export const analyzeTypedDeclarations = ({
       ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
       ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
     ]);
+    const loopMemberReferences=loopMemberReferencesForAst(prepared?.ast??parsed.ast,access=>
+      sourceNamespace?resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,sourceStatementIndexFor(binding),access):null);
+    for(const start of loopMemberReferences.keys())ownedPropertySpanStarts.add(start);
     const ownerContainerId = adapter.containerIndex.ownerContainerIdByStatementIndex.get(sourceStatementIndexFor(binding));
     const expectedInitializerType = additional && Object.hasOwn(additional, "expectedType")
       ? additional.expectedType ?? null : scalarExpressionTypeOfDslValueType(binding.declaredType);
@@ -1579,6 +1599,7 @@ export const analyzeTypedDeclarations = ({
       geometryBuiltinArguments: geometryResolution?.geometryPropertyTargets,
       geometryEndpointArguments: geometryResolution?.geometryEndpointTargets,
       geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences,
+      loopMemberReferences,loopMemberRuntimeFor,
       optionalMemberReferences: guardedMembers,
       resolveSourceName: operand => operand.kind === "reference" && operand.bindingId
         ? authoredPublicScalarSourceName?.(sourceStatementIndexFor(binding), operand.span) ?? scalarSourceName?.(operand.bindingId)

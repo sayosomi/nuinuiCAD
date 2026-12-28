@@ -500,6 +500,27 @@ impl<'a> IterationScalarBindingResolver<'a> {
 }
 
 impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
+    fn loop_member_binder_matches(&self, owner: &str, binder: &str) -> bool {
+        self.base.loop_member_binder_matches(owner, binder)
+    }
+
+    fn capture_loop_member_record(
+        &self,
+        owner: &str,
+    ) -> Option<super::scalars::CollectionCarrySnapshot> {
+        self.base.capture_loop_member_record(owner)
+    }
+    fn resolve_loop_member_record_field(
+        &self,
+        snapshot: &super::scalars::CollectionCarrySnapshot,
+        path: &[(String, usize)],
+        r#type: &ScalarType,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        self.base
+            .resolve_loop_member_record_field(snapshot, path, r#type, state)
+    }
+
     fn select_record_iteration_source(
         &self,
         id: &str,
@@ -1140,6 +1161,7 @@ mod tests {
             explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_match_scalar_bindings: Default::default(),
             geometry_value_binders: HashMap::new(),
+            loop_member_frames: Default::default(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
@@ -1270,6 +1292,7 @@ mod tests {
             for_group_template_element_id: None,
             for_group_target_source_order: None,
             for_group_index: None,
+            loop_member: None,
         };
         let base = EmptyBindingResolver::default();
         for (id, is_disabled) in [(disabled, true), ("template@outer:2", false)] {

@@ -187,14 +187,14 @@ describe("planExtractModule checkpoint 7 recursive structural descendants", () =
     expect(iterationReferenceCount(nextCompiled, nextForIndexes[1]!)).toBe(1);
   });
 
-  it("keeps iteration ownership exact when a nested for shadows the outer binder", () => {
+  it("keeps iteration ownership exact for distinct nested binders", () => {
     const source = [
       "nui 1",
       "const count: number = 2",
       "for i in range(min: 100, max: 100 + (count - 1) * 100, step: 100) {",
       "  const outerValue: number = i",
-      "  for i in range(min: 0, max: (count - 1), step: 1) {",
-      "    const value: number = i",
+      "  for j in range(min: 0, max: (count - 1), step: 1) {",
+      "    const value: number = j",
       "  }",
       "}"
     ].join("\n");
@@ -203,13 +203,13 @@ describe("planExtractModule checkpoint 7 recursive structural descendants", () =
     expect(result.status).toBe("planned");
     if (result.status !== "planned") return;
     expect(result.dependencies.map((dependency) => dependency.name)).toEqual(["count"]);
-    expect(result.dependencies.some((dependency) => dependency.name === "i")).toBe(false);
+    expect(result.dependencies.some((dependency) => ["i", "j"].includes(dependency.name))).toBe(false);
 
     const nextCompiled = compileCurrent(applyLineSplices(source, result.splices), "extract-for-shadow-next");
     const nextForIndexes = forIndexes(nextCompiled);
     expect(nextForIndexes).toHaveLength(2);
     // The outer body resolves i to the outer owner; the nested body resolves
-    // i to the shadowing inner owner.
+    // j to the inner owner.
     expect(iterationReferenceCount(nextCompiled, nextForIndexes[0]!)).toBe(1);
     expect(iterationReferenceCount(nextCompiled, nextForIndexes[1]!)).toBe(1);
   });

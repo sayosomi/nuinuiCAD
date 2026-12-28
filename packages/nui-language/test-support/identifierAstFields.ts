@@ -63,6 +63,7 @@ export const scalarVariantFields = {
 } satisfies VariantFields<ScalarExpressionAst,"span">;
 
 export const typedVariantFields = {
+  loopMember:{source:"resolved identity",index:"index",runtime:"runtime metadata"},
   numberLiteral:{value:"literal"},stringLiteral:{value:"literal"},booleanLiteral:{value:"literal"},noneLiteral:{},choiceLiteral:{value:"choice-option"},
   reference:{nameSpan:"metadata",name:"binding",bindingId:"resolved identity",optionalCollectionMatch:"runtime metadata",optionalGeometryMatch:"runtime metadata",optionalGeometryMatchExplicitNone:"runtime metadata"},
   collectionIndex:{nameSpan:"metadata",name:"collection",collectionValueId:"resolved identity",collectionLength:"runtime metadata",targetSourceOrder:"runtime metadata",collectionSelection:"index",index:"index"},

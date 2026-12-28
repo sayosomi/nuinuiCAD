@@ -32,6 +32,7 @@ export type ScalarProgramCollectionMember =
 
 export type ScalarProgramCollection = (
   | { valueId: string; kind: "none" }
+  | {kind:"loopMemberRecord";valueId:string;runtime:import("../dsl/moduleSemanticTypes").LoopMemberRuntimeTarget;index:TypedScalarExpression|null;typeIdentity:string;sourceOrder:number}
   | { valueId: string; kind: "literal"; members: readonly ScalarProgramCollectionMember[]; geometryLeafTargets?: readonly GeometryInputTarget[] }
   | {
       valueId: string;
@@ -337,6 +338,7 @@ const sourceOrderForCollection = (
       })),
       sourceOrder: sourceOrderFor(collection.sourceOrder)
     };
+    case "loopMemberRecord":return {...collection,index:collection.index?remapTypedExpressionSourceOrders(collection.index,sourceOrderFor):null,sourceOrder:sourceOrderFor(collection.sourceOrder)};
     case "recordField":
     case "if":
     case "match":

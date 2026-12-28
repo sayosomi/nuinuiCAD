@@ -50,6 +50,15 @@ use crate::evaluation::types::GeometryValueOccurrence;
 /// use the same environment so callers can provide already-resolved,
 /// already-computed geometry without re-parsing or re-resolving source.
 pub(crate) trait ScalarEvaluationEnvironment {
+    fn lookup_loop_member(
+        &self,
+        _target: &crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        _projection: &crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        _ordinal: Option<usize>,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        crate::evaluation::loop_member_runtime::unavailable(r#type)
+    }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation;
     fn defer_geometry_materialization(
         &self,
@@ -358,6 +367,16 @@ impl<E: ScalarEvaluationEnvironment + ?Sized> ScalarEvaluationEnvironment
     ) {
         self.base.defer_geometry_materialization(demand);
     }
+    fn lookup_loop_member(
+        &self,
+        target: &crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: &crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        ordinal: Option<usize>,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        self.base
+            .lookup_loop_member(target, projection, ordinal, r#type)
+    }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
         if binding_id == self.binding_id {
             self.binding.clone()
@@ -578,6 +597,11 @@ pub(super) enum EvalWork<'a> {
         index: &'a TypedScalarExpression,
         collection_length: Option<f64>,
         target_source_order: f64,
+        r#type: ScalarType,
+    },
+    FinishLoopMember {
+        target: &'a crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: &'a crate::evaluation::loop_member_runtime::LoopMemberProjection,
         r#type: ScalarType,
     },
     FinishCollectionIndex {
@@ -804,6 +828,7 @@ impl<'a> ExpressionEvaluation<'a> {
                     &item,
                     EvalWork::Eval(_)
                         | EvalWork::FinishCollectionIndex { .. }
+                        | EvalWork::FinishLoopMember { .. }
                         | EvalWork::FinishGeometryPropertyCollection { .. }
                         | EvalWork::ContinueValueMatch { .. }
                         | EvalWork::ContinueGeometryBuiltin { .. }
@@ -956,6 +981,50 @@ impl<'a> ExpressionEvaluation<'a> {
                             context: None,
                         }),
                     }
+                }
+                EvalWork::FinishLoopMember {
+                    target,
+                    projection,
+                    r#type,
+                } => {
+                    let index = output.pop().expect("loop-member ordinal evaluation");
+                    let result = match index {
+                        ScalarEvaluation::Error {
+                            issue_code,
+                            binding_id,
+                            context,
+                            ..
+                        } => ScalarEvaluation::Error {
+                            r#type: r#type.clone(),
+                            issue_code,
+                            binding_id,
+                            context,
+                        },
+                        ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(ordinal),
+                            ..
+                        } if ordinal.is_finite()
+                            && ordinal.fract() == 0.0
+                            && (0.0..=9_007_199_254_740_991.0).contains(&ordinal) =>
+                        {
+                            checked_loop_member_result(
+                                environment.lookup_loop_member(
+                                    target,
+                                    projection,
+                                    Some(ordinal as usize),
+                                    &r#type,
+                                ),
+                                &r#type,
+                            )
+                        }
+                        _ => ScalarEvaluation::Error {
+                            r#type: r#type.clone(),
+                            issue_code: "evaluation-collection-index-invalid".into(),
+                            binding_id: None,
+                            context: None,
+                        },
+                    };
+                    output.push(result);
                 }
                 EvalWork::FinishCollectionIndex {
                     collection_value_id,
@@ -1253,7 +1322,10 @@ fn may_observe_generated_index(node: &TypedScalarExpression) -> bool {
             | TypedBuiltinArgument::GeometryEndpoint {
                 target: Some(target),
                 ..
-            } => target.for_group_template_element_id.is_some() && target.for_group_index.is_some(),
+            } => {
+                (target.for_group_template_element_id.is_some() || target.loop_member.is_some())
+                    && target.for_group_index.is_some()
+            }
             _ => false,
         }),
         _ => false,
@@ -1319,6 +1391,29 @@ fn eval_node<'a>(
             // decode time) - this arm exists only so the match is
             // exhaustive, not as a reachable runtime path.
             Some(_) => output.push(static_type_null_error(None)),
+        },
+        TypedScalarExpression::LoopMember {
+            runtime,
+            projection,
+            index,
+            r#type,
+            ..
+        } => match r#type {
+            Some(r#type) if index.is_some() => {
+                work.push(EvalWork::FinishLoopMember {
+                    target: runtime,
+                    projection,
+                    r#type: r#type.clone(),
+                });
+                work.push(EvalWork::Eval(
+                    index.as_deref().expect("checked loop index"),
+                ));
+            }
+            Some(r#type) => output.push(checked_loop_member_result(
+                environment.lookup_loop_member(runtime, projection, None, r#type),
+                r#type,
+            )),
+            None => output.push(static_type_null_error(None)),
         },
         TypedScalarExpression::Reference {
             binding_id, r#type, ..
@@ -1875,6 +1970,37 @@ fn continue_geometry_builtin<'a>(
     }
 }
 
+fn checked_loop_member_result(value: ScalarEvaluation, r#type: &ScalarType) -> ScalarEvaluation {
+    match value {
+        ScalarEvaluation::Ok {
+            r#type: actual,
+            value,
+        } if actual == *r#type && scalar_value_matches_type(r#type, &value) => {
+            ScalarEvaluation::Ok {
+                r#type: r#type.clone(),
+                value,
+            }
+        }
+        ScalarEvaluation::Error {
+            issue_code,
+            binding_id,
+            context,
+            ..
+        } => ScalarEvaluation::Error {
+            r#type: r#type.clone(),
+            issue_code,
+            binding_id,
+            context,
+        },
+        _ => ScalarEvaluation::Error {
+            r#type: r#type.clone(),
+            issue_code: "evaluation-runtime-value-type-mismatch".into(),
+            binding_id: None,
+            context: None,
+        },
+    }
+}
+
 pub(super) fn static_expression_type(expression: &TypedScalarExpression) -> Option<ScalarType> {
     match expression {
         TypedScalarExpression::NumberLiteral { r#type, .. }
@@ -1884,6 +2010,7 @@ pub(super) fn static_expression_type(expression: &TypedScalarExpression) -> Opti
         | TypedScalarExpression::GeometryProperty { r#type, .. } => Some(r#type.clone()),
         TypedScalarExpression::ChoiceLiteral { r#type, .. }
         | TypedScalarExpression::Reference { r#type, .. }
+        | TypedScalarExpression::LoopMember { r#type, .. }
         | TypedScalarExpression::CollectionIndex { r#type, .. }
         | TypedScalarExpression::OptionalMember { r#type, .. }
         | TypedScalarExpression::Unary { r#type, .. }

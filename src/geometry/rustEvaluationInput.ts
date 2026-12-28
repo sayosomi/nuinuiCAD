@@ -244,7 +244,7 @@ export const buildRustEvaluationInput = (
             numericBindings: options.numericBindingEntries ?? [],
             ...(options.typedDependencyGraph?.geometryCarryPropertyReads?.length ? { geometryCarryPropertyReads: options.typedDependencyGraph.geometryCarryPropertyReads } : {}),
             ...(options.typedDependencyGraph
-              ? { conditionalDependencyGraph: { edges: moduleDemand
+              ? { conditionalDependencyGraph: { ...(options.typedDependencyGraph.loopMemberDemands?.length?{loopMemberDemands:options.typedDependencyGraph.loopMemberDemands}:{}),edges: moduleDemand
                   ? [...options.typedDependencyGraph.edges,...(options.typedDependencyGraph.temporalCarryDemandEdges??[])].map(edge=>({
                     ...edge,
                     ...(edge.moduleCompletion?{moduleCompletion:edge.moduleCompletion}:{}),

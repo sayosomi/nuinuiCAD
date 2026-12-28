@@ -2,7 +2,7 @@ import { staticSourceOwnerForStatement } from "../dsl/sourceLexicalNamespaceInde
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
 import { isContainerElementType } from "../model/containers";
-import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "../dsl/moduleSemanticAnalysis";
+import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf, loopMemberReferencesForAst } from "../dsl/moduleSemanticAnalysis";
 import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
 import { constructionFor } from "../dsl/dslConstructions";
@@ -312,7 +312,7 @@ export const compileNumericBindings = ({
   statements, elementIdByStatementIndex, elements, bindingAnalysis, spans,
   layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver, additionalPropertyIssue,
   resolveGeometryStageSelection, transformationRecipes, sourceRecipeByStatementIndex, materializedNumericBindings, sourceNamespace, additionalGeometryResolver,
-  stagedRootScalarReferenceRoles
+  stagedRootScalarReferenceRoles, resolveLoopMember, loopMemberRuntimeFor
 }: {
   statements: readonly DslStatement[];
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
@@ -320,6 +320,8 @@ export const compileNumericBindings = ({
   bindingAnalysis: BindingAnalysis;
   sourceNamespace?: SourceLexicalNamespaceIndex;
   stagedRootScalarReferenceRoles?: true;
+  resolveLoopMember?: (statementIndex:number,access:import("./expressionAst").AuthoredLoopMemberAccess)=>import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget|null;
+  loopMemberRuntimeFor?: import("./typedExpressionAst").ScalarExpressionTypecheckContext["loopMemberRuntimeFor"];
   additionalGeometryResolver?: (input: Parameters<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>[0] & {
     statementIndex: number;
   }) => ReturnType<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>;
@@ -769,6 +771,7 @@ export const compileNumericBindings = ({
           )));
           continue;
         }
+        const loopMemberReferences=loopMemberReferencesForAst(prepared.ast,access=>resolveLoopMember?.(candidate.statementIndex,access)??null);
         const geometryPropertyResolution = resolveGeometryPropertyMetadata(
           prepared.ast,
           elements,
@@ -793,7 +796,8 @@ export const compileNumericBindings = ({
               : undefined,
             skipPropertySpanStarts: new Set([
               ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
-              ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
+              ...(geometryResolution?.geometryEndpointTargets.keys() ?? []),
+              ...loopMemberReferences.keys()
             ]),
             additionalGeometryPropertyResolver: ({ node }) => {
               const resolved = additionalGeometryPropertyResolver?.({ statementIndex: candidate.statementIndex, node });
@@ -840,6 +844,7 @@ export const compileNumericBindings = ({
           continue;
         }
         const hasGeometryProperty = geometryPropertyResolution.geometryPropertyReferences.size > 0;
+        const hasLoopMember=loopMemberReferences.size>0;
         // Preserve the established source-splice route for mixed scalar
         // expressions: adding a canonical iteration occurrence must not move
         // existing fallback references into the typed evaluator.
@@ -852,6 +857,7 @@ export const compileNumericBindings = ({
           geometryEndpointArguments: geometryResolution && new Map([...geometryResolution.geometryEndpointTargets]
             .map(([span, endpoint]) => [span, { ...endpoint, target: runtimeGeometryTarget(endpoint.target) }])),
           geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences,
+          loopMemberReferences, loopMemberRuntimeFor,
           resolveLocalArgument: (name, localSpan) => {
             const priorKey = candidate.localArgumentSources?.get(name);
             const prior = priorKey ? localArgumentSourceBindings.get(priorKey) : undefined;
@@ -868,7 +874,7 @@ export const compileNumericBindings = ({
           const hasExplicitControlFlow = (node: ScalarExpressionAst): boolean =>
             node.kind === "valueMatch" || node.kind === "valueIf" || (node.kind === "binary" && node.operator === "??") ||
             scalarExpressionChildren(node).some(hasExplicitControlFlow);
-          if (candidate.localArgumentSources || geometryResolution || hasLegacyOwnedReference || hasGeometryProperty || hasInvalidChoiceLiteral ||
+          if (candidate.localArgumentSources || geometryResolution || hasLegacyOwnedReference || hasGeometryProperty || hasLoopMember || hasInvalidChoiceLiteral ||
               hasExplicitControlFlow(prepared.ast)) {
             for (const issue of typedChecked.diagnostics) diagnostics.push(diagnosticAt(
               spans,
@@ -900,8 +906,8 @@ export const compileNumericBindings = ({
           typedRefs.sort((left, right) => left.reference.span.start - right.reference.span.start);
         }
         if (
-          (hasGeometryProperty || canUseTypedReferences) &&
-          !hasMixedIterationExpression &&
+          (hasGeometryProperty || canUseTypedReferences || hasLoopMember) &&
+          (!hasMixedIterationExpression || hasLoopMember) &&
           geometryPropertyResolution.issues.length === 0 &&
           typedChecked.type?.kind === "number"
         ) {

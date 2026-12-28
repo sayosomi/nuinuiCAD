@@ -32,6 +32,7 @@ export const expectedStructuredContexts = [
   ["nominal Record collection receiver","proved","proved",["scalar.recordFieldCollectionIndex.receiver"]],
   ["indexed Record operand and index expression","proved","proved",["scalar.recordFieldCollectionIndex.index","scalar.referenceAccess.index"]],
   ["geometry property receiver","proved","proved",["scalar.geometryProperty.geometry-owner","typed.geometryProperty.geometry-owner"]],
+  ["authored grammar","not-a-path","not-a-path",["typed.loopMember.binder","typed.loopMember.geometry-owner","typed.loopMember.index"]],
   ["generated geometry index in its qualified lexical owner","proved","proved",["scalar.geometryProperty.index","typed.geometryProperty.index"]],
   ["point-offset expression leaves","proved","proved",["scalar.pointOffset.dx","scalar.pointOffset.dy","scalar.pointOffset.point"]],
   ["public Style expression receiver","proved","proved",["modifierPropertyField.value","statement.modifierProperty.property-expression"]],

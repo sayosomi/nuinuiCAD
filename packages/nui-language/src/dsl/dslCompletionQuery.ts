@@ -29,7 +29,7 @@ import {
   type DslCompletionContext,
   type DslGeometryReferenceKind
 } from "./dslCompletionContext";
-import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, dslValueTypeName, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { dslStatementElementType } from "./dslCompletionMetadata";
 import {
   dslCallAuthoringContextAt,
@@ -84,7 +84,7 @@ import { geometryArrayDeclarationCompletionContextAt } from "./dslGeometryArrayC
 import type { ModuleDocumentation } from "./moduleDocumentation";
 import { languageModuleDefinitionForIdentity,languageModuleDefinitionForInstance,moduleLanguageDocumentationAuthority,exportIdentityForCandidate } from "./moduleLanguageAuthority";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
-import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
+import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf, loopMemberSourceCandidates } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import {
@@ -2103,6 +2103,33 @@ const queryCandidates = (
       const namespace = compiled.sourceLexicalNamespace;
       if (!namespace || statementIndex < 0) return [];
       const optional = context.optional === true;
+      const ids=compiled.statementMap?.statementIdByStatementIndex;
+      if(!optional&&!context.authoredGeometryArray&&(!context.authoredGeometryMember||context.authoredGeometryMember==="loop")){
+        const slots=loopMemberSourceCandidates(namespace,compiled.statements,ids,statementIndex,context.elementToken);
+        if(slots.length){
+          if(context.occurrenceIndex!==undefined&&!scalarCompletionOccurrenceOperandValid(compiled,statementIndex,context.occurrenceIndex))return [];
+          const expected=context.expectedPropertyExpressionType??context.expectedScalarType;
+          const eligible=slots.filter(slot=>{
+            if(expected){
+              const type=scalarExpressionTypeOfDslValueType(slot.valueType);
+              return !!type&&isScalarExpressionTypeAssignable(type,expected);
+            }
+            if(context.authoredRecordTypeName){
+              const required=dslRequiredValueTypeOf(slot.valueType),identity=sourceRecordTypeIdentity(compiled,statementIndex,context.authoredRecordTypeName);
+              const consumer=compiled.statements[statementIndex];
+              return !!identity&&isDslRecordValueType(required)&&required.identity===identity&&
+                (!isDslOptionalValueType(slot.valueType)||consumer?.kind==="typedDeclaration"&&isDslOptionalValueType(consumer.valueType));
+            }
+            if(context.authoredGeometryValueType)return dslRequiredValueTypeOf(slot.valueType)?.kind===context.authoredGeometryValueType&&
+              isDslOptionalValueType(slot.valueType)===(context.authoredGeometryValueOptional===true);
+            return true;
+          });
+          if(context.authoredGeometryMember==="loop")return eligible.map(slot=>({kind:"binding" as const,label:slot.binderName,
+            identity:slot.moduleDefinitionStatementIndex===null?slot.binderId:moduleSemanticTargetKey({kind:"moduleIteration",statementId:slot.binderOwnerStatementId}),detail:dslValueTypeName(slot.valueType)}));
+          return eligible.length?[{kind:"property" as const,label:"loop",identity:`${eligible[0]!.templateStatementId}:loop`}]:[];
+        }
+      }
+      if(context.occurrenceIndex!==undefined)return [];
       if (context.authoredGeometryArray) return moduleAuthoredGeometryArrayCandidates(
         compiled, statementIndex, context.elementToken, context.authoredGeometryArray
       ).map(moduleCandidate);

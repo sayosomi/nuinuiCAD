@@ -250,12 +250,65 @@ pub(crate) fn resolve_geometry_carry_target(
     )
 }
 
+pub(crate) fn resolve_immutable_geometry_builtin_target(
+    state: &EvaluationState,
+    geometry: &Value,
+    target: &ScalarExpressionResolvedGeometryTarget,
+    mode: GeometryBuiltinTargetResolutionMode,
+) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+    if let Some(point_key) = target.point_key.as_deref() {
+        return resolve_derived_point(geometry, point_key, state)
+            .map(|point| GeometryBuiltinRuntimeTarget::GeometryValuePoint {
+                x: point.x,
+                y: point.y,
+            })
+            .ok_or(GeometryBuiltinRuntimeError::Unavailable);
+    }
+    match target.geometry_type {
+        GeometryInterfaceType::Point => geometry
+            .get("x")
+            .and_then(Value::as_f64)
+            .zip(geometry.get("y").and_then(Value::as_f64))
+            .map(|(x, y)| GeometryBuiltinRuntimeTarget::GeometryValuePoint { x, y })
+            .ok_or(GeometryBuiltinRuntimeError::Unavailable),
+        GeometryInterfaceType::Line => {
+            let start = geometry.get("start").and_then(|value| {
+                value
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .zip(value.get("y").and_then(Value::as_f64))
+            });
+            let end = geometry.get("end").and_then(|value| {
+                value
+                    .get("x")
+                    .and_then(Value::as_f64)
+                    .zip(value.get("y").and_then(Value::as_f64))
+            });
+            let (Some(start), Some(end)) = (start, end) else {
+                return Err(GeometryBuiltinRuntimeError::Unavailable);
+            };
+            if mode == GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument
+                && (end.0 - start.0).hypot(end.1 - start.1) <= 1e-9
+            {
+                return Err(GeometryBuiltinRuntimeError::ZeroLengthLine);
+            }
+            Ok(GeometryBuiltinRuntimeTarget::GeometryValueLine { start, end })
+        }
+        GeometryInterfaceType::Path => Ok(GeometryBuiltinRuntimeTarget::GeometryValuePath {
+            value: geometry.clone(),
+        }),
+    }
+}
+
 pub(crate) fn resolve_geometry_builtin_target_with_mode(
     state: &EvaluationState,
     _current_source_order: f64,
     target: &ScalarExpressionResolvedGeometryTarget,
     mode: GeometryBuiltinTargetResolutionMode,
 ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+    if target.loop_member.is_some() {
+        return Err(GeometryBuiltinRuntimeError::Unavailable);
+    }
     if let Some(binder_id) = &target.geometry_value_binder_id {
         let Some(source) = state.geometry_value_binders.get(binder_id) else {
             return Err(GeometryBuiltinRuntimeError::Unavailable);
@@ -313,48 +366,7 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
         let Some(geometry) = state.read_geometry_value(occurrence) else {
             return Err(GeometryBuiltinRuntimeError::Unavailable);
         };
-        if let Some(point_key) = target.point_key.as_deref() {
-            return resolve_derived_point(geometry, point_key, state)
-                .map(|point| GeometryBuiltinRuntimeTarget::GeometryValuePoint {
-                    x: point.x,
-                    y: point.y,
-                })
-                .ok_or(GeometryBuiltinRuntimeError::Unavailable);
-        }
-        return match target.geometry_type {
-            GeometryInterfaceType::Point => geometry
-                .get("x")
-                .and_then(Value::as_f64)
-                .zip(geometry.get("y").and_then(Value::as_f64))
-                .map(|(x, y)| GeometryBuiltinRuntimeTarget::GeometryValuePoint { x, y })
-                .ok_or(GeometryBuiltinRuntimeError::Unavailable),
-            GeometryInterfaceType::Line => {
-                let start = geometry.get("start").and_then(|value| {
-                    value
-                        .get("x")
-                        .and_then(Value::as_f64)
-                        .zip(value.get("y").and_then(Value::as_f64))
-                });
-                let end = geometry.get("end").and_then(|value| {
-                    value
-                        .get("x")
-                        .and_then(Value::as_f64)
-                        .zip(value.get("y").and_then(Value::as_f64))
-                });
-                let (Some(start), Some(end)) = (start, end) else {
-                    return Err(GeometryBuiltinRuntimeError::Unavailable);
-                };
-                if mode == GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument
-                    && (end.0 - start.0).hypot(end.1 - start.1) <= 1e-9
-                {
-                    return Err(GeometryBuiltinRuntimeError::ZeroLengthLine);
-                }
-                Ok(GeometryBuiltinRuntimeTarget::GeometryValueLine { start, end })
-            }
-            GeometryInterfaceType::Path => Ok(GeometryBuiltinRuntimeTarget::GeometryValuePath {
-                value: geometry.clone(),
-            }),
-        };
+        return resolve_immutable_geometry_builtin_target(state, geometry, target, mode);
     }
     state.actual_reads.read("element", &target.statement_id);
     if !state.elements_by_id.contains_key(&target.statement_id) {

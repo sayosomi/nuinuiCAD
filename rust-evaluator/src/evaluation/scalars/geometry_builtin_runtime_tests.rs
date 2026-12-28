@@ -61,6 +61,7 @@ fn state_with_geometry(
         explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_match_scalar_bindings: Default::default(),
         geometry_value_binders: HashMap::new(),
+        loop_member_frames: Default::default(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
@@ -119,6 +120,7 @@ fn target(
         for_group_template_element_id: None,
         for_group_target_source_order: None,
         for_group_index: None,
+        loop_member: None,
     }
 }
 
@@ -138,6 +140,7 @@ fn derived_target(
         for_group_template_element_id: None,
         for_group_target_source_order: None,
         for_group_index: None,
+        loop_member: None,
     }
 }
 

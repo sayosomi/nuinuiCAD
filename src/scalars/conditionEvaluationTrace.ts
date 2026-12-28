@@ -4,7 +4,7 @@ import { parseScalarEvaluationJson, parseScalarValueJson } from "@nuinuicad/nui-
 import type { ScalarEvaluation, ScalarValue } from "@nuinuicad/nui-language";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
 
-export type ConditionEvaluationTraceChildRole = "operand" | "left" | "right" | "expression" | "argument" | "condition" | "then" | "else" | "scrutinee" | "arm";
+export type ConditionEvaluationTraceChildRole = "operand" | "left" | "right" | "expression" | "argument" | "condition" | "then" | "else" | "scrutinee" | "arm" | "index";
 
 export type ConditionEvaluationTraceChild = {
   role: ConditionEvaluationTraceChildRole;
@@ -60,6 +60,10 @@ const childrenForNode = (
   nodeIndexByNode: WeakMap<TypedScalarExpression, number>
 ): ConditionEvaluationTraceChild[] => {
   switch (node.kind) {
+    case "loopMember": {
+      const child=node.index?reachedChild(nodeIndexByNode,"index",node.index):undefined;
+      return child?[child]:[];
+    }
     case "unary":
       return [reachedChild(nodeIndexByNode, "operand", node.operand)].filter(
         (child): child is ConditionEvaluationTraceChild => child !== undefined
@@ -172,6 +176,7 @@ const NODE_KINDS = new Set<TypedScalarExpression["kind"]>([
   "choiceLiteral",
   "reference",
   "geometryProperty",
+  "loopMember",
   "unary",
   "binary",
   "group",
@@ -179,7 +184,7 @@ const NODE_KINDS = new Set<TypedScalarExpression["kind"]>([
   "valueMatch",
   "call"
 ]);
-const CHILD_ROLES = new Set<ConditionEvaluationTraceChildRole>(["operand", "left", "right", "expression", "argument", "condition", "then", "else", "scrutinee", "arm"]);
+const CHILD_ROLES = new Set<ConditionEvaluationTraceChildRole>(["operand", "left", "right", "expression", "argument", "condition", "then", "else", "scrutinee", "arm", "index"]);
 const UNARY_OPERATORS = new Set<ScalarUnaryOperator>(["!", "+", "-"]);
 const BINARY_OPERATORS = new Set<ScalarBinaryOperator>([
   "??", "||", "&&", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "^"

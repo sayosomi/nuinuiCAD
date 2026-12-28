@@ -1,3 +1,4 @@
+import { loopMemberReferencesForAst } from "../dsl/moduleSemanticAnalysis";
 // Compiles/typechecks a CAD element's scalar property value through the
 // shared scalar parser, resolver, && typechecker. Direct `@name` values keep
 // the compact binding source; compound values retain the typed AST.
@@ -95,6 +96,8 @@ export type CompilePropertyBindingsInput = {
   includeStatement?: DslStatementInclusion;
   authoredGeometryForStatement?: (statementIndex: number) =>
     Pick<NonNullable<Parameters<typeof resolveGeometryPropertyMetadata>[3]>, "resolveAuthoredGeometryReceiver">;
+  resolveLoopMember?: (statementIndex:number,access:import("./expressionAst").AuthoredLoopMemberAccess)=>import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget|null;
+  loopMemberRuntimeFor?: import("./typedExpressionAst").ScalarExpressionTypecheckContext["loopMemberRuntimeFor"];
   additionalGeometryPropertyResolver?: (input: {
     statementIndex: number;
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
@@ -200,6 +203,8 @@ export const compilePropertyBindings = ({
   includeStatement,
   authoredGeometryForStatement,
   additionalGeometryPropertyResolver,
+  resolveLoopMember,
+  loopMemberRuntimeFor,
   resolveGeometryStageSelection
 }: CompilePropertyBindingsInput): PropertyBindingCompilation => {
   const elementsById = new Map(elements.map((element) => [element.id, element]));
@@ -252,7 +257,15 @@ export const compilePropertyBindings = ({
       if (literal?.kind === "choice" && expectedType.kind === "choice" && expectedType.options.includes(literal.raw)) continue;
 
       const span: DslSpan = { start: attr.valueStart, end: attr.valueEnd };
-      const parsed = parseScalarExpression(" ".repeat(attr.valueStart) + attr.value, span, { rolePostfix: authoredGeometry });
+      const source = " ".repeat(attr.valueStart) + attr.value;
+      // Only a genuine parser-owned loop member receipt selects the authored
+      // access frontend for ordinary non-numeric property expressions. Other
+      // legacy scalar members retain their existing parse and resolution.
+      const loopCandidate = !authoredGeometry && resolveLoopMember
+        ? parseScalarExpression(source, span, {rolePostfix:true}) : undefined;
+      const hasLoopMember = !!loopCandidate?.ast &&
+        loopMemberReferencesForAst(loopCandidate.ast,access=>resolveLoopMember?.(statementIndex,access)??null).size>0;
+      const parsed = hasLoopMember ? loopCandidate! : parseScalarExpression(source, span, { rolePostfix: authoredGeometry });
       if (!parsed.ast) {
         const parseDiagnostic = parsed.diagnostics[0];
         if (parseDiagnostic) diagnostics.push(diagnosticAt(spans, statement, parseDiagnostic.span, parseDiagnostic.code, parseDiagnostic.message));
@@ -270,7 +283,7 @@ export const compilePropertyBindings = ({
           if (projected?.staticNameReference) staticNameReferences.push(projected.staticNameReference);
           return projected;
         }) : parsed.ast;
-      const references = collectPropertyReferences(ast, authoredGeometry);
+      const references = collectPropertyReferences(ast, authoredGeometry||hasLoopMember);
       candidates.push({
         key,
         statement,
@@ -349,6 +362,7 @@ export const compilePropertyBindings = ({
     const element = elementIdByStatementIndex.get(candidate.statementIndex)
       ? elementsById.get(elementIdByStatementIndex.get(candidate.statementIndex)!)
       : undefined;
+    const loopMemberReferences=loopMemberReferencesForAst(prepared.ast,access=>resolveLoopMember?.(candidate.statementIndex,access)??null);
     const geometryResolution = resolveGeometryPropertyMetadata(
       prepared.ast,
       elements,
@@ -361,6 +375,7 @@ export const compilePropertyBindings = ({
         additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
           ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex: candidate.statementIndex, node })
           : undefined,
+        skipPropertySpanStarts:new Set(loopMemberReferences.keys()),
         resolveStageSelection: resolveGeometryStageSelection
       }
     );
@@ -376,7 +391,8 @@ export const compilePropertyBindings = ({
       resolveSourceName: scalarSourceName && (operand => operand.kind === "reference" && operand.bindingId
         ? scalarSourceName(operand.bindingId) : undefined),
       references: prepared.references,
-      geometryPropertyReferences: geometryResolution.geometryPropertyReferences
+      geometryPropertyReferences: geometryResolution.geometryPropertyReferences,
+      loopMemberReferences, loopMemberRuntimeFor
     });
     if (checked.diagnostics.length > 0 || checked.type === null) {
       diagnostics.push(...checked.diagnostics.map((diagnostic) => diagnosticAt(

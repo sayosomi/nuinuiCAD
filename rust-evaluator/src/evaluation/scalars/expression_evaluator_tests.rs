@@ -275,6 +275,7 @@ fn geometry_argument(
             for_group_template_element_id: None,
             for_group_target_source_order: None,
             for_group_index: None,
+            loop_member: None,
         }),
     }
 }
@@ -297,6 +298,7 @@ fn geometry_endpoint_argument(
             for_group_template_element_id: None,
             for_group_target_source_order: None,
             for_group_index: None,
+            loop_member: None,
         }),
     }
 }
@@ -1381,6 +1383,7 @@ fn geometry_runtime_disabled_is_distinct_from_unavailable() {
         for_group_template_element_id: None,
         for_group_target_source_order: None,
         for_group_index: None,
+        loop_member: None,
     };
     let node = geometry_call(
         BuiltinFunctionName::Distance,
@@ -1436,6 +1439,7 @@ fn geometry_runtime_disabled_reports_first_failed_target_and_preserves_derived_p
         for_group_template_element_id: None,
         for_group_target_source_order: None,
         for_group_index: None,
+        loop_member: None,
     };
     let second_target = ScalarExpressionResolvedGeometryTarget {
         statement_id: "second".to_owned(),
@@ -1448,6 +1452,7 @@ fn geometry_runtime_disabled_reports_first_failed_target_and_preserves_derived_p
         for_group_template_element_id: None,
         for_group_target_source_order: None,
         for_group_index: None,
+        loop_member: None,
     };
     let node = geometry_call(
         BuiltinFunctionName::Distance,
@@ -1527,6 +1532,7 @@ fn geometry_runtime_disabled_reports_first_failed_target_and_preserves_derived_p
                         for_group_template_element_id: None,
                         for_group_target_source_order: None,
                         for_group_index: None,
+                        loop_member: None,
                     }),
                 },
                 TypedBuiltinArgument::GeometryReference {
@@ -1542,6 +1548,7 @@ fn geometry_runtime_disabled_reports_first_failed_target_and_preserves_derived_p
                         for_group_template_element_id: None,
                         for_group_target_source_order: None,
                         for_group_index: None,
+                        loop_member: None,
                     }),
                 },
             ],

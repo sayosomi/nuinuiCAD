@@ -85,6 +85,7 @@ mod line_tangent_offset_point_evaluator;
 mod line_tangent_offset_point_tests;
 mod line_transform;
 mod local_loop_inspection;
+mod loop_member_runtime;
 #[cfg(test)]
 mod materialized_tests;
 mod math;
@@ -4417,6 +4418,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_match_scalar_bindings: Default::default(),
         geometry_value_binders: HashMap::new(),
+        loop_member_frames: loop_member_runtime::LoopMemberFrames::from_targets(
+            conditional_dependency_graph
+                .as_ref()
+                .map(|graph| graph.loop_member_targets.as_slice())
+                .unwrap_or(&[]),
+        ),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),

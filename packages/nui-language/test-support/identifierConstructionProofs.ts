@@ -73,7 +73,7 @@ export const identifierConstructionProofs: readonly IdentifierConstructionProof[
     roles: ["generated.transformCopy.startPoint","generated.transformCopy.endPoint","generated.transformCopy.scale","generated.transformCopy.angleDeg","generated.transformCopy.mirrorX","statement.extract.member-source"] },
   { id: "control.if", source: "if (Flag) {\npoint Result=offset(from:P,dx:N,dy:N)\n}", roles: ["argument.if..condition"] },
   { id: "control.for", source: "for v in range(min:N,max:N,step:N) {\npoint Result=coordinate(x:v,y:N)\n}",
-    roles: ["argument.for..min","argument.for..max","argument.for..step","argument.for..variable","statement.element.for-binder"], readOnly: ["v"] }
+    roles: ["argument.for..min","argument.for..max","argument.for..step","argument.for..variable","statement.element.for-binder"] }
 ];
 
 const builtin = (name: string, signature: number, arity: number, source: string, resultType: string = "number"): IdentifierConstructionProof => ({
@@ -179,7 +179,7 @@ export const identifierStructuredProofs: readonly IdentifierConstructionProof[] 
       "  next Sum=Sum+Step", "}",
       "const Count:number=Sum"
     ].join("\n"),
-    identifiers: ["Step","Sum","Count","i"], readOnly: ["i"],
+    identifiers: ["Step","Sum","Count","i"],
     roles: ["statement.element.carry","statement.next.carry-target","statement.next.expression",
       "lexical.carry","carryField.name","carryField.initializer"]
   }
@@ -257,12 +257,19 @@ export const identifierAdditionalStructuredProofs: readonly IdentifierConstructi
       "for Item in Values {", "  point Drawn=coordinate(x:Item,y:0)", "}",
       "const Mapped:number[]=for Leaf in Values { Leaf+1 }"
     ].join("\n"),
-    identifiers: ["Values","Item","Drawn","Mapped","Leaf"], readOnly: ["Item"],
+    identifiers: ["Values","Item","Drawn","Mapped","Leaf"],
     roles: ["statement.element.for-source"]
   }
 ];
 
 export const identifierIndexedAndLocalProofs: readonly IdentifierConstructionProof[] = [
+  {
+    id:"structure.loop-member",
+    base:"nui 1",
+    source:["const Index:number=0","for Item in range(min:0,max:1,step:1) {"," point Mark=coordinate(x:Item,y:0)","}","const Result:number=Mark[Index].loop.Item"].join("\n"),
+    identifiers:["Index","Item","Mark","Result"],
+    roles:["typed.loopMember.geometry-owner","typed.loopMember.binder","typed.loopMember.index"]
+  },
   {
     id: "structure.indexed-record-field",
     base: "nui 1",
@@ -280,7 +287,7 @@ export const identifierIndexedAndLocalProofs: readonly IdentifierConstructionPro
       "const Index:number=0","for i in range(min:0,max:1,step:1) {"," point Mark=coordinate(x:i,y:0)","}",
       "const Result:number=Mark[Index]#x"
     ].join("\n"),
-    identifiers: ["Index","i","Mark","Result"],readOnly:["i"],
+    identifiers: ["Index","i","Mark","Result"],
     roles: ["scalar.geometryProperty.index","typed.geometryProperty.index"]
   },
   {
@@ -290,7 +297,7 @@ export const identifierIndexedAndLocalProofs: readonly IdentifierConstructionPro
       "module Maker() {"," for Loop in range(min:0,max:2,step:1) {","   point Mark=coordinate(x:Loop,y:0)"," }","}",
       "instance Use=Maker()"
     ].join("\n"),
-    identifiers: ["Maker","Loop","Mark","Use"],readOnly:["Loop"],
+    identifiers: ["Maker","Loop","Mark","Use"],
     roles: ["module.moduleIteration"]
   },
   {

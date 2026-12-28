@@ -197,7 +197,8 @@ fn collection_subgraph(
             ValidatedScalarProgramCollectionValue::Match { arms, .. } => {
                 pending.extend(arms.iter().map(|arm| arm.value_id.clone()));
             }
-            ValidatedScalarProgramCollectionValue::None
+            ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. }
+            | ValidatedScalarProgramCollectionValue::None
             | ValidatedScalarProgramCollectionValue::Literal(_)
             | ValidatedScalarProgramCollectionValue::Range { .. } => {}
         }
@@ -982,6 +983,7 @@ fn typed_expression_type(expression: &TypedScalarExpression) -> Option<&ScalarTy
         | TypedScalarExpression::GeometryProperty { r#type, .. } => Some(r#type),
         TypedScalarExpression::ChoiceLiteral { r#type, .. }
         | TypedScalarExpression::Reference { r#type, .. }
+        | TypedScalarExpression::LoopMember { r#type, .. }
         | TypedScalarExpression::CollectionIndex { r#type, .. }
         | TypedScalarExpression::OptionalMember { r#type, .. }
         | TypedScalarExpression::Unary { r#type, .. }
@@ -1250,6 +1252,7 @@ fn expression_type(expression: &TypedScalarExpression) -> Option<&ScalarType> {
         TypedScalarExpression::OptionalMember { r#type, .. } => r#type.as_ref(),
         TypedScalarExpression::ChoiceLiteral { r#type, .. }
         | TypedScalarExpression::Reference { r#type, .. }
+        | TypedScalarExpression::LoopMember { r#type, .. }
         | TypedScalarExpression::CollectionIndex { r#type, .. }
         | TypedScalarExpression::Unary { r#type, .. }
         | TypedScalarExpression::Binary { r#type, .. }
@@ -2245,6 +2248,11 @@ fn collect_references<'a>(
                         r#type: r#type.as_ref(),
                         projection_only,
                     }),
+                    TypedScalarExpression::LoopMember { index, .. } => {
+                        if let Some(index) = index {
+                            work.push(visit(index));
+                        }
+                    }
                     TypedScalarExpression::CollectionIndex {
                         index,
                         collection_selection,
