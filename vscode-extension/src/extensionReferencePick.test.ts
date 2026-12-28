@@ -27,7 +27,7 @@ import { analyzeMultiDocumentModuleSemantics, sourceIdentityOf, type DependencyS
 import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
-import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
+import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
@@ -8377,3 +8377,188 @@ it.each(["root","root-after","withheld-after","example","module","saved","namesp
       await redo();expect(doc.getText()).toBe(expected);
     },undefined,undefined,undefined,undefined,{nativeTransition:true});
   },60000);
+
+it("#3242 paints independently complete Module geometry in ordinary Canvas before Pick on the exact E1 fixture", async () => {
+  const source = [
+    "nui 1", "module Shape(dx: number) {",
+    "  line Base = segment(start: (dx,0), end: (dx+200,0))",
+    "  point Cut40 = coordinate(x: dx+40, y: 0)",
+    "  point Cut100 = coordinate(x: dx+100, y: 0)",
+    "  point OffLine = coordinate(x: dx+100, y: 20)", "",
+    "  extract F(source: Base, parts: [whole: start..end])",
+    "  path FromF = from(source: F.whole)", "",
+    "  // Pick: caret immediately after Cut40.. in upper.",
+    "  extract E(source: Base, parts: [lower: start..Cut40, upper: Cut40..,])",
+    "  move E.upper(from: (0,0), to: (0,10))",
+    "  path Dependent = from(source: E.upper)",
+    "}", "example {", "  instance One = Shape(dx:0)", "  instance Two = Shape(dx:300)", "}"
+  ].join("\n") + "\n";
+  const from = source.indexOf("Cut40..,") + "Cut40..".length;
+  const previousApi = vscodeWebviewApi();
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const rect = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
+    x: 0, y: 0, top: 0, left: 0, width: 500, height: 400, right: 500, bottom: 400, toJSON: () => ({})
+  } as DOMRect);
+  const draw = { lineTo: vi.fn(), moveTo: vi.fn(), arc: vi.fn(), stroke: vi.fn() };
+  const ctx = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy(draw, {
+    get: (target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) :
+      Reflect.get(target, key) ?? (() => undefined),
+    set: () => true
+  }) as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  await setupNative(source, from, "", async rig => {
+    const panel = rig.panel;
+    const receive = messageHandlerFor(panel);
+    const sent: VscodeToExtensionMessage[] = [];
+    const received: ExtensionToVscodeMessage[] = [];
+    const tasks = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    const track = (job: Promise<unknown>) => {
+      const task = job.catch(error => { errors.push(error); });
+      tasks.add(task);
+      void task.then(() => tasks.delete(task));
+    };
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      received.push(message);
+      const data = JSON.parse(JSON.stringify(message));
+      track(Promise.resolve().then(() => act(() => window.dispatchEvent(new MessageEvent("message", { data })))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      sent.push(message);
+      track(Promise.resolve().then(async () => {
+        await receive(JSON.parse(JSON.stringify(message)));
+        await rig.emit(message);
+      }));
+    } };
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    setVscodeWebviewApi(api);
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?3242-normal-extract-draft"
+    );
+    const mounted = render(createElement(VSCodeApp, { api }));
+    try {
+      await vi.waitFor(() => expect(received.findLast(m => m.type === "multiDocumentGraphPublication")).toMatchObject({
+        status: "current", graph: { rootSource: { normalizedSource: source }, valid: true },
+        canvasRuntime: { partialEvaluation: true, unassignedReferenceDraft: true, evaluationOnly: true }
+      }), { timeout: 10000 });
+      const evaluation = await vi.waitFor(() => {
+        const reply = received.findLast(m => m.type === "rustEvaluationResponse" &&
+          evaluationPayloadToResult(m.payload as EvaluationPayload).computedGeometry.size > 0);
+        if (reply?.type !== "rustEvaluationResponse") throw Error("Missing actual ordinary Canvas Rust response");
+        return evaluationPayloadToResult(reply.payload as EvaluationPayload);
+      }, { timeout: 10000 });
+      expect(evaluation.errors).toEqual([]);
+      const expected = ["Base", "Cut40", "Cut100", "OffLine", "whole", "FromF", "lower"];
+      for (const name of expected) expect([...evaluation.computedGeometry.values()].filter(g => g.name === name)).toHaveLength(2);
+      expect([...evaluation.computedGeometry.values()].some(g => g.name === "upper" || g.name === "Dependent")).toBe(false);
+      const viewport = { zoom: 0.8, panX: -200, panY: 0 };
+      for (const spy of Object.values(draw)) spy.mockClear();
+      await act(async () => {
+        useCadUiStore.getState().setCanvasViewport(viewport);
+        useCadUiStore.getState().setShowCanvasPoints(true);
+      });
+      const at = (x: number, y: number) => worldToScreen({ x, y }, { width: 500, height: 400 }, viewport);
+      for (const x of [0, 40, 100, 200, 300, 340, 400, 500]) {
+        expect(at(x,0).x).toBeGreaterThan(0);
+        expect(at(x,0).x).toBeLessThan(500);
+      }
+      await vi.waitFor(() => {
+        for (const [x, y] of [[40, 0], [100, 0], [100, 20], [340, 0], [400, 0], [400, 20]]) {
+          const point = at(x!, y!);
+          // Normal Canvas point glyph, not the larger Pick candidate glyph.
+          expect(draw.arc).toHaveBeenCalledWith(point.x, point.y, 4, 0, Math.PI * 2);
+        }
+        for (const x of [0, 300]) {
+          expect(draw.moveTo).toHaveBeenCalledWith(at(x, 0).x, at(x, 0).y);
+          for (const end of [x + 40, x + 200]) expect(draw.lineTo).toHaveBeenCalledWith(at(end, 0).x, at(end, 0).y);
+        }
+      });
+      expect(sent.some(m => m.type === "referencePickResult")).toBe(false);
+      expect(rig.doc.getText()).toBe(source);
+      expect(rig.patches).toEqual([]);
+      const canvas = mounted.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
+      expect(canvas).toBeTruthy();
+      Object.assign(canvas, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      const idle = rig.pickListenerCount();
+      await rig.acknowledge();
+      await act(async () => { await rig.run(); });
+      const start = await vi.waitFor(() => {
+        const message = received.findLast(m => m.type === "referencePickStartRequest");
+        expect(message).toMatchObject({ graphSnapshot: { terminalFrame: { recoveryKind: "temporary-extract" } } });
+        return message;
+      });
+      if (start?.type !== "referencePickStartRequest" || !start.graphSnapshot) throw Error("Missing exact private Pick recovery");
+      expect(start.graphSnapshot.result.candidateReferences.some(r => r.base.startsWith("E::") || r.base === "Dependent")).toBe(false);
+      const point = await vi.waitFor(() => {
+        const overlay = mounted.container.querySelector("[data-reference-pick-visuals]");
+        expect(overlay).toBeTruthy();
+        const [w,h] = overlay!.getAttribute("viewBox")!.split(" ").slice(2).map(Number);
+        const screen = worldToScreen({ x:100, y:0 }, { width:w!,height:h! }, useCadUiStore.getState().canvasViewport);
+        expect([...overlay!.querySelectorAll("circle")].some(circle=>
+          Math.abs(Number(circle.getAttribute("cx"))-screen.x)<1e-6&&Math.abs(Number(circle.getAttribute("cy"))-screen.y)<1e-6)).toBe(true);
+        return screen;
+      });
+      canvas.focus();
+      await act(async () => {
+        fireEvent.pointerMove(canvas,{clientX:point.x,clientY:point.y,pointerId:3242});
+        fireEvent.pointerDown(canvas,{button:0,buttons:1,clientX:point.x,clientY:point.y,pointerId:3242});
+        fireEvent.pointerUp(canvas,{button:0,buttons:0,clientX:point.x,clientY:point.y,pointerId:3242});
+      });
+      const choice = [...mounted.container.querySelectorAll<HTMLButtonElement>(".reference-pick-candidate-menu button")].find(button=>button.textContent?.trim()==="Cut100");
+      if(choice)await act(async()=>{fireEvent.click(choice);});
+      const retired = rig.waitForPickRetirement(idle);
+      await act(async()=>{fireEvent.keyDown(canvas,{key:"Enter"});});
+      await retired;
+      expect(rig.patches).toEqual([{from,to:from,text:"Cut100"}]);
+      const complete = source.slice(0,from)+"Cut100"+source.slice(from);
+      expect(rig.doc.getText()).toBe(complete);
+      const completed=await rig.currentCompleted(complete);
+      const result=evaluationPayloadToResult(await rig.rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);
+      for (const name of ["upper","Dependent"]) expect([...result.computedGeometry.values()].filter(g=>g.name===name)).toHaveLength(2);
+      await vi.waitFor(()=>expect(mounted.container.querySelector("[data-reference-pick-visuals]")).toBeNull());
+      await act(async()=>{await Promise.all([...tasks]);});
+      for (const spy of Object.values(draw)) spy.mockClear();
+      await act(async()=>{useCadUiStore.getState().setCanvasViewport(viewport);});
+      await vi.waitFor(()=>{
+        for(const x of [100,400]) expect(draw.lineTo).toHaveBeenCalledWith(at(x,10).x,at(x,10).y);
+      });
+      expect(errors).toEqual([]);
+    } finally {
+      mounted.unmount();
+      await act(async () => { await Promise.all([...tasks]); });
+      setVscodeWebviewApi(previousApi);
+      width.mockRestore(); height.mockRestore(); rect.mockRestore(); ctx.mockRestore();
+    }
+  }, undefined, undefined, undefined, undefined, { nativeTransition: true });
+}, 30000);
+
+it("#3242 ordinary Extract draft publication never substitutes for an unavailable private edit proof", async () => {
+  const source = [
+    "nui 1", "module Shape() {",
+    "line Base=segment(start:(0,0),end:(200,0))",
+    "point Cut40=coordinate(x:40,y:0)", "point Cut100=coordinate(x:100,y:0)",
+    "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..,])",
+    "move E.upper(from:(0,0),to:(0,10))", "}", "example {", "instance One=Shape()", "}"
+  ].join("\n");
+  const from = source.indexOf("Cut40..,") + "Cut40..".length;
+  await setupNative(source,from,"",async rig=>{
+    const draft=await rig.currentDraftAt(from);
+    expect(draft.compiled.unassignedReferenceDraft?.compiled.document?.elements.map(e=>e.name))
+      .toEqual(["One","Base","Cut40","Cut100","lower"]);
+    const idle=rig.pickListenerCount(), count=mocks.showErrorMessage.mock.calls.length;
+    const privateRecovery=trackMock(vi.spyOn(rig.host,"privateRecoveryReferencePickGraphFor")).mockResolvedValue(null);
+    await rig.run();
+    await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(count));
+    expect(privateRecovery).toHaveBeenCalledTimes(1);
+    expect(rig.replies().some(m=>m.type==="referencePickStartRequest")).toBe(false);
+    expect(rig.pickListenerCount()).toBe(idle);
+    expect(rig.doc.getText()).toBe(source);
+    expect(rig.patches).toEqual([]);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},30000);

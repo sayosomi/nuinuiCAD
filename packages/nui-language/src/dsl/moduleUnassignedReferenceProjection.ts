@@ -5,7 +5,7 @@ import { numericVacancySourceDiagnostics } from "./dslNumericVacancyDiagnostics"
 import { unassignedSlotBlankDiagnosticMatches, aggregateMarkerDiagnosticMatches } from "./moduleUnassignedReference";
 import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
-import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveAuthoredSourceGeometryDeclaration } from "./sourceLexicalNamespaceIndex";
 import { canonicalTransformationStageIdentity } from "./moduleSegmentMoveProof";
 import { collectTransformationPrefixDeclarationsForSource } from "./dslCompiler";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
@@ -521,16 +521,19 @@ export const projectGraphUnassignedReferenceDraft = (
     const endpoint=statement.construction==="extend"||statement.construction==="edge";
     const owners=statement.targets.map(item=>{
       const ordinary=parseDslSourceReference(item.source);
-      const parsed=endpoint?parseDslAuthoredTransformationTarget(item.source):ordinary.kind==="valid"?ordinary.reference:null;
+      const parsed=parseDslAuthoredTransformationTarget(item.source)??(ordinary.kind==="valid"?ordinary.reference:null);
       if(!parsed||parsed.occurrenceIndex!==null||parsed.path.absolute||
          (endpoint?parsed.property!=="start"&&parsed.property!=="end":parsed.property!==null))return null;
-      const found=resolveSourceLexicalPath(root.sourceLexicalNamespace,index,parsed.path);
-      if(found.kind!=="resolved"||found.declaration.kind!=="geometry"||
-         found.declaration.statementIndex>=index||oldIds.get(found.declaration.statementIndex)!==found.declaration.statementId)return null;
-      const owner=authored.statements[found.declaration.statementIndex];
-      if(owner?.kind!=="element"||owner.exported||owner.extractPart||
-        JSON.stringify(authoredReferenceSlotOwnerFor(authored.statements,owner))!==JSON.stringify(scope))return null;
-      return found.declaration.statementId;
+      const members=parsed.postfix?.filter(part=>part.kind==="member")??[];
+      if(members.length>1||parsed.postfix?.some(part=>part.kind==="index"||part.optional))return null;
+      const member=members[0]?.kind==="member"?members[0].name:undefined;
+      const found=resolveAuthoredSourceGeometryDeclaration(root.sourceLexicalNamespace,index,parsed.path,member);
+      if(!found||found.statementIndex>=index||oldIds.get(found.statementIndex)!==found.statementId)return null;
+      const owner=authored.statements[found.statementIndex];
+      if(owner?.kind!=="element"||owner.exported)return null;
+      const sourceOwner=owner.extractPart?authored.statements[owner.extractPart.declarationIndex]:owner;
+      if(!sourceOwner||JSON.stringify(authoredReferenceSlotOwnerFor(authored.statements,sourceOwner))!==JSON.stringify(scope))return null;
+      return found.statementId;
     });
     if(owners.some(owner=>!owner))continue;
     const checked=owners.filter((owner):owner is string=>!!owner);

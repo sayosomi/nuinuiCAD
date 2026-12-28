@@ -266,7 +266,7 @@ export { proveStaticSiblingSegmentMovePreconditions, proveFormalStaticSegmentMov
 
 export { completedStagePointSlotForTarget, completedStagePointIdForReference, completedStageHeaderSourceForTarget, stageDraftReplacementMatches } from "./dsl/dslStageReferenceSource";
 
-export { generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus } from "./dsl/dslGeneratedReferenceSource";
+export { generatedDraftReferenceSourceAt, completedGeneratedReferenceSourceAt, generatedReferenceSourceForAnchor, generatedMemberCensus, emptyExtractRightDiagnosticSourceFor } from "./dsl/dslGeneratedReferenceSource";
 
 export { staticModuleOccurrencesFor } from "./dsl/referencePickExampleOccurrenceScope";
 
