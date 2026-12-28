@@ -6048,6 +6048,51 @@ describe("#3343 registered Source compound endpoint",()=>{
   });
 });
 
+describe("#3343 registered Source static materialized path",()=>{
+  const lines=["nui 1","const Flag:boolean=false","const Under:path=if(Flag){segment(start:(1,2),end:(7,10))}else{arc(center:(1,2),radius:7,start:0,end:90)}",
+    "const X:path=Under","for i in range(min:0,max:1,step:1){","path A=from(source:X)","}","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}",
+    "group GSet=G::*","layout L(scale:A[1]#end#y + 500){","place GSet(at:(0,0))","}","svg S(layout:L,layers:[default],margin:1)"];
+  const line=11;
+  it.each([["+","509",false],["y","9",false],["length","10",true]] as const)("copies exactly one reached materialized %s value through the existing native producer",async(token,value,drawable)=>{
+    const source=[...lines];
+    if(drawable){source[2]="line Under=segment(start:(1,2),end:(7,10))";source[line]="layout L(scale:A[1]#length + 500){";}
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection"),expression=vi.spyOn(outputScalarEvaluator,"evaluateTypedExpression");
+    const plan=vi.spyOn(outputInspection,"buildOutputPlan"),evaluatePlan=vi.spyOn(outputInspection,"evaluateOutputPlan");
+    try{
+      const {fixture,run,request,pickers}=setup(source.join("\n"),"en",true,true,true);
+      request.mockImplementation(input=>rust.evaluateInput(input));
+      fixture.editor.selection.active={line,character:source[line]!.indexOf(token,source[line]!.lastIndexOf("#"))};
+      await run();expect(request).toHaveBeenCalledOnce();expect(request.mock.calls[0]?.[0]).not.toHaveProperty("inspectionSelector");
+      expect(producer).toHaveBeenCalledOnce();expect(expression).toHaveBeenCalledTimes(2);
+      expect(plan).not.toHaveBeenCalled();expect(evaluatePlan).not.toHaveBeenCalled();
+      expect(pickers[0]!.items).toHaveLength(1);expect(pickers[0]!.items[0]).toMatchObject({label:value});
+      pickers[0]!.select(0);pickers[0]!.accept();expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(value);
+    }finally{producer.mockRestore();expression.mockRestore();plan.mockRestore();evaluatePlan.mockRestore();await rust.dispose();}
+  });
+  it("does not dispatch for partial endpoint, markers, receiver or index",async()=>{
+    const {fixture,run,request}=setup(lines.join("\n"),"en",true,true,true);const text=lines[line]!;
+    for(const character of [text.indexOf("A["),text.indexOf("["),text.indexOf("[")+1,text.indexOf("]"),text.indexOf("#"),text.indexOf("end"),text.lastIndexOf("#")]){
+      fixture.editor.selection.active={line,character};await run();expect(request).not.toHaveBeenCalled();
+    }
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+  it.each(["stale","cancel"] as const)("withholds the materialized source result after %s",async fault=>{
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection");
+    try{
+      const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      request.mockImplementation(async input=>{const result=await rust.evaluateInput(input);if(fault==="stale")fixture.doc.version++;else pickers[0]!.hide();return result;});
+      fixture.editor.selection.active={line,character:lines[line]!.lastIndexOf("#")+1};
+      await run();expect(request).toHaveBeenCalledOnce();expect(producer).not.toHaveBeenCalled();expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{producer.mockRestore();await rust.dispose();}
+  });
+});
+
 describe.each(["TS","Rust"] as const)("#1947 %s registered Source seed invocation",engine=>{
   it.each([
     {prefix:[],source:"range(min:4,max:8,step:2)",seed:"8+5",next:"total+7",expected:"13"},
