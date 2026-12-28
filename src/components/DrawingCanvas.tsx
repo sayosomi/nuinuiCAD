@@ -4699,6 +4699,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             draftPointPickReferenceKeys={draftPointPickReferenceKeys}
             pickCandidateLineIds={pickCandidateLineIds}
             selectedElementId={primaryIdentityLabelId}
+            generatedPrimaryElementId={generatedHighlight}
             canvasTheme={canvasTheme}
             effectiveDrawingModifierStrokes={paintEvaluation.effectiveDrawingModifierStrokes}
             overlayIdentityCandidates={lockedCandidateEvaluation ? lockedOverlay.overlayIdentityCandidates : displayOverlayIdentityCandidates}

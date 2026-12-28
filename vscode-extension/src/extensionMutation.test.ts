@@ -10403,9 +10403,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
   const root = join(folder, "root.nui");
   const body=[
     `${scenario==="saved-module"?"export ":""}module Selected(N:number,I:number) {`,
+    " layer BodyLines",
     " for i in range(min:0,max:1,step:1) {",
     "  for j in range(min:0,max:1,step:1) {",
-    "   line L=segment(start:(N+i*10+j,0),end:(N+i*10+j,10))",
+    "   line L in BodyLines=segment(start:(N+i*10+j,0),end:(N+i*10+j,10))",
     "  }",
     " }",
     " line UseInside=from(source:L[I])",
@@ -10421,7 +10422,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "  next BodyCarry=BodyCarry+L[k]#length+lineAngle(L[k]#start,L[3-k]#end)",
     " }",
     " point BodyCarryRead=coordinate(x:BodyCarry,y:N+950)",
-    " export { Dynamic:L[I], Fixed:L[1+1], Unused:L[0] }",
+    " export { Dynamic:L[I], Fixed:L[1+1], Unused:L[0], layer BodyLines }",
     "}"
   ];
   const library=scenario==="local-with-saved"
@@ -10443,6 +10444,9 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "  line L=segment(start:(10+i*10+j,0),end:(10+i*10+j,10))",
     "  point P=coordinate(x:10+i*10+j,y:30)",
     " }",
+    "}",
+    "for i in range(min:0,max:2,step:1) {",
+    " line C=segment(start:(20+i*30,0),end:(20+i*30,25))",
     "}",
     "line UseLocal=from(source:L[3])",
     "const RootValue:line=L[1]",
@@ -10504,10 +10508,11 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     set: () => true
   }) as CanvasRenderingContext2D;
   const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(context);
-  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
-  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const size = scenario === "nested-root" ? { width: 500, height: 400 } : { width: 900, height: 500 };
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(size.width);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(size.height);
   const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
-    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+    x: 0, y: 0, ...size, top: 0, right: size.width, bottom: size.height, left: 0, toJSON: () => ({})
   } as DOMRect);
   let mounted: ReturnType<typeof render> | undefined;
   let panel: TestPanel | undefined;
@@ -10566,6 +10571,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(ev.errors).toEqual([]);
     const generated=(x:number)=>[...ev.computedGeometry.entries()].find(([id,g])=>g.kind==="line"&&g.start.x===x&&g.start.y===0&&g.end.y===10&&(rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0];
     const expectedRoot=[10,11,20,21].map(generated);
+    const expectedC=[20,50,80].map(x=>[...ev.computedGeometry.entries()].find(([id,g])=>
+      g.kind==="line"&&g.start.x===x&&g.start.y===0&&g.end.y===25&&
+      (rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0]);
+    expect(new Set(expectedC).size).toBe(3);
     expect(expectedRoot).toHaveLength(4);
     if(scenario!=="nested-root")for(const x of [100,101,110,111,200,201,210,211])expect(generated(x)).toBeDefined();
     const input=toHost.findLast(m=>m.type==="rustEvaluationRequest");
@@ -10591,24 +10600,80 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       if(fragment.startsWith("next ")||fragment.startsWith("carry "))expect(req,fragment+" / "+JSON.stringify(mocks.showErrorMessage.mock.calls.slice(errorStart))).toBeDefined();
       return {ids,req,result};
     };
+    const assertFittedHighlight = async (xs: readonly number[], topY: number) => {
+      const minX=xs[0]!, maxX=xs[xs.length-1]!;
+      // Independently use literal world extents and the public Reveal padding/zoom limits.
+      const zoom=Math.min(20,(size.height-64)/topY,maxX===minX?Infinity:(size.width-64)/(maxX-minX));
+      const state=useCadUiStore.getState();
+      expect(state.canvasViewport.zoom).toBeCloseTo(zoom);
+      expect(state.canvasViewport.panX).toBeCloseTo(-(minX+maxX)/2*zoom);
+      expect(state.canvasViewport.panY).toBeCloseTo(topY/2*zoom);
+      await vi.waitFor(()=>{
+        const highlights=Array.from(mounted!.container.querySelectorAll("line.overlay-selected-line"));
+        expect(highlights).toHaveLength(xs.length);
+        const screenXs=highlights.map(el=>Number(el.getAttribute("x1"))).sort((a,b)=>a-b);
+        for(const [i,x] of xs.entries()){
+          expect(screenXs[i]).toBeCloseTo(size.width/2+zoom*(x-(minX+maxX)/2));
+          expect(screenXs[i]).toBeGreaterThanOrEqual(31.99);
+          expect(screenXs[i]).toBeLessThanOrEqual(size.width-31.99);
+        }
+        for(const el of highlights){
+          expect(Number(el.getAttribute("y1"))).toBeCloseTo(size.height/2+topY/2*zoom);
+          expect(Number(el.getAttribute("y2"))).toBeCloseTo(size.height/2-topY/2*zoom);
+        }
+      });
+    };
     expect((await probe("line Normal",6,[expectedNormal])).ids).toEqual([expectedNormal]);
+    const cResponse=await probe("line C=segment",5,expectedC);
+    expect(cResponse.result).toMatchObject({status:"resolved",degradations:[]});
+    expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:expectedC[0]});
+    await assertFittedHighlight([20,50,80],25);
     const nativeCount=toHost.filter(m=>m.type==="rustEvaluationRequest").length;
     expect((await probe("line L=segment(start:(10",5,expectedRoot)).ids).toEqual(expectedRoot);
+    await assertFittedHighlight([10,11,20,21],10);
     if(localModule){
       const moduleRows=[100,101,110,111,200,201,210,211].map(generated);
-      expect((await probe("line L=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+      expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+      await assertFittedHighlight([100,101,110,111,200,201,210,211],10);
+      if(scenario==="local-with-saved"){
+        // Acknowledged Canvas-only view override for the first instance's
+        // public layer, with the real evaluator and visibility index intact.
+        if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.canvasRuntime)
+          throw Error("Missing current Canvas graph");
+        const {canvasRuntimePresentationFor}=await import("../../src/vscode/multiDocumentRuntimeTransport");
+        const {projectCanvasLayerPresentation}=await import("../../src/model/canvasLayerPresentation");
+        const runtime=canvasRuntimePresentationFor(publication.canvasRuntime);
+        const layers=projectCanvasLayerPresentation({compiledDocument:runtime.sourceEditing?.compiled,
+          elements:runtime.elements,sourceDocuments:runtime.layerSourceDocuments,moduleMaterialization:runtime.revealMaterialization,
+          evaluation:ev,sourceVisibility:true});
+        const layerId=layers.layerIdByElementId.get(moduleRows[0]!)!;
+        expect(layers.layers.find(row=>row.id===layerId)).toMatchObject({name:"BodyLines",sourceVisible:true});
+        expect(moduleRows.slice(0,4).map(id=>layers.layerIdByElementId.get(id))).toEqual(Array(4).fill(layerId));
+        expect(layers.layerIdByElementId.get(moduleRows[4]!)).not.toBe(layerId);
+        await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layerId,{rowId:layerId,sourceVisible:true,visible:false}]])}));
+        const partial=await probe("line L in BodyLines=segment(start:(N",5,moduleRows.slice(4));
+        expect(partial.result).toMatchObject({status:"resolved",degradations:[{kind:"partial-targets",omittedCount:4,causes:["hidden"]}]});
+        expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:moduleRows[4]});
+        await assertFittedHighlight([200,201,210,211],10);
+        await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map()}));
+        expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+      }
     }
     const history=useCadDocumentStore.getState().selectionPast.length;
-    const priorDeclaration=localModule?"line L=segment(start:(N":"line L=segment(start:(10";
+    const priorDeclaration=localModule?"line L in BodyLines=segment(start:(N":"line L=segment(start:(10";
     const lineEnd=source.indexOf("\n",source.indexOf(priorDeclaration))-source.indexOf(priorDeclaration);
     const repeat=await probe(priorDeclaration,lineEnd,localModule?[100,101,110,111,200,201,210,211].map(generated):expectedRoot);
     expect(repeat.result).toMatchObject({status:"resolved",degradations:[]});
     expect(useCadDocumentStore.getState().selectionPast).toHaveLength(history);
     const beforeHide=selectionIds();
+    const viewportBeforeHide=useCadUiStore.getState().canvasViewport;
+    const historyBeforeHide=useCadDocumentStore.getState().selectionPast.length;
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
     const hidden=await probe("point P=coordinate",6,beforeHide);
     expect(hidden.result).toMatchObject({status:"failed",reason:"no-revealable-runtime-target"});
     expect(hidden.ids).toEqual(beforeHide);
+    expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBeforeHide);
+    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeHide);
     const pointRows=[10,11,20,21].map(x=>[...ev.computedGeometry.entries()].find(([id,g])=>g.kind==="point"&&g.x===x&&g.y===30&&(rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0]);
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
     const shown=await probe("point P=coordinate",6,pointRows);
@@ -10619,6 +10684,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(selectedQueries()).toBe(0);
     const rootSelected=await probe("source:L[3]",7,[expectedRoot[3]!]);
     expect(rootSelected.result).toMatchObject({status:"resolved",degradations:[]});
+    await assertFittedHighlight([21],10);
     if(external)expect(rootSelected.req).toMatchObject({generatedOccurrenceReveal:{native:{status:"complete"}}});
     else expect(rootSelected.req).toMatchObject({generatedOccurrenceLocalQuery:true});
     expect(selectedQueries()).toBe(1);
@@ -10713,10 +10779,14 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     await vi.waitFor(expectCurrentFrame,{timeout:10000});
     await act(async()=>{await Promise.all([...pending]);});
     const before=selectionIds(),start=toHost.length;
+    const beforeStaleViewport=useCadUiStore.getState().canvasViewport;
+    const beforeStaleHistory=useCadDocumentStore.getState().selectionPast.length;
     if(prior){
       await act(async()=>{await (panel!.webview.postMessage as (m:unknown)=>Promise<boolean>)(prior);});
       await vi.waitFor(()=>expect(toHost.slice(start)).toContainEqual(expect.objectContaining({type:"canvasNavigationResult",requestId:prior!.requestId,status:"failed",reason:"source-mismatch"})));
       expect(selectionIds()).toEqual(before);
+      expect(useCadUiStore.getState().canvasViewport).toEqual(beforeStaleViewport);
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(beforeStaleHistory);
     }
 
 
@@ -10757,6 +10827,183 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     height.mockRestore();
     bounds.mockRestore();
     actualNative.dispose();mocks.actualNativeRustProcess=undefined;
+    await native.dispose();
+    graph.dispose();
+    registry.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 25000);
+
+it.each([false, true])("#2056 H2 generated-only instance declarations and receiving-instance captions (public Layer: %s)", async publicLayer => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2056-h2-")));
+  const root = join(folder, "root.nui");
+  const body = [
+    "module Piece(N:number,I:number) {",
+    "  layer Lines",
+    "  for j in range(min: 0, max: 2, step: 1) {",
+    "    line C in Lines = segment(start: (N + j * 20, 0), end: (N + j * 20, 25))",
+    "  }",
+    `  export { Selected:C[I]${publicLayer ? ", layer Lines" : ""} }`,
+    "}"
+  ];
+  const library = ["nui 1", "export " + body[0], ...body.slice(1)].join("\n");
+  const source = [
+    "nui 1", 'import "./lib.nui" as lib', "", ...body,
+    "instance Left = Piece(N:10, I:1)", "instance Right = Piece(N:100, I:2)",
+    "instance External = lib::Piece(N:190, I:0)", "",
+    "const LeftLength:number = Left.Selected#length",
+    "const RightLength:number = Right.Selected#length",
+    "const ExternalLength:number = External.Selected#length",
+    "point ReadLeft = coordinate(x: LeftLength, y: 45)",
+    "point ReadRight = coordinate(x: RightLength + 100, y: 45)",
+    "point ReadExternal = coordinate(x: ExternalLength + 190, y: 45)"
+  ].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const actualNative = new RustEvaluationProcess(binary, { localLabelPresentation: true });
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graph = createVscodeModuleMultiDocumentHost(registry, true);
+  const previousApi = vscodeWebviewApi();
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const canvasContext = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(canvasContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const errors: unknown[] = [];
+  const pending = new Set<Promise<void>>();
+  try {
+    await writeFile(root, source);
+    await writeFile(join(folder, "lib.nui"), library);
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
+    mocks.actualNativeRustProcess = actualNative;
+    copyTestReferenceRoles.staged = true;
+    setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
+      ctx.subscriptions.push(registry);
+      activate(ctx, focus, registry);
+    });
+    panel = openPanelFor(editor);
+    const handle = messageHandlerFor(panel);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      toView.push(message);
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+      pending.add(request);
+      void request.then(() => pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?issue2056-h2-real-canvas"
+    );
+    mounted = render(createElement(VSCodeApp, { api }));
+    await vi.waitFor(() => {
+      expect(toView.findLast(message => message.type === "multiDocumentGraphPublication")).toMatchObject({
+        status: "current", documentVersion: doc.version, graph: { valid: true }
+      });
+      expect(toHost.findLast(message => message.type === "canvasFrameDrawn")).toMatchObject({ documentVersion: doc.version });
+    }, { timeout: 10000 });
+    const rows = await vi.waitFor(() => {
+      const row = toView.findLast(m => m.type === "rustEvaluationResponse");
+      if (row?.type !== "rustEvaluationResponse") throw Error("Native evaluation missing");
+      return row;
+    });
+    const ev = evaluationPayloadToResult(rows.payload as EvaluationPayload);
+    expect(ev.errors).toEqual([]);
+    const generated = (x: number) => [...ev.computedGeometry.entries()].find(([id, g]) =>
+      g.kind === "line" && g.start.x === x && g.start.y === 0 && g.end.y === 25 &&
+      (rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row => row.generatedElementId === id))![0];
+    expect([10, 30, 50, 100, 120, 140, 190, 210, 230].map(generated)).toHaveLength(9);
+    const probe = async (fragment: string, offset: number) => {
+      editor.selection.active = doc.positionAt(source.indexOf(fragment) + offset);
+      const start = toView.length;
+      await act(async () => { commandHandlerFor("nuinuiCAD.revealInCanvas")!(); await Promise.all([...pending]); });
+      const request = await vi.waitFor(() => {
+        const message = toView.slice(start).find(m => m.type === "canvasNavigationRequest");
+        if (message?.type !== "canvasNavigationRequest") throw Error("Missing registered Reveal request");
+        return message;
+      });
+      return vi.waitFor(() => {
+        const result = toHost.find(m => m.type === "canvasNavigationResult" &&
+          m.requestId === request.requestId && m.status !== "focused");
+        expect(result).toBeDefined();
+        return result;
+      });
+    };
+    await act(async () => useCadUiStore.getState().setShowCanvasGeometryNames(false));
+    for (const [name, x, ordinal] of [["Left", 30, 1], ["Right", 140, 2], ["External", 190, 0]] as const) {
+      expect(await probe("instance " + name, 9)).toMatchObject({ status: "resolved", degradations: [] });
+      await vi.waitFor(() => {
+        const frame = mounted!.container.querySelector("[data-module-instance-selection-label]");
+        expect(frame?.textContent).toBe(name);
+        expect(frame?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
+      });
+      expect(await probe(name + ".Selected#length", name.length + 1)).toMatchObject({ status: "resolved", degradations: [] });
+      const generatedId = generated(x);
+      await vi.waitFor(() => {
+        const label = [...mounted!.container.querySelectorAll("[data-element-identity]")].find(node =>
+          node.getAttribute("data-element-identity") === generatedId);
+        expect(label).toHaveClass("overlay-element-identity-primary-selected");
+        expect(label?.textContent).toMatch(new RegExp(`^${name} › .* › \\[j=${ordinal}\\] C$`));
+        expect(mounted!.container.querySelector("[data-module-instance-selection-label]")).toBeNull();
+      });
+    }
+    const disclosure = mounted.getByRole("button", { name: "Individual layers for Lines" });
+    fireEvent.click(disclosure);
+    const layerRows = ["Left", "Right", "External"].map(name => mounted!.getByRole("checkbox", {
+      name: publicLayer ? `Show layer ::${name}.Lines` : `Show layer ${name} / Module Piece / Lines`
+    }) as HTMLInputElement);
+    const namedLayer = mounted.getByRole("checkbox", { name: "Show all layers named Lines" });
+    await vi.waitFor(() => expect(namedLayer).not.toBeDisabled());
+    for (const control of layerRows) {
+      expect(control.checked).toBe(true);
+      if (publicLayer) expect(control).not.toBeDisabled();
+      else expect(control).toBeDisabled();
+    }
+    if (publicLayer) {
+      await act(async () => fireEvent.click(layerRows[0]!));
+      await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([false, true, true]));
+      expect(await probe("instance Left", 9)).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      expect(await probe("instance Right", 9)).toMatchObject({ status: "resolved", degradations: [] });
+      expect(await probe("line C in Lines", 5)).toMatchObject({ status: "resolved",
+        degradations: [{ kind: "partial-targets", omittedCount: 3, causes: ["hidden"] }]
+      });
+      await act(async () => fireEvent.click(layerRows[0]!));
+      await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([true, true, true]));
+      expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
+    }
+    expect(doc.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(await readFile(join(folder, "lib.nui"), "utf8")).toBe(library);
+    expect(errors).toEqual([]);
+  } finally {
+    await act(async () => { mounted?.unmount(); await Promise.all([...pending]); });
+    panel?.dispose();
+    setVscodeWebviewApi(previousApi);
+    getContext.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+    bounds.mockRestore();
+    actualNative.dispose(); mocks.actualNativeRustProcess = undefined;
     await native.dispose();
     graph.dispose();
     registry.dispose();

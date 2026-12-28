@@ -1141,6 +1141,37 @@ describe("Canvas identity labels", () => {
     expect(ids()).toEqual(["b"]);
   });
 
+  it("#2056 distinguishes selected generated members by proven instance captions, without changing other labels", () => {
+    const candidates: CanvasIdentityCandidate[] = ["Left", "Right", "External"].map((label, index) => ({
+      elementId: label, name: "[j=1] C", kind: "line", representativeScreen: { x: 30 + index * 40, y: 50 },
+      ownerCaptions: [
+        { id: `owner-${index}`, kind: "instance", label },
+        { id: "loop", kind: "for", label: "for j (L6)" }
+      ]
+    }));
+    const show = (selected: string | null, names: boolean, generated = selected) => overlayView([], {
+      overlayIdentityCandidates: candidates,
+      selectedElementId: selected, generatedPrimaryElementId: generated,
+      selectedElementIdSet: selected ? new Set([selected]) : new Set(),
+      showCanvasGeometryNames: names,
+      canvasTheme: { ...LEGACY_CANVAS_THEME, foreground: "#345678" }
+    });
+    const { container, rerender } = render(show("Left", false));
+    const label = (id: string) => container.querySelector<SVGTextElement>(`[data-element-identity="${id}"]`);
+    expect(label("Left")).toHaveTextContent("Left › for j (L6) › [j=1] C");
+    expect(label("Right")).toBeNull();
+    for (const name of ["Right", "External"]) {
+      rerender(show(name, true));
+      expect(label(name)).toHaveTextContent(`${name} › for j (L6) › [j=1] C`);
+      expect(label(name)).toHaveAttribute("fill", "var(--canvas-foreground)");
+      expect(label("Left")?.textContent).toBe("[j=1] C");
+    }
+    rerender(show("Left", false, null));
+    expect(label("Left")?.textContent).toBe("[j=1] C");
+    rerender(show(null, false));
+    expect(container.querySelectorAll("[data-element-identity]")).toHaveLength(0);
+  });
+
   it("renders display-only mirrorCopy labels only with Geometry Names using identity-label presentation", () => {
     const previewLabel = {
       ownerId: "mirror-owner",
