@@ -139,6 +139,8 @@ enum ScheduleEvent {
         iteration_binding_id: String,
         source: IterationSource,
         members: Vec<IterationMember>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        selected_record_source: Option<SelectedRecordSource>,
     },
     LoopExit {
         invocation_id: usize,
@@ -275,6 +277,13 @@ struct IterationMember {
     ordinal: usize,
     variable_value: f64,
     value: MemberValue,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectedRecordSource {
+    literal_value_id: String,
+    member_value_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -564,6 +573,35 @@ impl ScheduleJournal {
                 value: member_value(prepared, ordinal, expects_value),
             })
             .collect();
+        let selected_record_source =
+            if let Some(snapshot) = prepared.selected_record_source.as_ref() {
+                let Some(members) = template
+                    .pointer("/recordIterationFrame/selectedLeaves")
+                    .and_then(Value::as_array)
+                    .and_then(|leaves| {
+                        leaves.iter().find(|leaf| {
+                            leaf.get("literalValueId").and_then(Value::as_str)
+                                == Some(snapshot.value_id.as_str())
+                        })
+                    })
+                    .and_then(|leaf| leaf.get("memberValueIds").and_then(Value::as_array))
+                    .filter(|rows| rows.len() == count)
+                    .and_then(|rows| {
+                        rows.iter()
+                            .map(|row| row.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                else {
+                    self.status = ReceiptStatus::Incomplete;
+                    return None;
+                };
+                Some(SelectedRecordSource {
+                    literal_value_id: snapshot.value_id.clone(),
+                    member_value_ids: members,
+                })
+            } else {
+                None
+            };
         self.members += count;
         if self.open.is_empty() {
             self.roots.insert(runtime_id.clone(), invocation_id);
@@ -576,6 +614,7 @@ impl ScheduleJournal {
             iteration_binding_id: iteration_binding_id.to_owned(),
             source,
             members,
+            selected_record_source,
         });
         if self.status != ReceiptStatus::Complete {
             return None;
@@ -1310,6 +1349,7 @@ mod tests {
         (
             json!({"id":"L","iterationSourceValueId":"values","iterationElementValueType":{"kind":"number"},"iterationElementType":{"kind":"number"}}),
             PreparedForGroupIterations {
+                selected_record_source: None,
                 member_reads: vec![],
                 range_bounds: None,
                 iteration_values: vec![],
@@ -1365,6 +1405,7 @@ mod tests {
     fn overflow_is_explicit_and_never_issues_complete_evidence() {
         let owner = json!({"id":"L"});
         let prepared = PreparedForGroupIterations {
+            selected_record_source: None,
             member_reads: vec![],
             range_bounds: Some([0.0, 1.0, 1.0]),
             iteration_values: vec![0.0, 1.0],
@@ -1383,6 +1424,7 @@ mod tests {
     fn retained_fixture() -> (ScheduleJournal, RetainedEventToken, usize, usize) {
         use super::super::generated_ordinal_rows::ScopedLoopCountReason;
         let prepared = PreparedForGroupIterations {
+            selected_record_source: None,
             member_reads: vec![],
             range_bounds: Some([0.0, 0.0, 1.0]),
             iteration_values: vec![0.0],
@@ -1390,6 +1432,7 @@ mod tests {
             geometry_members: PreparedGeometryMembers::Ordinary(vec![None]),
         };
         let two = PreparedForGroupIterations {
+            selected_record_source: None,
             member_reads: vec![],
             range_bounds: Some([0.0, 1.0, 1.0]),
             iteration_values: vec![0.0, 1.0],
