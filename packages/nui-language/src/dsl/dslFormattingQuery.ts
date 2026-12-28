@@ -558,7 +558,9 @@ export const queryDslFormatting = ({
   const processSegment = (sourceOffset: number, lineOffset: number): void => {
     const segmentSource = normalizedSource.slice(sourceOffset);
     const snapshot: SourceSnapshot = { normalizedSource: segmentSource, sourceRevision: 0 };
-    const sourceMap = createLogicalStatementSourceMap(snapshot);
+    // The document compiler parses the authored reference grammar. Use the
+    // same logical-boundary mode for formatting, including recovery segments.
+    const sourceMap = createLogicalStatementSourceMap(snapshot, true);
     const segmentLines = sourceLinesFor(segmentSource);
     const invalidContinuationLines = new Set(sourceMap.invalidContinuationLines.map((line) => line + lineOffset));
 

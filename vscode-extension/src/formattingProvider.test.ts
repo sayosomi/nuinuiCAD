@@ -31,6 +31,7 @@ vi.mock("vscode", () => {
 
 import * as vscode from "vscode";
 import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import {
   createNuiDocumentFormattingProvider,
   createNuiDocumentRangeFormattingProvider,
@@ -217,4 +218,26 @@ it("#2257 preserves the typed Layer target, qualified selector and comments thro
     .toEqual(["Pieces::A.seam", "Pieces::B.seam"]);
   expect(compiled.document!.svgOutputs.every(output => output.layers[0]!.publicLayer !== undefined)).toBe(true);
   expect(after.replaceAll("\r\n", "")).not.toContain("\n");
+});
+
+it.each(["document","range"] as const)("#2559 native CRLF %s formatting keeps the authored endpoint continuation",async mode=>{
+  const lines=["nui 1","namespace G {","  line L = segment(start:(0,0),end:(10,0))",
+    "  line M = segment(start:(0,0),end:(0,10))","  const Turn: number =",
+    "    angle(L#start, L#end)","     - angle(M#start, M#end) // retain","  point Result = coordinate(x: Turn, y: 0)","}"];
+  const source=lines.join("\r\n");
+  const document=documentFor(source,{eol:vscode.EndOfLine.CRLF}) as unknown as vscode.TextDocument;
+  const [fromLine,toLine]=[4,6];
+  const range=new vscode.Range(new vscode.Position(fromLine,0),new vscode.Position(toLine,lines[toLine]!.length));
+  const edits=mode==="document" ? await createNuiDocumentFormattingProvider().provideDocumentFormattingEdits(document,defaultOptions,token)
+    : await createNuiDocumentRangeFormattingProvider().provideDocumentRangeFormattingEdits(document,range,defaultOptions,token);
+  expect(edits?.length).toBeGreaterThan(0);
+  const offset=(p:{line:number;character:number})=>lines.slice(0,p.line).reduce((n,line)=>n+line.length+2,p.character);
+  const after=[...(edits??[])].sort((a,b)=>offset(b.range.start)-offset(a.range.start)).reduce((text,edit)=>
+    text.slice(0,offset(edit.range.start))+edit.newText+text.slice(offset(edit.range.end)),source);
+  expect(after).toContain("\r\n    - angle(M#start, M#end) // retain");
+  expect(after.replaceAll("\r\n","")).not.toContain("\n");
+  const compiled=compileFreshCanonicalText(after);
+  expect(compiled.status).toBe("valid");
+  expect(compiled.doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(mode==="range")expect(after.slice(after.indexOf("\r\n  point Result"))).toBe(source.slice(source.indexOf("\r\n  point Result")));
 });
