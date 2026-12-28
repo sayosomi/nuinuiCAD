@@ -728,17 +728,35 @@ it("keeps a drawable's geometry collection and its independently selected typed 
     "point B = coordinate(x: 10, y: 10)",
     "const points: point[] = [A, B]",
     "const idx: number = 0",
+    "const otherIdx: number = 0",
     "line Probe = segment(start: ::points[::idx], end: B)"
   ].join("\n"));
   expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const rootOnly = { ...compiled, moduleGeometryRuntime: undefined };
+  const probe = compiled.sourceElementsByStatementIndex.get(6);
+  const targets = probe && compiled.geometryInputTargetsByElementId?.get(probe.id);
+  const start = targets?.get("startPoint");
+  if (!probe || !start || !("kind" in start) || start.kind !== "collectionIndex" ||
+      start.index?.kind !== "reference") throw Error("Missing canonical root collection operand");
+  expect(start.index.bindingId).toBe("binding:typed-spelling:4");
   for (const token of ["::points", "::idx"]) {
     const from = source.normalizedSource.lastIndexOf(token);
-    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
-      from, to: from + token.length, expectedText: token, newText: token.slice(2)
-    });
-    const stale = { ...compiled, moduleGeometryRuntime: undefined };
-    expect(queryDslReferenceSpellingEdits(source, stale, from + 1)).toEqual({});
+    const expected = { from, to: from + token.length, expectedText: token, newText: token.slice(2) };
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual(expected);
+    // #3315 now lowers the root operand with the exact typed index, so the
+    // independent root authority is complete even without Module runtime.
+    expect(queryDslReferenceSpellingEdits(source, rootOnly, from + 1).shorten).toEqual(expected);
+    expect(queryDslReferenceSpellingEdits(source, { ...rootOnly, geometryInputTargetsByElementId: undefined }, from + 1)).toEqual({});
+    const foreign = new Map(rootOnly.geometryInputTargetsByElementId);
+    foreign.set(probe.id, new Map(targets).set("startPoint", { ...start, collectionValueId: "foreign-collection" }));
+    expect(queryDslReferenceSpellingEdits(source, { ...rootOnly, geometryInputTargetsByElementId: foreign }, from + 1)).toEqual({});
   }
+  const wrongIndex = new Map(rootOnly.geometryInputTargetsByElementId);
+  wrongIndex.set(probe.id, new Map(targets).set("startPoint", {
+    ...start, index: { ...start.index, bindingId: "binding:typed-spelling:5" }
+  }));
+  const idx = source.normalizedSource.lastIndexOf("::idx");
+  expect(queryDslReferenceSpellingEdits(source, { ...rootOnly, geometryInputTargetsByElementId: wrongIndex }, idx + 1)).toEqual({});
 });
 
 it("selects the authored base of a catalog-backed plain record field in a standalone text hole", () => {

@@ -101,7 +101,7 @@ import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
-import { rootAuthoredScalarExpressionSites, isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import { collectionIndexPointSelector, rootAuthoredScalarExpressionSites, isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import { analyzeSewingAssemblies, type SewingAssembly } from "./sewingAssembly";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { sourceDiagnosticGraphRootDiagnostics, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
@@ -4803,15 +4803,13 @@ const compileDslDocumentCore = (
     if (target.kind === "collectionIndex") {
       const collection = geometryArraySemanticForValueId(target.collectionValueId);
       const rootAuthoredCollection = collection?.ownerModuleDefinitionStatementIndex === null;
-      let index: import("../scalars/typedExpressionAst").TypedScalarExpression;
-      try {
-        index = lowerExpression(target.index, () => undefined, new Map()).expression;
-      } catch {
-        return undefined;
-      }
+      const selector=collectionIndexPointSelector(target);
+      const index=loweredOccurrenceIndexFor(target.index,statementIndex);
+      if(!selector||!index)return undefined;
       const value = geometryCollectionNodeForValueId(target.collectionValueId);
       return {
         kind: "collectionIndex",
+        ...selector,
         collectionValueId: target.collectionValueId,
         collectionLength: target.collectionLength,
         // Authored immutable collections are compiled into value nodes, not

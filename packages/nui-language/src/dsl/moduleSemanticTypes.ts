@@ -342,6 +342,18 @@ export const unwrapModuleGeometrySourceTarget = (target: ModuleGeometrySourceTar
   return { target: current, ...(pointKey ? { pointKey } : {}) };
 };
 
+/** The runtime selector is legal only for the authored line/path endpoint
+ * in a point-valued collection access. Whole-member requests have no selector. */
+export const collectionIndexPointSelector = (
+  target:Extract<ModuleGeometrySourceTarget,{kind:"collectionIndex"}>
+):{pointKey?:"start"|"end"}|null=>{
+  if(target.pointKey===undefined)return {};
+  if((target.pointKey!=="start"&&target.pointKey!=="end")||
+    target.expectedGeometryKind!=="point"||target.stagePath!==undefined||
+    (target.elementInterfaceType!=="line"&&target.elementInterfaceType!=="path"))return null;
+  return {pointKey:target.pointKey};
+};
+
 /** The declared path remains the owner, but an already-resolved alias
  * endpoint occupies a point slot in scalar builtins. This is not the
  * path-plus-endpoint lane used by lineAngle. */

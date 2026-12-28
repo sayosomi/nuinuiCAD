@@ -141,7 +141,7 @@ import {
   type TypedDependencyGraph
 } from "@nuinuicad/nui-language";
 import { computedReferencePathValue, evaluateNumericValue } from "./numericExpressionsRuntime";
-import { resolveDerivedPoint,isPointAnchorInput,pointAnchorForGeometryInputTarget } from "../model/pointAnchorsRuntime";
+import { resolveDerivedPoint,isPointAnchorInput,pointAnchorForGeometryInputTarget,selectedCollectionPointTarget } from "../model/pointAnchorsRuntime";
 
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
@@ -1742,12 +1742,19 @@ export const evaluateElements = (
         const mapped = selected.kind === "geometryValueMap"
           ? collectionResolvers.materializeGeometryValueMap(selected)
           : materialize(selected, parameterKey);
-        return mapped;
+        const projected=mapped&&selectedCollectionPointTarget(mapped,target);
+        if(mapped&&!projected)invalid(target,"evaluation-geometry-property-unavailable");
+        return projected;
       }
       // Explicit members can also be lazy; only the selected operand belongs
       // to an indexed consumer, never the rest of the collection.
       const selected = target.members[index];
-      if (selected) return materialize(selected, parameterKey);
+      if (selected) {
+        const mapped=materialize(selected,parameterKey);
+        const projected=mapped&&selectedCollectionPointTarget(mapped,target);
+        if(mapped&&!projected)invalid(target,"evaluation-geometry-property-unavailable");
+        return projected;
+      }
       invalid(target, "evaluation-collection-index-invalid");
       return null;
     };
@@ -3978,7 +3985,9 @@ export const evaluateElements = (
         if (!selected || selected.kind === "collectionIndex" || selected.kind === "collectionValue") return undefined;
         // Capture the compiler-resolved member identity before installing next.
         // Keep geometry lazy: do not evaluate an unrequested member or branch.
-        return captureGeometryCollectionTarget(selected, nodes, lookupBinding, new Set([...seen, key]));
+        const captured=captureGeometryCollectionTarget(selected,nodes,lookupBinding,new Set([...seen,key]));
+        const projected=captured&&selectedCollectionPointTarget(captured,indexed);
+        return projected&&projected.kind!=="collectionIndex"&&projected.kind!=="collectionValue"?projected:undefined;
       };
       const captureGeometryCollectionNode = (
         node: import("../types/geometry").GeometryInputCollectionNode,
