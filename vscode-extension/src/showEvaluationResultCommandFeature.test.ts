@@ -6004,3 +6004,46 @@ describe("#3343 registered Source simple generated construction families",()=>{
     }finally{await rust.dispose();}
   });
 });
+
+describe("#3343 registered Source compound endpoint",()=>{
+  const lines=["nui 1","const k:number=0","for i in range(min:0,max:1,step:1){",
+    "line A=segment(start:(2+5*i,i),end:(2+5*i,i+3))","}","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}",
+    "group GSet=G::*","layout L(scale:A[k+1]#end#x + 500){","place GSet(at:(0,0))","}","svg S(layout:L,layers:[default],margin:1)"];
+  it.each([["+","507"],["x","7"]] as const)("copies the exact %s endpoint result once",async(token,value)=>{
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection"),expression=vi.spyOn(outputScalarEvaluator,"evaluateTypedExpression");
+    const plan=vi.spyOn(outputInspection,"buildOutputPlan"),evaluatePlan=vi.spyOn(outputInspection,"evaluateOutputPlan");
+    try{
+      const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      request.mockImplementation(input=>rust.evaluateInput(input));
+      fixture.editor.selection.active={line:9,character:lines[9]!.indexOf(token,lines[9]!.lastIndexOf("#"))};
+      await run();expect(request).toHaveBeenCalledOnce();expect(request.mock.calls[0]?.[0]).not.toHaveProperty("inspectionSelector");
+      expect(producer).toHaveBeenCalledOnce();expect(expression).toHaveBeenCalledTimes(2);
+      expect(plan).not.toHaveBeenCalled();expect(evaluatePlan).not.toHaveBeenCalled();
+      expect(pickers[0]!.items).toHaveLength(1);expect(pickers[0]!.items[0]).toMatchObject({label:value});
+      pickers[0]!.select(0);pickers[0]!.accept();expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(value);
+    }finally{producer.mockRestore();expression.mockRestore();plan.mockRestore();evaluatePlan.mockRestore();await rust.dispose();}
+  });
+  it("does not dispatch for endpoint name, geometry markers, receiver, or internal index",async()=>{
+    const {fixture,run,request}=setup(lines.join("\n"),"en",true,true,true);
+    const text=lines[9]!;
+    for(const character of [text.indexOf("A["),text.indexOf("["),text.indexOf("k"),text.indexOf("+"),text.indexOf("]"),text.indexOf("#"),text.indexOf("end"),text.lastIndexOf("#")]){
+      fixture.editor.selection.active={line:9,character};await run();expect(request).not.toHaveBeenCalled();
+    }
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+  it.each(["stale","cancel"] as const)("does not publish a %s compound endpoint",async fault=>{
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection");
+    try{
+      const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      request.mockImplementation(async input=>{const result=await rust.evaluateInput(input);if(fault==="stale")fixture.doc.version++;else pickers[0]!.hide();return result;});
+      fixture.editor.selection.active={line:9,character:lines[9]!.lastIndexOf("#")+1};
+      await run();expect(request).toHaveBeenCalledOnce();expect(producer).not.toHaveBeenCalled();expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{producer.mockRestore();await rust.dispose();}
+  });
+});
