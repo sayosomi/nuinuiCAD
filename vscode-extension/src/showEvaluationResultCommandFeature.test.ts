@@ -5609,6 +5609,107 @@ describe("#3292 ordinary operand inspection under independent root materializati
   });
 });
 
+it.each([false, true].flatMap(ordered => ["TS", "Rust"].map(engine => ({ordered, engine}))))("#2150 displays one actual property value with the registered Source command ($ordered/$engine)", async ({ordered, engine}) => {
+  const provided = engine === "Rust" ? inject("rustStdioParityBinaryPath" as never) as unknown : null;
+  if (engine === "Rust" && (typeof provided !== "string" || !isAbsolute(provided))) throw new Error("missing immutable native");
+  const rust = typeof provided === "string" ? createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided }) : null;
+  try {
+    const offset = "line P=offset(sources:[AB],distance:5,side:@right,closed:on,suppressTrimWarnings:AB#length > 0)";
+    const image = 'image I=image(source:if(on){""}else{"ignored.png"},origin:(0,0),naturalWidthPx:30,naturalHeightPx:15,sourceDpi:300,scale:1)';
+    const failed = "line Bad=offset(sources:[AB,CD],distance:5,side:@right,closed:false)";
+    const lines = ["nui 1", "const on: boolean = true",
+      ...(ordered ? ["for i in range(min:0,max:0,step:1) carry total:number=0 {", "next total=total+1", "}"] : []),
+      "namespace N {", "line AB=segment(start:(0,0),end:(10,0))", "line CD=segment(start:(30,30),end:(40,30))",
+      offset, image, failed, "}"];
+    const { fixture, run, pickers, request } = setup(lines.join("\n"));
+    if (rust) request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [line, token, value, expression, key] of [
+      [offset, "closed:", "true", "on", "closed"],
+      [offset, "suppressTrimWarnings:", "true", "AB#length > 0", "suppressTrimWarnings"],
+      [offset, "#length", "10", "AB#length", "suppressTrimWarnings"],
+      [image, "source:", '""', 'if(on){""}else{"ignored.png"}', "sourcePath"]
+    ]) {
+      fixture.editor.selection.active = { line: lines.indexOf(line!), character: line!.indexOf(token!) + 1 };
+      const prior = request.mock.calls.length;
+      await run();
+      expect(request).toHaveBeenCalledTimes(prior + 1);
+      expect(request.mock.calls[prior]?.[0].inspectionSelector).toMatchObject({ ownerKind: "drawableProperty", parameterKey: key, mode: ordered ? "ordered" : "ordinary" });
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(item => [item.label, item.description])).toEqual([[token === "#length" ? "10 mm" : value, token === "#length" ? "= Line length (AB#length)" : "= " + expression]]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(value === '""' ? "" : value);
+    }
+    for (const [line, token] of [[image, "ignored.png"], [failed, "closed:"]]) {
+      fixture.editor.selection.active = { line: lines.indexOf(line!), character: line!.indexOf(token!) + 1 };
+      const prior = request.mock.calls.length;
+      await run();
+      expect(request).toHaveBeenCalledTimes(prior + 1);
+      expect(pickers.at(-1)!.items).toHaveLength(1);
+      expect(pickers.at(-1)!.items[0]).toMatchObject({ label: "Close" });
+    }
+    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+  } finally { await rust?.dispose(); }
+});
+
+it("#2150 accepts explicit literal properties without a scalar program or a second fallback request", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable native");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const line = "line P=offset(sources:[AB],distance:5,side:@right,closed:false,suppressTrimWarnings:true)";
+  const image = 'image I=image(source:"",origin:(0,0),naturalWidthPx:30,naturalHeightPx:15,sourceDpi:300,scale:1)';
+  const lines = ["nui 1", "line AB=segment(start:(0,0),end:(10,0))", line, image,
+    "line Default=offset(sources:[AB],distance:5,side:@right)"];
+  try {
+    const { fixture, run, pickers, request } = setup(lines.join("\n"));
+    request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [index, token, label, copy] of [
+      [2,"closed:","false","false"], [2,"suppressTrimWarnings:","true","true"], [3,"source:",'""',""]
+    ] as const) {
+      fixture.editor.selection.active = { line:index, character:lines[index]!.indexOf(token)+1 };
+      await run();
+      expect(request.mock.lastCall?.[0].inspectionSelector).toMatchObject({ownerKind:"drawableProperty",sourceKind:"literal"});
+      const picker=pickers.at(-1)!;
+      expect(picker.items[0]).toMatchObject({label,copy});
+      picker.select(0);picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+    }
+    expect(request).toHaveBeenCalledTimes(3);
+    fixture.editor.selection.active = {line:4,character:lines[4]!.length+2};
+    await run();
+    expect(request).toHaveBeenCalledTimes(3);
+    request.mockRejectedValueOnce(new Error("native unavailable"));
+    fixture.editor.selection.active={line:3,character:lines[3]!.indexOf("source:")+1};
+    await run();
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(pickers.at(-1)!.items[0]).toMatchObject({label:"Close"});
+    expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  } finally { await rust.dispose(); }
+});
+
+it("#2150 observes the ordinary Root property even beside an actual Module instance", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable native");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const line = "line P=offset(sources:[AB],distance:5,side:@right,closed:on)";
+  const lines = ["nui 1","const on:boolean=true","line AB=segment(start:(0,0),end:(10,0))",line,
+    "module M(on:boolean=true) {","line CD=segment(start:(0,0),end:(10,0))",
+    "line I=offset(sources:[CD],distance:5,side:@right,closed:on)","export { I:I }","}","instance Use=M()"];
+  try {
+    const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+    request.mockImplementation(input=>rust.evaluateInput(input));
+    fixture.editor.selection.active={line:3,character:line.indexOf("closed:")+1};
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.lastCall?.[0].moduleMaterialization?.instances).toHaveLength(1);
+    expect(request.mock.lastCall?.[0].inspectionSelector).toMatchObject({ownerKind:"drawableProperty",sourceKind:"binding"});
+    expect(pickers.at(-1)!.items).toEqual([{label:"true",description:"= on",copy:"true"}]);
+    pickers.at(-1)!.select(0);
+    pickers.at(-1)!.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("true");
+  } finally { await rust.dispose(); }
+});
+
 describe("#1948 registered Source output numeric inspection",()=>{
   const lines=["nui 1","const factor:number=2","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}",
     "group GSet=G::*","layout L(scale:factor + 1) {","place GSet(at: (","factor + 1,","factor + 1",

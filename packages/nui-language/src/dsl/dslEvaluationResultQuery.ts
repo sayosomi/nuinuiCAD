@@ -37,6 +37,8 @@ import { isLineLikeElement, isPointElement } from "../model/pointAnchors";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
+import { scanScalarSourceLiteral } from "../scalars/literalScanner";
+import { scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import { indexedRecordValueCollectionIdFor, recordFieldCollectionValueIdFor, recordValueCollectionIdFor,
   recordScalarBindingIdFor, recordScalarDeclarationVersionIdFor,
   recordScalarBindingIdForPath, recordScalarDeclarationVersionIdForPath } from "../scalars/recordScalarLowering";
@@ -102,8 +104,29 @@ export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspe
   targetPath: readonly [];
 };
 
+const drawablePropertyKeys = ["closed", "suppressTrimWarnings", "sourcePath"] as const;
+export type DrawablePropertyInspectionKey = typeof drawablePropertyKeys[number];
+export const isDrawablePropertyInspectionKey = (value: unknown): value is DrawablePropertyInspectionKey =>
+  (drawablePropertyKeys as readonly unknown[]).includes(value);
+export const drawablePropertyInspectionType = (key: DrawablePropertyInspectionKey): "boolean" | "string" =>
+  key === "sourcePath" ? "string" : "boolean";
+export const acceptsDrawablePropertyInspectionKey = (element: CadElement,key: DrawablePropertyInspectionKey): boolean =>
+  key === "sourcePath" ? element.type === "image" : element.type === "offsetLine";
+
+/** Only an existing property carrier, never a synthetic scalar declaration. */
+export type DrawablePropertyInspectionSelector = ScalarInspectionAddress & {
+  ownerKind: "drawableProperty";
+  mode: "ordinary" | "ordered";
+  elementId: string;
+  parameterKey: DrawablePropertyInspectionKey;
+} & (
+  | { sourceKind: "literal"; targetPath: readonly []; bindingId?: never }
+  | { sourceKind: "binding"; targetPath: readonly []; bindingId: string }
+  | { sourceKind: "expression"; bindingId?: never }
+);
+
 export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector |
-  DrawableNumericLiteralInspectionSelector | SelectedLegacyNumericInspectionSelector | TransformationNumericInspectionSelector;
+  DrawableNumericLiteralInspectionSelector | DrawablePropertyInspectionSelector | SelectedLegacyNumericInspectionSelector | TransformationNumericInspectionSelector;
 
 export type ScalarInspectionNode = {
   path: readonly ScalarInspectionRole[];
@@ -4180,7 +4203,7 @@ type DrawableValueOwner=NonNullable<ReturnType<typeof valueOwnerForDrawable>>;
 
 // Only parser-owned named arguments can introduce a Source key target.
 const drawableArgumentKeyToken = (
-  compiled:CompiledDslDocument,index:number,key:DrawableNumericInspectionKey,
+  compiled:CompiledDslDocument,index:number,key:DrawableNumericInspectionKey|DrawablePropertyInspectionKey,
   owner=valueOwnerForDrawable(compiled,index)
 ) => {
   const slot=owner?.byParameter(key);
@@ -4645,6 +4668,183 @@ export const queryDslDrawableNumericLiteralEvaluationResult = (
 ): DslDrawableNumericLiteralResultTarget | null => {
   const hit = drawableNumericTargetAt(compiled, caret);
   return hit?.kind === "literal" ? hit.target : null;
+};
+
+/** Source query for the three existing ordinary boolean/string slots.
+ * Property compiler AST spans are statement-relative (unlike numeric inputs).
+ * Direct and literal fields retain their actual carrier, not invented ASTs. */
+type PropertyResultBase = {token:{from:number;to:number};expression:string};
+type PropertyExpressionSelector=Extract<DrawablePropertyInspectionSelector,{sourceKind:"expression"}>;
+export type DslDrawablePropertyExpressionTarget = PropertyResultBase & {
+  selector:PropertyExpressionSelector;
+  authored:{node:TypedScalarExpression;logical:LogicalStatement;argumentSpan:DslSpan};
+};
+export type DslDrawablePropertyResultTarget = DslDrawablePropertyExpressionTarget | (PropertyResultBase & {
+  selector:Exclude<DrawablePropertyInspectionSelector,PropertyExpressionSelector>;
+});
+
+const drawablePropertySlotFor=(compiled:CompiledDslDocument,index:number,key:DrawablePropertyInspectionKey,
+  prove:DrawableProof,owner=valueOwnerForDrawable(compiled,index))=>{
+  const slot=owner?.byParameter(key),id=owner?.runtimeId,type=drawablePropertyInspectionType(key);
+  if(compiled.moduleRuntimeContext||!owner||!slot||!id||!prove(id)||
+    !acceptsDrawablePropertyInspectionKey(owner.element,key)||scalarTypeForParameterDefinition(slot.definition)?.kind!==type||
+    slot.target.source!=="arg"||!drawableArgumentKeyToken(compiled,index,key,owner))return null;
+  const arg=slot.target,logical=owner.logical;
+  if(arg.start<0||arg.start>=arg.end||arg.end>logical.logicalText.length||arg.end-arg.start>maxInspectionBytes)return null;
+  const expression=logical.logicalText.slice(arg.start,arg.end);
+  const carrier=compiled.propertyBindings?.get(propertyBindingOccurrenceKey(index,key));
+  const span={start:arg.start,end:arg.end};
+  const base={id,logical,arg,expression,span,type};
+  if(carrier?.kind==="binding"){
+    const binding=compiled.bindingAnalysis?.catalog.bindingsById.get(carrier.bindingId);
+    if(carrier.type.kind!==type||binding?.declaredType?.kind!==type||
+      !sameSpan(carrier.span,span)||carrier.nameSpan.start<span.start||carrier.nameSpan.end>span.end)return null;
+    return {...base,sourceKind:"binding" as const,carrier};
+  }
+  if(carrier?.kind==="expression"){
+    if(carrier.type.kind!==type||carrier.expression.type?.kind!==type||!sameSpan(carrier.span,span)||
+      carrier.expression.span.start<span.start||carrier.expression.span.end>span.end)return null;
+    return {...base,sourceKind:"expression" as const,root:carrier.expression};
+  }
+  if(carrier&&carrier.kind!=="literal")return null;
+  const literal=scanScalarSourceLiteral(expression);
+  const value=literal?.kind==="boolean"?literal.value:literal?.kind==="string"?literal.cooked:undefined;
+  if(literal?.kind!==type||value!==slot.value)return null;
+  return {...base,sourceKind:"literal" as const,literalValue:value};
+};
+
+const propertyExpressionNode=(root:TypedScalarExpression,selector:PropertyExpressionSelector,prove:DrawableProof)=>{
+  if(!sameSpan(root.span,selector.rootSpan)||selector.targetPath.length>=maxInspectionNodes)return null;
+  const pending=[root],visited=new Map<TypedScalarExpression,readonly ChildNode[]>();
+  while(pending.length){
+    const node=pending.pop()!;
+    if(visited.has(node)||!isStaticDrawableNumericInspectionNode(node)||node.span.start<root.span.start||
+      node.span.end>root.span.end||node.span.start>=node.span.end)return null;
+    const children=inspectionChildren(node,prove);
+    if(!children||visited.size+pending.length+children.length>=maxInspectionNodes||
+      children.some(({node:child})=>child.span.start<node.span.start||child.span.end>node.span.end))return null;
+    visited.set(node,children);
+    for(const child of children)pending.push(child.node);
+  }
+  let node=root;
+  for(const role of selector.targetPath){
+    const child=visited.get(node)?.find(entry=>sameInspectionRole(role,entry.role));
+    if(!child)return null;
+    node=child.node;
+  }
+  return primitive(node.type?.kind)&&sameSpan(node.span,selector.targetSpan)?node:null;
+};
+
+export const isCurrentDrawablePropertyInspectionSelector=(compiled:CompiledDslDocument,selector:DrawablePropertyInspectionSelector):boolean=>{
+  if(selector.mode!==(compiled.bindingVersions?.requiresExecutionOrdering?"ordered":"ordinary"))return false;
+  const statement=compiled.statementMap?.byElementId.get(selector.elementId);
+  const prove=sourceDrawableProof(compiled);
+  const slot=statement&&drawablePropertySlotFor(compiled,statement.statementIndex,selector.parameterKey,prove);
+  if(!slot||slot.id!==selector.elementId||slot.sourceKind!==selector.sourceKind)return false;
+  if(selector.sourceKind==="expression")return slot.sourceKind==="expression"&&!!propertyExpressionNode(slot.root,selector,prove);
+  return !selector.targetPath.length&&sameSpan(selector.rootSpan,slot.span)&&sameSpan(selector.targetSpan,slot.span)&&
+    (selector.sourceKind!=="binding"||slot.sourceKind==="binding"&&slot.carrier.bindingId===selector.bindingId);
+};
+
+export const queryDslDrawablePropertyEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number}):DslDrawablePropertyResultTarget|null=>{
+  if(!compiled.statementMap||compiled.moduleRuntimeContext)return null;
+  const site=locateCaret(compiled,caret);
+  if(!site)return null;
+  const {map,logical,offset,local}=site;
+  let index:number|undefined;
+  for(let i=site.start;i<site.end;i++){
+    const statement=compiled.statements[i];
+    if(statement?.kind!=="element"||!(statement.type==="offsetLine"||statement.type==="image"))continue;
+    if(index!==undefined)return null;
+    index=i;
+  }
+  if(index===undefined)return null;
+  const owner=valueOwnerForDrawable(compiled,index),prove=sourceDrawableProof(compiled);
+  const hits:Array<{span:{from:number;to:number};target:DslDrawablePropertyResultTarget}>=[];
+  for(const key of drawablePropertyKeys){
+    const slot=drawablePropertySlotFor(compiled,index,key,prove,owner);
+    if(!slot||slot.logical!==logical)continue;
+    const base={ownerKind:"drawableProperty" as const,mode:compiled.bindingVersions?.requiresExecutionOrdering?"ordered" as const:"ordinary" as const,
+      elementId:slot.id,parameterKey:key};
+    const keyToken=drawableArgumentKeyToken(compiled,index,key,owner);
+    const add=(span:DslSpan,target:Omit<DslDrawablePropertyResultTarget,"token">)=>{
+      const physical=physicalSpanForLogicalRange(map,logical,span);
+      const token=physical?.segments.length===1?physical.segments[0]:undefined;
+      if(token&&classifyDslCaretHit(token,offset,map.source.length)!=="none")
+        hits.push({span:token,target:{...target,token} as DslDrawablePropertyResultTarget});
+    };
+    if(slot.sourceKind==="expression"){
+      const root=slot.root;
+      const make=(node:TypedScalarExpression,path:ScalarInspectionRole[]):Omit<DslDrawablePropertyExpressionTarget,"token">=>({
+        selector:{...base,sourceKind:"expression",rootSpan:root.span,targetSpan:node.span,targetPath:path},
+        expression:logical.logicalText.slice(node.span.start,node.span.end),
+        authored:{logical,node,argumentSpan:slot.arg}});
+      if(keyToken&&classifyDslCaretHit(keyToken,offset,map.source.length)!=="none"){
+        const target=make(root,[]);
+        if(propertyExpressionNode(root,target.selector,prove))hits.push({span:keyToken,target:{...target,token:keyToken}});
+      }
+      const selected=selectionForInitializer(compiled,logical.logicalText,slot.span,root,local,prove,true);
+      if(selected){
+        const target=make(selected.node,selected.path);
+        if(propertyExpressionNode(root,target.selector,prove))add(selected.tokenSpan,target);
+      }
+    }else{
+      const selector={...base,rootSpan:slot.span,targetSpan:slot.span,targetPath:[] as const,
+        ...(slot.sourceKind==="binding"?{sourceKind:"binding" as const,bindingId:slot.carrier.bindingId}:{sourceKind:"literal" as const})};
+      const target={selector,expression:slot.expression};
+      if(keyToken&&classifyDslCaretHit(keyToken,offset,map.source.length)!=="none")hits.push({span:keyToken,target:{...target,token:keyToken}});
+      add(slot.sourceKind==="binding"?slot.carrier.nameSpan:slot.span,target);
+    }
+  }
+  return selectDslCaretTarget(hits,offset,map.source.length)?.target??null;
+};
+
+const sameDrawablePropertySelector=(left:DrawablePropertyInspectionSelector,right:ScalarInspectionSelector):boolean=>
+  right.ownerKind==="drawableProperty"&&left.elementId===right.elementId&&left.parameterKey===right.parameterKey&&
+  left.mode===right.mode&&left.sourceKind===right.sourceKind&&left.bindingId===right.bindingId&&
+  sameSpan(left.rootSpan,right.rootSpan)&&sameSpan(left.targetSpan,right.targetSpan)&&
+  left.targetPath.length===right.targetPath.length&&left.targetPath.every((step,i)=>sameInspectionRole(step,right.targetPath[i]!));
+
+const currentDrawablePropertyTarget=(compiled:CompiledDslDocument,target:DslDrawablePropertyResultTarget)=>{
+  const selector=target.selector,index=compiled.statementMap?.byElementId.get(selector.elementId)?.statementIndex;
+  if(index===undefined||!isCurrentDrawablePropertyInspectionSelector(compiled,selector))return null;
+  const prove=sourceDrawableProof(compiled);
+  const slot=drawablePropertySlotFor(compiled,index,selector.parameterKey,prove);
+  if(!slot)return null;
+  const key=drawableArgumentKeyToken(compiled,index,selector.parameterKey);
+  if(key&&sameToken(key,target.token)){
+    if(selector.targetPath.length)return null;
+    if(slot.sourceKind==="expression"){
+      return "authored" in target&&target.authored.node===slot.root&&target.authored.logical===slot.logical&&
+        target.expression===slot.logical.logicalText.slice(slot.root.span.start,slot.root.span.end)?slot:null;
+    }
+    return target.expression===slot.expression?slot:null;
+  }
+  if(slot.sourceKind==="expression"){
+    const at=physicalToLogicalOffset(compiled.spans.sourceMap,slot.logical,target.token.from);
+    const selected=at===null?null:selectionForInitializer(compiled,slot.logical.logicalText,slot.span,slot.root,at,prove,true);
+    const physical=selected&&physicalSpanForLogicalRange(compiled.spans.sourceMap,slot.logical,selected.tokenSpan);
+    return selected&&physical?.segments.length===1&&sameToken(physical.segments[0]!,target.token)&&
+      "authored" in target&&target.authored.node===selected.node&&target.authored.logical===slot.logical&&
+      sameSpan(selected.node.span,selector.targetSpan)&&selected.path.length===selector.targetPath.length&&
+      selected.path.every((step,i)=>sameInspectionRole(step,selector.targetPath[i]!))&&
+      target.expression===slot.logical.logicalText.slice(selected.node.span.start,selected.node.span.end)?slot:null;
+  }
+  const span=slot.sourceKind==="binding"?slot.carrier.nameSpan:slot.span;
+  const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,slot.logical,span);
+  return target.expression===slot.expression&&physical?.segments.length===1&&sameToken(physical.segments[0]!,target.token)?slot:null;
+};
+
+export const readDslDrawablePropertyInspectionRows=(compiled:CompiledDslDocument,target:DslDrawablePropertyResultTarget,
+  result:ScalarInspectionResult|undefined):readonly ScalarInspectionPresentationRow[]|null=>{
+  const slot=currentDrawablePropertyTarget(compiled,target);
+  if(!slot||result?.status!=="ok"||!sameDrawablePropertySelector(target.selector,result.selector)||
+      result.ownerRoot.kind!==slot.type)return null;
+  if("authored" in target)return readDslScalarInspectionRows(compiled,target,result,undefined,{includeLength:true});
+  if(result.nodes.length!==1||result.nodes[0]!.path.length||!sameSpan(result.nodes[0]!.span,target.selector.rootSpan)||
+    result.nodes[0]!.value.kind!==result.ownerRoot.kind||!Object.is(result.nodes[0]!.value.value,result.ownerRoot.value)||
+    slot.sourceKind==="literal"&&!Object.is(slot.literalValue,result.ownerRoot.value))return null;
+  return [{expression:target.expression,value:result.ownerRoot}];
 };
 
 /** Output is an in-process inspection owner, never an evaluator wire selector. */
@@ -5441,7 +5641,7 @@ type ScalarInspectionPresentationRow = {
 
 export const readDslScalarInspectionRows = (
   compiled: CompiledDslDocument,
-  target: DslEvaluationResultTarget | DslDrawableNumericEvaluationResultTarget | DslOutputNumericEvaluationResultTarget,
+  target: DslEvaluationResultTarget | DslDrawableNumericEvaluationResultTarget | DslDrawablePropertyExpressionTarget | DslOutputNumericEvaluationResultTarget,
   result: ScalarInspectionResult<ScalarInspectionSelector | OutputNumericInspectionSelector> | undefined,
   declarationProof?: EvaluationValue,
   presentation?: { includeLength: true }
@@ -5456,9 +5656,14 @@ export const readDslScalarInspectionRows = (
       !result.nodes.length || result.nodes.length > maxInspectionNodes) return null;
   let provedRoot: EvaluationValue;
   let argumentOffset = 0;
-  const drawable = selector.ownerKind === "drawableNumeric";
+  const drawable = selector.ownerKind === "drawableNumeric" || selector.ownerKind === "drawableProperty";
   const output = selector.ownerKind === "outputNumeric";
-  if (selector.ownerKind === "outputNumeric") {
+  if (selector.ownerKind === "drawableProperty") {
+    if(!("authored" in target)||!("argumentSpan" in authored)||echo.ownerKind!=="drawableProperty"||!sameDrawablePropertySelector(selector,echo)||
+      result.ownerRoot.kind!==drawablePropertyInspectionType(selector.parameterKey)||
+      !currentDrawablePropertyTarget(compiled,target as DslDrawablePropertyExpressionTarget))return null;
+    provedRoot=result.ownerRoot;
+  } else if (selector.ownerKind === "outputNumeric") {
     if (echo.ownerKind !== "outputNumeric" || echo.statementIndex !== selector.statementIndex ||
         echo.statementId !== selector.statementId || echo.parameterKey !== selector.parameterKey ||
         !(authoredOutputInspection in target) || !currentOutputNumericInspection(compiled,target) ||
