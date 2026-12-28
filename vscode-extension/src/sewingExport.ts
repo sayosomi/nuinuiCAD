@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { createNuiDiagnosticSourceProjection } from "@nuinuicad/nui-language";
 import { defaultOutputExportPath, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import {
@@ -83,7 +84,22 @@ async function exportCurrent(host: Host) {
   const invalid =
     graph?.diagnostics.find((d) => d.severity === "error") ??
     compiled?.diagnostics.find((d) => d.severity === "error");
-  if (invalid) throw Error(invalid.message);
+  if (invalid) {
+    // Graph offsets belong to the document that supplied the diagnostic.
+    // Never interpret positions in an imported file against the active editor.
+    if (invalid.location && graph) {
+      const { source, range } = invalid.location;
+      const text = graph.graph.nodes.get(source.documentId)?.artifact.source.normalizedSource;
+      const start = text !== undefined && createNuiDiagnosticSourceProjection(text).fromOffsets(range)?.start;
+      if (start) {
+        const file = basename(vscode.Uri.parse(String(source.documentId)).fsPath);
+        throw Error(`${file}:${start.line + 1}:${start.character + 1} ${invalid.message}`);
+      }
+    } else if ("line" in invalid) {
+      throw Error(`${basename(doc.fileName)}:${invalid.line}:${invalid.column} ${invalid.message}`);
+    }
+    throw Error(invalid.message);
+  }
   if (
     !compiled ||
     !isLastGoodDslDocument(compiled) ||
