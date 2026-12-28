@@ -74,4 +74,34 @@ describe("#3195 public singleton Record field index",()=>{
               .toEqual(consumer==="example"?[expected]:[expected,expected+100]);
           }
         });
+  // The shared scalar owner also serves existing optional Record access. Exercise
+  // both the previously working const path and the direct drawing expression.
+  for (const scope of ["local", "saved", "ordinary"] as const)
+    for (const present of [true, false])
+      for (const throughConst of [true, false])
+        for (const array of [false, true])
+          it(`optional Record scalar owner ${scope} present=${present} const=${throughConst} array=${array}`,async()=>{
+            const declaration=`record Pack(xs:${array?"number[]":"number"},other:number=5)`;
+            const value=present?`Pack(xs:${array?"[7,8]":"7"})`:"none";
+            const lib=["nui 1",declaration,"export module Factory(){",`const P:Pack?=${value}`,"export {Public:P}","}"].join("\n");
+            const receiver=scope==="ordinary"?"P":"A.Public";
+            const access=`${receiver}?.xs${array?"[1]":""} ?? 0`;
+            const source=(scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance A=lib::Factory()"]:
+              scope==="local"?[lib,"instance A=Factory()"]:["nui 1",declaration,`const P:Pack?=${value}`])
+              .concat(throughConst?[`const V:number=${access}`]:[],[`point Result=coordinate(x:${throughConst?"V":access},y:100)`]).join("\n");
+            const {compiled,errors}=await buildRecordImport(source,scope==="saved"?{"lib.nui":lib}:{},undefined,true);
+            if(array){
+              expect(errors.some(error=>error.severity==="error")).toBe(true);
+              expect(isLastGoodDslDocument(compiled)).toBe(false);
+              return;
+            }
+            expect(errors).toEqual([]);
+            if(!isLastGoodDslDocument(compiled))throw Error("invalid graph");
+            const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+            for(const result of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+              expect(result.errors).toEqual([]);
+              expect(result.computedGeometry.find(g=>g.name==="Result")).toMatchObject({x:present?7:0,y:100});
+            }
+          });
+
 });
