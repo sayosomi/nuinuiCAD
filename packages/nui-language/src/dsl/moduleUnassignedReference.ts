@@ -1,3 +1,4 @@
+import { emptyExtractRightDiagnosticSourceFor, sameGeneratedMarkerSource } from "./dslGeneratedReferenceSource";
 import { moduleCallSourceAuthority } from "./moduleCallSourceAuthority";
 import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
 import { ordinaryBlankReferenceArgumentSource,isOrdinaryBlankReferenceArgument,ordinaryBlankDiagnosticSourceFor } from "./dslConstructionArgumentSource";
@@ -556,6 +557,8 @@ const pureConstructionBlankDiagnosticMatches=(authored:ParseDslResult,index:numb
  * parser reports the owning statement line and parameter rather than a
  * physical character; require the canonical blank source slot as well. */
 export const unassignedSlotBlankDiagnosticMatches=(authored:ParseDslResult,index:number,slot:GraphUnassignedReferenceTarget,diagnostic:DslDiagnostic)=>{
+  const extract=emptyExtractRightDiagnosticSourceFor(authored,diagnostic);
+  if(extract?.headIndex===index&&sameGeneratedMarkerSource(extract.slot,slot))return true;
   if(pureConstructionBlankDiagnosticMatches(authored,index,slot,diagnostic))return true;
   if(slot.numericVacancy)return numericVacancyDiagnosticSourceFor(authored,index,diagnostic)?.range.from===slot.range.from;
   if(slot.range.from!==slot.range.to||slot.structuredSlot||diagnostic.presentation?.parameters?.parameter!==slot.label)return false;
