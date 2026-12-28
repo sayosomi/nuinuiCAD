@@ -2451,6 +2451,21 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const value=analysis.recordDefaults?.get(recordDefaultKeyFor(definition.statementId,field.fieldIndex))?.value;
     if(value)addRecordFieldValueExpressionOccurrences(definition.statementIndex,value);
   }
+  const addGeometryCarryOperand = (statementIndex:number, reference:ModuleGeometryOccurrenceInput) => {
+    const target=reference.target as ModuleSourceTarget|null;
+    if(target?.kind==="collectionIndex"&&target.expectedGeometryKind==="point"){
+      // The selected collection and its scalar index are two independent
+      // authored references. Publish their compiler-owned identities at
+      // the actual initializer/next statement rather than the wire target.
+      addResolvedCollectionSource(compiled,add,statementIndex,target.nameSpan,target.collectionValueId);
+      addRecordMapScalarExpression(statementIndex,target.index);
+      return;
+    }
+    addGeometry(statementIndex,reference);
+  };
+  for(const value of compiled.sourceGeometryCarryOperands??[]){
+    if(value.initializer)addGeometryCarryOperand(value.statementIndex,value.initializer);
+  }
   for (const definition of analysis.definitions) {
     for (const parameter of definition.parameters) collectScalarMatchBindings(definition.statementIndex, parameter.defaultExpression);
     for (const carry of definition.immutableCarries ?? []) {
@@ -2461,10 +2476,10 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         addSpecialScalarOccurrences(statementIndex,expression);
         for(const reference of expression.optionalMembers??[])addOptionalMember(statementIndex,reference);
       }
-      if(carry.geometryInitializer)addGeometry(carry.statementIndex,carry.geometryInitializer);
-      if(carry.geometryNext)addGeometry(carry.nextStatementIndex,carry.geometryNext);
+      if(carry.geometryInitializer)addGeometryCarryOperand(carry.statementIndex,carry.geometryInitializer);
+      if(carry.geometryNext)addGeometryCarryOperand(carry.nextStatementIndex,carry.geometryNext);
       if(carry.geometryNextExpression)addModuleGeometryValueExpressionOccurrences(carry.geometryNextExpression,
-        reference=>addGeometry(carry.nextStatementIndex,reference),expression=>addSpecialScalarOccurrences(carry.nextStatementIndex,expression));
+        reference=>addGeometryCarryOperand(carry.nextStatementIndex,reference),expression=>addSpecialScalarOccurrences(carry.nextStatementIndex,expression));
     }
     for (const body of definition.bodyStatements) {
       const statement = compiled.statements[body.statementIndex];

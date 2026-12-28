@@ -5,7 +5,7 @@ import type {NativeScheduleReceipt} from "../node/nativeScheduleReceipt";
 import type {nativeFrameLedger} from "./nativeFrameLedger";
 import {createScalarProgramCollectionResolver} from "../scalars/declarationEvaluator";
 import {evaluateTypedExpression,type ScalarEvaluationEnvironment} from "../scalars/expressionEvaluator";
-import {resolveGeometryCollectionMemberForNode} from "./scalarProgramEvaluation";
+import {resolveGeometryCollectionMemberForNode,selectedGeometryCollectionBindings} from "./scalarProgramEvaluation";
 import {nativeGeometryTargetIdentity} from "./nativeGeometryTargetIdentity";
 import {equalFinite} from "./runtimePublicationEquality";
 
@@ -34,6 +34,7 @@ export const nativeGeometryCollectionCaptures=(input:EvaluateDocumentInput,recei
   const plans=new Map((input.bindingVersions?.immutableForGroups??[]).map(row=>[row.ownerStatementId,row]));
   const snapshots=new Map<string,GeometryInputCollectionNode>(),generation=new Map<string,number>();
   const maps=new Map<string,MapNode>();
+  const mapCaptureEpochs=new Map<string,number>();
   const collectionResolver=createScalarProgramCollectionResolver(input.scalarProgram??{statements:[],collectionValues:input.bindingVersions?.collectionValues},
     environment.lookupBinding,environment.lookupGeometryProperty,environment.lookupGeometryTarget);
   const env=(sourceOrder:number,facts:ReadonlyMap<string,ScalarEvaluation>):ScalarEvaluationEnvironment=>({
@@ -42,13 +43,14 @@ export const nativeGeometryCollectionCaptures=(input:EvaluateDocumentInput,recei
   });
   const lookupNode=(id:string)=>snapshots.get(id)??compilerNodes.get(id);
   const mapKey=(node:MapNode)=>JSON.stringify([node.sourceStatementId,node.instancePath,node.runtimeGeneration??null]);
-  const register=(node:GeometryInputCollectionNode):boolean=>{
+  const register=(node:GeometryInputCollectionNode,epoch:number):boolean=>{
     if(node.kind==="geometryValueMap"){
       const key=mapKey(node),prior=maps.get(key);
       if(prior&&!equalFinite(prior,node))return false;
       maps.set(key,node);
-      if(node.source.kind==="node")return register(node.source.node);
-    }else if(node.kind==="coalesce")return register(node.leftBranch)&&register(node.rightBranch);
+      if(!mapCaptureEpochs.has(key))mapCaptureEpochs.set(key,epoch);
+      if(node.source.kind==="node")return register(node.source.node,epoch);
+    }else if(node.kind==="coalesce")return register(node.leftBranch,epoch)&&register(node.rightBranch,epoch);
     return true;
   };
   const capture=(node:GeometryInputCollectionNode,facts:ReadonlyMap<string,ScalarEvaluation>,nextGeneration:number|undefined,seen=new Set<string>()):GeometryInputCollectionNode|undefined=>{
@@ -92,7 +94,7 @@ export const nativeGeometryCollectionCaptures=(input:EvaluateDocumentInput,recei
       return selected&&capture(selected,facts,nextGeneration,seen);
     }
   };
-  for(const event of receipt.events){
+  for(const [epoch,event] of receipt.events.entries()){
     if(event.kind!=="typedCarry"||event.carryType!=="geometryCollection")continue;
     const plan=plans.get(event.ownerStatementId),invocation=ledger.byId.get(event.invocationId);
     if(!plan||!invocation)return {status:"mismatch" as const};
@@ -109,30 +111,86 @@ export const nativeGeometryCollectionCaptures=(input:EvaluateDocumentInput,recei
       if(!captured)return {status:"unsupported" as const};
       const actual=event.values[index];
       if(!actual||actual.bindingId!==carry.bindingId||actual.valueId!==carry.collectionValueId||actual.status!=="value"||
-        !equalFinite(sourceIdentity(captured),actual.node)||!register(captured))return {status:"mismatch" as const};
+        !equalFinite(sourceIdentity(captured),actual.node)||!register(captured,epoch))return {status:"mismatch" as const};
       next.set(carry.collectionValueId,captured);
     }
     for(const [id,node] of next)snapshots.set(id,node);
   }
   const demanded=new Map<ReturnType<typeof geometryValueOccurrenceKey>,MappedTarget>();
+  const demandedCaptureEpochs=new Map<ReturnType<typeof geometryValueOccurrenceKey>,number>();
+  // Selection is the common typed member resolver's responsibility. Here a
+  // mapped prerequisite is a proof of an occurrence/program, not a geometry
+  // materialization. Record only the reached prior member, then pass its
+  // immutable reference to the next selected map. Never enumerate siblings.
+  const sameMapProgram=(a:MappedTarget,b:MappedTarget)=>
+    equalFinite(a.occurrence,b.occurrence)&&a.binderId===b.binderId&&
+    a.declaredInterfaceType===b.declaredInterfaceType&&a.executionPosition===b.executionPosition&&
+    equalFinite(a.program,b.program)&&equalFinite(a.source,b.source)&&
+    equalFinite(selectedGeometryCollectionBindings(a),selectedGeometryCollectionBindings(b));
+  type DemandBatch=Map<ReturnType<typeof geometryValueOccurrenceKey>,MappedTarget>;
+  const recordDemand=(target:MappedTarget,batch:DemandBatch):boolean=>{
+    const occurrence=target.occurrence,index=occurrence.mappedMemberIndex;
+    if(index===undefined||!Number.isSafeInteger(index)||index<0)return false;
+    const key=geometryValueOccurrenceKey(occurrence);
+    const ownerKey=JSON.stringify([occurrence.sourceStatementId,occurrence.instancePath,occurrence.runtimeGeneration??null]);
+    const captured=maps.get(ownerKey);
+    if(occurrence.runtimeGeneration!==undefined){
+      if(!Number.isSafeInteger(occurrence.runtimeGeneration)||occurrence.runtimeGeneration<0||!captured)return false;
+      const epoch=mapCaptureEpochs.get(ownerKey);
+      if(epoch===undefined)return false;
+    }
+    if(captured&&(captured.binderId!==target.binderId||captured.declaredInterfaceType!==target.declaredInterfaceType||
+      captured.executionPosition!==target.executionPosition||!equalFinite(captured.program,target.program)||
+      captured.geometryType!==target.geometryType&&!(target.geometryType==="point"&&
+        (captured.geometryType==="line"||captured.geometryType==="path")&&(target.pointKey==="start"||target.pointKey==="end"))))return false;
+    const prior=batch.get(key)??demanded.get(key);
+    // Distinct endpoint consumers can read one map's output. Their point
+    // projection is not a second materialization, but the program, source
+    // member and captured lexical bindings must agree exactly.
+    if(prior&&!sameMapProgram(prior,target))return false;
+    if(!prior)batch.set(key,target);
+    return true;
+  };
+  const commitDemand=(batch:DemandBatch)=>{
+    for(const [key,target] of batch){
+      demanded.set(key,target);
+      const occurrence=target.occurrence;
+      const epoch=mapCaptureEpochs.get(JSON.stringify([occurrence.sourceStatementId,occurrence.instancePath,occurrence.runtimeGeneration??null]));
+      if(occurrence.runtimeGeneration!==undefined&&epoch!==undefined)demandedCaptureEpochs.set(key,epoch);
+    }
+  };
   for(const reader of input.geometryInputTargets??[]){
     for(const parameter of reader.parameters){
       const targets=Array.isArray(parameter.target)?parameter.target:[parameter.target] as GeometryInputTarget[];
       for(const target of targets){
+        const batch:DemandBatch=new Map();
         if(target.kind==="geometryValueMap"){
-          demanded.set(geometryValueOccurrenceKey(target.occurrence),target);continue;
+          if(!recordDemand(target,batch))return {status:"mismatch" as const};
+          commitDemand(batch);
+          continue;
         }
         if(target.kind!=="collectionIndex")continue;
-        const node=lookupNode(target.collectionValueId)??target.value;
-        if(!node)continue;
+        // Mirror the typed input selector: explicit inline node/members are
+        // authoritative; only an empty member list requests the scoped
+        // collection value snapshot. No same-sized collection fallback.
+        const node=target.value??(target.members.length===0?lookupNode(target.collectionValueId):undefined);
         const runtime=env(target.targetSourceOrder,new Map());
         const index=evaluateTypedExpression(target.index,runtime);
-        if(index.status!=="ok"||index.value.kind!=="number"||!Number.isSafeInteger(index.value.value))continue;
-        const member=resolveGeometryCollectionMemberForNode(node,index.value.value,order=>env(order,new Map()),
-          {resolveSourceCollectionNode:lookupNode});
-        if(member?.kind==="geometryValueMap")demanded.set(geometryValueOccurrenceKey(member.occurrence),member);
+        if(index.status!=="ok"||index.value.kind!=="number"||!Number.isSafeInteger(index.value.value)||index.value.value<0||
+          target.collectionLength!==null&&index.value.value>=target.collectionLength)continue;
+        let conflict=false;
+        const member=node?resolveGeometryCollectionMemberForNode(node,index.value.value,order=>env(order,new Map()),{
+          resolveSourceCollectionNode:lookupNode,
+          materializeGeometryValueMap:prior=>{
+            if(!recordDemand(prior,batch)){conflict=true;return undefined;}
+            return {kind:"geometryValue",occurrence:prior.occurrence,geometryType:prior.geometryType,
+              ...(prior.pointKey?{pointKey:prior.pointKey}:{})};
+          }
+        }):target.members[index.value.value];
+        if(conflict||member?.kind==="geometryValueMap"&&!recordDemand(member,batch))return {status:"mismatch" as const};
+        if(member?.kind==="geometryValueMap")commitDemand(batch);
       }
     }
   }
-  return {status:"matched" as const,maps,demanded,lookupNode,env};
+  return {status:"matched" as const,maps,demanded,demandedCaptureEpochs,lookupNode,env};
 };
