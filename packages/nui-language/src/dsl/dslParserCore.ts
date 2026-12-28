@@ -41,6 +41,7 @@ import {
   type DslCallParseResult,
   type DslCallStatement
 } from "./dslCallParser";
+import { parseSewingStatement, sewingPlacementError } from "./dslSewingParser";
 import { parseDslSettingsStatement, type DslSettingsParseResult, type DslSettingsStatement } from "./dslSettingsParser";
 import {
   parseDslTypedDeclarationStatement,
@@ -127,6 +128,7 @@ const nonElementKinds = new Set<DslStatement["kind"]>([
   "geometrySetApply",
   "extract",
   "layerDeclaration",
+  "sewing",
   "layout",
   "print",
   "svg",
@@ -976,6 +978,20 @@ const parseLine = (
   project: (span: DslSpan) => DslPhysicalSpan | null,
   stagedAuthoredEndpoint?: true,
 ): ParsedLine => {
+  const sewing = parseSewingStatement(logicalText, opensOnNextLine);
+  if (sewing) {
+    const diagnostics = sewing.diagnostics.map(item => ({
+      ...diagnostic(line, item.message, item.code, project(item.span) ?? undefined, item.presentation),
+      column: item.span.start + 1,
+    }));
+    const parsed = sewing.statement;
+    if (!parsed) return { diagnostics };
+    return {
+      statement: { ...baseFrom(parsed, line, endLine), kind: "sewing", operation: parsed.operation,
+        exported: parsed.exported, exportSpan: parsed.exportSpan, members: parsed.members },
+      diagnostics,
+    };
+  }
   if (/^stop(?:\s|$)/.test(logicalText)) {
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
   }
@@ -1231,12 +1247,13 @@ const parseLine = (
 
 type BlockFrame = {
   statementIndex: number;
-  kind: "group" | "namespace" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "recordDefinition" | "modifier" | "modifierProfile" | "example";
+  kind: "group" | "namespace" | "conditionalGroup" | "forGroup" | "assembly" | "bothSides" | "layout" | "moduleDefinition" | "recordDefinition" | "modifier" | "modifierProfile" | "example";
   branch: "then" | "else";
   line: number;
 };
 
 export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | null => {
+  if (statement.kind === "sewing" && (statement.operation === "assembly" || statement.operation === "bothSides")) return statement.operation;
   if (statement.kind === "example") return "example";
   if (statement.kind === "moduleDefinition") return "moduleDefinition";
   if (statement.kind === "recordDefinition") return "recordDefinition";
@@ -1289,6 +1306,8 @@ const applyBlockStructure = (
       return;
     }
     const top = stack.at(-1);
+    const placementError = sewingPlacementError(statement, top?.kind);
+    if (placementError) diagnostics.push(diagnostic(statement.line, placementError, "invalid-sewing-placement", statement.keywordPhysicalSpan ?? undefined));
     if (top?.kind === "recordDefinition") {
       if (statement.kind === "typedDeclaration" && statement.bindingKind === "const" && !statement.exported &&
         statement.valueType?.kind === "number" && statement.attrs.length === 0) {

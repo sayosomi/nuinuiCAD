@@ -44,7 +44,7 @@ type StatementSymbolRole = StructuralSymbolKind | "leaf" | "element" | "generate
 const statementSymbolRoles = {
   moduleExportBlock: "hidden", example: "example", namespace: "namespace",
   geometrySet: "leaf", geometrySetApply: "hidden", layerDeclaration: "hidden",
-  layout: "hidden", print: "hidden", svg: "hidden", import: "hidden",
+  sewing: "hidden", layout: "hidden", print: "hidden", svg: "hidden", import: "hidden",
   fileReExport: "hidden", moduleDefinition: "moduleDefinition",
   recordDefinition: "hidden", recordComputedField: "hidden",
   modifierDefinition: "modifierDefinition", modifierProfileBlock: "hidden",

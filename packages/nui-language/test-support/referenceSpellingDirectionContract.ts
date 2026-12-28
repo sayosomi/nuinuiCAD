@@ -1,5 +1,7 @@
 /** Independent direction/context contract snapshot. A witnessed context is not interchangeable with another owning the same role. Maintain explicitly alongside real fixture and scope changes. */
 export const expectedStructuredContexts = [
+  ["authored grammar","not-a-path","not-a-path",["statement.sewing.name","statement.sewing.panel-member"]],
+  ["sewing reference operands","gap","gap",["statement.sewing.sewing-argument"]],
   ["static Module label anchor","proved","shorten-only",["argument.text.label.anchor"]],
   ["static Module ordinary segment endpoints","proved","shorten-only",["argument.line.segment.end","argument.line.segment.start"]],
   ["saved static Module offset/polar from","proved","shorten-only",["argument.point.offset.from","argument.point.polar.from"]],

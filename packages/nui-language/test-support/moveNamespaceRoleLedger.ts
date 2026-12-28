@@ -34,7 +34,7 @@ export const statementMoveTargets = {
   recordDefinition: [noTarget,noTarget], recordComputedField: [noTarget,noTarget],
   layerDeclaration: [noTarget,noTarget], modifierDefinition: [noTarget,noTarget],
   modifierProfileBlock: [noTarget,noTarget], modifierProperty: [noTarget,noTarget],
-  layout: [noTarget,noTarget], place: [noTarget,noTarget], print: [noTarget,noTarget], svg: [noTarget,noTarget],
+  sewing: [noTarget,noTarget], layout: [noTarget,noTarget], place: [noTarget,noTarget], print: [noTarget,noTarget], svg: [noTarget,noTarget],
   extract: [noTarget,noTarget], transformation: [noTarget,noTarget], typedDeclaration: [noTarget,noTarget], next: [noTarget,noTarget]
 } satisfies Record<DslStatement["kind"],readonly [Disposition,Disposition]>;
 

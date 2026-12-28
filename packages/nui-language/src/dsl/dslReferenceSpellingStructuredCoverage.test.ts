@@ -209,6 +209,14 @@ it.each([
   expect(queryDslReferenceSpellingEdits(qualified.source,qualified.compiled,right).shorten).toEqual({from,to:from+long.length,expectedText:long,newText:short});
 });
 
+it("#3325 sewing operands do not yet offer path edits", () => {
+  const text = "nui 1\nline Base=segment(start:(0,0),end:(10,0))\npanel P(outline:[rim: ::Base])";
+  const {source,compiled} = compile(text);
+  const result = queryDslReferenceSpellingEdits(source, compiled, text.lastIndexOf("Base"));
+  expect(result.expand).toBeFalsy();
+  expect(result.shorten).toBeFalsy();
+});
+
 const structuredInventory=()=>authoredInventory().filter(row=>!/^(argument|builtin|generated|common|keyword)\./.test(row.id));
 const identityProjectionReason=(role:{id:string;shape:string})=>{
   if(role.shape==="metadata")return "physical span/parser metadata; no independent path";
@@ -219,7 +227,7 @@ const identityProjectionReason=(role:{id:string;shape:string})=>{
   return null;
 };
 const witnessIds=new Set([...witnesses.map(([id])=>"structured:"+id),
-  "structured:qualified-export","structured:selection","structured:instance-view","structured:root-recipe","registry:construction-builtin"]);
+  "structured:sewing-operand","structured:qualified-export","structured:selection","structured:instance-view","structured:root-recipe","registry:construction-builtin"]);
 const checkStructuredCoverage=(rows:readonly {id:string;shape:string}[],evidence:typeof structuredSpellingEvidence,proofs:ReadonlySet<string>)=>{
   const expected=structuredLedger.map(([id,shape])=>({id,shape}));
   const sort=(list:readonly {id:string;shape:string}[])=>[...list].sort((a,b)=>a.id.localeCompare(b.id));

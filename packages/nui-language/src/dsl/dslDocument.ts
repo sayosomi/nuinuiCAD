@@ -101,6 +101,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
 import { rootAuthoredScalarExpressionSites, isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import { analyzeSewingAssemblies, type SewingAssembly } from "./sewingAssembly";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { sourceDiagnosticGraphRootDiagnostics, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { sameDocumentSourceSnapshot } from "../document/multiDocumentPrimitives";
@@ -300,6 +301,8 @@ export type StatementMap = {
 };
 
 export type CompiledDslDocument = {
+  /** Resolved source topology. Geometry and physical values still require evaluation. */
+  sewingAssemblies?: readonly SewingAssembly[];
   /** Interpretation of this exact Source, even when semantic analysis is unavailable. */
   namespaceTransition?: true;
   /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
@@ -1231,7 +1234,12 @@ export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
 ): CompiledDslDocument => {
-  return compileDslDocumentInternal(source, options);
+  const compiled = compileDslDocumentInternal(source, options);
+  if (!compiled.document || !compiled.statements.some(s => s.kind === "sewing" && s.operation === "assembly")) return compiled;
+  const { assemblies, diagnostics } = analyzeSewingAssemblies(compiled);
+  return diagnostics.length
+    ? { ...compiled, document: null, statementMap: null, diagnostics: [...compiled.diagnostics, ...diagnostics] }
+    : { ...compiled, sewingAssemblies: assemblies };
 };
 
 /** All source edit/candidate consumers retain the originating interpretation. */
@@ -1782,6 +1790,7 @@ const compileDslDocumentCore = (
           statement.kind === "group" ||
           statement.kind === "moduleDefinition" ||
           statement.kind === "moduleInstance" ||
+          statement.kind === "sewing" ||
           statement.kind === "layout" ||
           statement.kind === "print" ||
           statement.kind === "svg" ||
@@ -1819,7 +1828,7 @@ const compileDslDocumentCore = (
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
-          statement.kind === "moduleExportBlock" || statement.kind === "next") && !stableStatementIdByIndex.has(statementIndex)) {
+          statement.kind === "sewing" || statement.kind === "moduleExportBlock" || statement.kind === "next") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if (statement.kind === "transformation" && !stableStatementIdByIndex.has(statementIndex)) {
@@ -1866,6 +1875,7 @@ const compileDslDocumentCore = (
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance" ||
     statement.kind === "transformation" ||
+    statement.kind === "sewing" ||
     statement.kind === "layout" ||
     statement.kind === "print" ||
     statement.kind === "svg" ||
