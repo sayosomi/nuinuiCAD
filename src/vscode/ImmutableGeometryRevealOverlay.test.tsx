@@ -52,3 +52,32 @@ it.each(cases)("uses independent name settings and current ordinary screen offse
   expect(name()).toHaveLength(0);
   expect(highlight()).not.toBeNull();
 });
+
+it("paints a cohort on one pointer-transparent surface with canonical label text and cached image",()=>{
+  const stroke=vi.fn(),drawImage=vi.fn();
+  const context=new Proxy({stroke,drawImage},{get:(target,key)=>key==="stroke"?target.stroke:key==="drawImage"?target.drawImage:()=>undefined,set:()=>true}) as unknown as CanvasRenderingContext2D;
+  vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue(context);
+  const asset=document.createElement("img");
+  const anchor={kind:"point" as const,elementId:"A",name:"A",x:12,y:34};
+  const bounds={minX:12,minY:24,maxX:22,maxY:34};
+  const text={kind:"text" as const,elementId:"label",name:"Label",text:"First\nSecond",anchor,fontSize:5,angleDeg:30};
+  const image={kind:"image" as const,elementId:"image",name:"Image",sourcePath:"sample.png",origin:anchor,
+    scale:1,sourceDpi:96,targetPixelsPerMm:1,naturalWidthPx:10,naturalHeightPx:10,widthMm:10,heightMm:10,angleDeg:0,mirrorX:false};
+  const shape={kind:"cohort" as const,shapes:[
+    cases[0]!.shape,cases[1]!.shape,
+    {kind:"text" as const,text,bounds,displayName:"Label"},
+    {kind:"image" as const,image,asset,bounds,displayName:"Image"}
+  ]};
+  const view=render(<ImmutableGeometryRevealOverlay {...{shape,size,viewport,theme}} showPointNames showGeometryNames labelFontFamily="Test Face"/>);
+  expect(view.container.querySelectorAll("canvas")).toHaveLength(1);
+  expect(view.container.querySelector("canvas")?.getAttribute("data-layer-only-reveal-count")).toBe("4");
+  expect(view.container.querySelectorAll("[data-immutable-geometry-reveal-name]")).toHaveLength(4);
+  expect([...view.container.querySelectorAll("tspan")].map(el=>el.textContent)).toEqual(["First","Second"]);
+  expect(view.container.querySelector("text[font-family='Test Face']")?.getAttribute("pointer-events")).toBe("none");
+  expect(drawImage).toHaveBeenCalledWith(asset,0,0,10,10);
+  expect(stroke).toHaveBeenCalledTimes(4);
+  expect(view.container.querySelector("canvas")?.style.pointerEvents).toBe("none");
+  view.rerender(<ImmutableGeometryRevealOverlay {...{shape,size,viewport,theme}} showPointNames={false} showGeometryNames={false} labelFontReady={false}/>);
+  expect(view.container.querySelectorAll("tspan")).toHaveLength(0);
+  expect(view.container.querySelectorAll("[data-immutable-geometry-reveal-name]")).toHaveLength(0);
+});

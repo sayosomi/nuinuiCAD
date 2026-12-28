@@ -1,4 +1,4 @@
-import { compileDslDocument, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { compileDslDocument, emptyExtractRightDiagnosticSourceFor, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { buildMultiDocumentImportGraph, type MultiDocumentDeclarationContributor, type MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import { isEmptyExtractRightBoundary } from "../../src/vscode/referencePickExtractProjectionProof";
 import { proveTerminalTangentLineHole } from "../../src/vscode/referencePickTerminalGeometryHole";
@@ -65,7 +65,11 @@ export const buildTemporaryExtractReferencePickGraph = async ({
   });
   const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset,
     semantic: { compiled, sourceRevision: source.sourceRevision } });
-  if (!target || !isEmptyExtractRightBoundary(compiled, target)) return null;
+  if (!target || !isEmptyExtractRightBoundary(compiled, target) ||
+      !artifact.parsed.diagnostics.some(diagnostic=>{
+        const blank=emptyExtractRightDiagnosticSourceFor(artifact.parsed,diagnostic);
+        return blank?.headIndex===target.sourceAnchor.statementIndex&&blank.slot.range.from===target.range.from;
+      })) return null;
   const rebuild = savedReferencePickGraphRebuilder(originalGraph, declarationContributors, stagedRootScalarReferenceRoles);
   if (!rebuild) return null;
   const complete = (replacement: string) => rebuild(source.normalizedSource.slice(0, target.range.from) +

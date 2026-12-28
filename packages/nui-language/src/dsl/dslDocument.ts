@@ -1,4 +1,5 @@
 import {projectSelectedRecordIterationSource,type RecordIterationAuthoredArray} from "../scalars/selectedRecordIterationSource";
+import { emptyExtractRightDiagnosticSourceFor } from "./dslGeneratedReferenceSource";
 import { hasGeometryBuiltinCall } from "../scalars/builtinGeometryArgumentResolution";
 import { optionalMatchProjectionBinderId } from "../scalars/optionalMatchBinder";
 import { projectGeometryCollectionAliases, attachGeometryCollectionLeafAuthority, collectGeometryRecordFieldViews } from "./geometryCollectionAliasProjection";
@@ -1419,7 +1420,8 @@ const compileDslDocumentCore = (
     return undefined;
   };
   if(!wholeDocumentMeasurement&&!parameterGraphDraft){const draft=legacyScalarDraft();if(draft)return draft;}
-  const extractHeadMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? (() => {
+  const extractHeadMarkers = (normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ||
+    authored.diagnostics.some(diagnostic=>diagnostic.code==="extract-point-boundary-required")) ? (() => {
     // The draft projection keeps the Extract head and its original ordinals.
     // An omitted generated interval no longer owns a runtime input or
     // diagnostic in that execution-only projection. The authored parse
@@ -1500,11 +1502,16 @@ const compileDslDocumentCore = (
               })
             } : statement)
         } : authored;
-        const privateBindingAuthored=numericVacancyOwners.size?{...bindingAuthored,diagnostics:bindingAuthored.diagnostics.filter(diagnostic=>
-          ![...numericVacancyOwners].some(index=>targets.get(index)?.some(slot=>slot.numericVacancy&&
+        const blankExtractDiagnostic = (diagnostic: DslDiagnostic) => {
+          const blank = emptyExtractRightDiagnosticSourceFor(authored, diagnostic);
+          return !!blank && !!targets.get(blank.headIndex)?.some(slot=>unassignedSlotBlankDiagnosticMatches(authored,blank.headIndex,slot,diagnostic));
+        };
+        const hasBlankExtract = bindingAuthored.diagnostics.some(blankExtractDiagnostic);
+        const privateBindingAuthored=numericVacancyOwners.size||hasBlankExtract?{...bindingAuthored,diagnostics:bindingAuthored.diagnostics.filter(diagnostic=>
+          !blankExtractDiagnostic(diagnostic)&&![...numericVacancyOwners].some(index=>targets.get(index)?.some(slot=>slot.numericVacancy&&
             numericVacancyDiagnosticSourceFor(authored,index,diagnostic)?.range.from===slot.range.from)))}:bindingAuthored;
         const base = compileDslDocumentInternal(normalized, { ...options, preparsed: privateBindingAuthored,
-          ...(numericVacancyOwners.size?{assignedStatementIds:root.statementIdByStatementIndex}:{}),
+          ...(numericVacancyOwners.size||hasBlankExtract?{assignedStatementIds:root.statementIdByStatementIndex}:{}),
           ...(wholeDocumentMeasurement||parameterGraphDraft?{skipScalarGeometryUnassignedDraft:true as const}:{}) }, true);
         // Projection omits the unfinished owner. Do not thereby hide a
         // second error authored in one of its already-filled arguments.
