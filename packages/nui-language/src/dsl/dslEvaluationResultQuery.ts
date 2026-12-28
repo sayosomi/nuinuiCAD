@@ -5116,7 +5116,8 @@ const proveGeneratedMaterializedSource = (compiled:CompiledDslDocument, template
   const authoredTarget=compiled.geometryInputTargetsByElementId?.get(template.id)?.get("source");
   // This is exactly the existing evaluation-options merge precedence, but
   // for the one current selected slot rather than a second document map.
-  const runtimeTarget=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(template.id)?.get("source")??authoredTarget;
+  const runtimeSlots=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(template.id);
+  const runtimeTarget=runtimeSlots?.has("source")?runtimeSlots.get("source"):authoredTarget;
   if(!authoredTarget||typeof authoredTarget!=="object"||!("kind" in authoredTarget)||!runtimeTarget||typeof runtimeTarget!=="object"||!("kind" in runtimeTarget)||
       !("sourceText" in authoredTarget)||authoredTarget.sourceText!==attr.value||
       ("sourceText" in runtimeTarget&&runtimeTarget.sourceText!==undefined&&runtimeTarget.sourceText!==attr.value))return null;

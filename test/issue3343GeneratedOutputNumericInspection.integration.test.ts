@@ -784,3 +784,35 @@ it("#3343 materialized retains nonfinal, dynamic and unsupported source guards a
     }
   }finally{await rust.dispose();}
 });
+
+it("#3343 materialized runtime source override is absent-only fallback, never null/undefined",async()=>{
+  const rust=nativeClient();
+  try{
+    const lines=fixture("A[1]#length + 500","path A=from(source:X)",undefined,["const X:path=segment(start:(1,2),end:(7,10))"]);
+    const doc=compile(lines),line=lines.findIndex(text=>text.startsWith("layout L")),caret=locate(lines,"length",line),target=selected(doc,lines,"length",line);
+    const node=target.authored.node;
+    if(node.kind!=="geometryProperty"||!node.forGroupOccurrenceTemplateElementId)throw Error("missing materialized template");
+    const id=node.forGroupOccurrenceTemplateElementId,runtime=doc.moduleGeometryRuntime!,slots=runtime.geometryInputTargetsByRuntimeElementId;
+    const mutable=slots as Map<string,ReadonlyMap<string,unknown>>,original=mutable.get(id)!;
+    expect(original.has("source")).toBe(true);
+    const authored=doc.geometryInputTargetsByElementId!.get(id)!.get("source");
+    for(const evaluation of await engines(doc,rust)){
+      const captured=output.evaluateOutputNumericInspection(doc,target,evaluation);
+      expect(readDslScalarInspectionRows(doc,target,captured)?.[0]?.value.value).toBe(10);
+      try{
+        for(const malformed of [null,undefined]){
+          const present=new Map(original);present.set("source",malformed);mutable.set(id,present);
+          const merged=buildEvaluationOptions({compiledDocument:doc}).geometryInputTargetsByElementId?.get(id);
+          expect(merged?.has("source")).toBe(true);expect(merged?.get("source")).toBe(malformed);
+          expect(queryDslOutputNumericEvaluationResult(doc,caret)).toBeNull();
+          expect(output.evaluateOutputNumericInspection(doc,target,evaluation)).toBeUndefined();
+          expect(readDslScalarInspectionRows(doc,target,captured)).toBeNull();
+        }
+        const absent=new Map(original);absent.delete("source");mutable.set(id,absent);
+        expect(buildEvaluationOptions({compiledDocument:doc}).geometryInputTargetsByElementId?.get(id)?.get("source")).toBe(authored);
+        const fallback=selected(doc,lines,"length",line);
+        expect(readDslScalarInspectionRows(doc,fallback,output.evaluateOutputNumericInspection(doc,fallback,evaluation))?.[0]?.value.value).toBe(10);
+      }finally{mutable.set(id,original);}
+    }
+  }finally{await rust.dispose();}
+});
