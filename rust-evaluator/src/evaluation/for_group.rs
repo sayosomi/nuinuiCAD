@@ -21,6 +21,7 @@ pub(crate) struct PreparedForGroupIterations {
     pub(crate) member_reads: Vec<usize>,
     pub(crate) iteration_value_overrides: Vec<Option<ScalarEvaluation>>,
     pub(crate) geometry_members: PreparedGeometryMembers,
+    pub(crate) selected_record_source: Option<super::scalars::CollectionCarrySnapshot>,
 }
 
 pub(crate) enum PreparedGeometryMembers {
@@ -117,6 +118,7 @@ pub(crate) fn prepare_for_group_iterations(
     if !has_collection_metadata {
         return prepare_for_group_range(element, local_variables, state).map(
             |(range_bounds, iteration_values)| PreparedForGroupIterations {
+                selected_record_source: None,
                 member_reads: range_read
                     .map_or_else(Vec::new, |frame| vec![frame; iteration_values.len()]),
                 range_bounds: Some(range_bounds),
@@ -179,6 +181,7 @@ pub(crate) fn prepare_for_group_iterations(
             .collect::<Vec<_>>();
         let length = geometry_members.len();
         return Ok(PreparedForGroupIterations {
+            selected_record_source: None,
             member_reads: vec![],
             range_bounds: None,
             iteration_values: (0..length).map(|index| index as f64).collect(),
@@ -190,9 +193,27 @@ pub(crate) fn prepare_for_group_iterations(
         push_collection_iteration_source_error(element, source_id, source_name, state);
         return Err(ScopedCountReceipt::Failed);
     };
-    let Some(length) =
+    let selected_leaves = element
+        .pointer("/recordIterationFrame/selectedLeaves")
+        .and_then(Value::as_array);
+    let selected_record_source = selected_leaves.and_then(|_| {
+        resolver.select_record_iteration_source(collection_value_id, state, &HashMap::new())
+    });
+    let length = if let Some(leaves) = selected_leaves {
+        selected_record_source
+            .as_ref()
+            .and_then(|selected| {
+                leaves.iter().find(|leaf| {
+                    leaf.get("literalValueId").and_then(Value::as_str)
+                        == Some(selected.value_id.as_str())
+                })
+            })
+            .and_then(|leaf| leaf.get("memberValueIds").and_then(Value::as_array))
+            .map(|members| members.len() as f64)
+    } else {
         resolver.resolve_collection_length(collection_value_id, state, &mut HashSet::new())
-    else {
+    };
+    let Some(length) = length else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
         return Err(ScopedCountReceipt::Failed);
     };
@@ -231,6 +252,7 @@ pub(crate) fn prepare_for_group_iterations(
             })
             .collect();
         return Ok(PreparedForGroupIterations {
+            selected_record_source,
             range_bounds: None,
             iteration_values,
             member_reads,
@@ -271,6 +293,7 @@ pub(crate) fn prepare_for_group_iterations(
             .collect()
     };
     Ok(PreparedForGroupIterations {
+        selected_record_source,
         range_bounds: None,
         member_reads,
         geometry_members: PreparedGeometryMembers::Ordinary(geometry_members),
@@ -477,6 +500,23 @@ impl<'a> IterationScalarBindingResolver<'a> {
 }
 
 impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
+    fn select_record_iteration_source(
+        &self,
+        id: &str,
+        state: &EvaluationState,
+        bindings: &HashMap<String, ScalarEvaluation>,
+    ) -> Option<super::scalars::CollectionCarrySnapshot> {
+        let mut locals = self.typed_values.clone();
+        for (id, value) in &self.values {
+            locals.entry(id.clone()).or_insert(ScalarEvaluation::Ok {
+                r#type: ScalarType::Number,
+                value: ScalarValue::Number(*value),
+            });
+        }
+        locals.extend(bindings.clone());
+        self.base.select_record_iteration_source(id, state, &locals)
+    }
+
     fn defer_geometry_materialization(
         &self,
         demand: super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand,

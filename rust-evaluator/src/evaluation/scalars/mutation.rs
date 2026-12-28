@@ -117,7 +117,7 @@ struct RetainedOrderedEvent {
     geometry_ids: HashMap<String, String>,
     geometry_binders: HashMap<String, crate::evaluation::types::GeometryInputTarget>,
     none_binders: HashSet<String>,
-    record_aliases: HashMap<String, String>,
+    record_aliases: HashMap<String, CollectionCarrySnapshot>,
     geometry_carries: HashMap<crate::evaluation::types::GeometryValueOccurrence, Option<Value>>,
     geometry_collections:
         HashMap<String, Option<Arc<crate::evaluation::types::GeometryInputCollectionNode>>>,
@@ -155,7 +155,7 @@ pub(crate) struct ScalarMutationResolver<'a> {
     loop_conditional_results: Vec<HashMap<String, Option<String>>>,
     frames: Vec<ScopeFrame>,
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
-    active_whole_record_iteration_aliases: HashMap<String, String>,
+    active_whole_record_iteration_aliases: HashMap<String, CollectionCarrySnapshot>,
     active_frame_geometry_ids: HashMap<String, String>,
     retained_admission_path: Vec<crate::evaluation::types::ForGroupGeneratedOccurrenceStep>,
     retained_ordered_events: Vec<RetainedOrderedEvent>,
@@ -973,17 +973,44 @@ impl<'a> ScalarMutationResolver<'a> {
             .cloned()
     }
 
+    #[cfg(test)]
     pub(crate) fn set_whole_record_iteration(
         &mut self,
         alias: &super::mutation_payload::ValidatedWholeRecordIteration,
         index: usize,
         count: usize,
     ) {
+        self.set_selected_record_iteration(alias, index, count, None);
+    }
+
+    pub(crate) fn set_selected_record_iteration(
+        &mut self,
+        alias: &super::mutation_payload::ValidatedWholeRecordIteration,
+        index: usize,
+        count: usize,
+        selected: Option<&CollectionCarrySnapshot>,
+    ) {
         self.retire_whole_record_iteration(alias);
-        if alias.member_value_ids.len() == count {
-            if let Some(member) = alias.member_value_ids.get(index) {
+        let ids = if let Some(snapshot) = selected {
+            alias.selected_leaves.get(&snapshot.value_id)
+        } else if alias.selected_leaves.is_empty() {
+            Some(&alias.member_value_ids)
+        } else {
+            None
+        };
+        if let Some(ids) = ids.filter(|ids| ids.len() == count) {
+            if let Some(member) = ids.get(index) {
+                let mut snapshot = selected
+                    .cloned()
+                    .unwrap_or_else(|| CollectionCarrySnapshot {
+                        value_id: String::new(),
+                        local_bindings: HashMap::new(),
+                        collection_carry_snapshots: None,
+                        error: None,
+                    });
+                snapshot.value_id = member.clone();
                 self.active_whole_record_iteration_aliases
-                    .insert(alias.alias_value_id.clone(), member.clone());
+                    .insert(alias.alias_value_id.clone(), snapshot);
             }
         }
     }
@@ -1002,14 +1029,15 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> CollectionCarrySnapshot {
-        let value_id = if inherited_snapshots.is_none() {
-            self.active_whole_record_iteration_aliases
-                .get(value_id)
-                .map_or(value_id, String::as_str)
+        let record = if inherited_snapshots.is_none() {
+            self.active_whole_record_iteration_aliases.get(value_id)
         } else {
-            value_id
+            None
         };
-        let snapshot = match inherited_snapshots {
+        let value_id = record.map_or(value_id, |record| record.value_id.as_str());
+        let snapshot = match inherited_snapshots
+            .or_else(|| record.and_then(|r| r.collection_carry_snapshots.as_ref()))
+        {
             Some(redirects) => Self::resolve_collection_carry_snapshot_from(value_id, redirects),
             None => self.resolve_collection_carry_snapshot(value_id),
         };
@@ -1018,6 +1046,9 @@ impl<'a> ScalarMutationResolver<'a> {
         // as well as when traversing an inherited collection generation.
         // Stable body binding IDs may already name the consuming iteration;
         // they must not overwrite the values captured by the previous one.
+        if let Some(record) = record {
+            merged.extend(record.local_bindings.clone());
+        }
         merged.extend(snapshot.local_bindings);
         CollectionCarrySnapshot {
             value_id: snapshot.value_id,
@@ -1464,6 +1495,19 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> ScalarEvaluation {
+        if let Some(binder) = projection.selected_binder_value_id.as_ref() {
+            // The selected member already owns the branch's captured scalar
+            // bindings; read singleton ordinal zero, never reselect the array.
+            return self.resolve_record_field_with_bindings(
+                binder,
+                0.0,
+                field,
+                state,
+                &mut HashSet::new(),
+                local_bindings,
+                None,
+            );
+        }
         let Some(ids) = &projection.optional_member_value_ids else {
             return self.resolve_record_field_with_bindings(
                 &projection.source_value_id,
@@ -2463,6 +2507,135 @@ impl<'a> ScalarMutationResolver<'a> {
         .flatten()
     }
 
+    fn select_record_iteration_source_with_bindings(
+        &self,
+        id: &str,
+        state: &EvaluationState,
+        bindings: &HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<CollectionCarrySnapshot> {
+        // None is a genuine absent collection, whereas an error or missing
+        // source cannot select the coalesce fallback.
+        fn visit(
+            resolver: &ScalarMutationResolver<'_>,
+            id: &str,
+            state: &EvaluationState,
+            bindings: &HashMap<BindingId, ScalarEvaluation>,
+            snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
+            seen: &mut HashSet<String>,
+        ) -> Option<(bool, CollectionCarrySnapshot)> {
+            state.actual_reads.read("binding", id);
+            let context = resolver.collection_carry_context(id, bindings, snapshots);
+            if context.error.is_some() {
+                return None;
+            }
+            let key = ScalarMutationResolver::collection_traversal_key(
+                &context.value_id,
+                context.collection_carry_snapshots.as_ref(),
+            );
+            if !seen.insert(key.clone()) {
+                return None;
+            }
+            let result = (|| {
+                let node = resolver
+                    .program
+                    .collection_values
+                    .iter()
+                    .find(|node| node.value_id == context.value_id)?;
+                let locals = &context.local_bindings;
+                let inherited = context.collection_carry_snapshots.as_ref();
+                let evaluate = |expr, order| {
+                    evaluate_typed_expression(
+                        expr,
+                        &MutationEnvironment {
+                            resolver,
+                            state,
+                            source_order: order,
+                            local_binding_id: None,
+                            local_binding: None,
+                            local_bindings: Some(locals),
+                            record_map_context: None,
+                            collection_carry_snapshots: inherited,
+                            collection_traversal_seen: None,
+                        },
+                    )
+                };
+                match &node.value {
+                    ValidatedScalarProgramCollectionValue::Literal(_) => {
+                        Some((true, context.clone()))
+                    }
+                    ValidatedScalarProgramCollectionValue::None => Some((false, context.clone())),
+                    ValidatedScalarProgramCollectionValue::Alias(target) => {
+                        visit(resolver, target, state, locals, inherited, seen)
+                    }
+                    ValidatedScalarProgramCollectionValue::If {
+                        condition,
+                        then_value_id,
+                        else_value_id,
+                        source_order,
+                    } => {
+                        if let ScalarEvaluation::Ok {
+                            r#type: ScalarType::Boolean,
+                            value: ScalarValue::Boolean(branch),
+                        } = evaluate(condition, *source_order)
+                        {
+                            visit(
+                                resolver,
+                                if branch { then_value_id } else { else_value_id },
+                                state,
+                                locals,
+                                inherited,
+                                seen,
+                            )
+                        } else {
+                            None
+                        }
+                    }
+                    ValidatedScalarProgramCollectionValue::Match {
+                        scrutinee,
+                        arms,
+                        source_order,
+                    } => {
+                        let selected = select_collection_match_arm(
+                            scrutinee,
+                            evaluate(scrutinee, *source_order),
+                            arms,
+                        )
+                        .ok()?;
+                        let mut captured = locals.clone();
+                        if let Some((id, value)) = selected.local_binding {
+                            captured.insert(id, value);
+                        }
+                        visit(
+                            resolver,
+                            &selected.arm.value_id,
+                            state,
+                            &captured,
+                            inherited,
+                            seen,
+                        )
+                    }
+                    ValidatedScalarProgramCollectionValue::Coalesce {
+                        left_value_id,
+                        right_value_id,
+                        ..
+                    } => {
+                        let left = visit(resolver, left_value_id, state, locals, inherited, seen)?;
+                        if left.0 {
+                            Some(left)
+                        } else {
+                            visit(resolver, right_value_id, state, locals, inherited, seen)
+                        }
+                    }
+                    _ => None,
+                }
+            })();
+            seen.remove(&key);
+            result
+        }
+        let (present, selected) = visit(self, id, state, bindings, None, &mut HashSet::new())?;
+        present.then_some(selected)
+    }
+
     fn resolve_collection_length_with_bindings(
         &self,
         collection_value_id: &str,
@@ -3299,6 +3472,15 @@ impl ScalarDocumentBindingResolver for SelectedStaticExportResolver<'_, '_> {
     }
 }
 impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
+    fn select_record_iteration_source(
+        &self,
+        id: &str,
+        state: &EvaluationState,
+        bindings: &HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<CollectionCarrySnapshot> {
+        self.select_record_iteration_source_with_bindings(id, state, bindings)
+    }
+
     fn selected_static_export_resolver<'a>(
         &'a self,
         bindings: &'a HashMap<BindingId, ScalarEvaluation>,
