@@ -237,3 +237,11 @@ it("#3203 identical saved type text and same ordinal remain distinct",async()=>{
  await rename(texts,left,left);
  await rename(texts,right,right);
 },30000);
+
+for(const present of [true,false])for(const scope of ["local","saved"] as const)it(`#3203 rejected optional array ${scope} present=${present}`,async()=>{
+ const lib=["nui 1","record Pack(xs:number[],other:number=5)","export module Factory(){",`const P:Pack?=${present?"Pack(xs:[7,8])":"none"}`,"export {Public:P}","}"].join("\n");
+ const root=(scope==="local"?[lib,"instance A=Factory()"]:["nui 1",'import "./lib.nui" as lib',"instance A=lib::Factory()"]).concat(["point Marker=coordinate(x:A.Public?.xs[1] ?? 0,y:0)"]).join("\n");
+ const owner=scope==="local"?"root.nui":"lib.nui";
+ const edits=[occurrence(owner,scope==="local"?root:lib,"Pack(xs:number","xs","Values"),occurrence("root.nui",root,"Public?.xs","xs","Values")];
+ await rename(scope==="local"?{"root.nui":root}:{"root.nui":root,"lib.nui":lib},edits,[],"other",undefined,true,{file:"root.nui",code:"numeric-binding-unresolved"});
+},30000);
