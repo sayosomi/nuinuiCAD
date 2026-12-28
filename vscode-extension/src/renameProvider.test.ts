@@ -715,17 +715,34 @@ describe("VS Code native nui rename provider", () => {
       "}"
     ].join("\n");
     const { document: iterationDocument, provider: iterationProvider } = providerFor(iterationSource);
-    expect(() => prepareAt(
-      iterationProvider,
-      iterationDocument,
-      positionAtText(iterationDocument, iterationSource, "i in")
-    )).toThrow("Rename is not available at this position.");
-    expect(() => editsAt(
-      iterationProvider,
-      iterationDocument,
-      positionAtText(iterationDocument, iterationSource, "i in"),
-      "j"
-    )).toThrow("Rename could not be applied.");
+    // #2163 makes even an unused statement-for binder an authored rename
+    // target. No other Source token may change.
+    const iterationPosition = positionAtText(iterationDocument, iterationSource, "i in");
+    const iterationRange = new vscode.Range(iterationPosition, new vscode.Position(iterationPosition.line, iterationPosition.character + 1));
+    expect(prepareAt(iterationProvider, iterationDocument, iterationPosition)).toEqual({
+      placeholder: "i", range: iterationRange
+    });
+    const iterationEdit = editsAt(iterationProvider, iterationDocument, iterationPosition, "j");
+    expect(iterationEdit?.edits).toHaveLength(1);
+    expect(iterationEdit?.edits[0]).toMatchObject({ range: iterationRange, newText: "j" });
+    expect(applyWorkspaceEdits(iterationSource, iterationDocument, iterationEdit!.edits)).toBe(iterationSource.replace("for i in", "for j in"));
+    const literalPosition = positionAtText(iterationDocument, iterationSource, "x: 0", "x: ".length);
+    expect(() => prepareAt(iterationProvider, iterationDocument, literalPosition)).toThrow("Rename is not available at this position.");
+    expect(() => editsAt(iterationProvider, iterationDocument, literalPosition, "j")).toThrow("Rename could not be applied.");
+  });
+
+  it("#2163 registered rename follows the exact binder from .loop, preserving an independent sibling", () => {
+    const source = ["nui 1", "for i in range(min:0,max:1,step:1) {", "  for j in range(min:0,max:1,step:1) {",
+      "    point Mark=coordinate(x:i,y:j)", "  }", "}", "for i in range(min:0,max:1,step:1) {",
+      "  point Other=coordinate(x:i,y:0)", "}", "const V:number=Mark[1].loop.i", "const W:number=Other[1].loop.i"].join("\n");
+    const { document, provider } = providerFor(source, documentFor(source), true);
+    const target = positionAtText(document, source, "Mark[1].loop.i", "Mark[1].loop.".length);
+    expect(prepareAt(provider, document, target)).toEqual({ placeholder: "i", range: new vscode.Range(target,new vscode.Position(target.line,target.character+1)) });
+    const edits = editsAt(provider, document, target, "outer");
+    expect(edits?.edits).toHaveLength(3);
+    expect(applyWorkspaceEdits(source,document,edits!.edits)).toBe(source
+      .replace("for i in","for outer in").replace("x:i,y:j","x:outer,y:j").replace("Mark[1].loop.i","Mark[1].loop.outer"));
+    expect(() => editsAt(provider,document,target,"j")).toThrow("Rename would change the reference resolved by 'j'.");
   });
 
   describe("#2329 ordinary typed binding rename", () => {
