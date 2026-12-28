@@ -5830,13 +5830,13 @@ export const activate = (
                     ? result.generatedEligibility?.get(identity.runtimeElementId)?.templateElementId === templateId
                     : native?.generatedElementId === identity.runtimeElementId &&
                       native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId));
+              const publicExampleLeaves = !forBatch && exactModuleCopyOwner && !templateId
+                ? canvasExampleTailPublicCopyLeaves(compiled, geometry, identity.runtimeElementId) : [];
+              if (publicExampleLeaves.length) return { identity, leaves: publicExampleLeaves, displayName, unsupported: false, privateModule: false };
               if (exactModuleCopyOwner) {
                 privateModule = isPrivateModuleReferenceOrigin(originId, compiled) &&
                   (forBatch || !!templateId || !exampleTransformCopyReference(compiled, originId));
               }
-              const publicExampleLeaves = !forBatch && exactModuleCopyOwner && !templateId
-                ? canvasExampleTailPublicCopyLeaves(compiled, geometry, identity.runtimeElementId) : [];
-              if (publicExampleLeaves.length) return { identity, leaves: publicExampleLeaves, displayName, unsupported: false, privateModule: false };
               const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
                 ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
               if (definitionLeaf) {
@@ -7094,6 +7094,11 @@ export const activate = (
       }
       const observation = ordinaryDefinitionObservation(session);
       const selected = observation?.nativeSelection;
+      const graphPublication = currentCanvasGraphRuntimePublicationFor(session.document);
+      const readOnlyPublicMemberId = selected?.containsReadOnlyOrdinary && selected.readOnlyPublicSnapshot &&
+        selected.count===1 && observation?.selectedElementIds.length===1 &&
+        graphPublication?.canvasRuntime?.modulePresentation.nestedPublicSnapshotIds?.includes(observation.selectedElementIds[0]!)
+        ? observation.selectedElementIds[0] : undefined;
       const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
       if (!session.webviewReady || !isOpenDocument(session.document) ||
           sessions.get(session.documentUri, "canvas") !== session ||
@@ -7101,7 +7106,7 @@ export const activate = (
           canvasCommitsInFlight.has(session) || observation?.documentVersion !== session.document.version || !incarnationId ||
           !observation.isCurrent || observation.isStale || observation.previewActive ||
           !selected || !Number.isSafeInteger(selected.generation) || selected.count < 1 ||
-          selected.containsGenerated || selected.containsReadOnlyOrdinary ||
+          selected.containsGenerated || (selected.containsReadOnlyOrdinary&&!readOnlyPublicMemberId) ||
           selected.count !== observation.selectedElementIds.length) {
         void vscode.window.showErrorMessage(canvasPresentationTextFor(
           "canvas.snapshotSelectionRequired", extensionDisplayLanguage()
@@ -7116,7 +7121,6 @@ export const activate = (
       const expectedVersion = document.version;
       const exactSource = document.getText();
       const requestId = ++nextSnapshotSaveRequest;
-      const graphPublication = currentCanvasGraphRuntimePublicationFor(document);
       const expectedGraph = graphPublication ? {
         rootDocumentId: graphPublication.graph.rootDocumentId, graphRevision: graphPublication.graph.revision
       } : undefined;
@@ -7141,7 +7145,11 @@ export const activate = (
               live.evaluationRequestRevision === observation.evaluationRequestRevision &&
               live.nativeSelection?.generation === plan.selectionGeneration &&
               live.nativeSelection.count === selected.count && !live.nativeSelection.containsGenerated &&
-              !live.nativeSelection.containsReadOnlyOrdinary && sameSelectionIds(live.selectedElementIds);
+              (readOnlyPublicMemberId
+                ? live.nativeSelection.containsReadOnlyOrdinary===true&&live.nativeSelection.readOnlyPublicSnapshot===true&&
+                  live.nativeSelection.count===1&&live.selectedElementIds[0]===readOnlyPublicMemberId
+                : !live.nativeSelection.containsReadOnlyOrdinary) &&
+              sameSelectionIds(live.selectedElementIds);
           };
           if (plan.documentVersion !== expectedVersion || plan.hostDocumentUri !== session.hostDocumentUri ||
               plan.incarnationId !== incarnationId || !Number.isSafeInteger(plan.selectionGeneration) ||
@@ -7208,7 +7216,8 @@ export const activate = (
         snapshotSelection: {
           incarnationId, generation: selected.generation,
           compiledDocumentRevision: observation.compiledDocumentRevision,
-          evaluationRequestRevision: observation.evaluationRequestRevision
+          evaluationRequestRevision: observation.evaluationRequestRevision,
+          ...(readOnlyPublicMemberId?{readOnlyPublicMemberId}:{})
         }
       } satisfies ExtensionToVscodeMessage;
       try {
@@ -7238,7 +7247,7 @@ export const activate = (
     const documentUri = captured["nuinuiCAD.canvasSnapshotDocument"];
     const incarnationId = captured["nuinuiCAD.canvasSnapshotIncarnation"];
     if (captured.webview !== nuiCanvasViewType || captured.webviewSection !== "element" ||
-        captured["nuinuiCAD.canvasSnapshotReady"] !== true ||
+        (captured["nuinuiCAD.canvasSnapshotReady"] !== true && captured["nuinuiCAD.canvasPublicSnapshotReady"]!==true) ||
         typeof documentUri !== "string" || !documentUri || typeof incarnationId !== "string" || !incarnationId) return null;
     const matching = sessions.valuesForSurface("canvas").filter(candidate =>
       candidate.panel.visible && candidate.hostDocumentUri === documentUri &&

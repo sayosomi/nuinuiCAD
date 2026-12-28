@@ -2943,8 +2943,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         // The native menu can open before VS Code publishes the active tab. Carry
         // only the already presented selection, never the active tab or a copy proof.
         const evaluationRequestRevision = canvasPresentation.renderEvaluationState?.evaluationRequestRevision;
+        const readOnlyPublicSnapshot=currentSelection.selectionSubject.kind==="elements"&&
+          currentSelection.selectedElementIds.length===1&&canvasSelectionContainsReadOnly(currentSelection)&&
+          multiDocumentRuntimePresentation?.nestedPublicSnapshotIds?.has(currentSelection.selectedElementIds[0]!);
         const snapshot = selectionPriorityEligible && currentPresentationIsActionable &&
-          hasCurrentActionableSelection && !containsMirrorPreview && !canvasSelectionContainsReadOnly(currentSelection) &&
+          hasCurrentActionableSelection && !containsMirrorPreview && (!canvasSelectionContainsReadOnly(currentSelection)||readOnlyPublicSnapshot) &&
           evaluationRequestRevision !== undefined && documentVersion !== null &&
           currentSelectionGeneration && hostRootDocumentId && surfaceFeedbackIncarnationId
           ? {
@@ -2953,6 +2956,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
               incarnationId: surfaceFeedbackIncarnationId,
               generation: currentSelectionGeneration(),
               selectionCount:currentSelection.selectedElementIds.length,
+              ...(readOnlyPublicSnapshot?{readOnlyPublic:true as const}:{}),
               compiledDocumentRevision: presentationCompiledDocumentRevision,
               evaluationRequestRevision
             }

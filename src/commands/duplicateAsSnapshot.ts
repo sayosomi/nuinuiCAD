@@ -303,7 +303,13 @@ const reportFailure = (failure: DuplicateAsSnapshotFailure) => {
 };
 
 const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResult | boolean => {
-  if (refuseCanvasSelectionMutation()) return false;
+  const readOnlyPublicAllowed=()=> {
+    const ui=useCadUiStore.getState(), id=context?.duplicateSnapshotReadOnlyPublicMemberId;
+    return Boolean(id&&context?.duplicateSnapshotGraphAuthority&&context.duplicateSnapshotAuthorityIsCurrent?.()&&
+      ui.selectionSubject.kind==="elements"&&ui.selectedElementIds.length===1&&ui.selectedElementIds[0]===id&&
+      context.duplicateSnapshotSelectedElementIds?.length===1&&context.duplicateSnapshotSelectedElementIds[0]===id);
+  };
+  if (!readOnlyPublicAllowed()&&refuseCanvasSelectionMutation()) return false;
   const document = useCadDocumentStore.getState();
   const ui = useCadUiStore.getState();
   const evaluation = context?.evaluation;
@@ -353,7 +359,7 @@ const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResul
     return reportFailure({ targetId: null, reason: "Source、評価結果、Canvas選択またはVS Code文書の状態が変わったため、スナップショットを中止しました。" });
   }
 
-  if (refuseCanvasSelectionMutation()) return false;
+  if (!readOnlyPublicAllowed()&&refuseCanvasSelectionMutation()) return false;
   context.duplicateSnapshotSaveSource(result.sourceText);
   useCadUiStore.getState().setCommandErrorMessage(null);
   return true;

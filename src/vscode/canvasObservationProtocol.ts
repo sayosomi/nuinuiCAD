@@ -26,6 +26,7 @@ export type VscodeCanvasNativeSelection = {
   count: number;
   containsGenerated: boolean;
   containsReadOnlyOrdinary?: true;
+  readOnlyPublicSnapshot?: true;
 };
 
 /** Compact JSON-safe facts published only from the ordinary canonical Canvas state. */

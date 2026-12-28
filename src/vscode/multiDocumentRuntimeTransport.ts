@@ -14,7 +14,7 @@ import {
   type PreparedRustEvaluation
 } from "../geometry/rustEvaluationRunner";
 import {
-  NEW_DOCUMENT_DSL_MAJOR_VERSION, buildSourceLexicalNamespaceIndex,
+  NEW_DOCUMENT_DSL_MAJOR_VERSION, buildSourceLexicalNamespaceIndex, createNestedPublicCanvasMemberLookup,
   type CompiledDslDocument,
   type DslDocumentData,
   type DslStatement,
@@ -156,6 +156,7 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
     /** Exact ordered logical container association from the current Host graph. */
     containerRevealMembership?: ContainerRevealMembershipAuthority;
+    nestedPublicSnapshotIds?: readonly ElementId[];
     /** Mirror owners with a proven direct caller in this exact root frame. */
     directExternalMirrorNavigationIds?: readonly ElementId[];
     /** Host-proven current local authored expression/length sites. */
@@ -203,6 +204,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   identityOwnerCaptions?: ReadonlyMap<ElementId,readonly SourceLexicalCaption[]>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
   containerRevealMembership?: ContainerRevealMembershipAuthority;
+  nestedPublicSnapshotIds?: ReadonlySet<ElementId>;
   directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
 };
 
@@ -663,6 +665,9 @@ const projectCanvasRuntime = ({
   const containerRevealMembership = !evaluationOnly && !unassignedDraft && !provenMissingSegmentEndpoints?.size
     ? containerRevealMembershipAuthorityFor(document, String(graph.rootDocumentId), graphRevision, graph.rootSource.sourceRevision)
     : undefined;
+  const nestedPublicSnapshotIds = !evaluationOnly && !unassignedDraft && requiresModuleRuntime
+    ? (()=>{const proof=createNestedPublicCanvasMemberLookup(document);return document.document.elements.flatMap(element=>
+        element.type==="line"&&proof(element.id)?[element.id]:[]);})() : [];
   const directExternalMirrorNavigationIds = !evaluationOnly && requiresModuleRuntime
     ? document.document.elements.flatMap(element => {
       if (element.type !== "symmetricCopyLine" || !compiled.statementMap) return [];
@@ -767,6 +772,7 @@ const projectCanvasRuntime = ({
       ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
       sourceOwnership,
       ...(containerRevealMembership ? { containerRevealMembership } : {}),
+      ...(nestedPublicSnapshotIds.length?{nestedPublicSnapshotIds}:{}),
       ...(lockedBezierStartLengthIds.length ? { lockedBezierStartLengthIds } : {}),
       ...(relativePathStationIds.length ? {relativePathStationIds}:{}),
       ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
@@ -961,6 +967,7 @@ export const canvasRuntimePresentationFor = (
       : {}),
     ...(identityOwnerCaptions?{identityOwnerCaptions,
       identityOwnerPaths:canvasIdentityOwnerPathsFromCaptions(identityOwnerCaptions)}:{}),
+    ...(snapshot.modulePresentation.nestedPublicSnapshotIds?.length?{nestedPublicSnapshotIds:new Set(snapshot.modulePresentation.nestedPublicSnapshotIds)}:{}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }
       : {}),

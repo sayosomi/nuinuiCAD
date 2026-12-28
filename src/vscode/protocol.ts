@@ -184,6 +184,7 @@ type CanvasSnapshotMenuSelection = {
   incarnationId: string;
   generation: number;
   selectionCount?:number;
+  readOnlyPublic?:true;
   compiledDocumentRevision: number;
   evaluationRequestRevision: number;
 };
@@ -203,7 +204,7 @@ export const vscodeCanvasContextDataFor = (
   snapshot?: CanvasSnapshotMenuSelection
 ): string => vscodeWebviewContextDataFor(kind, {
   ...(kind === "element" && !selectionReadOnly && snapshot ? {
-    "nuinuiCAD.canvasSnapshotReady": true,
+    ...(snapshot.readOnlyPublic?{"nuinuiCAD.canvasPublicSnapshotReady":true}:{"nuinuiCAD.canvasSnapshotReady":true}),
     "nuinuiCAD.canvasSnapshotDocument": snapshot.documentUri,
     "nuinuiCAD.canvasSnapshotDocumentVersion": snapshot.documentVersion,
     "nuinuiCAD.canvasSnapshotIncarnation": snapshot.incarnationId,
@@ -697,6 +698,7 @@ export type ExtensionToVscodeMessage =
         generation: number;
         compiledDocumentRevision: number;
         evaluationRequestRevision: number;
+        readOnlyPublicMemberId?:string;
       };
     }
   | {
