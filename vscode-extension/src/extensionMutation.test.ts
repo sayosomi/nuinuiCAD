@@ -4463,6 +4463,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       "line FromHiddenSource = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
       "if (false) {", "line Inactive in Hide = segment(start: (5, 33), end: (10, 33))", "}",
       "line Unshown in Hide = segment(start: (5, 36), end: (10, 36))",
+      "arc HiddenArc in Hide = arc(center: (50, 60), radius: 10, start: 0, end: 90)",
+      'text HiddenLabel in Hide = label(text: "Temporary guide", anchor: (50, 60), size: 3)',
       "line BothHidden in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
       "line Alternative in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource, AlternateSource])",
       "namespace HiddenGroup {",
@@ -4967,28 +4969,33 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       const baseSelection = useCadUiStore.getState().selectedElementIds;
       expect(await revealAt(source.lastIndexOf("[Right]") + 2)).toMatchObject({ status: "resolved" });
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
-      const beforeFailure = useCadUiStore.getState().canvasViewport;
-      const failure = (name: string, kind = "line") => revealAt(source.indexOf(`${kind} ${name}`) + kind.length + 1);
-      const labels = async (name: string, kind?: string) => {
-        const result = await failure(name, kind);
-        expect(result).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
-        return result.status === "failed" ? result.hiddenLayers?.map(layer => layer.label) : undefined;
+      const baseHistory=useCadDocumentStore.getState().selectionPast;
+      const baseLayers=useCadUiStore.getState().canvasLayerViewOverrides;
+      const revealNamed = (name: string, kind = "line") => revealAt(source.indexOf(`${kind} ${name}`) + kind.length + 1);
+      const temporary=async(name:string,count=1,kind?:string)=>{
+        expect(await revealNamed(name,kind)).toMatchObject({status:"resolved",degradations:[]});
+        expect(viewport.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count")).toBe(String(count));
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
+        expect(useCadDocumentStore.getState().selectionPast).toBe(baseHistory);
+        expect(useCadUiStore.getState().canvasLayerViewOverrides).toBe(baseLayers);
+      };
+      const unavailable=async(name:string,kind?:string)=>{
+        const before=useCadUiStore.getState().canvasViewport;
+        const result=await revealNamed(name,kind);
+        expect(result).toMatchObject({status:"failed",reason:"no-revealable-runtime-target"});
+        expect(result.status==="failed"&&result.hiddenLayers).toBeUndefined();
+        expect(viewport.querySelector('[data-immutable-geometry-reveal="cohort"]')).toBeNull();
+        expect(useCadUiStore.getState().canvasViewport).toEqual(before);
       };
       if (moduleReverseReveal) {
-        expect(await labels("HiddenMirror")).toEqual([expect.stringMatching(/Hide$/)]);
+        await temporary("HiddenMirror");
       } else {
-        expect(await labels("HiddenMirror")).toEqual(["Hide"]);
-        expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
-          "The geometry is hidden by the following layer settings: “Hide”. Turn on “Hide” to reveal it."
-        );
-        expect(await labels("HiddenSource")).toEqual(["Inlet"]);
-        expect(await labels("FromHiddenSource")).toEqual(["Inlet"]);
-        expect(await labels("BothHidden")).toEqual(["Hide", "Inlet"]);
-        const alternative = await labels("Alternative");
-        expect(alternative).toHaveLength(2);
-        expect(alternative?.[0]).toBe("Hide");
-        expect(["Inlet", "Alternate"]).toContain(alternative?.[1]);
-        expect(await labels("Inner")).toEqual(["Namespace HiddenGroup / Inlet"]);
+        await temporary("HiddenMirror");
+        await temporary("HiddenSource");
+        await temporary("FromHiddenSource");
+        await temporary("BothHidden");
+        await temporary("Alternative",2);
+        await temporary("Inner");
         const display = {
           showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
           showCanvasDraggableTargets: useCadUiStore.getState().showCanvasDraggableTargets
@@ -4996,24 +5003,19 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         await act(async () => {
           useCadUiStore.setState({ showCanvasPoints: false, showCanvasDraggableTargets: false });
         });
-        expect(await labels("Pin", "point")).toBeUndefined();
+        await unavailable("Pin", "point");
         await act(async () => { useCadUiStore.setState({ showCanvasPoints: true }); });
-        expect(await labels("Pin", "point")).toEqual(["Namespace PointOnly / PinGuide"]);
+        await temporary("Pin",1,"point");
         await act(async () => { useCadUiStore.setState(display); });
-        const bound = await failure("CoupledEdge");
-        const label = "Namespace Coupled / CoupledGuide";
-        expect(bound).toMatchObject({ status: "failed", hiddenLayers: [
-          expect.objectContaining({ label, control: { kind: "individual", label } })
-        ] });
-        expect(bound.status === "failed" && bound.hiddenLayers?.[0]?.visibilityDependsOnBinding).toBeUndefined();
-        expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
-          `The geometry is hidden by the following layer settings: “${label}”. Turn on “${label}” to reveal it.`
-        );
-        expect(await labels("Inactive")).toBeUndefined();
-        expect(await labels("Unshown")).toEqual(["Hide"]);
+        await temporary("CoupledEdge");
+        await unavailable("Inactive");
+        await temporary("Unshown");
+        await temporary("HiddenArc",1,"arc");
+        await temporary("HiddenLabel",1,"text");
+        // Native receipt + temporary presentation are verified here; actual glyph paint
+        // is separately covered with a ready local-font presentation in the overlay test.
       }
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
-      expect(useCadUiStore.getState().canvasViewport).toEqual(beforeFailure);
       expect(doc.getText()).toBe(source);
       if (!moduleReverseReveal) {
         const disclosure = viewport.querySelector<HTMLButtonElement>('button[aria-label="Individual layers for CoupledGuide"]');
@@ -5027,7 +5029,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         const edits = mocks.applyEdit.mock.calls.length;
         await act(async () => { fireEvent.click(control!); await Promise.all([...pending]); });
         await vi.waitFor(() => expect(control?.checked).toBe(true));
-        expect(await failure("CoupledEdge")).toMatchObject({ status: "resolved" });
+        expect(await revealNamed("CoupledEdge")).toMatchObject({ status: "resolved" });
         expect(doc.getText()).toBe(source);
         expect(doc.version).toBe(version);
         expect(editor.edit).not.toHaveBeenCalled();
@@ -5052,7 +5054,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       })));
       expect(useCadUiStore.getState().selectedElementIds).toEqual(atVersionTwo.selectedElementIds);
       expect(useCadUiStore.getState().canvasViewport).toEqual(atVersionTwo.canvasViewport);
-      expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "resolved" });
+      expect(viewport.querySelector('[data-immutable-geometry-reveal="cohort"]')).not.toBeNull();
       await toggleLayer("Hide", true);
       expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "resolved" });
       expect(doc.getText()).toBe(edited);
@@ -10600,8 +10603,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       if(fragment.startsWith("next ")||fragment.startsWith("carry "))expect(req,fragment+" / "+JSON.stringify(mocks.showErrorMessage.mock.calls.slice(errorStart))).toBeDefined();
       return {ids,req,result};
     };
-    const assertFittedHighlight = async (xs: readonly number[], topY: number) => {
-      const minX=xs[0]!, maxX=xs[xs.length-1]!;
+    const assertFittedHighlight = async (xs: readonly number[], topY: number, fitXs:readonly number[]=xs) => {
+      const minX=fitXs[0]!, maxX=fitXs[fitXs.length-1]!;
       // Independently use literal world extents and the public Reveal padding/zoom limits.
       const zoom=Math.min(20,(size.height-64)/topY,maxX===minX?Infinity:(size.width-64)/(maxX-minX));
       const state=useCadUiStore.getState();
@@ -10652,9 +10655,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
         expect(layers.layerIdByElementId.get(moduleRows[4]!)).not.toBe(layerId);
         await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layerId,{rowId:layerId,sourceVisible:true,visible:false}]])}));
         const partial=await probe("line L in BodyLines=segment(start:(N",5,moduleRows.slice(4));
-        expect(partial.result).toMatchObject({status:"resolved",degradations:[{kind:"partial-targets",omittedCount:4,causes:["hidden"]}]});
+        expect(partial.result).toMatchObject({status:"resolved",degradations:[]});
+        expect(mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count")).toBe("4");
         expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"canvas",canvasPrimaryId:moduleRows[4]});
-        await assertFittedHighlight([200,201,210,211],10);
+        await assertFittedHighlight([200,201,210,211],10,[100,101,110,111,200,201,210,211]);
         await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map()}));
         expect((await probe("line L in BodyLines=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
       }
@@ -10979,18 +10983,50 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
       if (publicLayer) expect(control).not.toBeDisabled();
       else expect(control).toBeDisabled();
     }
+    const overlayCount=()=>mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count");
+    const normalNativeRequests=()=>toHost.filter(message=>message.type==="rustEvaluationRequest"&&!requestsGeneratedOccurrenceInspection(message.input)).length;
     if (publicLayer) {
       await act(async () => fireEvent.click(layerRows[0]!));
       await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([false, true, true]));
-      expect(await probe("instance Left", 9)).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      const priorSelection=useCadUiStore.getState().selectionSubject;
+      const priorHistory=useCadDocumentStore.getState().selectionPast;
+      const beforeNative=normalNativeRequests();
+      expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
+      expect(overlayCount()).toBe("3");
+      expect(useCadUiStore.getState().selectionSubject).toEqual(priorSelection);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(priorHistory);
+      expect(normalNativeRequests()).toBe(beforeNative);
+      // Exact generated ordinal receipt takes precedence over its unrelated
+      // (visible) statement owner without a new ordinary evaluation.
+      expect(await probe("Left.Selected#length", "Left".length+1)).toMatchObject({status:"resolved",degradations:[]});
+      expect(overlayCount()).toBe("1");
+      expect(useCadUiStore.getState().selectionSubject).toEqual(priorSelection);
+      expect(normalNativeRequests()).toBe(beforeNative);
+      await act(async()=>useCadUiStore.getState().setShowCanvasGeometryNames(true));
+      expect([...mounted!.container.querySelectorAll("[data-immutable-geometry-reveal-name]")].map(el=>el.textContent))
+        .toEqual([expect.stringMatching(/^Left › /)]);
+      await act(async()=>useCadUiStore.getState().setShowCanvasGeometryNames(false));
       expect(await probe("instance Right", 9)).toMatchObject({ status: "resolved", degradations: [] });
-      expect(await probe("line C in Lines", 5)).toMatchObject({ status: "resolved",
-        degradations: [{ kind: "partial-targets", omittedCount: 3, causes: ["hidden"] }]
-      });
+      expect(overlayCount()).toBeUndefined();
+      expect(await probe("line C in Lines", 5)).toMatchObject({ status: "resolved",degradations:[] });
+      expect(overlayCount()).toBe("3");
       await act(async () => fireEvent.click(layerRows[0]!));
       await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([true, true, true]));
+      expect(overlayCount()).toBeUndefined();
       expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
     }
+    // The shared named control is valid for private as well as public Layers.
+    await act(async()=>fireEvent.click(namedLayer));
+    await vi.waitFor(()=>expect(layerRows.map(row=>row.checked)).toEqual([false,false,false]));
+    const priorAllHidden=useCadUiStore.getState().selectionSubject;
+    const beforeAllHiddenNative=normalNativeRequests();
+    expect(await probe("instance Right",9)).toMatchObject({status:"resolved",degradations:[]});
+    expect(overlayCount()).toBe("3");
+    expect(useCadUiStore.getState().selectionSubject).toEqual(priorAllHidden);
+    expect(normalNativeRequests()).toBe(beforeAllHiddenNative);
+    await act(async()=>fireEvent.click(namedLayer));
+    await vi.waitFor(()=>expect(layerRows.map(row=>row.checked)).toEqual([true,true,true]));
+    expect(overlayCount()).toBeUndefined();
     expect(doc.getText()).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
     expect(await readFile(join(folder, "lib.nui"), "utf8")).toBe(library);

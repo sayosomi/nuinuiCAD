@@ -58,6 +58,8 @@ export type CanvasWorldPoint = { x: number; y: number };
 
 export type CanvasHostOverlayLayout = {
   canvasModeChromeHeight: number;
+  labelFontFamily?:string;
+  labelFontReady?:boolean;
   /** A current painted interior hit, with a live check for deferred selection/confirmation. */
   paintedFillHit?: (geometry: ComputedGeometry, screen: { x: number; y: number }) =>
     CanvasPaintedFillHitReceipt | undefined;

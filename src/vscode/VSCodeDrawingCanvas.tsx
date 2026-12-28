@@ -8,7 +8,9 @@ import type { CanvasLayerDefinitionSelection, CanvasLayerRow, CanvasLayerViewOve
 import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
 import { projectMixedPolarDrag, sameMixedPolarDragConstraint, type MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import { ImmutableGeometryRevealOverlay } from "./ImmutableGeometryRevealOverlay";
-import type { ImmutableGeometryReveal } from "./canvasImmutableGeometryReveal";
+import type { TemporaryRevealPresentation } from "./canvasTemporaryRevealGeometry";
+import { loadedImageAssetForSource } from "../components/imageAssetCache";
+import { sourceOwnerCaptionText } from "../model/sourceLexicalCaptions";
 import { sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
@@ -154,7 +156,7 @@ export type CanvasDragReleaseHostStatus = {
 };
 
 type VSCodeDrawingCanvasProps = {
-  immutableGeometryReveal?: ImmutableGeometryReveal | null;
+  immutableGeometryReveal?: TemporaryRevealPresentation | null;
   imageResources?: VscodeCanvasImageResources;
   evaluation: EvaluationResult;
   evaluationState?: EvaluationEngineState;
@@ -268,6 +270,8 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
 
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   hasCurrentCanvasLayerViewFrame?: (frame: VscodeCanvasFrameIdentity) => boolean;
+  temporaryRevealNameFor?: (elementId:ElementId,evaluation:EvaluationResult,fallbackName?:string)=>string|undefined;
+  temporaryRevealImageFor?: (image:import("../types/geometry").ComputedImage,evaluation:EvaluationResult)=>HTMLImageElement|undefined;
   generatedRevealPresentationFor?: (evaluation: EvaluationResult) => {index:GeneratedCanvasSelectionIndex;eligibility:GeneratedCanvasSelectionIndex}|null;
   receiveLockedBezierStartLength?: (message: LockedBezierStartLengthResult) => void;
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
@@ -1331,7 +1335,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const localGeneratedReferenceRoots = useMemo(() => localGeneratedNameCompiled
       ? generatedCanvasReferenceRoots(localGeneratedNameCompiled) : undefined, [localGeneratedNameCompiled]);
     const generatedDisplayNames = useMemo(() => {
-      if (!generatedHits?.size || !generatedFrameIsCurrent || awaitingHostGraph) return undefined;
+      if (!generatedIndex?.size || !generatedFrameIsCurrent || awaitingHostGraph) return undefined;
       const graph = multiDocumentRuntimePresentation;
       const graphRoots = graph && graphSourceEditingIsCurrent && !graph.evaluationOnly &&
         generatedFrameGraphIdentity?.graphRevision === graph.graphRevision &&
@@ -1342,7 +1346,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (!roots?.size) return undefined;
       const statementMap = graph?.sourceEditing?.compiled.statementMap;
       const result = new Map<ElementId, string>();
-      for (const [id, proof] of generatedHits) {
+      for (const [id, proof] of generatedIndex) {
         if (graph) {
           const root = roots.get(proof.templateElementId);
           const index = statementMap?.byElementId.get(proof.templateElementId)?.statementIndex;
@@ -1355,7 +1359,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (name !== undefined) result.set(id, name);
       }
       return result;
-    }, [awaitingHostGraph, evaluation, generatedFrameGraphIdentity, generatedFrameIsCurrent, generatedHits,
+    }, [awaitingHostGraph, evaluation, generatedFrameGraphIdentity, generatedFrameIsCurrent, generatedIndex,
       graphSourceEditingIsCurrent, localGeneratedReferenceRoots, multiDocumentRuntimePresentation]);
     const prepareCandidateSnapshot = useCallback(async (
       request: VscodeReferencePickStartRequest,
@@ -3241,7 +3245,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
           {immutableGeometryReveal ? <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal} size={viewportSize} viewport={canvasViewport} theme={canvasTheme} showPointNames={showCanvasPointNames}
-            showGeometryNames={showCanvasGeometryNames} /> : null}
+            showGeometryNames={showCanvasGeometryNames} labelFontFamily={layout.labelFontFamily} labelFontReady={layout.labelFontReady} /> : null}
           {staleCopyStatus ? (
             <div aria-hidden="true" data-stale-reference-copy-indicator="true" style={{
               position: "absolute", inset: 0, pointerEvents: "none",
@@ -3519,6 +3523,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       receiveLockedBezierStartLength: message => lockedBezierClient?.receive(message),
       receiveCanvasReferenceCopy: referenceCopy.receive,
       hasCurrentCanvasLayerViewFrame,
+      temporaryRevealNameFor:(id,expected,fallbackName)=>{
+        if(expected!==evaluation||canvasPresentation.renderEvaluation!==expected||!canvasPresentation.hasCoherentSnapshot||canvasPresentation.isPinned)return;
+        const generated=generatedIndex?.get(id);
+        const owner=identityOwnerCaptions?.get(generated?.templateElementId??id);
+        const name=generatedDisplayNames?.get(id)??fallbackName;
+        return name&&owner?.some(caption=>caption.kind==="instance")?`${sourceOwnerCaptionText(owner)} › ${name}`:name;
+      },
+      temporaryRevealImageFor:(image,expected)=>{
+        if(expected!==evaluation||canvasPresentation.renderEvaluation!==expected||!canvasPresentation.hasCoherentSnapshot||canvasPresentation.isPinned||
+          expected.computedGeometry.get(image.elementId)!==image)return;
+        const url=resolveImageSourceUrl(image.sourcePath,image.elementId);
+        return url==="data:,"?undefined:loadedImageAssetForSource(url);
+      },
       generatedRevealPresentationFor: expected => {
         const published=useCadUiStore.getState().generatedCanvasSelectionEligibility;
         return generatedFrameIsCurrent && expected===evaluation && generatedIndex && published &&
@@ -3530,7 +3547,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hasCurrentMultiDefinitionRefusal,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient, generatedFrameIsCurrent, evaluation, generatedIndex]);
+    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient, generatedFrameIsCurrent, evaluation, generatedIndex, generatedDisplayNames, identityOwnerCaptions, canvasPresentation, resolveImageSourceUrl]);
     useLayoutEffect(() => {
       if (frameIdentity && hasCurrentCanvasLayerViewFrame(frameIdentity)) {
         onCanvasLayerViewFrameEligible?.(frameIdentity, false);

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { compileDslDocument, projectDslRevealRuntimeTarget, queryDslCanvasRevealSourceTarget, effectiveDrawElementIds, effectiveEvaluationElementIds } from "@nuinuicad/nui-language";
+import type { CadElement } from "../types/geometry";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -169,4 +170,54 @@ it("supports mixed generated Module declaration rosters without counting hidden 
   const cohort=canvasRevealLayerOnlyCohort({...input,candidates:result.roster.flatMap(entry=>entry.kind==="candidate"?[entry.id]:[])});
   expect(cohort.map(target=>target.id)).toEqual(rows.slice(0,2).map(row=>row.generatedElementId));
   expect(result.members).toHaveLength(2);
+});
+
+it.each([true,false])("generated-only instance is eligible for hidden public=%s layer without expanding other instances or Points OFF",publicLayer=>{
+  const source=[
+    "nui 1","module Piece() {","  layer Guide",
+    "  for i in range(min: 0, max: 1, step: 1) {",
+    "    point P in Guide = coordinate(x: 20+i*30, y: 40)","  }",
+    ...(publicLayer?["  export { layer Public: layer Guide }"]:[]),"}",
+    "instance A = Piece()","instance B = Piece()"
+  ].join("\n");
+  const {input,byName}=fixture(source,[publicLayer?"::A.Public":"A / Module Piece / Guide"]);
+  const a=byName("A"),b=byName("B");
+  const result=canvasRevealLayerOnlyCohort({...input,candidates:[a,b]});
+  expect(result).toHaveLength(1);
+  expect(result[0]?.id).toBe(a);
+  expect(result[0]?.visible).toEqual([]);
+  expect(result[0]?.hidden.map(piece=>piece.kind==="drawable"?piece.geometry:null)).toEqual([
+    expect.objectContaining({kind:"point",x:20,y:40}),expect.objectContaining({kind:"point",x:50,y:40})
+  ]);
+  expect(canvasRevealLayerOnlyCohort({...input,candidates:[a,b],showCanvasPoints:false})).toEqual([]);
+  expect(canvasRevealLayerOnlyCohort({...input,candidates:[a,b],generatedIndex:undefined})).toEqual([]);
+  const inactive={...input.evaluation,conditionInactiveElementIds:new Set(result[0]!.hidden.map(piece=>piece.id))};
+  expect(canvasRevealLayerOnlyCohort({...input,candidates:[a,b],evaluation:inactive})).toEqual([]);
+  expect(canvasRevealLayerOnlyCohort({...input,candidates:[a,b],effectiveEnabledElementIds:new Set([b])})).toEqual([]);
+});
+
+it("includes only the exact hidden descendant of a mixed structural Group",()=>{
+  const source=[
+    "nui 1","layer Guide",
+    "namespace Piece {","line A in Guide=segment(start:(5,10),end:(15,10))",
+    "line B=segment(start:(5,20),end:(15,20))","}",
+    "line Decoy in Guide=segment(start:(5,30),end:(15,30))",
+    "group PieceSet=Piece::*"
+  ].join("\n");
+  const {input,exact,byName}=fixture(source,["Guide"]);
+  // Current logical Group declaration is not a normal Source Reveal target.
+  // Do not open a new Source command route in this issue.
+  expect(()=>exact(source.indexOf("PieceSet"))).toThrow("Missing authored Reveal target");
+  // Existing internal group-like container presentation still uses exact
+  // structural membership (shared by navigation and ordinary selection).
+  const id="group-fixture";
+  const group={id,name:"Group",type:"group",activity:"visible"} as CadElement;
+  const descendants=new Set([byName("A"),byName("B")]);
+  const elements=[...input.elements.map(element=>descendants.has(element.id)?{...element,parentGroupId:id}:element),group];
+  const cohort=canvasRevealLayerOnlyCohort({...input,elements,candidates:[id],
+    effectiveVisibleElementIds:new Set([...input.effectiveVisibleElementIds,id]),
+    effectiveEnabledElementIds:new Set([...input.effectiveEnabledElementIds,id])});
+  expect(cohort).toHaveLength(1);
+  expect(cohort[0]?.hidden).toEqual([{kind:"drawable",id:byName("A"),geometry:expect.objectContaining({kind:"line",start:expect.objectContaining({x:5,y:10})})}]);
+  expect(cohort[0]?.visible).toEqual([{kind:"drawable",id:byName("B"),geometry:expect.objectContaining({kind:"line",start:expect.objectContaining({x:5,y:20})})}]);
 });
