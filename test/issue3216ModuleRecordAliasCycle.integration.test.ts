@@ -1,12 +1,11 @@
 import {afterAll,beforeAll,describe,expect,inject,it} from "vitest";
-import {compileDslDocument,parseDslSnapshot} from "@nuinuicad/nui-language";
+import {compileDslDocument,parseDslSnapshot,resolveSourceLexicalDeclaration} from "@nuinuicad/nui-language";
 import {buildRecordImport} from "./issue1439Support";
 import {createRustStdioParityClient,fixtureFromSource,optionsFor} from "./evaluationParitySupport";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
 import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {projectVscodeModuleDiagnostics} from "../vscode-extension/src/moduleMultiDocumentHost";
-import {resolveSourceLexicalDeclaration} from "../packages/nui-language/src/dsl/sourceLexicalNamespaceIndex";
 
 const definition=(mixed=false)=>["record Q(p:point"+(mixed?",n:number":"")+")","module M(arg:Q){"," const V:Q=arg"," export {V:V}","}"].join("\n");
 const independent="point Independent=coordinate(x:83,y:59)\npoint Read=from(source:Independent)";
