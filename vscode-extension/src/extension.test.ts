@@ -8779,7 +8779,9 @@ describe("VS Code production document lifecycle", () => {
       const beforeTarget = messages().length;
       const beforeError = mocks.showErrorMessage.mock.calls.length;
       await startPick();
-      await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBe(beforeError + 1));
+      // The final empty line is a neutral caret, not a failed field edit.
+      expect(mocks.showErrorMessage.mock.calls.length).toBe(beforeError);
+      expect(document.getText()).toBe(source);
       expect(messages().slice(beforeTarget).some(m => m.type === "referencePickStartRequest")).toBe(false);
       expect(evaluate).toHaveBeenCalledTimes(1);
       select(source.indexOf("from: A") + "from: ".length);

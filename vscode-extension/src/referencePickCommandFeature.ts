@@ -1776,9 +1776,6 @@ export const registerVscodeReferencePickFeature = ({
     const captured = referencePickTargetStateFor(editor, languageAnalysisSession);
     if (!captured) {
       refreshContext(editor);
-      void vscode.window.showErrorMessage(
-        referencePickTranslatorFor(displayLanguageFor())("referencePick.noTarget")
-      );
       return;
     }
 
@@ -1820,13 +1817,17 @@ export const registerVscodeReferencePickFeature = ({
       if (!selected) return;
       selectedTarget = selected.target;
     }
+    // A neutral caret is not a failed editing operation. A current authored
+    // field whose target cannot be proved is different: explain refusal
+    // without opening Canvas, changing an existing session, or editing Source.
     if (!selectedTarget) {
-      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.noTarget"));
+      if(captured.resolution.kind==="none"&&captured.resolution.reason==="unproved-field")
+        void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.unprovedTarget"));
       return;
     }
     const targetProof = referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget);
     if (!targetProof) {
-      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.noTarget"));
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.unprovedTarget"));
       return;
     }
     const capturedCompile = (graphSemantic ?? captured.semantic)?.compiled;
