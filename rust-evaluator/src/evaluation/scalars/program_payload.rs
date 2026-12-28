@@ -917,14 +917,18 @@ pub(crate) fn decode_collection_values(
                 let decoded_id: Value = serde_json::from_str(encoded).map_err(|_| invalid())?;
                 let parts = decoded_id
                     .as_array()
-                    .filter(|parts| parts.len() == 3)
+                    .filter(|parts| {
+                        parts.len() == 3
+                            || (parts.len() == 4
+                                && matches!(parts[3].as_str(), Some("start" | "end" | "center")))
+                    })
                     .ok_or_else(invalid)?;
                 let valid_field = |parts: &[Value]| {
                     parts.len() == 2 && parts[0].as_str().is_some() && parts[1].as_u64().is_some()
                 };
                 if parts[0].as_str() != Some(value_id.as_str())
                     || !view_ids.insert(id)
-                    || !(valid_field(&parts[1..])
+                    || !(valid_field(&parts[1..3])
                         || (parts[1].as_str() == Some("path")
                             && parts[2].as_array().is_some_and(|path| {
                                 !path.is_empty()

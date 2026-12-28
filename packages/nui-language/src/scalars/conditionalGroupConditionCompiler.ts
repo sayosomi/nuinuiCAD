@@ -1,3 +1,4 @@
+import { projectDeferredBuiltinLoopOperands } from "./expressionAst";
 import { loopMemberReferencesForAst } from "../dsl/moduleSemanticAnalysis";
 // Compiles every condition that the shared scalar parser can represent into a
 // typed boolean expression. Syntax outside that parser remains on the
@@ -127,7 +128,8 @@ export const compileConditionalGroupConditions = ({
     const authored = Boolean(authoredGeometryForStatement);
     const parsed = parseScalarExpression(" ".repeat(attr.valueStart) + attr.value, span, { rolePostfix: authored });
     if (!parsed.ast) return; // Not scalar-expression syntax: numeric evaluation owns it.
-    const ast = parsed.ast;
+    const loopMemberReferences=loopMemberReferencesForAst(parsed.ast,access=>resolveLoopMember?.(statementIndex,access)??null);
+    const ast = projectDeferredBuiltinLoopOperands(parsed.ast,loopMemberReferences);
 
     const references = collectScalarExpressionReferences(ast, { authoredReceiversAreBoundSeparately: authored });
     const occurrenceKey = propertyBindingOccurrenceKey(statementIndex, "condition");
@@ -183,7 +185,6 @@ export const compileConditionalGroupConditions = ({
     }
 
     const element = elementsById.get(elementId);
-    const loopMemberReferences=loopMemberReferencesForAst(prepared.ast,access=>resolveLoopMember?.(statementIndex,access)??null);
     const geometryResolution = resolveGeometryPropertyMetadata(
       prepared.ast,
       elements,

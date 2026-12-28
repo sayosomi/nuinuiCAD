@@ -1722,6 +1722,17 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, { kind: "typed", bindingId: target.bindingId });
       return;
     }
+    if(target.kind==="recordFieldValue"&&reference.span){
+      // A geometry-valued Record field owns the same nominal member and
+      // selector occurrences as a scalar read. #start is not a Record field.
+      addRecordFieldReference(statementIndex,{nameSpan:reference.span,target:{
+        kind:"recordField",record:target.record,field:target.field,fieldName:target.fieldName,
+        valueType:target.valueType,type:null,...(target.fieldPath?{fieldPath:target.fieldPath}:{}),
+        ...(target.collectionIndex!==undefined?{collectionIndex:target.collectionIndex}:{})
+      }});
+      if(target.record.kind==="recordCollectionIndex")addRecordMapScalarExpression(statementIndex,target.record.index);
+      return;
+    }
     if (target.kind === "recordField") {
       const recordTarget = reference.target as Extract<ModuleScalarExpressionSemantic["geometryProperties"][number]["target"], { kind: "recordField" }>;
       const property = reference as ModuleScalarExpressionSemantic["geometryProperties"][number];

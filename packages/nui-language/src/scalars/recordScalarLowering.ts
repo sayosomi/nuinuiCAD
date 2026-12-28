@@ -305,13 +305,15 @@ export const indexedRecordValueCollectionIdFor = (
 export const recordFieldCollectionValueIdFor = (
   collectionValueId: string,
   field: Pick<RecordFieldIdentity, "recordStatementId" | "fieldIndex">,
-  fieldPath: readonly RecordFieldIdentity[] = [field]
+  fieldPath: readonly RecordFieldIdentity[] = [field],
+  pointKey?: "start"|"end"|"center"
 ) => fieldPath.length === 1
-  ? `record-field-collection:${JSON.stringify([collectionValueId, field.recordStatementId, field.fieldIndex])}`
+  ? `record-field-collection:${JSON.stringify([collectionValueId, field.recordStatementId, field.fieldIndex, ...(pointKey ? [pointKey] : [])])}`
   : `record-field-collection:${JSON.stringify([
       collectionValueId,
       "path",
-      fieldPath.map((candidate) => [candidate.recordStatementId, candidate.fieldIndex])
+      fieldPath.map((candidate) => [candidate.recordStatementId, candidate.fieldIndex]),
+      ...(pointKey ? [pointKey] : [])
     ])}`;
 
 /** Stable identity for the collection contents stored in a record field.

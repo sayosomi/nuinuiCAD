@@ -673,7 +673,7 @@ const sourceCollectionInspectionProof = (
           site.expectedGeometryType !== (argument.kind === "geometryEndpoint" ? "path" : argument.expectedGeometryType)) return false;
       if (typed.kind !== "forGroupOccurrence") {
         const exact = compiled.moduleGeometryRuntime?.resolveBuiltinTarget(source, [], site.expectedGeometryType);
-        if (!exact || exact.kind === "forGroupOccurrence" ||
+        if (!exact || exact.kind === "forGroupOccurrence" || exact.kind === "collectionIndex" ||
             exact.kind === "geometryCarry" || exact.pointKey !== typed.pointKey ||
             !ordinaryStage(exact.stagePath) || !ordinaryStage(typed.stagePath) ||
             (exact.geometryType !== typed.geometryType && !(exact.geometryType === "line" && typed.geometryType === "path"))) return false;

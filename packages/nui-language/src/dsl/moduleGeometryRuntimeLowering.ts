@@ -168,6 +168,8 @@ export type ModuleGeometryPropertyRuntimeTarget =
   | { kind: "forGroupOccurrence"; templateElementId: ElementId; property: string; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; indexPath?: readonly string[]; templateOwnerPath?: readonly string[]; loweredIndex?: { expression: TypedScalarExpression; references: InitializerReference[] }; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "value"; occurrence: GeometryValueOccurrence; property: string; pointKey?: string; targetSourceOrder?: number; stagePath?: readonly string[] }
   | { kind: "binder"; binderId: string; property: string; pointKey?: string; targetSourceOrder?: number; stagePath?: readonly string[] }
+  | { kind: "collectionIndex"; source: GeometryInputTargetSource; property: string;
+      selection?: Extract<import("../scalars/typedExpressionAst").ScalarExpressionResolvedGeometryTarget,{kind:"geometryCollectionIndex"}>; pointKey?:string; targetSourceOrder?:number }
   | { kind: "expression"; expression: ModuleScalarExpressionSemantic };
 
 export const pathKey = (path: readonly string[]) => encodeIdentityTuple(["instance", ...path]);
@@ -468,7 +470,12 @@ export const propertyForAlias = (
       ...(alias.stagePath ? { stagePath: alias.stagePath } : {})
     };
   }
-  if (alias.kind === "collectionIndex") return undefined;
+  if (alias.kind === "collectionIndex") {
+    const endpoint=/^(start|end)Point\.([xy])$/.exec(property);
+    return {kind:"collectionIndex",source:{kind:"collectionIndex",target:alias.target,members:alias.members,
+      ...(alias.value?{value:alias.value}:{})},property:endpoint?endpoint[2]!:property,
+      ...(endpoint?{pointKey:endpoint[1]}:{})};
+  }
   if (alias.kind === "forGroupOccurrence") {
     return {
       kind: "forGroupOccurrence",

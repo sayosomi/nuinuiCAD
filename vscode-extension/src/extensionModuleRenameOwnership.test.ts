@@ -1060,3 +1060,19 @@ for(const scope of ["example","module","saved"] as const)it.each(["field","index
    [occurrence(owner,source,"const I:number","I",name),occurrence(owner,source,"nums[I]","I",name)];
  await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:name,selected:edits,undoRedo:true,undoRedoOwner:owner});
 },30000);
+
+for(const scope of ["root","example","module","saved"] as const)it.each(["field","index"] as const)(`#3187 selected nominal geometry field identity ${scope} %s`,async role=>{
+ const defs=["record Pack(p:point)"];
+ const body=["const A:point=coordinate(x:23,y:41)","const B:point=coordinate(x:31,y:47)","const Items:Pack[]=[Pack(p:A),Pack(p:B)]","const Index:number=0",
+   "point R=from(source:Items[Index + 1].p)","point S=coordinate(x:Items[Index + 1].p#x,y:Items[Index + 1].p#y)","const Measured:number=distance(A,Items[Index + 1].p)"];
+ const lib=scope==="saved"?["nui 1",...defs,"export module Scan(){",...body,"}"].join("\n"):library;
+ const root=scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance One=lib::Scan()"].join("\n"):
+ ["nui 1",...defs,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="example"?"example {":"module Scan(){",...body,"}",...(scope==="module"?["instance One=Scan()"]:[])])].join("\n");
+ const owner=scope==="saved"?"lib.nui":"root.nui",source=scope==="saved"?lib:root;
+ const name=role==="field"?"Origin":"Ordinal";
+ const edits=role==="field"?[occurrence(owner,source,"record Pack(p","p",name),occurrence(owner,source,"Pack(p:A","p",name),occurrence(owner,source,"Pack(p:B","p",name),
+  occurrence(owner,source,"from(source:Items[Index + 1].p)","p",name),occurrence(owner,source,"Items[Index + 1].p#x","p",name),occurrence(owner,source,"Items[Index + 1].p#y","p",name),occurrence(owner,source,"distance(A,Items[Index + 1].p)","p",name)]:
+ [occurrence(owner,source,"const Index:number","Index",name),occurrence(owner,source,"from(source:Items[Index + 1].p)","Index",name),
+  occurrence(owner,source,"Items[Index + 1].p#x","Index",name),occurrence(owner,source,"Items[Index + 1].p#y","Index",name),occurrence(owner,source,"distance(A,Items[Index + 1].p)","Index",name)];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:name,selected:edits,undoRedo:scope!=="saved"});
+},30000);

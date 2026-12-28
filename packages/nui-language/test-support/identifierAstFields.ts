@@ -52,7 +52,7 @@ export const scalarVariantFields = {
   reference:{nameSpan:"metadata",name:"name-or-local-argument",localArgumentDotSpan:"metadata"},
   referenceAccess:{receiver:"receiver",postfix:"member index property"},
   collectionIndex:{nameSpan:"metadata",name:"collection",authoredMember:"collection",index:"index"},
-  geometryProperty:{authoredStyle:"metadata",authoredIndexed:"metadata",authoredCollectionMember:"metadata",elementNameSpan:"metadata",propertySpan:"metadata",elementName:"geometry-owner",property:"property",occurrenceIndex:"index",occurrenceIndexSpan:"metadata",occurrenceRange:"metadata"},
+  geometryProperty:{authoredStyle:"metadata",authoredIndexed:"metadata",authoredCollectionMember:"metadata",elementNameSpan:"metadata",propertySpan:"metadata",elementName:"geometry-owner",property:"property",occurrenceIndex:"index",occurrenceIndexSpan:"metadata",occurrenceRange:"metadata",endpointReceiverSpan:"metadata"},
   recordFieldCollectionIndex:{receiver:"receiver field",index:"index",indexRange:"metadata"},
   optionalMember:{receiver:"receiver",operatorSpan:"metadata",memberSpan:"metadata",member:"member"},
   unary:{operator:"schema",operand:"operand"},binary:{operator:"schema",left:"left",right:"right"},
