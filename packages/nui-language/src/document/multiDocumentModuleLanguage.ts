@@ -6,7 +6,8 @@ import { lexicalDeclarationOccurrence } from "./semanticRenameOccurrenceProof";
 import { exactRenameEditsMatchSource } from "./typedRenameSplice";
 import type { DslStatement } from "../dsl/dslTypes";
 import { createModuleSemanticRangeIndex, moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
-import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
+import { recordFieldGraphAuthority } from "./multiDocumentRecordFieldAuthority";
+import { documentRecordTypeIdentity, readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
   createDslSemanticOccurrenceIndex,
@@ -17,10 +18,10 @@ import {
 import { conditionalPointExportValueId, moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport, type ResolvedModuleParameter } from "../dsl/moduleSemanticTypes";
 import type { ModuleSemanticTarget } from "../dsl/moduleSemanticEditor";
 import {
-  analyzeModuleSemanticRename,
+  analyzeModuleSemanticRename, analyzeRecordSemanticRename, recordSemanticStableFingerprint,
   moduleSemanticStableFingerprint,
   shorthandRenameReplacement,
-  type ModuleRenameAnalysis
+  type ModuleRenameAnalysis, type RecordRenameAnalysis
 } from "./moduleSemanticRenameAnalysis";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -154,7 +155,15 @@ export const createMultiDocumentModuleIdentityResolver = (
   const defaultIdentity = (identity: DslSemanticIdentity) => documentId
     ? qualifySemanticIdentity(documentId, dslSemanticIdentityKey(identity))
     : null;
+  const recordFields=recordFieldGraphAuthority(compiled);
   return (identity: DslSemanticIdentity) => {
+    if(identity.kind==="recordField"){
+      const target=recordFields.identityFor(identity.field);
+      if(target)return target;
+      // Unproven nominal graph identities must not silently become a
+      // consumer-local owner.
+      if(compiled.moduleRuntimeContext)return null;
+    }
     // The graph declaration uses the authored statement ID, not the nominal type ID.
     if (identity.kind === "recordType" && documentId) {
       const graph = compiled.moduleRuntimeContext?.graph;
@@ -389,7 +398,8 @@ export const projectMultiDocumentModuleSemanticDocumentView = (input: {
       ...moduleCallImportAliasReferences(input.compiled, input.source),
       ...records.references
     ],
-    publicMemberDeclarations: publicModuleMemberDeclarations(input.compiled, input.source)
+    publicMemberDeclarations: [...publicModuleMemberDeclarations(input.compiled, input.source),
+      ...recordFieldGraphAuthority(input.compiled).publicDeclarations()]
   };
 };
 
@@ -700,7 +710,7 @@ const candidatePublicApiExposesForDocument = (
     sameIdentity(candidateEntry.entry.identity, identity);
 };
 
-const physicalRenameEdits = (analysis: Extract<ModuleRenameAnalysis, { verdict: "ok" }>) => {
+const physicalRenameEdits = (analysis: Extract<ModuleRenameAnalysis | RecordRenameAnalysis, { verdict: "ok" }>) => {
   const edits = [] as { from: number; to: number; expectedText: string; newText: string }[];
   for (const entry of analysis.entries) {
     const segments = entry.physicalSpan?.segments;
@@ -1179,13 +1189,33 @@ const provePublicMemberRename = (
 ): MemberCandidateEdits | null => {
   const defining = input.compiledByDocument.get(identity.documentId);
   const definingSource = universe.sourceByDocument.get(identity.documentId);
-  if (!defining || !definingSource || !compiledSourceIsExact(definingSource, defining)) return null;
+  const definingGraph=[input.graph,...(input.graphs??[])].find(graph=>graph.rootDocumentId===identity.documentId&&
+    definingSource&&sameSourceSnapshot(definingSource,graph.rootSource));
+  // A file containing only nominal Record definitions may legitimately have
+  // no Module semantic rows. Use the same exact graph/root proof that the
+  // complete candidate recompilation already uses for such source files.
+  if (!defining || !definingSource || !definingGraph || !publicMemberRootIsExact(definingGraph,defining)) return null;
   const definingView = projectMultiDocumentModuleSemanticDocumentView({ source: definingSource, compiled: defining });
   const member = definingView.publicMemberDeclarations?.find(entry =>
     entry.source.documentId === identity.documentId && sameIdentity(entry.identity, identity));
   if (!member) return null;
   const oldName = definingSource.normalizedSource.slice(member.range.from, member.range.to);
   if (!oldName || newName === oldName) return null;
+
+  // Public nominal fields reuse the same graph transaction and whole-
+  // workspace occurrence proof as Module members. Their defining edit
+  // authority is the existing nominal Record rename analyzer.
+  const identityResolver=createMultiDocumentModuleIdentityResolver(defining);
+  const fieldDeclaration=createDslSemanticOccurrenceIndex(defining).occurrences.find(row=>
+    row.kind==="declaration"&&row.from===member.range.from&&row.to===member.range.to&&
+    row.identity.kind==="recordField"&&(() => {
+      const projected=identityResolver(row.identity);
+      return projected!==null&&sameIdentity(projected,identity);
+    })());
+  const recordFieldTarget=fieldDeclaration?.identity.kind==="recordField"?fieldDeclaration.identity:undefined;
+  // The Record-only root proof is not a relaxation of existing Module
+  // member edit authority.
+  if(!recordFieldTarget&&!compiledSourceIsExact(definingSource,defining))return null;
 
   const bySource = new Map<DocumentId, MultiDocumentSemanticOccurrence[]>();
   for (const occurrence of universe.occurrences) {
@@ -1269,7 +1299,8 @@ const provePublicMemberRename = (
 
     const candidateGraph = candidateGraphForPublicMember(graph, candidates, universe);
     const after = candidateGraph && compilePublicMemberCandidate(candidateGraph);
-    if (!after || !candidateGraph || moduleSemanticStableFingerprint(before, split?.backingId) !== moduleSemanticStableFingerprint(after, split?.backingId)) return null;
+    if (!after || !candidateGraph || moduleSemanticStableFingerprint(before, split?.backingId) !== moduleSemanticStableFingerprint(after, split?.backingId) ||
+        recordFieldTarget&&recordSemanticStableFingerprint(before)!==recordSemanticStableFingerprint(after)) return null;
     const afterView = projectMultiDocumentModuleSemanticDocumentView({ source: candidateGraph.rootSource, compiled: after });
     const editedDocument = candidates.get(documentId);
     if (!(split && documentId === identity.documentId && editedDocument
@@ -1282,6 +1313,14 @@ const provePublicMemberRename = (
     if (documentId === identity.documentId) definingCandidate = after;
   }
   if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
+  if(recordFieldTarget){
+    const definition=definingCandidate.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(recordFieldTarget.field.recordStatementId);
+    const field=definition&&readableRecordFields(definition).find(item=>item.fieldIndex===recordFieldTarget.field.fieldIndex);
+    if(field?.name!==newName)return null;
+    const result=analyzeRecordSemanticRename(definingSource.normalizedSource,defining,recordFieldTarget,newName);
+    const edits=result.verdict==="ok"?physicalRenameEdits(result):null;
+    return edits&&editsExactlyCover(definingSource,edits,bySource.get(identity.documentId)??[],identity)?candidates:null;
+  }
 
   type ExactMember =
     | { kind: "parameter"; parameter: ResolvedModuleParameter; target: ModuleSemanticTarget }
