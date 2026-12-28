@@ -1,3 +1,4 @@
+import { mayAffectSewingOperand } from "./sewingSourceEdit";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { createTypedDependencyActivationIdentity } from "../scalars/typedDependencyActivationIdentity";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -1488,6 +1489,9 @@ const prepareMoveElement = (
   // The ordinary Source planner deliberately does not simulate ordered execution.
   if (!target.module && compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const movedStatements = new Set(target.subtreeStatementIndices ?? [target.statementIndex]);
+  if (mayAffectSewingOperand(compiled.statements, new Set([...movedStatements].map(i => compiled.statements[i].name).filter(Boolean)))) {
+    return reject("reference");
+  }
   const affectedStatements = new Set([...movedStatements, ...target.groups.map(group => group.statementIndex)]);
   for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
     if (movedStatements.has(edge.from.statementIndex)) affectedStatements.add(edge.to.statementIndex);

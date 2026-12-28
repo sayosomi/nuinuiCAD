@@ -41,6 +41,8 @@ import {
   type DslCallParseResult,
   type DslCallStatement
 } from "./dslCallParser";
+import { createNuiDiagnosticSourceProjection } from "../nuiDiagnostics";
+import { parseSewingStatement, sewingPlacementError } from "./dslSewingParser";
 import { parseDslSettingsStatement, type DslSettingsParseResult, type DslSettingsStatement } from "./dslSettingsParser";
 import {
   parseDslTypedDeclarationStatement,
@@ -127,6 +129,7 @@ const nonElementKinds = new Set<DslStatement["kind"]>([
   "geometrySetApply",
   "extract",
   "layerDeclaration",
+  "sewing",
   "layout",
   "print",
   "svg",
@@ -976,6 +979,20 @@ const parseLine = (
   project: (span: DslSpan) => DslPhysicalSpan | null,
   stagedAuthoredEndpoint?: true,
 ): ParsedLine => {
+  const sewing = parseSewingStatement(logicalText, opensOnNextLine);
+  if (sewing) {
+    const diagnostics = sewing.diagnostics.map(item => ({
+      ...diagnostic(line, item.message, item.code, project(item.span) ?? undefined, item.presentation),
+      column: item.span.start + 1,
+    }));
+    const parsed = sewing.statement;
+    if (!parsed) return { diagnostics };
+    return {
+      statement: { ...baseFrom(parsed, line, endLine), kind: "sewing", operation: parsed.operation,
+        exported: parsed.exported, exportSpan: parsed.exportSpan, members: parsed.members },
+      diagnostics,
+    };
+  }
   if (/^stop(?:\s|$)/.test(logicalText)) {
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
   }
@@ -1231,12 +1248,13 @@ const parseLine = (
 
 type BlockFrame = {
   statementIndex: number;
-  kind: "group" | "namespace" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "recordDefinition" | "modifier" | "modifierProfile" | "example";
+  kind: "group" | "namespace" | "conditionalGroup" | "forGroup" | "assembly" | "bothSides" | "layout" | "moduleDefinition" | "recordDefinition" | "modifier" | "modifierProfile" | "example";
   branch: "then" | "else";
   line: number;
 };
 
 export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | null => {
+  if (statement.kind === "sewing" && (statement.operation === "assembly" || statement.operation === "bothSides")) return statement.operation;
   if (statement.kind === "example") return "example";
   if (statement.kind === "moduleDefinition") return "moduleDefinition";
   if (statement.kind === "recordDefinition") return "recordDefinition";
@@ -1289,6 +1307,8 @@ const applyBlockStructure = (
       return;
     }
     const top = stack.at(-1);
+    const placementError = sewingPlacementError(statement, top?.kind);
+    if (placementError) diagnostics.push(diagnostic(statement.line, placementError, "invalid-sewing-placement", statement.keywordPhysicalSpan ?? undefined));
     if (top?.kind === "recordDefinition") {
       if (statement.kind === "typedDeclaration" && statement.bindingKind === "const" && !statement.exported &&
         statement.valueType?.kind === "number" && statement.attrs.length === 0) {
@@ -1685,6 +1705,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
   const statements: DslStatement[] = [];
   const diagnostics: DslDiagnostic[] = [];
   const sourceMap = createLogicalStatementSourceMap(snapshot, stagedAuthoredEndpoint);
+  let sewingProjection: ReturnType<typeof createNuiDiagnosticSourceProjection> | undefined;
   const checkDeclarationNameAt = (logical: LogicalStatement, line: number,
     existing: readonly DslDiagnostic[], nameSpan: DslSpan | null) => {
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
@@ -1792,6 +1813,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
     const authored = /^export\s*\{/.test(logical.logicalText)
       ? logicalTextWithPhysicalNewlines(sourceMap.source, logical) : logical.logicalText;
+    const diagnosticStart = diagnostics.length;
     const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
     if(logical.templateHoleLineBreaks?.length){
       const text=parsed.statement?.kind==="element"&&parsed.statement.construction==="label"
@@ -1878,6 +1900,9 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
         case "typedDeclaration":
           for (const optionSpan of statement.choiceOptionSpans) checkDeclarationName(optionSpan);
           break;
+        case "sewing":
+          for (const member of statement.members) checkDeclarationName(member.nameSpan);
+          break;
         case "moduleExportBlock":
           for (const entry of statement.entries) checkDeclarationName(entry.nameSpan);
           break;
@@ -1912,6 +1937,19 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
       }
     }
     diagnostics.push(...parsed.diagnostics);
+    if (parsed.statement?.kind === "sewing") {
+      for (let i = diagnosticStart; i < diagnostics.length; i++) {
+        const item = diagnostics[i];
+        const segment = item.physicalSpan?.segments[0];
+        if (!segment) continue;
+        sewingProjection ??= createNuiDiagnosticSourceProjection(sourceMap.source);
+        const position = sewingProjection.fromOffsets(segment)?.start;
+        if (position) {
+          item.line = position.line + 1;
+          item.column = position.character + 1;
+        }
+      }
+    }
   }
   // Treat direct declarations as ordinary lexical siblings of the table.
   // Confirm physical scope first, so a dirty or duplicate table cannot
