@@ -334,6 +334,7 @@ export const queryDslCanvasRevealRuntimeSemantic = (
 export const queryDslCanvasRevealRuntimeTarget = (
   input: DslCanvasRevealRuntimeInput
 ): DslCanvasRevealResult => {
+  if (input.target.kind === "container-declaration") return { status: "failed", reason: "no-revealable-runtime-target" };
   const projection = projectDslRevealRuntimeTarget(input);
   if (input.target.kind === "statement-owner") {
     return queryDslCanvasRevealRuntimeStatementOwner({ ...input, candidates: projection.candidates });

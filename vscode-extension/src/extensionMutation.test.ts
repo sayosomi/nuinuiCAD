@@ -11079,3 +11079,212 @@ it.each([
     await rm(folder, { recursive: true, force: true });
   }
 }, 25000);
+
+it("#3302 S2 registered Source container authority, shortcut admission and graph membership transport", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-3302-source-")));
+  const root = join(folder, "root.nui");
+  const library = [
+    "nui 1", "export module Piece(X:number) {",
+    "  line SavedLine=segment(start:(X,0),end:(X,10))", "}", ""
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./lib.nui" as lib',
+    "module Local(X:number) {", "  namespace Body {",
+    "    for j in range(min:0,max:1,step:1) {",
+    "      line C=segment(start:(X+j*10,0),end:(X+j*10,10))", "    }", "  }",
+    "  group Inside=Body::*", "}",
+    "namespace Outer {",
+    "  line RootLine=segment(start:(0,0),end:(10,0))",
+    "  instance Left=Local(X:100)", "  instance Right=Local(X:200)",
+    "  instance Saved=lib::Piece(X:300)", "}",
+    "group All=Outer::*", "group Empty=[]", "",
+    "line Ordinary=segment(start:(400,0),end:(410,0))", ""
+  ].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = new RustEvaluationProcess(binary, { localLabelPresentation: true });
+  const previousApi = vscodeWebviewApi();
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const canvasContext = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(canvasContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  let context: ReturnType<typeof setup> | undefined;
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const pending = new Set<Promise<void>>();
+  const errors: unknown[] = [];
+  try {
+    await writeFile(root, source);
+    await writeFile(join(folder, "lib.nui"), library);
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    mocks.actualNativeRustProcess = native;
+    copyTestReferenceRoles.staged = true;
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await waitForRegisteredSourceDiagnostics(host, doc, source);
+    const graph = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+    if (!graph?.compiled.document) throw Error("No current exact compiled graph");
+    const compiled = graph.compiled;
+    const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")).contributes as {
+      keybindings: {command:string;key:string;mac?:string;when:string}[];
+      commands: {command:string;enablement?:string}[];
+      menus: Record<string,{command:string;when:string}[]>;
+    };
+    const placeCaret = async (offset:number) => {
+      await act(async () => {
+        mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+        const at = doc.positionAt(offset);
+        editor.selection = { anchor:at, active:at, start:at, end:at };
+        editor.selections = [editor.selection];
+        emitActiveEditorChange(editor);
+        for (const listener of mocks.selectionChangeListeners) listener({textEditor:editor,selections:editor.selections});
+      });
+    };
+    const shortcut = (targetAvailable:boolean) => {
+      const actual = latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget");
+      expect(actual).toBe(targetAvailable);
+      const flags = {editorTextFocus:true,editorLangId:"nui",nui:"nui",resourceScheme:"file",file:"file",
+        resourceExtname:".nui",activeWebviewPanelId:undefined,inputFocus:false,
+        nuinuiCAD:{revealInCanvasSourceTarget:actual,webviewEditableFocus:false}};
+      // VS Code when clauses use unquoted enum tokens; resourceExtname is
+      // the one token not valid as a JS expression. Quote that literal only.
+      const matches = (when?:string) => !when || runInNewContext(when.replace(/== \.nui/g,'== ".nui"'), flags, {timeout:100}) === true;
+      const ids = ["nuinuiCAD.revealInCanvas","nuinuiCAD.openCanvas"];
+      for (const platform of ["mac","other"] as const) {
+        const keys = manifest.keybindings.filter(binding=>ids.includes(binding.command)&&
+          (platform==="mac"?binding.mac:binding.key)===(platform==="mac"?"ctrl+shift+c":"ctrl+shift+alt+c")&&
+          matches(binding.when)&&matches(manifest.commands.find(command=>command.command===binding.command)?.enablement));
+        expect(keys.map(key=>key.command)).toEqual([targetAvailable?ids[0]:ids[1]]);
+      }
+      const revealMenu = manifest.menus["nuinuiCAD.sourceContext"].find(item=>item.command===ids[0]);
+      const palette = manifest.menus.commandPalette.find(item=>item.command===ids[0]);
+      expect(matches(revealMenu?.when)).toBe(targetAvailable);
+      expect(matches(palette?.when)).toBe(true);
+      expect(matches(manifest.commands.find(command=>command.command===ids[0])?.enablement)).toBe(targetAvailable);
+      return targetAvailable?ids[0]!:ids[1]!;
+    };
+    await placeCaret(source.indexOf("group All")+6);
+    await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget")).toBe(true));
+    expect(shortcut(true)).toBe("nuinuiCAD.revealInCanvas");
+    panel = openPanelFor(editor);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      const data = JSON.parse(JSON.stringify(message));
+      toView.push(data);
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message",{data}))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = (async () => {
+        for (const [listener] of panel!.webview.onDidReceiveMessage.mock.calls) await listener(JSON.parse(JSON.stringify(message)));
+      })().catch(error=>{errors.push(error);});
+      pending.add(request);
+      void request.then(()=>pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue3302-stage2");
+    mounted = render(createElement(VSCodeApp,{api}));
+    await vi.waitFor(()=>expect(toHost.findLast(message=>message.type==="canvasFrameDrawn")).toMatchObject({documentVersion:doc.version}),{timeout:10000});
+    const evaluationReply = toView.findLast(message=>message.type==="rustEvaluationResponse");
+    if(evaluationReply?.type!=="rustEvaluationResponse")throw Error("Missing registered normal native evaluation");
+    const evaluation=evaluationPayloadToResult(evaluationReply.payload as EvaluationPayload);
+    expect(evaluation.errors).toEqual([]);
+    const {decodeContainerReveal}=await import("../../src/vscode/containerRevealProjection");
+    const {resolveContainerMembershipFrames}=await import("../../src/model/containerRevealMembership");
+    const invoke = async(fragment:string,offset:number,available=true) => {
+      await placeCaret(source.indexOf(fragment)+offset);
+      await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget"),fragment).toBe(available));
+      const id=shortcut(available);
+      const start=toView.length;
+      await act(async()=>{commandHandlerFor(id)!();await Promise.all([...pending]);});
+      return start;
+    };
+    for(const [fragment,offset,kind,name,expected] of [
+      ["group All",6,"geometrySet","All",[[0,100,110,200,210,300]]],
+      ["namespace Outer",10,"namespace","Outer",[[0,100,110,200,210,300]]],
+      ["group Inside",6,"geometrySet","Inside",[[100,110],[200,210]]]
+    ] as const){
+      const start=await invoke(fragment,offset);
+      const request=await vi.waitFor(()=>{
+        const message=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
+        if(message?.type!=="canvasNavigationRequest")throw Error("No registered container navigation");
+        return message;
+      });
+      expect(request).toMatchObject({documentVersion:doc.version,graphRevision:graph.graphRevision,
+        sourceRevision:graph.sourceRevision,sourceTarget:{kind:"container-declaration",containerKind:kind,name,documentId:graph.rootDocumentId}});
+      if(request.sourceTarget?.kind!=="container-declaration")throw Error("Container target not transported");
+      expect(request.runtimeProjection).toBeUndefined();
+      const decoded=decodeContainerReveal(request.sourceTarget,request.containerProjection);
+      if(!decoded)throw Error("Exact typed graph projection not decoded");
+      const frames=resolveContainerMembershipFrames(decoded,compiled.document!.elements,evaluation);
+      if(frames.status!=="ready")throw Error(frames.reason);
+      expect(frames.frames.map(frame=>frame.members.map(member=>{
+        const g=evaluation.computedGeometry.get(member.elementId);
+        return g?.kind==="line"?g.start.x:null;
+      }))).toEqual(expected);
+      // Stage 3 owns rendering, so this Stage 2 case must neither select an
+      // invented drawable nor report success without displaying a frame.
+      await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"failed",reason:"no-revealable-runtime-target"}));
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      if (name === "All") {
+        // Inject delayed/incorrect transport copies at the same actual
+        // Webview receiver, not a second membership resolver.
+        for (const stale of [
+          { ...request, graphRevision: graph.graphRevision - 1 },
+          { ...request, sourceRevision: graph.sourceRevision + 1 },
+          { ...request, containerProjection: undefined }
+        ]) {
+          const before = toHost.length;
+          await act(async()=>window.dispatchEvent(new MessageEvent("message",{data:JSON.parse(JSON.stringify(stale))})));
+          await vi.waitFor(()=>expect(toHost.slice(before).find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+            .toMatchObject({status:"failed",reason:"source-mismatch"}));
+          expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+        }
+      }
+    }
+    const emptyStart=toView.length, emptyErrors=mocks.showErrorMessage.mock.calls.length;
+    await invoke("group Empty",6);
+    await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(emptyErrors));
+    expect(toView.slice(emptyStart).some(message=>message.type==="canvasNavigationRequest")).toBe(false);
+    const blankStart=await invoke("\n\nline Ordinary",1,false);
+    expect(toView.slice(blankStart).some(message=>message.type==="canvasNavigationRequest")).toBe(false);
+    for (const fragment of ["line Ordinary","instance Left"]) {
+      const start=await invoke(fragment,fragment.indexOf(" ")+1);
+      const request=await vi.waitFor(()=>{
+        const message=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
+        if(message?.type!=="canvasNavigationRequest")throw Error("No ordinary navigation");
+        return message;
+      });
+      expect(request.sourceTarget).toMatchObject({kind:"statement-owner"});
+      expect(request.containerProjection).toBeUndefined();
+      await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"resolved",degradations:[]}));
+      expect(useCadUiStore.getState().selectedElementIds).toHaveLength(1);
+    }
+    expect(doc.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+  } finally {
+    await act(async()=>{mounted?.unmount();await Promise.all([...pending]);});
+    panel?.dispose();
+    setVscodeWebviewApi(previousApi);
+    getContext.mockRestore();width.mockRestore();height.mockRestore();bounds.mockRestore();
+    native.dispose();mocks.actualNativeRustProcess=undefined;
+    context?.subscriptions.forEach(disposable=>disposable.dispose());
+    await rm(folder,{recursive:true,force:true});
+  }
+},30000);

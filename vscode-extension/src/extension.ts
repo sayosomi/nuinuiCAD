@@ -7533,7 +7533,7 @@ export const activate = (
         if(query.status==="ready")generatedOccurrenceReveal=query.receipt;
       }
       let calculationOnlyReveal:import("../../src/vscode/canvasImmutableGeometryReveal").ImmutableGeometryReveal|undefined;
-      if(!generatedOccurrenceReveal&&!generatedOccurrenceUnavailable&&!generatedOccurrenceLocalQuery&&compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
+      if(target.target.kind!=="container-declaration"&&!generatedOccurrenceReveal&&!generatedOccurrenceUnavailable&&!generatedOccurrenceLocalQuery&&compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
         compiled.spans.sourceMap.sourceRevision===target.sourceRevision){
         const query=await resolveCalculationOnlyReveal(compiled,target.target,
           input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,queryCurrent,
@@ -7572,7 +7572,8 @@ export const activate = (
               sourceTarget: target.target,
               sourceRevision: target.sourceRevision,
               graphRevision: target.graphRevision,
-              ...(target.runtimeProjection === undefined ? {} : { runtimeProjection: target.runtimeProjection })
+              ...(target.runtimeProjection === undefined ? {} : { runtimeProjection: target.runtimeProjection }),
+              ...(target.containerProjection === undefined ? {} : { containerProjection: target.containerProjection })
             }
       };
       session.pendingCanvasFocus = null;

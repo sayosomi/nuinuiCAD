@@ -3,7 +3,9 @@ import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes"
 import type { CompiledDslDocument } from "./dslDocument";
 import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, authoredGeometryDeclarationCandidates, authoredGeneratedPartDeclarationCandidates, proveAuthoredGeneratedPartDeclaration, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
+import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { ContainerMembershipDeclaration } from "./geometrySetRuntimeSelection";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, authoredGeometryDeclarationCandidates, exactAuthoredGeometryRange, authoredGeneratedPartDeclarationCandidates, proveAuthoredGeneratedPartDeclaration, type AuthoredGeometryReadOnlyAuthority, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
 
 export type DslCanvasRevealFailureReason =
   | "source-mismatch"
@@ -55,7 +57,7 @@ export type DslCanvasRevealResult =
 
 export type DslCanvasRevealSemanticTarget = DslAuthoredGeometrySemanticTarget;
 
-export type DslCanvasRevealSourceTarget =
+type DslCanvasRevealGeometrySourceTarget =
   | {
       kind: "semantic";
       semantic: DslCanvasRevealSemanticTarget;
@@ -65,6 +67,63 @@ export type DslCanvasRevealSourceTarget =
       kind: "statement-owner";
       sourceStatementIndex: number;
     };
+
+/** A logical container is a Source declaration, not a drawable or an editable ElementId. */
+export type DslCanvasRevealContainerDeclarationTarget = {
+  kind: "container-declaration";
+  containerKind: "geometrySet" | "namespace";
+  sourceStatementIndex: number;
+  statementId: string;
+  name: string;
+  documentId?: DocumentId;
+};
+export type DslCanvasRevealSourceTarget = DslCanvasRevealGeometrySourceTarget | DslCanvasRevealContainerDeclarationTarget;
+
+export const containerMembershipDeclarationFor = (target: DslCanvasRevealContainerDeclarationTarget): ContainerMembershipDeclaration => ({
+  kind: target.containerKind,
+  statementId: target.statementId,
+  statementIndex: target.sourceStatementIndex,
+  ...(target.documentId === undefined ? {} : { documentId: target.documentId })
+});
+
+/** Exact authored name admission shared by explicit Source Reveal and its
+ * passive enablement. Empty valid declarations are admitted; membership and
+ * current evaluation are separate, execution-time authority. */
+export const queryDslCanvasContainerDeclarationSourceTarget = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, position: number
+): DslCanvasRevealContainerDeclarationTarget | null => {
+  if (!compiled.document || !Number.isInteger(position) || position < 0 || position > source.normalizedSource.length) return null;
+  const authority = authoredGeometryReadOnlyAuthority(source, compiled);
+  return authority ? containerDeclarationFromAuthority(authority, position) : null;
+};
+
+const containerDeclarationFromAuthority = (
+  authority: AuthoredGeometryReadOnlyAuthority, position: number
+): DslCanvasRevealContainerDeclarationTarget | null => {
+  const { source, compiled } = authority;
+  if (!compiled.document) return null;
+  const candidates = (compiled.sourceLexicalNamespace?.allDeclarations ?? []).flatMap(declaration => {
+    if ((declaration.kind !== "geometrySet" && declaration.kind !== "namespace") || !declaration.nameSpan) return [];
+    const range = exactAuthoredGeometryRange(source, compiled, declaration.statementIndex, declaration.nameSpan);
+    return range ? [{ declaration, range }] : [];
+  });
+  const hits = preferredDslCaretHits(candidates, candidate => candidate.range, position, source.normalizedSource.length);
+  const hit = hits.length === 1 ? hits[0] : undefined;
+  if (!hit) return null;
+  const { declaration, range } = hit;
+  const kind = declaration.kind;
+  if (kind !== "geometrySet" && kind !== "namespace") return null;
+  const owner = authoredGeometrySiteOwner(authority, declaration.statementIndex, range);
+  const statement = compiled.statements[declaration.statementIndex];
+  if (!owner || owner.statementId !== declaration.statementId || owner.expectedText !== declaration.name ||
+      statement?.kind !== kind || statement.name !== declaration.name) return null;
+  if (kind === "geometrySet") {
+    const plan = compiled.sourceLexicalNamespace?.geometrySetPlans?.get(declaration.statementId);
+    if (!plan || plan.groupStatementIndex !== declaration.statementIndex || plan.status === "invalid") return null;
+  }
+  return { kind: "container-declaration", containerKind: kind, sourceStatementIndex: declaration.statementIndex,
+    statementId: declaration.statementId, name: declaration.name, ...(authority.root ? { documentId: authority.root.documentId } : {}) };
+};
 
 export type DslCanvasRevealSourceQueryResult =
   | { status: "resolved"; target: DslCanvasRevealSourceTarget }
@@ -233,6 +292,10 @@ export const queryDslCanvasRevealSourceTarget = ({
       };
     }
   }
+
+  const container = statementOwnerEnvelope !== "authored-code" && ownerSourceStatementIndex === null
+    ? containerDeclarationFromAuthority(authority, position) : null;
+  if (container) return { status: "resolved", target: container };
 
   return ownerSourceStatementIndex === null
     ? { status: "failed", reason: "no-target" }

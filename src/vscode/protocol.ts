@@ -1,3 +1,4 @@
+import type { ContainerRevealProjection } from "./containerRevealProjection";
 import type { GeneratedOccurrenceRevealReceipt } from "./generatedOccurrenceReveal";
 import type {ImmutableGeometryReveal} from "./canvasImmutableGeometryReveal";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
@@ -328,6 +329,7 @@ export type VscodeCanvasNavigationRequest =
       generatedOccurrenceUnavailable?: true;
       generatedOccurrenceLocalQuery?: true;
       sourceTarget?: never;
+      containerProjection?: never;
       sourceRevision?: never;
       graphRevision?: never;
     }
@@ -343,6 +345,7 @@ export type VscodeCanvasNavigationRequest =
       sourceRevision: number;
       graphRevision: number;
       runtimeProjection?: DslRevealRuntimeNavigationProjection;
+      containerProjection?: ContainerRevealProjection;
     };
 
 /** Host-checkable identity of the imported graph used to prepare a Canvas edit. */

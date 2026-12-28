@@ -1,3 +1,5 @@
+import { decodeContainerReveal } from "./containerRevealProjection";
+import { resolveContainerMembershipFrames } from "../model/containerRevealMembership";
 import {prepareGeneratedOccurrenceInputInspection,parseGeneratedOccurrenceInputInspectionResult} from "../geometry/generatedOccurrenceInputInspection";
 import {proveGeneratedOccurrenceInputSite} from "@nuinuicad/nui-language";
 import {equalFinite as sameGeneratedRevealProof} from "../geometry/runtimePublicationEquality";
@@ -50,7 +52,7 @@ import {
   queryDslCanvasSourceDefinition,
   sourceOwnerForRuntimeElementId, authoredNamespaceRuntimeDescendants
 } from "@nuinuicad/nui-language";
-import { isGeneratedRevealDeclaration, projectDslRevealImmutableGeometry, projectDslRevealRuntimeStatementOwner, projectDslRevealRuntimeTarget, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { containerMembershipDeclarationFor, selectContainerDeclarationTemplates, isGeneratedRevealDeclaration, projectDslRevealImmutableGeometry, projectDslRevealRuntimeStatementOwner, projectDslRevealRuntimeTarget, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   queryDslCanvasRevealRuntimeSemantic,
   queryDslCanvasRevealRuntimeStatementOwner,
@@ -3489,7 +3491,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           message.sourceTarget !== undefined;
         const runtimeProjection = graphBackedRequest ? message.runtimeProjection : undefined;
         const graphBackedProjectedRequest = graphBackedRequest &&
-          (message.sourceTarget.kind === "statement-owner" || runtimeProjection !== undefined);
+          (message.sourceTarget.kind === "statement-owner" || message.sourceTarget.kind === "container-declaration" || runtimeProjection !== undefined);
         const currentHostSource = currentHostSourceAuthorityFor(message.documentVersion);
         const current = graphBackedProjectedRequest
           ? null
@@ -3526,24 +3528,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           deferredCanvasNavigationRequestRef.current = message;
           return;
         }
-        const projectedSemantic = isDslRevealRuntimeSemanticProjection(runtimeProjection) ? runtimeProjection : undefined;
-        if (graphBackedProjectedRequest && (
-          runtimeProjection === undefined ||
-          (message.sourceTarget.kind === "semantic") !== (projectedSemantic !== undefined) ||
-          (projectedSemantic !== undefined && (
-            !currentHostSource?.source.hostDocumentUri ||
-            multiDocumentGraphPublicationRef.current?.hostDocumentUri !== currentHostSource.source.hostDocumentUri ||
-            multiDocumentRuntimePresentationRef.current?.rootDocumentId !== currentHostSource.source.hostDocumentUri
-          ))
-        )) {
-          api.postMessage({
-            type: "canvasNavigationResult",
-            requestId: message.requestId,
-            status: "failed",
-            reason: "source-mismatch"
-          });
-          return;
-        }
         if (!graphBackedProjectedRequest && !current) return;
         const sourceTarget = graphBackedRequest
           ? { status: "resolved" as const, target: message.sourceTarget }
@@ -3562,6 +3546,64 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return;
         }
 
+        if (sourceTarget.target.kind === "container-declaration") {
+          const target = sourceTarget.target;
+          const carriesGeometryProof = !!(message.calculationOnlyReveal || message.generatedOccurrenceReveal ||
+            message.generatedOccurrenceUnavailable || (!graphBackedRequest && message.generatedOccurrenceLocalQuery));
+          const selection = carriesGeometryProof ? null : graphBackedRequest
+            ? runtimeProjection === undefined && target.documentId === currentHostSource?.source.hostDocumentUri
+              ? decodeContainerReveal(target, message.containerProjection) : null
+            : current ? selectContainerDeclarationTemplates(current.compiled, containerMembershipDeclarationFor(target)) : null;
+          if (!selection) {
+            api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+              status: "failed", reason: "source-mismatch" });
+            return;
+          }
+          const runtime = multiDocumentRuntimePresentationRef.current;
+          const revision = runtime?.graphRevision ?? (graphBackedProjectedRequest
+            ? currentHostSource!.state.compiledDocumentRevision : current!.state.compiledDocumentRevision);
+          if (!evaluationStateIsCurrentFor(evaluationStateRef.current, revision)) {
+            deferredCanvasNavigationRequestRef.current = message;
+            return;
+          }
+          // The next presentation stage consumes these proved read-only frames.
+          // Until then, do not masquerade this logical container as a selected
+          // drawable or report a visual Reveal that was never rendered.
+          const membershipElements = runtime?.elements ?? current?.compiled.document.elements;
+          if (!membershipElements) {
+            api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+              status: "failed", reason: "source-mismatch" });
+            return;
+          }
+          const frames = resolveContainerMembershipFrames(selection, membershipElements, evaluationRef.current);
+          api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+            status: "failed", reason: frames.status === "ready" ? "no-revealable-runtime-target" : "source-mismatch" });
+          return;
+        }
+        const geometryTarget = sourceTarget.target;
+        const projectedSemantic = isDslRevealRuntimeSemanticProjection(runtimeProjection) ? runtimeProjection : undefined;
+        if (graphBackedProjectedRequest && (
+          runtimeProjection === undefined ||
+          (message.sourceTarget.kind === "semantic") !== (projectedSemantic !== undefined) ||
+          (projectedSemantic !== undefined && (
+            !currentHostSource?.source.hostDocumentUri ||
+            multiDocumentGraphPublicationRef.current?.hostDocumentUri !== currentHostSource.source.hostDocumentUri ||
+            multiDocumentRuntimePresentationRef.current?.rootDocumentId !== currentHostSource.source.hostDocumentUri
+          ))
+        )) {
+          api.postMessage({
+            type: "canvasNavigationResult",
+            requestId: message.requestId,
+            status: "failed",
+            reason: "source-mismatch"
+          });
+          return;
+        }
+        if (graphBackedRequest && message.containerProjection !== undefined) {
+          api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+            status: "failed", reason: "source-mismatch" });
+          return;
+        }
         const currentEvaluation = evaluationRef.current;
         const runtimePresentation = multiDocumentRuntimePresentationRef.current;
         const presentationRevision = runtimePresentation?.graphRevision ?? (
@@ -3747,7 +3789,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 })
             : queryDslCanvasRevealRuntimeTarget({
                 ...revealPresentation,
-                target: sourceTarget.target,
+                target: geometryTarget,
                 compiled: revealCompiled!,
                 moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime
               });

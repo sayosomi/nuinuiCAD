@@ -1,3 +1,4 @@
+import { projectContainerReveal, type ContainerRevealProjection } from "../../src/vscode/containerRevealProjection";
 import {isDirectGeneratedOccurrenceReveal} from "../../src/vscode/generatedOccurrenceReveal";
 import {proveGeneratedOccurrenceInputSite} from "@nuinuicad/nui-language";
 import { revealExistingCanvas } from "./canvasCustomEditorLifecycle";
@@ -24,6 +25,7 @@ import {
   projectDslRevealRuntimeTarget,
   projectDslRevealImmutableGeometry,
   queryDslCanvasRevealSourceTarget,
+  queryDslCanvasContainerDeclarationSourceTarget,
   pureConstructionPickTargetRequiresReceipt,
   occupiedImmutableGeometryReferenceSource,
   pureConstructionDraftSourceAt,
@@ -159,6 +161,7 @@ export type VscodeCanvasRevealSourceTarget = {
   sourceRevision: number;
   graphRevision: number | null;
   runtimeProjection?: DslRevealRuntimeNavigationProjection;
+  containerProjection?: ContainerRevealProjection;
 };
 
 export type VscodeCanvasRevealSourceTargetResult =
@@ -359,6 +362,9 @@ const localRevealRequiresMultiDocumentRuntime = (
   result: VscodeCanvasRevealSourceTargetResult
 ): boolean => {
   if (result.status !== "resolved") return false;
+  if (result.value.target.kind === "container-declaration") return Boolean(
+    state?.semantic?.compiled?.statements.some(statement => statement.kind === "import" && !statement.enclosing)
+  );
   if(result.value.target.kind==="semantic"&&result.value.target.semantic.kind==="geometry-reference"&&
     result.value.target.semantic.exactOccurrence==="generated-part-declaration"&&
     state?.semantic?.compiled?.statements.some(statement=>statement.kind==="import"&&!statement.enclosing))return true;
@@ -541,6 +547,7 @@ const graphTargetIsInModuleBodyAt = (
   target: import("@nuinuicad/nui-language").DslCanvasRevealSourceTarget,
   position: number
 ): boolean => {
+  if (target.kind === "container-declaration") return false;
   if (target.kind === "statement-owner") return isModuleBodyOwnerAt(compiled, target.sourceStatementIndex, position);
   // A reference inside an uninstantiated body still has an authored statement
   // even when the current graph cannot supply a materialized owner.
@@ -567,6 +574,11 @@ const publishedGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, p
   if (!statement || statement.sourceRevision !== root.sourceRevision) return false;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if (logical === undefined || position > logical.range.to) return false;
+  if (statement.kind === "geometrySet" || statement.kind === "namespace") {
+    return queryDslCanvasContainerDeclarationSourceTarget(
+      { normalizedSource: root.normalizedSource, sourceRevision: root.sourceRevision }, compiled, position
+    ) !== null;
+  }
   if (statement.kind === "moduleExportBlock") {
     const definitionId = statement.enclosing &&
       authority.statementMap.statementIdByStatementIndex?.get(statement.enclosing.statementIndex);
@@ -603,6 +615,14 @@ const revealFromCurrentGraphPublication = (
   if (target.status !== "resolved") return target.generatedPartDeclaration
     ? {status:"failed",reason:target.reason}:null;
   const sourceTarget = target.target;
+  if (sourceTarget.kind === "container-declaration") {
+    const containerProjection = projectContainerReveal(compiled, sourceTarget);
+    if (!containerProjection) return { status: "failed", reason: "source-mismatch" };
+    if (!containerProjection.contexts.some(context => context.selection.members.length)) return { status: "failed", reason: "no-target" };
+    return { status: "resolved", value: { target: sourceTarget, documentVersion: document.version,
+      normalizedSourceOffset: state.normalizedSourceOffset, sourceRevision: root.sourceRevision, graphRevision,
+      containerProjection } };
+  }
   const immutableGeometry = projectDslRevealImmutableGeometry({
     target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime, elements:authority.elements
   });
@@ -718,6 +738,7 @@ export const revealInCanvasSourceTargetForEditor = async (
   const published = revealFromCurrentGraphPublication(document, state, publication);
   if (published) {
     if(published.status==="resolved"&&(
+      published.value.target.kind === "container-declaration" ||
       isDirectGeneratedOccurrenceReveal(published.value.target,graphSemantic?.compiled) ||
       published.value.target.kind==="statement-owner"&&published.value.runtimeProjection?.generatedDeclaration===true ||
       published.value.target.kind==="semantic"&&published.value.target.semantic.kind==="geometry-reference"&&
@@ -747,6 +768,21 @@ export const revealInCanvasSourceTargetForEditor = async (
       position: capturedOffset
     });
     if (graphTarget.status === "failed" && graphTarget.generatedPartDeclaration) return {status:"failed",reason:graphTarget.reason};
+    if (graphTarget.status === "resolved" && graphTarget.target.kind === "container-declaration") {
+      const containerProjection = projectContainerReveal(graphSemantic.compiled, graphTarget.target);
+      if (!containerProjection) return { status: "failed", reason: "source-mismatch" };
+      if (!containerProjection.contexts.some(context => context.selection.members.length)) return { status: "failed", reason: "no-target" };
+      const hasImports = graphSemantic.compiled.statements.some(statement => statement.kind === "import" && !statement.enclosing);
+      if (!hasImports && local.status === "resolved" && local.value.target.kind === "container-declaration" &&
+          local.value.target.containerKind === graphTarget.target.containerKind &&
+          local.value.target.sourceStatementIndex === graphTarget.target.sourceStatementIndex &&
+          local.value.target.statementId === graphTarget.target.statementId) return local;
+      if (!await generatedGraphCurrent(graphSemantic.graphRevision, graphSemantic.sourceRevision, graphSemantic.compiled))
+        return { status:"failed", reason:"source-mismatch" };
+      return { status:"resolved", value:{ target:graphTarget.target, documentVersion:capturedVersion,
+        normalizedSourceOffset:capturedOffset, sourceRevision:graphSemantic.sourceRevision,
+        graphRevision:graphSemantic.graphRevision, containerProjection } };
+    }
     if(graphTarget.status==="resolved"&&isDirectGeneratedOccurrenceReveal(graphTarget.target,graphSemantic.compiled)&&graphTarget.target.kind==="semantic"){
       const graphSource={normalizedSource:graphSemantic.sourceText,sourceRevision:graphSemantic.sourceRevision};
       const graphProof=proveGeneratedOccurrenceInputSite(graphSource,graphSemantic.compiled,graphTarget.target);
@@ -1114,6 +1150,7 @@ const sourceTargetAvailabilityWithGraphForState = async (
       position: capturedOffset
     });
     graphRevealAvailable = graphTarget.status === "resolved" && (
+      graphTarget.target.kind === "container-declaration" ||
       graphTarget.target.kind === "statement-owner" && isGeneratedRevealDeclaration(graphSemantic.compiled,
         graphTarget.target.sourceStatementIndex, graphSemantic.rootDocumentId) ||
       !graphTargetIsInModuleBodyAt(graphSemantic.compiled, graphTarget.target, capturedOffset) &&
