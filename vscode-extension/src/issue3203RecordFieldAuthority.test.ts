@@ -107,11 +107,9 @@ for(const variant of ["same","saved","array","dynamic","nested","direct","alias"
 
  if(variant==="direct"||variant==="alias") edits.push(occurrence("root.nui",root,"::Pack(xs:9","xs","Values"),occurrence("root.nui",root,"Direct.xs","xs","Values"));
 
- if(variant==="dynamic"){
-   // #3195 owns the currently invalid direct public single-Record operand;
-   // graph field rename must not partially modify its defining document.
-   await rename({"root.nui":root,"lib.nui":lib},edits,[],"other",undefined,true,{file:"root.nui",code:"module-semantic-invalid"});
- }else await rename({"root.nui":root,"lib.nui":variant==="same"?"nui 1":lib},edits,edits);
+ // With #3195, the public singleton's dynamic field index is a
+ // valid typed reference and must participate in the same atomic rename.
+ await rename({"root.nui":root,"lib.nui":variant==="same"?"nui 1":lib},edits,edits);
  if(variant==="shadow"){const local=[occurrence("root.nui",root,"record Pack(xs:number","xs","Values"),occurrence("root.nui",root,"Pack(xs:4","xs","Values"),occurrence("root.nui",root,"Local.xs","xs","Values")];await rename({"root.nui":root,"lib.nui":lib},local,local);}
  },30000);
 }
