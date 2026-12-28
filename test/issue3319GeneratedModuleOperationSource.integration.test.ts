@@ -34,7 +34,7 @@ const sourceFor = (operation: Operation): readonly string[] => {
   }
 };
 
-const evaluate = async (body: string[], saved: boolean, caller: string[]) => {
+const evaluate = async (body: string[], saved: boolean, caller: string[], authoring = false) => {
   const module = ["export module T(X:number){", ...body, "}"];
   const source = ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : module), ...caller].join("\n");
   const compiled = saved
@@ -43,7 +43,7 @@ const evaluate = async (body: string[], saved: boolean, caller: string[]) => {
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw Error("Missing canonical document");
   const elements = compiled.document.elements;
-  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const options = buildEvaluationOptions({ compiledDocument: compiled, ...(authoring ? { purpose: "canvas-authoring" as const } : {}) });
   expect(prepareRustEvaluation(elements, options).rustEligible).toBe(true);
   return [evaluateElementsReferencePayload(elements, options), await rust.evaluate(elements, options)] as const;
 };
@@ -84,6 +84,35 @@ it.each(cases)("$caption resolves the exact concrete source and operation output
     const rows = endpoints(output);
     expect(new Set(rows.map(row => row.id)).size).toBe(rows.length);
     expect(byValue(rows.map(({ name, start, end, path }) => ({ name, start, end, path })))).toEqual(byValue(expected));
+  }
+  expect(endpoints(outputs[1])).toEqual(endpoints(outputs[0]));
+});
+
+
+const isolationCases = [false, true].flatMap(saved => (["extract", "transformCopy"] as const).flatMap(operation =>
+  (["invalid", "inactive"] as const).map(mode => ({ saved, operation, mode }))
+));
+it.each(isolationCases)("$operation ($saved) keeps the $mode sibling from reading another concrete instance", async ({ saved, operation, mode }) => {
+  const invalid = mode === "invalid";
+  const body = [
+    invalid ? "line Rail=segment(start:(X,3),end:(X+3*(200-X)/100,3))"
+      : "line Rail=segment(start:(X,3),end:(X+3,3))",
+    ...(!invalid ? ["if(X==100){"] : []),
+    ...sourceFor(operation), ...(!invalid ? ["}"] : [])
+  ];
+  const outputs = await evaluate(body, saved, [
+    "for i in range(min:1,max:2,step:1){",
+    `instance Gen=${saved ? "lib::" : ""}T(X:i*100)`, "}"
+  ], true);
+  const moved = operation === "transformCopy" ? 10 : 0;
+  const expected = [
+    { name: "Rail", start: [100, 3], end: [103, 3], path: [0] },
+    { name: "Rail", start: [200, 3], end: [invalid ? 200 : 203, 3], path: [1] },
+    ...["P", "Q"].map(name => ({ name, start: [100 + moved, 3], end: [103 + moved, 3], path: [0] }))
+  ];
+  for (const output of outputs) {
+    expect(output.errors).toHaveLength(invalid ? 2 : 0);
+    expect(byValue(endpoints(output).map(({ name, start, end, path }) => ({ name, start, end, path })))).toEqual(byValue(expected));
   }
   expect(endpoints(outputs[1])).toEqual(endpoints(outputs[0]));
 });
