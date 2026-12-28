@@ -109,17 +109,17 @@ export function sewingLookupIndex(doc: SewingDocument, index: number) {
   return first < 0 ? index : first;
 }
 
-type Visit = (value: string, start: number, role: SewingRole) => void;
-function visitOperands(source: SewingSource, visit: Visit) {
-  for (const member of source.members) visit(member.value, member.valueSpan.start, sewingRole(member.group));
+type Visit = (value: string, start: number, role: SewingRole, key: string) => void;
+export function visitSewingOperands(source: SewingSource, visit: Visit, includeChoices = false) {
+  for (const member of source.members) visit(member.value, member.valueSpan.start, sewingRole(member.group), member.group);
   for (const attr of source.attrs) {
     const role = sewingRole(attr.key);
-    if (role === "choice" || attr.key === "marks" || attr.key === "outline") continue;
+    if ((!includeChoices && role === "choice") || attr.key === "marks" || attr.key === "outline") continue;
     const operand = (value: string, start: number) => {
       const reverse = (role === "outline" || role === "root") && /^reverse\s*\(\s*/u.exec(value);
       if (reverse && value.endsWith(")"))
-        visit(value.slice(reverse[0].length, -1).trimEnd(), start + reverse[0].length, role);
-      else visit(value, start, role);
+        visit(value.slice(reverse[0].length, -1).trimEnd(), start + reverse[0].length, role, attr.key);
+      else visit(value, start, role, attr.key);
     };
     const list = (value: string, start: number, pairs: boolean) => {
       if (matchingDslDelimiter(value, 0) !== value.length - 1) return;
@@ -161,7 +161,7 @@ export function addSewingOccurrences(
   compiled.statements.forEach((row, index) => {
     if (row.kind !== "sewing") return;
     const lookupIndex = sewingLookupIndex(doc, index);
-    visitOperands(row, (value, start, role) => {
+    visitSewingOperands(row, (value, start, role) => {
       if (
         !value ||
         value.startsWith("@") ||

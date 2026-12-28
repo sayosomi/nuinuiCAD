@@ -1,3 +1,5 @@
+import { sewingKeywords } from "./dslSewingSyntax";
+import { sewingPickSlotAt, type SewingPickSlot } from "./sewingReferencePick";
 import { generatedNumericReferenceFieldsFor } from "./dslExtractDeclarationSchema";
 import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
 import { constructionArgumentSource,ordinaryConstructionArgumentState,ordinaryBlankReferenceArgumentSource,ordinaryBlankReferenceActivationRegion, ordinaryDirectReferenceActivationRegion } from "./dslConstructionArgumentSource";
@@ -111,6 +113,7 @@ export const transformationOwnerAllowedAtPickAnchor = (
 };
 
 export type DslReferencePickTarget = {
+  sewing?: SewingPickSlot;
   sourceAnchor: DslReferencePickSourceAnchor;
   copySource?: true;
   expectedGeometryInterface: ModuleGeometryInterfaceType;
@@ -1833,6 +1836,16 @@ export const queryDslReferencePickTargetResolution = ({
       ? [{ statement, statementIndex }]
       : []
   );
+  for (const {statement} of statementsOnLine) {
+    if (position < statement.range.from || position > statement.range.to ||
+        !Object.hasOwn(sewingKeywords,/^(?:export\s+)?([a-zA-Z]+)\s/u.exec(statement.logicalText)?.[1] ?? "")) continue;
+    const sourceAnchor = sourceAnchorForLogical(compiled, statement);
+    if (!sourceAnchor || compiled.statements[sourceAnchor.statementIndex].kind !== "sewing") continue;
+    const sewing = sewingPickSlotAt(compiled, sourceAnchor.statementIndex, position);
+    if (!sewing) return {kind: "none"};
+    return {kind:"target", target: {sourceAnchor, sewing, range: sewing.span,
+      role: "geometry", multiplicity: "single", expectedGeometryInterface: sewing.geometry ?? "path"}};
+  }
   const queryCache: ReferencePickQueryCache = {
     statementsOnLine,
     memberChecks: new Map(),

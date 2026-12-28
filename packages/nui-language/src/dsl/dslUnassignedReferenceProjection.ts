@@ -17,6 +17,8 @@ const authoredDraftDiagnostic = (item: CompiledDslDocument["diagnostics"][number
 export const isUnassignedReferenceBindingDiagnostic = authoredDraftDiagnostic;
 
 export type UnassignedReferenceDraft = {
+  /** Sewing output is incomplete. The drawing itself has no withheld elements. */
+  sewingOnly?: true;
   /** This is an execution-only artifact, never a Source document or edit authority. */
   compiled: CompiledDslDocument;
   excludedStatementIds: ReadonlySet<string>;

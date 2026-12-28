@@ -5,6 +5,14 @@ import {
 } from "./localization";
 
 export const referencePickTranslationCatalog = {
+  "referencePick.noSewingValues": {
+    en: "No matching sewing values. Enter the value in Source or declare a reference first.",
+    ja: "この欄に使える候補がありません。値を直接入力するか、参照先を定義してください。"
+  },
+  "referencePick.sewingCanvas": {
+    en: "Pick from Canvas",
+    ja: "キャンバスから選択"
+  },
   "referencePick.sourceChanged": {
     en: "nuinuiCAD: Source changed. Select a current caret or range and start Reference Pick again before confirming insertion.",
     ja: "nuinuiCAD: Sourceが変更されました。現在のキャレットまたは範囲を選び、Reference Pickを再実行して挿入先を確認してください。"

@@ -1,3 +1,4 @@
+import { sewingPickSpellings } from "@nuinuicad/nui-language";
 import { referencePickOccurrenceSelections } from "../model/referencePickOrderedOccurrences";
 import { occupiedImmutableGeometryValueReceipt, draftImmutableGeometryValuePublicationMatches, occupiedPureConstructionPublicationMatches, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
@@ -888,6 +889,16 @@ export const startVscodeReferencePickCanvasSession = ({
     if(!candidates.length || !authoringSourceOnly&&![...proposals.values()].some(proposal=>receipt.source.occurrences.every((row,i)=>proposal.selectedIds[i]===row.pointIds[receipt.slot.ordinal])))
       return {session:null,result:rejected("rejected")};
   }
+  if (target.sewing) {
+    if (!target.sewing.geometry || candidateSnapshot || !request.graphSnapshot && !authoringSourceOnly) return {session:null,result:rejected("rejected")};
+    const spellings = sewingPickSpellings(compiled, target);
+    candidates = candidates.flatMap(candidate => {
+      const options = candidate.options.filter(({reference}) =>
+        spellings(referencePickAuthoredText(reference, undefined, authoredRoles)).length > 0);
+      return options.length ? [{...candidate,options}] : [];
+    });
+    if (!candidates.length) return {session:null,result:rejected("rejected")};
+  }
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
     const first = authorizedCandidateReferences[0];
@@ -904,7 +915,7 @@ export const startVscodeReferencePickCanvasSession = ({
   if (candidateTarget.role === "numericPropertyBase" && !candidateTarget.numericProperty) {
     return { session: null, result: rejected("rejected") };
   }
-  const authoredSeeds = stageSlot?.phase === "stageHeader" ? [] : referencePickSeedReferences(request.targetProof, authoredRoles);
+  const authoredSeeds = target.sewing || stageSlot?.phase === "stageHeader" ? [] : referencePickSeedReferences(request.targetProof, authoredRoles);
   const canonicalizeSeeds = (seeds: readonly CanonicalGeometrySourceReference[]) =>
     seeds.map((seed) => candidateReferenceForSeed(seed, authorizedCandidateReferences, candidateCompiled, candidateTarget));
   const canonicalAuthoredSeeds = authoredSeeds ? canonicalizeSeeds(authoredSeeds) : null;

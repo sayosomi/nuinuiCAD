@@ -31,6 +31,7 @@ export * from "./dsl/dslGeometryReferenceRetargetQuery";
 export * from "./dsl/dslOutputPreviewRevealQuery";
 export { scanWholeGeometryMeasurement } from "./dsl/dslScalarGeometryCall";
 export * from "./dsl/dslReferencePickQuery";
+export * from "./dsl/sewingReferencePick";
 export { structuredPickScope, structuredAuthoredPickScope } from "./dsl/moduleUnassignedReference";
 export { pureConstructionGraphDraftSlotsFor } from "./dsl/moduleUnassignedReference";
 export { pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, completedPureConstructionSourceAt, occupiedPureConstructionPickSource } from "./dsl/dslPureConstructionReferenceSource";

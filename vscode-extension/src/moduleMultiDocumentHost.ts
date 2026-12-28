@@ -1,6 +1,6 @@
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "@nuinuicad/nui-language/document";
-import { compileDslDocument, scanWholeGeometryMeasurement, pureConstructionGraphDraftSlotsFor, numericVacancySlotsFor, isOrdinaryBlankReferenceArgument } from "@nuinuicad/nui-language";
+import { sewingPickDrawing, compileDslDocument, scanWholeGeometryMeasurement, pureConstructionGraphDraftSlotsFor, numericVacancySlotsFor, isOrdinaryBlankReferenceArgument } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
   projectMultiDocumentModuleSemanticDocumentView,
@@ -127,9 +127,9 @@ const exactModuleRootCompile = (stagedRootScalarReferenceRoles?: true): VscodeMu
     const hasModuleStatements = rootNode.artifact.parsed.statements.some(
       (statement) => statement.kind === "moduleDefinition" || statement.kind === "moduleInstance"
     );
-    const compiledStatementIds = compiled.statementMap?.statementIdByStatementIndex;
+    const compiledStatementIds = sewingPickDrawing(compiled).statementMap?.statementIdByStatementIndex;
     if (!hasModuleStatements &&
-        !compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
+        !sewingPickDrawing(compiled).diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
         compiled.spans.sourceMap.source === graph.rootSource.normalizedSource &&
         compiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision) {
       return compiled;

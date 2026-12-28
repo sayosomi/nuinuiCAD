@@ -1,3 +1,4 @@
+import { sewingPickDrawing } from "@nuinuicad/nui-language";
 import {nativeShowQuickPick} from "./nativeQuickInput";
 import { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
 import { readBundledPrintCalibrationSource } from "./printCalibrationSource";
@@ -6599,8 +6600,8 @@ export const activate = (
             return valid ? () => sessions.get(key,"canvas")===matchingSession&&vscode.workspace.textDocuments.includes(doc)&&
               activeVscodeMultiDocumentHost()===host&&valid() : null;
           }
-          if (state.snapshot.compiled !== semantic.compiled || state.snapshot.graphRevision !== semantic.graphRevision) return null;
-          const isSavedGraphCurrent = semantic.compiled.graphUnassignedReferenceTargets
+          if (!state.snapshot.compiled || sewingPickDrawing(state.snapshot.compiled) !== semantic.compiled || state.snapshot.graphRevision !== semantic.graphRevision) return null;
+          const isSavedGraphCurrent = semantic.sewingSource || semantic.compiled.graphUnassignedReferenceTargets
             ? await host.verifySavedUnassignedPickGraph(doc, state.snapshot)
             : await host.verifySavedPickGraph(doc, state.snapshot);
           if (!isSavedGraphCurrent) {
