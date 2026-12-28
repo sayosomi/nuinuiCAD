@@ -1,5 +1,6 @@
 import { classifyDslAuthoredStatementCaret, dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
 import { authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch, sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import { nestedPublicCanvasMemberFor } from "./nestedPublicCanvasMember";
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import { queryRuntimeDeclarationFacts } from "../document/sourceDeclarationFacts";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -178,6 +179,17 @@ const queryDslCanvasSourceDefinitionQualifiedTarget = ({
     if (!context?.valid || !context.graph.valid || rootSource?.kind !== "root-current" ||
         rootSource.documentId !== rootDocumentId || rootSource.sourceRevision !== source.sourceRevision ||
         rootSource.normalizedSource !== source.normalizedSource) return null;
+    const direct = nestedPublicCanvasMemberFor(compiled,runtimeElementId);
+    if (direct) {
+      const statement = compiled.statements[direct.callerSourceStatementIndex];
+      if (statement?.kind !== "moduleInstance") return null;
+      const span = singleSafePhysicalSegment(source,statement.moduleNamePhysicalSpan);
+      if (!span || source.normalizedSource.slice(span.from,span.to) !== statement.moduleName) return null;
+      const parsed = readDslReferencePathSegments(source.normalizedSource,span.from,span.to);
+      const leaf = parsed.kind === "valid" ? parsed.segments.at(-1) : undefined;
+      return leaf?.end === span.to ? {source:rootSourceIdentity,sourceStatementIndex:direct.callerSourceStatementIndex,
+        range:{from:leaf.start,to:leaf.end}} : null;
+    }
     return importedBodyRootCaller(source, compiled, owner, rootSourceIdentity);
   }
   const targetDocument = owner.sourceDocumentId

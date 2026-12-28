@@ -69,6 +69,55 @@ export const preservesGeometrySetSelections = (
   return true;
 };
 
+/** The same authored drawable atoms are used by Group wildcard selection and
+ * a Namespace's own membership. Neither operation creates a drawing owner. */
+const drawableSourceAtomForStatement=(
+  statements:readonly DslStatement[],statementIds:ReadonlyMap<number,string>,statementIndex:number
+):GeometrySetSourceAtom|null=>{
+  const statement=statements[statementIndex];
+  const statementId=statementIds.get(statementIndex);
+  if(!statementId)return null;
+  if(statement?.kind==="element"&&isGeometryDeclarationCategory(statement.category))
+    return {kind:"drawable",statementId,statementIndex};
+  if(statement?.kind==="moduleInstance")return{kind:"moduleInstance",statementId,statementIndex};
+  return null;
+};
+
+/** Recursive source-only membership of one exact Namespace declaration. The
+ * source scope tree includes anonymous if/for and extract members; the names
+ * index cannot enumerate unnamed drawing statements. Uninstantiated Module
+ * definition bodies are excluded. Authored statement order is canonical. */
+export const namespaceDrawableSourceAtoms=(
+  statements:readonly DslStatement[],statementIds:ReadonlyMap<number,string>,
+  namespace:SourceLexicalNamespaceIndex,declaration:SourceLexicalDeclaration
+):readonly GeometrySetSourceAtom[]|null=>{
+  if(declaration.kind!=="namespace"||declaration.statement.kind!=="namespace"||statementIds.get(declaration.statementIndex)!==declaration.statementId||
+    statements[declaration.statementIndex]!==declaration.statement||
+    !namespace.allDeclarations.includes(declaration))return null;
+  const root=sourceNamespaceScopeIdForDeclaration(declaration);
+  if(!root||!namespace.scopeIndex.scopes.has(root))return null;
+  const scopeIds=new Set<string>();
+  const pending=[root];
+  while(pending.length){
+    const scopeId=pending.pop()!;
+    if(scopeIds.has(scopeId))continue;
+    const scope=namespace.scopeIndex.scopes.get(scopeId);
+    if(!scope||scope.kind==="module")continue;
+    scopeIds.add(scopeId);
+    pending.push(...scope.childIds);
+  }
+  const result:GeometrySetSourceAtom[]=[];
+  for(const [statementIndex,statement] of statements.entries()){
+    if(!scopeIds.has(namespace.scopeIndex.scopeOfStatement.get(statementIndex)??""))continue;
+    const drawable=statement.kind==="element"&&isGeometryDeclarationCategory(statement.category);
+    if(!drawable&&statement.kind!=="moduleInstance")continue;
+    const atom=drawableSourceAtomForStatement(statements,statementIds,statementIndex);
+    if(!atom)return null;
+    result.push(atom);
+  }
+  return result;
+};
+
 /** Build the ordered source membership plan once from canonical declaration
  * and scope identities. No geometry is evaluated here. Runtime aggregate
  * and public-member projection must consume this plan, not reparse spelling.
@@ -82,45 +131,12 @@ export const buildGeometrySetSourcePlans = (
   const plans=new Map<string,GeometrySetSourcePlan>();
   const active=new Set<string>();
 
-  const atomForStatement=(statementIndex:number):GeometrySetSourceAtom|null=>{
-    const statement=statements[statementIndex];
-    const statementId=statementIds.get(statementIndex);
-    if(!statementId)return null;
-    if(statement?.kind==="element"&&isGeometryDeclarationCategory(statement.category))
-      return {kind:"drawable",statementId,statementIndex};
-    if(statement?.kind==="moduleInstance")return{kind:"moduleInstance",statementId,statementIndex};
-    return null;
-  };
-
-  /** The source scope tree includes anonymous if/for and extract members;
-   * the names index by itself cannot enumerate unnamed drawing statements.
-   * Skip uninstantiated Module definition bodies and use authored statement
-   * order, never evaluated geometry-map order. */
+  const atomForStatement=(statementIndex:number)=>drawableSourceAtomForStatement(statements,statementIds,statementIndex);
   const wildcardCache = new Map<string, readonly GeometrySetSourceAtom[] | null>();
   const wildcardAtoms=(declaration:SourceLexicalDeclaration):readonly GeometrySetSourceAtom[]|null=>{
     if(declaration.kind!=="namespace")return null;
     if(wildcardCache.has(declaration.statementId))return wildcardCache.get(declaration.statementId)!;
-    const root=sourceNamespaceScopeIdForDeclaration(declaration);
-    if(!root||!namespace.scopeIndex.scopes.has(root))return null;
-    const scopeIds=new Set<string>();
-    const pending=[root];
-    while(pending.length){
-      const scopeId=pending.pop()!;
-      if(scopeIds.has(scopeId))continue;
-      const scope=namespace.scopeIndex.scopes.get(scopeId);
-      if(!scope||scope.kind==="module")continue;
-      scopeIds.add(scopeId);
-      pending.push(...scope.childIds);
-    }
-    const result:GeometrySetSourceAtom[]=[];
-    for(const [statementIndex,statement] of statements.entries()){
-      if(!scopeIds.has(namespace.scopeIndex.scopeOfStatement.get(statementIndex)??""))continue;
-      const drawable=statement.kind==="element"&&isGeometryDeclarationCategory(statement.category);
-      if(!drawable&&statement.kind!=="moduleInstance")continue;
-      const atom=atomForStatement(statementIndex);
-      if(!atom){wildcardCache.set(declaration.statementId,null);return null;}
-      result.push(atom);
-    }
+    const result=namespaceDrawableSourceAtoms(statements,statementIds,namespace,declaration);
     wildcardCache.set(declaration.statementId,result);
     return result;
   };

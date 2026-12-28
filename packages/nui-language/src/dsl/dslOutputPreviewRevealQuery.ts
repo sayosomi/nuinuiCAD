@@ -239,7 +239,7 @@ const targetFromCanvasSourceTarget = (
       ownerSourceStatementIndex: target.ownerSourceStatementIndex
     };
   }
-  return sourceTargetForStatementIndex(compiled, target.sourceStatementIndex);
+  return target.kind === "statement-owner" ? sourceTargetForStatementIndex(compiled, target.sourceStatementIndex) : null;
 };
 
 const uniqueRuntimeElementIds = (

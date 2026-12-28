@@ -30,7 +30,7 @@ vi.mock("../geometry/useEvaluationEngine", () => ({
 }));
 
 vi.mock("./VSCodeDrawingCanvas", () => ({
-  VSCodeDrawingCanvas: ({ canvasFocusRef,immutableGeometryReveal }: { canvasFocusRef: RefObject<HTMLDivElement | null>;immutableGeometryReveal?: import("./canvasTemporaryRevealGeometry").TemporaryRevealPresentation|null }) =>
+  VSCodeDrawingCanvas: ({ canvasFocusRef,immutableGeometryReveal }: { canvasFocusRef: RefObject<HTMLDivElement | null>;immutableGeometryReveal?: import("./canvasTemporaryRevealGeometry").TemporaryRevealPresentation|import("./logicalContainerReveal").LogicalContainerRevealPresentation|null }) =>
     <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} data-query-reveal={immutableGeometryReveal?.kind} data-reveal-count={immutableGeometryReveal?.kind==="cohort"?immutableGeometryReveal.shapes.length:undefined} />
 }));
 
@@ -325,7 +325,7 @@ describe("VSCodeApp Reveal viewport fitting", () => {
     });
   });
 
-  it("does not invent selectable geometry or alter the viewport for a pure namespace", async () => {
+  it("fits a pure namespace without inventing selectable geometry and invalidates its frame", async () => {
     const source = [
       "nui 1",
       "namespace G {",
@@ -346,14 +346,22 @@ describe("VSCodeApp Reveal viewport fitting", () => {
 
     const state=useCadDocumentStore.getState();
     expect(state.elements.map(e=>e.name)).toEqual(["P","Q"]);
+    Object.assign(drawingCanvasProps.evaluation,evaluateElements(state.elements,{}));
+    const selectionBefore=state.selectionPast;
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data:{type:"canvasNavigationRequest",requestId:541,documentVersion:54,normalizedSourceOffset:source.indexOf("G {")}
       }));
     });
     expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
-    expect(useCadUiStore.getState().canvasViewport).toEqual({panX:30,panY:10,zoom:2});
-    expect(api.postMessage).toHaveBeenCalledWith({type:"canvasNavigationResult",requestId:541,status:"failed",reason:"no-target"});
+    expect(useCadUiStore.getState().canvasViewport).toEqual({panX:-168,panY:84,zoom:3.36});
+    expect(useCadDocumentStore.getState().selectionPast).toBe(selectionBefore);
+    expect(api.postMessage).toHaveBeenCalledWith({type:"canvasNavigationResult",requestId:541,status:"resolved",degradations:[]});
+    expect(screen.getByTestId("canvas")).toHaveAttribute("data-query-reveal","logical-container");
+    await act(async()=>window.dispatchEvent(new MessageEvent("message",{data:{
+      type:"replaceTextDocument",documentVersion:55,sourceText:source+"\n// changed"
+    }})));
+    expect(screen.getByTestId("canvas")).not.toHaveAttribute("data-query-reveal");
   });
 
   it("fits and selects a concrete Module instance from its presented descendants", async () => {

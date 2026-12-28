@@ -11013,7 +11013,7 @@ it.each([
     // Independent world bounds, projected using the actual mounted viewport.
     // The ordinary geometry deliberately extends beyond the generated roster
     // in both axes; hidden generated lines must not enlarge the mixed frame.
-    const assertFrame = (name: "Left" | "Right" | "External", generatedVisible = true) => vi.waitFor(() => {
+    const assertFrame = (name: "Left" | "Right" | "External") => vi.waitFor(() => {
       const frame = mounted!.container.querySelector("[data-module-instance-selection-frame] rect");
       expect(frame).not.toBeNull();
       expect(mounted!.container.querySelectorAll("[data-module-instance-selection-frame]")).toHaveLength(1);
@@ -11026,7 +11026,7 @@ it.each([
       const viewport = useCadUiStore.getState().canvasViewport;
       const base = name === "Left" ? 10 : name === "Right" ? 100 : 190;
       const p = worldToScreen({
-        x: generatedVisible ? base : base + 60, y: mixed ? 35 : 25
+        x: base, y: mixed ? 35 : 25
       }, { width: 500, height: 400 }, viewport);
       const q = worldToScreen({
         x: base + (mixed ? 60 : 40), y: mixed ? -10 : 0
@@ -11043,6 +11043,19 @@ it.each([
       expect(label?.textContent).toBe(name);
       expect(label?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
     });
+    const assertTemporaryInstanceFrame=(name:"Left"|"Right"|"External")=>{
+      const frame=mounted!.container.querySelector("[data-temporary-instance-reveal-frame] rect")!;
+      expect(frame).toBeTruthy();
+      const camera=useCadUiStore.getState().canvasViewport;
+      const base=name==="Left"?10:name==="Right"?100:190;
+      const lo=worldToScreen({x:base,y:mixed?35:25},{width:500,height:400},camera);
+      const hi=worldToScreen({x:base+(mixed?60:40),y:mixed?-10:0},{width:500,height:400},camera);
+      expect(Number(frame.getAttribute("x"))).toBeCloseTo(lo.x-8);
+      expect(Number(frame.getAttribute("y"))).toBeCloseTo(lo.y-8);
+      expect(Number(frame.getAttribute("width"))).toBeCloseTo(hi.x-lo.x+16);
+      expect(Number(frame.getAttribute("height"))).toBeCloseTo(hi.y-lo.y+16);
+      expect(mounted!.container.querySelector("[data-temporary-instance-reveal-label]")?.textContent).toBe(name);
+    };
     await act(async () => useCadUiStore.getState().setShowCanvasGeometryNames(false));
     for (const [name, x, ordinal] of [["Left", 30, 1], ["Right", 140, 2], ["External", 190, 0]] as const) {
       for (const caret of [9, 10, 9 + name.length]) {
@@ -11082,9 +11095,11 @@ it.each([
       expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
       expect(overlayCount()).toBe("3");
       if (mixed) {
-        // The ordinary child remains normally selected/framed; hidden generated
-        // children use the transient overlay, without expanding edit authority.
-        await assertFrame("Left", false);
+        // The ordinary selection survives, while the noninteractive Reveal
+        // frame encloses the full visible + temporarily displayed extent.
+        expect(useCadUiStore.getState().selectedElementId).toBeTruthy();
+        expect(mounted!.container.querySelector("[data-module-instance-selection-frame]")).toBeNull();
+        assertTemporaryInstanceFrame("Left");
         const currentViewport=useCadUiStore.getState().canvasViewport;
         for(const x of [10,30,50])for(const y of [0,25]){
           const screen=worldToScreen({x,y},{width:500,height:400},currentViewport);
@@ -11094,6 +11109,7 @@ it.each([
       } else {
         expect(useCadUiStore.getState().selectionSubject).toEqual(priorSelection);
         expect(useCadDocumentStore.getState().selectionPast).toBe(priorHistory);
+        assertTemporaryInstanceFrame("Left");
       }
       expect(normalNativeRequests()).toBe(beforeNative);
       // Exact hidden generated ordinal takes precedence over its unrelated
@@ -11127,7 +11143,8 @@ it.each([
     const beforeAllHiddenNative=normalNativeRequests();
     expect(await probe("instance Right",9)).toMatchObject({status:"resolved",degradations:[]});
     expect(overlayCount()).toBe("3");
-    if(mixed)await assertFrame("Right",false);
+    assertTemporaryInstanceFrame("Right");
+    if(mixed)expect(mounted!.container.querySelector("[data-module-instance-selection-frame]")).toBeNull();
     else expect(useCadUiStore.getState().selectionSubject).toEqual(priorAllHidden);
     expect(normalNativeRequests()).toBe(beforeAllHiddenNative);
     await act(async()=>fireEvent.click(namedLayer));
@@ -11151,3 +11168,626 @@ it.each([
     await rm(folder, { recursive: true, force: true });
   }
 }, 25000);
+
+it("#3302 registered Source container authority, exact rendered frames and viewport lifecycle", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-3302-source-")));
+  const root = join(folder, "root.nui");
+  const library = [
+    "nui 1", "export module Piece(X:number) {", "  layer SavedLayer",
+    "  line SavedLine in SavedLayer=segment(start:(X,0),end:(X,10))", "}", ""
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./lib.nui" as lib',
+    "layer Hide", "module Local(X:number) {", "  layer Lines", "  namespace Body {",
+    "    for j in range(min:0,max:1,step:1) {",
+    "      line C in Lines=segment(start:(X+j*10,0),end:(X+j*10,10))", "    }", "  }",
+    "  group Inside=Body::*", "}",
+    "namespace Outer {",
+    "  line RootLine in Hide=segment(start:(0,0),end:(10,0))",
+    "  instance Left=Local(X:100)", "  instance Right=Local(X:200)",
+    "  instance Saved=lib::Piece(X:300)", "}",
+    "group All=Outer::*", "group HiddenOnly=[Outer::RootLine]", "group Empty=[]", "",
+    "line Ordinary in Hide=segment(start:(400,0),end:(410,0))", "",
+    "for i in range(min:0,max:1,step:1) {", "  instance Repeated=lib::Piece(X:500+i*100)", "}", ""
+  ].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = new RustEvaluationProcess(binary, { localLabelPresentation: true });
+  const previousApi = vscodeWebviewApi();
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const canvasContext = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(canvasContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  let context: ReturnType<typeof setup> | undefined;
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const pending = new Set<Promise<void>>();
+  const errors: unknown[] = [];
+  try {
+    await writeFile(root, source);
+    await writeFile(join(folder, "lib.nui"), library);
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    mocks.actualNativeRustProcess = native;
+    copyTestReferenceRoles.staged = true;
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await waitForRegisteredSourceDiagnostics(host, doc, source);
+    const graph = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+    if (!graph?.compiled.document) throw Error("No current exact compiled graph");
+    const compiled = graph.compiled;
+    const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")).contributes as {
+      keybindings: {command:string;key:string;mac?:string;when:string}[];
+      commands: {command:string;enablement?:string}[];
+      menus: Record<string,{command:string;when:string}[]>;
+    };
+    const placeCaret = async (offset:number) => {
+      await act(async () => {
+        mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+        const at = doc.positionAt(offset);
+        editor.selection = { anchor:at, active:at, start:at, end:at };
+        editor.selections = [editor.selection];
+        emitActiveEditorChange(editor);
+        for (const listener of mocks.selectionChangeListeners) listener({textEditor:editor,selections:editor.selections});
+      });
+    };
+    const shortcut = (targetAvailable:boolean) => {
+      const actual = latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget");
+      expect(actual).toBe(targetAvailable);
+      const flags = {editorTextFocus:true,editorLangId:"nui",nui:"nui",resourceScheme:"file",file:"file",
+        resourceExtname:".nui",activeWebviewPanelId:undefined,inputFocus:false,
+        nuinuiCAD:{revealInCanvasSourceTarget:actual,webviewEditableFocus:false}};
+      // VS Code when clauses use unquoted enum tokens; resourceExtname is
+      // the one token not valid as a JS expression. Quote that literal only.
+      const matches = (when?:string) => !when || runInNewContext(when.replace(/== \.nui/g,'== ".nui"'), flags, {timeout:100}) === true;
+      const ids = ["nuinuiCAD.revealInCanvas","nuinuiCAD.openCanvas"];
+      for (const platform of ["mac","other"] as const) {
+        const keys = manifest.keybindings.filter(binding=>ids.includes(binding.command)&&
+          (platform==="mac"?binding.mac:binding.key)===(platform==="mac"?"ctrl+shift+c":"ctrl+shift+alt+c")&&
+          matches(binding.when)&&matches(manifest.commands.find(command=>command.command===binding.command)?.enablement));
+        expect(keys.map(key=>key.command)).toEqual([targetAvailable?ids[0]:ids[1]]);
+      }
+      const revealMenu = manifest.menus["nuinuiCAD.sourceContext"].find(item=>item.command===ids[0]);
+      const palette = manifest.menus.commandPalette.find(item=>item.command===ids[0]);
+      expect(matches(revealMenu?.when)).toBe(targetAvailable);
+      expect(matches(palette?.when)).toBe(true);
+      expect(matches(manifest.commands.find(command=>command.command===ids[0])?.enablement)).toBe(targetAvailable);
+      return targetAvailable?ids[0]!:ids[1]!;
+    };
+    await placeCaret(source.indexOf("group All")+6);
+    await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget")).toBe(true));
+    expect(shortcut(true)).toBe("nuinuiCAD.revealInCanvas");
+    panel = openPanelFor(editor);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      const data = JSON.parse(JSON.stringify(message));
+      toView.push(data);
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message",{data}))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = (async () => {
+        for (const [listener] of panel!.webview.onDidReceiveMessage.mock.calls) await listener(JSON.parse(JSON.stringify(message)));
+      })().catch(error=>{errors.push(error);});
+      pending.add(request);
+      void request.then(()=>pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue3302-stage2");
+    mounted = render(createElement(VSCodeApp,{api}));
+    await vi.waitFor(()=>expect(toHost.findLast(message=>message.type==="canvasFrameDrawn")).toMatchObject({documentVersion:doc.version}),{timeout:10000});
+    const evaluationReply = toView.findLast(message=>message.type==="rustEvaluationResponse");
+    if(evaluationReply?.type!=="rustEvaluationResponse")throw Error("Missing registered normal native evaluation");
+    const evaluation=evaluationPayloadToResult(evaluationReply.payload as EvaluationPayload);
+    expect(evaluation.errors).toEqual([]);
+    const evaluationRequests=toHost.filter(message=>message.type==="rustEvaluationRequest").length;
+    const {decodeContainerReveal,containerRevealMembershipAuthorityFor}=await import("../../src/vscode/containerRevealProjection");
+    const {canvasRuntimePresentationFor}=await import("../../src/vscode/multiDocumentRuntimeTransport");
+    const publication=toView.findLast(message=>message.type==="multiDocumentGraphPublication");
+    if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.canvasRuntime)
+      throw Error("Missing current graph membership publication");
+    const authority=canvasRuntimePresentationFor(publication.canvasRuntime);
+    expect(authority.containerRevealMembership?.declarations.length).toBeGreaterThan(2);
+    const sharedAuthority=containerRevealMembershipAuthorityFor(compiled,graph.rootDocumentId,graph.graphRevision,graph.sourceRevision);
+    expect(sharedAuthority).toBe(containerRevealMembershipAuthorityFor(compiled,graph.rootDocumentId,graph.graphRevision,graph.sourceRevision));
+    expect(authority.containerRevealMembership).toEqual(sharedAuthority);
+    const {resolveContainerMembershipFrames}=await import("../../src/model/containerRevealMembership");
+    const invoke = async(fragment:string,offset:number,available=true) => {
+      await placeCaret(source.indexOf(fragment)+offset);
+      await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget"),fragment).toBe(available));
+      const id=shortcut(available);
+      const start=toView.length;
+      await act(async()=>{commandHandlerFor(id)!();await Promise.all([...pending]);});
+      return start;
+    };
+    for(const [fragment,offset,kind,name,expected] of [
+      ["group All",6,"geometrySet","All",[[0,100,110,200,210,300]]],
+      ["namespace Outer",10,"namespace","Outer",[[0,100,110,200,210,300]]],
+      ["group Inside",6,"geometrySet","Inside",[[100,110],[200,210]]],
+      ["instance Repeated",9,"moduleInstance","Repeated",[[500],[600]]]
+    ] as const){
+      const start=await invoke(fragment,offset);
+      const request=await vi.waitFor(()=>{
+        const message=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
+        if(message?.type!=="canvasNavigationRequest")throw Error("No registered container navigation");
+        return message;
+      });
+      expect(request).toMatchObject({documentVersion:doc.version,graphRevision:graph.graphRevision,
+        sourceRevision:graph.sourceRevision,sourceTarget:{kind:"container-declaration",containerKind:kind,name,documentId:graph.rootDocumentId}});
+      if(request.sourceTarget?.kind!=="container-declaration")throw Error("Container target not transported");
+      expect("runtimeProjection" in request ? request.runtimeProjection : undefined).toBeUndefined();
+      const decoded=decodeContainerReveal(request.sourceTarget,request.containerProjection,authority);
+      if(!decoded)throw Error("Exact typed graph projection not decoded: "+name);
+      const frames=resolveContainerMembershipFrames(decoded,compiled.document!.elements,evaluation);
+      if(frames.status!=="ready")throw Error(frames.reason);
+      expect(frames.frames.map(frame=>frame.members.map(member=>{
+        const g=evaluation.computedGeometry.get(member.elementId);
+        return g?.kind==="line"?g.start.x:null;
+      }))).toEqual(expected);
+      await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"resolved",degradations:[]}));
+      await vi.waitFor(()=>{
+        const overlays=Array.from(mounted!.container.querySelectorAll("[data-container-reveal-frame]"));
+        expect(overlays).toHaveLength(expected.length);
+        expect(overlays.map(el=>el.getAttribute("data-container-reveal-kind"))).toEqual(expected.map(()=>kind));
+        expect(overlays.map(el=>el.getAttribute("data-container-reveal-owner"))).toEqual(frames.frames.map(f=>f.owner?.runtimeElementId??null));
+        for(const [i,overlay] of overlays.entries()){
+          const r=overlay.querySelector("rect")!;
+          const x=Number(r.getAttribute("x")),y=Number(r.getAttribute("y"));
+          const w=Number(r.getAttribute("width")),h=Number(r.getAttribute("height"));
+          expect(x).toBeGreaterThanOrEqual(0);expect(y).toBeGreaterThanOrEqual(0);
+          expect(x+w).toBeLessThanOrEqual(500);expect(y+h).toBeLessThanOrEqual(400);
+          const worldXs=expected[i]!;
+          const v=useCadUiStore.getState().canvasViewport;
+          const left=worldToScreen({x:Math.min(...worldXs),y:10},{width:500,height:400},v);
+          const right=worldToScreen({x:Math.max(...worldXs),y:0},{width:500,height:400},v);
+          expect(x).toBeCloseTo(left.x-8);expect(y).toBeCloseTo(left.y-8);
+          expect(w).toBeCloseTo(right.x-left.x+16);expect(h).toBeCloseTo(right.y-left.y+16);
+          expect(r.getAttribute("stroke")).toBe("var(--canvas-selection-outline)");
+          expect(overlay.querySelector("text")?.textContent).toContain(name);
+          if(kind==="moduleInstance")expect(overlay.querySelector("text")?.textContent).toContain(`[${i}]`);
+        }
+      });
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      if (!request.containerProjection) throw Error("Missing authentic member wire");
+      // The genuine current JSON above succeeds. Malformed nested provenance
+      // on the same member must instead return null, never throw in the
+      // decoder or navigate using a partially present source location.
+      const malformedMember = (edit: (member: Record<string,unknown>)=>void) => {
+        const wire=JSON.parse(JSON.stringify(request.containerProjection));
+        edit(wire.contexts[0].selection.members[0]);
+        return wire as NonNullable<typeof request.containerProjection>;
+      };
+      const malformedOwner = (edit: (owner: Record<string,unknown>)=>void) =>
+        malformedMember(member=>edit(member.owner as Record<string,unknown>));
+      const malformedOrigin = (edit: (origin: Record<string,unknown>)=>void) =>
+        malformedOwner(owner=>edit(owner.origin as Record<string,unknown>));
+      const malformed = [
+        malformedOwner(owner=>{owner.sourceLocation={};}),
+        malformedOwner(owner=>{owner.sourceLocation={source:owner.source,range:null};}),
+        malformedOwner(owner=>{owner.statement={range:{}};}),
+        malformedOwner(owner=>{owner.sourceIdentity=false;})
+      ];
+      if(name==="Outer")malformed.push(malformedMember(member=>{
+        (member.source as Record<string,unknown>).via=null;
+      }));
+      if(name==="Inside")malformed.push(
+        malformedOrigin(origin=>{origin.sourceLocation={};}),
+        malformedOrigin(origin=>{origin.sourceLocation={source:origin.source,range:null};}),
+        malformedOrigin(origin=>{origin.runtimeInstancePath=null;}),
+        malformedOrigin(origin=>{origin.instancePath={};})
+      );
+      for(const wire of malformed)expect(decodeContainerReveal(request.sourceTarget,wire,authority)).toBeNull();
+      const beforeMalformed=toHost.length;
+      await act(async()=>window.dispatchEvent(new MessageEvent("message",{data:{
+        ...request,containerProjection:malformed[0]
+      }})));
+      await vi.waitFor(()=>expect(toHost.slice(beforeMalformed).find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"failed",reason:"source-mismatch"}));
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      if (name === "All") {
+        // Inject delayed/incorrect transport copies at the same actual
+        // Webview receiver, not a second membership resolver.
+        const actualForeign=compiled.document!.elements.find(element=>element.name==="Ordinary");
+        if(!actualForeign||!request.containerProjection)throw Error("Missing unrelated control drawable");
+        const forged=JSON.parse(JSON.stringify(request.containerProjection)) as NonNullable<typeof request.containerProjection>;
+        const original=forged.contexts[0]!.selection.members[0]!;
+        // The originally reported pair swap: both runtime IDs agree, but
+        // independent source-owner and declaration membership do not.
+        const swapped = {...forged,contexts:[{...forged.contexts[0]!,selection:{...forged.contexts[0]!.selection,
+          members:[{...original,templateElementId:actualForeign.id,owner:{...original.owner,runtimeElementId:actualForeign.id}},
+            ...forged.contexts[0]!.selection.members.slice(1)]}},...forged.contexts.slice(1)]};
+        expect(decodeContainerReveal(request.sourceTarget,swapped,authority)).toBeNull();
+        const {sourceOwnerForRuntimeElementId}=await import("@nuinuicad/nui-language");
+        const actualForeignOwner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},actualForeign.id);
+        if(!actualForeignOwner||!("via" in original.source))throw Error("Missing source owner");
+        // Even a complete, genuinely current nonmember owner and a forged
+        // source atom pointing at it cannot replace the published Group plan.
+        const swappedOwner={...swapped,contexts:[{...swapped.contexts[0]!,selection:{...swapped.contexts[0]!.selection,
+          members:[{...original,templateElementId:actualForeign.id,owner:actualForeignOwner,
+            source:{...original.source,atom:{kind:"drawable" as const,statementId:actualForeignOwner.sourceStatementId,
+              statementIndex:actualForeignOwner.sourceStatementIndex}}},...swapped.contexts[0]!.selection.members.slice(1)]}},
+          ...swapped.contexts.slice(1)]};
+        expect(decodeContainerReveal(request.sourceTarget,swappedOwner,authority)).toBeNull();
+        // Membership itself remains correct; the independent current owner
+        // still has to prove its Source identity, not just the ordered ID.
+        const wrongSourceOwner={...forged,contexts:[{...forged.contexts[0]!,selection:{...forged.contexts[0]!.selection,
+          members:[{...original,owner:{...original.owner,statement:{...original.owner.statement,sourceRevision:original.owner.statement.sourceRevision+1}}},
+            ...forged.contexts[0]!.selection.members.slice(1)]}},...forged.contexts.slice(1)]};
+        expect(decodeContainerReveal(request.sourceTarget,wrongSourceOwner,authority)).toBeNull();
+        const wrongRanks={...forged,templateRanks:forged.templateRanks.slice(1)};
+        expect(decodeContainerReveal(request.sourceTarget,wrongRanks,authority)).toBeNull();
+        expect(decodeContainerReveal(request.sourceTarget,{...forged,contexts:[...forged.contexts,...forged.contexts]},authority)).toBeNull();
+        for (const stale of [
+          { ...request, containerProjection:swapped },
+          { ...request, containerProjection:swappedOwner },
+          { ...request, containerProjection:wrongSourceOwner },
+          { ...request, graphRevision: graph.graphRevision - 1 },
+          { ...request, sourceRevision: graph.sourceRevision + 1 },
+          { ...request, containerProjection: undefined }
+        ]) {
+          const before = toHost.length;
+          await act(async()=>window.dispatchEvent(new MessageEvent("message",{data:JSON.parse(JSON.stringify(stale))})));
+          await vi.waitFor(()=>expect(toHost.slice(before).find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+            .toMatchObject({status:"failed",reason:"source-mismatch"}));
+          expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+        }
+      }
+      if(name==="Inside"&&request.containerProjection){
+        const projection=request.containerProjection;
+        const first=projection.contexts[0]!,second=projection.contexts[1]!;
+        const member=first.selection.members[0]!;
+        const origin=member.owner.origin;
+        if(!origin)throw Error("Missing concrete Module owner");
+        const wrongPath={...projection,contexts:[{...first,selection:{...first.selection,members:[
+          {...member,owner:{...member.owner,origin:{...origin,runtimeInstancePath:second.instancePath}}},
+          ...first.selection.members.slice(1)]}},second]};
+        expect(decodeContainerReveal(request.sourceTarget,wrongPath,authority)).toBeNull();
+      }
+    }
+    expect(toHost.filter(message=>message.type==="rustEvaluationRequest")).toHaveLength(evaluationRequests);
+    const emptyStart=toView.length, emptyErrors=mocks.showErrorMessage.mock.calls.length;
+    await invoke("group Empty",6);
+    await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(emptyErrors));
+    expect(toView.slice(emptyStart).some(message=>message.type==="canvasNavigationRequest")).toBe(false);
+    const blankStart=await invoke("\n\nline Ordinary",1,false);
+    expect(toView.slice(blankStart).some(message=>message.type==="canvasNavigationRequest")).toBe(false);
+    for (const fragment of ["line Ordinary","instance Left"]) {
+      const start=await invoke(fragment,fragment.indexOf(" ")+1);
+      const request=await vi.waitFor(()=>{
+        const message=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
+        if(message?.type!=="canvasNavigationRequest")throw Error("No ordinary navigation");
+        return message;
+      });
+      expect(request.sourceTarget).toMatchObject({kind:"statement-owner"});
+      expect(request.containerProjection).toBeUndefined();
+      await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"resolved",degradations:[]}));
+      expect(useCadUiStore.getState().selectedElementIds).toHaveLength(1);
+    }
+    // Normal Instance selection still owns its frame and history; logical
+    // Reveal neither consumes that selection nor makes an edit/undo entry.
+    const selectionBefore=useCadUiStore.getState().selectionSubject;
+    const pastBefore=useCadDocumentStore.getState().selectionPast;
+    const futureBefore=useCadDocumentStore.getState().selectionFuture;
+    const nativeBefore=toHost.filter(message=>message.type==="rustEvaluationRequest").length;
+    const logicalReveal=async(fragment:string,offset:number)=>{
+      const start=await invoke(fragment,offset);
+      const request=await vi.waitFor(()=>{
+        const m=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
+        if(m?.type!=="canvasNavigationRequest")throw Error("No logical Reveal request");
+        return m;
+      });
+      await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"resolved",degradations:[]}));
+      expect(useCadUiStore.getState().selectionSubject).toEqual(selectionBefore);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(pastBefore);
+      expect(useCadDocumentStore.getState().selectionFuture).toBe(futureBefore);
+      return request;
+    };
+    const logicalFrames=()=>Array.from(mounted!.container.querySelectorAll("[data-container-reveal-frame]"));
+    const temporaryCount=()=>mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count");
+    const assertFit=(minX:number,maxX:number,minY:number,maxY:number)=>{
+      const zoom=Math.min(20,maxX===minX?Infinity:436/(maxX-minX),maxY===minY?Infinity:336/(maxY-minY));
+      const v=useCadUiStore.getState().canvasViewport;
+      expect(v.zoom).toBeCloseTo(zoom);
+      expect(v.panX).toBeCloseTo(-(minX+maxX)/2*zoom);
+      expect(v.panY).toBeCloseTo((minY+maxY)/2*zoom);
+    };
+    const hide=mounted.getByRole("checkbox",{name:"Show all layers named Hide"}) as HTMLInputElement;
+    expect(hide.checked).toBe(true);
+    await act(async()=>fireEvent.click(hide));
+    await vi.waitFor(()=>expect(hide.checked).toBe(false));
+    await logicalReveal("group All",6);
+    await vi.waitFor(()=>expect(logicalFrames()).toHaveLength(1));
+    expect(temporaryCount()).toBe("1"); // RootLine only, not Ordinary on same Layer.
+    assertFit(0,300,0,10);
+    await logicalReveal("group HiddenOnly",6);
+    expect(temporaryCount()).toBe("1");
+    assertFit(0,10,0,0);
+    await act(async()=>fireEvent.keyDown(window,{key:"Escape"}));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    await logicalReveal("namespace Outer",10);
+    expect(temporaryCount()).toBe("1");
+    await act(async()=>fireEvent.click(hide));
+    await vi.waitFor(()=>expect(hide.checked).toBe(true));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    const lines=mounted.getByRole("checkbox",{name:"Show all layers named Lines"}) as HTMLInputElement;
+    await act(async()=>fireEvent.click(lines));
+    await vi.waitFor(()=>expect(lines.checked).toBe(false));
+    await logicalReveal("namespace Body",10);
+    expect(logicalFrames()).toHaveLength(2);
+    expect(temporaryCount()).toBe("4");
+    assertFit(100,210,0,10);
+    await act(async()=>fireEvent.click(lines));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    const savedLayer=mounted.getByRole("checkbox",{name:"Show all layers named SavedLayer"}) as HTMLInputElement;
+    await act(async()=>fireEvent.click(savedLayer));
+    await vi.waitFor(()=>expect(savedLayer.checked).toBe(false));
+    await logicalReveal("instance Repeated",9);
+    expect(logicalFrames()).toHaveLength(2);
+    expect(temporaryCount()).toBe("2"); // Not the ordinary Saved call sharing the layer.
+    assertFit(500,600,0,10);
+    await act(async()=>fireEvent.click(savedLayer));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    await logicalReveal("group Inside",6);
+    expect(logicalFrames()).toHaveLength(2);
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+    expect(logicalFrames()).toHaveLength(0);
+    await logicalReveal("group Inside",6);
+    await act(async()=>useCadUiStore.getState().setSelectedElementId(null));
+    expect(logicalFrames()).toHaveLength(0);
+    await invoke("line Ordinary",5);
+    await vi.waitFor(()=>expect(logicalFrames()).toHaveLength(0));
+    expect(toHost.filter(message=>message.type==="rustEvaluationRequest")).toHaveLength(nativeBefore);
+    expect(doc.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+  } finally {
+    await act(async()=>{mounted?.unmount();await Promise.all([...pending]);});
+    panel?.dispose();
+    setVscodeWebviewApi(previousApi);
+    getContext.mockRestore();width.mockRestore();height.mockRestore();bounds.mockRestore();
+    native.dispose();mocks.actualNativeRustProcess=undefined;
+    context?.subscriptions.forEach(disposable=>disposable.dispose());
+    await rm(folder,{recursive:true,force:true});
+  }
+},30000);
+
+it("#3306 registered nested public member definition, reference copy and standalone snapshot", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-3306-nested-public-")));
+  const root = join(folder, "root.nui");
+  const library = ["nui 1","export module NotchConvexDoubleCurveTrim(X:number) {",
+    "line center=segment(start:(X,0),end:(X+12,5))", "line inner=segment(start:(X,12),end:(X+12,17))",
+    "export { center:center }", "}", ""].join("\n");
+  const source=["nui 1",'import "./lib.nui" as notchLib',"module BackBody(Shift:number) {",
+    "namespace seam {", "namespace notch {",
+    "instance hand_notch=notchLib::NotchConvexDoubleCurveTrim(X:10+Shift)",
+    "instance leg_notch=notchLib::NotchConvexDoubleCurveTrim(X:60+Shift)", "}", "}", "}",
+    "example {","instance Demo=BackBody(Shift:0)","instance Other=BackBody(Shift:120)","}", ""].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = new RustEvaluationProcess(binary, { localLabelPresentation: true });
+  const previousApi = vscodeWebviewApi();
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const canvasContext = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(canvasContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  let context: ReturnType<typeof setup> | undefined;
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const pending = new Set<Promise<void>>();
+  const errors: unknown[] = [];
+  try {
+    await writeFile(root, source);
+    await writeFile(join(folder, "lib.nui"), library);
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    mocks.actualNativeRustProcess = native;
+    copyTestReferenceRoles.staged = true;
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await waitForRegisteredSourceDiagnostics(host, doc, source);
+    const graph = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+    if (!graph?.compiled.document) throw Error("Missing current exact compiled graph");
+    const compiled = graph.compiled;
+    panel = openPanelFor(editor);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      const data = JSON.parse(JSON.stringify(message));
+      toView.push(data);
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message",{data}))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = (async () => {
+        for (const [listener] of panel!.webview.onDidReceiveMessage.mock.calls) await listener(JSON.parse(JSON.stringify(message)));
+      })().catch(error=>{errors.push(error);});
+      pending.add(request);
+      void request.then(()=>pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue3306-nested-public");
+    mounted = render(createElement(VSCodeApp,{api}));
+    await vi.waitFor(()=>expect(toHost.findLast(message=>message.type==="canvasFrameDrawn")).toMatchObject({documentVersion:doc.version}),{timeout:10000});
+    const evaluationReply = toView.findLast(message=>message.type==="rustEvaluationResponse");
+    if(evaluationReply?.type!=="rustEvaluationResponse")throw Error("Missing registered normal native evaluation");
+    const evaluation=evaluationPayloadToResult(evaluationReply.payload as EvaluationPayload);
+    expect(evaluation.errors).toEqual([]);
+    const viewport=mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+    const click=async(x:number,y:number)=>{
+      const p=worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+      await act(async()=>{
+        panel!.active=true;mocks.activeTabInput=canvasTabInputFor();emitPanelViewState(panel!);
+        viewport.focus();fireEvent.pointerDown(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:1});
+        fireEvent.pointerUp(viewport,{clientX:p.x,clientY:p.y,pointerId:3306,button:0,buttons:0});await Promise.all([...pending]);
+      });
+    };
+    const {nestedPublicCanvasMemberFor,queryDslCanvasSourceDefinitionQualified}=await import("@nuinuicad/nui-language");
+    const observation=()=>toHost.findLast(m=>m.type==="canvasObservationPublication");
+    const command=async(id:string,argument?:unknown)=>act(async()=>{
+      await commandHandlerFor(id)!(argument);await Promise.all([...pending]);
+    });
+    const contextMenu=async(x:number,y:number)=>{
+      const p=worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+      await act(async()=>{fireEvent.contextMenu(viewport,{clientX:p.x,clientY:p.y,button:2});await Promise.all([...pending]);});
+      return JSON.parse(viewport.dataset.vscodeContext??"{}");
+    };
+    const select=async(x:number,y:number,id:string)=>{
+      await click(x,y);
+      if(!useCadUiStore.getState().selectedElementIds.length)await click(x,y);
+      await vi.waitFor(()=>expect(useCadUiStore.getState().selectedElementIds).toEqual([id]));
+      await vi.waitFor(()=>expect(observation()).toMatchObject({snapshot:{selectedElementIds:[id],isCurrent:true}}));
+    };
+    const centerId=(x:number,y:number)=>{
+      const row=[...evaluation.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===x&&g.start.y===y);
+      if(!row||row[1].kind!=="line")throw Error("missing actual evaluated segment");
+      expect(row[1].end).toMatchObject({x:x+12,y:y+5});
+      return row[0];
+    };
+    const copyCommand="nuinuiCAD.copyCanvasReference",snapshotCommand="nuinuiCAD.duplicateAsSnapshot",definitionCommand="nuinuiCAD.goToSourceDefinition";
+    const evaluationCount=toHost.filter(m=>m.type==="rustEvaluationRequest").length;
+    for(const [name,x] of [["hand_notch",10],["leg_notch",60],["hand_notch",130]] as const){
+      const id=centerId(x,0),callee="NotchConvexDoubleCurveTrim";
+      const offset=source.indexOf("instance "+name)+("instance "+name+"=notchLib::").length;
+      const proof=nestedPublicCanvasMemberFor(compiled,id);
+      expect(proof).toMatchObject({runtimeElementId:id,receiver:{segments:["seam","notch",name]},memberName:"center",moduleDefinitionScope:"BackBody"});
+      expect(queryDslCanvasSourceDefinitionQualified({source:compiled.moduleRuntimeContext!.graph.rootSource,compiled,runtimeElementId:id}))
+        .toMatchObject({source:{documentId:compiled.moduleRuntimeContext!.rootDocumentId},range:{from:offset,to:offset+callee.length}});
+      await select(x+6,2.5,id);
+      expect(observation()).toMatchObject({snapshot:{nativeSelection:{count:1,containsReadOnlyOrdinary:true,readOnlyPublicSnapshot:true}}});
+      await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasPublicSnapshotReady")).toBe(true));
+      expect(latestContextValueFor("nuinuiCAD.canvasSelectionReadOnly")).toBe(true);
+      const menu=await contextMenu(x+6,2.5);
+      expect(menu).toMatchObject({"nuinuiCAD.canvasPublicSnapshotReady":true,webviewSection:"element"});
+      // Snapshot-specific permission is not the ordinary Source edit menu receipt.
+      expect(menu["nuinuiCAD.canvasSnapshotReady"]).toBeUndefined();
+      await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
+      const clipBefore=mocks.writeReferenceClipboard.mock.calls.length;
+      const reference="seam::notch::"+name+".center";
+      const copyPopup=async()=>{
+        await command(copyCommand);
+        const popup=await screen.findByRole("tree",{name:"Copy Reference"});
+        expect(popup.querySelector("[role=heading]")?.textContent).toBe(reference);
+        const leaf=popup.querySelector("[role=treeitem]")!;
+        expect(leaf.textContent).toContain("Use inside the definition of BackBody");
+        return {popup,leaf};
+      };
+      const canceled=await copyPopup();
+      await act(async()=>{fireEvent.keyDown(canceled.popup,{key:"Escape"});await Promise.all([...pending]);});
+      expect(mocks.writeReferenceClipboard.mock.calls).toHaveLength(clipBefore);
+      const confirmed=await copyPopup();
+      await act(async()=>{fireEvent.click(confirmed.leaf);await Promise.all([...pending]);});
+      await vi.waitFor(()=>expect(mocks.writeReferenceClipboard.mock.calls.slice(clipBefore)).toEqual([[reference]]));
+      mocks.showTextDocument.mockResolvedValue(editor);mocks.openTextDocument.mockResolvedValue(doc);editor.revealRange.mockClear();
+      await command(definitionCommand);
+      await vi.waitFor(()=>expect(editor.revealRange).toHaveBeenCalledWith(
+        expect.objectContaining({start:doc.positionAt(offset),end:doc.positionAt(offset+callee.length)}),expect.anything()));
+      expect(mocks.showTextDocument.mock.lastCall?.[0]).toBe(doc);
+      const definitionProvider=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider;
+      const second=await definitionProvider.provideDefinition(doc as unknown as vscode.TextDocument,doc.positionAt(offset+1),
+        {isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})});
+      expect(second).toEqual([expect.objectContaining({targetUri:expect.objectContaining({fsPath:join(folder,"lib.nui")}),
+        targetSelectionRange:expect.objectContaining({start:expect.objectContaining({line:1,character:14}),end:expect.objectContaining({line:1,character:40})})})]);
+      await select(x+6,2.5,id);
+      const target=join(folder,name+"-"+x+".nui");
+      const dialogBefore=mocks.showSaveDialog.mock.calls.length;
+      mocks.showSaveDialog.mockResolvedValueOnce(undefined);
+      await command(snapshotCommand);
+      await vi.waitFor(()=>expect(mocks.showSaveDialog.mock.calls).toHaveLength(dialogBefore+1));
+      await vi.waitFor(()=>expect(toView.findLast(m=>m.type==="canvasSnapshotSaveFinished")).toBeDefined());
+      await expect(readFile(target,"utf8")).rejects.toMatchObject({code:"ENOENT"});
+      mocks.showSaveDialog.mockResolvedValue(vscode.Uri.file(target));
+      mocks.openTextDocument.mockImplementation(async uri=>documentFor(target,uri.toString(),await readFile(target,"utf8")));
+      mocks.showTextDocument.mockImplementation(async (document)=>editorFor(document));
+      const start=toHost.length;
+      if(name==="hand_notch") await command(snapshotCommand);
+      else await command("nuinuiCAD.webview.duplicateAsSnapshot",{...await contextMenu(x+6,2.5),webview:"nuinuiCAD.canvas"});
+      await vi.waitFor(async()=>expect(await readFile(target,"utf8")).toBe(`nui 1\n\nline center = segment(start: (${x}, 0), end: (${x+12}, 5))\n`),{timeout:3000});
+      await vi.waitFor(()=>expect(mocks.showTextDocument.mock.lastCall?.[0].fileName).toBe(target));
+      expect(toHost.slice(start)).toContainEqual(expect.objectContaining({type:"canvasSnapshotSaveValidated",current:true}));
+      const fresh=compileDslDocument(await readFile(target,"utf8"));
+      if(!fresh.document)throw Error(JSON.stringify(fresh.diagnostics));
+      expect(fresh.document.elements).toHaveLength(1);
+      const plan=prepareRustEvaluation(fresh.document.elements,buildEvaluationOptions({compiledDocument:fresh,evaluationLimitIndex:undefined}));
+      const reloaded=await evaluatePreparedRust(plan,async input=>await native.request(input) as EvaluationPayload);
+      expect(reloaded.errors).toEqual([]);
+      expect([...reloaded.computedGeometry.values()]).toEqual([expect.objectContaining({kind:"line",start:expect.objectContaining({x,y:0}),end:expect.objectContaining({x:x+12,y:5})})]);
+    }
+    // Neither the true private sibling nor an earlier selection's menu may
+    // inherit the single public read-only permission.
+    const savedMenu=await contextMenu(136,2.5);
+    const privateId=centerId(10,12);
+    expect(nestedPublicCanvasMemberFor(compiled,privateId)).toBeNull();
+    await select(16,14.5,privateId);
+    expect(observation()).toMatchObject({snapshot:{nativeSelection:{containsReadOnlyOrdinary:true}}});
+    await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasPublicSnapshotReady")).toBe(false));
+    expect((await contextMenu(16,14.5))["nuinuiCAD.canvasPublicSnapshotReady"]).toBeUndefined();
+    const clipboard=mocks.writeReferenceClipboard.mock.calls.length, dialog=mocks.showSaveDialog.mock.calls.length;
+    await command(copyCommand);
+    expect(mocks.writeReferenceClipboard.mock.calls).toHaveLength(clipboard);
+    await command(snapshotCommand);
+    await command("nuinuiCAD.webview.duplicateAsSnapshot",{...savedMenu,webview:"nuinuiCAD.canvas"});
+    expect(mocks.showSaveDialog.mock.calls).toHaveLength(dialog);
+    // A selection change while the native destination picker is pending
+    // cannot reuse the earlier public receipt or save another instance.
+    const staleSelectionFile=join(folder,"stale-selection.nui");
+    const finished=()=>toView.filter(m=>m.type==="canvasSnapshotSaveFinished").length;
+    await select(16,2.5,centerId(10,0));
+    let finishBefore=finished();
+    mocks.showSaveDialog.mockImplementationOnce(async()=>{
+      useCadUiStore.getState().setSelectedElementIds([centerId(60,0)],centerId(60,0));
+      return vscode.Uri.file(staleSelectionFile);
+    });
+    await command(snapshotCommand);
+    await vi.waitFor(()=>expect(finished()).toBeGreaterThan(finishBefore));
+    await expect(readFile(staleSelectionFile,"utf8")).rejects.toMatchObject({code:"ENOENT"});
+    expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(evaluationCount);
+    // A changed saved dependency invalidates the exact graph even when its
+    // notification has not yet arrived at the open Canvas.
+    await select(16,2.5,centerId(10,0));
+    const staleDependencyFile=join(folder,"stale-dependency.nui");
+    finishBefore=finished();
+    mocks.showSaveDialog.mockImplementationOnce(async()=>{
+      await writeFile(join(folder,"lib.nui"),library+"// changed while saving\n");
+      return vscode.Uri.file(staleDependencyFile);
+    });
+    await command(snapshotCommand);
+    await vi.waitFor(()=>expect(finished()).toBeGreaterThan(finishBefore));
+    await expect(readFile(staleDependencyFile,"utf8")).rejects.toMatchObject({code:"ENOENT"});
+    await writeFile(join(folder,"lib.nui"),library);
+    expect(doc.getText()).toBe(source);expect(await readFile(root,"utf8")).toBe(source);expect(await readFile(join(folder,"lib.nui"),"utf8")).toBe(library);expect(errors).toEqual([]);
+  } finally {
+    await act(async()=>{mounted?.unmount();await Promise.all([...pending]);});
+    panel?.dispose();
+    setVscodeWebviewApi(previousApi);
+    getContext.mockRestore();width.mockRestore();height.mockRestore();bounds.mockRestore();
+    native.dispose();mocks.actualNativeRustProcess=undefined;
+    context?.subscriptions.forEach(disposable=>disposable.dispose());
+    await rm(folder,{recursive:true,force:true});
+  }
+},30000);
