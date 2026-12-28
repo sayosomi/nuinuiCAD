@@ -5,6 +5,7 @@ import { traceCanvasSegments } from "../components/canvasFillPresentation";
 import { canvasIdentityLabelPosition, samplePathSegmentScreenPoints, screenSpaceCumulativeLengthMidpoint, textHitCorners } from "../components/DrawingCanvasHitTest";
 import type { CanvasTheme } from "../components/canvasTheme";
 import { imageWorldCorners } from "../geometry/imageGeometry";
+import { paintCanvasImageProjection } from "../components/canvasImagePaint";
 import { LabelTextRuns } from "../components/LabelTextRuns";
 import { canvasLabelTextRunProps } from "../components/canvasLabelTextPresentation";
 
@@ -52,13 +53,7 @@ export const ImmutableGeometryRevealOverlay=({shape,size,viewport,theme,showPoin
           fontSizePx:item.text.fontSize*viewport.zoom,labelReceipt:item.labelReceipt,angleDeg:item.text.angleDeg,
           anchorPosition:item.text.anchorPosition}));
       }else{
-        const origin=worldToScreen(item.image.origin,size,viewport);
-        ctx.save();
-        ctx.translate(origin.x,origin.y);
-        ctx.rotate(-(item.image.angleDeg*Math.PI/180));
-        ctx.scale(item.image.mirrorX?-1:1,1);
-        ctx.drawImage(item.asset,0,0,item.image.widthMm*viewport.zoom,item.image.heightMm*viewport.zoom);
-        ctx.restore();
+        paintCanvasImageProjection(ctx,item.image,size,viewport,(width,height)=>ctx.drawImage(item.asset,0,0,width,height));
         polygon(imageWorldCorners(item.image).map(point=>worldToScreen(point,size,viewport)));
       }
       ctx.stroke();

@@ -5,7 +5,7 @@ import { runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import type { CanvasLayerDefinitionSelection, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { currentImmutableRevealGeometry, immutableRevealGeometryBounds } from "./canvasImmutableGeometryReveal";
 import { canvasRevealLayerOnlyCohort } from "./canvasRevealLayerOnlyCohort";
-import { projectTemporaryLayerReveal, mergeTemporaryRevealBounds, type TemporaryRevealPresentation } from "./canvasTemporaryRevealGeometry";
+import { projectTemporaryLayerReveal, type TemporaryRevealPresentation } from "./canvasTemporaryRevealGeometry";
 import { isCanvasLayerViewOverrides, sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness, type VscodeCanvasLayerViewRestore, type VscodeCanvasLayerViewUpdate } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
@@ -3816,7 +3816,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const temporary = canTryTemporary
           ? projectTemporaryLayerReveal(canvasRevealLayerOnlyCohort({
               candidates:exactCandidates,elements:runtimeElements,evaluation:currentEvaluation,layers:layerPresentation,showCanvasPoints,
-              moduleMaterialization:runtimeModuleMaterialization,generatedIndex:currentGeneratedFrame?.index,
+              moduleMaterialization:runtimeModuleMaterialization,generatedIndex:currentGeneratedFrame?.index,includeCurrentTargets:true,
               exactMirrorIds:revealMirror?new Set([revealMirror.id]):undefined,effectiveVisibleElementIds,effectiveEnabledElementIds
             }),currentEvaluation,
             piece=>drawingCanvasRef.current?.temporaryRevealNameFor?.(piece.id,currentEvaluation,
@@ -3973,7 +3973,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 elementById: new Map(runtimeElements.map(element => [element.id, element]))
               })
             : null;
-          let bounds = revealBounds ?? declarationBounds ?? (
+          const bounds = revealBounds ?? declarationBounds ?? (
             currentEvaluation &&
             currentEvaluationIsCurrent &&
             currentEvaluation.computedGeometry instanceof Map
@@ -3985,10 +3985,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               : null
           );
           if(temporaryReady&&temporary){
-            const visibleBounds=canvasDrawingBoundsForVisibleIds({evaluation:currentEvaluation,visibleIds:new Set(selectionIds),
-              elementById:new Map(runtimeElements.map(element=>[element.id,element]))});
-            bounds=mergeTemporaryRevealBounds(mergeTemporaryRevealBounds(bounds,visibleBounds),temporary.bounds);
-            publishTemporaryReveal(bounds);
+            // The same exact current/unmasked projection already contributed
+            // all actual visible and temporary pieces (including containers).
+            publishTemporaryReveal(temporary.bounds);
           } else if (bounds) {
             const uiState = useCadUiStore.getState();
             const fittedViewport = fitCanvasViewportToBounds({

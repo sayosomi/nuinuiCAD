@@ -36,7 +36,7 @@ export type CanvasRevealLayerOnlyTarget = {
  */
 export const canvasRevealLayerOnlyCohort = ({
   candidates, elements, evaluation, layers, showCanvasPoints, moduleMaterialization,
-  generatedIndex, exactMirrorIds, effectiveVisibleElementIds: authoredVisible,
+  generatedIndex, exactMirrorIds, includeCurrentTargets=false, effectiveVisibleElementIds: authoredVisible,
   effectiveEnabledElementIds: authoredEnabled
 }: {
   candidates: readonly (ElementId | null)[];
@@ -47,6 +47,8 @@ export const canvasRevealLayerOnlyCohort = ({
   moduleMaterialization?: ModuleMaterialization;
   generatedIndex?: GeneratedCanvasSelectionIndex;
   exactMirrorIds?: ReadonlySet<ElementId>;
+  /** Include the full actual visible roster for mixed-target viewport fit only. */
+  includeCurrentTargets?:boolean;
   /** Same authored/modifier gates used by the ordinary Reveal query. */
   effectiveVisibleElementIds: ReadonlySet<ElementId>;
   effectiveEnabledElementIds: ReadonlySet<ElementId>;
@@ -147,7 +149,7 @@ export const canvasRevealLayerOnlyCohort = ({
     const hidden = partsFor(candidate, unmasked).filter(piece =>
       piece.kind === "drawable" ? !visibleDrawables.has(piece.id) && !current.ordinary.has(piece.id) && !current.generated?.has(piece.id)
         : !isCurrentlyVisibleMirror(piece.id,piece.group));
-    if (hidden.length) result.push({id:candidate,visible,hidden});
+    if (hidden.length || includeCurrentTargets&&visible.length) result.push({id:candidate,visible,hidden});
   }
-  return result;
+  return result.some(target=>target.hidden.length)?result:[];
 };

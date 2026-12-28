@@ -110,12 +110,18 @@ export const projectTemporaryLayerReveal = (
       }
       if(!shape)all=false;
     }
-    (all?completeTargetIds:incompleteTargetIds).add(target.id);
+    if(target.hidden.length)(all?completeTargetIds:incompleteTargetIds).add(target.id);
     // A mixed container's already drawn pieces contribute to the overall
     // reveal extent but never create duplicate temporary shapes.
     for(const piece of target.visible){
-      const shape=temporaryRevealShapeForPiece(piece,evaluation,undefined,imageAssetFor);
-      if(shape)bounds=mergeTemporaryRevealBounds(bounds,temporaryRevealShapeBounds(shape));
+      const shape=temporaryRevealShapeForPiece(piece,evaluation);
+      // An ordinary visible image's exact footprint is known even while its
+      // normal renderer is loading the asset. Hidden image display still
+      // requires a decoded admitted asset above.
+      const visibleBounds=shape?temporaryRevealShapeBounds(shape):
+        piece.kind==="drawable"&&piece.geometry.kind==="image"&&evaluation.computedGeometry.get(piece.id)===piece.geometry
+          ?boundsForPoints(imageWorldCorners(piece.geometry)):null;
+      bounds=mergeTemporaryRevealBounds(bounds,visibleBounds);
     }
   }
   return {shapes,bounds,completeTargetIds,incompleteTargetIds};

@@ -208,7 +208,7 @@ describe("VSCodeApp Reveal viewport fitting", () => {
       "point Unrelated in Guide = coordinate(x: 90, y: 70)",
       "point Owner = from(source: Hidden)","point Prior = coordinate(x: 1, y: 2)"].join("\n");
     const api={postMessage:vi.fn()};
-    render(<VSCodeAppForTest api={api}/>);setViewportRect();
+    const view=render(<VSCodeAppForTest api={api}/>);setViewportRect();
     const send=async(data:unknown)=>act(async()=>window.dispatchEvent(new MessageEvent("message",{data})));
     await send({type:"replaceTextDocument",sourceText:source,documentVersion:3295});
     const state=useCadDocumentStore.getState(),compiled=effectiveCompiledDocument(state);
@@ -244,6 +244,24 @@ describe("VSCodeApp Reveal viewport fitting", () => {
     expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
     expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({type:"canvasNavigationResult",requestId:32953,status:"failed"}));
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    await act(async()=>useCadUiStore.setState({showCanvasPoints:true}));
+    // Esc between Host start and its selected-occurrence/native receipt must
+    // prevent a delayed fresh request from presenting any overlay.
+    await send({type:"canvasRevealStarted",requestId:32954});
+    await act(async()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})));
+    await send({...request,requestId:32954});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:32955});
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("cohort");
+    // The shared immutable/temporary presentation accepts only the exact
+    // evaluation object, even when an equivalent frame is newly current.
+    drawingCanvasProps.evaluation={...drawingCanvasProps.evaluation};
+    view.rerender(<VSCodeAppForTest api={api}/>);
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:32956});
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("cohort");
+    await send({type:"replaceTextDocument",documentVersion:3296,sourceText:source+"\n// modified"});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
   });
 
   it("keeps the exact active Pick session while Reveal applies normal selection and framing", async () => {

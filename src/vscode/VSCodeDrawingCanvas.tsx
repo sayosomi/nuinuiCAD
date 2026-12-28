@@ -3537,9 +3537,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         return url==="data:,"?undefined:loadedImageAssetForSource(url);
       },
       generatedRevealPresentationFor: expected => {
-        const published=useCadUiStore.getState().generatedCanvasSelectionEligibility;
+        const ui=useCadUiStore.getState(),published=ui.generatedCanvasSelectionEligibility;
+        // The current evaluation alone does not prove a visibility token after
+        // a store update but before the matching Canvas layout publication.
         return generatedFrameIsCurrent && expected===evaluation && generatedIndex && published &&
-          published===publishedGeneratedEligibility.current ? {index:generatedIndex,eligibility:published} : null;
+          ui.showCanvasPoints===showCanvasPoints&&ui.hiddenCanvasLayerIds===hiddenCanvasLayerIds&&
+          ui.canvasLayerViewOverrides===viewOverrides&&published===publishedGeneratedEligibility.current
+          ? {index:generatedIndex,eligibility:published} : null;
       },
       hasCurrentMissingDefinitionDisplay,
       hasCurrentEmptyCopyDisplay,
@@ -3547,7 +3551,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hasCurrentMultiDefinitionRefusal,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient, generatedFrameIsCurrent, evaluation, generatedIndex, generatedDisplayNames, identityOwnerCaptions, canvasPresentation, resolveImageSourceUrl]);
+    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient, generatedFrameIsCurrent, evaluation, generatedIndex, generatedDisplayNames, identityOwnerCaptions, canvasPresentation, resolveImageSourceUrl, showCanvasPoints, hiddenCanvasLayerIds, viewOverrides]);
     useLayoutEffect(() => {
       if (frameIdentity && hasCurrentCanvasLayerViewFrame(frameIdentity)) {
         onCanvasLayerViewFrameEligible?.(frameIdentity, false);

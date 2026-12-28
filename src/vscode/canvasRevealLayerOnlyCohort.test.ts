@@ -116,11 +116,11 @@ it("compares exact reflection groups against owner and source layers without rev
 
 it("keeps same-name Module instances separate and overlays only hidden descendants of a mixed visible instance", () => {
   const source = [
-    "nui 1","module Piece() {","  layer Guide",
-    "  line HiddenEdge in Guide = segment(start: (10, 20), end: (30, 20))",
-    "  line VisibleEdge = segment(start: (10, 40), end: (30, 40))",
+    "nui 1","module Piece(X:number) {","  layer Guide",
+    "  line HiddenEdge in Guide = segment(start: (X+10, 20), end: (X+30, 20))",
+    "  line VisibleEdge = segment(start: (X+10, 40), end: (X+30, 40))",
     "  export { layer Public: layer Guide }","}",
-    "instance A = Piece()","instance B = Piece()"
+    "instance A = Piece(X:0)","instance B = Piece(X:100)"
   ].join("\n");
   const {input,byName} = fixture(source,["::A.Public"]);
   const a = byName("A"), b = byName("B");
@@ -132,6 +132,10 @@ it("keeps same-name Module instances separate and overlays only hidden descendan
   const descendants = input.moduleMaterialization!.instanceBaseGeometrySnapshots.find(row=>row.instanceId===a)?.descendantIds;
   expect(descendants).toContain(result[0]?.hidden[0]?.id);
   expect(descendants).toContain(result[0]?.visible[0]?.id);
+  const full=canvasRevealLayerOnlyCohort({...input,candidates:[a,b],includeCurrentTargets:true});
+  expect(full.map(target=>target.id)).toEqual([a,b]);
+  expect(full[1]?.hidden).toEqual([]);
+  expect(full[1]?.visible.map(piece=>piece.kind==="drawable"&&piece.geometry.kind==="line"?piece.geometry.start.x:null)).toEqual([110,110]);
 });
 
 it("passes through the current evaluated text receipt, while rejecting an anchorless label", () => {

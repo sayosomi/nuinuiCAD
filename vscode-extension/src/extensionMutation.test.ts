@@ -4393,7 +4393,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
-  const source = (revealConst ? [
+  let source = (revealConst ? [
     "nui 1", "// Reveal has no target here", ...(controlConst ? [
       'import "./lib.nui" as lib', "instance Aux = lib::Neighbor(dy:15)",
       "module M() {", constDeclaration("6"), "export {Out:Local}", "}",
@@ -4501,6 +4501,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     ""].join("\n");
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  // The ordinary production Host asks the native evaluator for its local
+  // label receipt. Use the same envelope for the added hidden label control.
+  const labelNative=kind==="#2596 root reveal"?new RustEvaluationProcess(binary,{localLabelPresentation:true}):undefined;
+  const fontsDescriptor=Object.getOwnPropertyDescriptor(document,"fonts");
+  let hasNativeLabelFace=false;
   const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
   const graph = createVscodeModuleMultiDocumentHost(registry, true);
   const previousApi = vscodeWebviewApi();
@@ -4523,12 +4528,30 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   let frameWaitFailed = false;
   let bridgeClosed = false;
   try {
+    if(labelNative){
+      const publication=await labelNative.request({elements:[]}) as EvaluationPayload;
+      hasNativeLabelFace=Boolean(publication.labelPresentation?.face);
+      if(hasNativeLabelFace){
+        // JSDOM has no local face loading. The geometry receipt still comes
+        // from the real production native envelope, not a fabricated font.
+        class LoadedFontFace {
+          status="unloaded";
+          constructor(public family:string,public source:string){}
+          async load(){this.status="loaded";return this;}
+        }
+        vi.stubGlobal("FontFace",LoadedFontFace);
+        Object.defineProperty(document,"fonts",{configurable:true,value:{add(){return this;}}});
+      }else{
+        if(process.env.NUINUICAD_REQUIRE_LOCAL_LABEL_FONT==="1")throw Error("Expected installed local label font");
+        source=source.split("\n").filter(line=>!line.startsWith("text HiddenLabel ")).join("\n");
+      }
+    }
     await writeFile(root, source);
     if (kind !== "root") await writeFile(lib, libSource);
     const doc = documentFor(root, `file://${root}`, source);
     const editor = editorFor(doc);
     doc.languageId = "nui";
-    mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
+    mocks.evaluateRust = trackMock(vi.fn(labelNative?input=>labelNative.request(input) as Promise<EvaluationPayload>:native.evaluateInput));
     copyTestReferenceRoles.staged = true;
     setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
       ctx.subscriptions.push(registry);
@@ -5011,9 +5034,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         await unavailable("Inactive");
         await temporary("Unshown");
         await temporary("HiddenArc",1,"arc");
-        await temporary("HiddenLabel",1,"text");
-        // Native receipt + temporary presentation are verified here; actual glyph paint
-        // is separately covered with a ready local-font presentation in the overlay test.
+        if(hasNativeLabelFace){
+          await temporary("HiddenLabel",1,"text");
+          await vi.waitFor(()=>expect([...viewport.querySelectorAll("svg tspan")].map(node=>node.textContent)).toContain("Temporary guide"));
+        }
       }
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       expect(doc.getText()).toBe(source);
@@ -5684,15 +5708,16 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     // transport before waiting on bridge handlers that may be awaiting it.
     if (frameWaitFailed) bridgeClosed = true;
     mounted?.unmount();
-    if (frameWaitFailed) await native.dispose();
+    if (frameWaitFailed){labelNative?.dispose();await native.dispose();}
     await Promise.allSettled([...pending]);
     panel?.dispose();
     graph.dispose();
     registry.dispose();
-    if (!frameWaitFailed) await native.dispose();
+    if (!frameWaitFailed){labelNative?.dispose();await native.dispose();}
     setVscodeWebviewApi(previousApi);
     width.mockRestore(); height.mockRestore(); bounds.mockRestore(); getContext.mockRestore();
     vi.unstubAllGlobals();
+    if(labelNative){if(fontsDescriptor)Object.defineProperty(document,"fonts",fontsDescriptor);else Reflect.deleteProperty(document,"fonts");}
     vi.unstubAllEnvs();
     await rm(folder, { recursive: true, force: true });
   }

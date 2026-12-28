@@ -10,7 +10,7 @@ import { projectTemporaryLayerReveal, temporaryRevealShapeForPiece } from "./can
 it("uses exact current line/arc/point/label shapes, complete mixed bounds and a text negative",()=>{
   const source=[
     "nui 1","point P=coordinate(x:10,y:20)","line L=segment(start:(0,0),end:(20,0))",
-    "arc A=arc(center:(30,40),radius:10,start:0,end:90)",
+    "arc A=arc(center:(30,40),radius:10,start:0,end:90)","line Far=segment(start:(100,10),end:(120,10))",
     'text Label=label(text:"Guide",anchor:(15,20),size:3)',
     'text Anchorless=label(text:"Missing",anchor:none,size:3)'
   ].join("\n");
@@ -22,12 +22,15 @@ it("uses exact current line/arc/point/label shapes, complete mixed bounds and a 
   const piece=(name:string):CanvasRevealLayerOnlyPiece=>({kind:"drawable",id:byName(name),geometry:evaluation.computedGeometry.get(byName(name))!});
   const result=projectTemporaryLayerReveal([
     {id:"Container",visible:[piece("L")],hidden:[piece("P"),piece("A"),piece("Label")]},
-    {id:"Mixed",visible:[],hidden:[piece("A"),piece("Anchorless")]}
+    {id:"Mixed",visible:[],hidden:[piece("A"),piece("Anchorless")]},
+    {id:"VisibleOnlyContainer",visible:[piece("Far")],hidden:[]}
   ],evaluation);
   expect(result.shapes.map(shape=>shape.kind)).toEqual(["point","path","text"]);
-  expect(result.bounds).toEqual({minX:0,minY:0,maxX:40,maxY:50});
+  expect(result.bounds).toEqual({minX:0,minY:0,maxX:120,maxY:50});
   expect(result.completeTargetIds).toEqual(new Set(["Container"]));
   expect(result.incompleteTargetIds).toEqual(new Set(["Mixed"]));
+  const unsupported={...evaluation,labelPresentation:{face:null,texts:[],unsupported:["Guide"],error:"No local font"}};
+  expect(temporaryRevealShapeForPiece(piece("Label"),unsupported)).toBeNull();
   const p=piece("P");
   const stale={...evaluation,computedGeometry:new Map(evaluation.computedGeometry)};
   stale.computedGeometry.set(p.id,{...evaluation.computedGeometry.get(p.id)!});
