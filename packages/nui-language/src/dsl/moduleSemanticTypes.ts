@@ -229,6 +229,9 @@ export type ModuleGeometrySourceTarget =
   | {
       kind: "collectionIndex";
       collectionValueId: string;
+      /** The lexical carry's physical owner and stable binding, when this
+       * index reads an immutable carry rather than an authored array. */
+      carrySource?: { bindingId: BindingId; ownerStatementIndex: number; ownerStatementId: StatementIdentity };
       collectionLength: number | null;
       targetSourceOrder: number;
       elementInterfaceType: ModuleGeometryInterfaceType;
