@@ -1310,6 +1310,7 @@ mod tests {
         (
             json!({"id":"L","iterationSourceValueId":"values","iterationElementValueType":{"kind":"number"},"iterationElementType":{"kind":"number"}}),
             PreparedForGroupIterations {
+                selected_record_source: None,
                 member_reads: vec![],
                 range_bounds: None,
                 iteration_values: vec![],
@@ -1365,6 +1366,7 @@ mod tests {
     fn overflow_is_explicit_and_never_issues_complete_evidence() {
         let owner = json!({"id":"L"});
         let prepared = PreparedForGroupIterations {
+            selected_record_source: None,
             member_reads: vec![],
             range_bounds: Some([0.0, 1.0, 1.0]),
             iteration_values: vec![0.0, 1.0],
@@ -1383,6 +1385,7 @@ mod tests {
     fn retained_fixture() -> (ScheduleJournal, RetainedEventToken, usize, usize) {
         use super::super::generated_ordinal_rows::ScopedLoopCountReason;
         let prepared = PreparedForGroupIterations {
+            selected_record_source: None,
             member_reads: vec![],
             range_bounds: Some([0.0, 0.0, 1.0]),
             iteration_values: vec![0.0],
@@ -1390,6 +1393,7 @@ mod tests {
             geometry_members: PreparedGeometryMembers::Ordinary(vec![None]),
         };
         let two = PreparedForGroupIterations {
+            selected_record_source: None,
             member_reads: vec![],
             range_bounds: Some([0.0, 1.0, 1.0]),
             iteration_values: vec![0.0, 1.0],

@@ -1963,6 +1963,7 @@ impl ScalarMutationResolver<'_> {
             iteration_values,
             iteration_value_overrides,
             geometry_members,
+            selected_record_source,
         } = prepared_iterations;
         let owner = self
             .program
@@ -2177,10 +2178,11 @@ impl ScalarMutationResolver<'_> {
                     journal.begin_iteration(context.iteration_index);
                 }
                 if let Some(alias) = &owner.whole_record_alias {
-                    self.set_whole_record_iteration(
+                    self.set_selected_record_iteration(
                         alias,
                         context.iteration_index,
                         plan.iteration_values.len(),
+                        selected_record_source.as_ref(),
                     );
                 }
                 if GENERATED {
@@ -3702,6 +3704,19 @@ impl ForGroupExecutionBindingResolver<'_, '_, '_> {
 impl ScalarDocumentBindingResolver
     for ForGroupExecutionBindingResolverWithLocals<'_, '_, '_, '_, '_>
 {
+    fn select_record_iteration_source(
+        &self,
+        id: &str,
+        state: &EvaluationState,
+        bindings: &HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<CollectionCarrySnapshot> {
+        let mut locals = self.visible_bindings();
+        locals.extend(bindings.clone());
+        self.resolver
+            .resolver
+            .select_record_iteration_source_with_bindings(id, state, &locals)
+    }
+
     fn current_geometry_element_id(&self, template_id: &str) -> Option<String> {
         self.resolver.current_geometry_element_id(template_id)
     }
@@ -3820,6 +3835,18 @@ fn scalar_evaluation_for_loop_read(read: LoopRead<ScalarEvaluation>) -> ScalarEv
 }
 
 impl ScalarDocumentBindingResolver for ForGroupExecutionBindingResolver<'_, '_, '_> {
+    fn select_record_iteration_source(
+        &self,
+        id: &str,
+        state: &EvaluationState,
+        bindings: &HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<CollectionCarrySnapshot> {
+        let mut locals = self.visible_bindings();
+        locals.extend(bindings.clone());
+        self.resolver
+            .select_record_iteration_source_with_bindings(id, state, &locals)
+    }
+
     fn current_geometry_element_id(&self, template_id: &str) -> Option<String> {
         self.resolver
             .active_frame_geometry_ids
