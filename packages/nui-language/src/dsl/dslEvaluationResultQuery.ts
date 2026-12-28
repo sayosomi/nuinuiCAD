@@ -1606,7 +1606,10 @@ const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourc
   return null;
 };
 
-const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number,
+/** Exact authored drawable identity. Root-only semantic materialization does not
+ * create a Module occurrence for a real static Source declaration. Consumers
+ * must additionally prove their selected semantic slot and runtime publication. */
+export const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number,
   category: string, sourceRevision: number, construction = "from", spendWork?: (units: number) => boolean) => {
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
@@ -1614,7 +1617,11 @@ const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number
   const statement = compiled.statements[index];
   const id = mapping?.elementIdByStatementIndex.get(index);
   const element = compiled.sourceElementsByStatementIndex.get(index);
-  if (!mapping || mapping.sourceRevision !== sourceRevision || !id || !element || statement?.kind !== "element") return null;
+  if (compiled.moduleRuntimeContext || !mapping || mapping.sourceRevision !== sourceRevision ||
+      !id || !element || statement?.kind !== "element") return null;
+  const materialization = compiled.moduleMaterialization;
+  if (materialization && (materialization.elementIdBySourceStatementIndex.get(index) !== id ||
+      materialization.originByRuntimeElementId.has(id) || materialization.runtimeIdentityByElementId.has(id))) return null;
   const sameName = scope && statement.name && namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name);
   if (!sameName || sameName.length > maxInspectionNodes || (spendWork && !spendWork(sameName.length))) return null;
   const authored = sameName.filter(declaration => declaration.kind === "geometry");
@@ -2309,34 +2316,56 @@ const proveSegmentDerivedPointPublication = (
     if (anchor?.mode !== "derived" || anchor.elementId !== source.elementId || anchor.pointKey !== authored.pointKey ||
         (anchor.stagePath === undefined ? stage !== "final" : anchor.stagePath.length !== 1 || anchor.stagePath[0] !== stage)) return null;
   }
-  const overridden = compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get(key);
-  if (stage === "final") {
-    if (overridden !== undefined) return null;
-  } else if (!overridden || !("kind" in overridden) || overridden.kind !== "drawable" ||
-      overridden.elementId !== source.elementId || overridden.geometryType !== "line" ||
-      overridden.pointKey !== authored.pointKey || overridden.sourceText !== name ||
-      overridden.stagePath?.length !== 1 || overridden.stagePath[0] !== stage) return null;
-  const stageKey = transformationStageKey(source.elementId, undefined, [stage]);
-  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${owner.elementId}`);
-  if (!edges || !spendWork(edges.length) ||
-      !edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
-        edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
-        edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === source.elementId &&
-        edge.to.statementIndex === target.statementIndex && edge.to.occurrenceIndex === undefined &&
-        edge.to.stagePath.length === 1 && edge.to.stagePath[0] === stage)) return null;
+  if (!proveOrdinaryEffectiveDrawableOperand(compiled, owner, source, key, {
+    geometryType: "line", sourceText: name, pointKey: authored.pointKey, stage
+  }, spendWork)) return null;
   return { sourceId: source.elementId, pointKey: authored.pointKey, stagePath: [stage] };
 };
 
-const hasRequiredFinalOperand = (compiled: CompiledDslDocument, consumerId: string, consumerIndex: number,
-  sourceId: string, sourceIndex: number, spendWork: (units: number) => boolean): boolean => {
-  const stageKey = transformationStageKey(sourceId, undefined, ["final"]);
-  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${consumerId}`);
-  return !!edges && spendWork(edges.length) &&
+/** The authored semantic target and source-model anchor have already been
+ * checked by the selected slot's caller. Corroborate the compiler's effective
+ * lowering instead of treating the presence of a plain drawable override as
+ * a different runtime owner. All available override channels must agree;
+ * staged reads require explicit lowering, and the default bare onLine case
+ * retains its separate implicit-start proof. */
+const proveOrdinaryEffectiveDrawableOperand = (
+  compiled: CompiledDslDocument,
+  consumer: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+  producer: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+  key: string,
+  expected: { geometryType: "point" | "line"; sourceText: string; pointKey?: "start" | "end"; stage: string; implicitStart?: true },
+  spendWork: (units: number) => boolean
+): boolean => {
+  if (consumer.elementId === producer.elementId) return false;
+  const rootInputs = compiled.geometryInputTargetsByElementId?.get(consumer.elementId);
+  const runtimeInputs = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(consumer.elementId);
+  const overrides = [rootInputs?.get(key), runtimeInputs?.get(key)];
+  if (expected.implicitStart) {
+    if (rootInputs?.size || runtimeInputs?.size) return false;
+  } else {
+    const [rootOverride, runtimeOverride] = overrides;
+    // Runtime copies may intentionally omit authored spelling; that copy
+    // needs the exact authored root override, not a spelling guess.
+    if ((compiled.moduleMaterialization || expected.stage !== "final" || runtimeOverride !== undefined) &&
+        rootOverride === undefined) return false;
+    for (const [isRoot, input] of [[true, rootOverride], [false, runtimeOverride]] as const) {
+      if (input === undefined) continue;
+      if (!("kind" in input) || input.kind !== "drawable" ||
+          input.elementId !== producer.elementId || input.geometryType !== expected.geometryType ||
+          input.pointKey !== expected.pointKey || (isRoot || input.sourceText !== undefined) && input.sourceText !== expected.sourceText ||
+          input.stagePath?.length !== 1 || input.stagePath[0] !== expected.stage) return false;
+    }
+  }
+  const stageKey = transformationStageKey(producer.elementId, undefined, [expected.stage]);
+  const consumerIndex = compiled.statementMap?.statementIndexByStatementId?.get(consumer.statementId);
+  const producerIndex = compiled.statementMap?.statementIndexByStatementId?.get(producer.statementId);
+  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${consumer.elementId}`);
+  return !!edges && consumerIndex !== undefined && producerIndex !== undefined && spendWork(edges.length) &&
     edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
-      edge.from.kind === "element" && edge.from.id === consumerId && edge.from.statementIndex === consumerIndex &&
-      edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === sourceId &&
-      edge.to.statementIndex === sourceIndex && edge.to.occurrenceIndex === undefined &&
-      edge.to.stagePath.length === 1 && edge.to.stagePath[0] === "final");
+      edge.from.kind === "element" && edge.from.id === consumer.elementId && edge.from.statementIndex === consumerIndex &&
+      edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === producer.elementId &&
+      edge.to.statementIndex === producerIndex && edge.to.occurrenceIndex === undefined &&
+      edge.to.stagePath.length === 1 && edge.to.stagePath[0] === expected.stage);
 };
 
 const resolveOrdinaryOperandDeclaration = (
@@ -2549,13 +2578,14 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     const source = compiled.sourceElementsByStatementIndex.get(sourceIndex);
     const publicationKind = source && ordinaryLinearOperandPublication(source, !path.absolute && path.segments.length === 1);
     const destination = compiled.sourceElementsByStatementIndex.get(index);
-    const inputs = compiled.geometryInputTargetsByElementId?.get(owner.elementId);
-    if (!line || line.statementId !== statementId || !publicationKind ||
-        !hasRequiredFinalOperand(compiled, owner.elementId, index, line.elementId, sourceIndex, spendWork)) return null;
+    if (!line || line.statementId !== statementId || !publicationKind) return null;
     if (implicitLineStart ? (destination?.type !== "lineDivisionPoint" || destination.endpoint.endpointKey !== "start" ||
-        destination.endpoint.lineId !== line.elementId || !!inputs?.size)
+        destination.endpoint.lineId !== line.elementId)
       : (destination?.type !== "intersectionPoint" ||
-        (endpoint === "line1" ? destination.line1Id : destination.line2Id) !== line.elementId || inputs?.has(key))) return null;
+        (endpoint === "line1" ? destination.line1Id : destination.line2Id) !== line.elementId)) return null;
+    if (!proveOrdinaryEffectiveDrawableOperand(compiled, owner, line, key, {
+      geometryType: "line", sourceText: name, stage: "final", ...(implicitLineStart ? { implicitStart: true } : {})
+    }, spendWork)) return null;
     return { elementId: owner.elementId, lineId: line.elementId, publicationKind,
       consumerForm: implicitLineStart ? "onLine-line" : "intersection-line",
       statementIndex: index, sourceRevision: revision, token, offset };
@@ -2607,15 +2637,11 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     : undefined;
   if (anchor?.mode !== "reference" || anchor.pointId !== point.elementId ||
       (anchor.stagePath !== undefined && (anchor.stagePath.length !== 1 || anchor.stagePath[0] !== "final"))) return null;
-  // The ordinary anchor has no per-input lowering override. If one exists,
-  // its stage/identity would need an independent proof outside this slice.
-  if (compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has(key)) return null;
+  if (!proveOrdinaryEffectiveDrawableOperand(compiled, owner, point, key, {
+    geometryType: "point", sourceText: name, stage: "final"
+  }, spendWork)) return null;
   const base = { elementId: owner.elementId, pointId: point.elementId,
     statementIndex: index, sourceRevision: revision, token, offset };
-  const newlyQualified = form.construction === "segment" ? path.absolute && path.segments.length === 1
-    : path.absolute || path.segments.length > 1;
-  if ((form.category === "point" || newlyQualified) &&
-      !hasRequiredFinalOperand(compiled, owner.elementId, index, point.elementId, target.statementIndex, spendWork)) return null;
   if (form.category === "point") {
     if (endpoint === "from" && (form.construction === "offset" || form.construction === "polar")) {
       return { ...base, endpoint, consumerForm: form.construction === "offset" ? "offset-point" : "polar-point" };

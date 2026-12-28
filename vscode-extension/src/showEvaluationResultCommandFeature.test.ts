@@ -5541,3 +5541,68 @@ it.each(["missing-history","wrong-history","missing-base","wrong-angle","wrapped
     } finally { rust.dispose(); }
   }
 );
+
+describe("#3292 ordinary operand inspection under independent root materialization", () => {
+  it.each([
+    ["no condition", []],
+    ["literal", ["if(true){", "  point Branch = coordinate(x: 1, y: 2)", "}"]],
+    ["property", ["if(A#x>1){", "  point Branch = coordinate(x: 1, y: 2)", "}"]],
+    ["measurement", ["if(distance(A,B)>1){", "  point Branch = coordinate(x: 1, y: 2)", "}"]],
+    ["false measurement", ["if(distance(A,B)<1){", "  point Branch = coordinate(x: 1, y: 2)", "}"]],
+    ["short circuit", ["if(false && distance(A,B)>1){", "  point Branch = coordinate(x: 1, y: 2)", "}"]],
+    ["immutable geometry", ["const Spare: point = coordinate(x: 8, y: 9)"]],
+    ["unrelated runtime error", ["const Spare: point = coordinate(x: 8, y: 9)", "point Bad = coordinate(x: 1/0, y: 1)"]]
+  ] as const)("%s retains exact point, line and endpoint rows/copies with one ordinary native evaluation", async (mode, suffix) => {
+    const lines = ["nui 1", "point A = coordinate(x: 4, y: 6)", "point B = coordinate(x: 4, y: 16)",
+      "namespace N {", "  point C = coordinate(x: 8, y: 9)", "}",
+      "line L = segment(start: A, end: B)", "line V = segment(start: (0, 11), end: (10, 11))",
+      "line Q = segment(start: N::C, end: ::B)", "point Offset = offset(from: A, dx: 1, dy: 2)",
+      "point Polar = polar(from: A, angle: 0, distance: 10)", "point Half = between(start: A, end: B, ratio: 0.5)",
+      "point Cross = intersection(line1: L, line2: V)", "point At = onLine(from: L, distance: 2)",
+      "point AtEnd = onLine(from: L#end, distance: 2)", "line Derived = segment(start: L#start, end: (8, 6))", ...suffix];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const source = lines.join("\r\n");
+      const { fixture, run, request, payload, pickers } = setup(source, "en", true);
+      request.mockImplementation(async input => {
+        expect(input.inspectionSelector).toBeUndefined();
+        const native = await rust.evaluateInput(input);
+        const reference = payload(input);
+        // Ordinary evaluation remains unchanged; hold the compiler input fixed
+        // and compare the publications of both evaluators, not picker text alone.
+        const geometry = (result: EvaluationPayload) => result.computedGeometry
+          .filter(row => row.kind === "point" || row.kind === "line")
+          .map(row => row.kind === "point" ? [row.elementId, row.kind, row.x, row.y] : [row.elementId, row.kind, row.start, row.end])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+        expect(geometry(native)).toEqual(geometry(reference));
+        if (mode === "unrelated runtime error") expect(native.errors.map(error => error.elementName)).toContain("Bad");
+        else expect(native.errors).toEqual([]);
+        return native;
+      });
+      const cells = [
+        [6, "A", ["(4, 6)", "4", "6"]], [8, "N::C", ["(8, 9)", "8", "9"]],
+        [8, "::B", ["(4, 16)", "4", "16"]], [9, "A", ["(4, 6)", "4", "6"]],
+        [10, "A", ["(4, 6)", "4", "6"]], [11, "A", ["(4, 6)", "4", "6"]],
+        [12, "L", ["10 mm", "(4, 6)", "(4, 16)"]],
+        [13, "L", ["10 mm", "(4, 6)", "(4, 16)"]],
+        [14, "L#end", ["(4, 16)", "4", "16"]], [15, "L#start", ["(4, 6)", "4", "6"]]
+      ] as const;
+      for (const [line, token, labels] of cells) {
+        const previous = request.mock.calls.length;
+        fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) + 1 };
+        await run();
+        const picker = pickers.at(-1)!;
+        expect(picker.items.slice(0, 3).map(item => item.label)).toEqual(labels);
+        const point = !labels[0].endsWith(" mm");
+        if (point) expect(picker.items.map(item => item.description)).toEqual(["= Coordinates", "= x", "= y"]);
+        picker.select(point ? 2 : 0);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(point ? labels[2] : "10");
+        expect(request).toHaveBeenCalledTimes(previous + 1);
+      }
+      expect(fixture.editor.document.getText()).toBe(source);
+    } finally { await rust.dispose(); }
+  });
+});

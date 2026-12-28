@@ -3192,3 +3192,80 @@ it("#2200 charges a candidate's text before even a rejected reference parse and 
   expect(inspect(`line Use = segment(start: P, end: (${"0".repeat(25_000)}, 0))`)).toBeNull();
   expect(inspect(`line Use = segment(start:${" ".repeat(25_000)}P, end: (0, 0))`)).toBeNull();
 });
+
+describe("#3292 canonical ordinary operand proof", () => {
+  const rows = ["nui 1", "point A = coordinate(x: 4, y: 6)", "point Twin = coordinate(x: 4, y: 6)",
+    "point B = coordinate(x: 4, y: 16)", "line L = segment(start: A, end: B)",
+    "line Same = segment(start: Twin, end: B)", "line V = segment(start: (0, 11), end: (10, 11))",
+    "point Offset = offset(from: A, dx: 1, dy: 2)", "point Cross = intersection(line1: L, line2: V)",
+    "point At = onLine(from: L#end, distance: 2)", "if(distance(A,B)>1){", "  point Branch = coordinate(x: 2, y: 3)", "}"];
+  it.each([
+    [4, "A", "startPoint", 1, 2],
+    [7, "A", "fromPoint", 1, 2],
+    [8, "L", "line1Id", 4, 5],
+    [9, "L#end", "endpoint", 4, 5]
+  ] as const)("refuses a wrong effective slot, identity, stage or edge at line %i", (line, token, slot, producer, twin) => {
+    const doc = compiled(rows.join("\n"), true);
+    const caret = { line, character: rows[line]!.lastIndexOf(token) + 1 };
+    const read = (input = doc) => queryDslOrdinaryConstructionOperandEvaluationResult(input, caret);
+    const mapping = doc.statementMap!;
+    const id = mapping.elementIdByStatementIndex.get(line)!;
+    const producerId = mapping.elementIdByStatementIndex.get(producer)!;
+    const twinId = mapping.elementIdByStatementIndex.get(twin)!;
+    const exact = read();
+    expect(exact?.elementId).toBe(id);
+    expect(exact && ("pointId" in exact ? exact.pointId : "lineId" in exact ? exact.lineId : "derived" in exact ? exact.derived?.sourceId : undefined)).toBe(producerId);
+    const original = doc.geometryInputTargetsByElementId!.get(id)!;
+    const override = original.get(slot);
+    if (!override || !("kind" in override) || override.kind !== "drawable") throw new Error("expected exact authored override");
+    for (const mutation of [
+      undefined, { ...override, elementId: twinId }, { ...override, geometryType: override.geometryType === "point" ? "line" : "point" },
+      { ...override, stagePath: ["base"] }, { ...override, stagePath: undefined }, { ...override, sourceText: undefined },
+      { ...override, sourceText: "Other" }, { ...override, pointKey: override.pointKey === "end" ? "start" : "end" },
+      [override], { kind: "geometryValue" as const, occurrence: { sourceStatementId: producerId, instancePath: [] }, geometryType: override.geometryType }
+    ] as const) {
+      const inputs = new Map(doc.geometryInputTargetsByElementId);
+      const slots = new Map(original);
+      if (mutation === undefined) slots.delete(slot);
+      else slots.set(slot, mutation);
+      inputs.set(id, slots);
+      expect(read({ ...doc, geometryInputTargetsByElementId: inputs })).toBeNull();
+    }
+    const materialization = doc.moduleMaterialization!;
+    for (const owner of [line, producer]) {
+      const rootIds = new Map(materialization.elementIdBySourceStatementIndex);
+      rootIds.set(owner, twinId);
+      expect(read({ ...doc, moduleMaterialization: { ...materialization, elementIdBySourceStatementIndex: rootIds } })).toBeNull();
+    }
+    const graph = doc.typedDependencyGraph!;
+    const edgeKey = `element:${id}`;
+    const edges = graph.directByEndpointId.get(edgeKey)!;
+    const remaining = edges.filter(edge => edge.to.kind !== "geometry-stage" || edge.to.ownerId !== producerId);
+    const directByEndpointId = new Map(graph.directByEndpointId).set(edgeKey, remaining);
+    expect(read({ ...doc, typedDependencyGraph: { ...graph, directByEndpointId } })).toBeNull();
+    const wrongOccurrence = edges.map(edge => edge.to.kind === "geometry-stage" && edge.to.ownerId === producerId
+      ? { ...edge, to: { ...edge.to, occurrenceIndex: "0" } } : edge);
+    expect(read({ ...doc, typedDependencyGraph: { ...graph, directByEndpointId: new Map(graph.directByEndpointId).set(edgeKey, wrongOccurrence) } })).toBeNull();
+    const runtime = doc.moduleGeometryRuntime;
+    if (runtime) {
+      const runtimeTargets = new Map(runtime.geometryInputTargetsByRuntimeElementId);
+      runtimeTargets.set(id, new Map(runtimeTargets.get(id)).set(slot, { ...override, elementId: twinId }));
+      expect(read({ ...doc, moduleGeometryRuntime: { ...runtime, geometryInputTargetsByRuntimeElementId: runtimeTargets } })).toBeNull();
+    }
+    expect(read()).toEqual(exact);
+  });
+
+  it.each([
+    ["conditional consumer", ["if(true){", "  point Use = offset(from: A, dx: 1, dy: 2)", "}"]],
+    ["generated consumer", ["for i in range(min: 1, max: 2, step: 1){", "  point Use = offset(from: A, dx: i, dy: 2)", "}"]],
+    ["module consumer", ["module M(base: point){", "  point Use = offset(from: base, dx: 1, dy: 2)", "  export {Use}", "}", "instance X = M(base: A)"]],
+    ["module producer", ["module M(base: point){", "  point P = offset(from: base, dx: 1, dy: 2)", "  export {P}", "}", "instance X = M(base: A)", "point Use = offset(from: X.P, dx: 1, dy: 2)"]]
+  ] as const)("keeps %s outside the ordinary selected source owner", (_label, extra) => {
+    const lines = ["nui 1", "point A = coordinate(x: 4, y: 6)", "const Spare: point = coordinate(x: 8, y: 9)", ...extra];
+    const doc = compiled(lines.join("\n"), true);
+    const line = lines.findIndex(text => text.includes("point Use"));
+    expect(queryDslOrdinaryConstructionOperandEvaluationResult(doc, {
+      line, character: lines[line]!.indexOf("from: ") + "from: ".length
+    })).toBeNull();
+  });
+});
