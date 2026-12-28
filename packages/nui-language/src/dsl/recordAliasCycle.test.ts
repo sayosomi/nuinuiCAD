@@ -21,7 +21,7 @@ describe("#3213 whole Record alias dependency cycles within Language Core", () =
   const diagnostics=current.compiled.diagnostics.filter(row=>row.code==="dependency-cycle");
   expect(diagnostics).toHaveLength(v.names.length);
   const actual=diagnostics.map(d=>{const span=d.physicalSpan?.segments[0];return span?raw.slice(span.from,span.to):"";});
-  expect(actual.toSorted()).toEqual([...v.names].sort());
+  expect(actual.sort()).toEqual([...v.names].sort());
   expect(current.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.recordAliasDependencies?.length).toBeGreaterThanOrEqual(v.names.length);
   expect(current.compiled.sourceLexicalNamespace?.allDeclarations.some(row=>row.name==="Independent")).toBe(true);
   const namespace=current.compiled.sourceLexicalNamespace!;
