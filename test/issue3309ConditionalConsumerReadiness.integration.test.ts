@@ -75,12 +75,14 @@ describe("#3309 ordinary selected collection frontier",()=>{
       for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const)
         check(payload,scope,member,selected,engine,elements,opts);
     });
- // Forward native ordering is #3201's separate gate. These are independent
- // reference-engine expectations, not claims about the old native binary.
+ // The reference scheduler and native forward-read admission have independent
+ // contracts (#3309 and #3201). The combined candidate must satisfy both
+ // against the same compiler-owned selected source and exact coordinate oracle.
  for(const scope of scopes)for(const member of members)for(const selected of [true,false])
-   it(`forward TS ${scope} ${member} branch=${selected}`,async()=>{
+   it(`forward both engines ${scope} ${member} branch=${selected}`,async()=>{
      const {elements,opts}=await fixture(scope,member,selected,"none",true);
-     check(evaluateElementsReferencePayload(elements,opts),scope,member,selected,"TS",elements,opts);
+     for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const)
+       check(payload,scope,member,selected,engine,elements,opts);
    });
  it("separate materialized ordinary controllers select opposite branches without a stale sibling rank",async()=>{
    const source=["nui 1","module T(N:number,Flag:boolean){",
