@@ -16,7 +16,8 @@ export const groupOperationFamilies = {
     "webview.duplicateAsSnapshot", "createFreePointAtPointer"
   ],
   "output-membership-and-presentation": [
-    "openOutputPreview", "resetOutputPreviewView", "fitOutputPreview", "clearOutputPreviewFocus", "exportCurrentOutput"
+    "openOutputPreview", "resetOutputPreviewView", "fitOutputPreview", "clearOutputPreviewFocus", "exportCurrentOutput",
+    "exportSewingJson"
   ],
   "canvas-presentation": [
     "openCanvas", "zoomInCanvas", "zoomOutCanvas", "resetCanvasView", "fitDrawing",
@@ -78,6 +79,7 @@ const nativeRegistrationGroups: readonly {
   { file: "outputPreviewFeature.ts", method: "registerCommand", family: "output-membership-and-presentation", arguments: ["\"nuinuiCAD.openOutputPreview\"", "\"nuinuiCAD.revealInOutputPreview\"", "\"nuinuiCAD.resetOutputPreviewView\"", "\"nuinuiCAD.fitOutputPreview\"", "\"nuinuiCAD.clearOutputPreviewFocus\"", "\"nuinuiCAD.exportCurrentOutput\"", "\"nuinuiCAD.outputPreviewUndo\"", "\"nuinuiCAD.outputPreviewRedo\""] },
   { file: "referencePickCommandFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["VSCODE_REFERENCE_PICK_COMMAND_ID"] },
   { file: "referenceSpellingCommandFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["referenceSpellingCommandId[direction]"] },
+  { file: "sewingExport.ts", method: "registerCommand", family: "output-membership-and-presentation", arguments: ["\"nuinuiCAD.exportSewingJson\""] },
   { file: "showEvaluationResultCommandFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["VSCODE_SHOW_EVALUATION_RESULT"] },
   { file: "sourceGeometryReferenceCopyFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["sourceGeometryReferenceCopyCommandId"] },
   { file: "sourceValueStepCommandFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID", "VSCODE_SOURCE_VALUE_STEP_BACKWARD_COMMAND_ID", "VSCODE_SOURCE_VALUE_STEP_FORWARD_KEYBINDING_COMMAND_ID", "VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID"] },
