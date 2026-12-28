@@ -3142,8 +3142,8 @@ fn capture_geometry_collection_target(
     } = target
     {
         let captured_id = resolver
-            .current_geometry_element_id(element_id)
-            .unwrap_or_else(|| element_id.clone());
+            .capture_drawable_element_id(element_id)
+            .into_owned();
         return Some(GeometryInputTarget::Drawable {
             element_id: captured_id,
             geometry_type: geometry_type.clone(),

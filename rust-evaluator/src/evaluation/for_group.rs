@@ -1133,6 +1133,130 @@ mod tests {
     }
 
     #[test]
+    fn captures_drawable_collection_members_only_from_exact_current_frame() {
+        use super::super::geometry_value_runtime::EmptyBindingResolver;
+        use super::super::line_geometry_input::resolve_geometry_collection_iteration_member;
+        use crate::evaluation::scalars::ScalarDocumentBindingResolver;
+        use crate::evaluation::types::{GeometryInputCollectionNode, GeometryInputTarget};
+        use std::sync::Arc;
+
+        let mut state = state_for(json!({"id":"loop","type":"forGroup"}));
+        let targets = ["template", "static", "template@outer:0"]
+            .into_iter()
+            .map(|id| GeometryInputTarget::Drawable {
+                element_id: id.to_owned(),
+                geometry_type: "point".to_owned(),
+                point_key: Some("end".to_owned()),
+                stage_path: Some(vec!["stage".to_owned()]),
+            })
+            .collect();
+        state.geometry_collection_nodes.insert(
+            "items".into(),
+            Arc::new(GeometryInputCollectionNode::Leaf { targets }),
+        );
+        let base = EmptyBindingResolver::default();
+        let ids = HashMap::from([("template".into(), "template@outer:1".into())]);
+        let frame = super::IterationScalarBindingResolver::from_exact_iteration_bindings(
+            &base,
+            &[],
+            &[],
+            &[],
+        )
+        .with_geometry_element_ids(Some(&ids));
+        for (index, expected) in ["template@outer:1", "static", "template@outer:0"]
+            .iter()
+            .enumerate()
+        {
+            let selected = resolve_geometry_collection_iteration_member(
+                &mut state, &frame, "items", index, None,
+            )
+            .expect("selected drawable");
+            assert!(
+                matches!(selected, GeometryInputTarget::Drawable { element_id, geometry_type, point_key, stage_path }
+                if element_id == *expected && geometry_type == "point" && point_key.as_deref()==Some("end")
+                    && stage_path.as_deref()==Some(&["stage".to_owned()]))
+            );
+        }
+        let next_ids = HashMap::from([("template".into(), "template@outer:2".into())]);
+        let next = super::IterationScalarBindingResolver::from_exact_iteration_bindings(
+            &base,
+            &[],
+            &[],
+            &[],
+        )
+        .with_geometry_element_ids(Some(&next_ids));
+        assert_eq!(
+            next.capture_drawable_element_id("template@outer:1"),
+            "template@outer:1"
+        );
+        assert_eq!(
+            next.capture_drawable_element_id("template"),
+            "template@outer:2"
+        );
+        // No current mapping is not evidence for an unrelated prior row.
+        assert_eq!(base.capture_drawable_element_id("template"), "template");
+    }
+
+    #[test]
+    fn drawable_carry_seed_rejects_disabled_or_missing_current_identity_even_with_live_sibling() {
+        use super::super::geometry_value_runtime::EmptyBindingResolver;
+        use super::super::scalar_expression_runtime::resolve_for_group_geometry_carry_target;
+        use crate::evaluation::scalars::{
+            GeometryBuiltinRuntimeError, GeometryInterfaceType,
+            ScalarExpressionResolvedGeometryTarget,
+        };
+
+        let sibling = "template@outer:0";
+        let disabled = "template@outer:1";
+        let mut state = state_for(
+            json!({"id":sibling,"name":"Base","type":"freePoint","activity":"visible","enabled":true,"visible":true}),
+        );
+        state.elements_by_id.insert(disabled.into(), 1);
+        state.elements.push(json!({"id":disabled,"name":"Base","type":"freePoint","activity":"disabled","enabled":false,"visible":true}));
+        for id in [sibling, disabled] {
+            state.computed_geometry.insert(
+                id.into(),
+                json!({"kind":"point","elementId":id,"name":"Base","x":7,"y":0}),
+            );
+        }
+        let target = ScalarExpressionResolvedGeometryTarget {
+            statement_id: "template".into(),
+            statement_index: 1.0,
+            geometry_type: GeometryInterfaceType::Point,
+            point_key: None,
+            stage_path: None,
+            geometry_value_occurrence: None,
+            geometry_value_binder_id: None,
+            for_group_template_element_id: None,
+            for_group_target_source_order: None,
+            for_group_index: None,
+        };
+        let base = EmptyBindingResolver::default();
+        for (id, is_disabled) in [(disabled, true), ("template@outer:2", false)] {
+            let ids = HashMap::from([("template".into(), id.into())]);
+            let frame = super::IterationScalarBindingResolver::from_exact_iteration_bindings(
+                &base,
+                &[],
+                &[],
+                &[],
+            )
+            .with_geometry_element_ids(Some(&ids));
+            let result = resolve_for_group_geometry_carry_target(&state, &frame, 2.0, &target);
+            if is_disabled {
+                assert!(matches!(
+                    result,
+                    Err(GeometryBuiltinRuntimeError::Disabled(_))
+                ));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(GeometryBuiltinRuntimeError::Unavailable)
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn prepares_exact_optional_geometry_members_without_losing_absence_or_ordinals() {
         use super::super::line_geometry_input::decode_geometry_collection_nodes;
         use super::{
