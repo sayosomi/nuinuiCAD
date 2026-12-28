@@ -8233,26 +8233,38 @@ export const compileModuleScalarRuntime = ({
               // backing map for an ordinary record alias. Reuse that existing
               // catalog resolver here when rematerializing the root program;
               // this runtime layer must not resolve Module exports itself.
-              const value = sourceNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(record.statementId);
+              const analysis = sourceNamespace?.recordSemanticAnalysis;
+              const value = analysis?.valuesByStatementId.get(record.statementId);
               const definition = value?.typeIdentity
-                ? sourceNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(value.typeIdentity)
+                ? analysis?.definitionsByStatementId.get(value.typeIdentity)
                 : undefined;
-              const field = definition ? readableRecordFields(definition).find(candidate => candidate.fieldIndex === target.field.fieldIndex) : undefined;
-              const sourceResolution = value && field
+              const fieldPath = target.fieldPath ?? [target.field];
+              const pathKey = recordFieldPathKey(fieldPath);
+              // A nested leaf's ordinal is local to its own Record. Resolve
+              // the full nominal access path before asking the existing
+              // catalog for the frame-local alias binding.
+              const leaf = fieldPath.at(-1);
+              const field = definition && leaf?.recordStatementId === target.field.recordStatementId &&
+                  leaf.fieldIndex === target.field.fieldIndex
+                ? scalarRecordFieldPaths(analysis, definition).find(candidate => recordFieldPathKey(candidate.path) === pathKey)
+                : undefined;
+              const names = field?.path.map(part => {
+                const owner = analysis?.definitionsByStatementId.get(part.recordStatementId);
+                return owner && readableRecordFields(owner).find(candidate => candidate.fieldIndex === part.fieldIndex)?.name;
+              });
+              const sourceResolution = value && names?.length && names.every(name => name !== undefined)
                 ? documentBindingAnalysis?.catalog.sourceNamespaceBindingResolver?.(
-                    `${value.name}.${field.name}`,
+                    `${value.name}.${names.join(".")}`,
                     statementIndex,
                     baseScopeIndex.scopeOfStatement.get(statementIndex) ?? baseScopeIndex.rootScopeId
                   )
                 : undefined;
               return sourceResolution?.kind === "resolved"
                 ? sourceResolution.bindingId
-                : (target.fieldPath && target.fieldPath.length > 1
-                  ? rootRecordPlan?.fieldBindingIdsByAccessPathByValueStatementId.get(record.statementId)?.get(JSON.stringify(
-                      target.fieldPath.map((field) => [field.recordStatementId, field.fieldIndex])
-                    ))
+                : (fieldPath.length > 1
+                  ? rootRecordPlan?.fieldBindingIdsByAccessPathByValueStatementId.get(record.statementId)?.get(pathKey)
                   : rootRecordPlan?.fieldBindingIdsByValueStatementId.get(record.statementId)?.get(target.field.fieldIndex))
-                  ?? recordScalarBindingIdFor(record.statementId, target.field);
+                  ?? recordScalarBindingIdForPath(record.statementId, fieldPath);
             })()
           : undefined;
       return bindingId ? bindingsById.get(bindingId) : undefined;
