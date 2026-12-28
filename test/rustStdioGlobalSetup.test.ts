@@ -40,6 +40,7 @@ const migratedTargetFiles = [
   targetFile("src/output/outputCore.issue1748.integration.test.ts"),
   targetFile("test/issue1493ModuleEvaluation.integration.test.ts"),
   targetFile("test/scalarInspectionRust.integration.test.ts"),
+  targetFile("test/issue1948OutputNumericInspection.integration.test.ts"),
   targetFile("test/issue3205OptionalRecordText.integration.test.ts"),
   targetFile("test/issue3344OptionalRecordOrdinaryAccess.integration.test.ts"),
   targetFile("test/issue2094DynamicVisibleRust.integration.test.ts"),
@@ -237,13 +238,18 @@ describe("Rust stdio global prebuild selection", () => {
     cleanup?.();
   });
 
-  const extractRuntimeFile = targetFile("test/extractDeclarationRuntime.test.ts");
+  const conditionalFixtureRuntimeFiles = [
+    targetFile("test/extractDeclarationRuntime.test.ts"),
+    targetFile("test/transformCopyDeclarationRuntime.test.ts"),
+    targetFile("test/tangentAngleRuntime.test.ts")
+  ];
 
-  it.each([undefined, "0"])("does no Rust setup for the exact extract suite with parity=%j", async flag => {
+  it.each(conditionalFixtureRuntimeFiles.flatMap(file => ([undefined, "0"] as const).map(flag => [file, flag] as const)))(
+    "does no Rust setup for the exact conditional fixture suite %s with parity=%j", async (file, flag) => {
     vi.stubEnv("VITE_RUN_RUST_PARITY", flag);
     try {
       const dependencies = createDependencies();
-      const harness = createProject([extractRuntimeFile], true);
+      const harness = createProject([file], true);
       const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
       expect(dependencies.runCargoBuild).not.toHaveBeenCalled();
       expect(dependencies.createSnapshot).not.toHaveBeenCalled();
@@ -256,20 +262,35 @@ describe("Rust stdio global prebuild selection", () => {
     }
   });
 
-  it("prepares only one immutable extract fixture per selected parity watch generation", async () => {
+  it.each(conditionalFixtureRuntimeFiles)("does not select a similarly named conditional fixture suite %s", async file => {
+    vi.stubEnv("VITE_RUN_RUST_PARITY", "1");
+    try {
+      const dependencies = createDependencies();
+      const harness = createProject([file + ".backup"], true);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+      expect(dependencies.runCargoBuild).not.toHaveBeenCalled();
+      expect(dependencies.createSnapshot).not.toHaveBeenCalled();
+      expect(harness.provided).toEqual([]);
+      expect(cleanup).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(conditionalFixtureRuntimeFiles)("prepares only one immutable fixture for %s per selected parity watch generation", async file => {
     vi.stubEnv("VITE_RUN_RUST_PARITY", "1");
     try {
       const dependencies = createDependencies(2);
-      const harness = createProject([extractRuntimeFile], true);
+      const harness = createProject([file], true);
       const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
       expect(dependencies.runCargoBuild.mock.calls).toEqual([["fixture"]]);
       expect(harness.provided).toEqual([[fixtureBinaryKey, ""], [fixtureBinaryKey, fixtureSnapshot(1).binary]]);
       expect(harness.config.watchTriggerPatterns.flatMap(trigger => trigger.testsToRun()))
-        .toContain("test/extractDeclarationRuntime.test.ts");
+        .toContain(relative(repositoryRoot, file).replace(/\\/g, "/"));
 
-      await harness.rerunHandler!(specificationsFor([extractRuntimeFile + ".backup"]));
+      await harness.rerunHandler!(specificationsFor([file + ".backup"]));
       expect(dependencies.runCargoBuild.mock.calls).toEqual([["fixture"]]);
-      await harness.rerunHandler!(specificationsFor([extractRuntimeFile]));
+      await harness.rerunHandler!(specificationsFor([file]));
       expect(dependencies.runCargoBuild.mock.calls).toEqual([["fixture"], ["fixture"]]);
       expect(dependencies.createSnapshot.mock.calls).toEqual([["fixture"], ["fixture"]]);
       expect(harness.provided.slice(-2)).toEqual([[fixtureBinaryKey, ""], [fixtureBinaryKey, fixtureSnapshot(2).binary]]);
@@ -281,11 +302,11 @@ describe("Rust stdio global prebuild selection", () => {
     }
   });
 
-  it.each([undefined, "1"])("keeps mixed fixture and stdio preparation shared with extract parity=%j", async flag => {
+  it.each([undefined, "1"])("keeps mixed fixture and stdio preparation shared with conditional parity=%j", async flag => {
     vi.stubEnv("VITE_RUN_RUST_PARITY", flag);
     try {
       const dependencies = createDependencies(2);
-      const both = [extractRuntimeFile, fixtureTargetFiles[0]!, existingTargetFiles[0]!];
+      const both = [...conditionalFixtureRuntimeFiles, fixtureTargetFiles[0]!, existingTargetFiles[0]!];
       const harness = createProject(both, true);
       const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
       expect(dependencies.runCargoBuild.mock.calls).toEqual([["stdio"], ["fixture"]]);

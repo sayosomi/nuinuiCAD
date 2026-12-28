@@ -31,6 +31,7 @@ import { readableRecordFields, type RecordFieldIdentity, type RecordFieldSemanti
 import { resolveTransformationStageSelection, transformationPrefixName, transformationStageKey } from "./transformationRecipes";
 import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
 import { coordinateComponent } from "./dslParameterSpanScanner";
+import { layoutScaleAttrKey, placeScaleAttrKey, placeAngleAttrKey, placeAtAttrKey, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
 import { isNumericExpression } from "../geometry/numericExpressions";
 import { isLineLikeElement, isPointElement } from "../model/pointAnchors";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
@@ -110,9 +111,9 @@ export type ScalarInspectionNode = {
   value: EvaluationValue;
 };
 
-export type ScalarInspectionResult =
-  | { selector: ScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
-  | { selector: ScalarInspectionSelector; status: "ok"; ownerRoot: EvaluationValue; nodes: readonly ScalarInspectionNode[] };
+export type ScalarInspectionResult<Selector extends ScalarInspectionSelector | OutputNumericInspectionSelector = ScalarInspectionSelector> =
+  | { selector: Selector; status: "unavailable"; reason: "not-provable" }
+  | { selector: Selector; status: "ok"; ownerRoot: EvaluationValue; nodes: readonly ScalarInspectionNode[] };
 
 type BindingProof = {
   bindingId: string;
@@ -4646,6 +4647,126 @@ export const queryDslDrawableNumericLiteralEvaluationResult = (
   return hit?.kind === "literal" ? hit.target : null;
 };
 
+/** Output is an in-process inspection owner, never an evaluator wire selector. */
+type OutputNumericInspectionKey = "scale" | "angle" | "at:x" | "at:y" | "overlap" | "margin";
+export type OutputNumericInspectionSelector = ScalarInspectionAddress & {
+  mode: "output";
+  ownerKind: "outputNumeric";
+  statementIndex: number;
+  statementId: string;
+  parameterKey: OutputNumericInspectionKey;
+};
+const authoredOutputInspection = Symbol("authored output inspection");
+type OutputNumericBinding = NonNullable<ReturnType<typeof currentOutputNumericSlot>>["binding"];
+export type DslOutputNumericEvaluationResultTarget = {
+  selector: OutputNumericInspectionSelector;
+  token: { from:number; to:number };
+  expression: string;
+  authored: { node: TypedScalarExpression; logical: LogicalStatement; argumentSpan: DslSpan };
+  [authoredOutputInspection]: { compiled: CompiledDslDocument; binding: OutputNumericBinding;
+    selector: OutputNumericInspectionSelector; root: TypedScalarExpression; node: TypedScalarExpression; token: {from:number;to:number}; expression:string };
+};
+
+const outputNumericKeys = (statement: DslStatement): readonly OutputNumericInspectionKey[] =>
+  statement.kind === "layout" ? [layoutScaleAttrKey] : statement.kind === "place" ? [placeScaleAttrKey,placeAngleAttrKey,`${placeAtAttrKey}:x`,`${placeAtAttrKey}:y`] :
+    statement.kind === "print" ? [printOverlapAttrKey] : statement.kind === "svg" ? [svgMarginAttrKey] : [];
+
+/** The output resolver already accepts direct published geometry properties
+ * and scalar arguments. Geometry-argument builtins are not an output source lane. */
+export const isOutputNumericInspectionNode = (node: TypedScalarExpression): boolean =>
+  node.kind === "geometryProperty" ? !!node.elementId && canInspectOrdinaryGeometryProperty(node) :
+    node.kind === "call" ? node.args.every(argument => argument.kind === "scalar") : node.kind !== "collectionIndex";
+
+const currentOutputNumericSlot = (compiled: CompiledDslDocument, index: number, key: OutputNumericInspectionKey) => {
+  const statement = compiled.statements[index];
+  const map = compiled.statementMap;
+  const statementId = map?.statementIdByStatementIndex?.get(index);
+  const info = map?.statements[index];
+  if (!statement || !compiled.document || !map || !statementId || !info || compiled.moduleRuntimeContext ||
+      map.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+      statement.sourceRevision !== map.sourceRevision ||
+      map.statementIndexByStatementId?.get(statementId) !== index || map.statementRangeById.get(statementId) !== info ||
+      info.statementIndex !== index || info.sourceRevision !== map.sourceRevision ||
+      !outputNumericKeys(statement).includes(key) || statement.attrs.length > maxInspectionNodes) return null;
+  if (statement.kind === "place") {
+    const parentIndex = statement.enclosing?.statementIndex;
+    const layout = parentIndex === undefined ? undefined : compiled.statements[parentIndex];
+    const parentId = parentIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(parentIndex);
+    if (parentIndex === undefined || layout?.kind !== "layout" || layout.enclosing || !layout.opensBlock || !parentId ||
+        layout.sourceRevision !== map.sourceRevision || parentIndex >= index ||
+        map.statementIndexByStatementId?.get(parentId) !== parentIndex ||
+        map.byKey.get(`layout:${parentId}`) !== map.statements[parentIndex] ||
+        statement.enclosing?.branch !== "then") return null;
+    // numericBindingCompiler emits place carriers only for an actual
+    // compiled placement in this layout. No ordinal reconstruction here.
+  } else if (statement.enclosing ||
+      map.byKey.get(`${statement.kind}:${statementId}`) !== info) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const attrKey = key === "at:x" || key === "at:y" ? placeAtAttrKey : key;
+  if (!logical || logical.range.sourceRevision !== map.sourceRevision ||
+      statement.attrs.filter(attribute => attribute.key === attrKey).length !== 1) return null;
+  const outer = attributeValueSpan(statement, attrKey);
+  if (!outer || outer.start < 0 || outer.start >= outer.end || outer.end > logical.logicalText.length ||
+      outer.end - outer.start > maxInspectionBytes ||
+      new TextEncoder().encode(logical.logicalText.slice(outer.start,outer.end)).length > maxInspectionBytes) return null;
+  const arg = key === "at:x" || key === "at:y"
+    ? coordinateComponent(logical.logicalText, outer, key === "at:x" ? "x" : "y") : outer;
+  const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(index,key));
+  const root = binding?.typedExpression;
+  if (!arg || !binding || binding.parameterKey !== key || root?.type?.kind !== "number" ||
+      arg.start < outer.start || arg.end > outer.end || arg.start >= arg.end ||
+      root.span.start < 0 || root.span.start >= root.span.end || root.span.end > arg.end - arg.start ||
+      binding.expression !== logical.logicalText.slice(arg.start,arg.end)) return null;
+  return {statementId,binding,root,logical,arg};
+};
+
+export const queryDslOutputNumericEvaluationResult = (
+  compiled: CompiledDslDocument, caret: {line:number;character:number}
+): DslOutputNumericEvaluationResultTarget | null => {
+  const site = locateCaret(compiled,caret);
+  const statement = site && compiled.statements[site.start];
+  if (!site || !statement || site.end - site.start !== 1) return null;
+  const hits: DslOutputNumericEvaluationResultTarget[] = [];
+  const prove = sourceDrawableProof(compiled);
+  for (const key of outputNumericKeys(statement)) {
+    const slot = currentOutputNumericSlot(compiled,site.start,key);
+    if (!slot || slot.logical !== site.logical) continue;
+    const {root,arg,binding,statementId} = slot;
+    const text = site.logical.logicalText.slice(arg.start,arg.end);
+    const selected = selectionForInitializer(compiled,text,{start:0,end:text.length},root,site.local-arg.start,
+      prove,false,isOutputNumericInspectionNode);
+    if (!selected || !primitive(selected.node.type?.kind)) continue;
+    const physical = physicalSpanForLogicalRange(site.map,site.logical,{
+      start:arg.start+selected.tokenSpan.start,end:arg.start+selected.tokenSpan.end
+    });
+    const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+    if (!token || physical?.sourceRevision !== site.map.sourceRevision ||
+        site.map.source.slice(token.from,token.to) !== text.slice(selected.tokenSpan.start,selected.tokenSpan.end)) continue;
+    const selector: OutputNumericInspectionSelector = Object.freeze({mode:"output",ownerKind:"outputNumeric",
+      statementIndex:site.start,statementId,parameterKey:key,rootSpan:Object.freeze({...root.span}),
+      targetSpan:Object.freeze({...selected.node.span}),targetPath:Object.freeze(selected.path.map(role=>Object.freeze({...role})))});
+    const exactToken = Object.freeze({...token});
+    const expression = text.slice(selected.node.span.start,selected.node.span.end);
+    hits.push({selector,token:exactToken,expression,
+      authored:{node:selected.node,logical:site.logical,argumentSpan:arg},
+      [authoredOutputInspection]:{compiled,binding,selector,root,node:selected.node,token:exactToken,expression}});
+  }
+  return selectDslEvaluationResultCandidate(hits.map(value=>({value})),site.offset,site.map.source.length)?.value ?? null;
+};
+
+/** Rebind the exact compiler slot, never reconstruct an expression or a model placement. */
+export const currentOutputNumericInspection = (compiled: CompiledDslDocument,target: DslOutputNumericEvaluationResultTarget) => {
+  const proof = target[authoredOutputInspection];
+  const selector = target.selector;
+  if (proof?.compiled !== compiled || proof.selector !== selector || proof.node !== target.authored.node ||
+      !sameToken(proof.token,target.token) || proof.expression !== target.expression) return null;
+  const slot = currentOutputNumericSlot(compiled,selector.statementIndex,selector.parameterKey);
+  if (!slot || slot.binding !== proof.binding || slot.root !== proof.root || slot.statementId !== selector.statementId ||
+      slot.logical !== target.authored.logical || !sameSpan(slot.arg,target.authored.argumentSpan) ||
+      !sameSpan(slot.root.span,selector.rootSpan)) return null;
+  return slot;
+};
+
 /** Non-AST legacy address. Spans are normalized expression offsets. */
 export type SelectedLegacyNumericInspectionSelector = {
   ownerKind: "drawableLegacyNumeric";
@@ -5320,8 +5441,8 @@ type ScalarInspectionPresentationRow = {
 
 export const readDslScalarInspectionRows = (
   compiled: CompiledDslDocument,
-  target: DslEvaluationResultTarget | DslDrawableNumericEvaluationResultTarget,
-  result: ScalarInspectionResult | undefined,
+  target: DslEvaluationResultTarget | DslDrawableNumericEvaluationResultTarget | DslOutputNumericEvaluationResultTarget,
+  result: ScalarInspectionResult<ScalarInspectionSelector | OutputNumericInspectionSelector> | undefined,
   declarationProof?: EvaluationValue,
   presentation?: { includeLength: true }
 ): readonly ScalarInspectionPresentationRow[] | null => {
@@ -5336,7 +5457,15 @@ export const readDslScalarInspectionRows = (
   let provedRoot: EvaluationValue;
   let argumentOffset = 0;
   const drawable = selector.ownerKind === "drawableNumeric";
-  if (selector.ownerKind === "drawableNumeric") {
+  const output = selector.ownerKind === "outputNumeric";
+  if (selector.ownerKind === "outputNumeric") {
+    if (echo.ownerKind !== "outputNumeric" || echo.statementIndex !== selector.statementIndex ||
+        echo.statementId !== selector.statementId || echo.parameterKey !== selector.parameterKey ||
+        !(authoredOutputInspection in target) || !currentOutputNumericInspection(compiled,target) ||
+        result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value)) return null;
+    provedRoot=result.ownerRoot;
+    argumentOffset=target.authored.argumentSpan.start;
+  } else if (selector.ownerKind === "drawableNumeric") {
     if (echo.ownerKind !== "drawableNumeric" || echo.elementId !== selector.elementId ||
         echo.parameterKey !== selector.parameterKey || !("argumentSpan" in authored) ||
         result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
@@ -5381,7 +5510,7 @@ export const readDslScalarInspectionRows = (
 
   type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; depth: number };
   const visits: Visit[] = [{ node: authored.node, depth: 0 }];
-  const proveDrawable = drawable || ("owner" in target && target.owner.type === "number")
+  const proveDrawable = drawable || output || ("owner" in target && target.owner.type === "number")
     ? sourceDrawableProof(compiled) : undefined;
   const mapped = "owner" in target && target.graphMappedRead
     ? proveGraphRootMappedPointRead(compiled, target.owner.statementId, target.graphMappedRead.node) : undefined;
@@ -5392,7 +5521,7 @@ export const readDslScalarInspectionRows = (
   const graphIndexed = mapped ?? generated;
   const proveCollection = !drawable && "owner" in target
     ? graphIndexed ? graphIndexedCollectionRead(graphIndexed) : sourceCollectionInspectionProof(compiled, target.owner.statementId) : undefined;
-  const proveOptional = !drawable && "owner" in target && isLocalOptionalInspectionAddress(selector)
+  const proveOptional = !drawable && "owner" in target && selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector)
     ? sourceOptionalInspectionProof(compiled, target.owner.statementId) : undefined;
   if ("owner" in target && selector.ownerKind === undefined) {
     // Classify by the current declaration identities and Source carrier.
@@ -5475,7 +5604,7 @@ export const readDslScalarInspectionRows = (
       (captured.value.kind === "string" ? captured.value.value.length * 6 : 32);
     if (bytes > maxInspectionBytes) return null;
     const node = visit.node;
-    if (drawable && !isStaticDrawableNumericInspectionNode(node)) return null;
+    if (drawable && !isStaticDrawableNumericInspectionNode(node) || output && !isOutputNumericInspectionNode(node)) return null;
     const children = inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
     if (!children) return null;
     let lengthPresentation: ScalarInspectionLengthPresentation | undefined;

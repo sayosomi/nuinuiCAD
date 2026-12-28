@@ -1,3 +1,5 @@
+import * as outputInspection from "../../src/output/outputCore";
+import * as outputScalarEvaluator from "../../src/scalars/expressionEvaluator";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { isAbsolute } from "node:path";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
@@ -5604,5 +5606,136 @@ describe("#3292 ordinary operand inspection under independent root materializati
       }
       expect(fixture.editor.document.getText()).toBe(source);
     } finally { await rust.dispose(); }
+  });
+});
+
+describe("#1948 registered Source output numeric inspection",()=>{
+  const lines=["nui 1","const factor:number=2","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}",
+    "group GSet=G::*","layout L(scale:factor + 1) {","place GSet(at: (","factor + 1,","factor + 1",
+    "),scale:factor * 2,angle:factor - 92)","}","svg S(layout:L,layers:[default],margin:factor + 1)",
+    "print P(layout:L,layers:[default],paper:a4,overlap:factor + 1)"];
+  it.each([[6,"+","scale","3"],[8,"+","at:x","3"],[9,"+","at:y","3"],[10,"*","scale","4"],
+    [10,"-","angle","-90"],[12,"+","margin","3"],[13,"+","overlap","3"],[10,"92","angle","92"]] as const)(
+    "shows exact output argument at line %s without opening output",async(line,token,key,value)=>{
+      const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+      if(typeof binary!=="string"||!isAbsolute(binary))throw new Error("missing immutable Rust binary");
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+      const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection");
+      const expression=vi.spyOn(outputScalarEvaluator,"evaluateTypedExpression");
+      const plan=vi.spyOn(outputInspection,"buildOutputPlan");
+      const evaluatePlan=vi.spyOn(outputInspection,"evaluateOutputPlan");
+      try{
+        const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+        request.mockImplementation(input=>rust.evaluateInput(input));
+        fixture.editor.selection.active={line,character:lines[line]!.indexOf(token)};
+        await run();
+        expect(request).toHaveBeenCalledOnce();
+        expect(request.mock.calls[0]?.[0]).not.toHaveProperty("inspectionSelector");
+        expect(producer).toHaveBeenCalledOnce();
+        expect(producer.mock.calls[0]?.[1].selector.parameterKey).toBe(key);
+        expect(expression).toHaveBeenCalledOnce();
+        expect(plan).not.toHaveBeenCalled();
+        expect(evaluatePlan).not.toHaveBeenCalled();
+        expect(pickers[0]!.items).toHaveLength(1);
+        expect(pickers[0]!.items[0]).toMatchObject({label:value});
+        expect(mocks.clipboard).not.toHaveBeenCalled();
+        pickers[0]!.select(0);pickers[0]!.accept();
+        expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(value);
+      }finally{producer.mockRestore();expression.mockRestore();plan.mockRestore();evaluatePlan.mockRestore();await rust.dispose();}
+    });
+  it.each(["failure","stale","caret","editor","cancel","echo","stale copy","stale numeric","numeric throw"] as const)("withholds copy on %s",async fault=>{
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw new Error("missing immutable Rust binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const real=outputInspection.evaluateOutputNumericInspection;
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection");
+    try{
+      const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      if(fault==="failure")request.mockRejectedValueOnce(new Error("transport failed"));
+      else request.mockImplementation(async input=>{
+        const native=await rust.evaluateInput(input);
+        if(fault==="stale")fixture.doc.version++;
+        if(fault==="caret")fixture.editor.selection.active={line:1,character:6};
+        if(fault==="editor")fixture.active=false;
+        if(fault==="cancel")pickers[0]!.hide();
+        return native;
+      });
+      if(fault==="echo")producer.mockImplementation((...args)=>{
+        const result=real(...args);
+        if(result?.status!=="ok")throw new Error("missing result");
+        return {...result,selector:{...result.selector,parameterKey:"scale"}};
+      });
+      if(fault==="stale numeric")producer.mockImplementation((...args)=>{
+        const result=real(...args);fixture.doc.version++;return result;
+      });
+      if(fault==="numeric throw")producer.mockImplementation(()=>{throw new Error("selected numeric evaluation failed");});
+      fixture.editor.selection.active={line:10,character:lines[10]!.indexOf("-")};
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      if(fault==="failure"||fault==="stale"||fault==="caret"||fault==="editor"||fault==="cancel")expect(producer).not.toHaveBeenCalled();
+      else expect(producer).toHaveBeenCalledOnce();
+      if(fault==="stale copy"){
+        expect(pickers[0]!.items[0]).toMatchObject({label:"-90"});
+        fixture.doc.version++;
+      }
+      if(pickers[0]!.items.length){pickers[0]!.select(0);pickers[0]!.accept();}
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{producer.mockRestore();await rust.dispose();}
+  });
+  it.each(["drawable","immutable"] as const)("does not publish output inspection from actual failed %s geometry",async failure=>{
+    const lines=failure==="immutable"?["nui 1","line Base=segment(start:(0,0),end:(10,0))",
+      "const lines:line[]=[Base]","const mapped:path[]=for item in lines { item }",
+      "const Same:point=intersection(line1:mapped[0],line2:mapped[0])","layout L(scale:1 + 2) {","}"]:
+      ["nui 1","line Base=segment(start:(0,0),end:(10,0))","line Parallel=segment(start:(0,2),end:(10,2))",
+      "point Fail=intersection(line1:Base,line2:Parallel)","layout L(scale:1 + 2) {","}"];
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw new Error("missing immutable Rust binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const resolver=vi.spyOn(outputScalarEvaluator,"evaluateTypedExpression");
+    try{
+      const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      let actual:EvaluationPayload|undefined;
+      request.mockImplementation(async input=>actual=await rust.evaluateInput(input));
+      const line=lines.length-2;
+      fixture.editor.selection.active={line,character:lines[line]!.indexOf("+")};
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      if(failure==="immutable"){
+        expect(actual?.errors).toEqual([]);expect(actual?.geometryValueErrors).toHaveLength(1);
+      }else expect(actual?.errors).toHaveLength(1);
+      expect(resolver).not.toHaveBeenCalled();
+      expect(pickers[0]!.items).toEqual([expect.objectContaining({label:"Close"})]);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{resolver.mockRestore();await rust.dispose();}
+  });
+  it("does no numeric/document evaluation when registering or changing ordinary Source/caret without invocation",()=>{
+    const resolve=vi.spyOn(outputScalarEvaluator,"evaluateTypedExpression");
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection");
+    const build=vi.spyOn(outputInspection,"buildOutputPlan");
+    try{
+      const {fixture,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      fixture.editor.selection.active={line:10,character:lines[10]!.indexOf("-")};
+      mocks.selection.emit();
+      fixture.doc.version++;
+      mocks.changed.emit({document:fixture.doc as unknown as vscode.TextDocument});
+      mocks.changedEditor.emit();
+      expect(request).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();expect(producer).not.toHaveBeenCalled();
+      expect(build).not.toHaveBeenCalled();expect(pickers).toEqual([]);
+    }finally{resolve.mockRestore();producer.mockRestore();build.mockRestore();}
+  });
+  it("does not evaluate standalone numbers or an invalid current Source",async()=>{
+    const bare=["nui 1","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}","group GSet=G::*",
+      "layout L(scale:3){","place GSet(at:(0,0),angle:-90)","}","svg S(layout:L,layers:[default],margin:3)"];
+    const first=setup(bare.join("\n"),"en",true,true,true);
+    for(const [line,token] of [[5,"3"],[6,"-"],[8,"3"],[5,"scale"]] as const){
+      first.fixture.editor.selection.active={line,character:bare[line]!.indexOf(token)};
+      await first.run();expect(first.request).not.toHaveBeenCalled();
+    }
+    const invalid=setup([...lines,"point broken = nonsense()"].join("\n"),"en",true,true,true);
+    invalid.fixture.editor.selection.active={line:10,character:lines[10]!.indexOf("-")};
+    await invalid.run();
+    expect(invalid.request).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
   });
 });

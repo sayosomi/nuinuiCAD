@@ -1,14 +1,15 @@
 import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
-  ScalarExpressionResolvedGeometryTarget, ScalarInspectionSelector, ScalarValue, TypedScalarExpression
+  ScalarExpressionResolvedGeometryTarget, ScalarInspectionSelector, OutputNumericInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isOutputNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 import type { GeometryBuiltinTargetLookupResult } from "./expressionEvaluator";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
 type Value = Extract<ScalarValue, { kind: "number" | "boolean" | "string" }>;
+type CaptureSelector = ScalarInspectionSelector | OutputNumericInspectionSelector;
 type Span = ScalarInspectionSelector["rootSpan"];
 type Child = { role: ScalarInspectionRole; node: TypedScalarExpression };
 
@@ -45,7 +46,7 @@ const roleBytes = (role: ScalarInspectionRole) => "index" in role
   : jsonObjectBytes([["role", jsonStringBytes(role.role)]]);
 const appendedRoleBytes = (pathBytes: number, role: ScalarInspectionRole, depth: number) =>
   pathBytes + (depth > 0 ? 1 : 0) + roleBytes(role);
-const selectorBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
+const selectorBytes = (selector: CaptureSelector) => jsonObjectBytes([
   ["mode", jsonStringBytes(selector.mode)], ["rootSpan", spanBytes], ["targetSpan", spanBytes],
   ["targetPath", selector.targetPath.reduce((size, role, index) => appendedRoleBytes(size, role, index), 2)],
   ...(selector.mode === "transformation"
@@ -58,6 +59,9 @@ const selectorBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
           ...(target.endpointKey ? [["endpointKey", jsonStringBytes(target.endpointKey)]] as const : [])
         ]), 2)],
         ["parameterPath", jsonStringBytes(selector.parameterPath)], ["parameterKey", jsonStringBytes(selector.parameterKey)]] as const
+    : selector.mode === "output"
+    ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["statementIndex",jsonNumberBytes],
+        ["statementId",jsonStringBytes(selector.statementId)],["parameterKey",jsonStringBytes(selector.parameterKey)]] as const
     : selector.ownerKind !== undefined
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["elementId", jsonStringBytes(selector.elementId)],
         ["parameterKey", jsonStringBytes(selector.parameterKey)]] as const
@@ -72,10 +76,10 @@ const valueBytes = (value: Value) => jsonObjectBytes([
   ["value", value.kind === "string" ? jsonStringBytes(value.value) :
     value.kind === "number" ? jsonNumberBytes : value.value ? 4 : 5]
 ]);
-const resultShellBytes = (selector: ScalarInspectionSelector, owner: Value) => jsonObjectBytes([
+const resultShellBytes = (selector: CaptureSelector, owner: Value) => jsonObjectBytes([
   ["selector", selectorBytes(selector)], ["status", jsonStringBytes("ok")], ["ownerRoot", valueBytes(owner)], ["nodes", 2]
 ]);
-const unavailableBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
+const unavailableBytes = (selector: CaptureSelector) => jsonObjectBytes([
   ["selector", selectorBytes(selector)], ["status", jsonStringBytes("unavailable")], ["reason", jsonStringBytes("not-provable")]
 ]);
 const rowBytes = (pathBytes: number, value: Value) =>
@@ -155,7 +159,7 @@ const sameValue = (a: Value, b: ScalarValue) =>
 
 type DrawableProof = (id: string) => boolean;
 
-const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefined): DrawableProof => {
+const runtimeDrawableProof = (elements: Pick<ReadonlyMap<string, CadElement>, "get"> | undefined): DrawableProof => {
   const checked = new Map<string, boolean>();
   let remaining = MAX_NODES;
   return id => {
@@ -174,7 +178,7 @@ const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefi
 };
 
 const runtimeGeneratedTemplateProof = (
-  elements: ReadonlyMap<string, CadElement> | undefined,
+  elements: Pick<ReadonlyMap<string, CadElement>, "get"> | undefined,
   charge: () => boolean
 ): DrawableProof => {
   const checked = new Map<string, boolean>();
@@ -294,7 +298,7 @@ const childrenFor = (
   }
 };
 
-export type ScalarInspectionFrame = {
+export type ScalarInspectionFrame<S extends CaptureSelector = ScalarInspectionSelector> = {
   observe: (node: TypedScalarExpression, evaluation: ScalarEvaluation) => void;
   geometryPropertyLookup?: (
     property: Extract<TypedScalarExpression, { kind: "geometryProperty" }>,
@@ -303,27 +307,30 @@ export type ScalarInspectionFrame = {
   generatedTargetLookup?: (target: ScalarExpressionResolvedGeometryTarget,
     lookup: (observeIndex?: ScalarInspectionFrame["observe"]) => GeometryBuiltinTargetLookupResult | undefined
   ) => GeometryBuiltinTargetLookupResult | undefined;
-  finish: (published: ScalarEvaluation) => ScalarInspectionResult | null;
+  finish: (published: ScalarEvaluation) => ScalarInspectionResult<S> | null;
   occurrenceValue: (published: ScalarEvaluation) => Value | undefined;
   targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
 };
 
-export type ScalarInspectionCapture = {
+type ScalarFrameOwner = { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string } |
+  { elementId: string; parameterKey: string } | { recipeId: string; parameterKey: string };
+type OutputFrameOwner = { statementIndex: number; statementId: string; parameterKey: string };
+export type ScalarInspectionCapture<S extends CaptureSelector = ScalarInspectionSelector> = {
   beginDrawableAttempt: (elementId: string) => boolean;
   beginTransformationAttempt: (recipeId: string) => boolean;
+  beginOutputAttempt?: (statementIndex: number, statementId: string) => boolean;
   canObserveLiteral: () => boolean;
-  frame: (owner: { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string } |
-    { elementId: string; parameterKey: string } | { recipeId: string; parameterKey: string },
-    node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
-  accept: (frame: ScalarInspectionFrame, stable: boolean) => void;
-  result: (published?: ScalarEvaluation) => ScalarInspectionResult | undefined;
+  frame: (owner: S extends OutputNumericInspectionSelector ? OutputFrameOwner : ScalarFrameOwner,
+    node: TypedScalarExpression) => ScalarInspectionFrame<S> | undefined;
+  accept: (frame: ScalarInspectionFrame<S>, stable: boolean) => void;
+  result: (published?: ScalarEvaluation) => ScalarInspectionResult<S> | undefined;
   occurrenceValue: (published: ScalarEvaluation) => Value | undefined;
   targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
 };
 
-export const createScalarInspectionCapture = (
-  selector: ScalarInspectionSelector,
-  elements?: ReadonlyMap<string, CadElement>,
+const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
+  selector: S,
+  elements?: Pick<ReadonlyMap<string, CadElement>, "get">,
   limits?: {
     nodes: number;
     bytes: number;
@@ -344,7 +351,7 @@ export const createScalarInspectionCapture = (
     carryBindingId?: string;
     generated?: boolean;
   }
-): ScalarInspectionCapture => {
+): ScalarInspectionCapture<S> => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
   const byteBudget = Math.min(MAX_BYTES, limits?.bytes ?? MAX_BYTES);
   const exceeded = (used: number) => {
@@ -352,7 +359,7 @@ export const createScalarInspectionCapture = (
     limits?.onExhausted();
     return true;
   };
-  let accepted: ScalarInspectionFrame | undefined;
+  let accepted: ScalarInspectionFrame<S> | undefined;
   let geometryAttempts = 0;
   let requestedGeometryFrame = false;
   let ambiguousGeometry = false;
@@ -372,6 +379,8 @@ export const createScalarInspectionCapture = (
     return true;
   };
   return {
+    ...(selector.mode === "output" ? {beginOutputAttempt: (statementIndex:number, statementId:string) =>
+      selector.statementIndex === statementIndex && selector.statementId === statementId && beginGeometryAttempt()} : {}),
     beginTransformationAttempt: recipeId => selector.mode === "transformation" &&
       selector.recipeId === recipeId && beginGeometryAttempt(),
     beginDrawableAttempt: (elementId) => {
@@ -382,7 +391,11 @@ export const createScalarInspectionCapture = (
       runtimeDrawableProof(elements)(selector.elementId),
     frame: (owner, root) => {
       if (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind === "drawableLegacyNumeric") return undefined;
-      if (selector.mode === "transformation") {
+      if (selector.mode === "output") {
+        if (!("statementIndex" in owner) || owner.statementIndex !== selector.statementIndex ||
+            owner.statementId !== selector.statementId || owner.parameterKey !== selector.parameterKey ||
+            geometryAttempts !== 1 || !firstGeometryFrame() || root.type?.kind !== "number") return undefined;
+      } else if (selector.mode === "transformation") {
         if (!("recipeId" in owner) || selector.recipeId !== owner.recipeId || selector.parameterKey !== owner.parameterKey ||
             geometryAttempts !== 1 || !firstGeometryFrame() || root.type?.kind !== "number") return undefined;
       } else if (selector.ownerKind === "drawableNumeric") {
@@ -441,7 +454,8 @@ export const createScalarInspectionCapture = (
           if (potentialWideChildren > remainingNodes) { limits.onExhausted(); return undefined; }
         }
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
-            selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
+            selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node) ||
+            selector.mode === "output" && !isOutputNumericInspectionNode(node)) return undefined;
         const choiceComparison = node.kind === "binary" && limits?.isLoopChoiceComparison?.(node);
         const geometryField = node.kind === "geometryProperty" && limits?.isLoopGeometryProperty?.(node);
         const indexedProperty = boundedGeneratedProperty && limits?.proveBorrowedMappedProperty?.(node);
@@ -558,7 +572,7 @@ export const createScalarInspectionCapture = (
           }
           return result;
       };
-      const frame: ScalarInspectionFrame = {
+      const frame: ScalarInspectionFrame<S> = {
         geometryPropertyLookup: (property, lookup) => observeLookup(
           childrenByNode.get(property)?.find(entry => entry.role.role === "index")?.node, lookup,
           result => result.status === "ok"),
@@ -683,6 +697,15 @@ export const createScalarInspectionCapture = (
     }
   };
 };
+
+/** Keep the public document-wire capture type unchanged, and admit the local
+ * output owner only to the in-process capture. */
+type CaptureArguments = Parameters<typeof createScalarInspectionCaptureInternal> extends [unknown, ...infer Rest] ? Rest : never;
+export const createScalarInspectionCapture: {
+  (selector: OutputNumericInspectionSelector,...args: CaptureArguments): ScalarInspectionCapture<OutputNumericInspectionSelector>;
+  (selector: ScalarInspectionSelector,...args: CaptureArguments): ScalarInspectionCapture;
+} = createScalarInspectionCaptureInternal;
+
 
 export const sameScalarInspectionSelector = (
   left: ScalarInspectionSelector | undefined, right: ScalarInspectionSelector | undefined
