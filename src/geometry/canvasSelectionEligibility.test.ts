@@ -291,6 +291,40 @@ describe("canvasSelectionEligibleElementIds", () => {
     })).toEqual(new Set(["child", "instance"]));
   });
 
+  it("#2056 qualifies a generated-only Module without admitting its occurrences as authored selection", () => {
+    const elements = [element("instance", "moduleInstance"), element("template", "freePoint")];
+    const materialization = materializationFor([{
+      instanceId: "instance", endRuntimeIndex: 1, descendantIds: ["template"]
+    }]);
+    const evaluation: EvaluationResult = {
+      ...evaluationFor([point("generated")], { evaluated: ["template"] }),
+      forGroupGeneratedRows: [{
+        generatedElementId: "generated", templateElementId: "template", forGroupId: "loop",
+        iterationIndex: 0, occurrencePath: [{ templateForGroupId: "loop", iterationIndex: 0 }],
+        variableName: "i", variableValue: 0, elementName: "P", elementType: "freePoint"
+      }]
+    };
+    const input = { elements, evaluation, moduleMaterialization: materialization, showCanvasPoints: true };
+    expect(canvasPresentationEligibleElementIds(input)).toEqual(new Set());
+    expect(canvasSelectionEligibleElementIds(input)).toEqual(new Set(["instance"]));
+    expect(canvasSelectionEligibleElementIds({ ...input, showCanvasPoints: false })).toEqual(new Set());
+    const without = (patch: Partial<EvaluationResult>) => canvasSelectionEligibleElementIds({
+      ...input, evaluation: { ...evaluation, ...patch }
+    });
+    expect(without({ effectiveEnabledElementIds: new Set() })).toEqual(new Set());
+    expect(without({ effectiveVisibleElementIds: new Set() })).toEqual(new Set());
+    expect(without({ conditionInactiveElementIds: new Set(["generated"]) })).toEqual(new Set());
+    expect(without({ computedGeometry: new Map() })).toEqual(new Set());
+    expect(without({ forGroupGeneratedRows: [] })).toEqual(new Set());
+    expect(canvasSelectionEligibleElementIds({
+      ...input,
+      canvasLayerPresentation: {
+        layers: [], hiddenLayerIds: new Set(["layer"]), layerIdByElementId: new Map([["generated", "layer"]]),
+        unmappedModuleDrawableIds: new Set()
+      }
+    })).toEqual(new Set());
+  });
+
   it("does not add a Module instance with no qualifying descendants", () => {
     const elements = [element("instance", "moduleInstance"), element("child", "freePoint")];
 

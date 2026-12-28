@@ -10763,3 +10763,180 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     await rm(folder, { recursive: true, force: true });
   }
 }, 25000);
+
+it.each([false, true])("#2056 H2 generated-only instance declarations and receiving-instance captions (public Layer: %s)", async publicLayer => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2056-h2-")));
+  const root = join(folder, "root.nui");
+  const body = [
+    "module Piece(N:number,I:number) {",
+    "  layer Lines",
+    "  for j in range(min: 0, max: 2, step: 1) {",
+    "    line C in Lines = segment(start: (N + j * 20, 0), end: (N + j * 20, 25))",
+    "  }",
+    `  export { Selected:C[I]${publicLayer ? ", layer Lines" : ""} }`,
+    "}"
+  ];
+  const library = ["nui 1", "export " + body[0], ...body.slice(1)].join("\n");
+  const source = [
+    "nui 1", 'import "./lib.nui" as lib', "", ...body,
+    "instance Left = Piece(N:10, I:1)", "instance Right = Piece(N:100, I:2)",
+    "instance External = lib::Piece(N:190, I:0)", "",
+    "const LeftLength:number = Left.Selected#length",
+    "const RightLength:number = Right.Selected#length",
+    "const ExternalLength:number = External.Selected#length",
+    "point ReadLeft = coordinate(x: LeftLength, y: 45)",
+    "point ReadRight = coordinate(x: RightLength + 100, y: 45)",
+    "point ReadExternal = coordinate(x: ExternalLength + 190, y: 45)"
+  ].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const actualNative = new RustEvaluationProcess(binary, { localLabelPresentation: true });
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graph = createVscodeModuleMultiDocumentHost(registry, true);
+  const previousApi = vscodeWebviewApi();
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const canvasContext = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(canvasContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const errors: unknown[] = [];
+  const pending = new Set<Promise<void>>();
+  try {
+    await writeFile(root, source);
+    await writeFile(join(folder, "lib.nui"), library);
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
+    mocks.actualNativeRustProcess = actualNative;
+    copyTestReferenceRoles.staged = true;
+    setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
+      ctx.subscriptions.push(registry);
+      activate(ctx, focus, registry);
+    });
+    panel = openPanelFor(editor);
+    const handle = messageHandlerFor(panel);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      toView.push(message);
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+      pending.add(request);
+      void request.then(() => pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?issue2056-h2-real-canvas"
+    );
+    mounted = render(createElement(VSCodeApp, { api }));
+    await vi.waitFor(() => {
+      expect(toView.findLast(message => message.type === "multiDocumentGraphPublication")).toMatchObject({
+        status: "current", documentVersion: doc.version, graph: { valid: true }
+      });
+      expect(toHost.findLast(message => message.type === "canvasFrameDrawn")).toMatchObject({ documentVersion: doc.version });
+    }, { timeout: 10000 });
+    const rows = await vi.waitFor(() => {
+      const row = toView.findLast(m => m.type === "rustEvaluationResponse");
+      if (row?.type !== "rustEvaluationResponse") throw Error("Native evaluation missing");
+      return row;
+    });
+    const ev = evaluationPayloadToResult(rows.payload as EvaluationPayload);
+    expect(ev.errors).toEqual([]);
+    const generated = (x: number) => [...ev.computedGeometry.entries()].find(([id, g]) =>
+      g.kind === "line" && g.start.x === x && g.start.y === 0 && g.end.y === 25 &&
+      (rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row => row.generatedElementId === id))![0];
+    expect([10, 30, 50, 100, 120, 140, 190, 210, 230].map(generated)).toHaveLength(9);
+    const probe = async (fragment: string, offset: number) => {
+      editor.selection.active = doc.positionAt(source.indexOf(fragment) + offset);
+      const start = toView.length;
+      await act(async () => { commandHandlerFor("nuinuiCAD.revealInCanvas")!(); await Promise.all([...pending]); });
+      const request = await vi.waitFor(() => {
+        const message = toView.slice(start).find(m => m.type === "canvasNavigationRequest");
+        if (message?.type !== "canvasNavigationRequest") throw Error("Missing registered Reveal request");
+        return message;
+      });
+      return vi.waitFor(() => {
+        const result = toHost.find(m => m.type === "canvasNavigationResult" &&
+          m.requestId === request.requestId && m.status !== "focused");
+        expect(result).toBeDefined();
+        return result;
+      });
+    };
+    await act(async () => useCadUiStore.getState().setShowCanvasGeometryNames(false));
+    for (const [name, x, ordinal] of [["Left", 30, 1], ["Right", 140, 2], ["External", 190, 0]] as const) {
+      expect(await probe("instance " + name, 9)).toMatchObject({ status: "resolved", degradations: [] });
+      await vi.waitFor(() => {
+        const frame = mounted!.container.querySelector("[data-module-instance-selection-label]");
+        expect(frame?.textContent).toBe(name);
+        expect(frame?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
+      });
+      expect(await probe(name + ".Selected#length", name.length + 1)).toMatchObject({ status: "resolved", degradations: [] });
+      const generatedId = generated(x);
+      await vi.waitFor(() => {
+        const label = [...mounted!.container.querySelectorAll("[data-element-identity]")].find(node =>
+          node.getAttribute("data-element-identity") === generatedId);
+        expect(label).toHaveClass("overlay-element-identity-primary-selected");
+        expect(label?.textContent).toMatch(new RegExp(`^${name} › .* › \\[j=${ordinal}\\] C$`));
+        expect(mounted!.container.querySelector("[data-module-instance-selection-label]")).toBeNull();
+      });
+    }
+    const disclosure = mounted.getByRole("button", { name: "Individual layers for Lines" });
+    fireEvent.click(disclosure);
+    const layerRows = ["Left", "Right", "External"].map(name => mounted!.getByRole("checkbox", {
+      name: publicLayer ? `Show layer ::${name}.Lines` : `Show layer ${name} / Module Piece / Lines`
+    }) as HTMLInputElement);
+    const namedLayer = mounted.getByRole("checkbox", { name: "Show all layers named Lines" });
+    await vi.waitFor(() => expect(namedLayer).not.toBeDisabled());
+    for (const control of layerRows) {
+      expect(control.checked).toBe(true);
+      if (publicLayer) expect(control).not.toBeDisabled();
+      else expect(control).toBeDisabled();
+    }
+    if (publicLayer) {
+      await act(async () => fireEvent.click(layerRows[0]!));
+      await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([false, true, true]));
+      expect(await probe("instance Left", 9)).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      expect(await probe("instance Right", 9)).toMatchObject({ status: "resolved", degradations: [] });
+      expect(await probe("line C in Lines", 5)).toMatchObject({ status: "resolved",
+        degradations: [{ kind: "partial-targets", omittedCount: 3, causes: ["hidden"] }]
+      });
+      await act(async () => fireEvent.click(layerRows[0]!));
+      await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([true, true, true]));
+      expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
+    }
+    expect(doc.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(await readFile(join(folder, "lib.nui"), "utf8")).toBe(library);
+    expect(errors).toEqual([]);
+  } finally {
+    await act(async () => { mounted?.unmount(); await Promise.all([...pending]); });
+    panel?.dispose();
+    setVscodeWebviewApi(previousApi);
+    getContext.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+    bounds.mockRestore();
+    actualNative.dispose(); mocks.actualNativeRustProcess = undefined;
+    await native.dispose();
+    graph.dispose();
+    registry.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 25000);
