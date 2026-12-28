@@ -2044,6 +2044,26 @@ pub(crate) fn evaluate_document_typed_expression(
     )
 }
 
+/// Same read-only property evaluation, observing the already reached AST.
+pub(crate) fn evaluate_document_property_expression_with_observer(
+    expression: &TypedScalarExpression,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &EvaluationState,
+    current_source_order: Option<f64>,
+    frame: &mut super::scalars::inspection::InspectionFrame,
+) -> ScalarEvaluation {
+    evaluate_typed_expression_internal(
+        expression,
+        &ResolverEnvironment {
+            resolver,
+            state,
+            current_source_order,
+            geometry_element_ids: None,
+        },
+        Some(&mut |node, value| frame.observe(node, value)),
+    )
+}
+
 pub(crate) fn evaluate_document_typed_expression_in_frame(
     expression: &TypedScalarExpression,
     resolver: &dyn ScalarDocumentBindingResolver,

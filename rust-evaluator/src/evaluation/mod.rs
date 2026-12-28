@@ -210,10 +210,14 @@ use point_evaluators::{
     evaluate_division_point, evaluate_free_point, evaluate_free_point_with_legacy_observation,
     evaluate_offset_point, evaluate_polar_offset_point, FreePointAxis,
 };
-use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
+use property_binding_runtime::{
+    apply_gate_bindings, apply_property_bindings, apply_property_bindings_for_inspection,
+    PropertyInspectionObservation,
+};
 use scalars::inspection::{
     bounded_published_value, drawable_provenance, DrawableNumericInspectionSelector,
-    InspectionFrame, InspectionMode, InspectionSelector, TransformationNumericInspectionSelector,
+    DrawablePropertyInspectionSelector, InspectionFrame, InspectionMode, InspectionSelector,
+    TransformationNumericInspectionSelector,
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
@@ -3964,6 +3968,23 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .inspection_selector
         .as_ref()
         .and_then(DrawableNumericInspectionSelector::parse);
+    let drawable_property_selector = input
+        .inspection_selector
+        .as_ref()
+        .and_then(DrawablePropertyInspectionSelector::parse);
+    let mut property_attempts = 0u8;
+    let mut inspected_property = None;
+    let duplicate_property_owner = drawable_property_selector.as_ref().is_some_and(|selector| {
+        input
+            .elements
+            .iter()
+            .filter(|element| {
+                element.get("id").and_then(Value::as_str) == Some(selector.element_id.as_str())
+            })
+            .take(2)
+            .count()
+            != 1
+    });
     let mut transformation_inspection = input
         .inspection_selector
         .as_ref()
@@ -6596,6 +6617,30 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             effective_enabled_order.push(id.clone());
         }
 
+        let selected_property = drawable_property_selector.as_ref().filter(|selector| {
+            !duplicate_property_owner
+                && selector.element_id == id
+                && selector.terminal_kind(&element).is_some()
+                && drawable_provenance(&state)(&selector.element_id)
+                && selector.mode
+                    == if scalar_mutation_resolver.is_some() {
+                        InspectionMode::Ordered
+                    } else {
+                        InspectionMode::Ordinary
+                    }
+        });
+        let expected_property_kind =
+            selected_property.and_then(|selector| selector.terminal_kind(&element));
+        if selected_property.is_some() {
+            property_attempts = property_attempts.saturating_add(1).min(2);
+        }
+        let mut property_observation = selected_property
+            .filter(|_| property_attempts == 1)
+            .map(PropertyInspectionObservation::new);
+        let property_error_count = selected_property.map(|_| state.errors.len());
+        let property_was_published =
+            selected_property.is_some() && state.computed_geometry.contains_key(&id);
+        let mut consumed_property = None;
         let selected_coordinate = drawable_inspection_selector.as_ref().filter(|selector| {
             selector.element_id == id
                 && selector.terminal_kind(&element).is_some()
@@ -7276,13 +7321,25 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             Some(entries) if !entries.is_empty() => {
                 let resolver = active_scalar_binding_resolver
                     .expect("scalar_binding_resolver must exist when property bindings exist");
-                match apply_property_bindings(
-                    &element,
-                    Some(entries),
-                    resolver,
-                    &state,
-                    current_source_order,
-                ) {
+                let outcome = if let Some(observation) = property_observation.as_mut() {
+                    apply_property_bindings_for_inspection(
+                        &element,
+                        Some(entries),
+                        resolver,
+                        &state,
+                        current_source_order,
+                        observation,
+                    )
+                } else {
+                    apply_property_bindings(
+                        &element,
+                        Some(entries),
+                        resolver,
+                        &state,
+                        current_source_order,
+                    )
+                };
+                match outcome {
                     Ok(materialized_element) => {
                         let mut materialized_element = materialized_element;
                         if let Err(issue_code) = materialize_geometry_input_targets(
@@ -7305,6 +7362,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             run_ready_transformation_recipes!();
                             complete_attempt_and_continue!();
                         }
+                        consumed_property = property_observation
+                            .take()
+                            .and_then(|observation| observation.consumed(&materialized_element));
                         state.elements[index] = materialized_element.clone();
                         evaluate_element_by_type(
                             id.clone(),
@@ -7348,6 +7408,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     run_ready_transformation_recipes!();
                     complete_attempt_and_continue!();
                 }
+                consumed_property = property_observation
+                    .take()
+                    .and_then(|observation| observation.consumed(&element));
                 state.elements[index] = element.clone();
                 evaluate_element_by_type_with_numeric_observer(
                     id.clone(),
@@ -7390,6 +7453,19 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             // use the existing terminal macro above.
             state.computed_geometry.remove(&id);
             state.mirror_copy_previews.remove(&id);
+        }
+        if property_error_count == Some(state.errors.len())
+            && !property_was_published
+            && state
+                .computed_geometry
+                .get(&id)
+                .and_then(|geometry| geometry.get("kind"))
+                .and_then(Value::as_str)
+                == expected_property_kind
+        {
+            if let Some(observation) = consumed_property {
+                inspected_property = Some(observation);
+            }
         }
         if coordinate_error_count == Some(state.errors.len())
             && !coordinate_was_published
@@ -8047,7 +8123,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         });
     }
 
-    let mut inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
+    let mut inspection_result = if let Some(selector) = drawable_property_selector.as_ref() {
+        inspected_property
+            .filter(|_| property_attempts == 1)
+            .and_then(|(value, frame)| selector.result(&value, frame.as_ref()))
+            .or_else(|| selector.unavailable())
+    } else if let Some(selector) = drawable_inspection_selector.as_ref() {
         if selector.is_legacy() {
             inspected_legacy_coordinate
                 .filter(|_| {

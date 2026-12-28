@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarExpressionResolvedGeometryTarget, ScalarInspectionSelector, OutputNumericInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isOutputNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isDrawablePropertyInspectionKey, drawablePropertyInspectionType, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isOutputNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 import type { GeometryBuiltinTargetLookupResult } from "./expressionEvaluator";
 
@@ -48,7 +48,7 @@ const appendedRoleBytes = (pathBytes: number, role: ScalarInspectionRole, depth:
   pathBytes + (depth > 0 ? 1 : 0) + roleBytes(role);
 const selectorBytes = (selector: CaptureSelector) => jsonObjectBytes([
   ["mode", jsonStringBytes(selector.mode)], ["rootSpan", spanBytes], ["targetSpan", spanBytes],
-  ["targetPath", selector.targetPath.reduce((size, role, index) => appendedRoleBytes(size, role, index), 2)],
+  ["targetPath", (selector.targetPath as readonly ScalarInspectionRole[]).reduce((size, role, index) => appendedRoleBytes(size, role, index), 2)],
   ...(selector.mode === "transformation"
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["recipeId", jsonStringBytes(selector.recipeId)],
         ["sourceStatementId", jsonStringBytes(selector.sourceStatementId)], ["sourceStatementIndex", jsonNumberBytes],
@@ -64,7 +64,9 @@ const selectorBytes = (selector: CaptureSelector) => jsonObjectBytes([
         ["statementId",jsonStringBytes(selector.statementId)],["parameterKey",jsonStringBytes(selector.parameterKey)]] as const
     : selector.ownerKind !== undefined
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["elementId", jsonStringBytes(selector.elementId)],
-        ["parameterKey", jsonStringBytes(selector.parameterKey)]] as const
+        ["parameterKey", jsonStringBytes(selector.parameterKey)],
+        ...(selector.ownerKind === "drawableProperty"?[["sourceKind",jsonStringBytes(selector.sourceKind)],
+          ...(selector.sourceKind==="binding"?[["bindingId",jsonStringBytes(selector.bindingId)]] as const:[])] as const:[])] as const
     : [["bindingId", jsonStringBytes(selector.bindingId)], ["sourceOrder", jsonNumberBytes],
         ...(selector.graphLineCallerId ? [["graphLineCallerId", jsonStringBytes(selector.graphLineCallerId)]] as const : []),
         ...(selector.mode === "ordered" ? [
@@ -91,7 +93,8 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
   const exactKeys = (shape: readonly string[]): boolean => keys(value, shape);
   const drawableFields = [...spans, "ownerKind", "elementId", "parameterKey"];
   const consumed = exactKeys([...drawableFields, "consumedOperand"]);
-  const drawable = consumed || exactKeys(drawableFields);
+  const property=exactKeys([...drawableFields,"sourceKind"])||exactKeys([...drawableFields,"sourceKind","bindingId"]);
+  const drawable = consumed || property || exactKeys(drawableFields);
   const transformation = exactKeys([...spans, "ownerKind", "recipeId", "sourceStatementId", "sourceStatementIndex",
     "sourceOrder", "construction", "stageName", "targets", "parameterPath", "parameterKey"]);
   const graph = exactKeys([...binding, "graphLineCallerId"]) ||
@@ -125,7 +128,13 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
     }
   } else if (drawable) {
     if (consumed && (wire.ownerKind !== "drawableLegacyNumeric" || wire.consumedOperand !== true)) return false;
-    if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" && wire.ownerKind !== "drawableLegacyNumeric" || typeof wire.elementId !== "string" || !wire.elementId ||
+    if(typeof wire.elementId!=="string"||!wire.elementId)return false;
+    if(property){
+      if(wire.ownerKind!=="drawableProperty"||!isDrawablePropertyInspectionKey(wire.parameterKey)||
+        (wire.sourceKind!=="literal"&&wire.sourceKind!=="binding"&&wire.sourceKind!=="expression")||
+        (wire.sourceKind==="binding"?typeof wire.bindingId!=="string"||!wire.bindingId:Object.hasOwn(wire,"bindingId"))||
+        (wire.sourceKind!=="expression"&&(wire.targetPath.length||!sameSpan(wire.rootSpan,wire.targetSpan))))return false;
+    }else if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" && wire.ownerKind !== "drawableLegacyNumeric" ||
         !(wire.ownerKind === "drawableLegacyNumeric" ? isLegacyCoordinateKey(wire.parameterKey) : isDrawableNumericInspectionKey(wire.parameterKey))) return false;
     if (wire.ownerKind === "drawableNumericLiteral" &&
         (wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
@@ -384,13 +393,19 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
     beginTransformationAttempt: recipeId => selector.mode === "transformation" &&
       selector.recipeId === recipeId && beginGeometryAttempt(),
     beginDrawableAttempt: (elementId) => {
-      return (selector.ownerKind === "drawableNumeric" || selector.ownerKind === "drawableNumericLiteral") &&
-        selector.elementId === elementId && beginGeometryAttempt();
+      return (selector.ownerKind === "drawableNumeric" || selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind==="drawableProperty") &&
+        selector.elementId === elementId &&
+        // Every property carrier shares the same ordinary occurrence admission.
+        // A direct binding lookup alone does not prove the consuming drawable.
+        (selector.ownerKind !== "drawableProperty" ||
+          elements?.get(elementId)?.parentGroupId == null && runtimeDrawableProof(elements)(elementId)) &&
+        beginGeometryAttempt();
     },
-    canObserveLiteral: () => selector.ownerKind === "drawableNumericLiteral" && geometryAttempts === 1 &&
+    canObserveLiteral: () => (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind==="drawableProperty"&&selector.sourceKind==="literal") && geometryAttempts === 1 &&
       runtimeDrawableProof(elements)(selector.elementId),
     frame: (owner, root) => {
-      if (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind === "drawableLegacyNumeric") return undefined;
+      if (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind === "drawableLegacyNumeric" ||
+        selector.ownerKind==="drawableProperty"&&selector.sourceKind!=="expression") return undefined;
       if (selector.mode === "output") {
         if (!("statementIndex" in owner) || owner.statementIndex !== selector.statementIndex ||
             owner.statementId !== selector.statementId || owner.parameterKey !== selector.parameterKey ||
@@ -398,10 +413,11 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
       } else if (selector.mode === "transformation") {
         if (!("recipeId" in owner) || selector.recipeId !== owner.recipeId || selector.parameterKey !== owner.parameterKey ||
             geometryAttempts !== 1 || !firstGeometryFrame() || root.type?.kind !== "number") return undefined;
-      } else if (selector.ownerKind === "drawableNumeric") {
+      } else if (selector.ownerKind === "drawableNumeric" || selector.ownerKind==="drawableProperty") {
         if (!("elementId" in owner) || owner.elementId !== selector.elementId ||
             owner.parameterKey !== selector.parameterKey || geometryAttempts !== 1) return undefined;
-        if (!firstGeometryFrame() || root.type?.kind !== "number" || !runtimeDrawableProof(elements)(owner.elementId)) return undefined;
+        if (!firstGeometryFrame() || root.type?.kind !== (selector.ownerKind==="drawableProperty"?drawablePropertyInspectionType(selector.parameterKey):"number") ||
+            !runtimeDrawableProof(elements)(owner.elementId)) return undefined;
       } else if (!("bindingId" in owner) || owner.bindingId !== selector.bindingId || owner.sourceOrder !== selector.sourceOrder ||
           (selector.mode === "ordered" &&
             (owner.versionId !== selector.versionId || owner.statementId !== selector.statementId))) return undefined;
@@ -439,7 +455,7 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
       const boundedGeneratedRoot = limits?.borrowedGeometryRoot === root;
       const boundedGeneratedProperty = boundedGeneratedRoot && root.kind === "geometryProperty";
       let mappedPropertyCount = 0;
-      const proveDrawable = root.type?.kind === "number" && !boundedGeneratedProperty ? runtimeDrawableProof(elements) : undefined;
+      const proveDrawable = (root.type?.kind === "number" || selector.ownerKind==="drawableProperty") && !boundedGeneratedProperty ? runtimeDrawableProof(elements) : undefined;
       const proveGenerated = graphLine?.generated ? (id: string) => id === graphLine.elementId && chargeProof() : allowOptional && (!limits || boundedGeneratedRoot) && selector.mode === "ordered"
         ? runtimeGeneratedTemplateProof(elements, chargeProof) : undefined;
       while (pending.length) {
@@ -453,7 +469,7 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
           const potentialWideChildren = node.kind === "call" ? node.args.length : node.kind === "valueMatch" ? node.arms.length : 0;
           if (potentialWideChildren > remainingNodes) { limits.onExhausted(); return undefined; }
         }
-        if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
+        if ((selector.ownerKind === "drawableNumeric" || selector.ownerKind==="drawableProperty") && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node) ||
             selector.mode === "output" && !isOutputNumericInspectionNode(node)) return undefined;
         const choiceComparison = node.kind === "binary" && limits?.isLoopChoiceComparison?.(node);
@@ -684,6 +700,15 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
     result: (published) => {
       const absent = () => unavailableBytes(selector) <= byteBudget &&
         new TextEncoder().encode(JSON.stringify(unavailable)).length <= byteBudget ? unavailable : undefined;
+      if(selector.ownerKind==="drawableProperty"&&selector.sourceKind!=="expression"){
+        const type=drawablePropertyInspectionType(selector.parameterKey);
+        if(geometryAttempts!==1||published?.status!=="ok"||published.type.kind!==type||
+          published.value.kind!==type)return absent();
+        const value=published.value;
+        if(value.kind!=="boolean"&&value.kind!=="string")return absent();
+        const row={selector,status:"ok",ownerRoot:value,nodes:[{path:[],span:selector.rootSpan,value}]} as const;
+        return exceeded(new TextEncoder().encode(JSON.stringify(row)).length)?absent():row;
+      }
       if (selector.ownerKind === "drawableNumericLiteral") {
         if (geometryAttempts !== 1 || published?.status !== "ok" || published.type.kind !== "number" ||
             published.value.kind !== "number" || !Number.isFinite(published.value.value)) return absent();
@@ -721,6 +746,7 @@ export const sameScalarInspectionSelector = (
         left.versionId === right.versionId && left.statementId === right.statementId)) &&
   (left.ownerKind !== "drawableLegacyNumeric" || right.ownerKind === "drawableLegacyNumeric" &&
     left.consumedOperand === right.consumedOperand) &&
+  (left.ownerKind!=="drawableProperty"||right.ownerKind==="drawableProperty"&&left.sourceKind===right.sourceKind&&left.bindingId===right.bindingId)&&
   sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan) &&
   left.targetPath.length === right.targetPath.length &&
   left.targetPath.every((role, index) => sameRole(role, right.targetPath[index]!));
@@ -742,7 +768,7 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
   if (!keys(value, ["selector", "status", "ownerRoot", "nodes"])) return undefined;
   const { selector, status, ownerRoot, nodes } = value;
   if (status !== "ok" || !isScalarInspectionSelector(selector) || !valueValid(ownerRoot) ||
-      (selector.ownerKind !== undefined && ownerRoot.kind !== "number") ||
+      (selector.ownerKind !== undefined && ownerRoot.kind !== (selector.ownerKind==="drawableProperty"?drawablePropertyInspectionType(selector.parameterKey):"number")) ||
       !Array.isArray(nodes) || !nodes.length || nodes.length +
         (selector.mode === "transformation" ? selector.targets.length : 0) > MAX_NODES) return undefined;
   if (selector.ownerKind === "drawableLegacyNumeric") {
@@ -794,7 +820,7 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
     seen.set(identity, node.value.kind);
     retained.push({ path, span: node.span, value: node.value });
   }
-  if (selector.ownerKind === "drawableNumericLiteral" &&
+  if ((selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind==="drawableProperty"&&selector.sourceKind!=="expression") &&
       (retained.length !== 1 || retained[0]!.path.length || !sameValue(ownerRoot, retained[0]!.value))) return undefined;
   const result = { selector, status, ownerRoot, nodes: retained } as const;
   return new TextEncoder().encode(JSON.stringify(result)).length <= MAX_BYTES ? result : undefined;
