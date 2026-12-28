@@ -11013,7 +11013,7 @@ it.each([
     // Independent world bounds, projected using the actual mounted viewport.
     // The ordinary geometry deliberately extends beyond the generated roster
     // in both axes; hidden generated lines must not enlarge the mixed frame.
-    const assertFrame = (name: "Left" | "Right" | "External", generatedVisible = true) => vi.waitFor(() => {
+    const assertFrame = (name: "Left" | "Right" | "External") => vi.waitFor(() => {
       const frame = mounted!.container.querySelector("[data-module-instance-selection-frame] rect");
       expect(frame).not.toBeNull();
       expect(mounted!.container.querySelectorAll("[data-module-instance-selection-frame]")).toHaveLength(1);
@@ -11026,7 +11026,7 @@ it.each([
       const viewport = useCadUiStore.getState().canvasViewport;
       const base = name === "Left" ? 10 : name === "Right" ? 100 : 190;
       const p = worldToScreen({
-        x: generatedVisible ? base : base + 60, y: mixed ? 35 : 25
+        x: base, y: mixed ? 35 : 25
       }, { width: 500, height: 400 }, viewport);
       const q = worldToScreen({
         x: base + (mixed ? 60 : 40), y: mixed ? -10 : 0
@@ -11043,6 +11043,19 @@ it.each([
       expect(label?.textContent).toBe(name);
       expect(label?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
     });
+    const assertTemporaryInstanceFrame=(name:"Left"|"Right"|"External")=>{
+      const frame=mounted!.container.querySelector("[data-temporary-instance-reveal-frame] rect")!;
+      expect(frame).toBeTruthy();
+      const camera=useCadUiStore.getState().canvasViewport;
+      const base=name==="Left"?10:name==="Right"?100:190;
+      const lo=worldToScreen({x:base,y:mixed?35:25},{width:500,height:400},camera);
+      const hi=worldToScreen({x:base+(mixed?60:40),y:mixed?-10:0},{width:500,height:400},camera);
+      expect(Number(frame.getAttribute("x"))).toBeCloseTo(lo.x-8);
+      expect(Number(frame.getAttribute("y"))).toBeCloseTo(lo.y-8);
+      expect(Number(frame.getAttribute("width"))).toBeCloseTo(hi.x-lo.x+16);
+      expect(Number(frame.getAttribute("height"))).toBeCloseTo(hi.y-lo.y+16);
+      expect(mounted!.container.querySelector("[data-temporary-instance-reveal-label]")?.textContent).toBe(name);
+    };
     await act(async () => useCadUiStore.getState().setShowCanvasGeometryNames(false));
     for (const [name, x, ordinal] of [["Left", 30, 1], ["Right", 140, 2], ["External", 190, 0]] as const) {
       for (const caret of [9, 10, 9 + name.length]) {
@@ -11082,9 +11095,11 @@ it.each([
       expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
       expect(overlayCount()).toBe("3");
       if (mixed) {
-        // The ordinary child remains normally selected/framed; hidden generated
-        // children use the transient overlay, without expanding edit authority.
-        await assertFrame("Left", false);
+        // The ordinary selection survives, while the noninteractive Reveal
+        // frame encloses the full visible + temporarily displayed extent.
+        expect(useCadUiStore.getState().selectedElementId).toBeTruthy();
+        expect(mounted!.container.querySelector("[data-module-instance-selection-frame]")).toBeNull();
+        assertTemporaryInstanceFrame("Left");
         const currentViewport=useCadUiStore.getState().canvasViewport;
         for(const x of [10,30,50])for(const y of [0,25]){
           const screen=worldToScreen({x,y},{width:500,height:400},currentViewport);
@@ -11094,6 +11109,7 @@ it.each([
       } else {
         expect(useCadUiStore.getState().selectionSubject).toEqual(priorSelection);
         expect(useCadDocumentStore.getState().selectionPast).toBe(priorHistory);
+        assertTemporaryInstanceFrame("Left");
       }
       expect(normalNativeRequests()).toBe(beforeNative);
       // Exact hidden generated ordinal takes precedence over its unrelated
@@ -11127,7 +11143,8 @@ it.each([
     const beforeAllHiddenNative=normalNativeRequests();
     expect(await probe("instance Right",9)).toMatchObject({status:"resolved",degradations:[]});
     expect(overlayCount()).toBe("3");
-    if(mixed)await assertFrame("Right",false);
+    assertTemporaryInstanceFrame("Right");
+    if(mixed)expect(mounted!.container.querySelector("[data-module-instance-selection-frame]")).toBeNull();
     else expect(useCadUiStore.getState().selectionSubject).toEqual(priorAllHidden);
     expect(normalNativeRequests()).toBe(beforeAllHiddenNative);
     await act(async()=>fireEvent.click(namedLayer));
@@ -11152,25 +11169,26 @@ it.each([
   }
 }, 25000);
 
-it("#3302 S2 registered Source container authority, shortcut admission and graph membership transport", async () => {
+it("#3302 registered Source container authority, exact rendered frames and viewport lifecycle", async () => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-3302-source-")));
   const root = join(folder, "root.nui");
   const library = [
-    "nui 1", "export module Piece(X:number) {",
-    "  line SavedLine=segment(start:(X,0),end:(X,10))", "}", ""
+    "nui 1", "export module Piece(X:number) {", "  layer SavedLayer",
+    "  line SavedLine in SavedLayer=segment(start:(X,0),end:(X,10))", "}", ""
   ].join("\n");
   const source = [
     "nui 1", 'import "./lib.nui" as lib',
-    "module Local(X:number) {", "  namespace Body {",
+    "layer Hide", "module Local(X:number) {", "  layer Lines", "  namespace Body {",
     "    for j in range(min:0,max:1,step:1) {",
-    "      line C=segment(start:(X+j*10,0),end:(X+j*10,10))", "    }", "  }",
+    "      line C in Lines=segment(start:(X+j*10,0),end:(X+j*10,10))", "    }", "  }",
     "  group Inside=Body::*", "}",
     "namespace Outer {",
-    "  line RootLine=segment(start:(0,0),end:(10,0))",
+    "  line RootLine in Hide=segment(start:(0,0),end:(10,0))",
     "  instance Left=Local(X:100)", "  instance Right=Local(X:200)",
     "  instance Saved=lib::Piece(X:300)", "}",
-    "group All=Outer::*", "group Empty=[]", "",
-    "line Ordinary=segment(start:(400,0),end:(410,0))", ""
+    "group All=Outer::*", "group HiddenOnly=[Outer::RootLine]", "group Empty=[]", "",
+    "line Ordinary in Hide=segment(start:(400,0),end:(410,0))", "",
+    "for i in range(min:0,max:1,step:1) {", "  instance Repeated=lib::Piece(X:500+i*100)", "}", ""
   ].join("\n");
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const native = new RustEvaluationProcess(binary, { localLabelPresentation: true });
@@ -11297,7 +11315,8 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
     for(const [fragment,offset,kind,name,expected] of [
       ["group All",6,"geometrySet","All",[[0,100,110,200,210,300]]],
       ["namespace Outer",10,"namespace","Outer",[[0,100,110,200,210,300]]],
-      ["group Inside",6,"geometrySet","Inside",[[100,110],[200,210]]]
+      ["group Inside",6,"geometrySet","Inside",[[100,110],[200,210]]],
+      ["instance Repeated",9,"moduleInstance","Repeated",[[500],[600]]]
     ] as const){
       const start=await invoke(fragment,offset);
       const request=await vi.waitFor(()=>{
@@ -11310,17 +11329,37 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
       if(request.sourceTarget?.kind!=="container-declaration")throw Error("Container target not transported");
       expect("runtimeProjection" in request ? request.runtimeProjection : undefined).toBeUndefined();
       const decoded=decodeContainerReveal(request.sourceTarget,request.containerProjection,authority);
-      if(!decoded)throw Error("Exact typed graph projection not decoded");
+      if(!decoded)throw Error("Exact typed graph projection not decoded: "+name);
       const frames=resolveContainerMembershipFrames(decoded,compiled.document!.elements,evaluation);
       if(frames.status!=="ready")throw Error(frames.reason);
       expect(frames.frames.map(frame=>frame.members.map(member=>{
         const g=evaluation.computedGeometry.get(member.elementId);
         return g?.kind==="line"?g.start.x:null;
       }))).toEqual(expected);
-      // Stage 3 owns rendering, so this Stage 2 case must neither select an
-      // invented drawable nor report success without displaying a frame.
       await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
-        .toMatchObject({status:"failed",reason:"no-revealable-runtime-target"}));
+        .toMatchObject({status:"resolved",degradations:[]}));
+      await vi.waitFor(()=>{
+        const overlays=Array.from(mounted!.container.querySelectorAll("[data-container-reveal-frame]"));
+        expect(overlays).toHaveLength(expected.length);
+        expect(overlays.map(el=>el.getAttribute("data-container-reveal-kind"))).toEqual(expected.map(()=>kind));
+        expect(overlays.map(el=>el.getAttribute("data-container-reveal-owner"))).toEqual(frames.frames.map(f=>f.owner?.runtimeElementId??null));
+        for(const [i,overlay] of overlays.entries()){
+          const r=overlay.querySelector("rect")!;
+          const x=Number(r.getAttribute("x")),y=Number(r.getAttribute("y"));
+          const w=Number(r.getAttribute("width")),h=Number(r.getAttribute("height"));
+          expect(x).toBeGreaterThanOrEqual(0);expect(y).toBeGreaterThanOrEqual(0);
+          expect(x+w).toBeLessThanOrEqual(500);expect(y+h).toBeLessThanOrEqual(400);
+          const worldXs=expected[i]!;
+          const v=useCadUiStore.getState().canvasViewport;
+          const left=worldToScreen({x:Math.min(...worldXs),y:10},{width:500,height:400},v);
+          const right=worldToScreen({x:Math.max(...worldXs),y:0},{width:500,height:400},v);
+          expect(x).toBeCloseTo(left.x-8);expect(y).toBeCloseTo(left.y-8);
+          expect(w).toBeCloseTo(right.x-left.x+16);expect(h).toBeCloseTo(right.y-left.y+16);
+          expect(r.getAttribute("stroke")).toBe("var(--canvas-selection-outline)");
+          expect(overlay.querySelector("text")?.textContent).toContain(name);
+          if(kind==="moduleInstance")expect(overlay.querySelector("text")?.textContent).toContain(`[${i}]`);
+        }
+      });
       expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
       if (!request.containerProjection) throw Error("Missing authentic member wire");
       // The genuine current JSON above succeeds. Malformed nested provenance
@@ -11438,6 +11477,81 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
         .toMatchObject({status:"resolved",degradations:[]}));
       expect(useCadUiStore.getState().selectedElementIds).toHaveLength(1);
     }
+    // Normal Instance selection still owns its frame and history; logical
+    // Reveal neither consumes that selection nor makes an edit/undo entry.
+    const selectionBefore=useCadUiStore.getState().selectionSubject;
+    const pastBefore=useCadDocumentStore.getState().selectionPast;
+    const futureBefore=useCadDocumentStore.getState().selectionFuture;
+    const nativeBefore=toHost.filter(message=>message.type==="rustEvaluationRequest").length;
+    const logicalReveal=async(fragment:string,offset:number)=>{
+      const start=await invoke(fragment,offset);
+      const request=await vi.waitFor(()=>{
+        const m=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
+        if(m?.type!=="canvasNavigationRequest")throw Error("No logical Reveal request");
+        return m;
+      });
+      await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"resolved",degradations:[]}));
+      expect(useCadUiStore.getState().selectionSubject).toEqual(selectionBefore);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(pastBefore);
+      expect(useCadDocumentStore.getState().selectionFuture).toBe(futureBefore);
+      return request;
+    };
+    const logicalFrames=()=>Array.from(mounted!.container.querySelectorAll("[data-container-reveal-frame]"));
+    const temporaryCount=()=>mounted!.container.querySelector('[data-immutable-geometry-reveal="cohort"]')?.getAttribute("data-layer-only-reveal-count");
+    const assertFit=(minX:number,maxX:number,minY:number,maxY:number)=>{
+      const zoom=Math.min(20,maxX===minX?Infinity:436/(maxX-minX),maxY===minY?Infinity:336/(maxY-minY));
+      const v=useCadUiStore.getState().canvasViewport;
+      expect(v.zoom).toBeCloseTo(zoom);
+      expect(v.panX).toBeCloseTo(-(minX+maxX)/2*zoom);
+      expect(v.panY).toBeCloseTo((minY+maxY)/2*zoom);
+    };
+    const hide=mounted.getByRole("checkbox",{name:"Show all layers named Hide"}) as HTMLInputElement;
+    expect(hide.checked).toBe(true);
+    await act(async()=>fireEvent.click(hide));
+    await vi.waitFor(()=>expect(hide.checked).toBe(false));
+    await logicalReveal("group All",6);
+    await vi.waitFor(()=>expect(logicalFrames()).toHaveLength(1));
+    expect(temporaryCount()).toBe("1"); // RootLine only, not Ordinary on same Layer.
+    assertFit(0,300,0,10);
+    await logicalReveal("group HiddenOnly",6);
+    expect(temporaryCount()).toBe("1");
+    assertFit(0,10,0,0);
+    await act(async()=>fireEvent.keyDown(window,{key:"Escape"}));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    await logicalReveal("namespace Outer",10);
+    expect(temporaryCount()).toBe("1");
+    await act(async()=>fireEvent.click(hide));
+    await vi.waitFor(()=>expect(hide.checked).toBe(true));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    const lines=mounted.getByRole("checkbox",{name:"Show all layers named Lines"}) as HTMLInputElement;
+    await act(async()=>fireEvent.click(lines));
+    await vi.waitFor(()=>expect(lines.checked).toBe(false));
+    await logicalReveal("namespace Body",10);
+    expect(logicalFrames()).toHaveLength(2);
+    expect(temporaryCount()).toBe("4");
+    assertFit(100,210,0,10);
+    await act(async()=>fireEvent.click(lines));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    const savedLayer=mounted.getByRole("checkbox",{name:"Show all layers named SavedLayer"}) as HTMLInputElement;
+    await act(async()=>fireEvent.click(savedLayer));
+    await vi.waitFor(()=>expect(savedLayer.checked).toBe(false));
+    await logicalReveal("instance Repeated",9);
+    expect(logicalFrames()).toHaveLength(2);
+    expect(temporaryCount()).toBe("2"); // Not the ordinary Saved call sharing the layer.
+    assertFit(500,600,0,10);
+    await act(async()=>fireEvent.click(savedLayer));
+    expect(logicalFrames()).toHaveLength(0);expect(temporaryCount()).toBeUndefined();
+    await logicalReveal("group Inside",6);
+    expect(logicalFrames()).toHaveLength(2);
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+    expect(logicalFrames()).toHaveLength(0);
+    await logicalReveal("group Inside",6);
+    await act(async()=>useCadUiStore.getState().setSelectedElementId(null));
+    expect(logicalFrames()).toHaveLength(0);
+    await invoke("line Ordinary",5);
+    await vi.waitFor(()=>expect(logicalFrames()).toHaveLength(0));
+    expect(toHost.filter(message=>message.type==="rustEvaluationRequest")).toHaveLength(nativeBefore);
     expect(doc.getText()).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
     expect(errors).toEqual([]);

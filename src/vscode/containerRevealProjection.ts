@@ -1,5 +1,5 @@
 import {
-  containerMembershipDeclarationFor, createContainerDeclarationTemplatesLookup,
+  containerMembershipDeclarationFor, createContainerDeclarationTemplatesLookup,generatedInstanceRevealDeclarationIds,
   type CompiledDslDocument, type ContainerMembershipDeclaration,
   type ContainerTemplateMembershipContext, type ContainerTemplateMembershipSelection,
   type DslCanvasRevealContainerDeclarationTarget, type DrawableSourceMember, type SourceOwner, type ModuleOrigin
@@ -72,8 +72,10 @@ export const containerRevealMembershipAuthorityFor = (
   const documentId = compiled.moduleRuntimeContext?.rootDocumentId;
   if (!documentId || documentId !== rootDocumentId ||
       compiled.spans.sourceMap.sourceRevision !== rootSourceRevision) return undefined;
+  const generatedInstances=generatedInstanceRevealDeclarationIds(compiled);
   const declarations = compiled.sourceLexicalNamespace?.allDeclarations.filter(row =>
-    row.kind === "geometrySet" || row.kind === "namespace") ?? [];
+    row.kind === "geometrySet" || row.kind === "namespace" ||
+      row.kind==="moduleInstance"&&generatedInstances.has(row.statementId)) ?? [];
   if (!declarations.length) return undefined;
   const cached = membershipCacheFor(compiled);
   if (cached.published?.rootDocumentId === rootDocumentId && cached.published.graphRevision === graphRevision &&
@@ -81,7 +83,7 @@ export const containerRevealMembershipAuthorityFor = (
   let ranks: ReadonlyMap<string, number> | undefined;
   const plans: ContainerRevealMembershipAuthority["declarations"][number][] = [];
   for (const declaration of declarations) {
-    if (declaration.kind !== "geometrySet" && declaration.kind !== "namespace") continue;
+    if (declaration.kind !== "geometrySet" && declaration.kind !== "namespace" && declaration.kind !== "moduleInstance") continue;
     const selection = membershipFor(cached, { kind: declaration.kind, statementId: declaration.statementId,
       statementIndex: declaration.statementIndex, documentId });
     if (selection.status !== "ready") continue;
@@ -224,7 +226,8 @@ export const decodeContainerReveal = (
     const canonicalContext=canonical.contexts[contextIndex]!;
     if (!context || !Array.isArray(context.instancePath) || !context.instancePath.every(nonEmptyString) ||
         context.frameOwnerTemplateId !== undefined && !nonEmptyString(context.frameOwnerTemplateId) ||
-        (context.frameOwnerTemplateId === undefined) !== (context.instancePath.length === 0) ||
+        (expected.kind==="moduleInstance"?context.frameOwnerTemplateId===undefined:
+          (context.frameOwnerTemplateId === undefined) !== (context.instancePath.length === 0)) ||
         !samePath(context.instancePath,canonicalContext.instancePath) || context.frameOwnerTemplateId!==canonicalContext.frameOwnerTemplateId ||
         context.selection?.status !== "ready" || !Array.isArray(context.selection.members) ||
         context.selection.members.length!==canonicalContext.members.length) return null;
@@ -232,8 +235,11 @@ export const decodeContainerReveal = (
       const owner=currentOwners.get(context.frameOwnerTemplateId);
       const origin=current.revealMaterialization?.originByRuntimeElementId.get(context.frameOwnerTemplateId);
       if(owner?.kind!=="moduleInstance"||origin?.kind!=="moduleInstance"||
-        !samePath(origin.runtimeInstancePath??origin.instancePath,context.instancePath)||
-        owner.sourceStatementId!==origin.sourceStatementId||owner.sourceStatementIndex!==origin.sourceStatementIndex)return null;
+        !samePath(expected.kind==="moduleInstance"?(origin.runtimeInstancePath??origin.instancePath).slice(0,-1):
+          origin.runtimeInstancePath??origin.instancePath,context.instancePath)||
+        owner.sourceStatementId!==origin.sourceStatementId||owner.sourceStatementIndex!==origin.sourceStatementIndex||
+        (expected.kind==="moduleInstance"&&(owner.sourceStatementId!==expected.statementId||
+          owner.sourceStatementIndex!==expected.statementIndex||owner.sourceDocumentId!==expected.documentId)))return null;
     }
     const path = JSON.stringify(context.instancePath);
     if (paths.has(path) || context.frameOwnerTemplateId !== undefined && owners.has(context.frameOwnerTemplateId)) return null;
@@ -254,8 +260,9 @@ export const decodeContainerReveal = (
               member.source.via[0]?.groupStatementId !== expected.statementId ||
               !member.source.via.every((step: { groupStatementId: string; selectorIndex: number }) =>
                 step && nonEmptyString(step.groupStatementId) && Number.isSafeInteger(step.selectorIndex) && step.selectorIndex >= 0)
-            : "via" in member.source || !("kind" in member.source) || member.source.kind !== "namespace" ||
-              member.source.namespaceStatementId !== expected.statementId)) return null;
+            : "via" in member.source || !("kind" in member.source) || (expected.kind==="namespace"
+              ? member.source.kind !== "namespace" || member.source.namespaceStatementId !== expected.statementId
+              : member.source.kind !== "instance" || member.source.instanceStatementId !== expected.statementId))) return null;
       if(!owner || member.templateElementId!==canonicalMember.templateElementId ||
         JSON.stringify(memberSourceKey(member.source))!==JSON.stringify(memberSourceKey(canonicalMember.source))||
         JSON.stringify(ownerKey(member.owner))!==JSON.stringify(ownerKey(owner))||

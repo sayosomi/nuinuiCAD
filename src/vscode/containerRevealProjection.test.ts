@@ -111,3 +111,25 @@ describe("#3302 Source authority and JSON container membership bridge", () => {
     )).toBeNull();
   });
 });
+
+it("routes only generated Instance declaration names to concrete read-only membership, not ordinary Instance or output owners",()=>{
+  const text=["nui 1","module Piece(X:number) {","line Edge=segment(start:(X,0),end:(X,10))","}",
+    "instance Ordinary=Piece(X:10)","for i in range(min:0,max:1,step:1) {","instance Repeated=Piece(X:100+i*100)","}"].join("\n");
+  const compiled=compileDslDocument(text);
+  if(!isLastGoodDslDocument(compiled))throw Error(JSON.stringify(compiled.diagnostics));
+  const snapshot={normalizedSource:text,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+  const ordinary=text.indexOf("instance Ordinary")+9,repeated=text.indexOf("instance Repeated")+9;
+  expect(queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:ordinary})).toMatchObject({status:"resolved",target:{kind:"statement-owner"}});
+  const target=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:repeated});
+  expect(target).toMatchObject({status:"resolved",target:{kind:"container-declaration",containerKind:"moduleInstance",name:"Repeated"}});
+  if(target.status!=="resolved"||target.target.kind!=="container-declaration")throw Error("Generated Instance not admitted");
+  const evaluation=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const membership=resolveContainerMembershipFrames(selectContainerDeclarationTemplates(compiled,containerMembershipDeclarationFor(target.target)),compiled.document.elements,evaluation);
+  if(membership.status!=="ready")throw Error(membership.reason);
+  expect(membership.frames.map(frame=>frame.members.map(member=>{
+    const g=evaluation.computedGeometry.get(member.elementId);
+    return g?.kind==="line"?g.start.x:null;
+  }))).toEqual([[100],[200]]);
+  expect(queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:repeated,statementOwnerEnvelope:"authored-code"}))
+    .toMatchObject({status:"resolved",target:{kind:"statement-owner"}});
+});
