@@ -1,0 +1,108 @@
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
+import { buildRecordImport } from "./issue1439Support";
+import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+
+type Scope = "root" | "example" | "module" | "saved";
+type Member = "literal" | "named" | "dependent";
+type Mode = "body" | "direct" | "copy" | "warm" | "dummy";
+const members = (kind: Member) => kind === "named"
+  ? ["const A:R=R(v:3+N)", "const B:R=R(v:7+N)", "const Items:R[]=[A,B]"]
+  : [kind === "literal" ? "const Items:R[]=[R(v:3),R(v:7)]" : "const Items:R[]=[R(v:3+N),R(v:7+N)]"];
+const body = (kind: Member, mode: Mode) => [
+  ...members(kind),
+  ...(mode === "warm" ? ["point Warm=coordinate(x:N,y:0)"] : []),
+  "for j in Items carry total:number=0 {",
+  "point Follow=coordinate(x:j.v,y:total)",
+  ...(mode === "copy" ? ["const V:number=j.v"] : mode === "dummy" ? ["const Dummy:number=4"] : []),
+  `next total=total+${mode === "body" ? "1" : mode === "copy" ? "V" : "j.v"}`,
+  "}", "point Final=coordinate(x:total,y:0)"
+];
+const source = (scope: Scope, body: readonly string[]) => ["nui 1", "record R(v:number)", ...(
+  scope === "root" ? ["const N:number=0", ...body] :
+  scope === "example" ? ["example {", "const N:number=0", ...body, "}"] :
+  scope === "saved" ? ["export module T(N:number){", ...body, "}"] :
+  ["module T(N:number){", ...body, "}", "instance One=T(N:0)", "instance Two=T(N:100)"]
+)].join("\n");
+const points = (out: ReturnType<typeof evaluateElementsReferencePayload>, name: string) =>
+  out.computedGeometry.flatMap(g => g.kind === "point" && g.name.endsWith(name) ? [[g.x, g.y]] : []);
+
+describe("#3320 ordered Record member readiness", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string") throw Error("Missing immutable Rust evaluator");
+    rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  });
+  afterAll(() => rust?.dispose());
+  const evaluate = async (scope: Scope, statements: readonly string[]) => {
+    const text = source(scope, statements);
+    let elements: ReturnType<typeof fixtureFromSource>["elements"], opts: ReturnType<typeof optionsFor>;
+    if (scope === "saved") {
+      const caller = ["nui 1", 'import "./lib.nui" as lib', "instance One=lib::T(N:0)", "instance Two=lib::T(N:100)"].join("\n");
+      const { compiled, errors } = await buildRecordImport(caller, { "lib.nui": text }, undefined, true);
+      expect(errors).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw Error("Missing canonical saved document");
+      elements = compiled.document.elements;
+      opts = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    } else {
+      const fixture = fixtureFromSource(text, true, true);
+      elements = fixture.elements;
+      opts = optionsFor(fixture);
+    }
+    const prepared = prepareRustEvaluation(elements, opts);
+    expect(prepared.rustEligible).toBe(true);
+    return [evaluateElementsReferencePayload(elements, opts), await rust.evaluateInput(prepared.input)] as const;
+  };
+
+  for (const scope of ["root", "example"] as const) {
+    for (const kind of ["literal", "named", "dependent"] as const) {
+      for (const mode of ["body", "direct"] as const) it(`${scope} ${kind} ${mode} needs no preceding drawable or local const`, async () => {
+        for (const [engine, out] of (await evaluate(scope, body(kind, mode))).entries()) {
+          expect.soft(out.errors, engine ? "Rust" : "TS").toEqual([]);
+          expect.soft(points(out, "Follow"), engine ? "Rust" : "TS").toEqual([[3, 0], [7, mode === "body" ? 1 : 3]]);
+          expect.soft(points(out, "Final"), engine ? "Rust" : "TS").toEqual([[mode === "body" ? 2 : 10, 0]]);
+        }
+      });
+    }
+    for (const mode of ["copy", "warm", "dummy"] as const) it(`${scope} ${mode} remains an equivalent control`, async () => {
+      for (const out of await evaluate(scope, body("dependent", mode))) {
+        expect(out.errors).toEqual([]);
+        expect(points(out, "Follow")).toEqual([[3, 0], [7, 3]]);
+        expect(points(out, "Final")).toEqual([[10, 0]]);
+      }
+    });
+    it(`${scope} empty Record source preserves the seed`, async () => {
+      for (const out of await evaluate(scope, ["const Items:R[]=[]", "for j in Items carry total:number=5 {",
+        "point Follow=coordinate(x:j.v,y:total)", "next total=total+j.v", "}", "point Final=coordinate(x:total,y:0)"])) {
+        expect(out.errors).toEqual([]);
+        expect(points(out, "Follow")).toEqual([]);
+        expect(points(out, "Final")).toEqual([[5, 0]]);
+      }
+    });
+    it(`${scope} poisoned selected field is not replaced by another member`, async () => {
+      for (const out of await evaluate(scope, ["const Items:R[]=[R(v:1/0)]", "for j in Items carry total:number=0 {",
+        "point Follow=coordinate(x:j.v,y:total)", "next total=total+j.v", "}", "point Final=coordinate(x:total,y:0)"])) {
+        expect(out.errors.length).toBeGreaterThan(0);
+        expect(points(out, "Follow")).toEqual([]);
+        expect(points(out, "Final")).toEqual([]);
+      }
+    });
+  }
+  for (const scope of ["module", "saved"] as const) it(`${scope} static independent frames preserve direct field and escaped carry`, async () => {
+    for (const out of await evaluate(scope, body("dependent", "direct"))) {
+      expect(out.errors).toEqual([]);
+      expect(points(out, "Follow")).toEqual([[3, 0], [7, 3], [103, 0], [107, 103]]);
+      expect(points(out, "Final")).toEqual([[10, 0], [210, 0]]);
+    }
+  });
+  it("Root ordinary no-carry Record field projection unchanged", async () => {
+    for (const out of await evaluate("root", [...members("dependent"), "for j in Items {", "point Follow=coordinate(x:j.v,y:0)", "}"])) {
+      expect(out.errors).toEqual([]);
+      expect(points(out, "Follow")).toEqual([[3, 0], [7, 0]]);
+    }
+  });
+});
