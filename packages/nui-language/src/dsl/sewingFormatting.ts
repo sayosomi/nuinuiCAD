@@ -1,4 +1,4 @@
-import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
+import { matchingDslDelimiter, scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { parseSewingStatement } from "./dslSewingParser";
 
 type Pair = { open: number; close: number; openLine: number; closeLine: number };
@@ -6,6 +6,14 @@ type Layout = {
   callOpen: number | null;
   edits: { from: number; to: number; text: string }[];
 };
+
+// The generic scanner accepts a trailing comma, including while the
+// second mark of a match or the last color channel is still missing.
+function completeTuple(value: string, open: "(" | "[", size: number) {
+  if (!value.startsWith(open) || matchingDslDelimiter(value, 0) !== value.length - 1) return false;
+  const { args, errors } = scanCallArgs(value, { start: 1, end: value.length - 1 });
+  return !errors.length && args.length === size && args.every(arg => !arg.keySpan);
+}
 
 /**
  * The parser identifies sewing declarations on logical text. Only use offsets
@@ -23,6 +31,15 @@ export function sewingLayout(
   const edits: Layout["edits"] = [];
   if (!parsed) return { callOpen: null, edits };
   if (!parsed.statement || parsed.diagnostics.length) return null;
+
+  for (const { key, value } of parsed.statement.attrs) {
+    if (key === "linearRGB" && !completeTuple(value, "(", 3)) return null;
+    if (key === "rangeMm" && !completeTuple(value, "[", 2)) return null;
+    if (key === "match") {
+      const pairs = scanCallArgs(value, { start: 1, end: value.length - 1 });
+      if (pairs.args.some(pair => !completeTuple(pair.value, "(", 2))) return null;
+    }
+  }
 
   const { name, nameSpan, operation, opensBlock, exported } = parsed.statement;
   const callOpen = nameSpan ? code.indexOf("(") : null;
@@ -43,11 +60,7 @@ export function sewingLayout(
   for (const { open, close, openLine, closeLine } of pairs) {
     const span = { start: open + 1, end: close };
     const { args, errors } = scanCallArgs(code, span);
-    if (errors.length) return null;
-    if (!args.length) {
-      if (code[open] === "[") return null;
-      continue;
-    }
+    if (errors.length || !args.length) return null;
     // The shared call formatter owns multiline declarations and nested named
     // calls. Keep lists, tuples and short single-argument declarations compact.
     if (open === callOpen) {

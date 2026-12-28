@@ -201,6 +201,10 @@ const canonicalCallEdits = (
         edits.push({ from: comma + 1, to: nextStart, text: `\n${argumentPrefix}` });
       } else {
         const firstGapComment = gapComments[0]!;
+        // A comment-only line after a blank line can terminate a logical
+        // statement. Preserve comments that already end the argument line.
+        if (pair.open === callOpen && lineIndexAt(starts, comma) === lineIndexAt(starts, firstGapComment.from) &&
+          lineIndexAt(starts, comma) < lineIndexAt(starts, nextStart)) continue;
         if (code.slice(comma + 1, firstGapComment.from).trim() !== "") continue;
         edits.push({ from: comma + 1, to: firstGapComment.from, text: `\n${argumentPrefix}` });
       }
@@ -558,6 +562,9 @@ export const queryDslFormatting = ({
       // An interior comment belongs to the declaration even when only part of it is selected.
       for (let line = statement.range.startLine; line <= statement.range.endLine; line += 1) coveredLines.add(line - 1);
       if (selectionRange && (from < selectionRange.from || to > selectionRange.to)) continue;
+      // The local statement scanner starts outside comments. If the first
+      // line closes a previous block comment, its prefix is not standalone DSL.
+      if (lines[statement.range.startLine - 1]?.startsInBlockComment) continue;
       const newText = applyStatementFormatting(
         normalizedSource,
         statement,

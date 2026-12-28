@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { compileFreshCanonicalText } from "../document/canonicalDocument";
 import { queryDslFormatting, type DslFormattingSourceRange } from "./dslFormattingQuery";
 
 const edits = (normalizedSource: string, selectionRange?: DslFormattingSourceRange) =>
   queryDslFormatting({ normalizedSource, options: { tabSize: 2, insertSpaces: true }, selectionRange });
 
-function check(source: string, expected: string) {
-  const formatted = edits(source).reduceRight((text, { range, newText }) =>
+const format = (source: string, selection?: DslFormattingSourceRange) =>
+  edits(source, selection).reduceRight((text, { range, newText }) =>
     text.slice(0, range.from) + newText + text.slice(range.to), source);
+
+function check(source: string, expected: string) {
+  const formatted = format(source);
   expect(formatted).toBe(expected);
   expect(edits(formatted)).toEqual([]);
 }
@@ -116,14 +120,53 @@ assembly Bag(
 }`);
   });
 
+  const geometry = `nui 1
+line Base=segment(start:(-20,0),end:(20,0))
+arc Rim=arc(center:(0,0),radius:20,start:0,end:180)
+point Slot=coordinate(x:0,y:20)
+`;
+
+  it.each(["// marks", "/* marks */"])("keeps %s on the same line after a nested blank line", comment => {
+    const source = geometry + `panel P(outline:[
+base:Base,
+
+rim:Rim], ${comment}
+marks:[slot:Slot])`;
+    expect(compileFreshCanonicalText(source).status).toBe("valid");
+    for (const selection of [undefined, { from: geometry.length, to: source.length }]) {
+      const output = format(source, selection);
+      expect(output).toContain(`rim: Rim], ${comment}\n  marks: [slot: Slot],`);
+      expect(compileFreshCanonicalText(output).status).toBe("valid");
+      expect(format(output)).toBe(format(source));
+    }
+  });
+
+  it("does not interpret comment text as a declaration when the closing line contains code", () => {
+    const prefix = geometry + "/* memo\n";
+    const source = prefix + "note(v,w) */ panel P(outline:[base:Base,rim:Rim])";
+    expect(compileFreshCanonicalText(source).status).toBe("valid");
+    expect(edits(source, { from: prefix.length, to: source.length })).toEqual([]);
+    const output = format(source);
+    expect(output).toContain("/* memo\nnote(v,w) */ panel P(outline:[base:Base,rim:Rim])");
+    expect(compileFreshCanonicalText(output).status).toBe("valid");
+    expect(edits(output)).toEqual([]);
+  });
+
   it.each([
+    "sew 1縁(a:[reverse()],b:[B.top])",
+    "sew 1縁(a:[A.top],b:[B.top],match:[(A.tip,)])",
+    "sew 1縁(a:[A.top],b:[B.top],match:[A.tip])",
+    "color Ink(targets:[A],linearRGB:(1,0,))",
+    "insert Bad(root:Root,into:Rim,rangeMm:[1,])",
     "panel Bad(outline:[A:Line,B:],marks:[x:X])",
     "sew Bad(a:[Face.A,,Face.B],b:[Back.A])",
     "insert Bad(root:Root,into:Rim,rangeMm:[1,,2])",
     "chamber Bad(parts:[A,B],pressurePa:)",
     "panel Bad(outline:[A:Line,B:Curve],marks:[x:X]",
   ])("does not rewrite incomplete %s or swallow the next declaration", broken => {
-    check(broken + "\npiece Next(panel:Cut)", broken + "\npiece Next(panel: Cut)");
+    const source = broken + "\npiece Next(panel:Cut)";
+    expect(edits(source, { from: 0, to: broken.length })).toEqual([]);
+    check(source, broken + "\npiece Next(panel: Cut)");
   });
 
   it("leaves comments inside partially selected declarations alone", () => {
