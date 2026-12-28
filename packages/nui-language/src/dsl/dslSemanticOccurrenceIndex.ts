@@ -1486,6 +1486,9 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     }
   }
   for (const value of analysis.values) {
+    // Carry phases are expression owners, never declaration names. Their
+    // actual authored operands are visited through sourceCarryCollectionValues.
+    if (value.carrySource) continue;
     const statement = compiled.statements[value.statementIndex];
     if (!statement?.nameSpan) continue;
     const valueIdentity = geometryArrayValueIdentity(compiled, value.statementId);
@@ -2317,6 +2320,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
   }
   for (const value of collectionAnalysis?.values ?? []) {
+    if (value.carrySource) continue;
     if (value.value?.kind === "if" || value.value?.kind === "match" || value.value?.kind === "map") {
       addCollectionControlFlowOccurrences(value.statementIndex, value.value);
     }
