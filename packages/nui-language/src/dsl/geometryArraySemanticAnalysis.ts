@@ -18,6 +18,7 @@ import {
   type DslArrayMemberResolution,
   type ResolveDslArrayExpressionInput,
   type ResolveDslArrayExpressionResult,
+  type ResolveGeometryArrayExpressionResult,
   type GeometryArrayMemberResolution,
   type GeometryArraySemanticValue
 } from "./geometryArraySemantics";
@@ -115,6 +116,15 @@ export type GeometryArraySemanticAnalysis = {
   genericValuesByStatementIndex: ReadonlyMap<number, GenericArrayValueSemantic>;
   genericModuleParameters: readonly GenericArrayModuleParameterSemantic[];
   genericModuleParametersBySlot: ReadonlyMap<string, GenericArrayModuleParameterSemantic>;
+  /** The geometry declaration resolver also owns anonymous immutable carry
+   * operands. Callers preserve the actual authored position and phase ID. */
+  resolveGeometryArrayExpressionAt: (input: {
+    statementIndex: number;
+    statementId: string;
+    expectedValueType: DslValueType;
+    expression: GeometryArrayExpression;
+    expressionOffset?: number;
+  }) => ResolveGeometryArrayExpressionResult<GeometryArraySourceTarget>;
   /** Reuse the declaration collection resolver at another source expression's
    * actual statement position and declared array type. */
   resolveGenericArrayExpressionAt: (input: {
@@ -623,45 +633,26 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     });
   }
 
-  for (const [statementIndex, statement] of statements.entries()) {
-    if (statement.kind !== "typedDeclaration") continue;
-    const declaredValueType = statement.valueType;
-    if (!declaredValueType) continue;
-    const requiredValueType = dslRequiredValueTypeOf(declaredValueType);
-    const type = requiredValueType && isDslArrayValueType(requiredValueType) && isDslGeometryValueType(requiredValueType.elementType)
-      ? { kind: "geometryArray" as const, elementType: requiredValueType.elementType.kind as ModuleGeometryInterfaceType }
-      : null;
-    if (!type) continue;
-    const statementId = statementIdAt(stableStatementIdByIndex, statementIndex, "geometry-array declaration");
-    const initializerSpan = statement.payloadSpans.initializer;
-    const ownerModuleDefinitionStatementIndex = geometryArrayModuleOwnerIndexOf(statements, statementIndex);
-    const semantic: GeometryArrayValueSemantic = {
-      statementId,
-      statementIndex,
-      name: statement.name,
-      type,
-      declaredValueType,
-      ownerModuleDefinitionStatementIndex,
-      exported: statement.exported,
-      value: null
-    };
-    values.push(semantic);
-    valuesByStatementId.set(statementId, semantic);
-    valuesByStatementIndex.set(statementIndex, semantic);
-    if (!initializerSpan) continue;
-
-    const parsed = parseGeometryArrayExpression(statement.initializer, undefined, input.stagedAuthoredEndpoint);
-    for (const issue of parsed.diagnostics) {
-      const span = { start: issue.span.start + initializerSpan.start, end: issue.span.end + initializerSpan.start };
-      diagnostics.push(diagnostic(statement, span, issue.code, issue.message));
+  const resolveGeometryArrayExpressionAt: GeometryArraySemanticAnalysis["resolveGeometryArrayExpressionAt"] = ({
+    statementIndex,
+    statementId,
+    expectedValueType,
+    expression: sourceExpression,
+    expressionOffset = 0
+  }) => {
+    const type = geometryArrayTypeOfDslValueType(expectedValueType);
+    const expression = expressionOffset === 0 ? sourceExpression : offsetExpression(sourceExpression, expressionOffset);
+    if (!type) {
+      return { value: null, valueType: null, diagnostics: [{
+        code: "geometry-array-expression-expected-array",
+        message: "geometry collection expression には declared geometry array type が必要です。",
+        span: expression.span
+      }] };
     }
-    if (!parsed.expression || parsed.diagnostics.length > 0) continue;
-    const expression = offsetExpression(parsed.expression, initializerSpan.start);
-
-    const resolved = resolveGeometryArrayExpression<GeometryArraySourceTarget>({
+    return resolveGeometryArrayExpression<GeometryArraySourceTarget>({
       bindingOwnerId: statementId,
       expectedType: type,
-      expectedValueType: semantic.declaredValueType,
+      expectedValueType,
       expression,
       resolveMember: (member): GeometryArrayMemberResolution<GeometryArraySourceTarget> => {
         const coordinate = coordinateMember(member.text);
@@ -1173,14 +1164,14 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       },
       resolveValueFor: (valueFor,branchPath) => {
         if (valueFor.rangeSource) {
-          const binderId = `geometry-value-for-binder:${semantic.statementId}${branchPath.length?":nested:"+encodeIdentityTuple(branchPath):""}`;
+          const binderId = `geometry-value-for-binder:${statementId}${branchPath.length?":nested:"+encodeIdentityTuple(branchPath):""}`;
           return { kind: "resolved", value: {
             kind: "map",
-            type: semantic.type,
+            type,
             sourceValueId: valueForRangeSourceId(binderId),
             rangeSource: valueFor.rangeSource,
             sourceElementType: "number",
-            resultElementType: semantic.type.elementType,
+            resultElementType: type.elementType,
             binderId,
             binder: valueFor.binder,
             binderSpan: valueFor.binderSpan,
@@ -1253,17 +1244,58 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           ...(lookup?.kind === "resolved" && lookup.declaration.kind === "carry" ? { sourceIsImmutableCarry: true } : {}),
           sourceElementType: sourceType.elementType,
           resultElementType: type.elementType,
-          binderId: `geometry-value-for-binder:${semantic.statementId}${branchPath.length?":nested:"+encodeIdentityTuple(branchPath):""}`,
+          binderId: `geometry-value-for-binder:${statementId}${branchPath.length?":nested:"+encodeIdentityTuple(branchPath):""}`,
           binder: valueFor.binder,
           binderSpan: valueFor.binderSpan,
           sourceSpan: valueFor.sourceSpan,
           bodySpan: valueFor.bodySpan,
-          sourceOrder: semantic.statementIndex
+          sourceOrder: statementIndex
         };
         return { kind: "resolved", value: mapped };
       }
     });
+  };
 
+  for (const [statementIndex, statement] of statements.entries()) {
+    if (statement.kind !== "typedDeclaration") continue;
+    const declaredValueType = statement.valueType;
+    if (!declaredValueType) continue;
+    const requiredValueType = dslRequiredValueTypeOf(declaredValueType);
+    const type = requiredValueType && isDslArrayValueType(requiredValueType) && isDslGeometryValueType(requiredValueType.elementType)
+      ? { kind: "geometryArray" as const, elementType: requiredValueType.elementType.kind as ModuleGeometryInterfaceType }
+      : null;
+    if (!type) continue;
+    const statementId = statementIdAt(stableStatementIdByIndex, statementIndex, "geometry-array declaration");
+    const initializerSpan = statement.payloadSpans.initializer;
+    const ownerModuleDefinitionStatementIndex = geometryArrayModuleOwnerIndexOf(statements, statementIndex);
+    const semantic: GeometryArrayValueSemantic = {
+      statementId,
+      statementIndex,
+      name: statement.name,
+      type,
+      declaredValueType,
+      ownerModuleDefinitionStatementIndex,
+      exported: statement.exported,
+      value: null
+    };
+    values.push(semantic);
+    valuesByStatementId.set(statementId, semantic);
+    valuesByStatementIndex.set(statementIndex, semantic);
+    if (!initializerSpan) continue;
+
+    const parsed = parseGeometryArrayExpression(statement.initializer, undefined, input.stagedAuthoredEndpoint);
+    for (const issue of parsed.diagnostics) {
+      const span = { start: issue.span.start + initializerSpan.start, end: issue.span.end + initializerSpan.start };
+      diagnostics.push(diagnostic(statement, span, issue.code, issue.message));
+    }
+    if (!parsed.expression || parsed.diagnostics.length > 0) continue;
+    const resolved = resolveGeometryArrayExpressionAt({
+      statementIndex,
+      statementId,
+      expectedValueType: declaredValueType,
+      expression: parsed.expression,
+      expressionOffset: initializerSpan.start
+    });
     for (const issue of resolved.diagnostics) diagnostics.push(diagnostic(statement, issue.span, issue.code, issue.message, issue.presentation));
     semantic.value = resolved.value;
   }
@@ -1872,6 +1904,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     genericValuesByStatementIndex,
     genericModuleParameters,
     genericModuleParametersBySlot,
+    resolveGeometryArrayExpressionAt,
     resolveGenericArrayExpressionAt,
     resolveTypedArrayLiteralAt,
     moduleArgumentCollectionLiteralsByStatementIndex,
