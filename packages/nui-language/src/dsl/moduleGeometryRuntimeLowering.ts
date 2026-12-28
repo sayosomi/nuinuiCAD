@@ -557,25 +557,40 @@ export const recordFieldValueSourceFor = (
   let fieldOccurrencePath = currentPath;
   let fieldRecordTarget = recordTarget;
   const mapBinders = new Map<string, { target: Extract<ModuleRecordSourceTarget, { kind: "recordCollectionIndex" }>; path: readonly string[] }>();
+  // Record field programs are keyed by the declaration's own semantic target.
+  // A caller's earlier bare target is sufficient to locate a lexical value,
+  // but never replaces the document-qualified producer identity.
+  type RecordValueTarget=Extract<ModuleRecordSourceTarget,{kind:"recordValue"}>;
+  const ownerTarget=(requested:RecordValueTarget,value:ModuleRecordValueSemantic):RecordValueTarget|null=>{
+    if(value.value.statementId!==requested.statementId||value.value.typeIdentity!==requested.typeIdentity)return null;
+    const canonical=value.target?.kind==="recordValue"&&value.target.statementId===requested.statementId
+      ?value.target:undefined;
+    const identity=canonical?.identity??value.identity;
+    if(requested.identity&&(!identity||requested.identity.documentId!==identity.documentId||
+      requested.identity.localIdentity!==identity.localIdentity))return null;
+    return canonical??(identity?{...requested,identity}:requested);
+  };
   const recordValueExpressionForTarget = (recordTarget: ModuleRecordSourceTarget): ModuleRecordValueSemantic["valueExpression"] | null => {
     if (recordTarget.kind === "recordValue") {
       for (let index = fieldContextPath.length; index >= 0; index -= 1) {
         const context = contextsByPath.get(pathKey(fieldContextPath.slice(0, index)));
-        const local = context?.definition.recordValues.find((value) => value.value.statementId === recordTarget.statementId);
-        if (local) {
-          fieldContextPath = context!.path;
-          fieldOccurrencePath = context!.path;
-          fieldRecordTarget = recordTarget;
-          return local.valueExpression ?? (local.target ? recordValueExpressionForTarget(local.target) : null);
+        const local=context?.definition.recordValues.find(value=>ownerTarget(recordTarget,value)!==null);
+        const canonical=local&&ownerTarget(recordTarget,local);
+        if(local&&canonical){
+          fieldContextPath=context!.path;
+          fieldOccurrencePath=context!.path;
+          fieldRecordTarget=canonical;
+          return local.valueExpression??(local.target?recordValueExpressionForTarget(local.target):null);
         }
       }
       fieldContextPath = [];
       fieldOccurrencePath = [];
       const rootValue = rootRecordValuesByStatementId.get(recordTarget.statementId);
-      fieldRecordTarget = recordTarget;
-      return rootValue?.valueExpression ?? (rootValue?.target && rootValue.target !== recordTarget
-        ? recordValueExpressionForTarget(rootValue.target)
-        : null);
+      const canonical=rootValue&&ownerTarget(recordTarget,rootValue);
+      if(!rootValue||!canonical)return null;
+      fieldRecordTarget=canonical;
+      return rootValue.valueExpression??(rootValue.target&&rootValue.target!==recordTarget
+        ?recordValueExpressionForTarget(rootValue.target):null);
     }
     if (recordTarget.kind === "recordCollectionIndex") {
       fieldRecordTarget = recordTarget;
