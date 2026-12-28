@@ -181,6 +181,8 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "src/output/outputCore.issue1795.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue2405.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue2416.integration.test.ts"),
+  resolve(repositoryRoot, "src/output/sewingJson.integration.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/sewingExport.test.ts"),
   resolve(repositoryRoot, "test/issue1493ModuleEvaluation.integration.test.ts"),
   resolve(repositoryRoot, "src/model/referencePickCandidateScopes.test.ts"),
   resolve(repositoryRoot, "src/vscode/referencePickUnassignedDraft.test.ts"),

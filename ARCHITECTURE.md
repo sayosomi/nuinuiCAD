@@ -63,7 +63,7 @@ The major architectural boundaries are:
 | Production Rust evaluation | `rust-evaluator/src/evaluation/` |
 | Production evaluation lowering | `src/geometry/productionEvaluationContext.ts`, `rustEvaluationRunner.ts` |
 | Shared logical text layout | `src/geometry/textLayout.ts` |
-| Output planning / encoding | `src/output/outputCore.ts`, `rust-evaluator/src/output/` |
+| Output planning / encoding | `src/output/outputCore.ts`, `rust-evaluator/src/output/`, `src/output/sewingJson.ts` |
 | VS Code production host | `vscode-extension/src/extensionEntry.ts`, `extension.ts` |
 | Webview routing | `src/vscode/main.tsx`, `webviewSurfaceRouter.tsx` |
 | Canvas rendering | `DrawingCanvas.tsx`, `canvasRenderer.ts`, `CanvasOverlay.tsx` |
@@ -627,6 +627,19 @@ active preview UI state.
 
 Rust owns final SVG/PDF payload validation and encoding. The Rust encoder does
 not parse source or resolve source names.
+
+For sewing JSON, Language Core binds assemblies, panel declarations and
+Module instances. The Source command in
+`vscode-extension/src/sewingExport.ts` selects an assembly and verifies
+the current saved root and dependency graph before the save dialog and
+before publishing a file. The single-file development CLI uses the same
+planner. Both paths use the production Rust evaluator.
+`src/output/sewingJson.ts` joins results by declaration and instance
+identity, builds oriented outlines, seams and chambers, and produces the
+version 0.1 data. Artwork shares output member selection, effective layers,
+drawing order and style resolution with formal output. The host supplies
+the PNG rasterizer only when the selected assembly needs it. Blender owns
+meshing, placement and pressure simulation.
 
 `geometry/textLayout.ts` owns logical label baselines, selection and fitting
 bounds. The native output font owner resolves a licensed installed fixed-cell

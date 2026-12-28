@@ -2689,7 +2689,8 @@ independently of declaration order.
   A `dart` consumes two sections on the same piece. Every section belongs
   exactly once to a seam, a dart, a single-layer insert root or `free [...]`.
 - An `insert` joins a single-layer root or a bag's root seam to a body
-  seam. Its center mark belongs to the a side. An explicit `rangeMm`
+  seam. Its root can be written as `reverse(section)` or `reverse(seam)`.
+  Its center mark belongs to the a side. An explicit `rangeMm`
   excludes both `center` and `width`. An `attach` relates two point marks.
 - `chamber` requires `parts` and `pressurePa`. Each pressurized piece
   belongs to one chamber. A flat insert is unpressurized. The front piece
