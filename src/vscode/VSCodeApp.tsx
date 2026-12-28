@@ -58,7 +58,7 @@ import {
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
-import { canvasDrawablePresentationElementIds, canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
+import { canvasDrawablePresentationElementIds, canvasDrawingBoundsForVisibleIds, canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { navigableMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import {
@@ -3893,7 +3893,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const viewport = canvasFocusRef.current;
         if (viewport) {
           const rect = viewport.getBoundingClientRect();
-          const bounds = revealBounds ?? (
+          // Declaration Reveal has proved and atomically committed the entire
+          // eligible generated roster. Fit that exact subset, while leaving
+          // the ordered selection's primary (and history/focus) unchanged.
+          const declarationBounds = generatedDeclaration && selectionIds.length > 1 &&
+            currentEvaluationIsCurrent && currentEvaluation?.computedGeometry instanceof Map
+            ? canvasDrawingBoundsForVisibleIds({
+                evaluation: currentEvaluation,
+                visibleIds: new Set(selectionIds),
+                elementById: new Map(runtimeElements.map(element => [element.id, element]))
+              })
+            : null;
+          const bounds = revealBounds ?? declarationBounds ?? (
             currentEvaluation &&
             currentEvaluationIsCurrent &&
             currentEvaluation.computedGeometry instanceof Map
