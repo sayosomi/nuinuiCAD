@@ -2042,6 +2042,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           selectionSubject: uiState.selectionSubject,
           selectionGeneration: nativeSelectionGenerationRef.current,
           canvasReadOnlyElementIds: uiState.canvasReadOnlyElementIds,
+          nestedPublicSnapshotIds:runtimePresentation.nestedPublicSnapshotIds,
           compiledDocumentRevision: runtimePresentation.graphRevision,
           previewActive: currentHost.state.previewElements !== null,
           evaluationState: evaluationStateRef.current,
@@ -2447,12 +2448,20 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       snapshotSaveAuthorityRef.current=null;
       const invocation = message.snapshotSelection;
       const operationSelectionGeneration = invocation?.generation;
+      const selectedReadOnlyPublicId = () => {
+        const ui=useCadUiStore.getState(), runtime=multiDocumentRuntimePresentationRef.current;
+        const id=ui.selectedElementIds[0];
+        return ui.selectionSubject.kind==="elements"&&ui.selectedElementIds.length===1&&id&&
+          runtime?.nestedPublicSnapshotIds?.has(id)&&invocation?.readOnlyPublicMemberId===id ? id : undefined;
+      };
       const currentSnapshotSelection = () => invocation?.incarnationId === surfaceFeedbackIncarnationId &&
         nativeSelectionGenerationRef.current === operationSelectionGeneration &&
         evaluationStateRef.current.evaluationRequestRevision === invocation.evaluationRequestRevision &&
         (multiDocumentRuntimePresentationRef.current?.graphRevision ??
           useCadDocumentStore.getState().compiledDocumentRevision) === invocation.compiledDocumentRevision &&
-        !canvasSelectionContainsReadOnly(useCadUiStore.getState());
+        (invocation.readOnlyPublicMemberId
+          ? Boolean(selectedReadOnlyPublicId())&&canvasSelectionContainsReadOnly(useCadUiStore.getState())
+          : !canvasSelectionContainsReadOnly(useCadUiStore.getState()));
       if (!currentSnapshotSelection()) {
         useCadUiStore.getState().setCommandErrorMessage(
           canvasSelectionContainsReadOnly(useCadUiStore.getState())
@@ -2598,6 +2607,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         baseEvaluation: capturedEvaluation,
         evaluationIsCurrent: authorityIsCurrent(),
         duplicateSnapshotSelectedElementIds: selectedElementIds,
+        duplicateSnapshotReadOnlyPublicMemberId:selectedReadOnlyPublicId(),
         duplicateSnapshotOwnerCaptions: runtimePresentation?.identityOwnerCaptions,
         duplicateSnapshotSaveSource: sourceText => {
           snapshotSaveAuthorityRef.current = { requestId: message.snapshotSaveRequestId,

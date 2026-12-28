@@ -167,6 +167,7 @@ export type CommandContext = {
   sourceStatementIndex?: number;
   /** Exact Canvas selection captured with the source/evaluation authority for Duplicate as Snapshot. */
   duplicateSnapshotSelectedElementIds?: readonly ElementId[];
+  duplicateSnapshotReadOnlyPublicMemberId?:ElementId;
   duplicateSnapshotSaveSource?: (sourceText: string) => void;
   duplicateSnapshotOwnerCaptions?: ReadonlyMap<ElementId, readonly import("../model/sourceLexicalCaptions").SourceLexicalCaption[]>;
   /** Prevents a failed graph authority from falling back to local Canvas ownership. */

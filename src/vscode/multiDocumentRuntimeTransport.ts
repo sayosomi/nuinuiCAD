@@ -13,7 +13,7 @@ import {
   type PreparedRustEvaluation
 } from "../geometry/rustEvaluationRunner";
 import {
-  NEW_DOCUMENT_DSL_MAJOR_VERSION, buildSourceLexicalNamespaceIndex,
+  NEW_DOCUMENT_DSL_MAJOR_VERSION, buildSourceLexicalNamespaceIndex, createNestedPublicCanvasMemberLookup,
   type CompiledDslDocument,
   type DslDocumentData,
   type DslStatement,
@@ -153,6 +153,7 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     identityOwnerCaptions?: readonly (readonly [ElementId,readonly SourceLexicalCaption[]])[];
     /** Narrow compiler-verified owner evidence; never includes ModuleRuntimeContext. */
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+    nestedPublicSnapshotIds?: readonly ElementId[];
     /** Mirror owners with a proven direct caller in this exact root frame. */
     directExternalMirrorNavigationIds?: readonly ElementId[];
     /** Host-proven current local authored expression/length sites. */
@@ -199,6 +200,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   identityOwnerPaths?: ReadonlyMap<ElementId,string>;
   identityOwnerCaptions?: ReadonlyMap<ElementId,readonly SourceLexicalCaption[]>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+  nestedPublicSnapshotIds?: ReadonlySet<ElementId>;
   directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
 };
 
@@ -656,6 +658,9 @@ const projectCanvasRuntime = ({
   );
   if (!preparedRustEvaluation.rustEligible) return null;
   const sourceOwnership = sourceOwnershipFor(document, graph, graphRevision);
+  const nestedPublicSnapshotIds = !evaluationOnly && !unassignedDraft && requiresModuleRuntime
+    ? (()=>{const proof=createNestedPublicCanvasMemberLookup(document);return document.document.elements.flatMap(element=>
+        element.type==="line"&&proof(element.id)?[element.id]:[]);})() : [];
   const directExternalMirrorNavigationIds = !evaluationOnly && requiresModuleRuntime
     ? document.document.elements.flatMap(element => {
       if (element.type !== "symmetricCopyLine" || !compiled.statementMap) return [];
@@ -758,6 +763,7 @@ const projectCanvasRuntime = ({
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
       ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
       sourceOwnership,
+      ...(nestedPublicSnapshotIds.length?{nestedPublicSnapshotIds}:{}),
       ...(lockedBezierStartLengthIds.length ? { lockedBezierStartLengthIds } : {}),
       ...(relativePathStationIds.length ? {relativePathStationIds}:{}),
       ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
@@ -952,6 +958,7 @@ export const canvasRuntimePresentationFor = (
       : {}),
     ...(identityOwnerCaptions?{identityOwnerCaptions,
       identityOwnerPaths:canvasIdentityOwnerPathsFromCaptions(identityOwnerCaptions)}:{}),
+    ...(snapshot.modulePresentation.nestedPublicSnapshotIds?.length?{nestedPublicSnapshotIds:new Set(snapshot.modulePresentation.nestedPublicSnapshotIds)}:{}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }
       : {})
