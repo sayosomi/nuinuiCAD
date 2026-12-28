@@ -197,3 +197,44 @@ it("#3203 same-named saved Records with different field ordinals are independent
  await rename(texts,left,left);
  await rename(texts,right,right);
 },30000);
+
+it("#3203 disjoint reverse consumers both participate in exact rename",async()=>{
+ const lib="nui 1\nrecord Pack(xs:number,other:number=5)\nexport module Factory(){\nconst P:Pack=Pack(xs:7)\nexport {Public:P}\n}";
+ const root='nui 1\nimport "./lib.nui" as lib\ninstance A=lib::Factory()\npoint First=coordinate(x:A.Public.xs,y:0)';
+ const facade='nui 1\nimport "./lib.nui" as different\ninstance B=different::Factory()\npoint Second=coordinate(x:B.Public.xs,y:0)';
+ const edits=[occurrence("lib.nui",lib,"Pack(xs:number","xs","Values"),occurrence("lib.nui",lib,"Pack(xs:7","xs","Values"),
+   occurrence("root.nui",root,"Public.xs","xs","Values"),occurrence("facade.nui",facade,"Public.xs","xs","Values")];
+ await rename({"root.nui":root,"lib.nui":lib,"facade.nui":facade},edits,edits);
+},30000);
+
+it("#3203 nested nominal owner with same field name in both records",async()=>{
+ const lib=["nui 1","record Inner(xs:number,other:number=5)","record Pack(xs:number,nested:Inner,other:number=5)",
+   "export module Factory(){","const P:Pack=Pack(xs:3,nested:Inner(xs:7))","export {Public:P}","}"].join("\n");
+ const root='nui 1\nimport "./lib.nui" as lib\ninstance A=lib::Factory()\npoint First=coordinate(x:A.Public.nested.xs,y:A.Public.xs)';
+ const inner=[occurrence("lib.nui",lib,"Inner(xs:number","xs","Values"),occurrence("lib.nui",lib,"Inner(xs:7","xs","Values"),occurrence("root.nui",root,"nested.xs","xs","Values")];
+ const outer=[occurrence("lib.nui",lib,"Pack(xs:number","xs","Values"),occurrence("lib.nui",lib,"Pack(xs:3","xs","Values"),occurrence("root.nui",root,"Public.xs","xs","Values")];
+ await rename({"root.nui":root,"lib.nui":lib},inner,inner);
+ await rename({"root.nui":root,"lib.nui":lib},outer,outer);
+},30000);
+
+it("#3203 module parameter nominal field with no public return",async()=>{
+ const lib=["nui 1","export record Pack(xs:number,other:number=5)",
+   "export module Reader(P:Pack){","point Mark=coordinate(x:P.xs,y:0)","}"].join("\n");
+ const root='nui 1\nimport "./lib.nui" as lib\nconst A:lib::Pack=lib::Pack(xs:7)\ninstance One=lib::Reader(P:A)\npoint Caller=coordinate(x:A.xs,y:0)';
+ const edits=[occurrence("lib.nui",lib,"Pack(xs:number","xs","Values"),occurrence("lib.nui",lib,"P.xs","xs","Values"),
+   occurrence("root.nui",root,"Pack(xs:7","xs","Values"),occurrence("root.nui",root,"A.xs","xs","Values")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits);
+},30000);
+
+it("#3203 identical saved type text and same ordinal remain distinct",async()=>{
+ const lib="nui 1\nexport record Pack(xs:number,other:number=5)";
+ const facade=lib;
+ const root=["nui 1",'import "./lib.nui" as left','import "./facade.nui" as right',
+   "const A:left::Pack=left::Pack(xs:11)","const B:right::Pack=right::Pack(xs:22)",
+   "point Marker=coordinate(x:A.xs,y:B.xs)"].join("\n");
+ const texts={"root.nui":root,"lib.nui":lib,"facade.nui":facade};
+ const left=[occurrence("lib.nui",lib,"Pack(xs:number","xs","Values"),occurrence("root.nui",root,"left::Pack(xs:11","xs","Values"),occurrence("root.nui",root,"A.xs","xs","Values")];
+ const right=[occurrence("facade.nui",facade,"Pack(xs:number","xs","Values"),occurrence("root.nui",root,"right::Pack(xs:22","xs","Values"),occurrence("root.nui",root,"B.xs","xs","Values")];
+ await rename(texts,left,left);
+ await rename(texts,right,right);
+},30000);
