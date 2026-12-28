@@ -3,9 +3,10 @@
 //! their existing global/template roster.
 use super::scalars::ScalarDocumentBindingResolver;
 use super::types::{
-    element_type, parent_group_id, EvaluationState, ForGroupGeneratedOccurrenceStep,
-    ForGroupGeneratedRow,
+    element_id, element_name, element_type, parent_group_id, EvaluationState,
+    ForGroupGeneratedOccurrenceStep, ForGroupGeneratedRow, GeometryInputTarget,
 };
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 fn scope_owner<'a>(
@@ -84,6 +85,24 @@ pub(crate) fn generated_ordinal_rows<'a>(
         .collect())
 }
 
+pub(crate) fn implicit_geometry_ordinal_count(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    template: &str,
+    current_rows: usize,
+) -> Result<ScopedCountReceipt, String> {
+    Ok(
+        match scope_owner(state, template, |owner| {
+            resolver.current_geometry_element_id(owner)
+        })? {
+            Some((_, row)) => state
+                .scoped_generated_expected_counts
+                .receipt(&row.generated_element_id, template),
+            None => ScopedCountReceipt::Complete(current_rows),
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScopedCountReceipt {
     Pending,
@@ -115,6 +134,7 @@ pub(crate) struct ScopedGeneratedExpectedCounts {
     scopes: HashMap<String, Scope>,
     // The row append path owns the index; duplicate runtime owners fail closed.
     published_module_owners: HashMap<String, Option<usize>>,
+    retained: HashMap<String, Vec<RetainedSourceEvent>>,
 }
 
 impl ScopedGeneratedExpectedCounts {
@@ -156,7 +176,7 @@ impl ScopedGeneratedExpectedCounts {
         runtime: String,
         parent: Option<String>,
         count: ScopedCountReceipt,
-        owned_templates: Vec<String>,
+        owned_templates: impl IntoIterator<Item = String>,
         parent_frame: Option<(String, usize)>,
     ) {
         let scope = self.scopes.entry(scope).or_default();
@@ -268,14 +288,219 @@ impl ScopedGeneratedExpectedCounts {
     }
 }
 
-pub(crate) fn record_scoped_generated_loop(
+struct RetainedSourceEvent {
+    consumer: Value,
+    consumer_template: String,
+    target_template: String,
+    producer: String,
+    source_order: f64,
+    frame: HashMap<String, String>,
+    path: Vec<ForGroupGeneratedOccurrenceStep>,
+}
+
+struct RetainedSourceResolver<'a>(&'a HashMap<String, String>);
+impl ScalarDocumentBindingResolver for RetainedSourceResolver<'_> {
+    fn current_geometry_element_id(&self, template: &str) -> Option<String> {
+        self.0.get(template).cloned()
+    }
+    fn resolve_binding(
+        &self,
+        binding: &str,
+        _: &EvaluationState,
+    ) -> super::scalars::ScalarEvaluation {
+        super::scalars::ScalarEvaluation::Error {
+            r#type: super::scalars::ScalarType::Number,
+            issue_code: "evaluation-binding-unavailable".into(),
+            binding_id: Some(binding.into()),
+            context: None,
+        }
+    }
+}
+
+/// A prepared source-only drawable has no remaining mutable scalar reads.
+/// Retain only actual frame identity and its original order; the ordinary
+/// materializer/evaluator will execute once when the scoped receipt closes.
+pub(crate) fn retain_pending_source_leaf(
+    state: &mut EvaluationState,
+    element: &Value,
+    template: &str,
+    source_order: Option<f64>,
+    frame: &HashMap<String, String>,
+    path: &[ForGroupGeneratedOccurrenceStep],
+) -> bool {
+    let Some(source_order) = source_order else {
+        return false;
+    };
+    if element_type(element) != Some("materializedPoint") || path.is_empty() {
+        return false;
+    }
+    let Some(parameters) = state
+        .geometry_input_targets
+        .get(template)
+        .filter(|p| p.len() == 1)
+    else {
+        return false;
+    };
+    let Some(
+        [GeometryInputTarget::ForGroupOccurrence {
+            template_element_id,
+            target_source_order,
+            index: None,
+            ..
+        }],
+    ) = parameters.get("source").map(Vec::as_slice)
+    else {
+        return false;
+    };
+    if *target_source_order >= source_order {
+        return false;
+    }
+    let target_template = template_element_id.clone();
+    let resolver = RetainedSourceResolver(frame);
+    let Ok(Some((_, scope_row))) =
+        scope_owner(state, &target_template, |owner| frame.get(owner).cloned())
+    else {
+        return false;
+    };
+    let scope = scope_row.generated_element_id.clone();
+    if state
+        .scoped_generated_expected_counts
+        .receipt(&scope, &target_template)
+        != ScopedCountReceipt::Pending
+    {
+        return false;
+    }
+    let Ok(rows) = generated_ordinal_rows(state, &resolver, &target_template) else {
+        return false;
+    };
+    let [row] = rows.as_slice() else {
+        return false;
+    };
+    if !state
+        .computed_geometry
+        .contains_key(&row.generated_element_id)
+    {
+        return false;
+    }
+    let producer = row.generated_element_id.clone();
+    state
+        .scoped_generated_expected_counts
+        .retained
+        .entry(scope)
+        .or_default()
+        .push(RetainedSourceEvent {
+            consumer: element.clone(),
+            consumer_template: template.into(),
+            target_template,
+            producer,
+            source_order,
+            frame: frame.clone(),
+            path: path.to_vec(),
+        });
+    true
+}
+
+fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: bool) {
+    let Some(events) = state
+        .scoped_generated_expected_counts
+        .retained
+        .remove(scope)
+    else {
+        return;
+    };
+    for mut event in events {
+        let receipt = state
+            .scoped_generated_expected_counts
+            .receipt(scope, &event.target_template);
+        if receipt == ScopedCountReceipt::Pending && !terminal {
+            state
+                .scoped_generated_expected_counts
+                .retained
+                .entry(scope.into())
+                .or_default()
+                .push(event);
+            continue;
+        }
+        let Some(id) = element_id(&event.consumer) else {
+            continue;
+        };
+        let resolver = RetainedSourceResolver(&event.frame);
+        let unique = receipt == ScopedCountReceipt::Complete(1)
+            && generated_ordinal_rows(state, &resolver, &event.target_template).is_ok_and(|rows| {
+                rows.len() == 1
+                    && rows[0].generated_element_id == event.producer
+                    && rows[0].occurrence_path.len() <= event.path.len()
+            });
+        let _reads = state.actual_reads.enter("element", &id);
+        if unique {
+            if let Err(error) =
+                super::line_geometry_input::materialize_geometry_input_targets_for_runtime(
+                    state,
+                    &mut event.consumer,
+                    &event.consumer_template,
+                    &id,
+                    Some(&resolver),
+                    Some(event.source_order),
+                    Some(&event.frame),
+                )
+            {
+                state.errors.push(super::geometry_error(
+                    &event.consumer,
+                    format!(
+                        "{} の geometry collection index を評価できません。({error})",
+                        element_name(&event.consumer)
+                    ),
+                ));
+                continue;
+            }
+            if let Some(index) = state.elements_by_id.get(&id).copied() {
+                state.elements[index] = event.consumer.clone();
+            }
+            super::evaluate_element_by_type(
+                id,
+                event.consumer,
+                (HashMap::new(), HashMap::new()),
+                &mut HashMap::new(),
+                super::ConditionalGroupContext {
+                    lookup_id: &event.consumer_template,
+                    by_element_id: &HashMap::new(),
+                    scalar_binding_resolver: None,
+                    source_order: Some(event.source_order as usize),
+                    geometry_element_ids: Some(&event.frame),
+                },
+                super::TextTemplateContext {
+                    lookup_id: &event.consumer_template,
+                    by_element_id: &HashMap::new(),
+                    scalar_binding_resolver: None,
+                    iteration_number: None,
+                },
+                state,
+            );
+        } else {
+            state.errors.push(super::geometry_error(&event.consumer, format!("{} の geometry collection index を評価できません。(evaluation-collection-index-unavailable)", element_name(&event.consumer))));
+        }
+    }
+}
+
+pub(crate) fn fail_remaining_retained_sources(state: &mut EvaluationState) {
+    let scopes = state
+        .scoped_generated_expected_counts
+        .retained
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    for scope in scopes {
+        release_retained_sources(state, &scope, true);
+    }
+}
+pub(crate) fn record_scoped_generated_loop<I: IntoIterator<Item = String>>(
     state: &mut EvaluationState,
     template: &str,
     runtime: &str,
     frame: &HashMap<String, String>,
     path: &[ForGroupGeneratedOccurrenceStep],
     count: ScopedCountReceipt,
-    owned_templates: Vec<String>,
+    owned_templates: impl FnOnce() -> I,
 ) {
     let Ok(Some((owner, row))) = scope_owner(state, template, |id| frame.get(id).cloned()) else {
         return;
@@ -328,14 +553,15 @@ pub(crate) fn record_scoped_generated_loop(
         None
     };
     state.scoped_generated_expected_counts.record(
-        runtime_owner,
+        runtime_owner.clone(),
         template,
         runtime.to_owned(),
         parent_loop,
         count,
-        owned_templates,
+        owned_templates(),
         parent_frame,
     );
+    release_retained_sources(state, &runtime_owner, false);
 }
 
 #[cfg(test)]

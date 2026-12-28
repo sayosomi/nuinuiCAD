@@ -231,6 +231,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                 )
             },
         );
+        let owned_template_ids_vec =
+            for_group_owned_template_ids(self.original_elements, &template_for_group_id);
         if let Some(runtime) = element_id(instance_for_group) {
             super::generated_ordinal_rows::record_scoped_generated_loop(
                 state,
@@ -239,7 +241,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 ancestor_element_id_map,
                 ancestor_occurrence_path,
                 super::generated_ordinal_rows::ScopedCountReceipt::Complete(iteration_values.len()),
-                for_group_owned_template_ids(self.original_elements, &template_for_group_id),
+                || owned_template_ids_vec.iter().cloned(),
             );
         }
         record_for_group_expected_occurrences(
@@ -248,10 +250,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             iteration_values.len(),
             state,
         );
-        let owned_template_ids: HashSet<ElementId> =
-            for_group_owned_template_ids(self.original_elements, &template_for_group_id)
-                .into_iter()
-                .collect();
+        let owned_template_ids: HashSet<ElementId> = owned_template_ids_vec.into_iter().collect();
         let loop_id = element_id(instance_for_group);
         let instance_is_visible = loop_id
             .as_ref()
@@ -772,7 +771,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     ancestor_element_id_map,
                     occurrence_path,
                     super::generated_ordinal_rows::ScopedCountReceipt::Complete(0),
-                    for_group_owned_template_ids(self.original_elements, &template_id),
+                    || for_group_owned_template_ids(self.original_elements, &template_id),
                 );
             }
             self.condition_inactive_ids.insert(generated_id.clone());
@@ -897,7 +896,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                             ancestor_element_id_map,
                             occurrence_path,
                             super::generated_ordinal_rows::ScopedCountReceipt::Failed,
-                            for_group_owned_template_ids(self.original_elements, &template_id),
+                            || for_group_owned_template_ids(self.original_elements, &template_id),
                         );
                     }
                     return;
@@ -955,7 +954,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         ancestor_element_id_map,
                         occurrence_path,
                         receipt,
-                        for_group_owned_template_ids(self.original_elements, &template_id),
+                        || for_group_owned_template_ids(self.original_elements, &template_id),
                     );
                     return;
                 }
@@ -1032,6 +1031,19 @@ impl<'a> GenericForGroupRuntime<'a> {
         }
 
         if let Some(resolver) = active_resolver {
+            if !self.entries_by_element_id.contains_key(&template_id)
+                && !self.text_templates_by_element_id.contains_key(&template_id)
+                && super::generated_ordinal_rows::retain_pending_source_leaf(
+                    state,
+                    &generated_element,
+                    &template_id,
+                    condition_source_order.map(|order| order as f64),
+                    ancestor_element_id_map,
+                    occurrence_path,
+                )
+            {
+                return;
+            }
             if let Err(error) = materialize_geometry_input_targets_for_runtime(
                 state,
                 &mut generated_element,

@@ -310,7 +310,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 super::generated_ordinal_rows::ScopedCountReceipt::Complete(
                     prepared_iterations.iteration_values.len(),
                 ),
-                for_group_owned_template_ids(self.original_elements, &template_for_group_id),
+                || owned_template_ids_vec.iter().cloned(),
             );
         }
         record_for_group_expected_occurrences(
@@ -735,7 +735,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     ancestor_element_id_map,
                     current_occurrence_path,
                     super::generated_ordinal_rows::ScopedCountReceipt::Complete(0),
-                    for_group_owned_template_ids(self.original_elements, &template_id),
+                    || for_group_owned_template_ids(self.original_elements, &template_id),
                 );
             }
             self.condition_inactive_ids.insert(generated_id.clone());
@@ -838,7 +838,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                             ancestor_element_id_map,
                             current_occurrence_path,
                             super::generated_ordinal_rows::ScopedCountReceipt::Failed,
-                            for_group_owned_template_ids(self.original_elements, &template_id),
+                            || for_group_owned_template_ids(self.original_elements, &template_id),
                         );
                     }
                     return Ok(ForGroupExecutionRunOutcome::Completed);
@@ -874,6 +874,21 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         let local_variables = iteration_local_variables(&iteration_variables);
 
+        if !self.entries_by_element_id.contains_key(&template_id)
+            && !self.text_templates_by_element_id.contains_key(&template_id)
+            && super::generated_ordinal_rows::retain_pending_source_leaf(
+                state,
+                &generated_element,
+                &template_id,
+                resolver
+                    .source_order_for_element(&template_id)
+                    .map(|order| order as f64),
+                ancestor_element_id_map,
+                current_occurrence_path,
+            )
+        {
+            return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
         if let Err(error) = materialize_geometry_input_targets_for_runtime(
             state,
             &mut generated_element,
@@ -948,7 +963,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         ancestor_element_id_map,
                         current_occurrence_path,
                         receipt,
-                        for_group_owned_template_ids(self.original_elements, &template_id),
+                        || for_group_owned_template_ids(self.original_elements, &template_id),
                     );
                     return Ok(ForGroupExecutionRunOutcome::Completed);
                 }

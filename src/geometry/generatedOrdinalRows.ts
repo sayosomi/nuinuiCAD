@@ -161,3 +161,49 @@ export const hasUniqueGeneratedOrdinal=(
     :globalCounts?.get(template)??roster.rows.length;
   return count===1&&roster.rows.length===1;
 };
+
+/** A pending read retains the actual earlier occurrence, not a guessed
+ * ordinal. Its consumer's original scheduling frame owns the continuation. */
+export type ScopedOrdinalWait = { scope:ElementId; template:ElementId; producer:ElementId };
+export const pendingScopedOrdinal=(
+  roster:NonNullable<ReturnType<typeof generatedOrdinalRoster>>, template:ElementId,
+  counts:ScopedGeneratedExpectedCounts, hasProducer:(id:ElementId)=>boolean
+):ScopedOrdinalWait|undefined=>{
+  if(roster.scope.kind!=="generated-module"||roster.rows.length!==1||
+    counts.receipt(roster.scope.runtimeOwner,template).kind!=="pending")return undefined;
+  const producer=roster.rows[0]!.generatedElementId;
+  if(!hasProducer(producer))return undefined;
+  return {scope:roster.scope.runtimeOwner,template,producer};
+};
+
+type RetainedEvent={wait:ScopedOrdinalWait;run:(receipt:ScopedCountReceipt)=>void};
+/** Admission and retirement are scheduler-owned, keyed by exact consumer.
+ * Only actual count receipts wake a pending event; quiescence fails the rest. */
+export class RetainedScopedOrdinalEvents {
+  private readonly byScope=new Map<ElementId,Map<ElementId,RetainedEvent>>();
+  has(scope:ElementId,consumer:ElementId):boolean{return this.byScope.get(scope)?.has(consumer)===true;}
+  retain(consumer:ElementId, event:RetainedEvent):void{
+    const list=this.byScope.get(event.wait.scope)??new Map<ElementId,RetainedEvent>();
+    if(list.has(consumer))throw Error("Duplicate retained generated consumer");
+    list.set(consumer,event);
+    this.byScope.set(event.wait.scope,list);
+  }
+  settle(scope:ElementId,counts:ScopedGeneratedExpectedCounts):void{
+    const list=this.byScope.get(scope);
+    if(!list)return;
+    for(const [consumer,event] of list){
+      const receipt=counts.receipt(scope,event.wait.template);
+      if(receipt.kind==="pending")continue;
+      list.delete(consumer);
+      event.run(receipt);
+    }
+    if(!list.size)this.byScope.delete(scope);
+  }
+  failRemaining():void{
+    for(const list of this.byScope.values())for(const [id,event] of list){
+      list.delete(id);
+      event.run({kind:"failed"});
+    }
+    this.byScope.clear();
+  }
+}

@@ -1,4 +1,4 @@
-import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal,PublishedGeneratedModuleOwners,ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
+import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal,pendingScopedOrdinal,PublishedGeneratedModuleOwners,RetainedScopedOrdinalEvents,ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
 import { createGeneratedReadAvailability } from "./generatedReadAvailability";
 import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
@@ -422,6 +422,8 @@ export const evaluateElements = (
   }
   const forGroupExpectedOccurrenceCountByTemplateId = new Map<ElementId, number>();
   const scopedGeneratedExpectedCounts = new ScopedGeneratedExpectedCounts();
+  const retainedScopedOrdinalEvents = new RetainedScopedOrdinalEvents();
+  const pendingScopedOrdinalConsumers = new Set<ElementId>();
 
   // Built whenever a scalarProgram is present, independent of whether any
   // property bindings exist - computedScalarBindings is Task 21's own
@@ -2985,6 +2987,7 @@ export const evaluateElements = (
     scopedGeneratedExpectedCounts.record(scope.runtimeOwner,template.id,runtime.id,parentLoop,count,
       (ownedTemplates??forGroupOwnedTemplateElements(elements,template.id)).map(row=>row.id),
       parentRuntime!==undefined&&parentStep?{runtimeLoop:parentRuntime,ordinal:parentStep.iterationIndex}:undefined);
+    retainedScopedOrdinalEvents.settle(scope.runtimeOwner,scopedGeneratedExpectedCounts);
   };
 
   const deferredCarryOwners=new Set<ElementId>();
@@ -4803,6 +4806,7 @@ export const evaluateElements = (
     const textTemplateForElement = textTemplateEntriesByElementId?.get((sourceElement ?? element).id);
 
     const geometryInputTargetsForElement = options.geometryInputTargetsByElementId?.get((sourceElement ?? element).id);
+    const finishDrawable=()=>{
     let materializedGeometryInputTargets: ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]> | undefined;
     if (geometryInputTargetsForElement) {
       const geometrySourceOrder = options.scalarExecutionPositionByElementId?.get(element.id) ??
@@ -4889,8 +4893,47 @@ export const evaluateElements = (
       const geometry = computedGeometry.get(elementToEvaluate.id);
       if (geometry) baseTransformationGeometry.set(elementToEvaluate.id, structuredClone(geometry));
     }
+    };
+    // Retain the prepared immutable source leaf before it enters geometry
+    // target materialization. All authored numeric/property work has run once.
+    // This initial route requires one direct source target and no further
+    // scalar/collection/binder consumers in the remaining construction.
+    const candidate=geometryInputTargetsForElement?.get("source");
+    if(elementToEvaluate.type==="materializedPoint"&&geometryInputTargetsForElement?.size===1&&candidate&&
+      !Array.isArray(candidate)&&"kind" in candidate&&candidate.kind==="forGroupOccurrence"&&candidate.index===null&&
+      !textTemplateForElement&&ancestorOccurrencePath.length){
+      const order=options.scalarExecutionPositionByElementId?.get(element.id)??options.sourceExecutionPositionByElementId?.get(element.id)??sourceOrder;
+      const roster=generatedOrdinalRoster(candidate.templateElementId,forGroupGeneratedRows,elementsById,ancestorElementIdMap);
+      const wait=roster&&candidate.targetSourceOrder<order&&pendingScopedOrdinal(roster,candidate.templateElementId,scopedGeneratedExpectedCounts,id=>computedGeometry.has(id));
+      if(wait){
+        pendingScopedOrdinalConsumers.add(element.id);
+        retainedScopedOrdinalEvents.retain(element.id,{wait,run:receipt=>{
+          const previous=activeForGroupElementIdMap;
+          const restore=generatedReadAvailability?.enter("element",element.id);
+          const owner=actualReads?.owner;
+          if(actualReads)actualReads.owner=`element:${element.id}`;
+          activeForGroupElementIdMap=ancestorElementIdMap;
+          try{
+            const current=generatedOrdinalRoster(candidate.templateElementId,forGroupGeneratedRows,elementsById,ancestorElementIdMap);
+            if(receipt.kind==="complete"&&receipt.count===1&&current?.rows.length===1&&current.rows[0]?.generatedElementId===wait.producer){
+              finishDrawable();
+            }else errors.push(geometryError(element,`${element.name} の geometry collection index を評価できません。(evaluation-collection-index-unavailable)`));
+          }finally{
+            activeForGroupElementIdMap=previous;
+            if(actualReads)actualReads.owner=owner;
+            restore?.();
+            pendingScopedOrdinalConsumers.delete(element.id);
+            if(errors.some(error=>error.elementId===element.id))failedElementIds.add(element.id);
+            completedElementIds.add(element.id);
+            captureReadyModuleInstanceBases();
+          }
+        }});
+        return;
+      }
+    }
+    finishDrawable();
     } finally {
-      if (!deferredCarryOwners.delete(element.id)) {
+      if (!deferredCarryOwners.delete(element.id)&&!pendingScopedOrdinalConsumers.has(element.id)) {
         if (errors.some((error) => error.elementId === element.id)) failedElementIds.add(element.id);
         completedElementIds.add(element.id);
         captureReadyModuleInstanceBases();
@@ -6203,6 +6246,7 @@ export const evaluateElements = (
     evaluateReadyTransformationRecipes();
   }
 
+  retainedScopedOrdinalEvents.failRemaining();
   evaluateGeometryValuesThrough(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, conditionalBranchSelections);
   evaluateReadyTransformationRecipes();
   captureReadyModuleInstanceBases();

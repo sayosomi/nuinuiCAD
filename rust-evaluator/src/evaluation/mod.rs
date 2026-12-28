@@ -7254,6 +7254,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         );
         run_ready_transformation_recipes!();
     }
+    generated_ordinal_rows::fail_remaining_retained_sources(&mut state);
     run_ready_transformation_recipes!();
     let computed_geometry_values_before_terminal_release = state
         .computed_geometry_values
