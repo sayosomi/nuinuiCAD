@@ -11226,7 +11226,7 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
       expect(request).toMatchObject({documentVersion:doc.version,graphRevision:graph.graphRevision,
         sourceRevision:graph.sourceRevision,sourceTarget:{kind:"container-declaration",containerKind:kind,name,documentId:graph.rootDocumentId}});
       if(request.sourceTarget?.kind!=="container-declaration")throw Error("Container target not transported");
-      expect(request.runtimeProjection).toBeUndefined();
+      expect("runtimeProjection" in request ? request.runtimeProjection : undefined).toBeUndefined();
       const decoded=decodeContainerReveal(request.sourceTarget,request.containerProjection);
       if(!decoded)throw Error("Exact typed graph projection not decoded");
       const frames=resolveContainerMembershipFrames(decoded,compiled.document!.elements,evaluation);
