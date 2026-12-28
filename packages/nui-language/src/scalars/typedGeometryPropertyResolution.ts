@@ -15,7 +15,7 @@ import { isContainerElementType } from "../model/containers";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import type { CadElement, ElementId } from "../types/geometry";
-import { matchesAuthoredIndexedGeometryProperty, projectAuthoredIndexedGeometryProperty, type ScalarExpressionAst } from "./expressionAst";
+import { matchesAuthoredIndexedGeometryProperty, projectAuthoredIndexedGeometryProperty, scalarExpressionChildren, type ScalarExpressionAst } from "./expressionAst";
 import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
 import type { ScalarExpressionResolvedGeometryProperty } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
@@ -160,13 +160,19 @@ export const resolveGeometryPropertyMetadata = (
   const nameContext = context?.nameContext ?? createElementNameContext([...elements]);
   const localBinders = new Set<string>();
   const visit = (input: ScalarExpressionAst): void => {
+    // A builtin owns its outer geometry operand, not the numeric index
+    // expression inside it. Visit the canonical authored index children
+    // once even when the outer receiver is handled by another resolver.
+    if(input.kind==="referenceAccess"||input.kind==="geometryProperty"){
+      scalarExpressionChildren(input).filter(child=>input.kind!=="referenceAccess"||child!==input.receiver).forEach(visit);
+      if(context?.skipPropertySpanStarts?.has(input.span.start))return;
+    }
     let node = input;
     let authoredElement: CadElement | undefined;
     let authoredStyleType: ReturnType<typeof styleReadPropertyType> = null;
     const indexed = input.kind === "referenceAccess" ? projectAuthoredIndexedGeometryProperty(input)
       : input.kind === "geometryProperty" && input.authoredIndexed ? input : null;
     if (indexed) {
-      if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
       const proof = context?.additionalGeometryPropertyResolver?.({ node: indexed });
       if ((proof?.kind === "geometryCollectionIndex" || proof?.kind === "forGroupOccurrence") &&
           matchesAuthoredIndexedGeometryProperty(indexed, proof)) {
@@ -176,11 +182,9 @@ export const resolveGeometryPropertyMetadata = (
         issues.push({ span: indexed.propertySpan, message: "数値ジオメトリ属性と受け手が一致しません。",
           cause: "authored-geometry-reference" });
       }
-      if (indexed.occurrenceIndex) visit(indexed.occurrenceIndex);
       return;
     }
     if (input.kind === "referenceAccess") {
-      if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
       const { receiver, postfix } = input;
       const leading = postfix[0];
       const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
@@ -337,11 +341,9 @@ export const resolveGeometryPropertyMetadata = (
     }
 
     if (node.kind === "geometryProperty") {
-      if (context?.skipPropertySpanStarts?.has(node.span.start)) return;
       const additional = authoredElement ? null : context?.additionalGeometryPropertyResolver?.({ node });
       if (additional) {
         geometryPropertyReferences.set(node.span.start, additional);
-        if (node.occurrenceIndex) visit(node.occurrenceIndex);
         return;
       }
       if (!authoredElement && context?.additionalScalarPropertyResolver?.({ node })) {
@@ -447,10 +449,6 @@ export const resolveGeometryPropertyMetadata = (
       });
       return;
     }
-    if (node.kind === "unary") { visit(node.operand); return; }
-    if (node.kind === "binary") { visit(node.left); visit(node.right); return; }
-    if (node.kind === "group") { visit(node.expression); return; }
-    if (node.kind === "valueIf") { visit(node.condition); visit(node.thenBranch); if (node.elseBranch) visit(node.elseBranch); return; }
     if (node.kind === "valueMatch") {
       visit(node.scrutinee);
       for (const arm of node.arms) {
@@ -461,9 +459,7 @@ export const resolveGeometryPropertyMetadata = (
       }
       return;
     }
-    if (node.kind === "call") {
-      node.args.forEach((argument) => visit(argument.expression));
-    }
+    scalarExpressionChildren(node).forEach(visit);
   };
   visit(expression);
   return { geometryPropertyReferences, issues };
