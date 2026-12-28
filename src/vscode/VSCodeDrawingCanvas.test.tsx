@@ -869,6 +869,45 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(mocks.retainedErrorGeometry).toEqual([expect.objectContaining({ name: "bad", length: 100 })]);
   });
 
+  it("#3295 never lends generated Reveal tokens across a store update before matching Canvas publication",()=>{
+    const source=["nui 1","layer Guide","for i in range(min:0,max:1,step:1) {",
+      "point P in Guide=coordinate(x:10+i*20,y:30)","}"].join("\n");
+    act(()=>useCadDocumentStore.getState().replaceTextDocument(source,{currentFilePath:null,dirtySinceSave:false}));
+    const state=useCadDocumentStore.getState();
+    const evaluation=evaluateElements(state.elements,buildEvaluationOptions({
+      compiledDocument:effectiveCompiledDocument(state),evaluationLimitIndex:undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const handle=createRef<VSCodeDrawingCanvasHandle>();
+    render(<VSCodeDrawingCanvas ref={handle} evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation,state.compiledDocumentRevision,{status:"ready"})}
+      canvasFocusRef={createRef<HTMLDivElement>()} postCanonicalSourceText={vi.fn()} currentReferencePickAuthorityFor={()=>null}/>);
+    const frame=()=>handle.current?.generatedRevealPresentationFor?.(evaluation);
+    expect(frame()?.index.size).toBe(2);
+    expect(frame()?.eligibility.size).toBe(2);
+    act(()=>{
+      useCadUiStore.setState({showCanvasPoints:false});
+      expect(frame()).toBeNull();
+    });
+    expect(frame()?.index.size).toBe(2);
+    expect(frame()?.eligibility.size).toBe(0);
+    act(()=>useCadUiStore.setState({showCanvasPoints:true}));
+    expect(frame()?.eligibility.size).toBe(2);
+    const layer=mocks.hostAdapter?.canvasLayerPresentation?.layers.find(row=>row.name==="Guide");
+    expect(layer).toBeDefined();
+    act(()=>{
+      useCadUiStore.setState({hiddenCanvasLayerIds:new Set([layer!.id])});
+      expect(frame()).toBeNull();
+    });
+    expect(frame()?.index.size).toBe(2);
+    expect(frame()?.eligibility.size).toBe(0);
+    act(()=>{
+      useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layer!.id,{rowId:layer!.id,sourceVisible:true,visible:false}]])});
+      expect(frame()).toBeNull();
+    });
+    expect(frame()?.index.size).toBe(2);
+  });
+
   it("pins image URL authority with last-good geometry during source errors", () => {
     const source = 'nui 1\nimage Ref = image(source: "a.png", origin: (0, 0))';
     useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
