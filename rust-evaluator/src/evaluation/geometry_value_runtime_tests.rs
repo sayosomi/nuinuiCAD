@@ -44,6 +44,50 @@ fn side_choice(value: &str) -> Value {
 }
 
 #[test]
+fn issue3312_ordinary_selector_metadata_is_exact_and_excludes_legacy_and_frame_values() {
+    use super::geometry_value_runtime::{
+        ordinary_geometry_value_collection_selector_bindings, ordinary_geometry_value_source_order,
+    };
+    let reference = |id: &str, r#type| json!({"kind":"reference", "span":{"start":0,"end":1}, "nameSpan":{"start":0,"end":1}, "name":id, "bindingId":id, "type":{"kind":r#type}});
+    let target = json!({"kind":"geometryValue", "occurrence":{"sourceStatementId":"member","instancePath":[]},"geometryType":"point"});
+    let leaf = json!({"kind":"leaf","targets":[target]});
+    let entry = json!({"sourceStatementId":"selected", "sourceStatementIndex":1, "declaredInterfaceType":"point",
+        "occurrence":{"sourceStatementId":"selected","instancePath":[]}, "sourceExecutionPosition":2.5, "executionPosition":7,
+        "construction":{"kind":"offsetPoint","from":{"kind":"target","target":{"kind":"geometryInputTarget","geometryType":"point","target":{"kind":"collectionIndex","collectionValueId":"C","collectionLength":null,"targetSourceOrder":2.5,
+            "index":reference("index","number"),"members":[],"value":{"kind":"if","condition":reference("flag","boolean"),"sourceOrder":2.5,"thenBranch":leaf,"elseBranch":leaf}}}},
+            "dx":reference("ordinary-offset","number"),"dy":number(1.0)}});
+    let decode = |entry: Value| {
+        decode_geometry_value_program(Some(&json!([entry])))
+            .unwrap()
+            .pop()
+            .unwrap()
+    };
+    let program = decode(entry.clone());
+    assert_eq!(ordinary_geometry_value_source_order(&program), Some(2));
+    assert_eq!(
+        ordinary_geometry_value_collection_selector_bindings(&program, &HashMap::new()),
+        HashSet::from(["index".to_owned(), "flag".to_owned()])
+    );
+    let mut legacy = entry.clone();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("sourceExecutionPosition");
+    let mut lazy = entry.clone();
+    lazy["lazy"] = json!(true);
+    let mut framed = entry;
+    framed["frameOwnerIds"] = json!(["frame"]);
+    for rejected in [legacy, lazy, framed] {
+        let program = decode(rejected);
+        assert_eq!(ordinary_geometry_value_source_order(&program), None);
+        assert!(
+            ordinary_geometry_value_collection_selector_bindings(&program, &HashMap::new())
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn incompatible_geometry_value_constructions_emit_occurrence_owned_errors() {
     let coordinate_occurrence = json!({
         "sourceStatementId": "value:point",

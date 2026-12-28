@@ -2598,8 +2598,20 @@ impl ConditionalDependencyGraph {
         binding_orders: &HashMap<String, usize>,
         element_orders: &HashMap<String, usize>,
         linear_bindings: &HashSet<String>,
+        geometry_value_orders: &HashMap<String, usize>,
+        geometry_value_selector_bindings: &HashMap<String, HashSet<String>>,
     ) -> HashSet<String> {
         let mut prerequisites = HashMap::<&str, Vec<&str>>::new();
+        // The source clock of an eager immutable value may be later than a
+        // legitimate forward reader. Propagate the earliest ordinary reader
+        // clock through exact active value-to-value dependencies. Only typed
+        // collection-selector bindings can seed the early binding closure.
+        let mut value_orders = if geometry_value_selector_bindings.is_empty() {
+            HashMap::new()
+        } else {
+            geometry_value_orders.clone()
+        };
+        let mut value_dependencies = HashMap::<String, Vec<String>>::new();
         for edge in &self.edges {
             #[cfg(test)]
             EARLY_PROJECTION_EDGE_VISITS.with(|count| count.set(count.get() + 1));
@@ -2612,19 +2624,81 @@ impl ConditionalDependencyGraph {
                     .or_default()
                     .push(&edge.to.id);
             }
+            if !value_orders.is_empty()
+                && edge.to.kind == "geometry-value"
+                && edge.module_completion.is_none()
+                && edge_is_active(edge, branch_selections)
+            {
+                let target_key = endpoint_key(&edge.to);
+                if let Some(target_order) = value_orders.get_mut(&target_key) {
+                    if edge.from.kind == "geometry-value" {
+                        let source_key = endpoint_key(&edge.from);
+                        if geometry_value_orders.contains_key(&source_key) {
+                            value_dependencies
+                                .entry(source_key)
+                                .or_default()
+                                .push(target_key);
+                        }
+                    } else {
+                        let reader_order = match edge.from.kind.as_str() {
+                            "element" => element_orders.get(&edge.from.id),
+                            "binding" if linear_bindings.contains(&edge.from.id) => {
+                                binding_orders.get(&edge.from.id)
+                            }
+                            _ => None,
+                        };
+                        if let Some(reader_order) = reader_order {
+                            *target_order = (*target_order).min(*reader_order);
+                        }
+                    }
+                }
+            }
+        }
+        // One minimum-clock traversal; a node is finalized only once, even
+        // when many readers or alias paths converge (or a cycle is present).
+        let mut pending_values = std::collections::BinaryHeap::from(
+            value_orders
+                .iter()
+                .map(|(key, order)| std::cmp::Reverse((*order, key.clone())))
+                .collect::<Vec<_>>(),
+        );
+        let mut finalized_values = HashSet::new();
+        while let Some(std::cmp::Reverse((order, key))) = pending_values.pop() {
+            if !finalized_values.insert(key.clone()) {
+                continue;
+            }
+            for target in value_dependencies.get(&key).into_iter().flatten() {
+                if let Some(target_order) = value_orders.get_mut(target) {
+                    if order < *target_order {
+                        *target_order = order;
+                        pending_values.push(std::cmp::Reverse((order, target.clone())));
+                    }
+                }
+            }
         }
         let mut early = HashSet::new();
         for edge in &self.edges {
             #[cfg(test)]
             EARLY_PROJECTION_EDGE_VISITS.with(|count| count.set(count.get() + 1));
             let recipe = edge.from.kind == "transformation-recipe";
-            if (!recipe && edge.from.kind != "element")
-                || edge.to.kind != "binding"
-                || !edge_is_active(edge, branch_selections)
-            {
+            if edge.to.kind != "binding" || !edge_is_active(edge, branch_selections) {
                 continue;
             }
-            let consumer_order = element_orders.get(&edge.from.id);
+            let consumer_order = match edge.from.kind.as_str() {
+                "element" => element_orders.get(&edge.from.id),
+                "geometry-value" => {
+                    let key = endpoint_key(&edge.from);
+                    if !geometry_value_selector_bindings
+                        .get(&key)
+                        .is_some_and(|ids| ids.contains(&edge.to.id))
+                    {
+                        continue;
+                    }
+                    value_orders.get(&key)
+                }
+                _ if recipe => None,
+                _ => continue,
+            };
             if !recipe && consumer_order.is_none() {
                 continue;
             }
@@ -6066,6 +6140,113 @@ mod tests {
         assert_eq!(
             candidates[0].prerequisite_endpoint_ids,
             vec!["binding:flag"]
+        );
+    }
+
+    #[test]
+    fn issue3312_early_selection_uses_actual_eager_reader_clock_and_active_binding_closure() {
+        let value = |name| endpoint("geometry-value", name, name);
+        let binding = |name| endpoint("binding", name, name);
+        let mut guarded = required_edge(value("chosen"), binding("unused"));
+        guarded.requiredness = Some("conditional".to_owned());
+        guarded.activation = Some(ConditionalDependencyActivation {
+            guards: vec![ConditionalDependencyGuard {
+                controller_id: "choose".to_owned(),
+                branch: "else".to_owned(),
+                controller_kind: None,
+                static_selection: None,
+                controller_expression: None,
+                controller_binder_id: None,
+            }],
+        });
+        let mut temporal = required_edge(value("chosen"), binding("temporal"));
+        temporal.temporal_carry_demand = true;
+        let graph = ConditionalDependencyGraph::from_edges(vec![
+            required_edge(endpoint("element", "reader", "reader"), value("alias")),
+            required_edge(value("alias"), value("chosen")),
+            required_edge(value("chosen"), value("alias")), // clock traversal is cycle-safe
+            required_edge(value("chosen"), binding("index")),
+            required_edge(binding("index"), binding("prerequisite")),
+            required_edge(value("chosen"), binding("other-numeric-operand")),
+            required_edge(value("sibling"), binding("sibling-index")),
+            required_edge(value("lazy-or-frame"), binding("frame-index")),
+            guarded,
+            temporal,
+        ]);
+        let binding_orders = HashMap::from([
+            ("index".to_owned(), 2),
+            ("prerequisite".to_owned(), 1),
+            ("other-numeric-operand".to_owned(), 3),
+            ("unused".to_owned(), 4),
+            ("sibling-index".to_owned(), 2),
+            ("frame-index".to_owned(), 4),
+            ("temporal".to_owned(), 5),
+        ]);
+        let ordinary_values = HashMap::from([
+            ("geometry-value:chosen".to_owned(), 4),
+            ("geometry-value:alias".to_owned(), 5),
+            ("geometry-value:sibling".to_owned(), 6),
+        ]);
+        let selector_bindings = HashMap::from([
+            (
+                "geometry-value:chosen".to_owned(),
+                HashSet::from([
+                    "index".to_owned(),
+                    "unused".to_owned(),
+                    "temporal".to_owned(),
+                ]),
+            ),
+            (
+                "geometry-value:sibling".to_owned(),
+                HashSet::from(["sibling-index".to_owned()]),
+            ),
+            (
+                "geometry-value:lazy-or-frame".to_owned(),
+                HashSet::from(["frame-index".to_owned()]),
+            ),
+        ]);
+        let linear = binding_orders.keys().cloned().collect::<HashSet<_>>();
+        let elements = HashMap::from([("reader".to_owned(), 0)]);
+        let selected = HashMap::from([("choose".to_owned(), "then".to_owned())]);
+        assert_eq!(
+            graph.early_geometry_input_bindings(
+                &selected,
+                &binding_orders,
+                &elements,
+                &linear,
+                &ordinary_values,
+                &selector_bindings
+            ),
+            HashSet::from(["index".to_owned(), "prerequisite".to_owned()])
+        );
+        // Without the actual earlier reader, both index and its dependencies
+        // are authored prior to the eager value; they need no early admission.
+        assert!(graph
+            .early_geometry_input_bindings(
+                &selected,
+                &binding_orders,
+                &HashMap::new(),
+                &linear,
+                &ordinary_values,
+                &selector_bindings
+            )
+            .is_empty());
+        // The alternative selector is authorized only once its real guard is selected.
+        let selected = HashMap::from([("choose".to_owned(), "else".to_owned())]);
+        assert_eq!(
+            graph.early_geometry_input_bindings(
+                &selected,
+                &binding_orders,
+                &elements,
+                &linear,
+                &ordinary_values,
+                &selector_bindings
+            ),
+            HashSet::from([
+                "index".to_owned(),
+                "prerequisite".to_owned(),
+                "unused".to_owned()
+            ])
         );
     }
 

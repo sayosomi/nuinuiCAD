@@ -5155,6 +5155,25 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             linear_controller_source_order_by_binding_id.remove(&version.binding_id);
         }
     }
+    let ordinary_geometry_value_orders = geometry_value_program
+        .iter()
+        .filter_map(|entry| {
+            geometry_value_runtime::ordinary_geometry_value_source_order(entry)
+                .map(|order| (geometry_value_endpoint_id(&entry.occurrence), order))
+        })
+        .collect::<HashMap<_, _>>();
+    let ordinary_geometry_value_selector_bindings = geometry_value_program
+        .iter()
+        .filter_map(|entry| {
+            let bindings =
+                geometry_value_runtime::ordinary_geometry_value_collection_selector_bindings(
+                    entry,
+                    &state.geometry_collection_nodes,
+                );
+            (!bindings.is_empty())
+                .then(|| (geometry_value_endpoint_id(&entry.occurrence), bindings))
+        })
+        .collect::<HashMap<_, _>>();
     let project_early_binding_ids = |selections: &HashMap<String, String>| {
         let Some(versions) = binding_versions.as_ref() else {
             return HashSet::new();
@@ -5173,6 +5192,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &binding_source_order_by_id,
                     &versions.element_source_orders,
                     &linear_bindings,
+                    &ordinary_geometry_value_orders,
+                    &ordinary_geometry_value_selector_bindings,
                 )
             })
             .unwrap_or_default()
