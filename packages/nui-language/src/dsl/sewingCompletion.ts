@@ -6,7 +6,7 @@ import type { DslStatement } from "./dslTypes";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isAuthoredDslIdentifierChar } from "./dslTokens";
-import { bindSewingSource, sewingCallee } from "./sewingBindings";
+import { bindSewingSource, sewingCallee, sewingPublishedGeometry } from "./sewingBindings";
 import { acceptsAssemblyTarget, panelForPiece, sewingDocument, sewingLookupIndex, sewingRole } from "./sewingLanguage";
 import {
   sourceNamedScopePath,
@@ -313,10 +313,21 @@ export function sewingCompletion(
       if (pick && role !== "order") {
         // Ordinary drawables use Canvas. Immutable geometry is reachable
         // by name, with only its endpoints selectable for a point slot.
-        if (type && row.kind === "typedDeclaration") {
-          if (role === "point" && type !== "point") {
-            for (const endpoint of ["start", "end"]) add(name + "#" + endpoint, "point", "geometry");
-          } else if ((role === "point") === (type === "point")) add(name, type, "geometry");
+        const captured = (value: string, kind: string) => {
+          if (role === "point" && kind !== "point") {
+            for (const endpoint of ["start", "end"]) add(value + "#" + endpoint, "point", "geometry");
+          } else if ((role === "point") === (kind === "point")) add(value, kind, "geometry");
+        };
+        if (type && row.kind === "typedDeclaration") captured(name, type);
+        if (row.kind === "moduleInstance") {
+          const callee = sewingCallee(doc, d.statementId);
+          for (const entry of callee?.definition.exports ?? []) {
+            if (entry.kind !== "geometry") continue;
+            const slot = sewingPublishedGeometry(compiled, d.statementId, entry.name);
+            if (!slot || slot.drawable) continue;
+            saved ||= callee?.foreign ?? false;
+            captured(name + "." + entry.name, slot.exported.interfaceType);
+          }
         }
         continue;
       }

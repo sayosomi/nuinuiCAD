@@ -3,6 +3,7 @@ import {
   createNuiDiagnosticSourceProjection,
   geometryValueOccurrenceKey,
   sewingGeometryReference,
+  sewingPublishedGeometry,
   parseDslSourceReference,
   resolveSourceLexicalPath,
   resolveTransformationStageSelection,
@@ -152,19 +153,9 @@ export function sewingValues(doc: LastGoodDslDocument, result: EvaluationResult)
         if (instanceId || decl.statement.kind !== "moduleInstance") throw invalid();
         // A public operand may select a point or an earlier stage of a private
         // path. Resolve the exported value before applying caller projections.
-        const receiver = doc.moduleSemanticAnalysis?.instancesByStatementId.get(statementId);
-        if (!receiver || (doc.moduleRuntimeContext && !receiver.identity)) throw invalid();
-        const binding = doc.moduleGeometryRuntime?.resolvePublishedGeometryInput?.(
-          {
-            instanceStatementId: receiver.statementId,
-            instanceIdentity: receiver.identity,
-            exportName: member.name
-          },
-          []
-        );
-        if (!binding || binding.exported.sourceSlot?.conditionalPoint) throw invalid();
+        const binding = sewingPublishedGeometry(doc, statementId, member.name);
+        if (!binding) throw invalid();
         const { input, exported } = binding;
-        if (input.kind !== "drawable" && input.kind !== "geometryValue") throw invalid();
         const geometry =
           input.kind === "drawable"
             ? runtimeDrawableAtStage(result, input.elementId, input.stagePath)

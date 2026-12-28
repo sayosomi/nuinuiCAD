@@ -8,6 +8,7 @@ import {
   bindSewingSource,
   sewingCallee,
   sewingGeometryReference,
+  sewingPublishedGeometry,
   sewingReference,
   type SewingSource,
   type SewingBinding,
@@ -104,7 +105,12 @@ export type SewingPickOption = {
   geometry?: string[];
 };
 
-function resolvedDrawing(ns: SourceLexicalNamespaceIndex, index: number, text: string) {
+function resolvedDrawing(
+  compiled: CompiledDslDocument,
+  ns: SourceLexicalNamespaceIndex,
+  index: number,
+  text: string
+) {
   const ref = sewingGeometryReference(text);
   if (!ref) return;
   const found = resolveSourceLexicalPath(ns, index, ref.path, { authoredRolePath: true });
@@ -112,7 +118,17 @@ function resolvedDrawing(ns: SourceLexicalNamespaceIndex, index: number, text: s
   // A captured geometry value has no stroke of its own. In particular
   // the source path of from(...) may have changed since the capture.
   const row = found.declaration.statement;
-  if (row.kind === "typedDeclaration" || (row.kind === "moduleInstance" && row.calculationOnly)) return;
+  if (row.kind === "typedDeclaration") return;
+  if (row.kind === "moduleInstance") {
+    const member = ref.postfix?.[0];
+    if (
+      row.calculationOnly ||
+      member?.kind !== "member" ||
+      ns !== compiled.sourceLexicalNamespace ||
+      !sewingPublishedGeometry(compiled, found.declaration.statementId, member.name)?.drawable
+    )
+      return;
+  }
   return { id: found.declaration.statementId, suffix: text.slice(ref.pathRange.end) };
 }
 
@@ -135,7 +151,7 @@ function panelDrawingKeys(compiled: CompiledDslDocument, ns: SourceLexicalNamesp
           ?.targetStatementIndex
       : indices.get(panel.statementId);
     if (!owner || index === undefined) return [];
-    const ref = resolvedDrawing(owner, index, value);
+    const ref = resolvedDrawing(compiled, owner, index, value);
     if (!ref) return [];
     if (!instance) return [drawingKey(ref.id, ref.suffix)];
     return (
@@ -285,7 +301,7 @@ export function sewingPickSpellings(compiled: CompiledDslDocument, target: DslRe
   const ns = compiled.sourceLexicalNamespace;
   const members = new Map<string, string[]>();
   const identity = (text: string) => {
-    const ref = ns && resolvedDrawing(ns, target.sourceAnchor.statementIndex, text);
+    const ref = ns && resolvedDrawing(compiled, ns, target.sourceAnchor.statementIndex, text);
     return ref && drawingKey(ref.id, ref.suffix);
   };
   for (const { text, geometry } of options) {

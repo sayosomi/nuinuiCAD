@@ -267,6 +267,50 @@ describe("sewing reference pick authority", () => {
     60000
   );
 
+  it.each([
+    ["top: Drawing.guide", "Drawing.guide"],
+    ["tip: Drawing.guide#start", "Drawing.guide#start"],
+    ["reverse(Front.top", "Front.top"],
+    ["match: [(Front.tip", "Front.tip"],
+  ])(
+    "picks a saved Module's captured geometry by public name at %s",
+    async (field, name) => {
+      const saved = `nui 1
+export module Shape() {
+  arc Private = arc(center: (0,0), radius: 36, start: 0, end: 180)
+  const Guide:path = from(source:Private)
+  export { guide: Guide }
+}`;
+      const complete =
+        `nui 1
+import "./lib.nui" as lib
+instance Drawing = lib::Shape()
+` + pouch.slice(6).replace("top: Rim", "top: Drawing.guide").replace("tip: End", "tip: Drawing.guide#start");
+      const source = complete.replace(field, field.replace(name, "<?>"));
+      await setupNative(
+        source,
+        source.indexOf("<?>"),
+        "<?>",
+        async ({ doc, run, patches }) => {
+          mocks.showQuickPick.mockImplementation(async (items) => {
+            const labels = items.map((item: { label: string }) => item.label);
+            expect(labels.join(" ")).not.toMatch(/Private|Guide/);
+            return items.find((item: { label: string }) => item.label === name);
+          });
+          await run();
+          expect(doc.getText(), JSON.stringify(mocks.showErrorMessage.mock.calls)).toBe(complete);
+          expect(patches.map((p) => p.text)).toEqual([name]);
+        },
+        undefined,
+        undefined,
+        saved,
+        undefined,
+        { nativeTransition: true }
+      );
+    },
+    60000
+  );
+
   it("maps a public line to the right saved instance without exposing the hidden line", async () => {
     const source =
       imported +

@@ -32,7 +32,7 @@ export * from "./dsl/dslOutputPreviewRevealQuery";
 export { scanWholeGeometryMeasurement } from "./dsl/dslScalarGeometryCall";
 export * from "./dsl/dslReferencePickQuery";
 export * from "./dsl/sewingReferencePick";
-export { sewingGeometryReference } from "./dsl/sewingBindings";
+export { sewingGeometryReference, sewingPublishedGeometry } from "./dsl/sewingBindings";
 export { sewingArtworkTemplates } from "./dsl/sewingArtwork";
 export { structuredPickScope, structuredAuthoredPickScope } from "./dsl/moduleUnassignedReference";
 export { pureConstructionGraphDraftSlotsFor } from "./dsl/moduleUnassignedReference";
