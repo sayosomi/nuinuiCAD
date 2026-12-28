@@ -154,6 +154,8 @@ export type CanvasHostAdapter = {
   canvasModuleMaterialization?: CanvasModuleMaterialization;
   /** Shared layer projection for rendering, hit-testing, and ordinary selection. */
   canvasLayerPresentation?: CanvasLayerPresentation;
+  /** Exact Reveal presentation supplies a replacement frame, not selection authority. */
+  temporaryInstanceRevealFrameIds?:ReadonlySet<ElementId>;
   selectedElementId: ElementId | null;
   selectedElementIds: ElementId[];
   selectionAnchorElementId?: ElementId | null;

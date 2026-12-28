@@ -1,5 +1,5 @@
 import {
-  formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
+  nestedPublicCanvasMemberFor, formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
   sourceNamedScopePath, staticSourceOwnerForStatement, staticExampleTailDeclarationPath, exactAuthoredRuntimeSourceOccurrenceFor, createExactAuthoredRuntimeSourceOccurrenceLookup,
   type CompiledDslDocument, type DslStatement
 } from "@nuinuicad/nui-language";
@@ -532,6 +532,15 @@ export const canvasExampleTailPublicCopyLeaves = (
   compiled: CompiledDslDocument, geometry: ComputedGeometry | undefined, runtimeElementId: string
 ): readonly CanvasReferenceCopyLeaf[] => {
   if (geometry?.elementId !== runtimeElementId || (geometry.kind !== "point" && geometry.kind !== "line" && geometry.kind !== "offsetLine")) return [];
+  const nested = geometry.kind==="line" ? nestedPublicCanvasMemberFor(compiled,runtimeElementId) : null;
+  if (nested && compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles) {
+    const reference=sourceReferenceBaseForProvenMember(nested.receiver,nested.memberName,true);
+    if(!isCanonicalReferencePickReference(reference))return [];
+    const sourceText=referencePickAuthoredText(reference,undefined,true);
+    const presentation:ReferencePickCandidateOption={kind:"geometry",label:sourceText,reference};
+    return [{key:JSON.stringify([referencePickReferenceKey(reference),null]),optionKey:referencePickCandidateOptionKey(presentation),
+      kind:"geometry",presentation,reference,sourceText,moduleDefinitionScope:nested.moduleDefinitionScope}];
+  }
   const proof = resolveCanvasExampleTailPublicMember(compiled, runtimeElementId,
     geometry.kind === "offsetLine" ? "transformCopyPath" : "ordinary");
   if (!proof) return [];

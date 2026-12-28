@@ -1,0 +1,275 @@
+import {
+  containerMembershipDeclarationFor, createContainerDeclarationTemplatesLookup,generatedInstanceRevealDeclarationIds,
+  type CompiledDslDocument, type ContainerMembershipDeclaration,
+  type ContainerTemplateMembershipContext, type ContainerTemplateMembershipSelection,
+  type DslCanvasRevealContainerDeclarationTarget, type DrawableSourceMember, type SourceOwner, type ModuleOrigin
+} from "@nuinuicad/nui-language";
+import type { DuplicateSnapshotRuntimeSourceOwner } from "../commands/commandTypes";
+import type { VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
+
+/** Graph-owned membership is read-only Source navigation data. Unlike the
+ * ordinary selection projection, its declaration has no Canvas ElementId.
+ * Template ranks also contain enclosing forGroup templates, so they must
+ * survive the JSON bridge independently of the ordered drawable members. */
+type WireContext = Omit<ContainerTemplateMembershipContext, "selection"> & {
+  selection: Omit<ContainerTemplateMembershipContext["selection"], "templateRanks">;
+};
+
+export type ContainerRevealProjection = {
+  declaration: ContainerMembershipDeclaration;
+  contexts: readonly WireContext[];
+  /** The compiler's shared execution roster is transported once per request. */
+  templateRanks: readonly (readonly [string, number])[];
+};
+
+type MembershipSelectionCache = {
+  materialization: CompiledDslDocument["moduleMaterialization"];
+  statementMap: CompiledDslDocument["statementMap"];
+  namespace: CompiledDslDocument["sourceLexicalNamespace"];
+  context: CompiledDslDocument["moduleRuntimeContext"];
+  lookup: ReturnType<typeof createContainerDeclarationTemplatesLookup>;
+  selections: Map<string, ContainerTemplateMembershipSelection>;
+  published?: ContainerRevealMembershipAuthority;
+};
+const membershipByCompiled = new WeakMap<CompiledDslDocument, MembershipSelectionCache>();
+const membershipCacheFor = (compiled: CompiledDslDocument) => {
+  let cached = membershipByCompiled.get(compiled);
+  if (!cached || cached.materialization !== compiled.moduleMaterialization ||
+      cached.statementMap !== compiled.statementMap || cached.namespace !== compiled.sourceLexicalNamespace ||
+      cached.context !== compiled.moduleRuntimeContext) {
+    cached = { materialization: compiled.moduleMaterialization, statementMap: compiled.statementMap,
+      namespace: compiled.sourceLexicalNamespace, context: compiled.moduleRuntimeContext,
+      lookup: createContainerDeclarationTemplatesLookup(compiled), selections: new Map() };
+    membershipByCompiled.set(compiled, cached);
+  }
+  return cached;
+};
+const membershipFor = (cached: MembershipSelectionCache, declaration: ContainerMembershipDeclaration) => {
+  const key = JSON.stringify([declaration.documentId ?? null, declaration.kind, declaration.statementId, declaration.statementIndex]);
+  if (!cached.selections.has(key)) cached.selections.set(key, cached.lookup(declaration));
+  return cached.selections.get(key)!;
+};
+
+/** Independent canonical association in the graph publication. Full Source
+ * owners are already transported in sourceOwnership, so this receipt only
+ * records the declaration, exact ordered contexts/members and shared ranks. */
+type CanonicalMembershipContext = {
+  instancePath: readonly string[];
+  frameOwnerTemplateId?: string;
+  members: readonly { templateElementId: string; source: DrawableSourceMember }[];
+};
+export type ContainerRevealMembershipAuthority = {
+  rootDocumentId: string;
+  graphRevision: number;
+  rootSourceRevision: number;
+  templateRanks: readonly (readonly [string, number])[];
+  declarations: readonly { declaration: ContainerMembershipDeclaration; contexts: readonly CanonicalMembershipContext[] }[];
+};
+
+export const containerRevealMembershipAuthorityFor = (
+  compiled: CompiledDslDocument, rootDocumentId: string, graphRevision: number, rootSourceRevision: number
+): ContainerRevealMembershipAuthority | undefined => {
+  const documentId = compiled.moduleRuntimeContext?.rootDocumentId;
+  if (!documentId || documentId !== rootDocumentId ||
+      compiled.spans.sourceMap.sourceRevision !== rootSourceRevision) return undefined;
+  const generatedInstances=generatedInstanceRevealDeclarationIds(compiled);
+  const declarations = compiled.sourceLexicalNamespace?.allDeclarations.filter(row =>
+    row.kind === "geometrySet" || row.kind === "namespace" ||
+      row.kind==="moduleInstance"&&generatedInstances.has(row.statementId)) ?? [];
+  if (!declarations.length) return undefined;
+  const cached = membershipCacheFor(compiled);
+  if (cached.published?.rootDocumentId === rootDocumentId && cached.published.graphRevision === graphRevision &&
+      cached.published.rootSourceRevision === rootSourceRevision) return cached.published;
+  let ranks: ReadonlyMap<string, number> | undefined;
+  const plans: ContainerRevealMembershipAuthority["declarations"][number][] = [];
+  for (const declaration of declarations) {
+    if (declaration.kind !== "geometrySet" && declaration.kind !== "namespace" && declaration.kind !== "moduleInstance") continue;
+    const selection = membershipFor(cached, { kind: declaration.kind, statementId: declaration.statementId,
+      statementIndex: declaration.statementIndex, documentId });
+    if (selection.status !== "ready") continue;
+    const rank = selection.contexts[0]?.selection.templateRanks;
+    if (selection.contexts.some(context => context.selection.templateRanks !== rank) || (rank && ranks && rank !== ranks)) return undefined;
+    ranks ??= rank;
+    plans.push({ declaration: selection.declaration, contexts: selection.contexts.map(context => ({
+      instancePath: context.instancePath, ...(context.frameOwnerTemplateId ? { frameOwnerTemplateId: context.frameOwnerTemplateId } : {}),
+      members: context.selection.members.map(({templateElementId,source})=>({templateElementId,source}))
+    })) });
+  }
+  cached.published = { rootDocumentId, graphRevision, rootSourceRevision,
+    templateRanks: ranks ? [...ranks] : [], declarations: plans };
+  return cached.published;
+};
+
+export const projectContainerReveal = (
+  compiled: CompiledDslDocument, target: DslCanvasRevealContainerDeclarationTarget
+): ContainerRevealProjection | null => {
+  const selection = membershipFor(membershipCacheFor(compiled), containerMembershipDeclarationFor(target));
+  if (selection.status !== "ready") return null;
+  const ranks = selection.contexts[0]?.selection.templateRanks;
+  if (selection.contexts.some(context => context.selection.templateRanks !== ranks)) return null;
+  return {
+    declaration: selection.declaration,
+    templateRanks: ranks ? [...ranks] : [],
+    contexts: selection.contexts.map(context => ({
+      ...context,
+      selection: { status: "ready", members: context.selection.members }
+    }))
+  };
+};
+
+const nonEmptyString = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+type CurrentContainerRevealAuthority = Pick<VscodeMultiDocumentCanvasRuntimePresentation,
+  "rootDocumentId" | "graphRevision" | "rootSourceRevision" | "sourceOwnership" | "revealMaterialization" | "containerRevealMembership">;
+const samePath = (left: readonly string[] | undefined, right: readonly string[] | undefined) =>
+  left === undefined || right === undefined ? left === right :
+    left.length === right.length && left.every((part,index)=>part===right[index]);
+const sourceIdentityKey = (source: SourceOwner["source"] | DuplicateSnapshotRuntimeSourceOwner["source"]) =>
+  source ? [source.kind,source.documentId,source.kind==="root-current"?source.sourceRevision:source.savedSourceFingerprint] : null;
+const qualifiedIdentityKey = (identity: SourceOwner["sourceIdentity"] | DuplicateSnapshotRuntimeSourceOwner["sourceIdentity"] | null) =>
+  identity ? [identity.documentId,identity.localIdentity] : null;
+// Request rows cross a JSON boundary. Validate the nested optional provenance
+// before key comparison; malformed presence must not masquerade as absence.
+const wireObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const wireSourceIdentity = (value: unknown) => wireObject(value) &&
+  nonEmptyString(value.documentId) && (value.kind === "root-current"
+    ? Number.isSafeInteger(value.sourceRevision)
+    : value.kind === "dependency-saved" && nonEmptyString(value.savedSourceFingerprint));
+const wireQualifiedIdentity = (value: unknown) => wireObject(value) &&
+  nonEmptyString(value.documentId) && nonEmptyString(value.localIdentity);
+const wireLocation = (value: unknown) => wireObject(value) &&
+  wireSourceIdentity(value.source) && wireObject(value.range) &&
+  Number.isSafeInteger(value.range.from) && Number.isSafeInteger(value.range.to);
+const wireOptional = (value: unknown, valid: (value: unknown) => boolean) =>
+  value === undefined || valid(value);
+const wirePath = (value: unknown) => Array.isArray(value) && value.every(nonEmptyString);
+const wireProvenance = (value: Record<string, unknown>) =>
+  wireOptional(value.sourceDocumentId, nonEmptyString) &&
+  wireOptional(value.sourceIdentity, wireQualifiedIdentity) &&
+  wireOptional(value.source, wireSourceIdentity) &&
+  wireOptional(value.sourceLocation, wireLocation);
+const wireOrigin = (value: unknown) => wireObject(value) &&
+  wireProvenance(value) && wirePath(value.instancePath) &&
+  wireOptional(value.runtimeInstancePath, wirePath) &&
+  wireOptional(value.moduleDefinitionDocumentId, nonEmptyString) &&
+  wireOptional(value.moduleDefinitionIdentity, wireQualifiedIdentity) &&
+  wireOptional(value.callerModuleDefinitionDocumentId, value => value === null || nonEmptyString(value)) &&
+  wireOptional(value.callerModuleDefinitionIdentity, value => value === null || wireQualifiedIdentity(value));
+const wireOwner = (value: unknown) => wireObject(value) && wireProvenance(value) &&
+  wireObject(value.statement) && wireObject(value.statement.range) &&
+  Number.isSafeInteger(value.statement.statementIndex) && Number.isSafeInteger(value.statement.sourceRevision) &&
+  Number.isSafeInteger(value.statement.range.startLine) && Number.isSafeInteger(value.statement.range.endLine) &&
+  wireOptional(value.origin, wireOrigin);
+const ownerKey = (owner: SourceOwner | DuplicateSnapshotRuntimeSourceOwner) => [
+  owner.runtimeElementId, owner.kind, owner.sourceStatementId, owner.sourceStatementIndex,
+  owner.statement.statementIndex, owner.statement.sourceRevision, owner.statement.range.startLine, owner.statement.range.endLine,
+  owner.sourceDocumentId ?? null, qualifiedIdentityKey(owner.sourceIdentity),sourceIdentityKey(owner.source),
+  owner.sourceLocation ? [sourceIdentityKey(owner.sourceLocation.source),owner.sourceLocation.range.from,owner.sourceLocation.range.to] : null
+];
+const originKey = (origin: ModuleOrigin | undefined) => origin ? [
+  origin.kind, origin.sourceStatementId, origin.sourceStatementIndex, origin.moduleDefinitionStatementId,
+  origin.callerModuleDefinitionStatementId, origin.instancePath,origin.runtimeInstancePath ?? null,
+  origin.sourceDocumentId ?? null,qualifiedIdentityKey(origin.sourceIdentity),sourceIdentityKey(origin.source),
+  origin.sourceLocation ? [sourceIdentityKey(origin.sourceLocation.source),origin.sourceLocation.range.from,origin.sourceLocation.range.to] : null,
+  origin.moduleDefinitionDocumentId ?? null,qualifiedIdentityKey(origin.moduleDefinitionIdentity),
+  origin.callerModuleDefinitionDocumentId ?? null,qualifiedIdentityKey(origin.callerModuleDefinitionIdentity)
+] : null;
+const memberSourceKey = (source: DrawableSourceMember) => [
+  source.atom.kind,source.atom.statementId,source.atom.statementIndex,
+  source.atom.kind==="publicMember"?source.atom.memberName:null,
+  "via" in source ? source.via.map(step=>[step.groupStatementId,step.selectorIndex]) :
+    source.kind==="namespace"?["namespace",source.namespaceStatementId]:["instance",source.instanceStatementId]
+];
+const sameDeclaration=(left:ContainerMembershipDeclaration,right:ContainerMembershipDeclaration)=>
+  left.kind===right.kind&&left.statementId===right.statementId&&left.statementIndex===right.statementIndex&&left.documentId===right.documentId;
+
+/** Reject incorrect wire shape before restoring the compiler's rank map.
+ * Identity/currentness of the request itself is proved by the ordinary
+ * Canvas navigation authority; this is never a Source editing authority. */
+export const decodeContainerReveal = (
+  target: DslCanvasRevealContainerDeclarationTarget, projection: ContainerRevealProjection | undefined,
+  current?: CurrentContainerRevealAuthority
+): Extract<ContainerTemplateMembershipSelection, { status: "ready" }> | null => {
+  const expected = containerMembershipDeclarationFor(target);
+  const authority = current?.containerRevealMembership, ownership = current?.sourceOwnership;
+  if (!authority || !ownership || target.documentId !== current.rootDocumentId ||
+      authority.rootDocumentId !== current.rootDocumentId || authority.graphRevision !== current.graphRevision ||
+      authority.rootSourceRevision !== current.rootSourceRevision || ownership.rootDocumentId !== current.rootDocumentId ||
+      ownership.graphRevision !== current.graphRevision || ownership.rootSourceRevision !== current.rootSourceRevision) return null;
+  const plans = authority.declarations.filter(plan=>sameDeclaration(plan.declaration,expected));
+  const canonical = plans.length===1?plans[0]:undefined;
+  if(!canonical)return null;
+  const currentOwners = new Map<string,DuplicateSnapshotRuntimeSourceOwner>();
+  for(const owner of ownership.owners){
+    if(currentOwners.has(owner.runtimeElementId))return null;
+    currentOwners.set(owner.runtimeElementId,owner);
+  }
+  const declaration = projection?.declaration;
+  if (!declaration || declaration.kind !== expected.kind || declaration.statementId !== expected.statementId ||
+      declaration.statementIndex !== expected.statementIndex || declaration.documentId !== expected.documentId ||
+      !Array.isArray(projection?.contexts) || !Array.isArray(projection.templateRanks) ||
+      projection.contexts.length !== canonical.contexts.length ||
+      JSON.stringify(projection.templateRanks) !== JSON.stringify(authority.templateRanks)) return null;
+  const ranks = new Map<string, number>();
+  const rankValues = new Set<number>();
+  for (const entry of projection.templateRanks) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !nonEmptyString(entry[0]) ||
+        !Number.isSafeInteger(entry[1]) || entry[1] < 0 || ranks.has(entry[0]) || rankValues.has(entry[1])) return null;
+    ranks.set(entry[0], entry[1]);
+    rankValues.add(entry[1]);
+  }
+  const owners = new Set<string>();
+  const paths = new Set<string>();
+  const contexts: ContainerTemplateMembershipContext[] = [];
+  for (const [contextIndex,context] of projection.contexts.entries()) {
+    const canonicalContext=canonical.contexts[contextIndex]!;
+    if (!context || !Array.isArray(context.instancePath) || !context.instancePath.every(nonEmptyString) ||
+        context.frameOwnerTemplateId !== undefined && !nonEmptyString(context.frameOwnerTemplateId) ||
+        (expected.kind==="moduleInstance"?context.frameOwnerTemplateId===undefined:
+          (context.frameOwnerTemplateId === undefined) !== (context.instancePath.length === 0)) ||
+        !samePath(context.instancePath,canonicalContext.instancePath) || context.frameOwnerTemplateId!==canonicalContext.frameOwnerTemplateId ||
+        context.selection?.status !== "ready" || !Array.isArray(context.selection.members) ||
+        context.selection.members.length!==canonicalContext.members.length) return null;
+    if(context.frameOwnerTemplateId!==undefined){
+      const owner=currentOwners.get(context.frameOwnerTemplateId);
+      const origin=current.revealMaterialization?.originByRuntimeElementId.get(context.frameOwnerTemplateId);
+      if(owner?.kind!=="moduleInstance"||origin?.kind!=="moduleInstance"||
+        !samePath(expected.kind==="moduleInstance"?(origin.runtimeInstancePath??origin.instancePath).slice(0,-1):
+          origin.runtimeInstancePath??origin.instancePath,context.instancePath)||
+        owner.sourceStatementId!==origin.sourceStatementId||owner.sourceStatementIndex!==origin.sourceStatementIndex||
+        (expected.kind==="moduleInstance"&&(owner.sourceStatementId!==expected.statementId||
+          owner.sourceStatementIndex!==expected.statementIndex||owner.sourceDocumentId!==expected.documentId)))return null;
+    }
+    const path = JSON.stringify(context.instancePath);
+    if (paths.has(path) || context.frameOwnerTemplateId !== undefined && owners.has(context.frameOwnerTemplateId)) return null;
+    paths.add(path);
+    if (context.frameOwnerTemplateId !== undefined) owners.add(context.frameOwnerTemplateId);
+    const members = new Set<string>();
+    for (const [memberIndex,member] of context.selection.members.entries()) {
+      const canonicalMember=canonicalContext.members[memberIndex]!;
+      const owner=currentOwners.get(member?.templateElementId);
+      if (!member || !nonEmptyString(member.templateElementId) || members.has(member.templateElementId) ||
+          !ranks.has(member.templateElementId) || member.owner?.runtimeElementId !== member.templateElementId ||
+          !wireOwner(member.owner) || !wireObject(member.source) || !wireObject(member.source.atom) || !nonEmptyString(member.source.atom.statementId) ||
+          !Number.isSafeInteger(member.source.atom.statementIndex) || member.source.atom.statementIndex < 0 ||
+          !["drawable", "moduleInstance", "publicMember"].includes(member.source.atom.kind) ||
+          member.source.atom.kind === "publicMember" && !nonEmptyString(member.source.atom.memberName) ||
+          (expected.kind === "geometrySet"
+            ? !("via" in member.source) || !Array.isArray(member.source.via) ||
+              member.source.via[0]?.groupStatementId !== expected.statementId ||
+              !member.source.via.every((step: { groupStatementId: string; selectorIndex: number }) =>
+                step && nonEmptyString(step.groupStatementId) && Number.isSafeInteger(step.selectorIndex) && step.selectorIndex >= 0)
+            : "via" in member.source || !("kind" in member.source) || (expected.kind==="namespace"
+              ? member.source.kind !== "namespace" || member.source.namespaceStatementId !== expected.statementId
+              : member.source.kind !== "instance" || member.source.instanceStatementId !== expected.statementId))) return null;
+      if(!owner || member.templateElementId!==canonicalMember.templateElementId ||
+        JSON.stringify(memberSourceKey(member.source))!==JSON.stringify(memberSourceKey(canonicalMember.source))||
+        JSON.stringify(ownerKey(member.owner))!==JSON.stringify(ownerKey(owner))||
+        JSON.stringify(originKey(member.owner.origin))!==JSON.stringify(originKey(current.revealMaterialization?.originByRuntimeElementId.get(member.templateElementId))))return null;
+      members.add(member.templateElementId);
+    }
+    contexts.push({ ...context, selection: { ...context.selection, templateRanks: ranks } });
+  }
+  return { status: "ready", declaration, contexts };
+};
