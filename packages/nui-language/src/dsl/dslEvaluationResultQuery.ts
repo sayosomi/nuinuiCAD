@@ -23,7 +23,7 @@ import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVers
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
 import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
+import { resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
   sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
@@ -316,7 +316,7 @@ type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
   escapedCarryProperty: (node: TypedScalarGeometryPropertyReferenceNode) => boolean;
   indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) =>
     { index: TypedScalarExpression; brackets: DslSpan;
-      receiver?: { nameSpan: DslSpan; memberSpan: DslSpan; member: string } } | undefined;
+      receiver?: { nameSpan: DslSpan; memberSpan: DslSpan; member: string }; internalOnly?: true } | undefined;
 };
 const graphIndexedCollectionRead = (
   receipt: { node: TypedScalarExpression; index: TypedScalarExpression; brackets: DslSpan;
@@ -1364,7 +1364,7 @@ const selectionForInitializer = (
       classifyDslCaretHit(caretSpan(token.numericMetadata.span), local, length) === "inside"));
   if (!labelSpan && !relevantTokens.length) return null;
 
-  type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole };
+  type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; internalOnly?: boolean };
   const candidates: Array<{ visit: Visit; tokenSpan: DslSpan; span: ReturnType<typeof caretSpan> }> = [];
   const stack: Visit[] = [{ node: root }];
   const visited = new Set<TypedScalarExpression>();
@@ -1435,7 +1435,27 @@ const selectionForInitializer = (
     if (!children || visited.size + stack.length + children.length > nodeBudget) return null;
     for (const child of children) {
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
-      stack.push({ ...child, parent: visit });
+      stack.push({ ...child, parent: visit, internalOnly: visit.internalOnly || indexed?.internalOnly === true });
+    }
+    if (visit.internalOnly) {
+      // A generated output index is a real, authored numeric subtree. Its
+      // complete token/AST correspondence is required, but no caret target
+      // is introduced inside it. Reuse this initializer's existing tokens.
+      const exactTokenAt = (start:number) => tokens[lowerBound(tokens.length,i=>spanOf(tokens[i]!).start<start)];
+      const first=exactTokenAt(node.span.start);
+      if (node.kind === "numberLiteral") {
+        if (first?.kind !== "literal" || first.literal.kind !== "number" || !Object.is(first.literal.value,node.value) || !sameSpan(first.literal.span,node.span)) return null;
+      } else if (node.kind === "reference") {
+        if (first?.kind !== "reference" || first.name !== node.name || !sameSpan(first.nameSpan,node.nameSpan) || !sameSpan(first.span,node.span)) return null;
+      } else if (node.kind === "unary" || node.kind === "binary") {
+        const start=node.kind==="unary"?node.span.start:node.left.span.end,end=node.kind==="unary"?node.operand.span.start:node.right.span.start;
+        const operator=exactTokenAt(start);
+        if (!operator || !operatorFits(operator,node.operator,start,end)) return null;
+      } else if (node.kind === "group") {
+        const last=exactTokenAt(node.span.end-1);
+        if (first?.kind!=="leftParen" || first.span.start!==node.span.start || last?.kind!=="rightParen" || last.span.end!==node.span.end) return null;
+      } else return null;
+      continue;
     }
     for (const token of relevantTokens) {
       let span: DslSpan | undefined;
@@ -1498,7 +1518,7 @@ const selectionForInitializer = (
             token.propertySpan.end === node.span.end && token.property === node.property.split(".").at(-1)) {
           span = token.propertySpan;
         }
-      } else if (array) {
+      } else if (array && !indexed?.internalOnly) {
         if (token === array.name && !(array.member?.kind === "rolePostfixProperty" &&
             local === array.member.operatorSpan.start)) span = array.name.nameSpan;
         else if (token === array.open || token === array.close && (!indexed ||
@@ -4857,6 +4877,13 @@ export type OutputNumericInspectionSelector = ScalarInspectionAddress & {
   parameterKey: OutputNumericInspectionKey;
 };
 const authoredOutputInspection = Symbol("authored output inspection");
+const generatedOutputInspection = Symbol("actual generated output inspection");
+type OutputGeneratedPropertyProof = { node: TypedScalarGeometryPropertyReferenceNode; index: TypedScalarExpression;
+  brackets: DslSpan; template: CadElement; loop: CadElement; property: "x"|"y"|"length" };
+export type OutputGeneratedPropertyObservation = { node: TypedScalarGeometryPropertyReferenceNode; index: TypedScalarExpression;
+  templateId: string; loopId: string; generatedId: string; ordinal: number; value: number };
+type GeneratedOutputInspectionReceipt = { target:DslOutputNumericEvaluationResultTarget;
+  result:ScalarInspectionResult<OutputNumericInspectionSelector>; observationFor:(node:TypedScalarExpression)=>OutputGeneratedPropertyObservation|undefined };
 type OutputNumericBinding = NonNullable<ReturnType<typeof currentOutputNumericSlot>>["binding"];
 export type DslOutputNumericEvaluationResultTarget = {
   selector: OutputNumericInspectionSelector;
@@ -4864,7 +4891,7 @@ export type DslOutputNumericEvaluationResultTarget = {
   expression: string;
   authored: { node: TypedScalarExpression; logical: LogicalStatement; argumentSpan: DslSpan };
   [authoredOutputInspection]: { compiled: CompiledDslDocument; binding: OutputNumericBinding;
-    selector: OutputNumericInspectionSelector; root: TypedScalarExpression; node: TypedScalarExpression; token: {from:number;to:number}; expression:string };
+    selector: OutputNumericInspectionSelector; root: TypedScalarExpression; node: TypedScalarExpression; token: {from:number;to:number}; expression:string; generated: readonly OutputGeneratedPropertyProof[] };
 };
 
 const outputNumericKeys = (statement: DslStatement): readonly OutputNumericInspectionKey[] =>
@@ -4920,6 +4947,104 @@ const currentOutputNumericSlot = (compiled: CompiledDslDocument, index: number, 
   return {statementId,binding,root,logical,arg};
 };
 
+/** The compiler already resolved this exact output slot's template. Prove
+ * its direct authored owner and named outer scope using bounded known maps,
+ * not another generated declaration census or a guessed runtime id. */
+const outputGeneratedPropertyProof = (compiled: CompiledDslDocument, useIndex:number,
+  slot: NonNullable<ReturnType<typeof currentOutputNumericSlot>>) => {
+  const namespace=compiled.sourceLexicalNamespace, map=compiled.statementMap, catalog=compiled.bindingAnalysis?.catalog;
+  const proofs=new Map<TypedScalarExpression,OutputGeneratedPropertyProof|null>();
+  let remaining=maxInspectionNodes;
+  const spend=(n:number)=>(remaining-=n)>=0;
+  let references:Map<number,OutputNumericBinding["references"][number]|null>|undefined;
+  const proveIndex=(root:TypedScalarExpression) => {
+    if (!namespace || !catalog) return false;
+    if (!references) {
+      references=new Map();
+      if (!spend(slot.binding.references.length)) return false;
+      for(const ref of slot.binding.references)if(ref.expressionStart!==null)references.set(ref.expressionStart,references.has(ref.expressionStart)?null:ref);
+    }
+    const pending=[root], seen=new Set<TypedScalarExpression>();
+    while(pending.length){
+      const node=pending.pop()!;
+      if(!spend(1)||seen.has(node)||node.type?.kind!=="number"||node.span.start<root.span.start||node.span.end>root.span.end||node.span.start>=node.span.end)return false;
+      seen.add(node);
+      if(node.kind==="numberLiteral"){if(!Number.isFinite(node.value))return false;}
+      else if(node.kind==="reference"){
+        const ref=references.get(node.nameSpan.start),b=node.bindingId&&catalog.bindingsById.get(node.bindingId);
+        if(!ref||ref.bindingId!==node.bindingId||ref.name!==node.name||ref.expressionEnd!==node.nameSpan.end||
+          ref.nameSpan.start!==slot.arg.start+node.nameSpan.start||ref.nameSpan.end!==slot.arg.start+node.nameSpan.end||
+          ref.site.statementIndex!==useIndex||!b||b.kind!=="typed"||b.mutability!=="const"||b.declaredType?.kind!=="number"||
+          staticSourceOwnerForScope(namespace,b.effectiveScopeId,spend)?.boundary.kind!=="root")return false;
+      }else if(node.kind==="unary"?(node.operator==="+"||node.operator==="-"):node.kind==="binary"?isNumericArithmeticOperator(node.operator):node.kind==="group"){
+        if(node.kind==="unary")pending.push(node.operand);
+        else if(node.kind==="binary")pending.push(node.left,node.right);
+        else if(node.kind==="group")pending.push(node.expression);
+      }else return false;
+    }
+    return true;
+  };
+  const prove=(node:TypedScalarExpression):OutputGeneratedPropertyProof|null=>{
+    if(node.kind!=="geometryProperty"||!namespace||!map||compiled.moduleRuntimeContext||!node.forGroupOccurrenceTemplateElementId||node.elementId!==null||
+      node.type?.kind!=="number"||node.forGroupOccurrenceIndex?.type?.kind!=="number"||node.stagePath?.length!==1||node.stagePath[0]!=="final"||
+      node.forGroupOccurrencePointKey!==undefined||node.forGroupInputBindingId!==undefined||node.geometryCollectionPropertyArgument!==undefined||
+      node.geometryValueOccurrence!==undefined||node.geometryValueBinderId!==undefined||node.geometryValuePointKey!==undefined||node.geometryCarryBindingId!==undefined||
+      node.collectionValueId!==undefined||node.geometryCollectionPointKey!==undefined||node.geometryCarryPointKey!==undefined||!spend(1))return null;
+    const id=node.forGroupOccurrenceTemplateElementId, location=map.byElementId.get(id), index=location?.statementIndex;
+    if(index===undefined||index>=useIndex||location?.sourceRevision!==map.sourceRevision||
+      map.elementIdByStatementIndex.get(index)!==id||map.statementIdByStatementIndex?.get(index)!==id||map.statementIndexByStatementId?.get(id)!==index)return null;
+    // The physical authored statement and the actual scalar execution clock
+    // are separate authorities. Ordered lowering remaps the typed property
+    // to the exact runtime template position; never treat an authored index
+    // as an alternative clock, including when a required entry is missing.
+    const positions=compiled.scalarExecutionPositionByRuntimeElementId;
+    const executionPosition=positions?positions.get(id):compiled.bindingVersions?.requiresExecutionOrdering?undefined:index;
+    if(executionPosition===undefined||!ordinaryOrder(node.targetSourceOrder)||node.targetSourceOrder!==executionPosition)return null;
+    const template=compiled.sourceElementsByStatementIndex.get(index), statement=compiled.statements[index];
+    const loopIndex=statement?.enclosing?.statementIndex, loop=loopIndex===undefined?undefined:compiled.sourceElementsByStatementIndex.get(loopIndex);
+    const loopStatement=loopIndex===undefined?undefined:compiled.statements[loopIndex];
+    if(!template||template.id!==id||statement?.kind!=="element"||statement.sourceRevision!==map.sourceRevision||statement.name!==template.name||
+      statement.enclosing?.branch!=="then"||loopIndex===undefined||loopIndex>=index||!loop||loop.type!=="forGroup"||loop.parentGroupId!=null||
+      template.parentGroupId!==loop.id||loopStatement?.kind!=="element"||loopStatement.type!=="forGroup"||loopStatement.sourceRevision!==map.sourceRevision||
+      !loopStatement.opensBlock||loopStatement.forCarries?.length||map.elementIdByStatementIndex.get(loopIndex)!==loop.id||
+      map.byElementId.get(loop.id)?.statementIndex!==loopIndex||map.statementIdByStatementIndex?.get(loopIndex)!==loop.id)return null;
+    const property=node.property;
+    if(!(template.type==="freePoint"&&statement.category==="point"&&statement.construction==="coordinate"&&(property==="x"||property==="y")||
+      template.type==="line"&&statement.category==="line"&&statement.construction==="segment"&&property==="length"))return null;
+    const scopeId=namespace.scopeIndex.scopeOfStatement.get(index),scope=scopeId&&namespace.scopeIndex.scopes.get(scopeId),outer=scope&&scope.parentId;
+    if(!scope||scope.kind!=="forGroup"||scope.openingStatementIndex!==loopIndex||scope.entryStatementIndex>index||scope.exitStatementIndex<=index||scope.exitStatementIndex>useIndex||
+      !outer||namespace.scopeIndex.scopeOfStatement.get(loopIndex)!==outer||staticSourceOwnerForScope(namespace,outer,spend)?.boundary.kind!=="root")return null;
+    const bucket=namespace.declarationsByScopeAndName.get(scope.id)?.get(template.name);
+    if(!bucket||!spend(bucket.length))return null;
+    const declarations=bucket.filter(d=>d.kind==="geometry");
+    const declaration=declarations[0];
+    if(declarations.length!==1||declaration?.statement!==statement||declaration.statementId!==id||declaration.statementIndex!==index||declaration.scopeId!==scope.id)return null;
+    const text=slot.binding.expression,indexNode=node.forGroupOccurrenceIndex;
+    if(node.elementNameSpan.start!==node.span.start||node.elementNameSpan.end>indexNode.span.start||indexNode.span.end>node.propertySpan.start||
+      node.propertySpan.end!==node.span.end||text.slice(node.elementNameSpan.start,node.elementNameSpan.end)!==node.elementName||
+      text.slice(node.propertySpan.start,node.propertySpan.end)!==property||!spend(node.span.end-node.span.start))return null;
+    const before=text.slice(node.elementNameSpan.end,indexNode.span.start),after=text.slice(indexNode.span.end,node.propertySpan.start);
+    if(before.trim()!=="["||after.replace(/\s/g,"")!=="]#")return null;
+    const path=readDslReferencePath(node.elementName);
+    if(path.kind!=="valid"||path.end!==node.elementName.length||path.path.moduleBody||path.path.segments.at(-1)!==template.name||
+      resolveSourceLexicalPath(namespace,useIndex,path.path,{authoredRolePath:true,spendWork:spend}).kind!=="undefined")return null;
+    const prefix=path.path.segments.slice(0,-1);
+    if(prefix.length){
+      const resolved=resolveSourceLexicalPathSegments(namespace,useIndex,{...path.path,segments:prefix},{authoredRolePath:true,spendWork:spend});
+      if(resolved.lookup.kind!=="resolved"||resolved.segments.length!==prefix.length||resolved.segments.some(d=>d.kind!=="namespace")||
+        sourceNamespaceScopeIdForDeclaration(resolved.lookup.declaration)!==outer)return null;
+    }else if(outer!==namespace.scopeIndex.rootScopeId)return null;
+    if(!proveIndex(indexNode))return null;
+    return {node,index:indexNode,brackets:{start:node.elementNameSpan.end+before.indexOf("["),end:indexNode.span.end+after.indexOf("]")+1},template,loop,property};
+  };
+  const memo=(node:TypedScalarExpression)=>{if(!proofs.has(node))proofs.set(node,prove(node));return proofs.get(node)??undefined;};
+  const collection:CollectionInspectionProof=Object.assign(()=>false,{
+    indexedCall:()=>false,escapedCarryCall:()=>false,generatedCall:()=>false,generatedProperty:()=>undefined,escapedCarryProperty:()=>false,
+    indexedProperty:(node:TypedScalarGeometryPropertyReferenceNode)=>{const selected=memo(node);return selected?{index:selected.index,brackets:selected.brackets,internalOnly:true as const}:undefined;}
+  });
+  return {prove:memo,collection,proofs:()=>[...proofs.values()].filter((proof):proof is OutputGeneratedPropertyProof=>proof!==null),valid:()=>remaining>=0};
+};
+
 export const queryDslOutputNumericEvaluationResult = (
   compiled: CompiledDslDocument, caret: {line:number;character:number}
 ): DslOutputNumericEvaluationResultTarget | null => {
@@ -4933,9 +5058,12 @@ export const queryDslOutputNumericEvaluationResult = (
     if (!slot || slot.logical !== site.logical) continue;
     const {root,arg,binding,statementId} = slot;
     const text = site.logical.logicalText.slice(arg.start,arg.end);
+    const generated=outputGeneratedPropertyProof(compiled,site.start,slot);
     const selected = selectionForInitializer(compiled,text,{start:0,end:text.length},root,site.local-arg.start,
-      prove,false,isOutputNumericInspectionNode);
-    if (!selected || !primitive(selected.node.type?.kind)) continue;
+      prove,false,node=>isOutputNumericInspectionNode(node)||!!generated.prove(node),undefined,generated.collection);
+    const proofs=generated.proofs();
+    if (!selected || !primitive(selected.node.type?.kind) || !generated.valid() ||
+        proofs.length && selected.node!==root && !generated.prove(selected.node)) continue;
     const physical = physicalSpanForLogicalRange(site.map,site.logical,{
       start:arg.start+selected.tokenSpan.start,end:arg.start+selected.tokenSpan.end
     });
@@ -4949,7 +5077,7 @@ export const queryDslOutputNumericEvaluationResult = (
     const expression = text.slice(selected.node.span.start,selected.node.span.end);
     hits.push({selector,token:exactToken,expression,
       authored:{node:selected.node,logical:site.logical,argumentSpan:arg},
-      [authoredOutputInspection]:{compiled,binding,selector,root,node:selected.node,token:exactToken,expression}});
+      [authoredOutputInspection]:{compiled,binding,selector,root,node:selected.node,token:exactToken,expression,generated:Object.freeze(proofs.map(proof=>Object.freeze(proof)))}});
   }
   return selectDslEvaluationResultCandidate(hits.map(value=>({value})),site.offset,site.map.source.length)?.value ?? null;
 };
@@ -4964,7 +5092,28 @@ export const currentOutputNumericInspection = (compiled: CompiledDslDocument,tar
   if (!slot || slot.binding !== proof.binding || slot.root !== proof.root || slot.statementId !== selector.statementId ||
       slot.logical !== target.authored.logical || !sameSpan(slot.arg,target.authored.argumentSpan) ||
       !sameSpan(slot.root.span,selector.rootSpan)) return null;
-  return slot;
+  const generated=outputGeneratedPropertyProof(compiled,selector.statementIndex,slot);
+  const checked:OutputGeneratedPropertyProof[]=[];
+  for(const expected of proof.generated){
+    const actual=generated.prove(expected.node);
+    if(!actual||actual.index!==expected.index||actual.template!==expected.template||actual.loop!==expected.loop||actual.property!==expected.property||!sameSpan(actual.brackets,expected.brackets))return null;
+    checked.push(actual);
+  }
+  if(!generated.valid()||checked.length&&proof.node!==slot.root&&!checked.some(entry=>entry.node===proof.node))return null;
+  return {...slot,generated:checked,generatedByNode:new Map(checked.map(entry=>[entry.node as TypedScalarExpression,entry])),collection:generated.collection};
+};
+
+/** Attach proof from the reached in-process output lookup to this exact
+ * result only; a copied or wire-shaped result has no generated authority. */
+export const attestOutputGeneratedInspection=(target:DslOutputNumericEvaluationResultTarget,result:ScalarInspectionResult<OutputNumericInspectionSelector>,
+  observations:ReadonlyMap<TypedScalarExpression,OutputGeneratedPropertyObservation>)=>{
+  if(result.status!=="ok")return result;
+  const snapshot:typeof result={...result,ownerRoot:Object.freeze({...result.ownerRoot}),
+    nodes:Object.freeze(result.nodes.map(node=>Object.freeze({...node,span:Object.freeze({...node.span}),
+      path:Object.freeze(node.path.map(role=>Object.freeze({...role}))),value:Object.freeze({...node.value})})))};
+  const observed=new Map([...observations].map(([node,value])=>[node,Object.freeze({...value})]));
+  const receipt:GeneratedOutputInspectionReceipt=Object.freeze({target,result:snapshot,observationFor:(node:TypedScalarExpression)=>observed.get(node)});
+  return Object.freeze(Object.defineProperty(snapshot,generatedOutputInspection,{value:receipt}));
 };
 
 /** Non-AST legacy address. Spans are normalized expression offsets. */
@@ -5656,6 +5805,8 @@ export const readDslScalarInspectionRows = (
       !result.nodes.length || result.nodes.length > maxInspectionNodes) return null;
   let provedRoot: EvaluationValue;
   let argumentOffset = 0;
+  let outputSlot: ReturnType<typeof currentOutputNumericInspection> = null;
+  let generatedReceipt: GeneratedOutputInspectionReceipt|undefined;
   const drawable = selector.ownerKind === "drawableNumeric" || selector.ownerKind === "drawableProperty";
   const output = selector.ownerKind === "outputNumeric";
   if (selector.ownerKind === "drawableProperty") {
@@ -5666,8 +5817,12 @@ export const readDslScalarInspectionRows = (
   } else if (selector.ownerKind === "outputNumeric") {
     if (echo.ownerKind !== "outputNumeric" || echo.statementIndex !== selector.statementIndex ||
         echo.statementId !== selector.statementId || echo.parameterKey !== selector.parameterKey ||
-        !(authoredOutputInspection in target) || !currentOutputNumericInspection(compiled,target) ||
+        !(authoredOutputInspection in target) || !(outputSlot=currentOutputNumericInspection(compiled,target)) ||
         result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value)) return null;
+    if(outputSlot.generated.length){
+      generatedReceipt=(result as ScalarInspectionResult<OutputNumericInspectionSelector>&{[generatedOutputInspection]?:GeneratedOutputInspectionReceipt})[generatedOutputInspection];
+      if(generatedReceipt?.target!==target||generatedReceipt.result!==result)return null;
+    }
     provedRoot=result.ownerRoot;
     argumentOffset=target.authored.argumentSpan.start;
   } else if (selector.ownerKind === "drawableNumeric") {
@@ -5713,7 +5868,7 @@ export const readDslScalarInspectionRows = (
     return !!bounds && bounds.start <= offset && offset < bounds.end;
   };
 
-  type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; depth: number };
+  type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; depth: number; internalOnly?: boolean };
   const visits: Visit[] = [{ node: authored.node, depth: 0 }];
   const proveDrawable = drawable || output || ("owner" in target && target.owner.type === "number")
     ? sourceDrawableProof(compiled) : undefined;
@@ -5724,8 +5879,8 @@ export const readDslScalarInspectionRows = (
     ? proveGraphRootGeneratedLineRead(compiled, target.owner.statementId, target.graphGeneratedRead.node) : undefined;
   if ("owner" in target && target.graphGeneratedRead && !generated) return null;
   const graphIndexed = mapped ?? generated;
-  const proveCollection = !drawable && "owner" in target
-    ? graphIndexed ? graphIndexedCollectionRead(graphIndexed) : sourceCollectionInspectionProof(compiled, target.owner.statementId) : undefined;
+  const proveCollection = (outputSlot?.generated.length ? outputSlot.collection : undefined) ?? (!drawable && "owner" in target
+    ? graphIndexed ? graphIndexedCollectionRead(graphIndexed) : sourceCollectionInspectionProof(compiled, target.owner.statementId) : undefined);
   const proveOptional = !drawable && "owner" in target && selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector)
     ? sourceOptionalInspectionProof(compiled, target.owner.statementId) : undefined;
   if ("owner" in target && selector.ownerKind === undefined) {
@@ -5793,11 +5948,11 @@ export const readDslScalarInspectionRows = (
     }
   }
   const rows: ScalarInspectionPresentationRow[] = [];
-  let bytes = 0;
+  let bytes = 0,rawCursor=0;
   while (visits.length) {
     const visit = visits.pop()!;
-    const captured = result.nodes[rows.length];
-    if (!captured || !sameSpan(captured.span, visit.node.span) || captured.value.kind !== visit.node.type?.kind ||
+    const captured = result.nodes[rawCursor++];
+    if (!captured || !sameSpan(captured.span, visit.node.span) || captured.value.kind !== visit.node.type?.kind || generatedReceipt && typeof captured.value.value !== captured.value.kind ||
         captured.path.length !== visit.depth || !projected(argumentOffset + captured.span.start) ||
         !projected(argumentOffset + captured.span.end - 1) ||
         captured.value.kind === "number" && !Number.isFinite(captured.value.value)) return null;
@@ -5809,7 +5964,14 @@ export const readDslScalarInspectionRows = (
       (captured.value.kind === "string" ? captured.value.value.length * 6 : 32);
     if (bytes > maxInspectionBytes) return null;
     const node = visit.node;
-    if (drawable && !isStaticDrawableNumericInspectionNode(node) || output && !isOutputNumericInspectionNode(node)) return null;
+    const generated=outputSlot?.generatedByNode.get(node);
+    if (drawable && !isStaticDrawableNumericInspectionNode(node) || output && !isOutputNumericInspectionNode(node) && !generated) return null;
+    if(generated){
+      const observed=generatedReceipt?.observationFor(node),indexRow=result.nodes[rawCursor];
+      if(!observed||observed.node!==node||observed.index!==generated.index||observed.templateId!==generated.template.id||observed.loopId!==generated.loop.id||
+        !Number.isSafeInteger(observed.ordinal)||observed.ordinal<0||!observed.generatedId||captured.value.kind!=="number"||!Object.is(captured.value.value,observed.value)||
+        indexRow?.value.kind!=="number"||!Object.is(indexRow.value.value,observed.ordinal))return null;
+    }
     const children = inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
     if (!children) return null;
     let lengthPresentation: ScalarInspectionLengthPresentation | undefined;
@@ -5822,7 +5984,7 @@ export const readDslScalarInspectionRows = (
         lengthPresentation = { kind: "indexedGeometry" };
         indexedGeometryLength = true;
         const argument = node.geometryCollectionPropertyArgument?.target;
-        const borrowed = result.nodes[rows.length + 1];
+        const borrowed = result.nodes[rawCursor];
         // Only an actual captured index into an exact published leaf proves a
         // specific member. A dynamic collection does not prove the leaf kind.
         if (argument?.kind === "geometryCollectionIndex" && argument.index && borrowed &&
@@ -5844,7 +6006,7 @@ export const readDslScalarInspectionRows = (
         }
       }
     }
-    rows.push({
+    if(!visit.internalOnly)rows.push({
       expression: logical.logicalText.slice(argumentOffset + captured.span.start, argumentOffset + captured.span.end),
       value: captured.value,
       ...(lengthPresentation ? { lengthPresentation } : {}),
@@ -5853,7 +6015,7 @@ export const readDslScalarInspectionRows = (
     if (visit.node.kind === "binary" && visit.node.operator === "??") {
       // A single optional carrier is an internal witness, not a visible row.
       // The collector emits a right row only if the optional was absent.
-      const next = result.nodes[rows.length];
+      const next = result.nodes[rawCursor];
       if (next?.path.length === visit.depth + 1) {
         const right = children[0]!;
         if (next.path[visit.depth]?.role !== "right") return null;
@@ -5862,7 +6024,7 @@ export const readDslScalarInspectionRows = (
       continue;
     }
     if (visit.node.kind === "valueMatch") {
-      const next = result.nodes[rows.length];
+      const next = result.nodes[rawCursor];
       const role = next?.path[visit.depth];
       if (!next || next.path.length !== visit.depth + 1 || role?.role !== "arm") return null;
       const taken = children.find(child => sameInspectionRole(child.role, role));
@@ -5871,7 +6033,7 @@ export const readDslScalarInspectionRows = (
       continue;
     }
     if (visit.node.kind === "valueIf") {
-      const condition = result.nodes[rows.length];
+      const condition = result.nodes[rawCursor];
       if (condition?.value.kind !== "boolean") return null;
       const taken = children[condition.value.value ? 1 : 2]!;
       visits.push({ ...taken, parent: visit, depth: visit.depth + 1 },
@@ -5880,11 +6042,11 @@ export const readDslScalarInspectionRows = (
     }
     let reached = children.length;
     if (visit.node.kind === "binary" && (visit.node.operator === "&&" || visit.node.operator === "||")) {
-      const left = result.nodes[rows.length]?.value;
+      const left = result.nodes[rawCursor]?.value;
       if (left?.kind !== "boolean") return null;
       if (left.value === (visit.node.operator === "||")) reached = 1;
     }
-    for (let i = reached - 1; i >= 0; i--) visits.push({ ...children[i]!, parent: visit, depth: visit.depth + 1 });
+    for (let i = reached - 1; i >= 0; i--) visits.push({ ...children[i]!, parent: visit, depth: visit.depth + 1, internalOnly: visit.internalOnly || !!generated });
   }
-  return rows.length === result.nodes.length ? rows : null;
+  return rawCursor === result.nodes.length && rows.length ? rows : null;
 };
