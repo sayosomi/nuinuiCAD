@@ -71,6 +71,32 @@ describe("#3315 carry collection derived point inputs",()=>{
    await read(scope,rows,{Incoming:ns.flatMap(n=>[[n+3,4,n+5,4],[n+17,28,n+19,28]]),Result:ns.map(n=>[n+17,28,n+19,28])});
  });
 
+ // Independently reproduced mapped selections and mixed line/curve stage
+ // paths, retaining the selected geometry rather than a current declaration.
+ for(const scope of ["root","example","module","saved"] as const) {
+   const ns=scope==="module"||scope==="saved"?[0,100]:[0];
+   const pair=["line A=segment(start:(N+3,4),end:(N+5,4))","line B=segment(start:(N+7,8),end:(N+9,8))","const Seed:path[]=[A,B]"];
+   it(`${scope} mapped incoming and committed path endpoints`,async()=>{
+     await read(scope,[...pair,"for i in range(min:0,max:1,step:1) carry Q:path[]=Seed {",
+       "const Mapped:path[]=for item in Q { item }","line Incoming=segment(start:Q[i]#start,end:Q[i]#end)",
+       "next Q=Mapped","}","const K:number=1","line Result=segment(start:Q[K]#start,end:Q[K]#end)"],
+       {Incoming:ns.flatMap(n=>[[n+3,4,n+5,4],[n+7,8,n+9,8]]),Result:ns.map(n=>[n+7,8,n+9,8])});
+   });
+   it(`${scope} ordinary mapped dynamic endpoint preserves direct consumer`,async()=>{
+     await read(scope,[...pair,"const Mapped:path[]=for item in Seed { item }","const K:number=1",
+       "line Result=segment(start:Mapped[K]#start,end:Mapped[K]#end)"],{Result:ns.map(n=>[n+7,8,n+9,8])});
+   });
+   it(`${scope} mixed line and curve array preserves selected captured stage`,async()=>{
+     await read(scope,["line A=segment(start:(N+3,4),end:(N+5,4))",
+       "curve B=bezier(start:(N+7,8),end:(N+9,9),startAngle:30,startLength:2,endAngle:150,endLength:2)",
+       "const Prior:path=B","move B(from:(0,0),to:(10,20))","const Shifted:path=B",
+       "move B(from:(0,0),to:(100,200))","const Seed:path[]=[A]","const Next:path[]=[Prior,Shifted]",
+       "for i in range(min:0,max:0,step:1) carry Q:path[]=Seed {","next Q=Next","}",
+       "const K:number=1","line Result=segment(start:Q[K]#start,end:Q[K]#end)"],
+       {Result:ns.map(n=>[n+17,28,n+19,29])});
+   });
+ }
+
  for(const scope of ["root","module","saved"] as const)it(`${scope} generated drawable and const geometry member capture`,async()=>{
    const rows=["const Base:line=segment(start:(N+3,4),end:(N+5,4))","const Seed:line[]=[Base]",
      "for i in range(min:0,max:1,step:1) carry Q:line[]=Seed {",
@@ -102,7 +128,7 @@ describe("#3315 carry collection derived point inputs",()=>{
    const {elements,opts,wire}=await compile(scope,rows);
    for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluateInput(wire)]){
      if(selected){expect(payload.errors.length).toBeGreaterThan(0);expect(payload.computedGeometry.some(g=>g.name==="Result")).toBe(false);}
-     else{expect(payload.errors).toEqual([]);expect(payload.computedGeometry.filter(g=>g.name==="Result")).toHaveLength(scope==="root"?1:2);}
+     else{expect(payload.errors).toEqual([]);expect(payload.geometryValueErrors??[]).toEqual([]);expect(payload.computedGeometry.filter(g=>g.name==="Result")).toHaveLength(scope==="root"?1:2);}
    }
  });
  for(const scope of ["root","module","saved"] as const)for(const index of ["2","0.5","-1"])it(`${scope} rejects index ${index}`,async()=>{
