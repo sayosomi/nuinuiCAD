@@ -27,3 +27,9 @@ export const imageAssetForSource = (
   image.src = source;
   return state;
 };
+
+/** Reveal may reuse an already drawn resource; never create or load an image. */
+export const loadedImageAssetForSource = (source:string):HTMLImageElement|undefined => {
+  const cached=imageAssetCache.get(source);
+  return cached?.status==="loaded"?cached.image:undefined;
+};

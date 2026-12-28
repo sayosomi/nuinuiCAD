@@ -3,6 +3,14 @@ import { canvasLayerSourceDefault, type CanvasLayerPresentation } from "../model
 
 const maxRevealLayerWitnesses = 32;
 
+/** Request-local projection for Reveal proofs; not a change to Canvas Layer state. */
+export const canvasRevealWithoutLayerMask = (
+  layers: CanvasLayerPresentation,
+  unmask: ReadonlySet<string> = layers.hiddenLayerIds
+): CanvasLayerPresentation => ({
+  ...layers, hiddenLayerIds:new Set([...layers.hiddenLayerIds].filter(id=>!unmask.has(id)))
+});
+
 /**
  * Diagnose a failed Reveal without mutating visibility or evaluating anything
  * again. The caller's witness uses exactly the same current target and
@@ -24,7 +32,7 @@ export const canvasRevealHiddenLayers = (
       return false;
     }
     probes++;
-    return canReveal({ ...layers, hiddenLayerIds: new Set(hidden.filter(id => !ids.has(id))) });
+    return canReveal(canvasRevealWithoutLayerMask(layers, ids));
   };
   if (!test(enabled)) return undefined;
 

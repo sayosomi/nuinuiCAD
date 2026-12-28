@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComputedLine, ComputedPoint, EvaluationResult } from "../types/geometry";
 import { evaluateElements } from "../geometry/evaluate";
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { pickModeSessionForTarget } from "../model/pickModeSession";
 import { effectiveCompiledDocument, initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
@@ -29,8 +30,8 @@ vi.mock("../geometry/useEvaluationEngine", () => ({
 }));
 
 vi.mock("./VSCodeDrawingCanvas", () => ({
-  VSCodeDrawingCanvas: ({ canvasFocusRef,immutableGeometryReveal }: { canvasFocusRef: RefObject<HTMLDivElement | null>;immutableGeometryReveal?: import("./canvasImmutableGeometryReveal").ImmutableGeometryReveal|null }) =>
-    <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} data-query-reveal={immutableGeometryReveal?.kind} />
+  VSCodeDrawingCanvas: ({ canvasFocusRef,immutableGeometryReveal }: { canvasFocusRef: RefObject<HTMLDivElement | null>;immutableGeometryReveal?: import("./canvasTemporaryRevealGeometry").TemporaryRevealPresentation|null }) =>
+    <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} data-query-reveal={immutableGeometryReveal?.kind} data-reveal-count={immutableGeometryReveal?.kind==="cohort"?immutableGeometryReveal.shapes.length:undefined} />
 }));
 
 vi.mock("./VSCodeBenchmarkCaptureRunner", () => ({
@@ -198,6 +199,68 @@ describe("VSCodeApp Reveal viewport fitting", () => {
     await send({type:"replaceTextDocument",sourceText:source.replace("x:0","x:1"),documentVersion:62});
     expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
     await send({...request,requestId:903});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+  });
+
+  it("#3295 exact hidden semantic target temporarily displays without replacing the visible statement owner or prior selection", async()=>{
+    const source=["nui 1","layer Guide",
+      "point Hidden in Guide = coordinate(x: 30, y: 20)",
+      "point Unrelated in Guide = coordinate(x: 90, y: 70)",
+      "point Owner = from(source: Hidden)","point Prior = coordinate(x: 1, y: 2)"].join("\n");
+    const api={postMessage:vi.fn()};
+    const view=render(<VSCodeAppForTest api={api}/>);setViewportRect();
+    const send=async(data:unknown)=>act(async()=>window.dispatchEvent(new MessageEvent("message",{data})));
+    await send({type:"replaceTextDocument",sourceText:source,documentVersion:3295});
+    const state=useCadDocumentStore.getState(),compiled=effectiveCompiledDocument(state);
+    const realContext=await vi.importActual<typeof import("../geometry/productionEvaluationContext")>("../geometry/productionEvaluationContext");
+    const runtime=evaluateElements(state.elements,realContext.buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    Object.assign(drawingCanvasProps.evaluation,runtime);
+    expect(runtime.errors).toEqual([]);
+    const byName=(name:string)=>state.elements.find(element=>element.name===name)!.id;
+    const layer=projectCanvasLayerPresentation({compiledDocument:compiled,elements:state.elements,evaluation:runtime,sourceVisibility:true})
+      .layers.find(row=>row.name==="Guide")!;
+    await act(async()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[layer.id,{rowId:layer.id,sourceVisible:true,visible:false}]])}));
+    await send({type:"canvasNavigationRequest",requestId:32950,documentVersion:3295,normalizedSourceOffset:source.indexOf("Prior =")});
+    expect(useCadUiStore.getState().selectedElementId).toBe(byName("Prior"));
+    const originalHistory=useCadDocumentStore.getState().selectionPast;
+    const originalLayerOverrides=useCadUiStore.getState().canvasLayerViewOverrides;
+    const request={type:"canvasNavigationRequest",requestId:32951,documentVersion:3295,normalizedSourceOffset:source.lastIndexOf("Hidden")};
+    await send(request);
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("cohort");
+    expect(screen.getByTestId("canvas").getAttribute("data-reveal-count")).toBe("1");
+    expect(useCadUiStore.getState().selectedElementId).toBe(byName("Prior"));
+    expect(useCadDocumentStore.getState().selectionPast).toBe(originalHistory);
+    expect(useCadUiStore.getState().canvasLayerViewOverrides).toBe(originalLayerOverrides);
+    expect(api.postMessage).toHaveBeenCalledWith({type:"canvasNavigationResult",requestId:32951,status:"resolved",degradations:[]});
+    await act(async()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})));
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send(request); // delayed duplicate cannot resurrect the canceled overlay
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:32952});
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("cohort");
+    await act(async()=>useCadUiStore.setState({showCanvasPoints:false}));
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:32953,normalizedSourceOffset:source.indexOf("Hidden in Guide")});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({type:"canvasNavigationResult",requestId:32953,status:"failed"}));
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    await act(async()=>useCadUiStore.setState({showCanvasPoints:true}));
+    // Esc between Host start and its selected-occurrence/native receipt must
+    // prevent a delayed fresh request from presenting any overlay.
+    await send({type:"canvasRevealStarted",requestId:32954});
+    await act(async()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})));
+    await send({...request,requestId:32954});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:32955});
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("cohort");
+    // The shared immutable/temporary presentation accepts only the exact
+    // evaluation object, even when an equivalent frame is newly current.
+    drawingCanvasProps.evaluation={...drawingCanvasProps.evaluation};
+    view.rerender(<VSCodeAppForTest api={api}/>);
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:32956});
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("cohort");
+    await send({type:"replaceTextDocument",documentVersion:3296,sourceText:source+"\n// modified"});
     expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
   });
 
