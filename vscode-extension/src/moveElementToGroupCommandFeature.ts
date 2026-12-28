@@ -2,6 +2,7 @@ import { staticSegmentMoveConfirmation } from "./staticSegmentMoveConfirmation";
 import * as vscode from "vscode";
 import {
   authoredFromDrawable,
+  authoredStatementIdentityAt,
   planMoveElementReferenceProof,
   prepareStaticSegmentOrderChange,
   queryMoveElementDestinations,
@@ -23,6 +24,7 @@ import { normalizedOffsetFromRaw, normalizedSourceFor, rawOffsetFromNormalized }
 import { verifyStaticSegmentMove, type StaticSegmentFormalAuthority } from "./staticSegmentMoveCommandProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { applySourceLineSplices } from "./textDocumentLineSplices";
+import { createSourceRefactorInteractionEpoch } from "./sourceRefactorInteractionEpoch";
 
 export const VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID = "nuinuiCAD.moveElementToGroup";
 export const moveElementToGroupTitle = (language: string) =>
@@ -41,12 +43,28 @@ type MoveElementToGroupHost = {
   } | null>;
 };
 
-const layerFor = (compiled: CompiledDslDocument, elementId: string) => {
+const layersFor = (compiled: CompiledDslDocument) => {
   const data = compiled.document;
   return data && projectEffectiveDrawableLayers({
     elements: data.elements,
     assignmentByElementId: data.sourceLayerMembershipsByElementId ?? new Map()
-  }).get(elementId);
+  });
+};
+
+const movedDeclarationNameOffset = (compiled: CompiledDslDocument, statementId: string,
+  normalizedSource: string): number | undefined => {
+  const map = compiled.statementMap;
+  const index = map?.statementIndexByStatementId?.get(statementId);
+  if (!map || index === undefined || map.statementIdByStatementIndex?.get(index) !== statementId ||
+      compiled.spans.sourceMap.source !== normalizedSource) return undefined;
+  const identity = authoredStatementIdentityAt(compiled, index);
+  const statement = compiled.statements[index];
+  const span = statement?.namePhysicalSpan;
+  if (identity.status !== "ready" || identity.statementId !== statementId || !statement.name ||
+      !span || span.sourceRevision !== map.sourceRevision || span.segments.length !== 1) return undefined;
+  const { from, to } = span.segments[0]!;
+  return Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to > from && to <= normalizedSource.length &&
+    normalizedSource.slice(from, to) === statement.name ? from : undefined;
 };
 
 export const registerVscodeMoveElementToGroupCommandFeature = ({
@@ -70,34 +88,39 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       return;
     }
     running = true;
-    // Only the new native order-proof path needs this extra observation.
-    // Keep the existing Source move path independent of Canvas/tab authority.
-    const tabs = transport && canProveCanvasOrder && readModuleAuthority ? vscode.window.tabGroups : undefined;
+    const document = editor.document;
+    const version = document.version;
+    const uri = document.uri.toString();
+    const raw = document.getText();
+    const caret = normalizedOffsetFromRaw(raw, document.offsetAt(editor.selection.active));
+    const tabs = vscode.window.tabGroups;
     const initialGroup = tabs?.activeTabGroup;
     const initialTab = initialGroup?.activeTab;
     let departed = false;
-    let selectionChanged = false;
-    const selectionAtInvocation = editor.selection;
+    const { line, character } = editor.selection.active;
+    const originalSelection = (selections: readonly vscode.Selection[]) => selections.length === 1 &&
+      selections[0]?.isEmpty && selections[0].active.line === line && selections[0].active.character === character;
+    let applying: { expected: string; version: number } | undefined;
     const observe = () => {
       if (activeSourceEditor() !== editor || tabs?.activeTabGroup !== initialGroup ||
           initialGroup?.activeTab !== initialTab) departed = true;
     };
-    const focusObservers = tabs && initialGroup ? [
-      vscode.window.onDidChangeActiveTextEditor(observe),
-      vscode.window.onDidChangeTextEditorSelection(event => {
-        if (event.textEditor === editor && (event.selections.length !== 1 || !event.selections[0]?.isEmpty ||
-            event.selections[0].active.line !== selectionAtInvocation.active.line ||
-            event.selections[0].active.character !== selectionAtInvocation.active.character)) selectionChanged = true;
-      }),
-      tabs.onDidChangeTabs(observe),
-      tabs.onDidChangeTabGroups(observe)
-    ] : [];
+    const interactions = createSourceRefactorInteractionEpoch(activeSourceEditor, event => {
+      if (!applying) return !originalSelection(event.selections);
+      // Native edit-driven selection updates have no explicit selection
+      // change kind. Only accept one at the exact committed source/version;
+      // keyboard, mouse or command selection is a new interaction.
+      return event.kind !== undefined || event.selections.length !== 1 || !event.selections[0]?.isEmpty ||
+        document.version !== applying.version || document.getText() !== applying.expected;
+    });
+    const interaction = interactions.capture();
+    const focusObservers = tabs && initialGroup ? [tabs.onDidChangeTabs(observe), tabs.onDidChangeTabGroups(observe)] : [];
+    const sameEditor = () => {
+      observe();
+      return !departed && interactions.isCurrent(interaction) && activeSourceEditor() === editor && isWritableNuiSourceEditor(editor) &&
+        editor.document === document && document.uri.toString() === uri && !document.isClosed;
+    };
     try {
-      const document = editor.document;
-      const version = document.version;
-      const uri = document.uri.toString();
-      const raw = document.getText();
-      const caret = normalizedOffsetFromRaw(raw, document.offsetAt(editor.selection.active));
       const session = languageAnalysisSessionFor(document);
       if (session.getSource() !== raw) session.replaceSource(raw);
       const localRevision = session.getSourceRevision();
@@ -111,8 +134,8 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         const moduleTarget = queryMoveElementSource(source, compiled, caret);
         target = moduleTarget?.module ? moduleTarget : undefined;
       }
-      const current = () => activeSourceEditor() === editor && isWritableNuiSourceEditor(editor) &&
-        editor.document === document && document.uri.toString() === uri && !document.isClosed &&
+      const current = () => sameEditor() && originalSelection(editor.selections) &&
+        editor.selection.isEmpty && editor.selection.active.line === line && editor.selection.active.character === character &&
         document.version === version && document.getText() === raw && session.getSourceRevision() === localRevision &&
         session.getSource() === raw && (moduleAuthority ? moduleAuthority.isCurrent()
           : currentCompiledSemanticSnapshotFor(session, source)?.compiled === compiled);
@@ -235,12 +258,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         }) : null;
       const plan = ordinary ?? orderChange;
       if (!plan) return warnRefusal(refusal, detail);
-      const orderCurrent = () => {
-        observe();
-        return !departed && !selectionChanged && current() && editor.selections.length === 1 && editor.selection.isEmpty &&
-          normalizedOffsetFromRaw(raw, document.offsetAt(editor.selection.active)) === caret &&
-          canProveCanvasOrder?.(document) === true;
-      };
+      const orderCurrent = () => current() && canProveCanvasOrder?.(document) === true;
       if (orderChange) {
         const proof = await verifyStaticSegmentMove(orderChange, transport!, orderCurrent, moduleAuthority!.formal!(orderChange.candidate));
         if (proof.kind === "rejected") {
@@ -269,35 +287,31 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         if (!orderCurrent() || !await moduleAuthority!.verify() || !orderCurrent()) return stale();
       }
       const runtimeIds = target.runtimeElementIds ?? [target.elementId];
-      const layersBefore = runtimeIds.map(id => layerFor(compiled!, id));
-      const layersAfter = runtimeIds.map(id => layerFor(plan.candidate, id));
-      const differing = layersBefore.flatMap((before, index) => {
-        const after = layersAfter[index];
-        return before && after && before.layerIdentity !== after.layerIdentity ? [{ before, after }] : [];
-      });
-      const first = differing[0];
-      if (!layersBefore.every(Boolean) || !layersAfter.every(Boolean) || differing.some(pair =>
-          pair.before.layerIdentity !== first?.before.layerIdentity || pair.after.layerIdentity !== first?.after.layerIdentity)) {
-        warn("The effective Layer could not be verified. Nothing was changed.", "適用されるレイヤーを確認できませんでした。変更はありません。");
-        return;
-      }
-      if (first && orderChange) return warnRefusal("drawing-gate");
-      if (first) {
-        const { before: layerBefore, after: layerAfter } = first;
-        const proceed = ja ? "移動する" : "Move";
-        const answer = await vscode.window.showWarningMessage(
-          ja ? `移動するとレイヤーが「${layerBefore.layerName}」から「${layerAfter.layerName}」に変わります。`
-            : `The Layer will change from “${layerBefore.layerName}” to “${layerAfter.layerName}”.`,
-          { modal: true }, proceed
-        );
-        if (answer !== proceed) return;
-      }
+      const layersBefore = layersFor(compiled);
+      const layersAfter = layersFor(plan.candidate);
+      if (!runtimeIds.length || runtimeIds.some(id => {
+        const before = layersBefore?.get(id), after = layersAfter?.get(id);
+        return !before || !after || before.layerIdentity !== after.layerIdentity ||
+          before.layerDocumentId !== after.layerDocumentId ||
+          JSON.stringify(before.ownerInstancePath) !== JSON.stringify(after.ownerInstancePath);
+      })) return warnRefusal("drawing-gate");
       if (!current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
       if (orderChange && !orderCurrent()) return stale();
       const expected = applyLineSplices(raw, plan.splices);
       if (normalizedSourceFor(expected) !== plan.candidateSource.normalizedSource) return stale();
+      const offset = movedDeclarationNameOffset(plan.candidate, target.statementId, plan.candidateSource.normalizedSource);
+      if (offset === undefined) return warnRefusal("source-boundary");
+      applying = { expected, version: version + 1 };
       if (!(await apply(editor, version, raw, plan.splices, expected))) return stale();
+      // The native edit has succeeded. A stale navigation must never roll it
+      // back or overwrite a newer editor/selection/Source interaction.
+      if (!sameEditor() || document.version !== applying.version || document.getText() !== expected ||
+          editor.selections.length !== 1 || !editor.selection.isEmpty) return;
+      const position = document.positionAt(rawOffsetFromNormalized(expected, offset));
+      editor.selection = new vscode.Selection(position, position);
+      editor.revealRange(new vscode.Range(position, position));
     } finally {
+      interactions.dispose();
       for (const observer of focusObservers) observer?.dispose();
       running = false;
     }
