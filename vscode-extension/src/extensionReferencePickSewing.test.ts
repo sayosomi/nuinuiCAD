@@ -54,6 +54,14 @@ describe("sewing reference pick", () => {
           const idle = pickListenerCount(),
             request = await runAndWaitForPickStart();
           const result = request.graphSnapshot!.result;
+          if (prefix === "tip: ") {
+            const keys = result.candidateReferences
+              .filter((ref) => ref.base === "Rim")
+              .map((ref) => ref.pointKey);
+            expect(keys).toContain("start");
+            expect(keys).toContain("end");
+            expect(keys).not.toContain("center");
+          }
           const chosen = result.candidateReferences.find((ref) => ref.base === base && !ref.pointKey);
           expect(chosen, result.candidateReferences.map((r) => r.base).join(",")).toBeDefined();
           const retired = waitForPickRetirement(idle);
@@ -116,6 +124,40 @@ assembly Pouch`
           expect(doc.getText(), JSON.stringify(mocks.showErrorMessage.mock.calls)).toBe(
             source.replace("<?>", expected)
           );
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { nativeTransition: true }
+      );
+    },
+    60000
+  );
+
+  it.each([
+    ["top: Guide", "Guide"],
+    ["tip: Guide#end", "Guide#end"],
+    ["reverse(Front.top", "Front.top"],
+    ["match: [(Front.tip", "Front.tip"],
+  ])(
+    "keeps the captured geometry selectable by name at %s",
+    async (field, name) => {
+      const complete = pouch
+        .replace("panel Pocket", "const Guide:path = from(source:Rim)\npanel Pocket")
+        .replace("top: Rim", "top: Guide")
+        .replace("tip: End", "tip: Guide#end");
+      const source = complete.replace(field, field.replace(name, "<?>"));
+      await setupNative(
+        source,
+        source.indexOf("<?>"),
+        "<?>",
+        async ({ doc, run }) => {
+          mocks.showQuickPick.mockImplementation(async (items) =>
+            items.find((s: { label: string }) => s.label === name)
+          );
+          await run();
+          expect(doc.getText(), JSON.stringify(mocks.showErrorMessage.mock.calls)).toBe(complete);
         },
         undefined,
         undefined,

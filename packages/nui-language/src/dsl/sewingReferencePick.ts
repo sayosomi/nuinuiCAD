@@ -7,6 +7,7 @@ import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import {
   bindSewingSource,
   sewingCallee,
+  sewingGeometryReference,
   sewingReference,
   type SewingSource,
   type SewingBinding,
@@ -104,11 +105,14 @@ export type SewingPickOption = {
 };
 
 function resolvedDrawing(ns: SourceLexicalNamespaceIndex, index: number, text: string) {
-  const parsed = parseDslSourceReferenceAt(text, 0, text.length, { rolePostfix: true });
-  if (parsed.kind !== "valid" || parsed.end !== text.length) return;
-  const ref = parsed.reference;
+  const ref = sewingGeometryReference(text);
+  if (!ref) return;
   const found = resolveSourceLexicalPath(ns, index, ref.path, { authoredRolePath: true });
   if (found.kind !== "resolved") return;
+  // A captured geometry value has no stroke of its own. In particular
+  // the source path of from(...) may have changed since the capture.
+  const row = found.declaration.statement;
+  if (row.kind === "typedDeclaration" || (row.kind === "moduleInstance" && row.calculationOnly)) return;
   return { id: found.declaration.statementId, suffix: text.slice(ref.pathRange.end) };
 }
 
@@ -294,14 +298,8 @@ export function sewingPickSpellings(compiled: CompiledDslDocument, target: DslRe
   }
   return (reference: string) => {
     if (direct) {
-      const parsed = parseDslSourceReferenceAt(reference, 0, reference.length, { rolePostfix: true });
-      if (
-        parsed.kind !== "valid" ||
-        parsed.end !== reference.length ||
-        parsed.reference.occurrenceRange ||
-        (parsed.reference.property && !["start", "end"].includes(parsed.reference.property))
-      )
-        return [];
+      const ref = sewingGeometryReference(reference);
+      if (!ref || (ref.property && target.sewing?.role !== "point")) return [];
       return [reference];
     }
     const id = identity(reference);

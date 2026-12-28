@@ -2,7 +2,7 @@ import {
   bindingIdForStableStatementId,
   createNuiDiagnosticSourceProjection,
   geometryValueOccurrenceKey,
-  parseDslAuthoredGeometryOperandReference,
+  sewingGeometryReference,
   parseDslSourceReference,
   resolveSourceLexicalPath,
   resolveTransformationStageSelection,
@@ -116,12 +116,9 @@ export function sewingValues(doc: LastGoodDslDocument, result: EvaluationResult)
     const statements = context?.statements ?? doc.statements;
     const namespace = context?.sourceLexicalNamespace ?? doc.sourceLexicalNamespace;
     const index = statements.indexOf(source);
-    const parsed = parseDslSourceReference(value);
-    const ref =
-      parseDslAuthoredGeometryOperandReference(value) ??
-      (parsed.kind === "valid" && !parsed.reference.postfix?.length ? parsed.reference : undefined);
+    const ref = sewingGeometryReference(value);
     const invalid = () => Error(where(source, key) + " の「" + value + "」を評価済みの図形に解決できません。");
-    if (!ref || ref.occurrenceRange || !namespace || index < 0) throw invalid();
+    if (!ref || !namespace || index < 0) throw invalid();
     const found = resolveSourceLexicalPath(namespace, index, ref.path, { authoredRolePath: true });
     if (found.kind !== "resolved") throw invalid();
     const decl = found.declaration;

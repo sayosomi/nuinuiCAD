@@ -3,7 +3,7 @@ import type { MultiDocumentPublicApiEntry } from "../document/multiDocumentPubli
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
-import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { DslStatement } from "./dslTypes";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
@@ -23,6 +23,16 @@ export type SewingBinding = {
   instanceId?: string;
   importId?: string;
 };
+
+/** Panel points may select the endpoints of a path, never control
+ * handles, arc centers or indexed occurrences. Shared by Pick and output. */
+export function sewingGeometryReference(value: string) {
+  const parsed = parseDslSourceReference(value);
+  const ref = parseDslAuthoredGeometryOperandReference(value) ??
+    (parsed.kind === "valid" && !parsed.reference.postfix?.length ? parsed.reference : undefined);
+  if (!ref || ref.occurrenceRange || (ref.property && ref.property !== "start" && ref.property !== "end")) return;
+  return ref;
+}
 
 export const sewingReference = (value: string) => {
   const parsed = parseDslSourceReferenceAt(value, 0, value.length, { rolePostfix: true });

@@ -304,10 +304,22 @@ export function sewingCompletion(
     } else if (role === "number") {
       if (row.kind === "typedDeclaration" && row.valueType?.kind === "number") add(name, "number");
     } else if (role === "layers") add(pick === "allLayers" ? d.name : name, "layer", "layer");
-    else if (role === "source" && ((!pick && d.kind === "namespace") || ["moduleInstance", "group", "geometrySet"].includes(d.kind)))
-      add(name, d.kind);
-    else if (["geometry", "point", "order"].includes(role)) {
+    else if (role === "source") {
+      if (row.kind === "moduleInstance" && row.calculationOnly) continue;
+      if ((!pick && d.kind === "namespace") || ["moduleInstance", "group", "geometrySet"].includes(d.kind))
+        add(name, d.kind);
+    } else if (["geometry", "point", "order"].includes(role)) {
       const type = panelGeometryType(row);
+      if (pick && role !== "order") {
+        // Ordinary drawables use Canvas. Immutable geometry is reachable
+        // by name, with only its endpoints selectable for a point slot.
+        if (type && row.kind === "typedDeclaration") {
+          if (role === "point" && type !== "point") {
+            for (const endpoint of ["start", "end"]) add(name + "#" + endpoint, "point", "geometry");
+          } else if ((role === "point") === (type === "point")) add(name, type, "geometry");
+        }
+        continue;
+      }
       // Only rendered elements have a drawing order. A typed geometry
       // value can supply a path or endpoint but has no stroke of its own.
       if (type && (role === "point" || type !== "point") && (role !== "order" || row.kind === "element"))

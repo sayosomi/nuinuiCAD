@@ -146,6 +146,40 @@ assembly Test`
     ]);
   });
 
+  it("excludes calculation-only artwork instances", () => {
+    const text = program
+      .replace(
+        "assembly Test",
+        `module Drawing() {
+  layer LocalInk
+  line Stroke in LocalInk = segment(start: (0,0), end: (20,0))
+}
+const instance Ghost = Drawing()
+instance Actual = Drawing()
+assembly Test`
+      )
+      .replace("EXTRA", "texture Paint(target: Front, source: <?>, layers: [all LocalInk])");
+    const { compiled, query } = input(text);
+    expect(
+      sewingPickOptions(compiled, query(text.lastIndexOf("<?>"))!)
+        .map((o) => o.text)
+        .sort()
+    ).toEqual(["Actual", "Art"]);
+  });
+
+  it("rejects non-endpoint selectors in marks and any selector in outlines", () => {
+    const text = program.replace("EXTRA", "");
+    const { compiled, query } = input(text);
+    const point = sewingPickSpellings(compiled, query(text.indexOf("corner: Tip") + 8)!);
+    const path = sewingPickSpellings(compiled, query(text.indexOf("upper: Rim") + 7)!);
+    expect(point("Rim#center")).toEqual([]);
+    expect(point("Drawing.rim#center")).toEqual([]);
+    expect(point("Rim#start")).toEqual(["Rim#start"]);
+    expect(point("Rim#end")).toEqual(["Rim#end"]);
+    expect(path("Rim#end")).toEqual([]);
+    expect(path("Rim")).toEqual(["Rim"]);
+  });
+
   it("projects a seam side into each match position and the insertion center", () => {
     const text = program
       .replace("reverse(<?>)", "reverse(Front.upper)")

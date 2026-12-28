@@ -20,9 +20,10 @@ export async function pickSewingValue(
 ) {
   const slot = target.sewing;
   if (!slot || !current()) return;
-  if (slot.role === "geometry" || slot.role === "point") return "canvas";
+  const direct = slot.role === "geometry" || slot.role === "point";
   const options = sewingPickOptions(semantic.compiled, target);
-  const canvas = slot.role === "order" || options.some((o) => o.geometry?.length);
+  if (direct && !options.length) return "canvas";
+  const canvas = direct || slot.role === "order" || options.some((o) => o.geometry?.length);
   if (
     (slot.role === "outline" || slot.role === "marks") &&
     canvas &&
