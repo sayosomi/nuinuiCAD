@@ -1,3 +1,6 @@
+import {equalFinite as sameRangeLayerOverrides} from "../geometry/runtimePublicationEquality";
+import {belongingRangeFrameBounds} from "./belongingRangeFrame";
+import type {BelongingRangeSubject} from "../model/belongingRangeSelection";
 import { CanvasContainerFrame } from "../components/CanvasContainerFrame";
 import { containerScreenFrame } from "../components/moduleInstanceSelectionFrame";
 import type { LogicalContainerRevealPresentation } from "./logicalContainerReveal";
@@ -220,6 +223,9 @@ type VSCodeDrawingCanvasProps = {
   } | null;
   documentVersion?: number | null;
   currentSelectionGeneration?: () => number;
+  canSelectBelongingRange?:()=>boolean;
+  retireBelongingRange?:()=>void;
+  belongingRangeSubjectIsCurrent?:(subject:BelongingRangeSubject,evaluation:object,frameToken:object,layers:ReturnType<typeof projectCanvasLayerPresentation>,generatedTokens:GeneratedCanvasSelectionIndex|null)=>boolean;
   emptyCopyDisplay?: CanvasRefusalDisplayIdentity | null;
   retireDefinitionRefusalFocus?: () => void;
   publishEmptyCopyDisplay?: (gate: number, display: CanvasRefusalDisplayIdentity | null, documentVersion: number) => void;
@@ -275,6 +281,7 @@ export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   hasCurrentCanvasLayerViewFrame?: (frame: VscodeCanvasFrameIdentity) => boolean;
   temporaryRevealNameFor?: (elementId:ElementId,evaluation:EvaluationResult,fallbackName?:string)=>string|undefined;
   temporaryRevealImageFor?: (image:import("../types/geometry").ComputedImage,evaluation:EvaluationResult)=>HTMLImageElement|undefined;
+  belongingRangeFrameFor?: (evaluation: EvaluationResult) => {frameToken:object; layers:ReturnType<typeof projectCanvasLayerPresentation>; generatedTokens:GeneratedCanvasSelectionIndex|null}|null;
   generatedRevealPresentationFor?: (evaluation: EvaluationResult) => {index:GeneratedCanvasSelectionIndex;eligibility:GeneratedCanvasSelectionIndex}|null;
   receiveLockedBezierStartLength?: (message: LockedBezierStartLengthResult) => void;
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
@@ -330,6 +337,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     documentVersion = null,
     feedbackGraphIdentity = null,
     currentSelectionGeneration,
+    canSelectBelongingRange,
+    belongingRangeSubjectIsCurrent,
+    retireBelongingRange,
     emptyCopyDisplay = null,
     publishEmptyCopyDisplay,
     retireDefinitionRefusalFocus,
@@ -1215,6 +1225,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasPoints
     }, generatedIndex) : null, [canvasLayerPresentation,
       canvasPresentation.elements, evaluation, generatedIndex, showCanvasPoints]);
+    const ordinaryRangeFrameToken=useMemo(()=>({elements:canvasPresentation.elements,evaluation,current:generatedFrameIsCurrent,showCanvasPoints}),[canvasPresentation.elements,evaluation,generatedFrameIsCurrent,showCanvasPoints]);
     const currentGeneratedEligibility = useCadUiStore(state => state.generatedCanvasSelectionEligibility);
     const generatedHits = useMemo(() => generatedEligibility && currentGeneratedEligibility
       ? new Map([...currentGeneratedEligibility].filter(([id, proof]) => generatedEligibility.get(id)?.frame === proof.frame))
@@ -1241,6 +1252,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       });
       return () => { stop(); retire(); };
     }, []);
+    const selectedRange=generatedSelectionSubject.kind==="range"?generatedSelectionSubject.subject:null;
+    const currentRangeFrameToken=generatedIndex?.values().next().value?.frame??ordinaryRangeFrameToken;
+    const rangeIsCurrent=!!selectedRange&&generatedFrameIsCurrent&&belongingRangeSubjectIsCurrent?.(selectedRange,evaluation,
+      currentRangeFrameToken,canvasLayerPresentation,currentGeneratedEligibility)===true;
+    const rangeBounds=useMemo(()=>rangeIsCurrent&&selectedRange?belongingRangeFrameBounds(selectedRange,evaluation):null,
+      [rangeIsCurrent,selectedRange,evaluation]);
     const generatedHighlights = useMemo(() => {
       const members = generatedSelectionSubject.kind === "canvas" ? generatedSelectionSubject.canvasMembers
         : generatedSelectionSubject.kind === "generated" ? [generatedSelectionSubject] : [];
@@ -1460,6 +1477,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     referencePickActiveRef.current = overlayPickSession !== null;
     activeEditPickRequestId.current = referencePickSession?.request.requestId;
     const effectivePickModeActive = Boolean(activePickModeSession || overlayPickSession);
+    useLayoutEffect(()=>{retireBelongingRange?.();},[effectivePickModeActive,retireBelongingRange]);
     const canvasModalMode = canvasModalModeFor({
       pickModeActive: effectivePickModeActive,
       coordinatePointCreationActive
@@ -2991,7 +3009,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           multiCopy,
           ordinaryDefinition,
           containsMirrorPreview,
-          snapshot
+          snapshot,
+          {available:canSelectBelongingRange?.()===true,selected:currentSelection.selectionSubject.kind==="range"}
         );
       },
       flushSourceEditorOnCanvasPointerDown: () => "clean",
@@ -3253,6 +3272,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
+          {rangeBounds&&selectedRange?<svg aria-hidden="true" data-belonging-range-selection="true"
+            style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}>
+            <CanvasContainerFrame frame={{name:selectedRange.displayName,...containerScreenFrame(rangeBounds,viewportSize,canvasViewport)}}
+              identity={{kind:"range",key:selectedRange.key,containerKind:selectedRange.declaration.kind}}/>
+          </svg>:null}
           {immutableGeometryReveal && (immutableGeometryReveal.kind!=="logical-container"||immutableGeometryReveal.shapes.length) ?
             <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal.kind==="logical-container"?{kind:"cohort",shapes:immutableGeometryReveal.shapes}:immutableGeometryReveal}
               size={viewportSize} viewport={canvasViewport} theme={canvasTheme} showPointNames={showCanvasPointNames}
@@ -3516,7 +3540,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       identityOwnerCaptions,
       generatedHighlight,
       generatedHighlights,
+      selectedRange,
+      rangeBounds,
       currentSelectionGeneration,
+      canSelectBelongingRange,
       staleCopyHighlight,
       staleCopyRefused,
       selectStaleReference, examineStaleReferenceHits, staleCopyChoices, staleCopyChoiceRows, activateStaleCopyChoice, staleCopyFrame,
@@ -3560,6 +3587,15 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         const url=resolveImageSourceUrl(image.sourcePath,image.elementId);
         return url==="data:,"?undefined:loadedImageAssetForSource(url);
       },
+      belongingRangeFrameFor: expected => {
+        const ui=useCadUiStore.getState(),published=ui.generatedCanvasSelectionEligibility;
+        if(!generatedFrameIsCurrent||expected!==evaluation||ui.showCanvasPoints!==showCanvasPoints||
+          !shallow(ui.hiddenCanvasLayerIds,hiddenCanvasLayerIds)||
+          (ui.canvasLayerViewOverrides!==viewOverrides&&!sameRangeLayerOverrides(ui.canvasLayerViewOverrides,viewOverrides))||
+          published!==publishedGeneratedEligibility.current||ui.canvasSelectionEligibleElementIds===null)return null;
+        const frameToken=generatedIndex?.values().next().value?.frame??ordinaryRangeFrameToken;
+        return {frameToken,layers:canvasLayerPresentation,generatedTokens:published};
+      },
       generatedRevealPresentationFor: expected => {
         const ui=useCadUiStore.getState(),published=ui.generatedCanvasSelectionEligibility;
         // The current evaluation alone does not prove a visibility token after
@@ -3575,7 +3611,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hasCurrentMultiDefinitionRefusal,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient, generatedFrameIsCurrent, evaluation, generatedIndex, generatedDisplayNames, identityOwnerCaptions, canvasPresentation, resolveImageSourceUrl, showCanvasPoints, hiddenCanvasLayerIds, viewOverrides]);
+    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient, generatedFrameIsCurrent, evaluation, generatedIndex, ordinaryRangeFrameToken, canvasLayerPresentation, generatedDisplayNames, identityOwnerCaptions, canvasPresentation, resolveImageSourceUrl, showCanvasPoints, hiddenCanvasLayerIds, viewOverrides]);
     useLayoutEffect(() => {
       if (frameIdentity && hasCurrentCanvasLayerViewFrame(frameIdentity)) {
         onCanvasLayerViewFrameEligible?.(frameIdentity, false);

@@ -2274,7 +2274,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         } };
       } : undefined,
       resolveAuthoredGeometryProperty: input.stagedRootScalarReferenceRoles
-        ? (access, scalarMatchBinders) => {
+        ? (access, scalarMatchBinders, collectionField) => {
             const receiver = access.receiver;
             if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
             // Defaults resolve names in their declaration context, never as
@@ -2344,7 +2344,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                     diagnostic:issue("module-record-field-unknown",node.propertySpan,
                       `record「${record.definition.name}」に field「${property}」はありません。`,
                       {authoredSourceProof:true,presentation:{key:"diagnostic.module-record-field-unknown",parameters:{record:record.definition.name,field:property}}})}};
-                  if (!target?.type || !isOrdinaryRecordRead(target)) return null;
+                  if (!target||!isOrdinaryRecordRead(target)||(!target.type&&
+                      !(collectionField&&isDslArrayValueType(dslRequiredValueTypeOf(target.valueType))))) return null;
                   return { node, resolution: { target, type: target.type, resolution: "resolved", authoredOrdinaryMember: true } };
                 }
               }

@@ -8387,7 +8387,7 @@ export const compileModuleScalarRuntime = ({
         resolvedGeometryBuiltinForRoot,
         (valueId) => collectionValueIdFor(valueId, null),
         (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
-        undefined,
+        target => recordParameterCollectionForTargetContext(target,null),
         rootInputForStatement(statementIndex),
         undefined, undefined, undefined,
         optionalIterationOwnerId ? {

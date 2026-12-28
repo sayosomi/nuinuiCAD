@@ -141,6 +141,7 @@ export type CommandContext = {
    * whenever the cursor is not on a typed construct at all. */
   /** Optional host-owned runtime selection boundary for imported Canvas elements. */
   selectInstance?: () => boolean;
+  selectBelongingRange?: () => boolean;
   /** Focuses the Source Editor at the end of a newly generated element statement. */
   focusSourceEditorAtElementEnd?: (elementId: ElementId) => void;
   /** Focuses the Source Editor at the end of a physical line, without touching

@@ -1,5 +1,6 @@
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
+import { createGeneratedMemberCensusLookup } from "./dslGeneratedReferenceSource";
 import type { CompiledDslDocument,DslDocumentData } from "./dslDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import { namespaceDrawableSourceAtoms, type GeometrySetSourceAtom, type GeometrySetSourceMember } from "./geometrySetSelection";
@@ -74,14 +75,18 @@ export type NamespaceDrawableSourceMember = {
 export type InstanceDrawableSourceMember = {
   kind:"instance"; instanceStatementId:string; atom:GeometrySetSourceAtom;
 };
-export type DrawableSourceMember = GeometrySetSourceMember | NamespaceDrawableSourceMember | InstanceDrawableSourceMember;
-export type DrawableTemplateMember<S extends DrawableSourceMember> = {
+export type OperationDrawableSourceMember = {
+  kind:"operation"; operationStatementId:string; atom:GeometrySetSourceAtom;
+};
+export type DrawableSourceMember = GeometrySetSourceMember | NamespaceDrawableSourceMember | InstanceDrawableSourceMember | OperationDrawableSourceMember;
+export type DrawableTemplateOwner=Pick<SourceOwner,"runtimeElementId">;
+export type DrawableTemplateMember<S extends DrawableSourceMember,O extends DrawableTemplateOwner=SourceOwner> = {
   templateElementId: ElementId;
   source:S;
-  owner: SourceOwner;
+  owner: O;
 };
-export type DrawableTemplateSelection<S extends DrawableSourceMember> =
-  | { status:"ready"; members:readonly DrawableTemplateMember<S>[]; templateRanks:ReadonlyMap<ElementId,number> }
+export type DrawableTemplateSelection<S extends DrawableSourceMember,O extends DrawableTemplateOwner=SourceOwner> =
+  | { status:"ready"; members:readonly DrawableTemplateMember<S,O>[]; templateRanks:ReadonlyMap<ElementId,number> }
   | { status:"invalid"; reason:"unavailable"|"wrongContext"|"unresolvedPublicMember"|"missingTemplate"|"missingOccurrenceOrder" };
 export type GeometrySetTemplateMember = DrawableTemplateMember<GeometrySetSourceMember>;
 export type GeometrySetTemplateSelection = DrawableTemplateSelection<GeometrySetSourceMember>;
@@ -294,21 +299,21 @@ export const selectInstanceDeclarationTemplates=(
 });
 
 export type ContainerMembershipDeclaration = {
-  kind:"geometrySet"|"namespace"|"moduleInstance";
+  kind:"geometrySet"|"namespace"|"moduleInstance"|"extract"|"transformCopy";
   documentId?:DocumentId;
   statementId:string;
   statementIndex:number;
 };
-export type ContainerTemplateMembershipContext = {
+export type ContainerTemplateMembershipContext<O extends DrawableTemplateOwner=SourceOwner> = {
   /** Containing authored Module template path, not an evaluated occurrence. */
   instancePath:readonly string[];
   /** Actual compiler Module instance template; absent for a root logical set.
    * The evaluator occurrence projection may split it into concrete calls. */
   frameOwnerTemplateId?:ElementId;
-  selection:Extract<DrawableTemplateSelection<DrawableSourceMember>,{status:"ready"}>;
+  selection:Extract<DrawableTemplateSelection<DrawableSourceMember,O>,{status:"ready"}>;
 };
-export type ContainerTemplateMembershipSelection =
-  | {status:"ready";declaration:ContainerMembershipDeclaration;contexts:readonly ContainerTemplateMembershipContext[]}
+export type ContainerTemplateMembershipSelection<O extends DrawableTemplateOwner=SourceOwner> =
+  | {status:"ready";declaration:ContainerMembershipDeclaration;contexts:readonly ContainerTemplateMembershipContext<O>[]}
   | SelectionFailure;
 
 type ContainingInvocation={instancePath:readonly string[];frameOwnerTemplateId?:ElementId};
@@ -411,13 +416,14 @@ const exactMembershipOwnerFor=(compiled:GeometrySetSelectionDocument,inventory:D
  * created. Saved-source contexts use the existing qualified graph census. */
 export const createContainerDeclarationTemplatesLookup=(compiled:GeometrySetSelectionDocument)=>{
   const inventory=drawableTemplateInventoryFor(compiled);
+  const operationCensuses=new Map<readonly DslStatement[],ReturnType<typeof createGeneratedMemberCensusLookup>>();
   const exactOwner=inventory&&exactMembershipOwnerFor(compiled,inventory);
   const definitionPaths=compiled.moduleRuntimeContext&&compiled.statementMap
     ?createExactModuleDefinitionRuntimePathsLookup({...compiled,statementMap:compiled.statementMap}):undefined;
   return (target:ContainerMembershipDeclaration):ContainerTemplateMembershipSelection=>{
   const source=selectionSourceDocumentFor(compiled,target.documentId);
   if("status" in source)return source;
-  const declaration=exactSourceDeclaration(source,target.kind,target.statementId,target.statementIndex);
+  const declaration=exactSourceDeclaration(source,target.kind==="transformCopy"?"extract":target.kind,target.statementId,target.statementIndex);
   if(!declaration||!source.namespace||!source.statementIds)return{status:"invalid",reason:"unavailable"};
   if(!inventory)return{status:"invalid",reason:"unavailable"};
   if(!exactOwner)return{status:"invalid",reason:"missingTemplate"};
@@ -441,6 +447,22 @@ export const createContainerDeclarationTemplatesLookup=(compiled:GeometrySetSele
       const plan=instanceMembershipSourcePlan(declaration);
       if(!plan)return{status:"invalid",reason:"unavailable"};
       members=plan.members;
+      break;
+    }
+    case "extract": case "transformCopy": {
+      // The parser's generated-part census already proves exact ordinal,
+      // source owner and distinct member identities. No operation head is
+      // ever materialized as a fake drawable or inferred by part spelling.
+      if(declaration.statement.kind!=="extract"||declaration.statement.declaration!==target.kind)return{status:"invalid",reason:"unavailable"};
+      let lookup=operationCensuses.get(source.statements);
+      if(!lookup){lookup=createGeneratedMemberCensusLookup(source.statements,source.statementIds);operationCensuses.set(source.statements,lookup);}
+      const census=lookup(declaration.statementIndex);
+      if(!census||census.id!==declaration.statementId)return{status:"invalid",reason:"unavailable"};
+      members=declaration.statement.parts.map((_,ordinal)=>{
+        const member=census.members.get(ordinal)!;
+        return {kind:"operation" as const,operationStatementId:declaration.statementId,
+          atom:{kind:"drawable" as const,statementId:member.id,statementIndex:member.index}};
+      });
       break;
     }
   }
@@ -480,7 +502,7 @@ export type GeometrySetEvaluationInventory = {
   mirrorCopyPreviews?:ReadonlyMap<ElementId,unknown>;
   forGroupGeneratedRows?:readonly GeometrySetGeneratedOccurrence[];
 };
-export type DrawableSelectionOccurrence<S extends DrawableSourceMember> = DrawableTemplateMember<S> & {
+export type DrawableSelectionOccurrence<S extends DrawableSourceMember,O extends DrawableTemplateOwner=SourceOwner> = DrawableTemplateMember<S,O> & {
   elementId:ElementId;
   /** The exact evaluator-owned ancestry for a repeated drawable. */
   generatedOccurrence?:GeometrySetGeneratedOccurrence;
@@ -516,18 +538,18 @@ export const prepareDrawableOccurrenceInventory=<R extends GeometrySetGeneratedO
   }
   return{evaluation,rowsByTemplate,rowsByGeneratedId,malformedRows};
 };
-const selectDrawableOccurrences = <S extends DrawableSourceMember>(
-  selection:DrawableTemplateSelection<S>, prepared:DrawableOccurrenceInventory,
+const selectDrawableOccurrences = <S extends DrawableSourceMember,O extends DrawableTemplateOwner>(
+  selection:DrawableTemplateSelection<S,O>, prepared:DrawableOccurrenceInventory,
   orderBlockFor:(source:S)=>string
-): {status:"ready"; members:readonly DrawableSelectionOccurrence<S>[]} | SelectionFailure => {
+): {status:"ready"; members:readonly DrawableSelectionOccurrence<S,O>[]} | SelectionFailure => {
   if(selection.status==="invalid")return selection;
   const {evaluation:inventory,rowsByTemplate}=prepared;
-  const members:DrawableSelectionOccurrence<S>[]=[];
+  const members:DrawableSelectionOccurrence<S,O>[]=[];
   const seen=new Set<ElementId>();
-  type RankedOccurrence={occurrence:DrawableSelectionOccurrence<S>; order:readonly number[]};
+  type RankedOccurrence={occurrence:DrawableSelectionOccurrence<S,O>; order:readonly number[]};
   let block:RankedOccurrence[]=[];
   let blockKey:string|undefined;
-  const orderFor=(member:DrawableTemplateMember<S>,generated?:GeometrySetGeneratedOccurrence):readonly number[]|null=>{
+  const orderFor=(member:DrawableTemplateMember<S,O>,generated?:GeometrySetGeneratedOccurrence):readonly number[]|null=>{
     const rank=selection.templateRanks.get(member.templateElementId);
     if(rank===undefined)return null;
     const order:number[]=[];
@@ -557,7 +579,7 @@ const selectDrawableOccurrences = <S extends DrawableSourceMember>(
     }
     block=[];
   };
-  const append=(member:DrawableTemplateMember<S>,elementId:ElementId,generatedOccurrence?:GeometrySetGeneratedOccurrence)=>{
+  const append=(member:DrawableTemplateMember<S,O>,elementId:ElementId,generatedOccurrence?:GeometrySetGeneratedOccurrence)=>{
     if(seen.has(elementId)||(!inventory.computedGeometry.has(elementId)&&!inventory.mirrorCopyPreviews?.has(elementId)))return true;
     const order=orderFor(member,generatedOccurrence);
     if(!order)return false;
@@ -589,8 +611,9 @@ export const selectInstanceDeclarationOccurrences=(
 /** Canvas aggregate membership shares the same ordered occurrence expansion
  * as existing Group output; its additional runtime frame partition is a
  * presentation consumer, not another language resolver. */
-export const selectContainerMembershipOccurrences=(
-  selection:DrawableTemplateSelection<DrawableSourceMember>,inventory:DrawableOccurrenceInventory
+export const selectContainerMembershipOccurrences=<O extends DrawableTemplateOwner>(
+  selection:DrawableTemplateSelection<DrawableSourceMember,O>,inventory:DrawableOccurrenceInventory
 )=>selectDrawableOccurrences(selection,inventory,source=>"via" in source?JSON.stringify(source.via):
   source.kind==="namespace"?JSON.stringify(["namespace",source.namespaceStatementId]):
+  source.kind==="operation"?JSON.stringify(["operation",source.operationStatementId]):
     JSON.stringify(["instance",source.instanceStatementId]));

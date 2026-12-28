@@ -196,7 +196,7 @@ const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], s
   "nuinuiCAD.openOutputPreview": "Open Output Preview",
   "nuinuiCAD.convertPointToXYOffset": "XY Offset…",
   "nuinuiCAD.convertPointToAngleDistanceOffset": "Angle-Distance Offset…",
-  "nuinuiCAD.selectParentGroup": "Select Parent Group",
+  "nuinuiCAD.selectParentGroup": "Select Belonging Range",
   "nuinuiCAD.inlineModuleInstance": "Inline Module Instance",
   "nuinuiCAD.extractModule": "Extract Module",
   "nuinuiCAD.goToSourceDefinition": "Go to Source Definition",
@@ -235,10 +235,9 @@ const canvasKeybindingWhen = `${canvasPaletteWhen}`;
 const webviewEditableFocusGuard = "!inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasFocusKeybindingWhen = `${canvasKeybindingWhen} && ${webviewEditableFocusGuard}`;
 const outputPreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.outputPreview' && ${webviewEditableFocusGuard}`;
-const canvasSelectionKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && ${webviewEditableFocusGuard}`;
 const canvasDefinitionWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)";
 const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection && !nuinuiCAD.canvasCanExplainOverlap) || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainMissingDefinition) && !nuinuiCAD.webviewEditableFocus) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus)) && !inputFocus`;
-const canvasClearWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)";
+const canvasClearWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)";
 const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
@@ -568,7 +567,7 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Undo Output Preview Source Edit",
       "nuinuiCAD: Redo Output Preview Source Edit",
       "Clear Selection",
-      "Select Parent Group",
+      "Select Belonging Range",
       "Select Instance",
       "Zoom In",
       "Zoom Out",
@@ -765,7 +764,7 @@ describe("VS Code extension manifest command contributions", () => {
       ["nuinuiCAD.clearCanvasSelection", "Clear Selection", "選択を解除"],
       ["nuinuiCAD.convertPointToXYOffset", "XY Offset…", "XYオフセット…"],
       ["nuinuiCAD.convertPointToAngleDistanceOffset", "Angle-Distance Offset…", "角度と距離のオフセット…"],
-      ["nuinuiCAD.selectParentGroup", "Select Parent Group", "親グループを選択"],
+      ["nuinuiCAD.selectParentGroup", "Select Belonging Range", "所属範囲を選択"],
       ["nuinuiCAD.duplicateAsSnapshot", "Save Snapshot to New File", "スナップショットを新規ファイルに保存"],
       ["nuinuiCAD.resetOutputPreviewView", "Reset View", "表示をリセット"],
       ["nuinuiCAD.fitOutputPreview", "Fit Preview", "プレビューをフィット"],
@@ -959,10 +958,10 @@ describe("VS Code extension manifest command contributions", () => {
       { submenu: "nuinuiCAD.webview.canvasViewport", when: canvasBlankWhen, group: "2_view@1" },
       { submenu: "nuinuiCAD.webview.canvasDisplay", when: canvasBlankWhen, group: "2_view@2" },
       { submenu: "nuinuiCAD.webview.canvasGrid", when: canvasBlankWhen, group: "2_view@3" },
-      { command: "nuinuiCAD.clearCanvasSelection", when: "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)))", group: "4_selection@1" },
+      { command: "nuinuiCAD.clearCanvasSelection", when: "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)))", group: "4_selection@1" },
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
       { command: "nuinuiCAD.convertGeometryToConst", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1", group: "1_modification@6" },
-      { command: "nuinuiCAD.selectParentGroup", when: canvasElementWhen, group: "1_modification@2" },
+      { command: "nuinuiCAD.selectParentGroup", when: "webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange", group: "1_modification@2" },
       { command: "nuinuiCAD.selectInstance", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance", group: "1_modification@3" },
       { command: "nuinuiCAD.copyCanvasReference", when: "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)", group: "1_modification@5" },
       { command: "nuinuiCAD.goToSourceDefinition", when: `webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && ${canvasDefinitionWhen}`, group: "1_modification@4" },
@@ -1224,7 +1223,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.selectParentGroup",
         key: "ctrl+shift+alt+u",
         mac: "ctrl+shift+u",
-        when: canvasSelectionKeybindingWhen
+        when: `${canvasKeybindingWhen} && nuinuiCAD.canvasCanSelectBelongingRange && ${webviewEditableFocusGuard}`
       },
       {
         command: "nuinuiCAD.clearCanvasSelection",

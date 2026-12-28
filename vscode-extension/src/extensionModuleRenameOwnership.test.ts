@@ -1030,3 +1030,33 @@ for(const scope of ["root","example","module","saved"] as const)for(const form o
    await evaluate(texts,fixture.expected.map(([x,y])=>({name:"Result",x,y})),edits);
  },30000);
 }
+
+for(const scope of ["root","example","module"] as const)it(`#3195 registered singleton Record field index identity ${scope}`,async()=>{
+ const lib=["nui 1","export record Pack(xs:number[])","export module Factory(){","const Single:Pack=Pack(xs:[7,8])","export {Public:Single}","}"].join("\n");
+ const body=["const I:number=1","instance A=lib::Factory()","point Marker=coordinate(x:A.Public.xs[I],y:0)"];
+ const root=["nui 1",'import "./lib.nui" as lib',...(scope==="root"?body:[scope==="example"?"example {":"module Pattern(){",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+ const edits=[occurrence("root.nui",root,"const I","I","Selected"),occurrence("root.nui",root,"xs[I]","I","Selected")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);
+
+it.each([false,true])("#3195 local singleton Record nominal field references (dynamic=%s)",async dynamic=>{
+ const root=["nui 1","record Pack(xs:number[])","module Factory(){","const Single:Pack=Pack(xs:[7,8])","export {Public:Single}","}",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()","const I:number=1","instance A=Factory()",`point Marker=coordinate(x:A.Public.xs[${dynamic?"I":"1"}],y:0)`].join("\n");
+ const edits=[occurrence("root.nui",root,"record Pack(xs:","xs","Values"),occurrence("root.nui",root,"Pack(xs:[","xs","Values"),occurrence("root.nui",root,"Public.xs[","xs","Values")];
+ await rename({"root.nui":root,"lib.nui":library},edits,edits,undefined,{requestedName:"Values",selected:edits,undoRedo:true});
+},30000);
+
+for(const scope of ["example","module","saved"] as const)it.each(["field","index"] as const)(`#3195 nested singleton Record exact source identity ${scope} %s`,async role=>{
+ const defs=["record Leaf(nums:number[])","record Pack(node:Leaf)","module Factory(N:number){",
+  "const Single:Pack=Pack(node:Leaf(nums:[N,N+1]))","export {Public:Single}","}"];
+ const body=["const I:number=1","instance A=Factory(N:7)","instance B=Factory(N:19)",
+  "const V:number=A.Public.node.nums[I]","point Marker=coordinate(x:V,y:B.Public.node.nums[1])"];
+ const lib=scope==="saved"?["nui 1",...defs,"export module Consumer(){",...body,"}"].join("\n"):library;
+ const root=scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance One=lib::Consumer()"].join("\n"):
+  ["nui 1",...defs,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",scope==="example"?"example {":"module Consumer(){",...body,"}",...(scope==="module"?["instance One=Consumer()"]:[])].join("\n");
+ const owner=scope==="saved"?"lib.nui":"root.nui",source=scope==="saved"?lib:root;
+ const name=role==="field"?"Values":"Selected";
+ const edits=role==="field"?[occurrence(owner,source,"record Leaf(nums:","nums",name),occurrence(owner,source,"Leaf(nums:[","nums",name),
+   occurrence(owner,source,"A.Public.node.nums[","nums",name),occurrence(owner,source,"B.Public.node.nums[","nums",name)]:
+   [occurrence(owner,source,"const I:number","I",name),occurrence(owner,source,"nums[I]","I",name)];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:name,selected:edits,undoRedo:true,undoRedoOwner:owner});
+},30000);
