@@ -179,6 +179,34 @@ it.each(allIncoming)("#2946 Module single inbound reader $proof.id / $name",asyn
   receipt("module-in",proof.id,name);
 });
 
+it.each(["single","namespace"])("#3325 refuses moves affecting sewing geometry and allows unrelated moves (%s)", async kind => {
+  for (const linked of [true,false]) {
+    const namespace = kind === "namespace";
+    const raw = ["nui 1", "module Pattern(X:number) {", "  line Fixed=segment(start:(0,0),end:(10,0))",
+      "  namespace Dest {", "    point Marker=coordinate(x:100,y:100)", "  }",
+      ...(namespace ? ["  namespace Moved {"] : []),
+      (namespace ? "    " : "  ")+"line Rail=segment(start:(0,0),end:(8,0))",
+      ...(namespace ? ["  }"] : []),
+      "  panel Cut(outline:[side: "+(linked ? (namespace ? "Moved::Rail" : "Rail") : "Fixed")+"])",
+      "}", "instance One=Pattern(X:10)", ""].join("\n");
+    const {source,compiled}=await compileModule(raw);
+    const target=queryMoveElementSource(source,compiled,raw.indexOf(namespace ? "Moved" : "Rail"));
+    expect(target).not.toBeNull();
+    const refusal:string[]=[];
+    const dest=queryMoveElementDestinations(compiled,target!, (d,reason) => {
+      if (d.path.join("::")==="Dest") refusal.push(reason);
+    }).find(row=>row.path.join("::")==="Dest");
+    const plan=dest ? planMoveElementReferenceProof(source,compiled,target!,dest.id,reason=>refusal.push(reason)) : null;
+    if (linked) {
+      expect(plan).toBeNull();
+      expect(refusal).toContain("reference");
+    } else {
+      expect(plan?.candidateSource.normalizedSource,refusal.join(",")).toContain("panel Cut(outline:[side: Fixed])");
+    }
+  }
+  receipt("sewing-move",kind);
+});
+
 // Executed receipt links are derived from the authored fixtures after their
 // assertions ran, not from the move ledger's claimed disposition. This is
 // a partial Stage 3/4 gate: non-construction roles still need independent
@@ -195,6 +223,11 @@ afterAll(()=>{
     const set=receiptLinks.get(evidence)??new Set<string>();
     set.add([role,kind,direction].join("/"));receiptLinks.set(evidence,set);
   };
+  for (const kind of ["single","namespace"]) {
+    expect(executed.has("sewing-move/"+kind+"/")).toBe(true);
+    for(const direction of ["outside-to-inside","outside-to-outside"])
+      add("sewing-move","statement.sewing.sewing-argument",kind,direction);
+  }
   const inventory=authoredInventory(),shapes=new Map(inventory.map(row=>[row.id,row.shape]));
   // Independently authored scalar geometry input + evaluated property in two
   // distinct roles. The exact root, single Module, and subtree fixtures above

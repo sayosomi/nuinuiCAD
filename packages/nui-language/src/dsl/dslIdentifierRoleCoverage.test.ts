@@ -162,6 +162,7 @@ const proofCases: readonly Proof[] = [
     const compiled = compileDslDocument(text, { sourceRevision: 7 });
     expect(compiled.diagnostics).toEqual([]);
     const semantic = { sourceRevision: 7, compiled, sourceText: text };
+    expect(planDslRenameEditsResult({ source, semantic }, text.indexOf("Segment"), "Renamed")).toMatchObject({status:"rejected"});
     for (const position of [text.indexOf("Cut"), text.indexOf("base"), text.lastIndexOf("Segment")]) {
       expect(queryDslDefinition({ source, semantic, position })).toBeNull();
       expect(queryDslReferences({ source, semantic, position })).toBeNull();
