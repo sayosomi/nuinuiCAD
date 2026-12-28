@@ -1,4 +1,4 @@
-import {projectSelectedRecordIterationSource,type RecordIterationAuthoredArray} from "../scalars/selectedRecordIterationSource";
+import {hasAuthoredRecordIterationSource,projectSelectedRecordIterationSource,type RecordIterationAuthoredArray} from "../scalars/selectedRecordIterationSource";
 import { emptyExtractRightDiagnosticSourceFor } from "./dslGeneratedReferenceSource";
 import { hasGeometryBuiltinCall } from "../scalars/builtinGeometryArgumentResolution";
 import { optionalMatchProjectionBinderId } from "../scalars/optionalMatchBinder";
@@ -3414,6 +3414,7 @@ const compileDslDocumentCore = (
   // used by the existing record collection runtime; the execution owner will
   // provide the per-iteration values rather than materializing mutable slots.
   const iterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
+  const authoredOrderedRecordSources = new Set<string>();
   const literalRootIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const optionalRootIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const optionalRootRecordNoneValueIds = new Set<string>();
@@ -3476,6 +3477,7 @@ const compileDslDocumentCore = (
         const sourceId = lookup.kind === "resolved" ? lookup.declaration.statementId : undefined;
         const literal = sourceId ? rootCollectionAnalysis?.genericValuesByStatementId.get(sourceId) : undefined;
         const literalSource = literal?.value?.kind === "literal";
+        const staticOwnerKind = staticSourceOwnerForStatement(sourceLexicalNamespace, statementIndex)?.boundary.kind;
         if (optional) {
           const loopOwner = staticSourceOwnerForStatement(sourceLexicalNamespace, statementIndex);
           const sourceOwner = lookup.kind === "resolved"
@@ -3541,8 +3543,14 @@ const compileDslDocumentCore = (
           if (fields.length || candidates.length) {
             for (const member of members) if (member?.absent) optionalRootRecordNoneValueIds.add(member.valueId);
           }
-        } else if (element.carries?.length && literalSource && fields.length) {
+        } else if (element.carries?.length && fields.length && (literalSource || (
+            sourceId && rootCollectionAnalysis && stableId === element.id && !element.parentGroupId &&
+            parsedSource.reference.occurrenceIndex === null && sourceStatement?.bindingKind === "const" &&
+            (staticOwnerKind === "root" || staticOwnerKind === "example") &&
+            hasAuthoredRecordIterationSource(rootCollectionAnalysis.genericValuesByStatementId,
+              sourceLexicalNamespace.recordSemanticAnalysis, sourceId, definition.statementId)))) {
           iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
+          if (!literalSource) authoredOrderedRecordSources.add(element.id);
         } else if (!element.carries?.length && !element.parentGroupId && literal?.value && stableId === element.id &&
             staticSourceOwnerForStatement(sourceLexicalNamespace,statementIndex)?.boundary.kind !== "module") {
           const numericFields = fields.filter((field) => field.type.kind === "number");
@@ -7638,7 +7646,7 @@ const compileDslDocumentCore = (
       const activeOptionalProjection = bindingVersions && optionalProjection && optionalFields?.length
         ? { ...optionalProjection, fields: optionalFields } : undefined;
       let iterationRecordProjection = activeOptionalProjection ?? (element.carries?.length
-          ? literalCollectionValueIds.has(valueId)?iterationRecordProjections.get(element.id):undefined
+          ? (literalCollectionValueIds.has(valueId)||authoredOrderedRecordSources.has(element.id))?iterationRecordProjections.get(element.id):undefined
           : hasLiteralRootRecordProjection ? literalRootIterationRecordProjections.get(element.id) : undefined);
       const numericIterationValueId = directNumericRecordIterationValueIdFor(valueId);
       let iterationSourceValueId = hasLiteralRootRecordProjection && iterationRecordProjection &&
@@ -7661,7 +7669,7 @@ const compileDslDocumentCore = (
           for(const source of sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValues??[]){
             if(source.ownerModuleDefinitionStatementIndex===null)declarations.set(source.statementId,{valueId:source.statementId,source,path:[],records:sourceLexicalNamespace.recordSemanticAnalysis});
           }
-          const selectedProjection=!isDslOptionalValueType(semanticSource.valueType.elementType)?projectSelectedRecordIterationSource(graph,declarations,valueId,frameNominal.identity):null;
+          const selectedProjection=!isDslOptionalValueType(semanticSource.valueType.elementType)?projectSelectedRecordIterationSource(graph,declarations,valueId,frameNominal.identity,authoredOrderedRecordSources.has(element.id)?"ordered-root":"selected"):null;
           if(selectedProjection){
             const nodes=new Map(selectedProjection.map(node=>[node.valueId,node]));
             for(const aliasId of aliasIds)nodes.set(aliasId,{valueId:aliasId,kind:"alias",targetValueId:binderId});
@@ -7687,6 +7695,7 @@ const compileDslDocumentCore = (
           }
         }
       }
+      if (authoredOrderedRecordSources.has(element.id) && !canonicalFrame) iterationRecordProjection = undefined;
       const wholeCandidates = !canonicalFrame && bindingVersions ? rootOptionalRecordCandidates.get(element.id) : undefined;
       const wholeSource = wholeCandidates && optionalRootSourceAuthority.get(element.id);
       const wholeAlias = wholeCandidates && wholeSource && (() => {

@@ -1793,7 +1793,7 @@ fn decode_record_iteration_projection(
         .collect();
     let mut selected_members = Vec::new();
     let empty_members = Vec::new();
-    let members = if selected_frame {
+    let members: &[ValidatedScalarProgramCollectionMember] = if selected_frame {
         let (true, leaves) = record_source_leaves(&nodes, source_value_id).ok_or_else(|| {
             issue(
                 Code::InvalidFieldType,
@@ -1814,6 +1814,30 @@ fn decode_record_iteration_projection(
     } else if let Some(ValidatedScalarProgramCollectionValue::Literal(members)) =
         nodes.get(source_value_id).copied()
     {
+        members
+    } else if canonical_frame.is_some() && !optional {
+        // A required Record array alias may project its one authenticated
+        // literal leaf. Keep the original source ID for reads; the shared
+        // frame decoder below independently proves the alias destination,
+        // nominal member identities and detached authority.
+        let (false, leaves) = record_source_leaves(&nodes, source_value_id).ok_or_else(|| {
+            issue(
+                Code::InvalidFieldType,
+                "invalid static Record projection source",
+            )
+        })?
+        else {
+            return Err(issue(
+                Code::InvalidFieldType,
+                "invalid static Record projection source",
+            ));
+        };
+        let [(_, _, _, members)] = leaves.as_slice() else {
+            return Err(issue(
+                Code::InvalidFieldType,
+                "invalid static Record projection source",
+            ));
+        };
         members
     } else {
         return Err(issue(

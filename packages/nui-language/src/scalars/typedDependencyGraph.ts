@@ -4099,6 +4099,82 @@ export const buildTypedDependencyGraph = ({
       if(owner)edge.moduleConservativeSchedulingOwner=owner;
     }
   }
+  // A generated child executes during the owner's scheduler turn. External
+  // eager consts must publish at their authored timeline before that turn,
+  // even when the child's selector is known only after entering the frame.
+  // The original guarded member read remains the selective demand authority;
+  // this additional edge is ordinary scheduling only, never demand for a
+  // lazy branch or an unrelated declaration.
+  const eagerValueKeys = new Set((geometryValueProgram ?? []).filter(entry => !entry.lazy)
+    .map(entry => geometryValueOccurrenceKey(entry.occurrence)));
+  const framePreparationByOwner = new Map<ElementId, Map<string, TypedDependencyEdge>>();
+  const endpointLoops = new Map<string, Set<ElementId> | undefined>();
+  const cachedLoopsOfEndpoint = (endpoint: TypedDependencyEndpoint) => {
+    const key = endpointId(endpoint);
+    if (!endpointLoops.has(key)) endpointLoops.set(key, loopsOfEndpoint(endpoint));
+    return endpointLoops.get(key);
+  };
+  const inactive = (edge: TypedDependencyEdge) =>
+    edge.activation?.guards.some(guard => guard.staticSelection === "unselected");
+  for (const edge of edges) {
+    if (edge.to.kind !== "geometry-value" || !eagerValueKeys.has(edge.to.id as ReturnType<typeof geometryValueOccurrenceKey>) ||
+        inactive(edge)) continue;
+    const readerLoops = cachedLoopsOfEndpoint(edge.from);
+    const producerLoops = cachedLoopsOfEndpoint(edge.to);
+    if (!readerLoops || !producerLoops) continue;
+    for (const ownerId of readerLoops) {
+      if (producerLoops.has(ownerId) || (edge.from.kind === "element" && edge.from.id === ownerId)) continue;
+      const candidates = framePreparationByOwner.get(ownerId) ?? new Map<string, TypedDependencyEdge>();
+      const from = elementEndpoint(elementsById, ownerId, elementStatementIndex.get(ownerId) ?? 0);
+      const preparation: TypedDependencyEdge = { kind: edge.kind, from, to: edge.to, span: null, requiredness: "required" };
+      candidates.set(typedDependencyEdgeIdentity(preparation), preparation);
+      framePreparationByOwner.set(ownerId, candidates);
+    }
+  }
+  if (framePreparationByOwner.size) {
+    // Module snapshots list drawable descendants, not control owners.
+    // The existing execution identity path is the exact owning invocation;
+    // using the snapshot's drawable list would leak preparation into sparse
+    // calculation-only demand for a Module-local loop.
+    const instanceOwnerByPath = new Map((moduleMaterialization?.instanceBaseGeometrySnapshots ?? [])
+      .map(snapshot => [encodeIdentityTuple(instancePathFor(snapshot)), snapshot.instanceId] as const));
+    const invocationPathByLoop = new Map([...moduleForGroupExecutionStatementByOwnerStatementId.values()]
+      .map(row => [row.runtimeElementId, row.runtimeInstancePath ?? row.instancePath] as const));
+    // A conservative prerequisite is admissible only when the external
+    // producer cannot depend on the consumer frame. Otherwise hoisting it
+    // would fabricate a cycle on a valid unselected path. Traverse the
+    // reverse index once per affected owner, not once per member read.
+    // Added edges originate at that owner and cannot change who reaches it;
+    // subsequent owners see the updated index, including earlier admission.
+    const preparationDependents = new Map<string, Set<string>>();
+    const rememberPreparationEdge = (edge: TypedDependencyEdge) => {
+      if (inactive(edge)) return;
+      const key = endpointId(edge.to);
+      const dependents = preparationDependents.get(key) ?? new Set<string>();
+      dependents.add(endpointId(edge.from));
+      preparationDependents.set(key, dependents);
+    };
+    edges.forEach(rememberPreparationEdge);
+    for (const [ownerId, candidates] of framePreparationByOwner) {
+      const pending = [endpointId(candidates.values().next().value!.from)];
+      const readers = new Set<string>();
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (readers.has(current)) continue;
+        readers.add(current);
+        for (const dependent of preparationDependents.get(current) ?? []) pending.push(dependent);
+      }
+      const ownerPath = invocationPathByLoop.get(ownerId);
+      const moduleOwner = ownerPath?.length ? instanceOwnerByPath.get(encodeIdentityTuple(ownerPath)) : undefined;
+      if (ownerPath?.length && !moduleOwner) continue;
+      for (const preparation of candidates.values()) {
+        if (readers.has(endpointId(preparation.to))) continue;
+        if (moduleOwner) preparation.moduleConservativeSchedulingOwner = moduleOwner;
+        add(preparation);
+        rememberPreparationEdge(preparation);
+      }
+    }
+  }
   directByEndpointId.clear();
   reverseByEndpointId.clear();
   for (const edge of edges) {
