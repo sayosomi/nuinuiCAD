@@ -66,4 +66,49 @@ describe("#3202 shared conditional geometry collection carry producer",()=>{
    else{const x=kind==="match-binder"?9:7;expect(payload.errors).toEqual([]);expect(points).toEqual(scope==="root"||scope==="example"?[[x,8]]:[[x,8],[x+100,8]]);if(scope==="const")expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&/^Read/.test(g.name)?[[g.x,g.y]]:[])).toEqual([[x,8],[x+100,8]]);}
   }
  });
+ for(const scope of ["root","example","module","saved"] as const)it(`${scope} conditional initializer alias and direct next own distinct immutable phase identities`,async()=>{
+  const body=[
+   "const L:point[]=[(23+N,41)]","const M:point[]=[(31+N,47)]",
+   "const InitialFirst:point[]=if(true){L}else{M}","const InitialSecond:point[]=if(false){L}else{M}",
+   "for i in range(min:0,max:1,step:1) carry First:point[]=InitialFirst carry Second:point[]=InitialSecond {",
+   "const K:number=0","point BeforeFirst=from(source:First[K])","point BeforeSecond=from(source:Second[K])",
+   "next First=if(i==0){[(11+N+i,12)]}else{Second}",
+   "next Second=if(i==0){[(21+N+i,22)]}else{First}","}",
+   "const FinalIndex:number=0","point FinalFirst=from(source:First[FinalIndex])","point FinalSecond=from(source:Second[FinalIndex])"
+  ];
+  let elements,opts;
+  if(scope==="saved"){
+   const lib=["nui 1","export module T(N:number){",...body,"}"].join("\n"),root=["nui 1",'import "./lib.nui" as lib',"instance One=lib::T(N:0)","instance Two=lib::T(N:100)"].join("\n");
+   const graph=await buildRecordImport(root,{"lib.nui":lib},undefined,true);expect(graph.errors).toEqual([]);const c=graph.compiled;if(!isLastGoodDslDocument(c))throw Error("Missing saved graph");elements=c.document.elements;opts=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:c.document.evaluationLimitIndex});
+  }else{
+   const source=(scope==="root"?["nui 1","const N:number=0",...body]:scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]:["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");
+   const f=fixtureFromSource(source,true,true);elements=f.elements;opts=optionsFor(f);
+  }
+  const plans=[...opts.bindingVersions?.immutableForGroups?.values()??[]].filter(p=>p.geometryCollectionCarries?.length);
+  const two=scope==="module"||scope==="saved";
+  expect(plans).toHaveLength(two?2:1);
+  const phaseIds=new Set<string>();
+  for(const plan of plans){
+   expect(plan.geometryCollectionCarries).toHaveLength(2);
+   for(const carry of plan.geometryCollectionCarries!){
+    for(const [phase,source] of [["initializer",carry.initializer],["next",carry.next]] as const){
+     expect(source.kind).toBe("value");
+     if(source.kind!=="value")throw Error("missing phase-backed collection source");
+     expect(phaseIds.has(source.valueId)).toBe(false);
+     phaseIds.add(source.valueId);
+     expect(opts.geometryCollectionNodesByValueId?.get(source.valueId)?.kind,`${phase} actual collection producer`).toBe("if");
+    }
+   }
+  }
+  const expected=(pts:readonly (readonly [number,number])[])=>two?[...pts,...pts.map(([x,y])=>[x+100,y])]:pts;
+  for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const){
+   const read=(name:string)=>payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith(name)?[[g.x,g.y]]:[]);
+   expect.soft(payload.errors,engine).toEqual([]);
+   expect.soft(read("BeforeFirst"),engine).toEqual(expected([[23,41],[11,12]]));
+   expect.soft(read("BeforeSecond"),engine).toEqual(expected([[31,47],[21,22]]));
+   expect.soft(read("FinalFirst"),engine).toEqual(expected([[21,22]]));
+   expect.soft(read("FinalSecond"),engine).toEqual(expected([[11,12]]));
+  }
+ });
+
 });

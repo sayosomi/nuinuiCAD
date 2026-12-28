@@ -6052,14 +6052,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     span: DslSpan,
     analyze: (raw: string, span: DslSpan) => ModuleScalarExpressionSemantic | null,
     localBindings: readonly CollectionControlFlowBinding[] = [],
-    conditionalMember = false
+    conditionalMember = false,
+    authoredOperandId?: StatementIdentity
   ): void {
     const xSpan = coordinateComponent(source, span, "x");
     const ySpan = coordinateComponent(source, span, "y");
     if (!xSpan || !ySpan) return;
-    const target = geometryArrayCoordinateSource(source.slice(span.start, span.end), statementIdAt(stableStatementIdByIndex, statementIndex), span.start);
-    if (!target?.operandValueId) return;
-    const statementId = target.operandValueId;
+    // Collection lowering already assigned the operand identity, including
+    // anonymous carry phases that do not own a standalone statement ID.
+    // Only ordinary positional Module arguments need the legacy derivation.
+    const statementId = authoredOperandId ?? (stableStatementIdByIndex.get(statementIndex)
+      ? geometryArrayCoordinateSource(source.slice(span.start, span.end), statementIdAt(stableStatementIdByIndex, statementIndex), span.start)?.operandValueId
+      : undefined);
+    if (!statementId) return;
     if (inlineGeometryOperandValues.has(statementId)) return;
     const x = analyze(source.slice(xSpan.start, xSpan.end), xSpan);
     const y = analyze(source.slice(ySpan.start, ySpan.end), ySpan);
@@ -10179,8 +10184,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           }
         }
         if (!member.target || typeof member.target !== "object" || !("kind" in member.target) || member.target.kind !== "coordinate") continue;
+        const operandId = "operandValueId" in member.target && typeof member.target.operandValueId === "string" ? member.target.operandValueId : undefined;
+        if (!operandId) continue; // compact literal coordinates need no value occurrence
         registerCollectionCoordinate(statementIndex, ownerIndex, source, member.sourceSpan,
-          (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings), localBindings, conditionalMember);
+          (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings), localBindings, conditionalMember, operandId);
       }
     }
     if (value.kind === "literal" && "valueType" in value && value.members.some(member =>
@@ -10369,7 +10376,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const analyzeRootCollectionControlFlow = (
     value: DslArraySemanticValue<unknown> | GeometryArraySemanticValue<unknown>,
     statementIndex: number,
-    explicitSource?: string
+    explicitSource?: string,
+    expressionOwnerStatementId?: StatementIdentity
   ) => {
     const statement = statements[statementIndex];
     const source = explicitSource ?? (() => {
@@ -10389,7 +10397,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         raw,
         span,
         expectedType,
-        (reference) => collectionControlFlowBindingFor(statementIndex, localBindings, reference) ??
+        (reference) => collectionControlFlowBindingFor(statementIndex, localBindings, reference, expressionOwnerStatementId) ??
           resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
         undefined,
         (reference) => resolveGeometryProperty(statementIndex, null, reference),
@@ -10405,11 +10413,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
     if (value.ownerModuleDefinitionStatementIndex === null && value.value) analyzeRootCollectionControlFlow(value.value, value.statementIndex);
   }
+  const geometryCarryControlSources = new Set<StatementIdentity>();
+  const additionalCollectionControlsById = new Map((input.additionalCollectionControlFlowValues ?? []).map(value=>[value.valueId,value]));
   for (const value of sourceNamespace.geometryArraySemanticAnalysis?.values ?? []) {
-    if (value.ownerModuleDefinitionStatementIndex === null && value.value) analyzeRootCollectionControlFlow(value.value, value.statementIndex);
+    if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
+    const source = value.carrySource ? " ".repeat(value.carrySource.span.start) + value.carrySource.raw : undefined;
+    if (source !== undefined) geometryCarryControlSources.add(value.statementId);
+    analyzeRootCollectionControlFlow(value.value, value.statementIndex, source, value.carrySource ? value.statementId : undefined);
   }
   for (const value of input.additionalCollectionControlFlowValues ?? []) {
-    if (value.ownerModuleDefinitionStatementIndex !== null) continue;
+    if (value.ownerModuleDefinitionStatementIndex !== null || geometryCarryControlSources.has(value.valueId)) continue;
     analyzeRootCollectionControlFlow(value.value, value.statementIndex, value.source);
   }
   analyzeRootRecordValues(true);
@@ -10627,8 +10640,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           const source=" ".repeat(span.start)+raw;
           // Local compilation may already own this exact operand for source
           // navigation. Share that semantic value instead of reanalyzing it.
-          const existing=input.additionalCollectionControlFlowValues?.find(item=>item.statementIndex===index&&item.ownerModuleDefinitionStatementIndex===definition.statementIndex&&item.source===source)?.value;
-          let value=existing;
+          const existing=additionalCollectionControlsById.get(valueId);
+          let value=existing?.statementIndex===index&&existing.ownerModuleDefinitionStatementIndex===definition.statementIndex&&existing.source===source?existing.value:undefined;
           if(!value){
             const parsed=parseGeometryArrayExpression(raw,undefined,input.stagedRootScalarReferenceRoles);
             if(!parsed.expression||parsed.diagnostics.length)return null;
@@ -10653,14 +10666,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ]) {
       if (collectionValue.ownerModuleDefinitionStatementIndex !== definition.statementIndex || !collectionValue.value) continue;
       const statement = statements[collectionValue.statementIndex];
-      if (statement?.kind !== "typedDeclaration") continue;
-      const initializerSpan = statement.payloadSpans.initializer;
-      if (!initializerSpan) continue;
-      const source = `${" ".repeat(initializerSpan.start)}${statement.initializer}`;
-      analyzeModuleCollectionControlFlow(collectionValue.statementIndex, source, collectionValue.value);
+      const carrySource = "carrySource" in collectionValue ? collectionValue.carrySource : undefined;
+      const initializerSpan = carrySource?.span ?? (statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined);
+      const raw = carrySource?.raw ?? (statement?.kind === "typedDeclaration" ? statement.initializer : undefined);
+      if (!initializerSpan || raw === undefined) continue;
+      const source = `${" ".repeat(initializerSpan.start)}${raw}`;
+      if (carrySource) geometryCarryControlSources.add(collectionValue.statementId);
+      analyzeModuleCollectionControlFlow(collectionValue.statementIndex, source, collectionValue.value, carrySource ? collectionValue.statementId : undefined);
     }
     for (const value of input.additionalCollectionControlFlowValues ?? []) {
-      if (value.ownerModuleDefinitionStatementIndex !== definition.statementIndex || analyzedCarryValues.has(value.value)) continue;
+      if (value.ownerModuleDefinitionStatementIndex !== definition.statementIndex || analyzedCarryValues.has(value.value) || geometryCarryControlSources.has(value.valueId)) continue;
       analyzeModuleCollectionControlFlow(value.statementIndex, value.source, value.value);
     }
     const mappedScalarCollectionBodies: ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number][] = [];

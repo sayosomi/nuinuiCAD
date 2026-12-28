@@ -1514,6 +1514,7 @@ export type ModuleSemanticAnalysisInput = {
    * the shared collection owner and whose scalar condition/scrutinee must
    * pass through this Module scalar semantic boundary. */
   additionalCollectionControlFlowValues?: readonly {
+    readonly valueId: StatementIdentity;
     readonly statementIndex: number;
     readonly ownerModuleDefinitionStatementIndex: number | null;
     readonly source: string;
