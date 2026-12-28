@@ -86,6 +86,47 @@ describe("sewing reference pick", () => {
     },
     60000
   );
+  it.each(["all ", ""])(
+    "picks a Module-local texture layer with the selector '%s'",
+    async (prefix) => {
+      const source = pouch
+        .replace(
+          "assembly Pouch",
+          `module Artwork() {
+  layer LocalInk
+  line Stroke in LocalInk = segment(start: (0,1), end: (8,1))
+}
+instance Drawing = Artwork()
+assembly Pouch`
+        )
+        .replace(
+          "  chamber",
+          "  texture Art(target: Front, source: Drawing, layers: [" + prefix + "<?>])\n  chamber"
+        );
+      await setupNative(
+        source,
+        source.indexOf("<?>"),
+        "<?>",
+        async ({ doc, run }) => {
+          const expected = prefix ? "LocalInk" : "all LocalInk";
+          mocks.showQuickPick.mockImplementation(async (items) =>
+            items.find((s: { label: string }) => s.label === expected)
+          );
+          await run();
+          expect(doc.getText(), JSON.stringify(mocks.showErrorMessage.mock.calls)).toBe(
+            source.replace("<?>", expected)
+          );
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { nativeTransition: true }
+      );
+    },
+    60000
+  );
+
   it("picks the pressure constant without a drawing candidate", async () => {
     const source = pouch.replace("pressurePa: Pressure", "pressurePa: <?>");
     await setupNative(
@@ -116,7 +157,8 @@ export module Shape() {
   panel Inside(outline: [base: Private, rim: Visible])
   export { cut: Inside, side: Visible }
 }`;
-const imported = 'nui 1\nimport "./lib.nui" as lib\ninstance Left = lib::Shape()\ninstance Right = lib::Shape()\n';
+const imported =
+  'nui 1\nimport "./lib.nui" as lib\ninstance Left = lib::Shape()\ninstance Right = lib::Shape()\n';
 describe("sewing reference pick authority", () => {
   it.each([
     [
@@ -182,6 +224,47 @@ describe("sewing reference pick authority", () => {
     },
     60000
   );
+
+  it("maps a public line to the right saved instance without exposing the hidden line", async () => {
+    const source =
+      imported +
+      pouch
+        .slice(6)
+        .replace("panel: Pocket", "panel: Left.cut")
+        .replace("panel: Pocket", "panel: Right.cut")
+        .replace("Front.top", "<?>");
+    await setupNative(
+      source,
+      source.indexOf("<?>"),
+      "<?>",
+      async ({ doc, runAndWaitForPickStart, emit, pickListenerCount, emitAndWaitForPickRetirement }) => {
+        const idle = pickListenerCount();
+        mocks.showQuickPick.mockImplementation(async (items) =>
+          items.find((s: { canvas: boolean }) => s.canvas)
+        );
+        const result = (await runAndWaitForPickStart()).graphSnapshot!.result;
+        const { referencePickAuthoredText } = await import("../../src/vscode/referencePickProtocol");
+        const names = result.candidateReferences.map((ref) => referencePickAuthoredText(ref));
+        expect(names).toContain("Left.side");
+        expect(names).toContain("Right.side");
+        expect(names.join(" ")).not.toContain("Private");
+        const picked = result.candidateReferences[names.indexOf("Right.side")];
+        await emit(result);
+        await emitAndWaitForPickRetirement(idle, {
+          ...result,
+          status: "confirmed",
+          resultKind: "geometry",
+          references: [picked],
+        });
+        expect(doc.getText()).toBe(source.replace("<?>", "Back.rim"));
+      },
+      undefined,
+      undefined,
+      library,
+      undefined,
+      { nativeTransition: true }
+    );
+  }, 60000);
 
   it.each(["cancel", "stale", "forged", "retired"] as const)(
     "does not edit on %s confirmation",
@@ -262,30 +345,57 @@ describe("sewing reference pick authority", () => {
   );
 });
 
-it("refuses a saved fabric whose declaration changed during the chooser", async () => {
-  const { writeFile } = await import("node:fs/promises");
-  const source = imported + pouch.slice(6).replace("fabric: Cloth", "fabric: <?>");
-  await setupNative(
-    source,
-    source.indexOf("<?>"),
-    "<?>",
-    async ({ savedPath, run, doc, patches }) => {
-      let offered = false;
-      mocks.showQuickPick.mockImplementation(async (items) => {
-        const item = items.find((s: { label: string }) => s.label === "lib::Linen");
-        offered = !!item;
-        await writeFile(savedPath, library.replace("Linen", "Other"));
-        return item;
-      });
-      await run();
-      expect(offered).toBe(true);
-      expect(patches).toEqual([]);
-      expect(doc.getText()).toBe(source);
-    },
-    undefined,
-    undefined,
-    library,
-    undefined,
-    { nativeTransition: true }
-  );
-}, 60000);
+it.each(["pending", "rebuilt"])(
+  "refuses a saved fabric changed during the chooser (%s)",
+  async (mode) => {
+    const { writeFile } = await import("node:fs/promises");
+    const source = imported + pouch.slice(6).replace("fabric: Cloth", "fabric: <?>");
+    await setupNative(
+      source,
+      source.indexOf("<?>"),
+      "<?>",
+      async ({ savedPath, run, doc, patches, host }) => {
+        let offered = false;
+        mocks.showQuickPick.mockImplementation(async (items) => {
+          const item = items.find((s: { label: string }) => s.label === "lib::Linen");
+          offered = !!item;
+          const vscode = await import("vscode");
+          const native = doc as unknown as import("vscode").TextDocument;
+          const before = host.diagnosticsStateFor(native);
+          if (before.status !== "current" || before.owner !== "multi-document")
+            throw Error("Missing start graph");
+          await writeFile(savedPath, library.replace("Linen", "Other"));
+          if (mode === "rebuilt") {
+            const change = mocks.savedFileWatchers[0]?.change;
+            if (!change) throw Error("Missing dependency watcher");
+            await new Promise<void>((resolve) => {
+              const events = host.onDiagnosticsChanged(() => {
+                const next = host.diagnosticsStateFor(native);
+                if (
+                  next.status !== "current" ||
+                  next.owner !== "multi-document" ||
+                  next.snapshot.graphRevision === before.snapshot.graphRevision
+                )
+                  return;
+                events.dispose();
+                resolve();
+              });
+              change(vscode.Uri.file(savedPath));
+            });
+          }
+          return item;
+        });
+        await run();
+        expect(offered).toBe(true);
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(source);
+      },
+      undefined,
+      undefined,
+      library,
+      undefined,
+      { nativeTransition: true }
+    );
+  },
+  60000
+);

@@ -4,7 +4,14 @@ import type { CompiledDslDocument } from "./dslDocument";
 import type { DslReferencePickTarget } from "./dslReferencePickQuery";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
-import { bindSewingSource, sewingReference, type SewingSource, type SewingBinding } from "./sewingBindings";
+import {
+  bindSewingSource,
+  sewingCallee,
+  sewingReference,
+  type SewingSource,
+  type SewingBinding,
+} from "./sewingBindings";
+import { texturePickNames } from "./sewingArtwork";
 import { sewingCompletion } from "./sewingCompletion";
 import {
   acceptsAssemblyTarget,
@@ -14,7 +21,11 @@ import {
   visitSewingOperands,
   type SewingRole,
 } from "./sewingLanguage";
-import { resolveSourceLexicalDeclaration, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import {
+  resolveSourceLexicalDeclaration,
+  resolveSourceLexicalPath,
+  type SourceLexicalNamespaceIndex,
+} from "./sourceLexicalNamespaceIndex";
 
 /** The drawing program precedes output validation. It stays private to
  * editor projections and must never satisfy sewing export admission. */
@@ -29,6 +40,12 @@ export type SewingPickSlot = {
   role: SewingRole;
   geometry?: "point" | "path";
 };
+
+/** Starting at a bare layer placeholder, a private instance layer
+ * requires an all selector. Existing selectors retain their own prefix. */
+export function sewingPickValueOffset(slot: SewingPickSlot | undefined, replacement: string) {
+  return slot?.role === "layers" && !slot.allLayers && replacement.startsWith("all ") ? 4 : 0;
+}
 
 /** Only a value leaf of the actual parsed statement is replaceable. In
  * particular reverse(), the layer selector and pair delimiters stay put. */
@@ -83,8 +100,53 @@ export function sewingPickSlotAt(compiled: CompiledDslDocument, index: number, p
 export type SewingPickOption = {
   text: string;
   /** A panel may be used by several cuts, each with its own spelling. */
-  geometry?: { values: string[]; panel: SewingBinding };
+  geometry?: string[];
 };
+
+function resolvedDrawing(ns: SourceLexicalNamespaceIndex, index: number, text: string) {
+  const parsed = parseDslSourceReferenceAt(text, 0, text.length, { rolePostfix: true });
+  if (parsed.kind !== "valid" || parsed.end !== text.length) return;
+  const ref = parsed.reference;
+  const found = resolveSourceLexicalPath(ns, index, ref.path, { authoredRolePath: true });
+  if (found.kind !== "resolved") return;
+  return { id: found.declaration.statementId, suffix: text.slice(ref.pathRange.end) };
+}
+
+const drawingKey = (id: string, suffix: string) => JSON.stringify([id, suffix]);
+
+/** Resolve the member inside its defining document. Across a Module
+ * boundary only an actual export on the same instance is selectable. */
+function panelDrawingKeys(compiled: CompiledDslDocument, ns: SourceLexicalNamespaceIndex) {
+  const doc = sewingDocument(compiled);
+  const indices = new Map(ns.allDeclarations.map((d) => [d.statementId, d.statementIndex]));
+  return (panel: SewingBinding, value: string): string[] => {
+    const instance = panel.instanceId;
+    const callee = instance ? sewingCallee(doc, instance) : undefined;
+    const owner =
+      callee?.foreign && callee.documentId
+        ? doc.graph?.nodes.get(callee.documentId)?.artifact.sourceLexicalNamespace
+        : ns;
+    const index = instance
+      ? callee?.definition.sourceExportEntries?.find((s) => s.targetStatementId === panel.statementId)
+          ?.targetStatementIndex
+      : indices.get(panel.statementId);
+    if (!owner || index === undefined) return [];
+    const ref = resolvedDrawing(owner, index, value);
+    if (!ref) return [];
+    if (!instance) return [drawingKey(ref.id, ref.suffix)];
+    return (
+      callee?.definition.exports.flatMap((entry) =>
+        entry.kind === "geometry" &&
+        entry.exportedStatementId === ref.id &&
+        !entry.sourceSlot?.conditionalPoint &&
+        !entry.sourceSlot?.geometryOperand &&
+        !entry.sourceSlot?.directParameter
+          ? [drawingKey(instance, "." + entry.name + ref.suffix)]
+          : []
+      ) ?? []
+    );
+  };
+}
 
 /** The other leg of a dart, the other sections on a seam side and its
  * corresponding match/insert marks must belong to the same cut. An
@@ -102,6 +164,7 @@ function requiredCut(
     return items;
   };
   let owner = source;
+  let seamSide: string | undefined;
   let key = slot.key;
   if (source.operation === "dart" && (key === "left" || key === "right")) {
     key = key === "left" ? "right" : "left";
@@ -114,6 +177,7 @@ function requiredCut(
     const seam = into && seamFor(into.path.segments[0]);
     if (!seam) return;
     owner = seam;
+    seamSide = into?.members[0];
     key = "a";
   } else if (source.operation !== "sew" || (key !== "a" && key !== "b")) return;
   for (const item of cells(owner, key)) {
@@ -122,7 +186,7 @@ function requiredCut(
     if (reference?.members.length && reference.path.segments.length === 1)
       return {
         piece: reference.path.segments[0],
-        side: reference.members.length === 2 ? reference.members[0] : undefined,
+        side: reference.members.length === 2 ? reference.members[0] : seamSide,
       };
   }
 }
@@ -140,13 +204,9 @@ export function sewingPickOptions(
   if (source?.kind !== "sewing") return [];
   const lookup = sewingLookupIndex(doc, index);
   const { role, key } = slot;
+  const keys = panelDrawingKeys(compiled, ns);
   const panelOutline = (panel?: SewingBinding) =>
-    panel
-      ? {
-          panel,
-          values: panel.declaration.members.filter((m) => m.group === "outline").map((m) => m.value),
-        }
-      : undefined;
+    panel?.declaration.members.flatMap((m) => (m.group === "outline" ? keys(panel, m.value) : []));
   if (["outline", "marks", "root", "piece", "sew"].includes(role)) {
     const repeated = (i: number) => {
       const owner = doc.statements[i].enclosing?.statementIndex;
@@ -174,13 +234,15 @@ export function sewingPickOptions(
       if (!sides.length || inside || key === "parts" || key === "targets" || (!pair && role === "marks"))
         sides.unshift("");
       for (const side of sides) {
-        if (pair && required?.side && side !== "." + required.side) continue;
+        // An implicit cut inside bothSides follows each iteration. A fixed
+        // L/R here would pick the opposite cloth on the other iteration.
+        if (pair && required && side !== (required.side ? "." + required.side : "")) continue;
         const name = d.name + side;
         if (!member) result.push({ text: name, geometry: panelOutline(panel) });
         else if (panel)
           for (const field of panel.declaration.members) {
             if (field.group !== (role === "root" ? "outline" : role)) continue;
-            result.push({ text: name + "." + field.name, geometry: { values: [field.value], panel } });
+            result.push({ text: name + "." + field.name, geometry: keys(panel, field.value) });
           }
       }
     }
@@ -196,6 +258,15 @@ export function sewingPickOptions(
       slot.span.from,
       slot.allLayers ? "allLayers" : "value"
     )?.candidates ?? [];
+  if (role === "layers" || role === "order")
+    return texturePickNames(
+      compiled,
+      index,
+      source,
+      role,
+      !!slot.allLayers,
+      options.map((o) => o.label)
+    ).map((text) => ({ text }));
   return options.map(({ label }) => ({
     text: label,
     geometry: role === "panel" ? panelOutline(bindSewingSource(doc, index, label, "panel")) : undefined,
@@ -209,27 +280,16 @@ export function sewingPickSpellings(compiled: CompiledDslDocument, target: DslRe
   const options = direct ? [] : sewingPickOptions(compiled, target);
   const ns = compiled.sourceLexicalNamespace;
   const members = new Map<string, string[]>();
-  const identity = (index: number, text: string) => {
-    const parsed = parseDslSourceReferenceAt(text, 0, text.length, { rolePostfix: true });
-    if (!ns || parsed.kind !== "valid" || parsed.end !== text.length) return;
-    const ref = parsed.reference;
-    const found = resolveSourceLexicalPath(ns, index, ref.path, { authoredRolePath: true });
-    if (found.kind !== "resolved") return;
-    return JSON.stringify([found.declaration.statementId, text.slice(ref.pathRange.end)]);
+  const identity = (text: string) => {
+    const ref = ns && resolvedDrawing(ns, target.sourceAnchor.statementIndex, text);
+    return ref && drawingKey(ref.id, ref.suffix);
   };
-  if (ns && !direct) {
-    const panels = new Map(ns.allDeclarations.map((d) => [d.statementId, d.statementIndex]));
-    for (const { text, geometry } of options) {
-      if (geometry?.panel.instanceId) continue;
-      const index = geometry ? panels.get(geometry.panel.statementId) : target.sourceAnchor.statementIndex;
-      if (index === undefined) continue;
-      for (const value of geometry?.values ?? (target.sewing?.role === "order" ? [text] : [])) {
-        const key = identity(index, value);
-        if (!key) continue;
-        const rows = members.get(key) ?? [];
-        if (!rows.includes(text)) rows.push(text);
-        members.set(key, rows);
-      }
+  for (const { text, geometry } of options) {
+    for (const key of geometry ?? (target.sewing?.role === "order" ? [identity(text)] : [])) {
+      if (!key) continue;
+      const rows = members.get(key) ?? [];
+      if (!rows.includes(text)) rows.push(text);
+      members.set(key, rows);
     }
   }
   return (reference: string) => {
@@ -244,7 +304,7 @@ export function sewingPickSpellings(compiled: CompiledDslDocument, target: DslRe
         return [];
       return [reference];
     }
-    const id = identity(target.sourceAnchor.statementIndex, reference);
+    const id = identity(reference);
     return id ? (members.get(id) ?? []) : [];
   };
 }

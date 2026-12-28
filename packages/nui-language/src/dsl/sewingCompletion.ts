@@ -304,7 +304,7 @@ export function sewingCompletion(
     } else if (role === "number") {
       if (row.kind === "typedDeclaration" && row.valueType?.kind === "number") add(name, "number");
     } else if (role === "layers") add(pick === "allLayers" ? d.name : name, "layer", "layer");
-    else if (role === "source" && ["namespace", "moduleInstance", "group", "geometrySet"].includes(d.kind))
+    else if (role === "source" && ((!pick && d.kind === "namespace") || ["moduleInstance", "group", "geometrySet"].includes(d.kind)))
       add(name, d.kind);
     else if (["geometry", "point", "order"].includes(role)) {
       const type = panelGeometryType(row);

@@ -1,4 +1,4 @@
-import { sewingPickDrawing } from "@nuinuicad/nui-language";
+import { sewingPickDrawing, sewingPickValueOffset } from "@nuinuicad/nui-language";
 import { observeNativeReferencePickFrame } from "../../src/node/nativeReferencePickFrame";
 import { moduleScalarArgumentPickTransitionSeeds } from "../../src/vscode/referencePickModuleScalarReceipt";
 import { moduleExportPickTransitionSeeds } from "../../src/vscode/referencePickModuleExportReceipt";
@@ -261,6 +261,7 @@ export type VscodeMultiDocumentCanvasRuntimeProjector = (input: {
 export type VscodeMultiDocumentLanguageSemanticSnapshot = {
   /** Source of the Canvas projection when sewing output is unfinished. */
   sewingSource?: CompiledDslDocument;
+  isCurrentGraph?: () => boolean;
   documentVersion: number;
   sourceDocumentUri: string;
   rootDocumentId: string;
@@ -2278,7 +2279,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         semantic: {compiled: drawing, sourceRevision: source.sourceRevision}});
       if (!target?.sewing || !isLastGoodDslDocument(drawing)) return null;
       return { documentVersion: current.documentVersion, sourceDocumentUri: current.documentUri, rootDocumentId: String(documentId),
-        graphRevision: current.graphRevision, sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled: drawing, sewingSource: compiled };
+        graphRevision: current.graphRevision, sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled: drawing, sewingSource: compiled, isCurrentGraph: current.isCurrent };
     }
     if (!compiled?.unassignedReferenceDraft || compiled.moduleRuntimeContext?.graph !== graph ||
         compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
@@ -2363,9 +2364,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const raw=this.options.semanticRootCompiler?.(next,{counterfactual:{previous:compiled,edit}});
       const completed=raw && target.sewing ? sewingPickDrawing(raw) : raw;
       if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next)return null;
-      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,
+      const valueFrom = edit.range.from + sewingPickValueOffset(target.sewing, edit.replacement);
+      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:valueFrom,
         semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
-      if(!nextTarget||nextTarget.range.from!==edit.range.from||nextTarget.range.to!==edit.range.from+edit.replacement.length||
+      if(!nextTarget||nextTarget.range.from!==valueFrom||nextTarget.range.to!==edit.range.from+edit.replacement.length||
          !accepts(completed,nextTarget))return null;
       return {completed,nextTarget};
     };
@@ -2378,7 +2380,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return a.sourceAnchor.statementId===b.sourceAnchor.statementId&&a.sourceAnchor.scopeId===b.sourceAnchor.scopeId&&
       a.role===b.role&&a.multiplicity===b.multiplicity&&(a.syntax??"reference")===(b.syntax??"reference")&&
       (a.role==="numericPropertyBase"||a.expectedGeometryInterface===b.expectedGeometryInterface)&&
-      b.range.from===edit.range.from&&b.range.to===edit.range.from+edit.replacement.length;
+      b.range.from===edit.range.from+sewingPickValueOffset(a.sewing,edit.replacement)&&b.range.to===edit.range.from+edit.replacement.length;
   }
 
   /** One authored confirmation route for all completed Pick roles. The
@@ -2400,7 +2402,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const context=await this.completedPickEditContext(document,edit,accepts);
     if(!context)return false;
     const next=await context.rebuild();if(!next||!this.samePickAuthoringSlot(context.target,next.nextTarget,edit)||
-       context.target.sewing?.key!==next.nextTarget.sewing?.key || context.target.sewing?.start!==next.nextTarget.sewing?.start ||
+       context.target.sewing?.key!==next.nextTarget.sewing?.key ||
+       (context.target.sewing && context.target.sewing.start + sewingPickValueOffset(context.target.sewing,edit.replacement) !== next.nextTarget.sewing?.start) ||
        !await context.finalCurrent())return false;
     recordFence?.(context.stillCurrent);
     return context.stillCurrent();

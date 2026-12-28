@@ -1,6 +1,9 @@
 import * as vscode from "vscode";
 import { sewingPickOptions, type DslReferencePickTarget } from "@nuinuicad/nui-language";
-import type { VscodeMultiDocumentHost, VscodeMultiDocumentLanguageSemanticSnapshot } from "./multiDocumentHost";
+import type {
+  VscodeMultiDocumentHost,
+  VscodeMultiDocumentLanguageSemanticSnapshot,
+} from "./multiDocumentHost";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { referencePickTranslatorFor } from "./referencePickLocalization";
 import { vscodeRangeForNormalized } from "./sourceOffsetAdapter";
@@ -19,11 +22,11 @@ export async function pickSewingValue(
   if (!slot || !current()) return;
   if (slot.role === "geometry" || slot.role === "point") return "canvas";
   const options = sewingPickOptions(semantic.compiled, target);
-  const canvas = slot.role === "order" || options.some((o) => o.geometry && !o.geometry.panel.instanceId);
+  const canvas = slot.role === "order" || options.some((o) => o.geometry?.length);
   if (
     (slot.role === "outline" || slot.role === "marks") &&
     canvas &&
-    options.every((o) => o.geometry && !o.geometry.panel.instanceId)
+    options.every((o) => o.geometry?.length)
   )
     return "canvas";
   const translate = referencePickTranslatorFor(language);

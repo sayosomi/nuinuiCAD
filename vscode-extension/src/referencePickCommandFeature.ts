@@ -1958,7 +1958,8 @@ export const registerVscodeReferencePickFeature = ({
       }
       cancelActive();
       const epoch = nextRequestId++;
-      const current = () => nextRequestId === epoch + 1 && activeVscodeMultiDocumentHost() === host &&
+      const current = () => nextRequestId === epoch + 1 && graphSemantic.isCurrentGraph?.() === true &&
+        activeVscodeMultiDocumentHost() === host &&
         vscode.window.activeTextEditor === editor && document.version === documentVersion &&
         document.getText() === capturedSource && selectionSignatureFor(editor) === capturedSelection;
       const result = await pickSewingValue(editor, selectedTarget, graphSemantic, host, current, displayLanguage);

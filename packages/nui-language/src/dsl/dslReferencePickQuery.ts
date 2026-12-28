@@ -1,4 +1,3 @@
-import { sewingKeywords } from "./dslSewingSyntax";
 import { sewingPickSlotAt, type SewingPickSlot } from "./sewingReferencePick";
 import { generatedNumericReferenceFieldsFor } from "./dslExtractDeclarationSchema";
 import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
@@ -1837,8 +1836,7 @@ export const queryDslReferencePickTargetResolution = ({
       : []
   );
   for (const {statement} of statementsOnLine) {
-    if (position < statement.range.from || position > statement.range.to ||
-        !Object.hasOwn(sewingKeywords,/^(?:export\s+)?([a-zA-Z]+)\s/u.exec(statement.logicalText)?.[1] ?? "")) continue;
+    if (position < statement.range.from || position > statement.range.to) continue;
     const sourceAnchor = sourceAnchorForLogical(compiled, statement);
     if (!sourceAnchor || compiled.statements[sourceAnchor.statementIndex].kind !== "sewing") continue;
     const sewing = sewingPickSlotAt(compiled, sourceAnchor.statementIndex, position);
