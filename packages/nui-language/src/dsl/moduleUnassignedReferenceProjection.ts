@@ -525,7 +525,7 @@ export const projectGraphUnassignedReferenceDraft = (
       if(!parsed||parsed.occurrenceIndex!==null||parsed.path.absolute||
          (endpoint?parsed.property!=="start"&&parsed.property!=="end":parsed.property!==null))return null;
       const members=parsed.postfix?.filter(part=>part.kind==="member")??[];
-      if(members.length>1||parsed.postfix?.some(part=>part.optional||part.kind==="index"))return null;
+      if(members.length>1||parsed.postfix?.some(part=>part.kind==="index"||part.optional))return null;
       const member=members[0]?.kind==="member"?members[0].name:undefined;
       const found=resolveAuthoredSourceGeometryDeclaration(root.sourceLexicalNamespace,index,parsed.path,member);
       if(!found||found.statementIndex>=index||oldIds.get(found.statementIndex)!==found.statementId)return null;
