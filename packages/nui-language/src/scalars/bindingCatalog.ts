@@ -26,7 +26,7 @@ export type SourceNamespaceBindingLookup = (
   | { kind: "resolved"; bindingId: BindingId; authoredMemberBindingName?: string; declarationKind?: "recordValue" }
   | {
       kind: "blocked";
-      reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private";
+      reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private" | "optionalValueRequired";
       declarationKind?: string;
       statementId?: string;
     }
