@@ -224,6 +224,15 @@ export const orderedGeneratedReadOwnsStage=(read:OrderedGeneratedOccurrenceRead,
   });
 };
 
+/** Candidate for ordinary ordered frame preparation. The actual compiler read
+ * witnesses the external producer; runtime may add only the scheduling
+ * prerequisite once all potentially active feedback paths are excluded. */
+export type ConditionalFramePreparation = {
+  ownerElementId: ElementId;
+  producerEndpointId: string;
+  readerEndpointId: string;
+};
+
 export type TypedDependencyGraph = {
   edges: readonly TypedDependencyEdge[];
   directByEndpointId: ReadonlyMap<string, readonly TypedDependencyEdge[]>;
@@ -251,6 +260,7 @@ export type TypedDependencyGraph = {
   readonly orderedGeneratedOccurrenceReads?:ReadonlyMap<string,readonly OrderedGeneratedOccurrenceRead[]>;
   /** Logical RHS activation for retained admission; ordinary graph/SCC stays unchanged. */
   readonly retainedLogicalActivationByEdge?:ReadonlyMap<string,readonly TypedDependencyActivation[]>;
+  readonly conditionalFramePreparations?: readonly ConditionalFramePreparation[];
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -1579,6 +1589,54 @@ export const resolveTypedDependencyGraphOrder = (
   return { evaluationOrder, dependencyOrder: orderedEndpoints, cycles };
 };
 
+/** The same graph and selections used by runtime ordering, except an
+ * unresolved controller is still a possible feedback path. This traversal
+ * never resolves a controller, reads the collection, or schedules a value. */
+const conditionalFramePreparationEdges = (
+  graph: TypedDependencyGraph,
+  branchSelections: TypedDependencyBranchSelection,
+  endpoints: ReadonlyMap<string,TypedDependencyEndpoint>
+): readonly TypedDependencyEdge[] => {
+  if(!graph.conditionalFramePreparations?.length)return [];
+  const reverse=new Map<string,Set<string>>();
+  const remember=(from:string,to:string)=>{
+    const readers=reverse.get(to)??new Set<string>();
+    readers.add(from);reverse.set(to,readers);
+  };
+  for(const edge of graph.edges){
+    if(edge.requiredness==="conditional"&&edge.activation?.guards.some(guard=>
+      guard.staticSelection==="unselected"||(guard.staticSelection!=="selected"&&
+        branchSelections.has(guard.controllerId)&&branchSelections.get(guard.controllerId)!==guard.branch)))continue;
+    remember(endpointId(edge.from),endpointId(edge.to));
+  }
+  const byOwner=new Map<ElementId,ConditionalFramePreparation[]>();
+  for(const preparation of graph.conditionalFramePreparations){
+    const list=byOwner.get(preparation.ownerElementId)??[];
+    list.push(preparation);byOwner.set(preparation.ownerElementId,list);
+  }
+  const admitted:TypedDependencyEdge[]=[];
+  for(const [ownerId, candidates] of byOwner){
+    const fromId=`element:${ownerId}`,from=endpoints.get(fromId);
+    if(from?.kind!=="element")continue;
+    const pending=[fromId],readers=new Set<string>();
+    while(pending.length){
+      const current=pending.pop()!;
+      if(readers.has(current))continue;
+      readers.add(current);
+      for(const dependent of reverse.get(current)??[])pending.push(dependent);
+    }
+    for(const candidate of candidates){
+      const to=endpoints.get(candidate.producerEndpointId);
+      if(to?.kind!=="geometry-value"||readers.has(candidate.producerEndpointId))continue;
+      admitted.push({kind:"geometry",from,to,span:null,requiredness:"required"});
+      // A safe edge from this owner cannot create a new reader of itself;
+      // subsequent owners must see the already admitted scheduling edge.
+      remember(fromId,candidate.producerEndpointId);
+    }
+  }
+  return admitted;
+};
+
 export const resolveTypedDependencyGraphRuntime = (
   graph: TypedDependencyGraph,
   branchSelections: TypedDependencyBranchSelection
@@ -1588,7 +1646,8 @@ export const resolveTypedDependencyGraphRuntime = (
     endpointById.set(endpointId(edge.from), edge.from);
     endpointById.set(endpointId(edge.to), edge.to);
   }
-  return resolveTypedDependencyGraphOrder(graph.edges, endpointById, branchSelections);
+  const preparations=conditionalFramePreparationEdges(graph,branchSelections,endpointById);
+  return resolveTypedDependencyGraphOrder(preparations.length?[...graph.edges,...preparations]:graph.edges, endpointById, branchSelections);
 };
 
 /** Builds once during compilation; query consumers only read its adjacency maps. */
@@ -4107,7 +4166,12 @@ export const buildTypedDependencyGraph = ({
   // lazy branch or an unrelated declaration.
   const eagerValueKeys = new Set((geometryValueProgram ?? []).filter(entry => !entry.lazy)
     .map(entry => geometryValueOccurrenceKey(entry.occurrence)));
-  const framePreparationByOwner = new Map<ElementId, Map<string, TypedDependencyEdge>>();
+  const eagerRootValueKeys=new Set((geometryValueProgram??[]).filter(entry=>!entry.lazy&&
+    !entry.occurrence.instancePath.length&&!entry.frameOwnerIds?.length).map(entry=>geometryValueOccurrenceKey(entry.occurrence)));
+  const framePreparationByOwner = new Map<ElementId, Map<string, {edge:TypedDependencyEdge;readerEndpointId:string}>>();
+  const conditionalFramePreparations:ConditionalFramePreparation[]=[];
+  const orderedRootLoopIds=new Set([...bindingVersions?.immutableForGroups?.keys()??[]]
+    .flatMap(owner=>{const id=rootForGroupElementIdByStatementId.get(owner);return id?[id]:[];}));
   const endpointLoops = new Map<string, Set<ElementId> | undefined>();
   const cachedLoopsOfEndpoint = (endpoint: TypedDependencyEndpoint) => {
     const key = endpointId(endpoint);
@@ -4124,10 +4188,10 @@ export const buildTypedDependencyGraph = ({
     if (!readerLoops || !producerLoops) continue;
     for (const ownerId of readerLoops) {
       if (producerLoops.has(ownerId) || (edge.from.kind === "element" && edge.from.id === ownerId)) continue;
-      const candidates = framePreparationByOwner.get(ownerId) ?? new Map<string, TypedDependencyEdge>();
+      const candidates = framePreparationByOwner.get(ownerId) ?? new Map<string, {edge:TypedDependencyEdge;readerEndpointId:string}>();
       const from = elementEndpoint(elementsById, ownerId, elementStatementIndex.get(ownerId) ?? 0);
       const preparation: TypedDependencyEdge = { kind: edge.kind, from, to: edge.to, span: null, requiredness: "required" };
-      candidates.set(typedDependencyEdgeIdentity(preparation), preparation);
+      candidates.set(typedDependencyEdgeIdentity(preparation), {edge:preparation,readerEndpointId:endpointId(edge.from)});
       framePreparationByOwner.set(ownerId, candidates);
     }
   }
@@ -4147,28 +4211,57 @@ export const buildTypedDependencyGraph = ({
     // Added edges originate at that owner and cannot change who reaches it;
     // subsequent owners see the updated index, including earlier admission.
     const preparationDependents = new Map<string, Set<string>>();
+    const unconditionalDependents = new Map<string,Set<string>>();
+    const noBranches:TypedDependencyBranchSelection=new Map();
     const rememberPreparationEdge = (edge: TypedDependencyEdge) => {
       if (inactive(edge)) return;
       const key = endpointId(edge.to);
       const dependents = preparationDependents.get(key) ?? new Set<string>();
       dependents.add(endpointId(edge.from));
       preparationDependents.set(key, dependents);
+      if(typedDependencyEdgeIsActive(edge,noBranches)){
+        const unconditional=unconditionalDependents.get(key)??new Set<string>();
+        unconditional.add(endpointId(edge.from));unconditionalDependents.set(key,unconditional);
+      }
+    };
+    const reachableReaders=(owner:string,index:ReadonlyMap<string,ReadonlySet<string>>)=>{
+      const pending=[owner],readers=new Set<string>();
+      while(pending.length){
+        const current=pending.pop()!;
+        if(readers.has(current))continue;
+        readers.add(current);
+        for(const dependent of index.get(current)??[])pending.push(dependent);
+      }
+      return readers;
     };
     edges.forEach(rememberPreparationEdge);
     for (const [ownerId, candidates] of framePreparationByOwner) {
-      const pending = [endpointId(candidates.values().next().value!.from)];
-      const readers = new Set<string>();
-      while (pending.length) {
-        const current = pending.pop()!;
-        if (readers.has(current)) continue;
-        readers.add(current);
-        for (const dependent of preparationDependents.get(current) ?? []) pending.push(dependent);
-      }
+      const ownerEndpointId=endpointId(candidates.values().next().value!.edge.from);
+      const readers=reachableReaders(ownerEndpointId,preparationDependents);
+      let unconditionalReaders:ReadonlySet<string>|undefined;
+      const deferredProducers=new Set<string>();
       const ownerPath = invocationPathByLoop.get(ownerId);
       const moduleOwner = ownerPath?.length ? instanceOwnerByPath.get(encodeIdentityTuple(ownerPath)) : undefined;
       if (ownerPath?.length && !moduleOwner) continue;
-      for (const preparation of candidates.values()) {
-        if (readers.has(endpointId(preparation.to))) continue;
+      for (const {edge:preparation,readerEndpointId} of candidates.values()) {
+        const producerEndpointId=endpointId(preparation.to);
+        if(readers.has(producerEndpointId)){
+          // Ordinary ordered Root/Example frames cannot prepare a member
+          // from a possibly recursive producer. Retain only the conditional
+          // candidate; the actual guard selection will admit its rank edge.
+          // The Module-local and sparse frame authorities are unchanged.
+          if(!moduleOwner&&orderedRootLoopIds.has(ownerId)&&
+              preparation.to.statementIndex<preparation.from.statementIndex&&
+              eagerRootValueKeys.has(preparation.to.id as ReturnType<typeof geometryValueOccurrenceKey>)&&
+              !deferredProducers.has(producerEndpointId)){
+            unconditionalReaders??=reachableReaders(ownerEndpointId,unconditionalDependents);
+            if(!unconditionalReaders.has(producerEndpointId)){
+              deferredProducers.add(producerEndpointId);
+              conditionalFramePreparations.push({ownerElementId:ownerId,producerEndpointId,readerEndpointId});
+            }
+          }
+          continue;
+        }
         if (moduleOwner) preparation.moduleConservativeSchedulingOwner = moduleOwner;
         add(preparation);
         rememberPreparationEdge(preparation);
@@ -4224,6 +4317,8 @@ export const buildTypedDependencyGraph = ({
     for(const key of retainedLogicalActivationByEdge.keys())if(!identities.has(key))retainedLogicalActivationByEdge.delete(key);
     if(retainedLogicalActivationByEdge.size)Object.defineProperty(result,"retainedLogicalActivationByEdge",{value:retainedLogicalActivationByEdge});
   }
+  if(conditionalFramePreparations.length)
+    Object.defineProperty(result,"conditionalFramePreparations",{value:conditionalFramePreparations});
   if(moduleBindingOwnerById?.size)
     Object.defineProperty(result,"moduleBindingOwnerById",{value:moduleBindingOwnerById});
   return result;
