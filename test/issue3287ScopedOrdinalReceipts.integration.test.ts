@@ -554,25 +554,32 @@ it.each(["&&","||"] as const)("direct builtin drawable arguments preserve mandat
     // target. The runtime then prioritizes the geometry-value occurrence,
     // silently changing the selected measurement while the stage proof still
     // claims Base. The exact original wire must reject this at validation.
+    // Every discriminator/identity mismatch is rejected regardless of whether
+    // the client also removed the guard. Both reach outcomes occur in this
+    // same concrete Module array, for both && and ||.
     for(const fields of [{occurrence:guide.target.occurrence},{kind:"drawable",occurrence:guide.target.occurrence},
-      {bindingId:"binding:wrong"},{binderId:"binding:wrong"},{index:null}]){
-      const mixed=structuredClone(prepared.input);
-      const mixedExpr=mixed.conditionExpressions![0]!.expression;
-      if(mixedExpr.kind!=="binary"||mixedExpr.right.kind!=="binary"||mixedExpr.right.left.kind!=="call")throw Error("Missing copied call");
-      const mixedArg=mixedExpr.right.left.args[1];
-      if(mixedArg?.kind!=="geometryReference"||!mixedArg.target||mixedArg.target.kind!==undefined)throw Error("Missing copied argument");
-      Object.assign(mixedArg.target,fields);
-      await expect(process.requestWithWireReceipt(mixed,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+      {bindingId:"binding:wrong"},{binderId:"binding:wrong"},{index:null},{kind:null,occurrence:guide.target.occurrence},
+      {kind:"geometryValue"},{kind:"geometryValue",occurrence:null},{kind:"geometryValueForBinder"},
+      {kind:"geometryCarry"},{kind:"forGroupOccurrence"},{kind:"geometryCollectionIndex"}]){
+      for(const input of [prepared.input,stripped]){
+        const mixed=structuredClone(input);
+        const mixedExpr=mixed.conditionExpressions![0]!.expression;
+        if(mixedExpr.kind!=="binary"||mixedExpr.right.kind!=="binary"||mixedExpr.right.left.kind!=="call")throw Error("Missing copied call");
+        const mixedArg=mixedExpr.right.left.args[1];
+        if(mixedArg?.kind!=="geometryReference"||!mixedArg.target||mixedArg.target.kind!==undefined)throw Error("Missing copied argument");
+        Object.assign(mixedArg.target,fields);
+        await expect(process.requestWithWireReceipt(mixed,{})).rejects.toThrow(/conditional-dependency-graph-invalid|scalar-payload-(unexpected-field|invalid-field-type|unknown-kind|literal-type-mismatch|missing-field)/);
+      }
     }
-    // A malformed discriminant must not make the ordinary target disappear
-    // from the mandatory proof census when the client also strips its guard.
-    const malformed=structuredClone(stripped);
-    const malformedExpr=malformed.conditionExpressions![0]!.expression;
-    if(malformedExpr.kind!=="binary"||malformedExpr.right.kind!=="binary"||malformedExpr.right.left.kind!=="call")throw Error("Missing copied call");
-    const malformedArg=malformedExpr.right.left.args[1];
-    if(malformedArg?.kind!=="geometryReference"||!malformedArg.target||malformedArg.target.kind!==undefined)throw Error("Missing copied argument");
-    Object.assign(malformedArg.target,{kind:null,occurrence:guide.target.occurrence});
-    await expect(process.requestWithWireReceipt(malformed,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    // Explicit ordinary kind is the canonical equivalent of omitted kind.
+    const explicit=structuredClone(prepared.input);
+    const explicitExpr=explicit.conditionExpressions![0]!.expression;
+    if(explicitExpr.kind!=="binary"||explicitExpr.right.kind!=="binary"||explicitExpr.right.left.kind!=="call")throw Error("Missing copied call");
+    const explicitArg=explicitExpr.right.left.args[1];
+    if(explicitArg?.kind!=="geometryReference"||!explicitArg.target||explicitArg.target.kind!==undefined)throw Error("Missing copied argument");
+    Object.assign(explicitArg.target,{kind:"drawable"});
+    const explicitWire=await process.requestWithWireReceipt(explicit,{});
+    expect(explicitWire.payload).toEqual(wire.payload);
     const unknown=structuredClone(prepared.input);
     const unknownExpr=unknown.conditionExpressions![0]!.expression;
     if(unknownExpr.kind!=="binary"||unknownExpr.right.kind!=="binary"||unknownExpr.right.left.kind!=="call")throw Error("Missing copied call");
