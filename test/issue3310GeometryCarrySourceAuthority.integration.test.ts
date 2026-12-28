@@ -36,7 +36,7 @@ describe("#3310 canonical geometry collection carry source operands",()=>{
    expect(reference[0]).toMatchObject({kind:"reference",identity:declaration[0]!.identity});
    expect(queryDslDefinition({...query,position:ref.from+1})?.declarationRange).toEqual(decl);
    expect(queryDslReferences({...query,position:decl.from+1})?.referenceRanges).toEqual([ref]);
-   const edits=[decl,ref].map(range=>({...range,expectedText:source.slice(range.from,range.to),newText}));
+   const edits=[decl,ref].map(range=>({...range,expectedText:source.slice(range.from,range.to),newText:newName}));
    for(const position of [decl.from+1,ref.from+1]){
       const rename=planDslRenameEditsResult(query,position,newName);
       expect(rename.status).toBe("ok");
