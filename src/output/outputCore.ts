@@ -1250,6 +1250,18 @@ const resolvedPlacement = (
         if (!point || point.kind !== "point") throw new OutputPlanError(`Placement ${placement.id} origin is unavailable.`);
         return pointOf(point);
       })();
+  const drawables = selectionDrawables(compiledDocument, evaluation, targetElements, selectsLayer, membershipFor,
+    selection, { id: placement.id, mirror: placement.mirror }, origin, at, scale, angleDeg);
+  return { id: placement.id, ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget}:{groupId:placement.groupId}), origin, at, scale, angleDeg, mirror: placement.mirror, drawables };
+};
+
+function selectionDrawables(
+  compiledDocument: LastGoodDslDocument, evaluation: EvaluationResult, targetElements: readonly CadElement[],
+  selectsLayer: (elementId: ElementId, membership: EffectiveDrawableLayer) => boolean,
+  membershipFor: (elementId: ElementId) => EffectiveDrawableLayer | undefined,
+  selection: PlacementSelection, placement: { id: string; mirror: boolean | "both" },
+  origin: OutputPoint, at: OutputPoint, scale: number, angleDeg: number
+) {
   const targetIds=selection.templateIds;
   const occurrences=selection.geometrySet?selectGeometrySetOccurrences(selection.geometrySet,evaluation):undefined;
   if(occurrences?.status==="invalid")throw new OutputPlanError(`Placement ${placement.id} has unresolved concrete Group occurrences.`);
@@ -1363,8 +1375,8 @@ const resolvedPlacement = (
   const drawables: OutputDrawable[] = placement.mirror === "both"
     ? [...drawablesForSide(false, false), ...drawablesForSide(true, true)]
     : drawablesForSide(placement.mirror, false);
-  return { id: placement.id, ...(placement.geometrySetTarget?{geometrySetTarget:placement.geometrySetTarget}:{groupId:placement.groupId}), origin, at, scale, angleDeg, mirror: placement.mirror, drawables };
-};
+  return drawables;
+}
 
 const labelForIndex = (index: number) => {
   let value = index;
@@ -1696,18 +1708,7 @@ export const rebuildOutputPlanFromResolvedPlacements = (
   }, placements);
 };
 
-export const buildOutputPlan = ({
-  compiledDocument,
-  output,
-  evaluation
-}: {
-  compiledDocument: LastGoodDslDocument;
-  output: PrintOutput | SvgOutput;
-  evaluation: EvaluationResult;
-}): OutputPlan => {
-  const layout = outputLayout(compiledDocument, output.layoutId);
-  const elementsById = validateElementOwnership(compiledDocument.document.elements);
-  const selectedLayers = selectedOutputLayerIdentities(compiledDocument, output);
+function outputLayers(compiledDocument: LastGoodDslDocument, evaluation: EvaluationResult, elementsById: ReadonlyMap<ElementId,CadElement>) {
   const assignmentByElementId = new Map<ElementId, SourceLayerAssignment>(compiledDocument.document.sourceLayerMembershipsByElementId);
   const unmappedModuleDrawableIds = new Set<ElementId>();
   for (const [elementId, origin] of compiledDocument.moduleMaterialization?.originByRuntimeElementId ?? []) {
@@ -1753,6 +1754,48 @@ export const buildOutputPlan = ({
   const membershipFor = (elementId: ElementId) => unmappedModuleDrawableIds.has(elementId)
     ? undefined
     : effectiveLayerByElementId.get(elementId);
+  return { membershipFor, generatedTemplateById };
+}
+
+/** Use the same concrete Group members, visibility, effective layers, mirror
+ * copies, drawing order and style resolution as a unit-scale placement. */
+export function artworkDrawables(
+  compiled: LastGoodDslDocument, evaluation: EvaluationResult, owner: { statementId: string; statementIndex: number },
+  selects: (membership: EffectiveDrawableLayer) => boolean, mirrored: boolean
+) {
+  const elements = compiled.document.elements;
+  const byId = validateElementOwnership(elements);
+  const { membershipFor } = outputLayers(compiled, evaluation, byId);
+  const source = compiled.statements[owner.statementIndex];
+  let selection: PlacementSelection;
+  if (source.kind === "geometrySet") {
+    const group = selectGeometrySetTemplates(compiled, { groupStatementId: owner.statementId, instancePath: [] });
+    if (group.status !== "ready") throw new OutputPlanError("Unresolved artwork group.");
+    selection = { geometrySet: group, templateIds: new Set(group.members.map(m => m.templateElementId)) };
+  } else {
+    const key = compiled.statementMap.elementIdByStatementIndex.get(owner.statementIndex) ??
+      compiled.moduleMaterialization?.elementIdBySourceStatementIndex.get(owner.statementIndex);
+    if (!key || (source.kind !== "moduleInstance" && source.kind !== "group")) throw new OutputPlanError("模様には図形集合またはインスタンスを指定してください。");
+    selection = { templateIds: descendants(elements, key) };
+  }
+  const zero = { x: 0, y: 0 };
+  return selectionDrawables(compiled, evaluation, elements, (_, layer) => selects(layer), membershipFor,
+    selection, { id: owner.statementId, mirror: mirrored }, zero, zero, 1, 0);
+}
+
+export const buildOutputPlan = ({
+  compiledDocument,
+  output,
+  evaluation
+}: {
+  compiledDocument: LastGoodDslDocument;
+  output: PrintOutput | SvgOutput;
+  evaluation: EvaluationResult;
+}): OutputPlan => {
+  const layout = outputLayout(compiledDocument, output.layoutId);
+  const elementsById = validateElementOwnership(compiledDocument.document.elements);
+  const selectedLayers = selectedOutputLayerIdentities(compiledDocument, output);
+  const { membershipFor, generatedTemplateById } = outputLayers(compiledDocument, evaluation, elementsById);
   const selectsLayer = (elementId: ElementId, membership: EffectiveDrawableLayer) => {
     if(selectedLayers.allByName.has(membership.layerName))return true;
     if(selectedLayers.ordinary.has(membership.layerIdentity)){

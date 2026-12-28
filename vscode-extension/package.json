@@ -262,6 +262,10 @@
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview'"
         },
         {
+          "command": "nuinuiCAD.exportSewingJson",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        },
+        {
           "command": "nuinuiCAD.openOutputPreview",
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas'"
         },
@@ -804,6 +808,11 @@
           "light": "media/spline.svg",
           "dark": "media/spline.svg"
         }
+      },
+      {
+        "command": "nuinuiCAD.exportSewingJson",
+        "title": "%command.exportSewingJson.title%",
+        "category": "nuinuiCAD"
       },
       {
         "command": "nuinuiCAD.openOutputPreview",

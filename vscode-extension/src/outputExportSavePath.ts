@@ -12,7 +12,7 @@ const catalog={
  * missing extension may select an existing sibling instead; obtain explicit
  * consent before writing that different destination. */
 export const resolveOutputExportSavePath=async(options:{
-  selected:vscode.Uri;extension:"pdf"|"svg";displayLanguage:string;
+  selected:vscode.Uri;extension:"pdf"|"svg"|"sewing.json";displayLanguage:string;
   window:Pick<typeof vscode.window,"showWarningMessage">;
 }):Promise<string|null>=>{
   const {selected,extension,window}=options,path=ensureOutputExportExtension(selected.fsPath,extension);
