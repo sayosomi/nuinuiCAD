@@ -1,3 +1,4 @@
+import { directModuleRecordAliasCycles } from "../dsl/moduleRecordAliasDependencies";
 import { analyzeSewingAssemblies } from "../dsl/sewingAssembly";
 import { geometrySetPublicMemberDiagnostics } from "../dsl/geometrySetRuntimeSelection";
 import { collectTransformationPrefixDeclarationsForSource } from "../dsl/dslCompiler";
@@ -93,7 +94,7 @@ export const moduleDeclarationContributor: MultiDocumentDeclarationContributor<M
 };
 
 export type MultiDocumentModuleSemanticDiagnostic = {
-  code: "module-recursion" | "module-semantic-invalid" | "module-undefined-geometry-reference";
+  code: "module-recursion" | "module-semantic-invalid" | "module-undefined-geometry-reference" | "dependency-cycle";
   isolatedExtractPart?: DslDiagnostic["isolatedExtractPart"];
   /** Original precise diagnostic for an editor projector; not severity authority. */
   authoredDiagnostic?: DslDiagnostic;
@@ -344,6 +345,26 @@ export const analyzeMultiDocumentModuleSemantics = (
     const node = graph.nodes.get(documentId);
     return node ? analysis.callEdges.map((edge) => callEdgeFor(node, edge)) : [];
   });
+  // All document-qualified semantic facts are now available. A required
+  // Record cycle belongs to its actual call, before runtime materialization.
+  const recordOwners = orderedNodes.flatMap(node => {
+    const analysis = analysesByDocument.get(node.documentId);
+    return analysis ? [{analysis,statements:node.artifact.parsed.statements,spans:node.artifact.parsed}] : [];
+  });
+  const recordCycles = directModuleRecordAliasCycles(recordOwners);
+  const locationForRecordEdge = (row: typeof recordCycles[number]["participants"][number]) => {
+    const source = row.owner.analysis.source;
+    const segments = row.diagnostic.physicalSpan?.segments;
+    return source && segments?.length ? qualifySourceLocation(source,{from:segments[0]!.from,to:segments.at(-1)!.to}) : null;
+  };
+  for(const row of recordCycles){
+    const location=locationForRecordEdge(row);
+    if(!location)continue;
+    const relatedLocations=row.participants.filter(participant=>participant.diagnostic!==row.diagnostic)
+      .flatMap(participant=>{const related=locationForRecordEdge(participant);return related?[related]:[];});
+    diagnostics.push({code:"dependency-cycle",authoredDiagnostic:row.diagnostic,message:row.diagnostic.message,presentation:row.diagnostic.presentation,location,relatedLocations});
+  }
+
   const recursiveIds = recursiveDocumentQualifiedModuleInstanceIds(definitions, callEdges);
   for (const identity of recursiveIds) {
     const instance = instances.find((candidate) => candidate.identity && moduleSemanticIdentityKey(candidate.identity) === identity);
