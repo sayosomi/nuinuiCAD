@@ -45,7 +45,7 @@ export const exactDslCanvasRevealCandidates = (
   projection: Pick<DslRevealRuntimeProjection, "candidates">
 ): readonly RuntimeCandidate[] =>
   target.kind === "statement-owner" ? projection.candidates :
-    hasExactSemanticTarget(target.semantic)
+    target.kind === "semantic" && hasExactSemanticTarget(target.semantic)
       ? projection.candidates : [];
 
 export type GeneratedRevealRosterEntry =
