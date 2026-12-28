@@ -1,10 +1,10 @@
 import {
-  runtimeAncestors, selectContainerMembershipOccurrences,
+  runtimeAncestors, prepareDrawableOccurrenceInventory, selectContainerMembershipOccurrences,
   type ContainerMembershipDeclaration, type ContainerTemplateMembershipSelection,
   type DrawableSelectionOccurrence, type DrawableSourceMember
 } from "@nuinuicad/nui-language";
 import type { CadElement, ElementId, EvaluationResult, ForGroupGeneratedRow } from "../types/geometry";
-import { generatedOccurrenceRowsWithOrdinals, runtimeOccurrenceIdsFor } from "./runtimeOccurrence";
+import { runtimeOccurrenceIdsFor } from "./runtimeOccurrence";
 
 export type ContainerFrameOwner = {
   templateElementId:ElementId;
@@ -39,20 +39,14 @@ export const resolveContainerMembershipFrames=(
   if(selection.status!=="ready")return selection;
   const byId=new Map(elements.map(element=>[element.id,element]));
   if(byId.size!==elements.length)return rejected();
-  const byGeneratedId=new Map<ElementId,ForGroupGeneratedRow|null>();
-  const generatedRowsByTemplate=new Map<ElementId,{row:ForGroupGeneratedRow;ordinal:number}[]>();
-  for(const occurrence of generatedOccurrenceRowsWithOrdinals(evaluation.forGroupGeneratedRows)){
-    const {row}=occurrence;
-    if(!row.generatedElementId||!row.templateElementId)return rejected();
-    byGeneratedId.set(row.generatedElementId,byGeneratedId.has(row.generatedElementId)?null:row);
-    const rows=generatedRowsByTemplate.get(row.templateElementId);
-    if(rows)rows.push(occurrence);else generatedRowsByTemplate.set(row.templateElementId,[occurrence]);
-  }
+  const prepared=prepareDrawableOccurrenceInventory<ForGroupGeneratedRow>(evaluation);
+  if(prepared.malformedRows)return rejected();
+  const {rowsByGeneratedId:byGeneratedId,rowsByTemplate:generatedRowsByTemplate}=prepared;
 
   const frames:ContainerMembershipFrame[]=[];
   const seenOwners=new Set<ElementId>();
   for(const context of selection.contexts){
-    const occurrences=selectContainerMembershipOccurrences(context.selection,evaluation);
+    const occurrences=selectContainerMembershipOccurrences(context.selection,prepared);
     if(occurrences.status!=="ready")return occurrences;
     // An authored Group/Namespace has no drawable instance; its root
     // membership is a single aggregate of precisely the admitted members.

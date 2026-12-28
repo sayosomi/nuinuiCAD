@@ -468,16 +468,42 @@ export type DrawableSelectionOccurrence<S extends DrawableSourceMember> = Drawab
   generatedOccurrence?:GeometrySetGeneratedOccurrence;
 };
 export type GeometrySetOccurrence=DrawableSelectionOccurrence<GeometrySetSourceMember>;
+
+/** One evaluation-owned inventory for all template contexts. Ordinals are
+ * assigned before filtering by geometry or selection. Keep the exact row
+ * objects, and distinguish duplicated generated identities for consumers that
+ * must prove concrete ownership. */
+export type DrawableOccurrenceInventory<R extends GeometrySetGeneratedOccurrence=GeometrySetGeneratedOccurrence> = {
+  readonly evaluation:GeometrySetEvaluationInventory;
+  readonly rowsByTemplate:ReadonlyMap<ElementId,readonly {row:R;ordinal:number}[]>;
+  readonly rowsByGeneratedId:ReadonlyMap<ElementId,R|null>;
+  readonly malformedRows:boolean;
+};
+export const prepareDrawableOccurrenceInventory=<R extends GeometrySetGeneratedOccurrence>(
+  evaluation:GeometrySetEvaluationInventory & {forGroupGeneratedRows?:readonly R[]}
+):DrawableOccurrenceInventory<R>=>{
+  const rowsByTemplate=new Map<ElementId,{row:R;ordinal:number}[]>();
+  const rowsByGeneratedId=new Map<ElementId,R|null>();
+  let malformedRows=false;
+  for(const row of evaluation.forGroupGeneratedRows??[]){
+    if(!row||typeof row.generatedElementId!=="string"||typeof row.templateElementId!=="string"){
+      malformedRows=true;continue;
+    }
+    if(!row.generatedElementId||!row.templateElementId)malformedRows=true;
+    const rows=rowsByTemplate.get(row.templateElementId)??[];
+    const ordinal=rows.length;
+    rows.push({row,ordinal});
+    if(ordinal===0)rowsByTemplate.set(row.templateElementId,rows);
+    rowsByGeneratedId.set(row.generatedElementId,rowsByGeneratedId.has(row.generatedElementId)?null:row);
+  }
+  return{evaluation,rowsByTemplate,rowsByGeneratedId,malformedRows};
+};
 const selectDrawableOccurrences = <S extends DrawableSourceMember>(
-  selection:DrawableTemplateSelection<S>, inventory:GeometrySetEvaluationInventory,
+  selection:DrawableTemplateSelection<S>, prepared:DrawableOccurrenceInventory,
   orderBlockFor:(source:S)=>string
 ): {status:"ready"; members:readonly DrawableSelectionOccurrence<S>[]} | SelectionFailure => {
   if(selection.status==="invalid")return selection;
-  const rows=new Map<ElementId,GeometrySetGeneratedOccurrence[]>();
-  for(const row of inventory.forGroupGeneratedRows??[]){
-    const values=rows.get(row.templateElementId);
-    if(values)values.push(row);else rows.set(row.templateElementId,[row]);
-  }
+  const {evaluation:inventory,rowsByTemplate}=prepared;
   const members:DrawableSelectionOccurrence<S>[]=[];
   const seen=new Set<ElementId>();
   type RankedOccurrence={occurrence:DrawableSelectionOccurrence<S>; order:readonly number[]};
@@ -524,7 +550,7 @@ const selectDrawableOccurrences = <S extends DrawableSourceMember>(
     const key=orderBlockFor(member.source);
     if(key!==blockKey){flush();blockKey=key;}
     if(!append(member,member.templateElementId))return{status:"invalid",reason:"missingOccurrenceOrder"};
-    for(const row of rows.get(member.templateElementId)??[])
+    for(const {row} of rowsByTemplate.get(member.templateElementId)??[])
       if(!append(member,row.generatedElementId,row))return{status:"invalid",reason:"missingOccurrenceOrder"};
   }
   flush();
@@ -534,19 +560,19 @@ const selectDrawableOccurrences = <S extends DrawableSourceMember>(
 
 export const selectGeometrySetOccurrences=(
   selection:GeometrySetTemplateSelection,inventory:GeometrySetEvaluationInventory
-)=>selectDrawableOccurrences(selection,inventory,source=>JSON.stringify(source.via));
+)=>selection.status==="invalid"?selection:selectDrawableOccurrences(selection,prepareDrawableOccurrenceInventory(inventory),source=>JSON.stringify(source.via));
 export const selectNamespaceOccurrences=(
   selection:NamespaceTemplateSelection,inventory:GeometrySetEvaluationInventory
-)=>selectDrawableOccurrences(selection,inventory,source=>JSON.stringify(["namespace",source.namespaceStatementId]));
+)=>selection.status==="invalid"?selection:selectDrawableOccurrences(selection,prepareDrawableOccurrenceInventory(inventory),source=>JSON.stringify(["namespace",source.namespaceStatementId]));
 export const selectInstanceDeclarationOccurrences=(
   selection:InstanceTemplateSelection,inventory:GeometrySetEvaluationInventory
-)=>selectDrawableOccurrences(selection,inventory,source=>JSON.stringify(["instance",source.instanceStatementId]));
+)=>selection.status==="invalid"?selection:selectDrawableOccurrences(selection,prepareDrawableOccurrenceInventory(inventory),source=>JSON.stringify(["instance",source.instanceStatementId]));
 
 /** Canvas aggregate membership shares the same ordered occurrence expansion
  * as existing Group output; its additional runtime frame partition is a
  * presentation consumer, not another language resolver. */
 export const selectContainerMembershipOccurrences=(
-  selection:DrawableTemplateSelection<DrawableSourceMember>,inventory:GeometrySetEvaluationInventory
+  selection:DrawableTemplateSelection<DrawableSourceMember>,inventory:DrawableOccurrenceInventory
 )=>selectDrawableOccurrences(selection,inventory,source=>"via" in source?JSON.stringify(source.via):
   source.kind==="namespace"?JSON.stringify(["namespace",source.namespaceStatementId]):
     JSON.stringify(["instance",source.instanceStatementId]));

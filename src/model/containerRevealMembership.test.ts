@@ -173,3 +173,38 @@ it("never turns calculation-only instances or geometry values into a frame",()=>
   expect(f.membership(f.target("moduleInstance","Hidden"))).toMatchObject({status:"invalid",reason:"unavailable"});
   expect(f.frames(f.target("geometrySet","Inside"))).toEqual([]);
 });
+
+it("expands the global evaluator row inventory once across many concrete Module contexts",()=>{
+  const callCount=24;
+  const source=["nui 1",...moduleBody,...Array.from({length:callCount},(_,i)=>
+    `instance Call${i}=Piece(X:${100+i*100})`)].join("\n");
+  const f=fixture(source);
+  const rows=f.evaluation.forGroupGeneratedRows!;
+  expect(rows.length).toBeGreaterThanOrEqual(callCount*2);
+  const expected=Array.from({length:callCount},(_,i)=>[100+i*100,100+i*100,110+i*100]);
+  const results=[];
+  for(const target of [f.target("geometrySet","Inside"),f.target("namespace","Body")]){
+    const plan=f.membership(target);
+    expect(plan).toMatchObject({status:"ready"});
+    if(plan.status!=="ready")throw Error(plan.reason);
+    expect(plan.contexts).toHaveLength(callCount);
+    let traversals=0,visited=0;
+    const countedRows=new Proxy(rows,{
+      get(target,key,receiver){
+        if(key===Symbol.iterator)return function*(){
+          traversals++;
+          for(const row of target){visited++;yield row;}
+        };
+        return Reflect.get(target,key,receiver);
+      }
+    });
+    const result=resolveContainerMembershipFrames(plan,f.elements,{...f.evaluation,forGroupGeneratedRows:countedRows});
+    expect(result.status).toBe("ready");
+    if(result.status!=="ready")throw Error(result.reason);
+    expect(result.frames.map(frame=>frame.members.map(member=>f.x(member.elementId)))).toEqual(expected);
+    expect(traversals).toBe(1);
+    expect(visited).toBe(rows.length);
+    results.push(result.frames.map(frame=>frame.members.map(member=>member.elementId)));
+  }
+  expect(results[0]).toEqual(results[1]);
+});
