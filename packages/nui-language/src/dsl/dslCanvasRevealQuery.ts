@@ -1,9 +1,12 @@
+import { runtimeAncestors } from "../model/containers";
 import { dslAuthoredStatementOwnsCaret, preferredDslCaretHits } from "./dslCaretTarget";
 import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, authoredGeometryDeclarationCandidates, authoredGeneratedPartDeclarationCandidates, proveAuthoredGeneratedPartDeclaration, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
+import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { ContainerMembershipDeclaration } from "./geometrySetRuntimeSelection";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, authoredGeometryDeclarationCandidates, exactAuthoredGeometryRange, authoredGeneratedPartDeclarationCandidates, proveAuthoredGeneratedPartDeclaration, type AuthoredGeometryReadOnlyAuthority, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
 
 export type DslCanvasRevealFailureReason =
   | "source-mismatch"
@@ -55,7 +58,7 @@ export type DslCanvasRevealResult =
 
 export type DslCanvasRevealSemanticTarget = DslAuthoredGeometrySemanticTarget;
 
-export type DslCanvasRevealSourceTarget =
+type DslCanvasRevealGeometrySourceTarget =
   | {
       kind: "semantic";
       semantic: DslCanvasRevealSemanticTarget;
@@ -65,6 +68,112 @@ export type DslCanvasRevealSourceTarget =
       kind: "statement-owner";
       sourceStatementIndex: number;
     };
+
+/** A logical container is a Source declaration, not a drawable or an editable ElementId. */
+export type DslCanvasRevealContainerDeclarationTarget = {
+  kind: "container-declaration";
+  containerKind: "geometrySet" | "namespace" | "moduleInstance";
+  sourceStatementIndex: number;
+  statementId: string;
+  name: string;
+  documentId?: DocumentId;
+};
+export type DslCanvasRevealSourceTarget = DslCanvasRevealGeometrySourceTarget | DslCanvasRevealContainerDeclarationTarget;
+
+export const containerMembershipDeclarationFor = (target: DslCanvasRevealContainerDeclarationTarget): ContainerMembershipDeclaration => ({
+  kind: target.containerKind,
+  statementId: target.statementId,
+  statementIndex: target.sourceStatementIndex,
+  ...(target.documentId === undefined ? {} : { documentId: target.documentId })
+});
+
+/** Generated Instance declarations require a read-only concrete occurrence
+ * frame, not the normal selected Instance ElementId. This is classification
+ * only; the canonical membership resolver still proves every actual owner. */
+const generatedInstanceDeclarationCache=new WeakMap<CompiledDslDocument,{
+  document:CompiledDslDocument["document"];materialization:CompiledDslDocument["moduleMaterialization"];
+  statementMap:CompiledDslDocument["statementMap"];namespace:CompiledDslDocument["sourceLexicalNamespace"];
+  context:CompiledDslDocument["moduleRuntimeContext"];ids:ReadonlySet<string>;
+}>();
+export const generatedInstanceRevealDeclarationIds=(compiled:CompiledDslDocument):ReadonlySet<string>=>{
+  const cached=generatedInstanceDeclarationCache.get(compiled);
+  if(cached&&cached.document===compiled.document&&cached.materialization===compiled.moduleMaterialization&&
+    cached.statementMap===compiled.statementMap&&cached.namespace===compiled.sourceLexicalNamespace&&
+    cached.context===compiled.moduleRuntimeContext)return cached.ids;
+  const ids=new Set<string>();
+  for(const declaration of compiled.sourceLexicalNamespace?.allDeclarations??[]){
+    if(declaration.kind!=="moduleInstance")continue;
+    const statement=compiled.statements[declaration.statementIndex];
+    if(statement?.kind!=="moduleInstance"||statement.calculationOnly)continue;
+    const seen=new Set([declaration.statementIndex]);
+    let enclosing=statement.enclosing;
+    while(enclosing&&!seen.has(enclosing.statementIndex)){
+      seen.add(enclosing.statementIndex);
+      const parent=compiled.statements[enclosing.statementIndex];
+      if(!parent)break;
+      if(parent.kind==="element"&&parent.type==="forGroup"){ids.add(declaration.statementId);break;}
+      enclosing=parent.enclosing;
+    }
+  }
+  if(!compiled.document||!compiled.statementMap)return ids;
+  const elements=compiled.document.elements;
+  const byId=new Map(elements.map(element=>[element.id,element]));
+  const owners=sourceOwnerByRuntimeElementId({statementMap:compiled.statementMap,
+    moduleMaterialization:compiled.moduleMaterialization,moduleRuntimeContext:compiled.moduleRuntimeContext});
+  const documentId=compiled.moduleRuntimeContext?.rootDocumentId;
+  for(const element of elements){
+    if(element.type!=="moduleInstance"||!runtimeAncestors(byId,element).some(parent=>parent.type==="forGroup"))continue;
+    const owner=owners.get(element.id);
+    if(owner?.kind==="moduleInstance"&&(!documentId||owner.sourceDocumentId===documentId)){
+      const statement=compiled.statements[owner.sourceStatementIndex];
+      if(statement?.kind==="moduleInstance"&&!statement.calculationOnly)ids.add(owner.sourceStatementId);
+    }
+  }
+  generatedInstanceDeclarationCache.set(compiled,{document:compiled.document,materialization:compiled.moduleMaterialization,
+    statementMap:compiled.statementMap,namespace:compiled.sourceLexicalNamespace,context:compiled.moduleRuntimeContext,ids});
+  return ids;
+};
+
+/** Exact authored name admission shared by explicit Source Reveal and its
+ * passive enablement. Empty valid declarations are admitted; membership and
+ * current evaluation are separate, execution-time authority. */
+export const queryDslCanvasContainerDeclarationSourceTarget = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, position: number
+): DslCanvasRevealContainerDeclarationTarget | null => {
+  if (!compiled.document || !Number.isInteger(position) || position < 0 || position > source.normalizedSource.length) return null;
+  const authority = authoredGeometryReadOnlyAuthority(source, compiled);
+  return authority ? containerDeclarationFromAuthority(authority, position) : null;
+};
+
+const containerDeclarationFromAuthority = (
+  authority: AuthoredGeometryReadOnlyAuthority, position: number
+): DslCanvasRevealContainerDeclarationTarget | null => {
+  const { source, compiled } = authority;
+  if (!compiled.document) return null;
+  let generatedInstances:ReadonlySet<string>|undefined;
+  const candidates = (compiled.sourceLexicalNamespace?.allDeclarations ?? []).flatMap(declaration => {
+    if ((declaration.kind !== "geometrySet" && declaration.kind !== "namespace" &&
+      !(declaration.kind==="moduleInstance"&&(generatedInstances??=generatedInstanceRevealDeclarationIds(compiled)).has(declaration.statementId))) || !declaration.nameSpan) return [];
+    const range = exactAuthoredGeometryRange(source, compiled, declaration.statementIndex, declaration.nameSpan);
+    return range ? [{ declaration, range }] : [];
+  });
+  const hits = preferredDslCaretHits(candidates, candidate => candidate.range, position, source.normalizedSource.length);
+  const hit = hits.length === 1 ? hits[0] : undefined;
+  if (!hit) return null;
+  const { declaration, range } = hit;
+  const kind = declaration.kind;
+  if (kind !== "geometrySet" && kind !== "namespace" && kind !== "moduleInstance") return null;
+  const owner = authoredGeometrySiteOwner(authority, declaration.statementIndex, range);
+  const statement = compiled.statements[declaration.statementIndex];
+  if (!owner || owner.statementId !== declaration.statementId || owner.expectedText !== declaration.name ||
+      statement?.kind !== kind || statement.name !== declaration.name) return null;
+  if (kind === "geometrySet") {
+    const plan = compiled.sourceLexicalNamespace?.geometrySetPlans?.get(declaration.statementId);
+    if (!plan || plan.groupStatementIndex !== declaration.statementIndex || plan.status === "invalid") return null;
+  }
+  return { kind: "container-declaration", containerKind: kind, sourceStatementIndex: declaration.statementIndex,
+    statementId: declaration.statementId, name: declaration.name, ...(authority.root ? { documentId: authority.root.documentId } : {}) };
+};
 
 export type DslCanvasRevealSourceQueryResult =
   | { status: "resolved"; target: DslCanvasRevealSourceTarget }
@@ -233,6 +342,12 @@ export const queryDslCanvasRevealSourceTarget = ({
       };
     }
   }
+
+  const container = statementOwnerEnvelope !== "authored-code" &&
+    (ownerSourceStatementIndex===null||compiled.statements[ownerSourceStatementIndex]?.kind==="moduleInstance")
+    ? containerDeclarationFromAuthority(authority, position) : null;
+  if (container && (ownerSourceStatementIndex === null || container.containerKind==="moduleInstance"))
+    return { status: "resolved", target: container };
 
   return ownerSourceStatementIndex === null
     ? { status: "failed", reason: "no-target" }

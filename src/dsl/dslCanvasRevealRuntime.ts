@@ -45,7 +45,7 @@ export const exactDslCanvasRevealCandidates = (
   projection: Pick<DslRevealRuntimeProjection, "candidates">
 ): readonly RuntimeCandidate[] =>
   target.kind === "statement-owner" ? projection.candidates :
-    hasExactSemanticTarget(target.semantic)
+    target.kind === "semantic" && hasExactSemanticTarget(target.semantic)
       ? projection.candidates : [];
 
 export type GeneratedRevealRosterEntry =
@@ -401,6 +401,7 @@ export const queryDslCanvasRevealRuntimeSemantic = (
 export const queryDslCanvasRevealRuntimeTarget = (
   input: DslCanvasRevealRuntimeInput
 ): DslCanvasRevealResult => {
+  if (input.target.kind === "container-declaration") return { status: "failed", reason: "no-revealable-runtime-target" };
   const projection = projectDslRevealRuntimeTarget(input);
   if (input.target.kind === "statement-owner") {
     return queryDslCanvasRevealRuntimeStatementOwner({ ...input, candidates: projection.candidates });

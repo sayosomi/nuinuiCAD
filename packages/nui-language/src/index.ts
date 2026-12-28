@@ -53,6 +53,7 @@ export * from "./dsl/moduleRuntimeContext";
 export * from "./dsl/moduleDocumentationLocale";
 export * from "./dsl/moduleGeometryInterfaces";
 export * from "./dsl/sourceOwnership";
+export * from "./dsl/nestedPublicCanvasMember";
 export * from "./model/cadDocumentTypes";
 export * from "./model/elementFactory";
 export * from "./model/elementNames";
