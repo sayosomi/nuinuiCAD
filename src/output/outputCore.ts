@@ -1149,7 +1149,7 @@ const evaluateTypedOutputNumeric = (
           published:(row,computed,value)=>{
             if(!selected||selected.row!==row||computed.elementId!==row.generatedElementId||computed.name!==row.elementName||
               evaluation.effectiveEnabledElementIds?.has(row.generatedElementId)===false||
-              (proof.template.type==="freePoint"?computed.kind!=="point":computed.kind!=="line"))return false;
+              computed.kind!==proof.computedKind)return false;
             generatedInspection.observations.set(reference,{node:proof.node,index:proof.index,templateId:proof.template.id,
               loopId:proof.loop.id,generatedId:row.generatedElementId,ordinal:selected.ordinal,value});
             return true;
