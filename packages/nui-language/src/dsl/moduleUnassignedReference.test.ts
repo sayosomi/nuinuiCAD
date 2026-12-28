@@ -294,3 +294,53 @@ it.each([1,2])("#3250 lost exact owner in one of %s live instances rejects", asy
     expect(hits).toBeGreaterThan(0);
   }finally{spy.mockRestore();}
 });
+
+it.each(["empty", "marker", "invalid-left", "two-empty", "malformed-right", "formal", "saved"] as const)(
+  "#3242 admits only the proved current authoring interval vacancy and withholds its staged dependency closure: %s", async mode => {
+    const { compileDslDocument } = await import("./dslDocument");
+    const rootId = documentIdFromHost("file:///extract-draft/main.nui");
+    const libId = documentIdFromHost("file:///extract-draft/lib.nui");
+    const interval = mode === "marker" ? "lower:start..Cut,upper:Cut..<?>" :
+      mode === "invalid-left" ? "lower:..Cut,upper:Cut.." :
+      mode === "two-empty" ? "lower:start..,upper:Cut.." :
+      mode === "malformed-right" ? "lower:start..Cut,upper:Cut..(89,3)" :
+      "lower:start..Cut,upper:Cut..";
+    const body = [
+      "line Base=segment(start:(0,0),end:(200,0))", "point Cut=coordinate(x:40,y:0)",
+      "point Independent=coordinate(x:100,y:0)", "extract F(source:Base,parts:[whole:start..end])",
+      `extract E(source:Base,parts:[${interval}])`,
+      "move E.upper(from:(0,0),to:(0,10))", "path Dependent=from(source:E.upper)"
+    ];
+    const source = mode === "saved" ? 'nui 1\nimport "./lib.nui" as lib\ninstance Use=lib::Shape()' :
+      ["nui 1", ...body].join("\n");
+    const library = ["nui 1", "export module Shape() {", ...body, "}"].join("\n");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind:"root-current", documentId:rootId, normalizedSource:source, sourceRevision:12 },
+      ...(mode==="formal" ? { rootPurpose:"formal-output" as const } : {}),
+      declarationContributors:[moduleDeclarationContributor],
+      loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{
+        kind:"dependency-saved",documentId:libId,savedSourceFingerprint:savedSourceFingerprintFromHost("extract-source"),
+        normalizedSource:library
+      }})}
+    });
+    const artifact=graph.nodes.get(rootId)!.artifact;
+    const compiled=compileDslDocument(source,{
+      preparsed:artifact.parsed,sourceRevision:12,assignedStatementIds:artifact.statementIdByStatementIndex,
+      moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph)),
+      ...(mode==="formal"?{sourcePurpose:"formal-output" as const}:{})
+    });
+    expect(compiled.document).toBeNull();
+    if(mode!=="empty"&&mode!=="marker"){
+      expect(compiled.unassignedReferenceDraft).toBeUndefined();
+      expect(graph.valid).toBe(false);
+      return;
+    }
+    expect(graph.valid).toBe(true);
+    const draft=compiled.unassignedReferenceDraft;
+    expect(draft?.compiled.document?.elements.map(e=>e.name)).toEqual(["Base","Cut","Independent","whole","lower"]);
+    const excluded=artifact.parsed.statements.filter((_,index)=>draft?.excludedStatementIds.has(artifact.statementIdByStatementIndex.get(index)!));
+    expect(excluded.map(s=>s.kind==="transformation"?s.construction:s.name)).toEqual(["upper","move","Dependent"]);
+    expect(compiled.diagnostics.map(d=>d.code)).toEqual(["unassigned-geometry-reference"]);
+    expect(draft?.compiled.diagnostics).toEqual([]);
+  }
+);

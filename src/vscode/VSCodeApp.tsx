@@ -4,6 +4,8 @@ import {equalFinite as sameGeneratedRevealProof} from "../geometry/runtimePublic
 import { runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import type { CanvasLayerDefinitionSelection, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { currentImmutableRevealGeometry, immutableRevealGeometryBounds } from "./canvasImmutableGeometryReveal";
+import { canvasRevealLayerOnlyCohort } from "./canvasRevealLayerOnlyCohort";
+import { projectTemporaryLayerReveal, type TemporaryRevealPresentation } from "./canvasTemporaryRevealGeometry";
 import { isCanvasLayerViewOverrides, sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness, type VscodeCanvasLayerViewRestore, type VscodeCanvasLayerViewUpdate } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
@@ -54,7 +56,7 @@ import { isGeneratedRevealDeclaration, projectDslRevealImmutableGeometry, projec
 import {
   queryDslCanvasRevealRuntimeSemantic,
   queryDslCanvasRevealRuntimeStatementOwner,
-  queryDslCanvasRevealRuntimeTarget, resolveGeneratedDeclarationReveal, resolveGeneratedOccurrenceReveal
+  queryDslCanvasRevealRuntimeTarget, resolveGeneratedDeclarationReveal, resolveGeneratedOccurrenceReveal, exactDslCanvasRevealCandidates, exactRevealDegradationsAfterTemporary
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
@@ -454,6 +456,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, []);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
   const latestRevealStartRef = useRef(0);
+  const cancelledRevealRequestRef=useRef(0);
   const revealPresentationGenerationRef=useRef(0);
   const revealStartPresentationRef=useRef<{requestId:number;generation:number}|null>(null);
   useLayoutEffect(()=>{
@@ -475,7 +478,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   },[]);
   const [immutableGeometryReveal, setImmutableGeometryReveal] = useState<{
     requestId: number;
-    shape: NonNullable<ReturnType<typeof currentImmutableRevealGeometry>>;
+    shape: TemporaryRevealPresentation;
     evaluation: EvaluationResult;
     documentVersion: number;
     graphRevision: number | null;
@@ -483,11 +486,21 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   } | null>(null);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setImmutableGeometryReveal(null);
+      if (event.key === "Escape"){
+        cancelledRevealRequestRef.current=Math.max(latestRevealStartRef.current,latestCanvasNavigationRequestRef.current??0);
+        revealPresentationGenerationRef.current++;
+        setImmutableGeometryReveal(null);
+      }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
+  useLayoutEffect(()=>useCadUiStore.subscribe((next,prior)=>{
+    if(next.showCanvasPoints!==prior.showCanvasPoints||next.hiddenCanvasLayerIds!==prior.hiddenCanvasLayerIds||
+       next.canvasLayerViewOverrides!==prior.canvasLayerViewOverrides) {
+      setImmutableGeometryReveal(value=>value?.shape.kind==="cohort"?null:value);
+    }
+  }),[]);
   const drawingCanvasRef = useRef<VSCodeDrawingCanvasHandle>(null);
   const [nativeDragBusy,setNativeDragBusy]=useState(false);
   const isNativeEditPending=useCallback(()=>Boolean(pendingCanvasSourceCommitRef.current||drawingCanvasRef.current?.hasUnsettledNativeEdit?.()),[]);
@@ -3465,7 +3478,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         }
         setImmutableGeometryReveal(reveal => reveal && reveal.requestId < message.requestId ? null : reveal);
       } else if (message.type === "canvasNavigationRequest") {
-        if (message.requestId < latestRevealStartRef.current) {
+        if (message.requestId < latestRevealStartRef.current || message.requestId <= cancelledRevealRequestRef.current) {
           api.postMessage({
             type: "canvasNavigationResult", requestId: message.requestId, status: "failed", reason: "source-mismatch"
           });
@@ -3751,7 +3764,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 compiled: revealCompiled!,
                 moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime
               });
-          return { mirrorBounds, revealEligibility, revealResult };
+          return { mirrorBounds, revealEligibility, revealResult, revealPresentation };
         };
         const declarationProjection = statementIndex === undefined ? undefined : graphBackedProjectedRequest
           ? runtimeProjection : revealCompiled ? projectDslRevealRuntimeStatementOwner(revealCompiled, statementIndex) : undefined;
@@ -3773,8 +3786,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                   owner.source.sourceRevision===message.sourceRevision));
             });
         };
+        const currentGeneratedFrame=drawingCanvasRef.current?.generatedRevealPresentationFor?.(currentEvaluation);
         const generatedFrame=generatedDeclaration&&generatedOwnersMatch(statementIndex,declarationProjection!.candidates)||isSelectedOccurrence
-          ?drawingCanvasRef.current?.generatedRevealPresentationFor?.(currentEvaluation):null;
+          ?currentGeneratedFrame:null;
         const graphInput=graphBackedProjectedRequest&&multiDocumentGraphPublicationRef.current?.status==="current"
           ? multiDocumentGraphPublicationRef.current.canvasRuntime?.preparedRustEvaluation?.input:undefined;
         const localInput=localGeneratedRevealInputRef.current;
@@ -3790,7 +3804,29 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           : generatedFrame && generatedDeclaration && declarationProjection && !occurrenceReceipt
             ? resolveGeneratedDeclarationReveal({candidates:declarationProjection.candidates,
                 evaluation:currentEvaluation,...generatedFrame}) : null;
-        let ownerOnly=isSelectedOccurrence&&generatedReveal?.result.status!=="resolved";
+        // Only a proved exact authored/receipt roster may contribute layer-only
+        // shapes. Never consume the unrelated visible statement-owner fallback.
+        const canTryTemporary=!canvasModalMode()&&layerPresentation.hiddenLayerIds.size>0&&currentEvaluation.computedGeometry instanceof Map;
+        const exactProjection=!canTryTemporary||generatedDeclaration||isSelectedOccurrence?undefined:graphBackedProjectedRequest?runtimeProjection:revealCompiled?
+          projectDslRevealRuntimeTarget({target:sourceTarget.target,compiled:revealCompiled,elements:runtimeElements,
+            moduleGeometryRuntime:current!.compiled.moduleGeometryRuntime}):undefined;
+        const exactCandidates=generatedDeclaration||isSelectedOccurrence
+          ? generatedReveal?.roster.flatMap(entry=>entry.kind==="candidate"?[entry.id]:[])??[]
+          : exactProjection?exactDslCanvasRevealCandidates(sourceTarget.target,exactProjection):[];
+        const temporary = canTryTemporary
+          ? projectTemporaryLayerReveal(canvasRevealLayerOnlyCohort({
+              candidates:exactCandidates,elements:runtimeElements,evaluation:currentEvaluation,layers:layerPresentation,showCanvasPoints,
+              moduleMaterialization:runtimeModuleMaterialization,generatedIndex:currentGeneratedFrame?.index,includeCurrentTargets:true,
+              exactMirrorIds:revealMirror?new Set([revealMirror.id]):undefined,effectiveVisibleElementIds,effectiveEnabledElementIds
+            }),currentEvaluation,
+            piece=>drawingCanvasRef.current?.temporaryRevealNameFor?.(piece.id,currentEvaluation,
+              piece.kind==="drawable"?piece.geometry.name:revealMirror?.name??runtimeElements.find(element=>element.id===piece.id)?.name)
+              ?? (piece.kind==="drawable"?piece.geometry.name:runtimeElements.find(element=>element.id===piece.id)?.name),
+            image=>drawingCanvasRef.current?.temporaryRevealImageFor?.(image,currentEvaluation))
+          : null;
+        const temporaryReady=Boolean(temporary?.shapes.length&&temporary.bounds&&canvasFocusRef.current);
+        // Ordinary or generated exact hidden success precedes owner fallback.
+        let ownerOnly=isSelectedOccurrence&&generatedReveal?.result.status!=="resolved"&&!temporaryReady;
         if(ownerOnly&&generatedFrame&&sourceTarget.target.kind==="semantic"){
           const index=sourceTarget.target.ownerSourceStatementIndex;
           const candidates=graphBackedProjectedRequest?projectedSemantic?.ownerCandidates:
@@ -3805,10 +3841,43 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           }
         }
         const generatedSelection = generatedDeclaration||isSelectedOccurrence&&!ownerOnly;
-        const { mirrorBounds, revealEligibility, revealResult } = generatedSelection
-          ? { mirrorBounds:null, revealEligibility:undefined,
-              revealResult:generatedReveal?.result ?? {status:"failed" as const,reason:"no-revealable-runtime-target" as const} }
-          : resolveRevealForLayers(layerPresentation,ownerOnly);
+        const ordinaryResolution=generatedSelection?null:resolveRevealForLayers(layerPresentation,ownerOnly);
+        const mirrorBounds=ordinaryResolution?.mirrorBounds??null;
+        const revealEligibility=ordinaryResolution?.revealEligibility;
+        const revealResult=generatedSelection
+          ? generatedReveal?.result??{status:"failed" as const,reason:"no-revealable-runtime-target" as const}
+          : temporaryReady
+            ? queryDslCanvasRevealRuntimeStatementOwner({...ordinaryResolution!.revealPresentation,candidates:exactCandidates})
+            : ordinaryResolution!.revealResult;
+        const temporaryDegradations=temporaryReady&&temporary
+          ? exactRevealDegradationsAfterTemporary({
+              candidates:exactCandidates,presentation:ordinaryResolution?.revealPresentation,
+              generatedRoster:generatedSelection?generatedReveal?.roster:undefined,
+              visibleIds:new Set(revealResult.status==="resolved"?revealResult.runtimeElementIds:[]),
+              completeTargetIds:temporary.completeTargetIds,incompleteTargetIds:temporary.incompleteTargetIds
+            }):null;
+        const publishTemporaryReveal=(bounds:NonNullable<typeof temporary>["bounds"])=>{
+          if(!temporaryReady||!temporary||!bounds)return;
+          const viewport=canvasFocusRef.current;
+          if(!viewport)return;
+          const rect=viewport.getBoundingClientRect();
+          const uiState=useCadUiStore.getState();
+          const fittedViewport=fitCanvasViewportToBounds({bounds,size:{width:rect.width,height:rect.height},
+            currentZoom:uiState.canvasViewport.zoom,paddingPx:CANVAS_FIT_PADDING_PX,maxZoom:MAX_CANVAS_ZOOM});
+          if(fittedViewport)uiState.setCanvasViewport(fittedViewport);
+          const publication=multiDocumentGraphPublicationRef.current;
+          setImmutableGeometryReveal({requestId:message.requestId,shape:{kind:"cohort",shapes:temporary.shapes},
+            evaluation:currentEvaluation,documentVersion:message.documentVersion,localGraph:!graphBackedRequest,
+            graphRevision:graphBackedRequest?message.graphRevision:publication?.status==="current"?publication.graph.revision:null});
+        };
+        if(revealResult.status==="failed"&&temporaryReady){
+          // Entire exact roster hidden: like const Reveal, do not create or
+          // replace a selection, history entry, visibility token, or drawable.
+          publishTemporaryReveal(temporary!.bounds);
+          api.postMessage({type:"canvasNavigationResult",requestId:message.requestId,status:"resolved",
+            degradations:temporaryDegradations??[]});
+          return;
+        }
         if (revealResult.status === "failed") {
           const hiddenLayers = !generatedSelection && !ownerOnly && revealResult.reason === "no-revealable-runtime-target" &&
               !canvasModalMode() && currentEvaluation.computedGeometry instanceof Map
@@ -3915,7 +3984,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 })
               : null
           );
-          if (bounds) {
+          if(temporaryReady&&temporary){
+            // The same exact current/unmasked projection already contributed
+            // all actual visible and temporary pieces (including containers).
+            publishTemporaryReveal(temporary.bounds);
+          } else if (bounds) {
             const uiState = useCadUiStore.getState();
             const fittedViewport = fitCanvasViewportToBounds({
               bounds,
@@ -3931,7 +4004,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           type: "canvasNavigationResult",
           requestId: message.requestId,
           status: "resolved",
-          degradations: revealResult.degradations
+          degradations: temporaryDegradations??revealResult.degradations
         });
       } else if (message.type === "canvasOverlapFocusLost") {
         if (message.documentVersion === latestHostDocumentVersionRef.current &&

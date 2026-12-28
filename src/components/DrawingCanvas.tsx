@@ -4775,7 +4775,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             presentation={hostAdapter.presentation}
           />
         </div>
-        {hostAdapter.renderHostOverlay?.(viewportSize, { canvasModeChromeHeight })}
+        {hostAdapter.renderHostOverlay?.(viewportSize, { canvasModeChromeHeight,labelFontFamily,labelFontReady })}
         {renderFixedCanvasChrome ? (
           <div
             className="canvas-display-controls"
