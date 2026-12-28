@@ -137,6 +137,7 @@ const referencesRustSupportedLineTargetValue = (
       referencesRustSupportedLine(target.elementId, elementsById);
   }
   if (target.kind === "collectionIndex") {
+    if(target.pointKey)return false;
     return target.value
       ? referencesRustSupportedLineCollectionNode(target.value, elementsById)
       : target.members.every((member) => referencesRustSupportedLineTargetValue(member, elementsById));

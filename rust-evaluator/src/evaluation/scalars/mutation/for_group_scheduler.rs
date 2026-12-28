@@ -3255,7 +3255,6 @@ fn capture_geometry_collection_target(
     .ok()?;
     let GeometryInputTarget::CollectionIndex {
         point_key,
-        stage_path,
         collection_value_id,
         index,
         ..
@@ -3289,12 +3288,8 @@ fn capture_geometry_collection_target(
     );
     seen.remove(occurrence);
     captured.and_then(|target| {
-        crate::evaluation::line_geometry_input::project_selected_collection_point(
-            target,
-            point_key,
-            stage_path.as_deref(),
-        )
-        .ok()
+        crate::evaluation::line_geometry_input::project_selected_collection_point(target, point_key)
+            .ok()
     })
 }
 

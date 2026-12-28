@@ -136,7 +136,6 @@ pub(crate) enum GeometryInputTarget {
     },
     CollectionIndex {
         point_key: Option<CollectionPointKey>,
-        stage_path: Option<Vec<String>>,
         collection_value_id: String,
         collection_length: Option<f64>,
         target_source_order: f64,

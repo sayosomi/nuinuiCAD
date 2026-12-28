@@ -29,7 +29,7 @@ export const selectedCollectionPointTarget = (
   if(selected.kind!=="drawable"&&selected.kind!=="geometryValue"&&selected.kind!=="geometryValueMap"&&
     selected.kind!=="forGroupOccurrence"&&selected.kind!=="geometryCarry")return null;
   if(selected.pointKey||selected.geometryType!=="line"&&selected.geometryType!=="path")return null;
-  return {...selected,geometryType:"point",pointKey:selector.pointKey,...(selector.stagePath?{stagePath:selector.stagePath}:{})};
+  return {...selected,geometryType:"point",pointKey:selector.pointKey};
 };
 
 export const pointAnchorForGeometryInputTarget = (

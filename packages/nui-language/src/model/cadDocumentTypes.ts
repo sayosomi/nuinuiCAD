@@ -372,7 +372,6 @@ export type GeometryInputTarget =
       kind: "collectionIndex";
       /** Authored endpoint applied only after selecting the exact member. */
       pointKey?: "start" | "end";
-      stagePath?: readonly string[];
       collectionValueId: string;
       collectionLength: number | null;
       targetSourceOrder: number;

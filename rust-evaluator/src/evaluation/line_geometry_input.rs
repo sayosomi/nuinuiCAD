@@ -1613,7 +1613,6 @@ pub(crate) fn decode_target(
                     "members",
                     "value",
                     "pointKey",
-                    "stagePath",
                 ],
                 context,
             )?;
@@ -1623,10 +1622,6 @@ pub(crate) fn decode_target(
                 Some(Value::String(value)) if value == "end" => Some(CollectionPointKey::End),
                 _ => return Err(invalid(format!("{context}.pointKey must be start or end"))),
             };
-            let stage_path = optional_stage_path(object, context)?;
-            if point_key.is_none() && object.contains_key("stagePath") {
-                return Err(invalid(format!("{context}.stagePath requires pointKey")));
-            }
             let collection_length = match object.get("collectionLength") {
                 None | Some(Value::Null) => None,
                 Some(value) => {
@@ -1685,7 +1680,6 @@ pub(crate) fn decode_target(
             }
             Ok(GeometryInputTarget::CollectionIndex {
                 point_key,
-                stage_path,
                 collection_value_id: non_empty_string(object, "collectionValueId", context)?,
                 collection_length,
                 target_source_order,
@@ -2158,7 +2152,6 @@ pub(crate) fn materialize_collection_node(
 pub(crate) fn project_selected_collection_point(
     mut target: GeometryInputTarget,
     point_key: Option<CollectionPointKey>,
-    stage_path: Option<&[String]>,
 ) -> Result<GeometryInputTarget, String> {
     let Some(selector) = point_key else {
         return Ok(target);
@@ -2168,39 +2161,24 @@ pub(crate) fn project_selected_collection_point(
         GeometryInputTarget::Drawable {
             geometry_type,
             point_key,
-            stage_path: member_stage,
             ..
         }
         | GeometryInputTarget::GeometryValue {
             geometry_type,
             point_key,
-            stage_path: member_stage,
             ..
         }
         | GeometryInputTarget::ForGroupOccurrence {
             geometry_type,
             point_key,
-            stage_path: member_stage,
             ..
-        } => {
-            if point_key.is_some() || !matches!(geometry_type.as_str(), "line" | "path") {
-                return Err("evaluation-geometry-property-unavailable".to_owned());
-            }
-            *geometry_type = "point".to_owned();
-            *point_key = Some(selector.as_str().to_owned());
-            if let Some(stage) = stage_path {
-                *member_stage = Some(stage.to_vec());
-            }
         }
-        GeometryInputTarget::GeometryValueMap {
+        | GeometryInputTarget::GeometryValueMap {
             geometry_type,
             point_key,
             ..
         } => {
-            if point_key.is_some()
-                || !matches!(geometry_type.as_str(), "line" | "path")
-                || stage_path.is_some()
-            {
+            if point_key.is_some() || !matches!(geometry_type.as_str(), "line" | "path") {
                 return Err("evaluation-geometry-property-unavailable".to_owned());
             }
             *geometry_type = "point".to_owned();
@@ -2210,11 +2188,9 @@ pub(crate) fn project_selected_collection_point(
     }
     Ok(target)
 }
-
 fn project_selected_collection_targets(
     targets: Vec<GeometryInputTarget>,
     point_key: Option<CollectionPointKey>,
-    stage_path: Option<&[String]>,
 ) -> Result<Vec<GeometryInputTarget>, String> {
     if point_key.is_none() {
         return Ok(targets);
@@ -2224,7 +2200,7 @@ fn project_selected_collection_targets(
     }
     targets
         .into_iter()
-        .map(|target| project_selected_collection_point(target, point_key, stage_path))
+        .map(|target| project_selected_collection_point(target, point_key))
         .collect()
 }
 
@@ -2514,7 +2490,6 @@ fn materialize_target(
         }
         GeometryInputTarget::CollectionIndex {
             point_key,
-            stage_path,
             collection_value_id,
             collection_length,
             target_source_order,
@@ -2563,7 +2538,6 @@ fn materialize_target(
                         current_source_order,
                     )?,
                     *point_key,
-                    stage_path.as_deref(),
                 );
             }
             if members.is_empty() {
@@ -2577,7 +2551,6 @@ fn materialize_target(
                             current_source_order,
                         )?,
                         *point_key,
-                        stage_path.as_deref(),
                     );
                 }
             }
@@ -2587,7 +2560,6 @@ fn materialize_target(
             project_selected_collection_targets(
                 materialize_target(member, Some(resolver), state, current_source_order, false)?,
                 *point_key,
-                stage_path.as_deref(),
             )
         }
         _ => Ok(vec![clone_static_geometry_input_target(target)?]),
@@ -2977,6 +2949,70 @@ pub(crate) fn resolve_line_geometry_inputs(
 mod tests {
     use super::{decode_collection_node, decode_geometry_input_targets};
     use serde_json::json;
+
+    #[test]
+    fn collection_endpoint_projection_preserves_exact_selected_owner_and_stage() {
+        use super::{
+            project_selected_collection_point, CollectionPointKey, GeometryInputTarget,
+            GeometryValueOccurrence,
+        };
+        let stage = Some(vec!["firstMove".to_owned()]);
+        let drawable = GeometryInputTarget::Drawable {
+            element_id: "selected:generated".to_owned(),
+            geometry_type: "line".to_owned(),
+            point_key: None,
+            stage_path: stage.clone(),
+        };
+        assert_eq!(
+            project_selected_collection_point(drawable, Some(CollectionPointKey::Start)).unwrap(),
+            GeometryInputTarget::Drawable {
+                element_id: "selected:generated".to_owned(),
+                geometry_type: "point".to_owned(),
+                point_key: Some("start".to_owned()),
+                stage_path: stage.clone()
+            }
+        );
+        let occurrence = GeometryValueOccurrence {
+            source_statement_id: "exact-source".to_owned(),
+            instance_path: vec!["second-instance".to_owned()],
+            mapped_member_index: Some(2),
+            runtime_generation: Some(3),
+        };
+        let value = GeometryInputTarget::GeometryValue {
+            occurrence: occurrence.clone(),
+            geometry_type: "path".to_owned(),
+            point_key: None,
+            stage_path: stage.clone(),
+        };
+        assert_eq!(
+            project_selected_collection_point(value, Some(CollectionPointKey::End)).unwrap(),
+            GeometryInputTarget::GeometryValue {
+                occurrence,
+                geometry_type: "point".to_owned(),
+                point_key: Some("end".to_owned()),
+                stage_path: stage
+            }
+        );
+        for (geometry_type, point_key) in [("point", None), ("path", Some("start".to_owned()))] {
+            assert!(project_selected_collection_point(
+                GeometryInputTarget::Drawable {
+                    element_id: "wrong-member".to_owned(),
+                    geometry_type: geometry_type.to_owned(),
+                    point_key,
+                    stage_path: None
+                },
+                Some(CollectionPointKey::End)
+            )
+            .is_err());
+        }
+        let failure = GeometryInputTarget::CapturedUnavailable {
+            geometry_type: "line".to_owned(),
+            issue_code: "evaluation-division-by-zero".to_owned(),
+        };
+        assert!(
+            matches!(project_selected_collection_point(failure,Some(CollectionPointKey::End)),Ok(GeometryInputTarget::CapturedUnavailable {issue_code,..}) if issue_code=="evaluation-division-by-zero")
+        );
+    }
 
     #[test]
     fn rejects_runtime_numeric_snapshots_in_authored_geometry_input_wire() {
