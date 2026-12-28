@@ -6280,6 +6280,7 @@ const compileDslDocumentCore = (
       moduleMaterialization: compiled.moduleMaterialization,
       numericConstructionInputs,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
+      documentRecordScalarFieldBindings: documentScalarAnalysis?.recordScalarFieldBindings,
       unavailableIterationRecordFields: iterationRecordFieldBindingSeeds.flatMap(seed =>
         frameProjectionBindingIds.has(seed.id) ? [] : [seed.id]),
       documentScalarSourceName: documentScalarAnalysis?.scalarSourceName,
