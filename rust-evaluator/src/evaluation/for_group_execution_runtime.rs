@@ -325,6 +325,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             )
             .collect::<Vec<_>>();
         let mut expanded_iteration = None;
+        let mut published_templates = HashSet::new();
         let mut generated = Vec::new();
         let mut rows = Vec::new();
         let mut current_iteration_variable = Value::Null;
@@ -364,7 +365,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 })
                 .or(nested_frames.as_ref()),
             self.module_demand,
-            self.condition_by_element_id,
             |resolver, environment, context, ordinary_frame, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,
@@ -381,6 +381,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     }
                     if let (Some(demand), Some(endpoints)) = (self.module_demand, ordinary_frame) {
                         for binding in endpoints
+                            .endpoint_ids
                             .iter()
                             .filter_map(|key| key.strip_prefix("binding:"))
                         {
@@ -431,6 +432,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 };
                 if expanded_iteration != Some(context.iteration_index) {
                     expanded_iteration = Some(context.iteration_index);
+                    published_templates.clear();
                     let expanded = expand_for_group_iteration_from_template(
                         self.original_elements,
                         instance_for_group,
@@ -460,6 +462,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     environment,
                     template_element_id,
                     ordinary_frame,
+                    published_templates.insert(template_element_id.clone()),
                     &generated,
                     &rows,
                     instance_is_visible,
@@ -544,7 +547,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         resolver: &mut ScalarMutationResolver<'_>,
         environment: &mut ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
         template_element_id: &str,
-        ordinary_frame: Option<&HashSet<String>>,
+        ordinary_frame: Option<&super::module_demand::OrdinaryFrameDemand>,
+        first_statement_visit: bool,
         generated: &[(Value, ElementId)],
         rows: &[types::ForGroupGeneratedRow],
         instance_is_visible: bool,
@@ -568,8 +572,10 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .find(|row| row.template_element_id == template_id)
             .cloned()
         {
-            if let Some(journal) = state.schedule_journal.as_mut() {
-                journal.generated_row(&row);
+            if first_statement_visit {
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.generated_row(&row);
+                }
             }
             if self
                 .module_demand
@@ -973,6 +979,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         template_id,
                         local_variables,
                         iteration_number,
+                        ancestor_element_id_map,
                         state,
                         None,
                     )
@@ -990,6 +997,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 template_id,
                 local_variables,
                 iteration_number,
+                ancestor_element_id_map,
                 state,
                 if GENERATED {
                     selected_legacy
@@ -1038,6 +1046,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         template_id: ElementId,
         local_variables: (HashMap<String, f64>, HashMap<String, String>),
         iteration_number: Option<TextIterationNumber<'_>>,
+        geometry_element_ids: &HashMap<ElementId, ElementId>,
         state: &mut EvaluationState,
         legacy_observer: Option<LegacyCoordinateObserver<'_>>,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
@@ -1053,7 +1062,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 by_element_id: self.condition_by_element_id,
                 scalar_binding_resolver: Some(&loop_binding_resolver),
                 source_order: resolver.source_order_for_element(&template_id),
-                geometry_element_ids: None,
+                geometry_element_ids: Some(geometry_element_ids),
             },
             TextTemplateContext {
                 lookup_id: &template_id,

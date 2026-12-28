@@ -7,6 +7,7 @@ import type { CadElement,ElementId,ForGroupGeneratedOccurrenceStep,ForGroupGener
 import type { EvaluateElementsOptions } from "./evaluate";
 
 type GeometryValueEntry=NonNullable<EvaluateElementsOptions["geometryValueProgram"]>[number];
+export type OrdinaryFrameDemand={endpointIds:ReadonlySet<string>;inactiveElements:ReadonlySet<ElementId>};
 type Projection=Extract<ModuleDemandProjection,{status:"projected"}>;
 const startsWith=(path:readonly string[],prefix:readonly string[])=>prefix.every((part,index)=>path[index]===part);
 const sameMap=<K,V>(a:ReadonlyMap<K,V>,b:ReadonlyMap<K,V>)=>a.size===b.size&&[...a].every(([key,value])=>b.has(key)&&b.get(key)===value);
@@ -543,11 +544,11 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     // The canonical projection follows value edges and skips sparse completion waits.
     ordinaryFrame:(owner:ElementId,templates:ReadonlySet<ElementId>,branches:ReadonlyMap<string,string>,
       evaluate:(expression:TypedScalarExpression, sourceOrder?:number)=>import("@nuinuicad/nui-language").ScalarEvaluation,
+      selection:(template:ElementId)=>"then"|"else"|null|undefined,
       recordBranch?:(controller:string,branch:string|undefined)=>void)=>{
       const selectedLoop = generatedQueryFrames.get(owner);
       if (!selectedLoop && (sparseElements.has(owner) || ![...templates].some(id => sparse.has(id)))) return;
-      const seeds:string[]=[];
-      const selected=new Map<ElementId,string|null|undefined>();
+      const seeds:string[]=[],inactiveElements=new Set<ElementId>();
       for(const id of templates){
         if(sparseElements.has(id))continue;
         let child=byId.get(id);
@@ -557,17 +558,18 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
           if(parent?.type==="conditionalGroup")guards.unshift({id:parent.id,branch:child.conditionalBranch??"then"});
           child=parent;
         }
-        if(guards.every(guard=>{
-          if(!selected.has(guard.id)){
-            const expression=options.conditionalGroupConditionsByElementId?.get(guard.id);
-            const sourceOrder=options.scalarExecutionPositionByElementId?.get(guard.id) ??
-              options.statementInfoByElementId?.get(guard.id)?.statementIndex ??
-              options.sourceExecutionPositionByElementId?.get(guard.id);
-            const value=expression&&evaluate(expression,sourceOrder);
-            selected.set(guard.id,value?.status==="ok"&&value.value.kind==="boolean"?(value.value.value?"then":"else"):undefined);
-          }
-          return selected.get(guard.id)===guard.branch;
-        }))seeds.push(`element:${id}`);
+        // Pending is not an inactive branch. The condition opener itself
+        // seeds the first projection; its actual execution makes a later
+        // projection include only the selected body.
+        let active=true;
+        for(const guard of guards){
+          const branch=selection(guard.id);
+          if(branch===guard.branch)continue;
+          active=false;
+          if(branch!==undefined)inactiveElements.add(id);
+          break;
+        }
+        if(active)seeds.push(`element:${id}`);
       }
       if (selectedLoop) seeds.push(...selectedLoop);
       else for (const [id, endpoints] of generatedQueryFrames) {
@@ -589,12 +591,12 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         if(before===facts.size){
           // An unresolved caller guard cannot justify omitting a publication.
           if(recordBranch)for(const id of frame.pendingControllerIds)recordBranch(id,undefined);
-          return frame.endpointIds;
+          return {endpointIds:frame.endpointIds,inactiveElements};
         }
       }
     },
-    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner,ordinaryFrame?:ReadonlySet<string>)=>{
-      if(ordinaryFrame)return ordinaryFrame.has(`element:${template}`);
+    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner,ordinaryFrame?:OrdinaryFrameDemand)=>{
+      if(ordinaryFrame)return ordinaryFrame.endpointIds.has(`element:${template}`)||ordinaryFrame.inactiveElements.has(template);
       // Indexed consumers do not turn an ordinary loop into a sparse loop.
       if (!sparseElements.has(owner)) return true;
       if(frameDemands.has(runtimeOwner))return frameDemands.get(runtimeOwner)!.get(ordinal)?.has(`element:${template}`)===true;

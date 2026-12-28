@@ -661,6 +661,12 @@ export const createIncrementalLinearMutationEvaluator = (
       ? new Map(loopVersions.map(version => [version.bindingId, version]))
       : undefined;
     const executed = new Set<BindingVersionId>();
+    type DeferredFrameEvent =
+      | {kind:"binding";version:BindingVersion}
+      | {kind:"element";statement:ForGroupExecutionStatement};
+    let deferred:DeferredFrameEvent[] = [];
+    const bindingOmitted = (version:BindingVersion) =>
+      ordinaryDemand && moduleDemand?.sparse.has(version.bindingId) && !ordinaryDemand.has(`binding:${version.bindingId}`);
     const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       const demanded = ordinaryDemand && moduleDemand?.sparse.has(version.bindingId)
         ? ordinaryDemand.has(`binding:${version.bindingId}`)
@@ -744,6 +750,10 @@ export const createIncrementalLinearMutationEvaluator = (
         // cannot narrow the bindings needed by the frame's own readers.
         if (executed.has(version.id) || (!ordinaryDemand && frameDemands &&
             !frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
+        if(bindingOmitted(version)){
+          deferred.push({kind:"binding",version});
+          continue;
+        }
         if(recordActualFrameReceipt(frame,version.sourceOrder,`binding:${version.bindingId}`))return false;
         prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
         executeOnce(version, frame);
@@ -863,10 +873,34 @@ export const createIncrementalLinearMutationEvaluator = (
         if (activeIterationIndex !== context.iterationIndex) {
           activeIterationIndex = context.iterationIndex;
           plan.onIterationStart?.(context.iterationIndex);
-          ordinaryDemand = plan.ordinaryFrameDemand?.(evaluateInFrame(_frame, context.statement.sourceOrder));
           versionIndex = 0;
           executed.clear();
           iterationConditionalResults.clear();
+          deferred=[];
+        }
+        const previousDemand=ordinaryDemand;
+        ordinaryDemand = plan.ordinaryFrameDemand?.(evaluateInFrame(_frame, context.statement.sourceOrder));
+        // A newly selected lexical branch may require a sparse provider
+        // whose authored position was traversed while its demand was pending.
+        // Revisit only those deferred scheduler events in their original
+        // order, inside this still-active frame, before the next consumer.
+        for(let index=0;ordinaryDemand!==previousDemand&&index<deferred.length;){
+          const event=deferred[index]!;
+          const endpoint=event.kind==="binding"?`binding:${event.version.bindingId}`:`element:${event.statement.templateElementId}`;
+          if(!ordinaryDemand?.has(endpoint)){index++;continue;}
+          deferred.splice(index,1);
+          if(event.kind==="binding"){
+            if(executed.has(event.version.id))continue;
+            if(recordActualFrameReceipt(_frame,event.version.sourceOrder,endpoint))return "stopped";
+            prepareFrameInputs(endpoint,event.version.sourceOrder,_frame);
+            executeOnce(event.version,_frame);
+          }else{
+            if(recordActualFrameReceipt(_frame,event.statement.sourceOrder,endpoint))return "stopped";
+            prepareFrameInputs(endpoint,event.statement.sourceOrder,_frame);
+            if(executeStatement(event.statement,context)==="stopped")return "stopped";
+            ordinaryDemand=plan.ordinaryFrameDemand?.(evaluateInFrame(_frame,context.statement.sourceOrder));
+            index=0;
+          }
         }
         if(!runVersionsBefore(context.statement.sourceOrder, _frame)||(context.statement.templateElementId&&recordActualFrameReceipt(_frame,context.statement.sourceOrder,`element:${context.statement.templateElementId}`)))return "stopped";
         if(ordinaryDemand&&context.statement.kind==="exit"){
@@ -877,7 +911,9 @@ export const createIncrementalLinearMutationEvaluator = (
             if (value && typeof value !== "number") plan.onDemandedBinding?.(id, value.status === "error");
           }
         }
-        if (context.statement.templateElementId && (ordinaryDemand || !frameDemands ||
+        if(context.statement.templateElementId && ordinaryDemand && !ordinaryDemand.has(`element:${context.statement.templateElementId}`)){
+          deferred.push({kind:"element",statement:context.statement});
+        }else if (context.statement.templateElementId && (ordinaryDemand || !frameDemands ||
             frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
           prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);

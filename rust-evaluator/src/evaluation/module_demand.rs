@@ -280,6 +280,35 @@ pub(super) struct ModuleDemandExecution {
     changed_frame_owners: HashSet<ElementId>,
 }
 
+pub(crate) struct OrdinaryFrameDemand {
+    pub(crate) endpoint_ids: HashSet<String>,
+    inactive_elements: HashSet<ElementId>,
+}
+/// A freshly executed conditional group's typed receipt belongs to exactly
+/// one runtime element (and hence one generated invocation/ordinal). An error
+/// receipt is not pending: neither branch can be active.
+pub(crate) fn ordinary_condition_receipt(
+    traces: &[serde_json::Value],
+    runtime_id: &str,
+) -> Option<Option<&'static str>> {
+    let receipt = traces
+        .iter()
+        .find(|entry| entry["elementId"] == runtime_id)?;
+    let value = &receipt["trace"]["finalEvaluation"];
+    Some(
+        if value["status"] == "ok"
+            && value["type"]["kind"] == "boolean"
+            && value["value"]["kind"] == "boolean"
+        {
+            value["value"]["value"]
+                .as_bool()
+                .map(|flag| if flag { "then" } else { "else" })
+        } else {
+            None
+        },
+    )
+}
+
 impl ModuleDemandExecution {
     pub(super) fn new(
         graph: &ConditionalDependencyGraph,
@@ -2011,10 +2040,8 @@ impl ModuleDemandExecution {
         branches: &HashMap<String, String>,
         state: &mut EvaluationState,
         resolver: Option<&dyn ScalarDocumentBindingResolver>,
-        conditions: &HashMap<ElementId, super::scalars::TypedScalarExpression>,
-        source_order_for_element: impl Fn(&str) -> Option<usize>,
-        geometry_element_ids: Option<&HashMap<String, String>>,
-    ) -> Option<HashSet<String>> {
+        selection: impl Fn(&str) -> Option<Option<&'static str>>,
+    ) -> Option<OrdinaryFrameDemand> {
         let selected_loop = self.generated_query_frames.get(owner);
         if selected_loop.is_none()
             && (self.sparse_elements.contains(owner)
@@ -2024,18 +2051,8 @@ impl ModuleDemandExecution {
         {
             return None;
         }
-        let select = |id: &String, state: &mut EvaluationState| {
-            super::resolve_conditional_group_condition(
-                conditions.get(id)?,
-                resolver?,
-                state,
-                source_order_for_element(id),
-                geometry_element_ids,
-            )
-            .0
-        };
         let mut seeds = Vec::new();
-        let mut selections = HashMap::new();
+        let mut inactive_elements = HashSet::new();
         for id in templates
             .iter()
             .filter(|id| !self.sparse_elements.contains(*id))
@@ -2059,12 +2076,22 @@ impl ModuleDemandExecution {
                 }
                 child = parent;
             }
-            if guards.into_iter().rev().all(|(id, branch)| {
-                *selections
-                    .entry(id)
-                    .or_insert_with_key(|id| select(id, state))
-                    == Some(branch.as_str())
-            }) {
+            let mut active = true;
+            for (guard, branch) in guards.into_iter().rev() {
+                match selection(&guard) {
+                    Some(selected) if selected == Some(branch.as_str()) => {}
+                    Some(_) => {
+                        inactive_elements.insert(id.clone());
+                        active = false;
+                        break;
+                    }
+                    None => {
+                        active = false;
+                        break;
+                    }
+                }
+            }
+            if active {
                 seeds.push(format!("element:{id}"));
             }
         }
@@ -2093,11 +2120,17 @@ impl ModuleDemandExecution {
                         &state.elements[state.elements_by_id[owner]],
                         message,
                     ));
-                    return Some(HashSet::new());
+                    return Some(OrdinaryFrameDemand {
+                        endpoint_ids: HashSet::new(),
+                        inactive_elements,
+                    });
                 }
             };
             let Some(resolver) = resolver else {
-                return Some(frame.endpoint_ids);
+                return Some(OrdinaryFrameDemand {
+                    endpoint_ids: frame.endpoint_ids,
+                    inactive_elements,
+                });
             };
             let before = facts.len();
             if !frame.pending_controller_ids.is_empty() {
@@ -2127,7 +2160,10 @@ impl ModuleDemandExecution {
                 }
             }
             if facts.len() == before {
-                return Some(frame.endpoint_ids);
+                return Some(OrdinaryFrameDemand {
+                    endpoint_ids: frame.endpoint_ids,
+                    inactive_elements,
+                });
             }
         }
     }
@@ -2135,7 +2171,7 @@ impl ModuleDemandExecution {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn allows_generated(
         &self,
-        ordinary_frame: Option<&HashSet<String>>,
+        ordinary_frame: Option<&OrdinaryFrameDemand>,
         owner: &str,
         runtime_owner: &str,
         template: &str,
@@ -2144,7 +2180,8 @@ impl ModuleDemandExecution {
         rows: &[ForGroupGeneratedRow],
     ) -> bool {
         if let Some(frame) = ordinary_frame {
-            return frame.contains(&format!("element:{template}"));
+            return frame.endpoint_ids.contains(&format!("element:{template}"))
+                || frame.inactive_elements.contains(template);
         }
         // Indexed consumers do not turn ordinary loops into sparse loops.
         if !self.is_sparse_template(owner) {
