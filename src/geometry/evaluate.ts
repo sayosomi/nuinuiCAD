@@ -3616,7 +3616,8 @@ export const evaluateElements = (
               }, optionalType, sourceOrder) : undefined);
             return [field.bindingId, result ?? unavailableScalarBinding()];
           }));
-        } else if(actualRecordFrame?.selectedLeaves&&recordProjection&&resolveCollectionRecordField){
+        } else if(actualRecordFrame&&recordProjection&&resolveCollectionRecordField&&
+            (actualRecordFrame.selectedLeaves||recordCollection?.kind==="alias")){
           iterationRecordFieldOverrides=actualRecordFrame.memberValueIds.map((member,index)=>new Map(recordProjection.fields.map(field=>[
             field.bindingId,resolveMember(index,field.bindingId,()=>resolveCollectionRecordField(member,0,field,sourceOrder,selectedRecordSnapshot))] as const)));
         } else if ((!requiresCanonicalFrame||actualRecordFrame)&&recordCollection?.kind === "literal" && resolveCollectionRecordField) {

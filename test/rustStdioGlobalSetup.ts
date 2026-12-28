@@ -34,6 +34,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3315CarryCollectionPoint.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3319GeneratedModuleOperationSource.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3320OrderedRecordCarryReadiness.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3331SelectedRecordCarry.integration.test.ts"),
   resolve(repositoryRoot, "test/generatedModuleInvocationOrdinalRust.integration.test.ts"),
   resolve(repositoryRoot, "test/transitiveGeneratedModuleControlRust.integration.test.ts"),
   resolve(repositoryRoot, "test/rootCarrySparseDemandRust.integration.test.ts"),
