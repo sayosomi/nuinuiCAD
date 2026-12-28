@@ -449,6 +449,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                             state,
                             resolver,
                             |id| selections.get(id).copied(),
+                            (
+                                loop_id.as_deref().unwrap_or(&template_for_group_id),
+                                iteration_index,
+                            ),
                         )
                     } else {
                         None

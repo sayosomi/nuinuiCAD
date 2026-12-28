@@ -90,6 +90,7 @@ export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
   onDemandedBinding?: (binding: BindingId, failed: boolean) => void;
   ordinaryFrameDemand?:(evaluate:(expression:TypedScalarExpression, sourceOrder?:number)=>ScalarEvaluation)=>ReadonlySet<string>|undefined;
+  ordinaryFrameBindingRequiresDemand?:(binding:BindingId)=>boolean;
   frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
     endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
@@ -666,8 +667,10 @@ export const createIncrementalLinearMutationEvaluator = (
       | {kind:"element";statement:ForGroupExecutionStatement};
     let deferred:DeferredFrameEvent[] = [];
     const bindingOmitted = (version:BindingVersion) =>
-      ordinaryDemand && moduleDemand?.sparse.has(version.bindingId) && !ordinaryDemand.has(`binding:${version.bindingId}`);
+      ordinaryDemand && (moduleDemand?.sparse.has(version.bindingId)||plan.ordinaryFrameBindingRequiresDemand?.(version.bindingId)) &&
+        !ordinaryDemand.has(`binding:${version.bindingId}`);
     const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+      if(bindingOmitted(version))return;
       const demanded = ordinaryDemand && moduleDemand?.sparse.has(version.bindingId)
         ? ordinaryDemand.has(`binding:${version.bindingId}`)
         : moduleBindingIsDemanded(version.bindingId);
@@ -704,6 +707,7 @@ export const createIncrementalLinearMutationEvaluator = (
             }
           } else if (step.kind === "enter") {
             const { version } = step;
+            if(bindingOmitted(version))continue;
             // Only a statement branch already selected in this frame may
             // release its hidden input slot ahead of the source cursor.
             if (activeControl(version, true) !== "active") {

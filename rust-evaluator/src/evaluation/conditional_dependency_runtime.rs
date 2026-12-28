@@ -1267,6 +1267,77 @@ impl ConditionalDependencyGraph {
         }
     }
 
+    pub(crate) fn frame_bindings_with_sparse_prerequisites(
+        &self,
+        sparse_elements: &HashSet<ElementId>,
+        sparse_bindings: &HashSet<String>,
+        sparse_values: &HashSet<String>,
+        binding_frame_owner: &HashMap<String, ElementId>,
+        sparse_frame_owners: &HashSet<ElementId>,
+    ) -> HashSet<String> {
+        let mut reverse: HashMap<String, Vec<&ConditionalDependencyEdge>> = HashMap::new();
+        let mut potential = HashSet::new();
+        if sparse_frame_owners.is_empty() {
+            return HashSet::new();
+        }
+        for edge in &self.edges {
+            if edge.module_completion.is_some()
+                || edge.generated_selection_stage
+                || edge.temporal_carry_demand
+                || edge.module_conservative_scheduling_owner.is_some()
+                || edge.activation.as_ref().is_some_and(|activation| {
+                    activation
+                        .guards
+                        .iter()
+                        .any(|guard| guard.static_selection.as_deref() == Some("unselected"))
+                })
+            {
+                continue;
+            }
+            let from = &edge.from;
+            if !matches!(from.kind.as_str(), "binding" | "version" | "geometry-value") {
+                continue;
+            }
+            let to = &edge.to;
+            let target_key = endpoint_key(to);
+            let sparse = match to.kind.as_str() {
+                "binding" => sparse_bindings.contains(&to.id),
+                "element" => sparse_elements.contains(&to.id),
+                "geometry-stage" | "transformation-recipe" | "style-property" => to
+                    .owner_id
+                    .as_ref()
+                    .is_some_and(|id| sparse_elements.contains(id)),
+                "geometry-value" => sparse_values.contains(&target_key),
+                _ => false,
+            };
+            if sparse {
+                potential.insert(target_key.clone());
+            }
+            reverse.entry(target_key).or_default().push(edge);
+        }
+        let mut queue: Vec<_> = potential.iter().cloned().collect();
+        let mut cursor = 0;
+        let mut result = HashSet::new();
+        while cursor < queue.len() {
+            for edge in reverse.get(&queue[cursor]).into_iter().flatten() {
+                let from = &edge.from;
+                let key = endpoint_key(from);
+                if from.kind == "binding"
+                    && binding_frame_owner
+                        .get(&key)
+                        .is_some_and(|owner| sparse_frame_owners.contains(owner))
+                {
+                    result.insert(from.id.clone());
+                }
+                if potential.insert(key.clone()) {
+                    queue.push(key);
+                }
+            }
+            cursor += 1;
+        }
+        result
+    }
+
     pub(crate) fn carry_phase_has_sparse_read(
         &self,
         phase: &ModuleCarryPhase,
@@ -1302,9 +1373,9 @@ impl ConditionalDependencyGraph {
                 if needed {
                     return true;
                 }
-                if to.kind == "geometry-value" {
+                if matches!(to.kind.as_str(), "binding" | "version" | "geometry-value") {
                     let target_key = endpoint_key(to);
-                    if !eager_values.contains(target_key.as_str()) {
+                    if to.kind != "geometry-value" || !eager_values.contains(target_key.as_str()) {
                         if let Some((stored, _)) = self
                             .geometry_prerequisite_index_by_key
                             .get_key_value(&target_key)

@@ -6240,8 +6240,8 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
     scenario==="generated-conditional-demand"?[
       "point Corner = coordinate(x: 3, y: 4)",
       "module M(I:number){","point Guide=coordinate(x:I,y:0)","point Poison=coordinate(x:1/0,y:0)","export {Guide,Poison}","}",
-      "for k in range(min:0,max:2,step:1){","const instance A=M(I:k)","point P=coordinate(x:k,y:0)",
-      "if(P#x>1){","point Force=from(source:A.Guide)","} else {","point Other=coordinate(x:k,y:-1)","}","}",""
+      "for k in range(min:0,max:2,step:1){","const instance A=M(I:k+10)","const N:number=A.Guide#x","const instance B=M(I:N+10)","point P=coordinate(x:k,y:0)",
+      "if(P#x>1){","point Force=from(source:B.Guide)","} else {","point Other=coordinate(x:k,y:-1)","}","}",""
     ].join("\n"):
     "point Corner = coordinate(x: 3, y: 4)\n");
   const document=documentFor(path,"file://"+path,source);
@@ -6382,7 +6382,8 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
         expect(branchReceipts.length).toBeGreaterThan(0);
         for(const payload of branchReceipts){
           expect(payload.errors).toEqual([]);
-          expect(payload.computedGeometry.filter(row=>row.name?.endsWith("Force"))).toHaveLength(1);
+          expect(payload.computedGeometry.filter(row=>row.name?.endsWith("Force"))).toEqual([expect.objectContaining({kind:"point",x:22})]);
+          expect(payload.computedGeometry.filter(row=>row.name?.endsWith("Guide")).map(row=>row.kind==="point"&&row.x)).toEqual([12,22]);
           expect(payload.computedGeometry.filter(row=>row.name?.endsWith("] Other"))).toHaveLength(2);
           expect(payload.computedGeometry.filter(row=>row.name?.endsWith("Poison"))).toEqual([]);
         }

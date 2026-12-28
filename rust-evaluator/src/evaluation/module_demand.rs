@@ -267,6 +267,7 @@ pub(super) struct ModuleDemandExecution {
     ordinary_carry_demand_owners: HashSet<ElementId>,
     carry_scopes: HashMap<ElementId, CarryExecutionScope>,
     binding_frame_owner: HashMap<String, ElementId>,
+    frame_sparse_prerequisite_bindings: HashSet<String>,
     carry_scope_receipts: RefCell<Vec<(ElementId, CarryExecutionScope)>>,
     carry_phases_by_access: HashMap<String, ModuleCarryPhase>,
     carry_seed_bindings: HashMap<ElementId, HashSet<String>>,
@@ -455,6 +456,26 @@ impl ModuleDemandExecution {
                 }
             }
         }
+        let mut sparse_frame_owners = HashSet::new();
+        for id in &sparse_instance_ids {
+            let mut parent = parent_by_id.get(id);
+            while let Some(owner) = parent {
+                if loop_ids.contains(owner) {
+                    if !sparse_elements.contains(owner) {
+                        sparse_frame_owners.insert(owner.clone());
+                    }
+                    break;
+                }
+                parent = parent_by_id.get(owner);
+            }
+        }
+        let frame_sparse_prerequisite_bindings = graph.frame_bindings_with_sparse_prerequisites(
+            &sparse_elements,
+            &sparse_bindings,
+            &sparse_values,
+            &binding_frame_owner,
+            &sparse_frame_owners,
+        );
         let mut ordinary_binding_roots = Vec::new();
         let mut versions_by_binding = Vec::new();
         if let Some(versions) = binding_versions {
@@ -576,6 +597,7 @@ impl ModuleDemandExecution {
             ordinary_carry_demand_owners,
             carry_scopes: HashMap::new(),
             binding_frame_owner,
+            frame_sparse_prerequisite_bindings,
             carry_scope_receipts: RefCell::new(Vec::new()),
             carry_phases_by_access: scope
                 .carry_phases
@@ -1925,6 +1947,10 @@ impl ModuleDemandExecution {
     pub(super) fn expanded_frame_demand_owners(&self) -> &[ElementId] {
         &self.expanded_frame_demand_owners
     }
+    pub(crate) fn frame_binding_requires_demand(&self, id: &str) -> bool {
+        self.sparse_bindings.contains(id) || self.frame_sparse_prerequisite_bindings.contains(id)
+    }
+
     pub(super) fn frame_demands(&self, owner: &str) -> Option<&HashMap<usize, HashSet<String>>> {
         self.frame_demands.get(owner)
     }
@@ -2041,6 +2067,7 @@ impl ModuleDemandExecution {
         state: &mut EvaluationState,
         resolver: Option<&dyn ScalarDocumentBindingResolver>,
         selection: impl Fn(&str) -> Option<Option<&'static str>>,
+        actual_frame: (&str, usize),
     ) -> Option<OrdinaryFrameDemand> {
         let selected_loop = self.generated_query_frames.get(owner);
         if selected_loop.is_none()
@@ -2106,6 +2133,19 @@ impl ModuleDemandExecution {
             }
         }
         let leaves = seeds.iter().cloned().collect();
+        let temporal = self
+            .frame_demands
+            .get(actual_frame.0)
+            .and_then(|frames| frames.get(&actual_frame.1));
+        let finish = |mut endpoint_ids: HashSet<String>, inactive_elements: HashSet<ElementId>| {
+            if let Some(temporal) = temporal {
+                endpoint_ids.extend(temporal.iter().cloned());
+            }
+            OrdinaryFrameDemand {
+                endpoint_ids,
+                inactive_elements,
+            }
+        };
         let mut facts = branches.clone();
         loop {
             let frame = match graph.project_module_demand(
@@ -2127,10 +2167,7 @@ impl ModuleDemandExecution {
                 }
             };
             let Some(resolver) = resolver else {
-                return Some(OrdinaryFrameDemand {
-                    endpoint_ids: frame.endpoint_ids,
-                    inactive_elements,
-                });
+                return Some(finish(frame.endpoint_ids, inactive_elements));
             };
             let before = facts.len();
             if !frame.pending_controller_ids.is_empty() {
@@ -2160,10 +2197,7 @@ impl ModuleDemandExecution {
                 }
             }
             if facts.len() == before {
-                return Some(OrdinaryFrameDemand {
-                    endpoint_ids: frame.endpoint_ids,
-                    inactive_elements,
-                });
+                return Some(finish(frame.endpoint_ids, inactive_elements));
             }
         }
     }

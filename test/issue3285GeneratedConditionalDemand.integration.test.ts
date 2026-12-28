@@ -186,3 +186,74 @@ it("opposite branches select different sparse calls and never evaluate the unuse
   expect(out.computedGeometry.filter(row=>row.name?.endsWith("Poison"))).toEqual([]);
  }
 });
+
+it.each(["root","example","module","saved","nested"] as const)("late frame demand through ordinary scalar intermediary: %s",async scope=>{
+ const lines=["for k in range(min:0,max:2,step:1){","const instance A=M(I:k+10)","const N:number=A.Guide#x","const Alias:number=N","const instance B=M(I:Alias+10)","point P=coordinate(x:k,y:0)","if(P#x>1){","point Force=from(source:B.Guide)","}","}"];
+ const body=scope==="root"?lines:scope==="example"?["example{",...lines,"}"]:scope==="nested"?["for n in range(min:0,max:1,step:1){",...lines,"}"]:["module Outer(){",...lines,"}","instance O=Outer()"];
+ const saved=scope==="saved";
+ const savedProvider=saved?[...provider,"export module Outer(){",...lines,"}"]:undefined;
+ for(const [engine,out] of (await evaluate(saved?['import "./provider.nui" as p',"instance O=p::Outer()"]:[...provider,...body],savedProvider)).entries()){
+  expect(out.errors,"engine="+engine).toEqual([]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Force")).map(row=>row.kind==="point"&&row.x)).toEqual(scope==="nested"?[22,22]:[22]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Guide")).map(row=>row.kind==="point"&&row.x)).toEqual(scope==="nested"?[12,22,12,22]:[12,22]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Poison"))).toEqual([]);
+ }
+});
+
+it("native schedule custody verifies deferred ordinary alias and sparse providers",async ()=>{
+ const compiled=await compile([...provider,"for k in range(min:0,max:2,step:1){","const instance A=M(I:k+10)","const N:number=A.Guide#x","const instance B=M(I:N+10)","point P=coordinate(x:k,y:0)","if(P#x>1){","point Force=from(source:B.Guide)","}","}"]);
+ if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+ const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+ try{
+  const wire=await process.requestWithWireReceipt(prepared.input,{});
+  const decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+  if(decoded.status!=="decoded")throw Error(decoded.status);
+  const ordinaryAlias=compiled.bindingVersions?.versions.filter(version=>version.initializer?.kind==="geometryProperty");
+  expect(ordinaryAlias).toHaveLength(1);
+  const alias=ordinaryAlias?.[0]?.bindingId;
+  if(!alias)throw Error("Missing compiler-owned ordinary alias");
+  const aliasReceipts=wire.scheduleReceipt?.events.flatMap(event=>event.kind==="bindingVersion"&&event.version.bindingId===alias?[event]:[])??[];
+  expect(aliasReceipts.map(event=>[event.ordinal,event.version.status,event.version.evaluation])).toEqual([[2,"executed",{status:"ok",type:{kind:"number"},value:{kind:"number",value:12}}]]);
+  const result=nativeRuntimePublicationCensus(compiled,prepared,decoded.result,undefined,true,wire.scheduleReceipt);
+  expect(result.status).toBe("static-census");
+  if(result.status==="static-census")expect(verifyStaticRuntimePublicationCensus(result.census,decoded.result)).toEqual({status:"static-census-matches"});
+ }finally{process.dispose();}
+});
+
+it("ordinary carry still demands its intermediary in every actual frame",async()=>{
+ const lines=["for k in range(min:0,max:2,step:1) carry Total:number=0 {","const instance A=M(I:k+10)","const N:number=A.Guide#x","point P=coordinate(x:k,y:0)","if(P#x>1){","point Force=coordinate(x:Total,y:1)","}","next Total=Total+N","}","point End=coordinate(x:Total,y:0)"];
+ for(const [engine,out] of (await evaluate([...provider,...lines])).entries()){
+  expect(out.errors,"engine="+engine).toEqual([]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Force")).map(row=>row.kind==="point"&&row.x)).toEqual([21]);
+  expect(out.computedGeometry.find(row=>row.name==="End")).toMatchObject({kind:"point",x:33});
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Guide")).map(row=>row.kind==="point"&&row.x)).toEqual([10,11,12]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Poison"))).toEqual([]);
+ }
+});
+
+it("native carry publication proof includes the aliased sparse phase",async()=>{
+ const compiled=await compile([...provider,"for k in range(min:0,max:2,step:1) carry Total:number=0 {","const instance A=M(I:k+10)","const N:number=A.Guide#x","point P=coordinate(x:k,y:0)","if(P#x>1){","point Force=coordinate(x:Total,y:1)","}","next Total=Total+N","}","point End=coordinate(x:Total,y:0)"]);
+ if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+ const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+ try{
+  const wire=await process.requestWithWireReceipt(prepared.input,{});
+  const decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+  if(decoded.status!=="decoded")throw Error(decoded.status);
+  const result=nativeRuntimePublicationCensus(compiled,prepared,decoded.result,undefined,true,wire.scheduleReceipt);
+  expect(result.status).toBe("static-census");
+  if(result.status==="static-census")expect(verifyStaticRuntimePublicationCensus(result.census,decoded.result)).toEqual({status:"static-census-matches"});
+ }finally{process.dispose();}
+});
+
+it.each(["unconditional","explicit","inline"] as const)("ordinary intermediary neighboring control: %s",async mode=>{
+ const lines=["for k in range(min:0,max:2,step:1){","const instance A=M(I:k+10)","const N:number=A.Guide#x","const instance B=M(I:N+10)","point P=coordinate(x:k,y:0)",...(mode==="explicit"?["point Seen=from(source:A.Guide)"]:[]),...(mode==="unconditional"?[]:["if(P#x>1){"]),"point Force=from(source:B.Guide)",...(mode==="unconditional"?[]:["}"]),"}"];
+ if(mode==="inline")lines.splice(2,2,"const instance B=M(I:A.Guide#x+10)");
+ for(const out of await evaluate([...provider,...lines])){
+  expect(out.errors).toEqual([]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Force")).map(row=>row.kind==="point"&&row.x)).toEqual(mode==="unconditional"?[20,21,22]:[22]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Guide")).map(row=>row.kind==="point"&&row.x)).toEqual(mode==="unconditional"?[10,20,11,21,12,22]:mode==="explicit"?[10,11,12,22]:[12,22]);
+  expect(out.computedGeometry.filter(row=>row.name?.endsWith("Poison"))).toEqual([]);
+ }
+});

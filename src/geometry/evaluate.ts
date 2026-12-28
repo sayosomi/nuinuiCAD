@@ -4258,6 +4258,7 @@ export const evaluateElements = (
         let frame:import("./moduleDemandExecution").OrdinaryFrameDemand|undefined;
         const frameSelections = new Map<ElementId,"then"|"else"|null>();
         let frameDirty = true;
+        let frameOrdinal=-1;
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -4275,7 +4276,7 @@ export const evaluateElements = (
         const evaluateGeneratedDrawable = collectOrderedGenerated && localLoopCapture && observeGeneratedDrawable
           ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
         const startIteration = (iterationIndex: number) => {
-            frameSelections.clear();frameDirty = true;
+            frameSelections.clear();frameDirty = true;frameOrdinal=iterationIndex;
             activeForGroupElementIdMap=new Map([...ancestorElementIdMap,...[...ownedTemplateIds].map(templateElementId=>[templateElementId,forGroupGeneratedElementId({forGroupId:element.id,templateElementId,iterationIndex})] as const)]);
             installIterationBindings(iterationIndex);
             if (hasGeometryMembers()) {
@@ -4303,9 +4304,10 @@ export const evaluateElements = (
             actualReads?.linkLocalToCall(binding, call);
             if (failed) failedGeneratedCalls.add(call);
           },
+          ordinaryFrameBindingRequiresDemand:moduleDemand?.frameBindingRequiresDemand,
           ordinaryFrameDemand:evaluate=>{
             if(frameDirty){
-              frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate,id=>frameSelections.get(id));
+              frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate,id=>frameSelections.get(id),{owner:carryRuntimeOwner,ordinal:frameOrdinal});
               frameDirty=false;
             }
             return frame?.endpointIds;
@@ -4654,7 +4656,7 @@ export const evaluateElements = (
             const selections = new Map<ElementId,"then"|"else"|null>();
             const projectFrame = ()=>moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,
               (expression,consumerSourceOrder)=>evaluateOccurrenceIndexForEvaluation(expression,consumerSourceOrder??sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)),
-              id=>selections.get(id));
+              id=>selections.get(id),{owner:carryRuntimeOwner,ordinal:iterationIndex});
             let frame=projectFrame();
             // Revisit the canonical source-ordered list only after a receipt
             // extends demand. Already attempted ordinary/sparse elements

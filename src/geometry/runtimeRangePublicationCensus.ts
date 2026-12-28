@@ -159,7 +159,7 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
       };
       const projectOrdinaryFrame=()=>demand?.ordinaryFrame(loop.id,memberIds!,
         native.dependencyActivationSelections??new Map(),expression=>evaluateTypedExpression(expression,localEnvironment),
-        id=>decisions.get(id),
+        id=>decisions.get(id),{owner:runtimeId,ordinal:iterationIndex},
         (controller,branch)=>{
           if(branch===undefined){invalidTrace=true;return;}
           const key=JSON.stringify([runtimeId,iterationIndex]);

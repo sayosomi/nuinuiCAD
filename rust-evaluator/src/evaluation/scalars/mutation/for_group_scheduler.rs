@@ -994,6 +994,7 @@ impl ScalarMutationResolver<'_> {
         branch_selections: &HashMap<String, String>,
         loop_bindings: &HashMap<String, usize>,
         ordinary_frame: Option<&HashSet<String>>,
+        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
         ordinary_scope: bool,
         has_inputs: bool,
         executed: &mut HashSet<usize>,
@@ -1050,8 +1051,9 @@ impl ScalarMutationResolver<'_> {
                     Visit::Enter(index) => {
                         let version = &self.program.versions[index];
                         if ordinary_frame.is_some_and(|frame| {
-                            self.module_binding_is_sparse(&version.binding_id)
-                                && !frame.contains(&format!("binding:{}", version.binding_id))
+                            module_demand.is_some_and(|demand| {
+                                demand.frame_binding_requires_demand(&version.binding_id)
+                            }) && !frame.contains(&format!("binding:{}", version.binding_id))
                         }) {
                             continue;
                         }
@@ -1447,6 +1449,10 @@ impl ScalarMutationResolver<'_> {
                         state,
                         Some(&resolver),
                         |id| selections.get(id).copied(),
+                        (
+                            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                            context.iteration_index,
+                        ),
                     );
                 }
                 ordinary_frame_dirty = false;
@@ -1505,6 +1511,7 @@ impl ScalarMutationResolver<'_> {
                         branch_selections,
                         &loop_bindings,
                         ordinary_frame.as_ref().map(|frame| &frame.endpoint_ids),
+                        module_demand,
                         ordinary_scope,
                         has_inputs,
                         &mut executed,
@@ -1564,6 +1571,10 @@ impl ScalarMutationResolver<'_> {
                                         state,
                                         Some(&resolver),
                                         |id| selections.get(id).copied(),
+                                        (
+                                            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                                            context.iteration_index,
+                                        ),
                                     );
                                     cursor = 0;
                                 }
@@ -1580,7 +1591,8 @@ impl ScalarMutationResolver<'_> {
                 version_index += 1;
                 if ordinary_frame.as_ref().is_some_and(|endpoints| {
                     let binding = &self.program.versions[version_index_in_program].binding_id;
-                    self.module_binding_is_sparse(binding)
+                    module_demand
+                        .is_some_and(|demand| demand.frame_binding_requires_demand(binding))
                         && !endpoints
                             .endpoint_ids
                             .contains(&format!("binding:{binding}"))
@@ -1613,6 +1625,7 @@ impl ScalarMutationResolver<'_> {
                         branch_selections,
                         &loop_bindings,
                         ordinary_frame.as_ref().map(|frame| &frame.endpoint_ids),
+                        module_demand,
                         ordinary_scope,
                         has_inputs,
                         &mut executed,
@@ -1694,6 +1707,7 @@ impl ScalarMutationResolver<'_> {
                         branch_selections,
                         &loop_bindings,
                         ordinary_frame.as_ref().map(|frame| &frame.endpoint_ids),
+                        module_demand,
                         ordinary_scope,
                         has_inputs,
                         &mut executed,

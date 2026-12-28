@@ -136,9 +136,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
           to.kind==="element"?sparseElements.has(to.id):
           to.kind==="geometry-stage"||to.kind==="transformation-recipe"||to.kind==="style-property"?sparseElements.has(to.ownerId):
           to.kind==="geometry-value"?valuePaths.has(key):false){needed=true;break;}
-        // A lazy geometry alias has no independent eager document root.
-        // Its canonical dependencies belong to the actual carry phase.
-        if(to.kind==="geometry-value"&&!eagerGeometryValues.has(key))pending.push(key);
+        // Scalar intermediaries and lazy geometry aliases may have no
+        // independent eager geometry root. Their canonical dependencies
+        // belong to the actual carry phase.
+        if(to.kind==="binding"||to.kind==="version"||to.kind==="geometry-value"&&!eagerGeometryValues.has(key))pending.push(key);
       }
     }
     if(needed)ordinaryDemandOwners.add(phase.ownerElementId);
@@ -169,6 +170,35 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     if(element)bindingFrameOwner.set(`binding:${version.bindingId}`,element);
   }
 
+  // A normal scalar alias can be a prerequisite of a conditionally
+  // demanded call. Its immutable slot must not be poisoned by traversing
+  // its authored position before that call's sparse provider is released.
+  // Classify only aliases of sparse values through the canonical reverse
+  // dependency graph, not ordinary drawable consumers or source spellings.
+  const frameSparsePrerequisiteBindings=new Set<string>();
+  const sparseFrameOwners=new Set<ElementId>();
+  for(const id of sparse){
+    let parent=byId.get(id)?.parentGroupId;
+    while(parent&&byId.get(parent)?.type!=="forGroup")parent=byId.get(parent)?.parentGroupId;
+    if(parent&&!sparseElements.has(parent))sparseFrameOwners.add(parent);
+  }
+  const sparseEndpoint=(endpoint:TypedDependencyEdge["to"])=>endpoint.kind==="binding"?sparseBindings.has(endpoint.id):
+    endpoint.kind==="element"?sparseElements.has(endpoint.id):
+    endpoint.kind==="geometry-stage"||endpoint.kind==="transformation-recipe"||endpoint.kind==="style-property"?sparseElements.has(endpoint.ownerId):
+    endpoint.kind==="geometry-value"&&valuePaths.has(typedDependencyEndpointId(endpoint));
+  const aliasEdge=(edge:TypedDependencyEdge)=>!edge.moduleCompletion&&!edge.generatedSelectionStage&&!edge.temporalCarryDemand&&!edge.moduleConservativeSchedulingOwner&&
+    !edge.activation?.guards.some(guard=>guard.staticSelection==="unselected")&&
+    (edge.from.kind==="binding"||edge.from.kind==="version"||edge.from.kind==="geometry-value");
+  const potential=new Set(sparseFrameOwners.size?graph.edges.filter(edge=>aliasEdge(edge)&&sparseEndpoint(edge.to)).map(edge=>typedDependencyEndpointId(edge.to)):[]);
+  const aliasQueue=[...potential];
+  for(let cursor=0;cursor<aliasQueue.length;cursor++)for(const edge of graph.reverseByEndpointId.get(aliasQueue[cursor]!)??[]){
+    if(!aliasEdge(edge))continue;
+    const from=edge.from;
+    const key=typedDependencyEndpointId(from);
+    if(from.kind==="binding"&&sparseFrameOwners.has(bindingFrameOwner.get(key)??""))
+      frameSparsePrerequisiteBindings.add(from.id);
+    if(!potential.has(key)){potential.add(key);aliasQueue.push(key);}
+  }
   let carrySeedBindings=new Map<ElementId,Set<string>>();
   let carryNextBindings=new Map<ElementId,Map<number,Set<string>>>();
   let carrySeedPrerequisites=new Map<ElementId,Set<string>>();
@@ -458,6 +488,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   };
   return {
     sparseInstanceIds:sparse,sparseBindingIds:sparseBindings,demandedBindings,refresh,
+    frameBindingRequiresDemand:(id:string)=>frameSparsePrerequisiteBindings.has(id),
     calculationOnlyElementIds:(rows:readonly ForGroupGeneratedRow[])=>new Set([...sparseElements,...rows.filter(row=>sparseElements.has(row.templateElementId)).map(row=>row.generatedElementId)]),
     atomicScalarBindings:(id:ElementId)=>atomicDemandByInstance.get(id)??new Set<string>(),
     allowsWithdrawalEndpoint:(endpoint:TypedDependencyEdge["from"])=>{
@@ -545,6 +576,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     ordinaryFrame:(owner:ElementId,templates:ReadonlySet<ElementId>,branches:ReadonlyMap<string,string>,
       evaluate:(expression:TypedScalarExpression, sourceOrder?:number)=>import("@nuinuicad/nui-language").ScalarEvaluation,
       selection:(template:ElementId)=>"then"|"else"|null|undefined,
+      actualFrame:{owner:ElementId;ordinal:number},
       recordBranch?:(controller:string,branch:string|undefined)=>void)=>{
       const selectedLoop = generatedQueryFrames.get(owner);
       if (!selectedLoop && (sparseElements.has(owner) || ![...templates].some(id => sparse.has(id)))) return;
@@ -591,7 +623,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         if(before===facts.size){
           // An unresolved caller guard cannot justify omitting a publication.
           if(recordBranch)for(const id of frame.pendingControllerIds)recordBranch(id,undefined);
-          return {endpointIds:frame.endpointIds,inactiveElements};
+          // Authored ordinary roots and already-proved temporal/carry roots
+          // are two sources of demand in this exact live frame.
+          const temporal=frameDemands.get(actualFrame.owner)?.get(actualFrame.ordinal);
+          return {endpointIds:temporal?new Set([...frame.endpointIds,...temporal]):frame.endpointIds,inactiveElements};
         }
       }
     },
