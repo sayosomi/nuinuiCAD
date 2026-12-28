@@ -42,6 +42,7 @@
   "dependencies": {
     "@lezer/highlight": "^1.2.3",
     "@modelcontextprotocol/server": "^2.0.0",
+    "@resvg/resvg-wasm": "2.6.2",
     "@vitejs/plugin-react": "latest",
     "lucide-react": "^1.21.0",
     "react": "latest",

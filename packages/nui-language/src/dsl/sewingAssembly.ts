@@ -18,7 +18,7 @@ export type SewingAssembly = {
   seams: Seam[];
   chambers: Chamber[];
   darts: (Row & { left: Member; right: Member })[];
-  inserts: (Row & { root: Seam | Member; into: Seam; center?: Member })[];
+  inserts: (Row & { root: Seam | Member; reverseRoot?: boolean; into: Seam; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
   colors: (Row & { targets: Piece[] })[];
@@ -127,7 +127,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   const one = (row: Row, key: string) => pieces.get(selected(row, key, arg(row.source, key) ?? "", "piece")[0]?.name);
   const many = (row: Row, key: string) => list(row, key).flatMap(raw =>
     selected(row, key, raw, "piece", true).flatMap(item => pieces.get(item.name) ?? []));
-  const seam = (row: Row, key: string) => seams.get(selected(row, key, arg(row.source, key) ?? "", "sew")[0]?.name);
+  const seam = (row: Row, key: string, value = arg(row.source, key) ?? "") => seams.get(selected(row, key, value, "sew")[0]?.name);
   const front = one(header, "front");
   const used = new Set<string>();
   const member = (row: Row, key: string, raw: string, group: "outline" | "marks"): Member | undefined => {
@@ -207,11 +207,14 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         const into = seam(row, "into");
         const center = arg(row.source, "center") ? mark(row, "center") : undefined;
         if (center && into && center.piece !== into.a[0]?.piece) error(row, "center", "取付先の a 側にある合印を指定してください。");
-        const rootRef = sewingReference(arg(row.source, "root") ?? "");
+        const raw = arg(row.source, "root") ?? "";
+        const reversed = /^reverse\s*\((.*)\)$/s.exec(raw);
+        const target = reversed ? reversed[1].trim() : raw;
+        const rootRef = sewingReference(target);
         const receiver = namespace && rootRef && resolveSourceLexicalDeclaration(namespace, row.index, rootRef.path.segments[0]);
         const isPiece = receiver?.kind === "resolved" && receiver.declaration.statement.kind === "sewing" &&
           receiver.declaration.statement.operation === "piece";
-        const root = isPiece ? section(row, "root") : seam(row, "root");
+        const root = isPiece ? section(row, "root") : seam(row, "root", target);
         if (root && into) {
           if ("piece" in root) {
             if (flat.has(root.piece)) error(row, "root", "同じ布の根元は一度だけ挟み込めます。");
@@ -219,7 +222,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
           }
           else for (const path of [root.a, root.b]) if (path.length) role(row, path[0].piece, "beforeInsert");
           if (into.a.length) mounts.add(into.a[0].piece);
-          plan.inserts.push({ ...row, root, into, center });
+          plan.inserts.push({ ...row, root, into, center, ...(reversed ? { reverseRoot: true } : {}) });
         }
         break;
       }
