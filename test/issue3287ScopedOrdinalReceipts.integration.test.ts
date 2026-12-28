@@ -493,3 +493,110 @@ it("native request rejects missing ordinary indexed occurrence proof with no log
     await expect(process.requestWithWireReceipt(stripped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
   }finally{process.dispose();}
 });
+
+it.each(["&&","||"] as const)("direct builtin drawable arguments preserve mandatory retained logical proof (%s)",async operator=>{
+  const guard=operator==="&&"?"I>0":"I==0";
+  const body=["module M(I:number){","const Guide:point=coordinate(x:1/I,y:0)","point Base=coordinate(x:0,y:0)",
+    `if(${guard} ${operator} distance(Guide,Base)>0){`,"point Force=coordinate(x:I,y:1)","}","}",
+    "for k in range(min:0,max:2,step:1){","instance A=M(I:k)","}"];
+  const compiled=await compile(body);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const options=buildEvaluationOptions({compiledDocument:compiled});
+  const prepared=prepareRustEvaluation(compiled.document.elements,options);
+  const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!;
+  const retained=graph.retainedLogicalActivations!;
+  expect(retained).toHaveLength(1);
+  expect(retained[0]!.alternatives[0]!.guards[0]!.branch).toBe(operator==="&&"?"then":"else");
+  const exactRows=prepared.input.conditionExpressions!;
+  expect(exactRows).toHaveLength(1);
+  const expression=exactRows[0]!.expression;
+  if(expression.kind!=="binary"||expression.right.kind!=="binary"||expression.right.left.kind!=="call")throw Error("Missing direct actual builtin");
+  const target=expression.right.left.args[1];
+  if(target?.kind!=="geometryReference"||!target.target||target.target.kind!==undefined)throw Error("Missing ordinary typed drawable argument");
+  expect(retained[0]!.edgeIdentity).toContain(target.target.statementId);
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),receipt=wire.scheduleReceipt,decoded=inspectRuntimePublication(wire.payload);
+    if(!receipt||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+    expect(nativeFrameLedger(prepared.input,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeDefined();
+    for(const out of [evaluateElementsReferencePayload(compiled.document.elements,options),wire.payload]){
+      expect(out.errors).toEqual([]);
+      expect(out.geometryValueErrors??[]).toEqual([]);
+      expect(out.computedGeometry.filter(p=>p.name?.endsWith("Force")).map(p=>p.kind==="point"?p.x:null)).toEqual(operator==="&&"?[1,2]:[0,1,2]);
+      expect(out.conditionEvaluationTraces?.[0]?.trace.nodes.some(node=>node.kind==="call")).toBe(false);
+      expect(out.conditionEvaluationTraces?.slice(1).every(row=>row.trace.nodes.some(node=>node.kind==="call"))).toBe(true);
+    }
+    const stripped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,retainedLogicalActivations:[]}}};
+    await expect(process.requestWithWireReceipt(stripped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const swapped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+      retainedLogicalActivations:retained.map(read=>({...read,alternatives:read.alternatives.map(path=>({guards:path.guards.map(g=>({...g,branch:g.branch==="then"?"else":"then"}))}))}))}}};
+    await expect(process.requestWithWireReceipt(swapped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    // Keep the compiler's original retained stage proof while replacing the
+    // actual authored argument identity/stage. It must never validate by name,
+    // short-circuit result, or accepting an arbitrary statementId-shaped object.
+    const wrongStage=structuredClone(prepared.input);
+    const stageExpr=wrongStage.conditionExpressions![0]!.expression;
+    if(stageExpr.kind!=="binary"||stageExpr.right.kind!=="binary"||stageExpr.right.left.kind!=="call")throw Error("Missing copied call");
+    const stageArg=stageExpr.right.left.args[1];
+    if(stageArg?.kind!=="geometryReference"||!stageArg.target||stageArg.target.kind!==undefined)throw Error("Missing copied argument");
+    Object.assign(stageArg.target,{stagePath:["base"]});
+    await expect(process.requestWithWireReceipt(wrongStage,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const wrongOwner=structuredClone(wrongStage);
+    const ownerExpr=wrongOwner.conditionExpressions![0]!.expression;
+    if(ownerExpr.kind!=="binary"||ownerExpr.right.kind!=="binary"||ownerExpr.right.left.kind!=="call")throw Error("Missing copied call");
+    const ownerArg=ownerExpr.right.left.args[1];
+    if(ownerArg?.kind!=="geometryReference"||!ownerArg.target||ownerArg.target.kind!==undefined)throw Error("Missing copied argument");
+    Object.assign(ownerArg.target,{stagePath:["final"],statementId:exactRows[0]!.elementId});
+    await expect(process.requestWithWireReceipt(wrongOwner,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const guide=expression.right.left.args[0];
+    if(guide?.kind!=="geometryReference"||guide.target?.kind!=="geometryValue")throw Error("Missing actual Guide geometry value");
+    // The original decoder historically allowed mixed fields on a drawable
+    // target. The runtime then prioritizes the geometry-value occurrence,
+    // silently changing the selected measurement while the stage proof still
+    // claims Base. The exact original wire must reject this at validation.
+    // Every discriminator/identity mismatch is rejected regardless of whether
+    // the client also removed the guard. Both reach outcomes occur in this
+    // same concrete Module array, for both && and ||.
+    for(const fields of [{occurrence:guide.target.occurrence},{kind:"drawable",occurrence:guide.target.occurrence},
+      {bindingId:"binding:wrong"},{binderId:"binding:wrong"},{index:null},{kind:null,occurrence:guide.target.occurrence},
+      {kind:"geometryValue"},{kind:"geometryValue",occurrence:null},{kind:"geometryValueForBinder"},
+      {kind:"geometryCarry"},{kind:"forGroupOccurrence"},{kind:"geometryCollectionIndex"}]){
+      for(const input of [prepared.input,stripped]){
+        const mixed=structuredClone(input);
+        const mixedExpr=mixed.conditionExpressions![0]!.expression;
+        if(mixedExpr.kind!=="binary"||mixedExpr.right.kind!=="binary"||mixedExpr.right.left.kind!=="call")throw Error("Missing copied call");
+        const mixedArg=mixedExpr.right.left.args[1];
+        if(mixedArg?.kind!=="geometryReference"||!mixedArg.target||mixedArg.target.kind!==undefined)throw Error("Missing copied argument");
+        Object.assign(mixedArg.target,fields);
+        await expect(process.requestWithWireReceipt(mixed,{})).rejects.toThrow(/conditional-dependency-graph-invalid|scalar-payload-(unexpected-field|invalid-field-type|unknown-kind|literal-type-mismatch|missing-field)/);
+      }
+    }
+    // Explicit ordinary kind is the canonical equivalent of omitted kind.
+    const explicit=structuredClone(prepared.input);
+    const explicitExpr=explicit.conditionExpressions![0]!.expression;
+    if(explicitExpr.kind!=="binary"||explicitExpr.right.kind!=="binary"||explicitExpr.right.left.kind!=="call")throw Error("Missing copied call");
+    const explicitArg=explicitExpr.right.left.args[1];
+    if(explicitArg?.kind!=="geometryReference"||!explicitArg.target||explicitArg.target.kind!==undefined)throw Error("Missing copied argument");
+    Object.assign(explicitArg.target,{kind:"drawable"});
+    const explicitWire=await process.requestWithWireReceipt(explicit,{});
+    expect(explicitWire.payload).toEqual(wire.payload);
+    const unknown=structuredClone(prepared.input);
+    const unknownExpr=unknown.conditionExpressions![0]!.expression;
+    if(unknownExpr.kind!=="binary"||unknownExpr.right.kind!=="binary"||unknownExpr.right.left.kind!=="call")throw Error("Missing copied call");
+    Object.assign(unknownExpr.right.left.args[1]!,{kind:"unrecognisedGeometryArgument"});
+    await expect(process.requestWithWireReceipt(unknown,{})).rejects.toThrow();
+  }finally{process.dispose();}
+});
+
+it.each(["&&","||"] as const)("direct drawable endpoint argument guard is exact (%s)",async operator=>{
+  const guard=operator==="&&"?"I>0":"I==0";
+  const body=["module M(I:number){","line H=segment(start:(0,0),end:(1,0))","line L=polar(start:(0,0),angle:I*45,length:10)",
+    `if(${guard} ${operator} lineAngle(H#start,L#end)>0){`,"point Force=coordinate(x:I,y:1)","}","}",
+    "for k in range(min:0,max:2,step:1){","instance A=M(I:k)","}"];
+  for(const out of await evaluate(body)){
+    expect(out.errors).toEqual([]);
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Force")).map(p=>p.kind==="point"?p.x:null)).toEqual(operator==="&&"?[1,2]:[0,1,2]);
+    expect(out.conditionEvaluationTraces?.[0]?.trace.nodes.some(node=>node.kind==="call")).toBe(false);
+    expect(out.conditionEvaluationTraces?.slice(1).every(row=>row.trace.nodes.some(node=>node.kind==="call"))).toBe(true);
+  }
+});

@@ -1445,3 +1445,168 @@ fn decodes_indexed_point_property_with_exact_collection_and_rejects_mismatched_m
         Code::LiteralTypeMismatch
     );
 }
+
+#[test]
+fn resolved_geometry_target_variants_agree_with_drawable_stage_proof() {
+    use super::expression_shape_payload::ordinary_drawable_call_stages;
+
+    let target = geometry_target("selected", 1, "point");
+    // Every legitimate target variant from the compiler's typed union,
+    // including the original omitted drawable kind and unindexed legacy form.
+    let variants = [
+        (None, json!({}), true),
+        (Some("drawable"), json!({"stagePath":["base"]}), true),
+        (
+            Some("geometryValue"),
+            json!({"occurrence":{"sourceStatementId":"value","instancePath":[]}}),
+            false,
+        ),
+        (
+            Some("geometryValueForBinder"),
+            json!({"binderId":"binding:member"}),
+            false,
+        ),
+        (
+            Some("geometryCarry"),
+            json!({"bindingId":"binding:carry"}),
+            false,
+        ),
+        (
+            Some("forGroupOccurrence"),
+            json!({"templateElementId":"template","targetSourceOrder":1,"index":number_literal()}),
+            false,
+        ),
+        (
+            Some("forGroupOccurrence"),
+            json!({"templateElementId":"template","targetSourceOrder":1,"index":null}),
+            false,
+        ),
+        (
+            Some("forGroupOccurrence"),
+            json!({"templateElementId":"template","targetSourceOrder":1}),
+            false,
+        ),
+        (
+            Some("geometryCollectionIndex"),
+            json!({"collectionValueId":"collection","collectionLength":2,"targetSourceOrder":1,"index":number_literal()}),
+            false,
+        ),
+    ];
+    for (kind, extra, ordinary) in variants {
+        let mut receiver = target.clone();
+        if let Some(kind) = kind {
+            receiver["kind"] = json!(kind);
+        }
+        receiver
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let call = geometry_call(
+            "distance",
+            vec![
+                geometry_argument("point", Some(receiver.clone())),
+                geometry_argument("point", Some(geometry_target("anchor", 0, "point"))),
+            ],
+        );
+        assert!(
+            validate_typed_expression_payload(&call).is_ok(),
+            "valid {receiver}"
+        );
+        let mut expected = vec![];
+        if ordinary {
+            expected.push((
+                "selected".to_owned(),
+                vec![if kind.is_some() { "base" } else { "final" }.to_owned()],
+            ));
+        }
+        expected.push(("anchor".to_owned(), vec!["final".to_owned()]));
+        assert_eq!(
+            ordinary_drawable_call_stages(&call).unwrap(),
+            expected,
+            "valid {receiver}"
+        );
+
+        // Every required semantic identity must stay in its own variant.
+        let fields = receiver.as_object().unwrap();
+        for field in [
+            "occurrence",
+            "binderId",
+            "bindingId",
+            "templateElementId",
+            "targetSourceOrder",
+            "collectionValueId",
+        ] {
+            if !fields.contains_key(field) {
+                continue;
+            }
+            let mut missing = receiver.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            let call = geometry_call(
+                "distance",
+                vec![
+                    geometry_argument("point", Some(missing.clone())),
+                    geometry_argument("point", Some(geometry_target("anchor", 0, "point"))),
+                ],
+            );
+            assert!(
+                validate_typed_expression_payload(&call).is_err(),
+                "missing {field}: {missing}"
+            );
+            assert!(
+                ordinary_drawable_call_stages(&call).is_err(),
+                "missing {field}: {missing}"
+            );
+        }
+        // Inject a field belonging to another runtime interpretation, not
+        // merely a different value of the same valid identity.
+        let mut mixed = receiver.clone();
+        if kind == Some("geometryValue") {
+            mixed["binderId"] = json!("binding:wrong");
+        } else {
+            mixed["occurrence"] = json!({"sourceStatementId":"wrong","instancePath":[]});
+        }
+        let call = geometry_call(
+            "distance",
+            vec![
+                geometry_argument("point", Some(mixed.clone())),
+                geometry_argument("point", Some(geometry_target("anchor", 0, "point"))),
+            ],
+        );
+        assert!(
+            validate_typed_expression_payload(&call).is_err(),
+            "mixed {mixed}"
+        );
+        assert!(
+            ordinary_drawable_call_stages(&call).is_err(),
+            "mixed {mixed}"
+        );
+    }
+
+    for kind in [
+        json!(null),
+        json!(3),
+        json!("geometryValue"),
+        json!("geometryValueForBinder"),
+        json!("geometryCarry"),
+        json!("forGroupOccurrence"),
+        json!("geometryCollectionIndex"),
+    ] {
+        let mut missing = target.clone();
+        missing["kind"] = kind;
+        let call = geometry_call(
+            "distance",
+            vec![
+                geometry_argument("point", Some(missing.clone())),
+                geometry_argument("point", Some(geometry_target("anchor", 0, "point"))),
+            ],
+        );
+        assert!(
+            validate_typed_expression_payload(&call).is_err(),
+            "invalid {missing}"
+        );
+        assert!(
+            ordinary_drawable_call_stages(&call).is_err(),
+            "invalid {missing}"
+        );
+    }
+}
