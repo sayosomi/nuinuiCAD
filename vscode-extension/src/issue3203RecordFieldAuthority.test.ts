@@ -170,8 +170,9 @@ for(const scope of ["savedModule","localModule","importedRecord"] as const)it(`#
  const ctor=scope==="savedModule"?"lib.nui":"root.nui";
  const edits=[occurrence(owner,owner==="root.nui"?root:lib,"Pack(xs:number","xs","Values"),occurrence(ctor,ctor==="root.nui"?root:lib,"Pack(xs:7","xs","Values"),occurrence("root.nui",root,scope==="importedRecord"?"V?.xs":"Public?.xs","xs","Values")];
  const texts=scope==="localModule"?{"root.nui":root}:{"root.nui":root,"lib.nui":lib};
- if(scope==="importedRecord")await rename(texts,edits,edits);
- else await rename(texts,edits,[],"other",undefined,true,{file:"root.nui",code:"module-optional-member-reference"});
+ // #3195 connects direct drawing expressions to the existing optional
+ // Record scalar owner; these valid Source usages now share one exact rename.
+ await rename(texts,edits,edits);
 },30000);
 
 it("#3203 dynamic indexed field of a directly imported Record retains exact nominal owner",async()=>{
