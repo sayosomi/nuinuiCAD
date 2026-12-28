@@ -2,7 +2,7 @@ import {afterAll,beforeAll,describe,expect,inject,it} from "vitest";
 import {fixtureFromSource,optionsFor,createRustStdioParityClient} from "./evaluationParitySupport";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
 import {buildRecordImport} from "./issue1439Support";
-import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
+import {compileFreshCanonicalText,isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 
 describe("#3202 shared conditional geometry collection carry producer",()=>{
@@ -109,6 +109,39 @@ describe("#3202 shared conditional geometry collection carry producer",()=>{
    expect.soft(read("FinalFirst"),engine).toEqual(expected([[21,22]]));
    expect.soft(read("FinalSecond"),engine).toEqual(expected([[11,12]]));
   }
+ });
+
+ for(const scope of ["root","example","module","saved"] as const)for(const negative of [false,true])it(`${scope} selected empty next is a real zero-member snapshot (read=${negative})`,async()=>{
+  const body=["const L:point[]=[(3+N,4)]","for i in range(min:0,max:0,step:1) carry Q:point[]=L {",
+   "next Q=if(i==0){[]}else{L}","}","point Size=coordinate(x:Q.length,y:0)",...(negative?["const K:number=0","point Result=from(source:Q[K])"]:[])];
+  let elements,opts;
+  if(scope==="saved"){
+   const lib=["nui 1","export module T(N:number){",...body,"}"].join("\n"),root=["nui 1",'import "./lib.nui" as lib',"instance One=lib::T(N:0)","instance Two=lib::T(N:100)"].join("\n");
+   const graph=await buildRecordImport(root,{"lib.nui":lib},undefined,true);expect(graph.errors).toEqual([]);const c=graph.compiled;if(!isLastGoodDslDocument(c))throw Error("Missing saved graph");elements=c.document.elements;opts=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:c.document.evaluationLimitIndex});
+  }else{
+   const source=(scope==="root"?["nui 1","const N:number=0",...body]:scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]:["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");
+   const f=fixtureFromSource(source,true,true);elements=f.elements;opts=optionsFor(f);
+  }
+  const two=scope==="module"||scope==="saved";
+  for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const){
+   const size=payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name==="Size"?[[g.x,g.y]]:[]);
+   if(negative){
+    expect.soft(payload.errors,engine).toHaveLength(two?2:1);
+    expect.soft(payload.errors.every(e=>e.message.includes("evaluation-collection-index-invalid")),engine).toBe(true);
+    expect.soft(payload.computedGeometry.some(g=>g.name==="Result"),engine).toBe(false);
+    if(!two)expect.soft(size,engine).toEqual([[0,0]]);
+   }else{
+    expect.soft(payload.errors,engine).toEqual([]);
+    expect.soft(size,engine).toEqual(two?[[0,0],[0,0]]:[[0,0]]);
+   }
+  }
+ });
+ for(const scope of ["root","example","module"] as const)for(const branch of ["Wrong","Missing"] as const)it(`${scope} invalid inactive next branch ${branch} is not a valid typed producer`,()=>{
+  const body=["point A=coordinate(x:0,y:0)","line B=segment(start:(0,0),end:(1,1))","const L:point[]=[A]","const Wrong:line[]=[B]",
+   "for i in range(min:0,max:0,step:1) carry Q:point[]=L {",`next Q=if(i==0){L}else{${branch}}`,"}","point Result=from(source:Q[0])"];
+  const source=(scope==="root"?["nui 1",...body]:scope==="example"?["nui 1","example {",...body,"}"]:["nui 1","module T(){",...body,"}","instance One=T()"]).join("\n");
+  const result=compileFreshCanonicalText(source,true,true);
+  expect(result.diagnostics.filter(d=>d.severity==="error")).toContainEqual(expect.objectContaining({code:branch==="Wrong"?"geometry-array-assignability-mismatch":"geometry-array-reference-undefined"}));
  });
 
 });
