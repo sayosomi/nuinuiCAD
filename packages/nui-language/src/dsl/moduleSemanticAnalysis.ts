@@ -37,6 +37,7 @@ import {
   staticSourceOwnerForStatement,
   sourceNamespaceScopeIdForDeclaration,
   sourceAbsoluteRootScope,
+  sourceCarryClauseForDeclaration,
 } from "./sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslDiagnosticPresentation, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -3535,10 +3536,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
       const carrySource = generatedLookup.kind === "resolved" && generatedLookup.declaration.kind === "carry" && generatedLookup.declaration.statement.kind === "element"
         ? (() => {
-            const carry = generatedLookup.declaration.statement.forCarries?.find((candidate) => candidate.name === generatedLookup.declaration.name);
+            const ownerStatementIndex = generatedLookup.declaration.statementIndex;
+            const ownerStatementId = stableStatementIdByIndex.get(ownerStatementIndex);
+            const carry = sourceCarryClauseForDeclaration(generatedLookup.declaration, ownerStatementId);
             const carryType = dslRequiredValueTypeOf(carry?.valueType);
-            return carryType?.kind === "array" && isDslGeometryValueType(carryType.elementType)
-              ? { valueType: carryType, valueId: immutableCarryCollectionValueId(bindingIdForStableStatementId(generatedLookup.declaration.statementId)), statementIndex: generatedLookup.declaration.statementIndex }
+            const bindingId = bindingIdForStableStatementId(generatedLookup.declaration.statementId);
+            return ownerStatementId && carryType?.kind === "array" && isDslGeometryValueType(carryType.elementType)
+              ? { valueType: carryType, valueId: immutableCarryCollectionValueId(bindingId),
+                  bindingId, ownerStatementIndex, ownerStatementId }
               : null;
           })()
         : null;
@@ -3669,6 +3674,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const target: Extract<ModuleGeometrySourceTarget, { kind: "collectionIndex" }> = {
         kind: "collectionIndex",
         collectionValueId,
+        ...(carrySource ? { carrySource: {
+          bindingId: carrySource.bindingId, ownerStatementIndex: carrySource.ownerStatementIndex,
+          ownerStatementId: carrySource.ownerStatementId
+        } } : {}),
         collectionLength: parameter || collection || carrySource ? null : collectionLengthForValueId(collectionAnalysis, value!.statementId),
         // A carry's collection is installed from its incoming snapshot when
         // the owning loop starts, then replaced at each loop commit. Its DSL
