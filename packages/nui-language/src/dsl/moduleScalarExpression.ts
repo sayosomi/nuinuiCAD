@@ -61,7 +61,8 @@ type ResolveAuthoredScalarMember = (
 
 type ResolveAuthoredModuleGeometryProperty = (
   access: Extract<ScalarExpressionAst, { kind: "referenceAccess" }>,
-  scalarMatchBinders: readonly ModuleScalarMatchBinder[]
+  scalarMatchBinders: readonly ModuleScalarMatchBinder[],
+  collectionField?: boolean
 ) => {
   node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   resolution: ModuleGeometryPropertyReferenceResolution;
@@ -490,6 +491,45 @@ const resolveAndTypecheck = ({
             !boundNames.has(collectionIndex.authoredMember.receiver.name) && canResolveAuthoredCollectionIndex?.(collectionIndex.authoredMember))) {
           return resolve(collectionIndex, boundNames, collectionMatchBinders);
         }
+        // Resolve the receiver's authored ordinary-member chain before
+        // consuming its final subscript. The first member could be a public
+        // Module export or a nominal Record field; syntax alone cannot
+        // decide. This also preserves fixed and computed index identity.
+        const trailingIndex=node.postfix.at(-1);
+        const prefix=node.postfix.slice(0,-1);
+        const receiverName=node.receiver.kind==="reference"?node.receiver.name:null;
+        const localReceiver=receiverName&&boundNames.has(receiverName)
+          ? scalarMatchBinders().find(binding=>binding.name===receiverName) : undefined;
+        const memberIndexChain=trailingIndex?.kind==="index"&&prefix.length>0&&
+          prefix.every(part=>part.kind==="member"&&!part.optional);
+        if(memberIndexChain&&localReceiver?.type){
+          // A scalar binder shadows any same-named instance. It cannot
+          // become a nominal Record field receiver by spelling alone.
+          diagnostics.push(localIssue("module-geometry-property-reference",node.span,
+            "scalar binder は Record の field を持ちません。",{authoredSourceProof:true}));
+          // Keep the exact failed authored index receipt so the root scalar
+          // pass retains this proven error rather than falling back to an
+          // outer Instance or emitting a typeless initializer.
+          resolvedReferences.push({name:receiverName!,nameSpan:node.receiver.span,span:node.span,
+            target:null,resolution:"invalid",recordFieldCollectionIndexSpan:node.span});
+          invalidGeometryProperty=true;
+          return node;
+        }
+        if(trailingIndex?.kind==="index"&&trailingIndex.index.kind!=="numberLiteral"&&prefix.length>=2&&
+            memberIndexChain&&!(node.receiver.kind==="reference"&&boundNames.has(node.receiver.name))){
+          const last=prefix.at(-1)!;
+          if(last.kind==="member"){
+            const access={...node,span:{start:node.span.start,end:last.nameRange.end},postfix:prefix};
+            const proof=resolveAuthoredGeometryProperty?.(access,scalarMatchBinders(),true);
+            if(proof&&(proof.resolution.target?.kind==="recordField"&&
+                proof.resolution.target.record.kind==="deferredModuleRecordExport" ||
+                proof.resolution.diagnostic?.code==="module-record-field-unknown")){
+              return resolve({kind:"recordFieldCollectionIndex",span:node.span,
+                receiver:proof.node,index:trailingIndex.index,indexRange:trailingIndex.range},
+                boundNames,collectionMatchBinders,proof.resolution);
+            }
+          }
+        }
         const recordFieldIndex = projectAuthoredRecordFieldCollectionIndex(node);
         if (recordFieldIndex) return resolve(recordFieldIndex, boundNames, collectionMatchBinders);
         const member = node.postfix[0];
@@ -683,7 +723,9 @@ const resolveAndTypecheck = ({
           diagnostic: localIssue("module-geometry-property-reference", receiver.span, "record field を解決できません。")
         };
 
-        if (resolveGeometryProperty) {
+        if (authoredResolution) {
+          propertyResolution=authoredResolution;
+        } else if (resolveGeometryProperty) {
           propertyResolution = resolveGeometryProperty({
             elementName: receiver.elementName,
             property: receiver.property,
