@@ -68,7 +68,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
   const generatedInstance=(id:string)=>templates.has(id)&&demand?.sparseInstanceIds.has(id)===true;
   const generatedBinding=(id:string)=>{
     const owner=demand?.bindingOwner(id);
-    return owner!==undefined&&generatedInstance(owner);
+    return owner!==undefined&&generatedInstance(owner)||demand?.frameBindingRequiresDemand(id)===true;
   };
   const ledger=scheduleReceipt&&nativeCustody?nativeFrameLedger(input,scheduleReceipt,compiled.bindingVersions,generatedBinding):undefined;
   if(scheduleReceipt&&(!ledger||!options.calculationOnlyModuleIds?.size&&scheduleReceipt.events.some(event=>event.kind==="moduleDemand")))return {status:"ambiguous-compiler-publication"};
