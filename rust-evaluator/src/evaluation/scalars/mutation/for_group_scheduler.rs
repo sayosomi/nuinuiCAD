@@ -189,6 +189,60 @@ impl ScalarMutationResolver<'_> {
             if !seen.insert(endpoint.clone()) {
                 continue;
             }
+            for read in graph.ordered_reads(&endpoint) {
+                if read.target_source_order >= source_order as f64 {
+                    continue;
+                }
+                let resolver = ForGroupExecutionBindingResolver {
+                    resolver: self,
+                    environment,
+                };
+                let Ok(rows) = crate::evaluation::generated_ordinal_rows::generated_ordinal_rows(
+                    state,
+                    &resolver,
+                    &read.template_element_id,
+                ) else {
+                    continue;
+                };
+                if !rows.iter().any(|row| {
+                    state
+                        .scoped_generated_expected_counts
+                        .ordered_wait_pending(&format!("element:{}", row.generated_element_id))
+                }) {
+                    continue;
+                }
+                let selected = ConditionalDependencyGraph::evaluate_ordered_read_index(
+                    read,
+                    |expr, locals| {
+                        let _selected = self.suspend_geometry_demand_for_selected_read();
+                        let lookup = ForGroupExecutionEvaluationEnvironment {
+                            resolver: self,
+                            environment,
+                            state,
+                            source_order,
+                            locals: Some(locals),
+                        };
+                        super::super::expression_evaluator::evaluate_typed_expression(expr, &lookup)
+                    },
+                );
+                let Some((ordinal, guards)) = selected else {
+                    continue;
+                };
+                let Some(row) = rows.get(ordinal) else {
+                    continue;
+                };
+                if add_pending(
+                    &mut frontier,
+                    format!("element:{}", row.generated_element_id),
+                    state,
+                ) {
+                    for (controller, branch, evaluation) in guards {
+                        frontier
+                            .guard_selections
+                            .insert(controller, (branch, evaluation));
+                    }
+                }
+            }
             for (kind, id, selected, guards) in graph.retained_direct_inputs(
                 &endpoint,
                 branches,

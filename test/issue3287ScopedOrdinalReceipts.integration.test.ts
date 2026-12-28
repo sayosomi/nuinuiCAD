@@ -81,6 +81,13 @@ it.each([
   {name:"match-some nested guard and multiple reads",statement:"const Opt:number?=j\nconst N:number=match Opt {none=>0 some Item=>if(Item>0){Probe#x+j+Item}else{7}}\npoint Follow=coordinate(x:N,y:X)",points:[[103,1],[203,2]]},
   {name:"ordered scalar chain",statement:"const N:number=Probe#x+j\nconst K:number=N*2\npoint Follow=coordinate(x:K,y:X)",points:[[204,1],[404,2]]},
   {name:"retired conditional controller",statement:"if(Probe#x>150){\npoint Follow=coordinate(x:j,y:X)\n}",points:[[1,2]]},
+  {name:"indexed selected pending scalar literal",statement:"const N:number=Probe[0]#x+j\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
+  {name:"indexed selected pending scalar dynamic",statement:"const N:number=Probe[j-1]#x+j\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
+  {name:"indexed selected pending drawable",statement:"point Follow=coordinate(x:Probe[j-1]#x+j,y:X)",points:[[102,1],[202,2]]},
+  {name:"indexed selected pending conditional",statement:"if(Probe[0]#x>150){\npoint Follow=coordinate(x:j,y:X)\n}",points:[[1,2]]},
+  {name:"indexed selected pending nested frames",statement:"for k in range(min:1,max:2,step:1){\nconst N:number=Probe[k-k]#x+j+k\npoint Follow=coordinate(x:N,y:X)\n}",points:[[103,1],[104,1],[203,2],[204,2]]},
+  {name:"indexed selected pending guarded branch",statement:"const N:number=if(X==1){Probe[j-1]#x+j}else{8}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[8,2]]},
+  {name:"selected pending controller with another pending branch",statement:"point Anchor2=coordinate(x:X*1000+j,y:5)\npoint Probe2=from(source:Anchor2)\nconst N:number=if(Probe#x>150){Probe2#x+j}else{7}\npoint Follow=coordinate(x:N,y:X)",points:[[7,1],[2002,2]]},
   {name:"selected ready generated geometry guard",statement:"const N:number=if(Anchor#x>150){Probe#x+j}else{7}\npoint Follow=coordinate(x:N,y:X)",points:[[7,1],[202,2]]},
   {name:"selected prepared immutable collection guard",statement:"const N:number=if(Items.length==1){Probe#x+j}else{7}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
   {name:"selected scalar guard",statement:"const N:number=if(j>0){Probe#x+j}else{0}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
@@ -127,6 +134,22 @@ it("retirement uses the exact original frame, one actual release and no expansio
       ...e,guardSelections:e.guardSelections.map(proof=>({...proof,branch:"else",evaluation:{status:"ok" as const,type:{kind:"boolean" as const},value:{kind:"boolean" as const,value:false}}}))
     }:e)};
     expect(ledger(forged)).toBeUndefined();
+    // Every terminal receipt is still authentic if we swap two complete
+    // blocks. The canonical dependent cannot execute before its prior
+    // retained version, irrespective of the same final payload.
+    const versionToken=admissions.find(e=>e.endpoint.kind==="bindingVersion");
+    const dependentToken=versionToken&&admissions.find(e=>e.tokenId>versionToken.tokenId&&e.invocationId===versionToken.invocationId&&e.endpoint.kind==="element");
+    if(!versionToken||!dependentToken)throw Error("Missing retained predecessor/dependent pair");
+    const block=(id:number)=>{
+      const start=journal.events.findIndex(e=>e.kind==="retainedEventBegin"&&e.tokenId===id);
+      const end=journal.events.findIndex(e=>e.kind==="retainedEventEnd"&&e.tokenId===id);
+      return {start,end,events:journal.events.slice(start,end+1)};
+    };
+    const earlier=block(versionToken.tokenId),later=block(dependentToken.tokenId);
+    expect(earlier.end).toBeLessThan(later.start);
+    const reordered={...journal,events:[...journal.events.slice(0,earlier.start),...later.events,
+      ...journal.events.slice(earlier.end+1,later.start),...earlier.events,...journal.events.slice(later.end+1)]};
+    expect(ledger(reordered)).toBeUndefined();
   }finally{process.dispose();}
 });
 
@@ -214,5 +237,75 @@ it.each([cases[1],cases[4],cases[5]])("dependent closure does not turn ambiguous
   for(const out of await evaluate([...mod,...caller()])){
     expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null))
       .toEqual(row.name==="settled invalid range"?[[102,1],[202,2]]:[]);
+  }
+});
+
+it.each(["nested","saved"] as const)("compiler-selected indexed occurrence survives %s Module ownership",async kind=>{
+  const provider=moduleFor(cases[0].inner);
+  provider.splice(provider.indexOf("point Probe=from(source:Anchor)")+1,0,"const N:number=Probe[j-1]#x+j","point Follow=coordinate(x:N,y:X)");
+  const results=kind==="saved"?await evaluate(['import "./provider.nui" as p',...caller("p::M")],provider):
+    await evaluate([...provider,"module Outer(X:number){","instance Inner=M(X:X)","}",...caller("Outer")]);
+  for(const out of results){
+    expect(out.errors).toEqual([]);
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual([[102,1],[202,2]]);
+  }
+});
+it.each(["j","-1","0.5"] as const)("indexed invalid ordinal %s cannot acquire a retained producer",async index=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,`const N:number=Probe[${index}]#x+j`,"point Follow=coordinate(x:N,y:X)");
+  for(const out of await evaluate([...mod,...caller()])){
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow"))).toEqual([]);
+    expect(out.errors).toHaveLength(2);
+  }
+});
+it("explicit indexed dependency uses only the authored earlier selected row; absent compiler receipt cannot authenticate it",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,"const N:number=Probe[j-1]#x+j","point Follow=coordinate(x:N,y:X)");
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!;
+  expect(graph.orderedGeneratedOccurrenceReads?.length).toBeGreaterThan(0);
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),journal=wire.scheduleReceipt,decoded=inspectRuntimePublication(wire.payload);
+    if(!journal||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+    expect(nativeFrameLedger(prepared.input,journal,compiled.bindingVersions,undefined,decoded.result)).toBeDefined();
+    const absent={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,orderedGeneratedOccurrenceReads:[]}}};
+    expect(nativeFrameLedger(absent,journal,compiled.bindingVersions,undefined,decoded.result)).toBeUndefined();
+    const altered={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+      orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(read=>({...read,index:{kind:"numberLiteral" as const,value:1,span:read.index.span,type:{kind:"number" as const}}}))}}};
+    expect(nativeFrameLedger(altered,journal,compiled.bindingVersions,undefined,decoded.result)).toBeUndefined();
+    await expect(process.requestWithWireReceipt(altered,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const foreign={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+      orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(read=>({...read,templateElementId:"foreign"}))}}};
+    await expect(process.requestWithWireReceipt(foreign,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+  }finally{process.dispose();}
+});
+
+it("decoder refuses a claimed unguarded indexed dependency from an authored guarded branch",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,"const N:number=if(X==1){Probe[j-1]#x+j}else{8}","point Follow=coordinate(x:N,y:X)");
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!;
+  expect(graph.orderedGeneratedOccurrenceReads?.some(read=>read.activation?.guards.length)).toBe(true);
+  const forged={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+    orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(({activation:_activation,...read})=>read)}}};
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const valid=await process.requestWithWireReceipt(prepared.input,{});
+    expect(valid.payload.errors).toEqual([]);
+    await expect(process.requestWithWireReceipt(forged,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+  }finally{process.dispose();}
+});
+it("explicit index cannot turn a forward authored generated property into a retained read",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  const location=mod.indexOf("point Probe=from(source:Anchor)");
+  mod.splice(location,0,"const N:number=Probe[0]#x+j","point Follow=coordinate(x:N,y:X)");
+  for(const out of await evaluate([...mod,...caller()])){
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow"))).toEqual([]);
+    expect(out.errors).toHaveLength(2);
   }
 });

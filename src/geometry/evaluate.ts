@@ -136,6 +136,7 @@ import {
   typedDependencyBindingHasActiveGeometryPrerequisite,
   typedDependencyControllerCandidates,
   typedDependencyEndpointId,
+  orderedGeneratedReadOwnsStage,
   type TypedDependencyGraph
 } from "@nuinuicad/nui-language";
 import { computedReferencePathValue, evaluateNumericValue } from "./numericExpressionsRuntime";
@@ -3062,13 +3063,13 @@ export const evaluateElements = (
       if(typeof actual==="number")return {status:"ok",type:{kind:"number"},value:{kind:"number",value:actual}};
       return actual??unavailableScalarBinding();
     };
-    const edgeSelected=(edge:import("@nuinuicad/nui-language").TypedDependencyEdge)=>{
-      if(edge.requiredness!=="conditional")return true;
-      if(!edge.activation?.guards.length)return false;
+    const selectedGuardLocals=(activation:import("@nuinuicad/nui-language").TypedDependencyActivation|undefined,conditional:boolean)=>{
+      if(!conditional)return new Map<BindingId,ScalarEvaluation>();
+      if(!activation?.guards.length)return undefined;
       const locals=new Map<BindingId,ScalarEvaluation>();
-      for(const guard of edge.activation.guards){
+      for(const guard of activation.guards){
         if(guard.staticSelection==="selected")continue;
-        if(guard.staticSelection==="unselected")return false;
+        if(guard.staticSelection==="unselected")return undefined;
         let selection=guardSelections.get(guard.controllerId);
         if(!selection&&guard.controllerExpression&&guard.controllerKind!=="geometry-value-coalesce"){
           let evaluation:ScalarEvaluation;
@@ -3076,24 +3077,45 @@ export const evaluateElements = (
           try{
             evaluation=evaluateTypedExpressionWithoutDemand(guard.controllerExpression,scalarEnvironmentForEvaluation(sourceOrder,id=>locals.get(id)??frameLookup(id)));
           }catch(error){
-            if(error instanceof GeometryMaterializationDemand)return false;
+            if(error instanceof GeometryMaterializationDemand)return undefined;
             throw error;
           }finally{retainedGuardProbe=previousProbe;}
           const branch=typedDependencyScalarControllerBranch(evaluation,[guard.branch]);
           if(branch){selection={branch,evaluation};guardSelections.set(guard.controllerId,selection);}
         }
-        if(selection?.branch!==guard.branch)return false;
+        if(selection?.branch!==guard.branch)return undefined;
         const evaluation=selection.evaluation;
         if(selection.branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
           locals.set(guard.controllerBinderId,{status:"ok",type:evaluation.type.valueType,value:evaluation.value} as ScalarEvaluation);
       }
-      return true;
+      return locals;
     };
+    const edgeSelected=(edge:import("@nuinuicad/nui-language").TypedDependencyEdge)=>selectedGuardLocals(edge.activation,edge.requiredness==="conditional")!==undefined;
     const visited=new Set<string>(),pending=[endpoint];
     while(pending.length){
       const key=pending.pop()!;if(visited.has(key))continue;visited.add(key);
+      for(const read of graph.orderedGeneratedOccurrenceReads?.get(key)??[]){
+        if(read.targetSourceOrder>=sourceOrder)continue;
+        const roster=generatedOrdinalRoster(read.templateElementId,forGroupGeneratedRows,elementsById,frameIds);
+        if(!roster?.rows.some(row=>retainedScopedOrdinalEvents.event(retainedElementKey(row.generatedElementId))))continue;
+        const locals=selectedGuardLocals(read.activation,!!read.activation?.guards.length);
+        if(!locals)continue;
+        let evaluation:ScalarEvaluation;
+        const previousProbe=retainedGuardProbe;retainedGuardProbe=true;
+        try{
+          evaluation=evaluateTypedExpressionWithoutDemand(read.index,scalarEnvironmentForEvaluation(sourceOrder,id=>{
+            if(locals.has(id))return locals.get(id)!;
+            if(frame.read(id)!==undefined)requiredBindings.add(id);
+            return frameLookup(id);
+          }));
+        }catch(error){if(error instanceof GeometryMaterializationDemand)continue;throw error;}
+        finally{retainedGuardProbe=previousProbe;}
+        if(evaluation.status!=="ok"||evaluation.value.kind!=="number"||!Number.isSafeInteger(evaluation.value.value)||evaluation.value.value<0)continue;
+        const row=roster.rows[evaluation.value.value];
+        if(row)addPending(retainedElementKey(row.generatedElementId));
+      }
       for(const edge of graph.directByEndpointId.get(key)??[]){
-        if(edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner)continue;
+        if(edge.reason||edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner||edge.generatedSelectionStage||edge.moduleCarryDemandOnly||(graph.orderedGeneratedOccurrenceReads?.get(key)??[]).some(read=>orderedGeneratedReadOwnsStage(read,edge)))continue;
         const target=edge.to;
         const possiblePending=target.kind==="binding"?retainedScopedOrdinalEvents.event(retainedBindingKey(target.id,path)):
           target.kind==="version"?(()=>{const version=options.bindingVersions?.versionsById.get(target.id);return version&&retainedScopedOrdinalEvents.event(retainedBindingKey(version.bindingId,path));})():

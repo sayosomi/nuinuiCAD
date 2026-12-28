@@ -1168,6 +1168,14 @@ fn evaluate_document_with_schedule_capture(
         code: "conditional-dependency-graph-invalid".to_owned(),
         message,
     })?;
+    if let Some(graph) = conditional_dependency_graph.as_ref() {
+        graph
+            .validate_ordered_generated_occurrence_reads(&input)
+            .map_err(|message| EvaluationCommandError {
+                code: "conditional-dependency-graph-invalid".into(),
+                message,
+            })?;
+    }
     if let Some(scope) = conditional_dependency_graph
         .as_ref()
         .and_then(|graph| graph.module_demand())
@@ -3561,6 +3569,11 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             .and_then(|payload| payload.get("conditionalDependencyGraph")),
     )
     .expect("evaluation test input conditional_dependency_graph must be valid");
+    if let Some(graph) = conditional_dependency_graph.as_ref() {
+        graph
+            .validate_ordered_generated_occurrence_reads(&input)
+            .expect("ordered generated occurrence read payload must be valid");
+    }
     let module_parameter_occurrence_targets = decode_module_parameter_occurrence_targets(&input)
         .expect("evaluation test input module parameter occurrences must be valid");
     evaluate_document_input_with_scalar_program(

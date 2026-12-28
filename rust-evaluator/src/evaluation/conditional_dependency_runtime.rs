@@ -40,6 +40,34 @@ thread_local! {
 struct RawConditionalDependencyGraph {
     edges: Vec<RawConditionalDependencyEdge>,
     module_demand: Option<RawModuleDemand>,
+    #[serde(default)]
+    ordered_generated_occurrence_reads: Vec<RawOrderedGeneratedOccurrenceRead>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawOrderedGeneratedOccurrenceRead {
+    source_endpoint_id: String,
+    template_element_id: String,
+    index: Value,
+    stage_path: Vec<String>,
+    target_source_order: f64,
+    activation: Option<RawConditionalDependencyActivation>,
+    #[serde(default)]
+    stage_fence_only: bool,
+    stage_edge_kind: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct OrderedGeneratedOccurrenceRead {
+    pub(crate) template_element_id: String,
+    pub(crate) index: TypedScalarExpression,
+    index_wire: Value,
+    pub(crate) target_source_order: f64,
+    stage_path: Vec<String>,
+    stage_fence_only: bool,
+    stage_edge_kind: Option<String>,
+    activation: Option<ConditionalDependencyActivation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -355,6 +383,7 @@ pub(crate) struct ConditionalDependencyGraph {
     geometry_prerequisite_index_by_key: HashMap<String, usize>,
     geometry_prerequisite_nodes: Vec<GeometryPrerequisiteNode>,
     module_demand: Option<ModuleDemandScope>,
+    ordered_generated_occurrence_reads: HashMap<String, Vec<OrderedGeneratedOccurrenceRead>>,
 }
 
 /// Execution demand over the compiler's existing active dependency graph.
@@ -479,6 +508,41 @@ fn decode_module_demand_requirements(
         })
         .collect()
 }
+fn decode_activation(
+    raw: Option<RawConditionalDependencyActivation>,
+) -> Result<Option<ConditionalDependencyActivation>, String> {
+    raw.map(|raw_activation| {
+        let guards = raw_activation
+            .guards
+            .into_iter()
+            .map(|raw_guard| {
+                let controller_expression = raw_guard
+                    .controller_expression
+                    .as_ref()
+                    .map(validate_typed_expression_payload)
+                    .transpose()
+                    .map_err(|error| error.message)?;
+                if raw_guard.controller_binder_id.as_ref().is_some_and(|id| {
+                    id.is_empty()
+                        || raw_guard.branch != "match:some"
+                        || controller_expression.is_none()
+                }) {
+                    return Err("invalid optional match controller binder".to_owned());
+                }
+                Ok::<_, String>(ConditionalDependencyGuard {
+                    controller_id: raw_guard.controller_id,
+                    branch: raw_guard.branch,
+                    controller_kind: raw_guard.controller_kind,
+                    static_selection: raw_guard.static_selection,
+                    controller_expression,
+                    controller_binder_id: raw_guard.controller_binder_id,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, String>(ConditionalDependencyActivation { guards })
+    })
+    .transpose()
+}
 pub(crate) fn decode_conditional_dependency_graph(
     payload: Option<&Value>,
 ) -> Result<Option<ConditionalDependencyGraph>, String> {
@@ -509,39 +573,7 @@ pub(crate) fn decode_conditional_dependency_graph(
         if !role_is_valid {
             return Err("invalid module completion dependency provenance".to_owned());
         }
-        let activation = raw_edge
-            .activation
-            .map(|raw_activation| {
-                let guards = raw_activation
-                    .guards
-                    .into_iter()
-                    .map(|raw_guard| {
-                        let controller_expression = raw_guard
-                            .controller_expression
-                            .as_ref()
-                            .map(validate_typed_expression_payload)
-                            .transpose()
-                            .map_err(|error| error.message)?;
-                        if raw_guard.controller_binder_id.as_ref().is_some_and(|id| {
-                            id.is_empty()
-                                || raw_guard.branch != "match:some"
-                                || controller_expression.is_none()
-                        }) {
-                            return Err("invalid optional match controller binder".to_owned());
-                        }
-                        Ok::<_, String>(ConditionalDependencyGuard {
-                            controller_id: raw_guard.controller_id,
-                            branch: raw_guard.branch,
-                            controller_kind: raw_guard.controller_kind,
-                            static_selection: raw_guard.static_selection,
-                            controller_expression,
-                            controller_binder_id: raw_guard.controller_binder_id,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, String>(ConditionalDependencyActivation { guards })
-            })
-            .transpose()?;
+        let activation = decode_activation(raw_edge.activation)?;
         let source = format!("{}:{}", raw_edge.from.kind, raw_edge.from.id);
         if raw.module_demand.is_none()
             && (raw_edge.demand_index_alternatives.is_some()
@@ -665,6 +697,50 @@ pub(crate) fn decode_conditional_dependency_graph(
         }
     }
     let mut graph = ConditionalDependencyGraph::from_edges(edges);
+    if raw.ordered_generated_occurrence_reads.len() > 100_000 {
+        return Err("ordered generated occurrence read budget exceeded".into());
+    }
+    for read in raw.ordered_generated_occurrence_reads {
+        if !["binding:", "version:", "element:", "geometry-value:"]
+            .iter()
+            .any(|prefix| {
+                read.source_endpoint_id
+                    .strip_prefix(prefix)
+                    .is_some_and(|id| !id.is_empty())
+            })
+            || read.template_element_id.is_empty()
+            || read.stage_path.is_empty()
+            || read.stage_path.iter().any(String::is_empty)
+            || !read.target_source_order.is_finite()
+            || read.target_source_order < 0.0
+            || read.target_source_order.fract() != 0.0
+            || read
+                .index
+                .get("type")
+                .and_then(|value| value.get("kind"))
+                .and_then(Value::as_str)
+                != Some("number")
+            || read.stage_fence_only && read.stage_edge_kind.as_deref() != Some("geometry-property")
+        {
+            return Err("invalid ordered generated occurrence read".into());
+        }
+        let index =
+            validate_typed_expression_payload(&read.index).map_err(|error| error.message)?;
+        graph
+            .ordered_generated_occurrence_reads
+            .entry(read.source_endpoint_id)
+            .or_default()
+            .push(OrderedGeneratedOccurrenceRead {
+                template_element_id: read.template_element_id,
+                index,
+                index_wire: read.index,
+                target_source_order: read.target_source_order,
+                stage_path: read.stage_path,
+                stage_fence_only: read.stage_fence_only,
+                stage_edge_kind: read.stage_edge_kind,
+                activation: decode_activation(read.activation)?,
+            });
+    }
     if demand_indices.values().any(|selector| {
         !graph
             .geometry_prerequisite_index_by_key
@@ -1207,6 +1283,306 @@ fn geometry_property_prerequisites_are_ready(
     ready
 }
 
+fn retained_guard_locals(
+    activation: Option<&ConditionalDependencyActivation>,
+    evaluate: &mut impl FnMut(
+        &TypedScalarExpression,
+        &HashMap<String, ScalarEvaluation>,
+    ) -> ScalarEvaluation,
+) -> Option<(
+    HashMap<String, ScalarEvaluation>,
+    Vec<(String, String, ScalarEvaluation)>,
+)> {
+    let mut locals = HashMap::new();
+    let mut receipts = Vec::new();
+    if activation.is_none() {
+        return Some((locals, receipts));
+    }
+    let active = activation.is_some_and(|activation| {
+        activation.guards.iter().all(|guard| {
+            match guard.static_selection.as_deref() {
+                Some("selected") => return true,
+                Some("unselected") => return false,
+                _ => {}
+            }
+            let Some(expression) = guard
+                .controller_expression
+                .as_ref()
+                .filter(|_| guard.controller_kind.as_deref() != Some("geometry-value-coalesce"))
+            else {
+                return false;
+            };
+            let evaluation = evaluate(expression, &locals);
+            let ScalarEvaluation::Ok { r#type, value } = &evaluation else {
+                return false;
+            };
+            let branch =
+                branch_for_controller_value(value, r#type, &HashSet::from([guard.branch.clone()]));
+            if branch.as_deref() != Some(guard.branch.as_str()) {
+                return false;
+            }
+            if guard.branch == "match:some" {
+                if let (ScalarType::Optional { value_type }, Some(binder)) =
+                    (r#type, guard.controller_binder_id.as_ref())
+                {
+                    if !matches!(value, ScalarValue::None) {
+                        locals.insert(
+                            binder.clone(),
+                            ScalarEvaluation::Ok {
+                                r#type: value_type.as_ref().clone(),
+                                value: value.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            receipts.push((
+                guard.controller_id.clone(),
+                guard.branch.clone(),
+                evaluation,
+            ));
+            true
+        })
+    });
+    active.then_some((locals, receipts))
+}
+
+#[derive(Clone)]
+struct OrderedReadGuardAuthority<'a> {
+    branch: String,
+    expression: Option<&'a Value>,
+    selection: Option<&'static str>,
+    binder: Option<&'a str>,
+    controller_start: Option<u64>,
+}
+
+fn indexed_property_wire_matches(node: &Value, read: &OrderedGeneratedOccurrenceRead) -> bool {
+    let occurrence = node.get("kind").and_then(Value::as_str) == Some("forGroupOccurrence");
+    if !occurrence && node.get("kind").and_then(Value::as_str) != Some("geometryProperty") {
+        return false;
+    }
+    let template = if occurrence {
+        "templateElementId"
+    } else {
+        "forGroupOccurrenceTemplateElementId"
+    };
+    let index = if occurrence {
+        "index"
+    } else {
+        "forGroupOccurrenceIndex"
+    };
+    node.get(template).and_then(Value::as_str) == Some(&read.template_element_id)
+        && node.get(index) == Some(&read.index_wire)
+        && node.get("targetSourceOrder").and_then(Value::as_f64) == Some(read.target_source_order)
+        && node.get("forGroupInputBindingId").is_none()
+        && node
+            .get("stagePath")
+            .map_or(read.stage_path == ["final"], |stage| {
+                stage.as_array().is_some_and(|steps| {
+                    steps
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .eq(read.stage_path.iter().map(String::as_str))
+                })
+            })
+}
+
+/// Validate the compiler's direct, typed lazy guard path without evaluating
+/// any branch. Collection-projected references are checked by the selected
+/// collection graph join separately.
+fn direct_guard_authority<'a>(
+    roots: &[&'a Value],
+    source: &str,
+    read: &OrderedGeneratedOccurrenceRead,
+    budget: &mut usize,
+) -> Result<Option<bool>, String> {
+    let mut pending = roots
+        .iter()
+        .map(|value| (*value, Vec::<OrderedReadGuardAuthority>::new()))
+        .collect::<Vec<_>>();
+    let mut matched = false;
+    while let Some((node, path)) = pending.pop() {
+        if *budget == 0 {
+            return Err("ordered generated occurrence evidence budget exceeded".into());
+        }
+        *budget -= 1;
+        if indexed_property_wire_matches(node, read) {
+            matched = true;
+            let guards = read
+                .activation
+                .as_ref()
+                .map(|a| a.guards.as_slice())
+                .unwrap_or_default();
+            if guards.len() == path.len()
+                && guards.iter().zip(&path).all(|(guard, expected)| {
+                    guard.branch == expected.branch
+                        && guard.static_selection.as_deref() == expected.selection
+                        && guard.controller_binder_id.as_deref() == expected.binder
+                        && guard.controller_id.starts_with(source)
+                        && expected.controller_start.is_some_and(|start| {
+                            guard.controller_id.ends_with(&format!("\0scalar:{start}"))
+                        })
+                        && match (guard.controller_expression.as_ref(), expected.expression) {
+                            (Some(actual), Some(raw)) => validate_typed_expression_payload(raw)
+                                .is_ok_and(|decoded| &decoded == actual),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                })
+            {
+                return Ok(Some(true));
+            }
+        }
+        let Some(object) = node.as_object() else {
+            if let Some(array) = node.as_array() {
+                pending.extend(array.iter().map(|value| (value, path.clone())));
+            }
+            continue;
+        };
+        let span = node
+            .get("span")
+            .and_then(|span| span.get("start"))
+            .and_then(Value::as_u64);
+        let kind = node.get("kind").and_then(Value::as_str);
+        let mut special = HashSet::new();
+        let mut branch = |child: &'static str,
+                          controller: Option<&'a Value>,
+                          label: String,
+                          selection: Option<&'static str>,
+                          binder: Option<&'a str>,
+                          value: Option<&'a Value>| {
+            special.insert(child);
+            if let Some(value) = value {
+                let mut current = path.clone();
+                current.push(OrderedReadGuardAuthority {
+                    branch: label,
+                    expression: if selection.is_none() {
+                        controller
+                    } else {
+                        None
+                    },
+                    selection,
+                    binder,
+                    controller_start: span,
+                });
+                pending.push((value, current));
+            }
+        };
+        match kind {
+            Some("valueIf") => {
+                let controller = node.get("condition");
+                let literal = controller
+                    .filter(|value| {
+                        value.get("kind").and_then(Value::as_str) == Some("booleanLiteral")
+                    })
+                    .and_then(|value| value.get("value"))
+                    .and_then(Value::as_bool);
+                for (child, label, selected) in
+                    [("thenBranch", "then", true), ("elseBranch", "else", false)]
+                {
+                    branch(
+                        child,
+                        controller,
+                        label.into(),
+                        literal.map(|value| {
+                            if value == selected {
+                                "selected"
+                            } else {
+                                "unselected"
+                            }
+                        }),
+                        None,
+                        node.get(child),
+                    );
+                }
+            }
+            Some("binary") if node.get("operator").and_then(Value::as_str) == Some("??") => {
+                let controller = node.get("left");
+                let selection =
+                    controller.and_then(|value| match value.get("kind").and_then(Value::as_str) {
+                        Some("noneLiteral") => Some("selected"),
+                        Some(
+                            "numberLiteral" | "stringLiteral" | "booleanLiteral" | "choiceLiteral",
+                        ) => Some("unselected"),
+                        _ => None,
+                    });
+                branch(
+                    "right",
+                    controller,
+                    "right".into(),
+                    selection,
+                    None,
+                    node.get("right"),
+                );
+            }
+            Some("valueMatch") => {
+                let controller = node.get("scrutinee");
+                let literal = controller
+                    .filter(|value| {
+                        value.get("kind").and_then(Value::as_str) == Some("choiceLiteral")
+                    })
+                    .and_then(|value| value.get("value"))
+                    .and_then(Value::as_str);
+                for arm in node
+                    .get("arms")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(label) = arm.get("label").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    branch(
+                        "arms",
+                        controller,
+                        format!("match:{label}"),
+                        literal.map(|value| {
+                            if value == label {
+                                "selected"
+                            } else {
+                                "unselected"
+                            }
+                        }),
+                        if label == "some" {
+                            arm.get("binderId").and_then(Value::as_str)
+                        } else {
+                            None
+                        },
+                        arm.get("expression"),
+                    );
+                }
+            }
+            _ => {}
+        }
+        for (field, value) in object {
+            if !special.contains(field.as_str()) && (value.is_object() || value.is_array()) {
+                pending.push((value, path.clone()));
+            }
+        }
+    }
+    Ok(matched.then_some(false))
+}
+
+impl OrderedGeneratedOccurrenceRead {
+    fn matches_stage(&self, edge: &ConditionalDependencyEdge) -> bool {
+        self.stage_fence_only
+            && self.stage_edge_kind.as_deref() == Some(edge.kind.as_str())
+            && edge.to.kind == "geometry-stage"
+            && edge.to.owner_id.as_deref() == Some(self.template_element_id.as_str())
+            && edge.to.stage_path == self.stage_path
+            && activation_path_matches(
+                self.activation
+                    .as_ref()
+                    .map(|a| a.guards.as_slice())
+                    .unwrap_or_default(),
+                edge.activation
+                    .as_ref()
+                    .map(|a| a.guards.as_slice())
+                    .unwrap_or_default(),
+            )
+    }
+}
+
 impl ConditionalDependencyGraph {
     fn from_edges(edges: Vec<ConditionalDependencyEdge>) -> Self {
         let mut guarded_edge_indices = Vec::new();
@@ -1264,6 +1640,7 @@ impl ConditionalDependencyGraph {
             geometry_prerequisite_index_by_key,
             geometry_prerequisite_nodes,
             module_demand: None,
+            ordered_generated_occurrence_reads: HashMap::new(),
         }
     }
 
@@ -2703,11 +3080,16 @@ impl ConditionalDependencyGraph {
             .flat_map(|i| &self.geometry_prerequisite_nodes[*i].outgoing)
         {
             let edge = &self.edges[entry.edge_index];
-            if edge.module_completion.is_some()
+            if edge.reason.is_some()
+                || edge.module_completion.is_some()
                 || edge.temporal_carry_demand
                 || edge.module_conservative_scheduling_owner.is_some()
                 || edge.generated_selection_stage
                 || edge.module_carry_demand_only
+                || self
+                    .ordered_reads(endpoint)
+                    .iter()
+                    .any(|read| read.matches_stage(edge))
             {
                 continue;
             }
@@ -2723,58 +3105,297 @@ impl ConditionalDependencyGraph {
             } else if !could_wait(&target.kind, id) {
                 false
             } else {
-                edge.activation.as_ref().is_some_and(|activation| {
-                    let mut locals = HashMap::new();
-                    activation.guards.iter().all(|guard| {
-                        match guard.static_selection.as_deref() {
-                            Some("selected") => return true,
-                            Some("unselected") => return false,
-                            _ => {}
-                        }
-                        let Some(expression) = guard.controller_expression.as_ref().filter(|_| {
-                            guard.controller_kind.as_deref() != Some("geometry-value-coalesce")
-                        }) else {
-                            return false;
-                        };
-                        let evaluation = evaluate(expression, &locals);
-                        let ScalarEvaluation::Ok { r#type, value } = &evaluation else {
-                            return false;
-                        };
-                        let branch = branch_for_controller_value(
-                            value,
-                            r#type,
-                            &HashSet::from([guard.branch.clone()]),
-                        );
-                        if branch.as_deref() != Some(guard.branch.as_str()) {
-                            return false;
-                        }
-                        if guard.branch == "match:some" {
-                            if let (ScalarType::Optional { value_type }, Some(binder)) =
-                                (r#type, guard.controller_binder_id.as_ref())
-                            {
-                                if !matches!(value, ScalarValue::None) {
-                                    locals.insert(
-                                        binder.clone(),
-                                        ScalarEvaluation::Ok {
-                                            r#type: value_type.as_ref().clone(),
-                                            value: value.clone(),
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        receipts.push((
-                            guard.controller_id.clone(),
-                            guard.branch.clone(),
-                            evaluation,
-                        ));
-                        true
-                    })
-                })
+                edge.activation.is_some()
+                    && retained_guard_locals(edge.activation.as_ref(), &mut evaluate).is_some_and(
+                        |(_locals, selected)| {
+                            receipts = selected;
+                            true
+                        },
+                    )
             };
             result.push((target.kind.clone(), id.clone(), active, receipts));
         }
         result
+    }
+
+    /// The separate ordered projection cannot invent a dependency. Join
+    /// every row to its actual compiler-typed property operand and owner
+    /// from the same validated request. Ordinary graph edges remain intact.
+    pub(crate) fn validate_ordered_generated_occurrence_reads(
+        &self,
+        input: &super::types::EvaluationInput,
+    ) -> Result<(), String> {
+        if self.ordered_generated_occurrence_reads.is_empty() {
+            return Ok(());
+        }
+        let failure = || "unproved ordered generated occurrence read".to_owned();
+        let mut expressions: HashMap<String, Vec<&Value>> = HashMap::new();
+        let mut source_orders: HashMap<String, f64> = HashMap::new();
+        fn rows(value: Option<&Value>) -> &[Value] {
+            value
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        }
+        if let Some(program) = input.binding_versions.as_ref() {
+            for version in rows(program.get("versions")) {
+                for (field, prefix) in [("bindingId", "binding:"), ("versionId", "version:")] {
+                    if let Some(id) = version.get(field).and_then(Value::as_str) {
+                        let key = format!("{prefix}{id}");
+                        if let Some(order) = version.get("sourceOrder").and_then(Value::as_f64) {
+                            source_orders.insert(key.clone(), order);
+                        }
+                        if let Some(expression) = version.get("initializer") {
+                            expressions.entry(key).or_default().push(expression);
+                        }
+                    }
+                }
+            }
+            for row in rows(program.get("elementSourceOrders")) {
+                if let (Some(id), Some(order)) = (
+                    row.get("elementId").and_then(Value::as_str),
+                    row.get("sourceOrder").and_then(Value::as_f64),
+                ) {
+                    source_orders.insert(format!("element:{id}"), order);
+                }
+            }
+        }
+        for row in rows(
+            input
+                .scalar_program
+                .as_ref()
+                .and_then(|p| p.get("statements")),
+        ) {
+            if let Some(id) = row.get("bindingId").and_then(Value::as_str) {
+                let key = format!("binding:{id}");
+                if let Some(order) = row.get("sourceOrder").and_then(Value::as_f64) {
+                    source_orders.insert(key.clone(), order);
+                }
+                if let Some(expression) = row.get("declaration").and_then(|d| d.get("initializer"))
+                {
+                    expressions.entry(key).or_default().push(expression);
+                }
+            }
+        }
+        for row in rows(input.source_statement_indices.as_ref()) {
+            if let (Some(id), Some(order)) = (
+                row.get("elementId").and_then(Value::as_str),
+                row.get("statementIndex").and_then(Value::as_f64),
+            ) {
+                source_orders
+                    .entry(format!("element:{id}"))
+                    .or_insert(order);
+            }
+        }
+        for payload in [
+            input
+                .scalar_expression_payload
+                .as_ref()
+                .and_then(|p| p.get("numericBindings")),
+            input.condition_expressions.as_ref(),
+            input.property_bindings.as_ref(),
+            input.text_templates.as_ref(),
+            input.text_property_bindings.as_ref(),
+        ] {
+            for row in rows(payload) {
+                if let Some(id) = row.get("elementId").and_then(Value::as_str) {
+                    expressions
+                        .entry(format!("element:{id}"))
+                        .or_default()
+                        .push(row);
+                }
+            }
+        }
+        for row in rows(input.geometry_value_program.as_ref()) {
+            let Some(occurrence) = row.get("occurrence") else {
+                continue;
+            };
+            let Some(source) = occurrence.get("sourceStatementId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(path) = occurrence.get("instancePath").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut parts = vec![
+                if occurrence.get("mappedMemberIndex").is_some() {
+                    if occurrence.get("runtimeGeneration").is_some() {
+                        "geometry-value-map-generation"
+                    } else {
+                        "geometry-value-map-member"
+                    }
+                } else {
+                    "geometry-value"
+                }
+                .to_owned(),
+                source.to_owned(),
+            ];
+            parts.extend(path.iter().filter_map(Value::as_str).map(str::to_owned));
+            for field in ["runtimeGeneration", "mappedMemberIndex"] {
+                if let Some(value) = occurrence.get(field).and_then(Value::as_u64) {
+                    parts.push(value.to_string());
+                }
+            }
+            expressions
+                .entry(format!("geometry-value:{}", encode_identity_tuple(&parts)))
+                .or_default()
+                .push(row);
+        }
+        let mut collections = HashMap::new();
+        for value in [
+            input.binding_versions.as_ref(),
+            input.scalar_program.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for row in rows(value.get("collectionValues")) {
+                if let Some(id) = row.get("valueId").and_then(Value::as_str) {
+                    collections.insert(id, row);
+                }
+            }
+        }
+        let elements = input
+            .elements
+            .iter()
+            .filter_map(|element| super::types::element_id(element).map(|id| (id, element)))
+            .collect::<HashMap<_, _>>();
+        let mut budget = 1_000_000usize;
+        for (source, reads) in &self.ordered_generated_occurrence_reads {
+            let mut pending = expressions.get(source).cloned().ok_or_else(failure)?;
+            let mut seen = HashSet::new();
+            let mut properties = Vec::new();
+            while let Some(node) = pending.pop() {
+                if budget == 0 {
+                    return Err("ordered generated occurrence evidence budget exceeded".into());
+                }
+                budget -= 1;
+                if let Some(object) = node.as_object() {
+                    if matches!(
+                        node.get("kind").and_then(Value::as_str),
+                        Some("geometryProperty" | "forGroupOccurrence")
+                    ) {
+                        properties.push(node);
+                    }
+                    for (field, value) in object {
+                        if matches!(
+                            field.as_str(),
+                            "collectionValueId"
+                                | "sourceValueId"
+                                | "targetValueId"
+                                | "thenValueId"
+                                | "elseValueId"
+                                | "leftValueId"
+                                | "rightValueId"
+                                | "valueId"
+                        ) {
+                            if let Some(id) = value.as_str().filter(|id| seen.insert(*id)) {
+                                if let Some(collection) = collections.get(id) {
+                                    pending.push(collection);
+                                }
+                            }
+                        }
+                        if value.is_object() || value.is_array() {
+                            pending.push(value);
+                        }
+                    }
+                } else if let Some(array) = node.as_array() {
+                    pending.extend(array);
+                }
+            }
+            for read in reads {
+                let source_order = source_orders.get(source);
+                if (source_order.is_none() && !source.starts_with("geometry-value:"))
+                    || source_order.is_some_and(|order| !order.is_finite())
+                    || !properties
+                        .iter()
+                        .any(|node| indexed_property_wire_matches(node, read))
+                {
+                    return Err(failure());
+                }
+                if !source.starts_with("geometry-value:")
+                    && direct_guard_authority(
+                        expressions
+                            .get(source)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
+                        source,
+                        read,
+                        &mut budget,
+                    )? == Some(false)
+                {
+                    return Err(failure());
+                }
+                let mut element = elements
+                    .get(&read.template_element_id)
+                    .copied()
+                    .ok_or_else(failure)?;
+                let mut module = false;
+                let mut generated_scope = false;
+                let mut ancestors = HashSet::new();
+                while let Some(parent) = super::types::parent_group_id(element) {
+                    if !ancestors.insert(parent.clone()) {
+                        return Err(failure());
+                    }
+                    element = elements.get(&parent).copied().ok_or_else(failure)?;
+                    match super::types::element_type(element) {
+                        Some("moduleInstance") => module = true,
+                        Some("forGroup") if module => {
+                            generated_scope = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if !generated_scope {
+                    return Err(failure());
+                }
+                if read.stage_fence_only
+                    && !self
+                        .geometry_prerequisite_index_by_key
+                        .get(source)
+                        .is_some_and(|index| {
+                            self.geometry_prerequisite_nodes[*index]
+                                .outgoing
+                                .iter()
+                                .any(|entry| read.matches_stage(&self.edges[entry.edge_index]))
+                        })
+                {
+                    return Err(failure());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn ordered_reads(&self, endpoint: &str) -> &[OrderedGeneratedOccurrenceRead] {
+        self.ordered_generated_occurrence_reads
+            .get(endpoint)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    pub(crate) fn evaluate_ordered_read_index(
+        read: &OrderedGeneratedOccurrenceRead,
+        mut evaluate: impl FnMut(
+            &TypedScalarExpression,
+            &HashMap<String, ScalarEvaluation>,
+        ) -> ScalarEvaluation,
+    ) -> Option<(usize, Vec<(String, String, ScalarEvaluation)>)> {
+        let (locals, guards) = retained_guard_locals(read.activation.as_ref(), &mut evaluate)?;
+        let ScalarEvaluation::Ok {
+            value: ScalarValue::Number(value),
+            ..
+        } = evaluate(&read.index, &locals)
+        else {
+            return None;
+        };
+        if !value.is_finite()
+            || value < 0.0
+            || value.fract() != 0.0
+            || value > 9_007_199_254_740_991.0
+        {
+            return None;
+        }
+        Some((value as usize, guards))
     }
 
     // Snapshot-reader edges include transitive scheduling fences. Only project

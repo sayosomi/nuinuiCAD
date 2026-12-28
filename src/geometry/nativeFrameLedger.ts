@@ -1,4 +1,4 @@
-import {typedDependencyEndpointId,typedGeometryStageEndpointId,typedDependencyScalarControllerBranch,type BindingVersionGraph,type ScalarEvaluation} from "@nuinuicad/nui-language";
+import {typedDependencyEndpointId,typedGeometryStageEndpointId,typedDependencyScalarControllerBranch,orderedGeneratedReadOwnsStage,type BindingVersionGraph,type ScalarEvaluation} from "@nuinuicad/nui-language";
 import {forGroupOwnedTemplateElements,forGroupGeneratedElementId} from "./forGroupExpansion";
 import type {EvaluationResult} from "./evaluationTypes";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
@@ -63,6 +63,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   const retainedVersionOrder=new Map<number,number>();
   let versionOrder=0,activeRetainedVersionOrder:number|undefined;
   const generatedRows:Extract<NativeScheduleEvent,{kind:"generatedRow"}>[]=[];
+  const generatedRowOrder=new Map<string,number>();
   const retainedAdmissions:Extract<NativeScheduleEvent,{kind:"retainedEventAdmit"}>[]=[];
   const retainedBegins=new Map<number,Extract<NativeScheduleEvent,{kind:"retainedEventBegin"}>>();
   const scopedProofs:Extract<NativeScheduleEvent,{kind:"scopedLoopCount"}>["proof"][]=[];
@@ -91,26 +92,42 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     return facts;
   };
   const graphEdges=input.scalarExpressionPayload?.conditionalDependencyGraph?.edges??[];
+  const orderedReads=input.scalarExpressionPayload?.conditionalDependencyGraph?.orderedGeneratedOccurrenceReads??[];
+  const indexedReadsByEndpoint=new Map<string,(typeof orderedReads)[number][]>();
+  const indexedBindingsByEndpoint=new Map<string,Set<string>>();
   const edgesByEndpoint=new Map<string,(typeof graphEdges)[number][]>();
   const guardBindings=new Map<string,Set<string>>();
-  if(hasRetained)for(const edge of graphEdges){
-    const key=typedDependencyEndpointId(edge.from),list=edgesByEndpoint.get(key)??[];
-    list.push(edge);edgesByEndpoint.set(key,list);
-    for(const guard of edge.activation?.guards??[]){
+  const expressionBindings=(expression:unknown,bindings:Set<string>)=>{
+    const pending=[expression];
+    while(pending.length){
+      const value=pending.pop(),node=record(value);
+      if(Array.isArray(value)){pending.push(...value);continue;}
+      if(!node)continue;
+      if(node.kind==="reference"&&typeof node.bindingId==="string")bindings.add(node.bindingId);
+      pending.push(...Object.values(node).filter(value=>value&&typeof value==="object"));
+    }
+  };
+  const indexGuards=(activation:import("@nuinuicad/nui-language").TypedDependencyActivation|undefined)=>{
+    for(const guard of activation?.guards??[]){
       if(!guard.controllerExpression||guardBindings.has(guard.controllerId))continue;
-      const bindings=new Set<string>(),pending:unknown[]=[guard.controllerExpression];
-      while(pending.length){
-        const value=pending.pop(),node=record(value);
-        if(Array.isArray(value)){pending.push(...value);continue;}
-        if(!node)continue;
-        if(node.kind==="reference"&&typeof node.bindingId==="string")bindings.add(node.bindingId);
-        pending.push(...Object.values(node).filter(value=>value&&typeof value==="object"));
-      }
-      guardBindings.set(guard.controllerId,bindings);
+      const bindings=new Set<string>();expressionBindings(guard.controllerExpression,bindings);guardBindings.set(guard.controllerId,bindings);
+    }
+  };
+  if(hasRetained){
+    for(const edge of graphEdges){
+      const key=typedDependencyEndpointId(edge.from),list=edgesByEndpoint.get(key)??[];
+      list.push(edge);edgesByEndpoint.set(key,list);indexGuards(edge.activation);
+    }
+    for(const read of orderedReads){
+      const reads=indexedReadsByEndpoint.get(read.sourceEndpointId)??[];
+      reads.push(read);indexedReadsByEndpoint.set(read.sourceEndpointId,reads);
+      indexGuards(read.activation);
+      const bindings=indexedBindingsByEndpoint.get(read.sourceEndpointId)??new Set<string>();
+      expressionBindings(read.index,bindings);indexedBindingsByEndpoint.set(read.sourceEndpointId,bindings);
     }
   }
   const admissionFacts=new Map<number,Map<string,ScalarEvaluation>>();
-  const admissionOrder=new Map<number,number>(),beginOrder=new Map<number,number>();
+  const admissionOrder=new Map<number,number>(),beginOrder=new Map<number,number>(),endOrder=new Map<number,number>();
   let eventOrder=0;
   const framesByPath=new Map<string,{runtimeId:string;ordinal:number}>();
   const pathKey=(path:LoopEnter["ancestorOccurrencePath"])=>JSON.stringify(path.map(step=>[step.templateForGroupId,step.iterationIndex]));
@@ -124,7 +141,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       byId.set(event.invocationId,invocation);byRuntime.set(event.runtimeForGroupId,invocation);
       continue;
     }
-    if(event.kind==="generatedRow"){generatedRows.push(event);continue;}
+    if(event.kind==="generatedRow"){generatedRows.push(event);generatedRowOrder.set(event.generatedElementId,eventOrder);continue;}
     if(event.kind==="retainedEventAdmit"){
       retainedAdmissions.push(event);
       if(event.endpoint.kind==="bindingVersion")retainedVersionOrder.set(event.tokenId,versionOrder++);
@@ -134,6 +151,13 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       const path=[...enter.ancestorOccurrencePath,{templateForGroupId:enter.templateForGroupId,iterationIndex:event.ordinal}];
       const facts=new Map<string,ScalarEvaluation>();
       const requested=new Set(event.guardSelections.flatMap(guard=>[...(guardBindings.get(guard.controllerId)??[])]));
+      const source=event.endpoint.kind==="bindingVersion"?`binding:${event.endpoint.bindingId}`:`element:${event.endpoint.templateElementId}`;
+      const pending=[source],seen=new Set<string>();
+      while(pending.length){
+        const key=pending.pop()!;if(seen.has(key))continue;seen.add(key);
+        for(const id of indexedBindingsByEndpoint.get(key)??[])requested.add(id);
+        for(const edge of edgesByEndpoint.get(key)??[])if(edge.to.kind==="geometry-value")pending.push(typedDependencyEndpointId(edge.to));
+      }
       for(let depth=1;requested.size&&depth<=path.length;depth++){
         const owner=framesByPath.get(pathKey(path.slice(0,depth)));
         const values=owner&&frameBindings(owner.runtimeId,owner.ordinal,requested);
@@ -144,7 +168,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       continue;
     }
     if(event.kind==="retainedEventBegin"){beginOrder.set(event.tokenId,eventOrder);retainedBegins.set(event.tokenId,event);activeRetainedVersionOrder=retainedVersionOrder.get(event.tokenId);continue;}
-    if(event.kind==="retainedEventEnd"){activeRetainedVersionOrder=undefined;continue;}
+    if(event.kind==="retainedEventEnd"){endOrder.set(event.tokenId,eventOrder);activeRetainedVersionOrder=undefined;continue;}
     if(event.kind==="scopedLoopCount"){scopedProofs.push(event.proof);scopedProofOrder.set(event.proof.runtimeLoop,eventOrder);continue;}
     if(event.kind==="generatedElementOutcome"){drawableOutcomes.set(event.runtimeElementId,event);drawableOutcomeOrder.set(event.runtimeElementId,eventOrder);continue;}
 
@@ -212,26 +236,30 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     };
     const prefix=(path:NonNullable<ReturnType<typeof pathFor>>,head:NonNullable<ReturnType<typeof pathFor>>)=>
       head.every((step,index)=>step.templateForGroupId===path[index]?.templateForGroupId&&step.iterationIndex===path[index]?.iterationIndex);
+    const generatedModuleOwnerCache=new Map<string,string|undefined>();
     const generatedModuleOwner=(template:string)=>{
+      if(generatedModuleOwnerCache.has(template))return generatedModuleOwnerCache.get(template);
       let current=elements.get(template),nearest:string|undefined;
       const seen=new Set<string>();
       while(current?.parentGroupId&&!seen.has(current.parentGroupId)){
         const id=current.parentGroupId;
         seen.add(id);current=elements.get(id);
         if(current?.type==="moduleInstance"&&!nearest)nearest=id;
-        if(current?.type==="forGroup"&&nearest)return nearest;
+        if(current?.type==="forGroup"&&nearest){generatedModuleOwnerCache.set(template,nearest);return nearest;}
       }
-      return undefined;
+      generatedModuleOwnerCache.set(template,undefined);return undefined;
     };
+    const loopOwnerCache=new Map<string,string|undefined>();
     const loopOwner=(template:string)=>{
+      if(loopOwnerCache.has(template))return loopOwnerCache.get(template);
       let current=elements.get(template);
       const seen=new Set<string>();
       while(current?.parentGroupId&&!seen.has(current.parentGroupId)){
         const id=current.parentGroupId;seen.add(id);
         current=elements.get(id);
-        if(current?.type==="forGroup")return id;
+        if(current?.type==="forGroup"){loopOwnerCache.set(template,id);return id;}
       }
-      return undefined;
+      loopOwnerCache.set(template,undefined);return undefined;
     };
     const templatesByLoop=new Map<string,Set<string>>();
     const ownedBy=(loop:string)=>{
@@ -342,6 +370,34 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       }
       return undefined;
     };
+    const verifiedByRuntime=new Map<string,typeof retainedAdmissions[number]>();
+    const indexedPredecessorsByToken=new Map<number,Map<number,typeof retainedAdmissions[number]>>();
+    const scopedRowsByTemplate=new Map<string,typeof generatedRows>();
+    const moduleScopeFor=(template:string,path:NonNullable<ReturnType<typeof pathFor>>)=>{
+      const module=generatedModuleOwner(template),moduleLoop=module&&loopOwner(module);
+      const depth=moduleLoop?path.findIndex(step=>step.templateForGroupId===moduleLoop):-1;
+      if(!module||depth<0)return undefined;
+      const frame=framesByPath.get(pathKey(path.slice(0,depth+1)));
+      if(!frame)return undefined;
+      const runtime=forGroupGeneratedElementId({forGroupId:frame.runtimeId,templateElementId:module,iterationIndex:frame.ordinal});
+      const scope=rows.get(runtime),scopePath=scope&&pathFor(scope.invocationId,scope.ordinal);
+      return scopePath&&prefix(path,scopePath)?runtime:undefined;
+    };
+    if(orderedReads.length)for(const row of generatedRows){
+      const path=pathFor(row.invocationId,row.ordinal),scope=path&&moduleScopeFor(row.templateElementId,path);
+      if(!scope)continue;
+      const key=JSON.stringify([scope,row.templateElementId]),list=scopedRowsByTemplate.get(key)??[];
+      list.push(row);scopedRowsByTemplate.set(key,list);
+    }
+    const indexedPredecessor=(token:typeof retainedAdmissions[number],read:(typeof orderedReads)[number],ordinal:number)=>{
+      const path=pathFor(token.invocationId,token.ordinal),scope=path&&moduleScopeFor(read.templateElementId,path);
+      if(!scope)return undefined;
+      const found=scopedRowsByTemplate.get(JSON.stringify([scope,read.templateElementId]))?.[ordinal];
+      if(!found||(generatedRowOrder.get(found.generatedElementId)??Number.POSITIVE_INFINITY)>=(admissionOrder.get(token.tokenId)??0))return undefined;
+      const prior=found&&verifiedByRuntime.get(found.generatedElementId);
+      if(!prior||(endOrder.get(prior.tokenId)??0)<(admissionOrder.get(token.tokenId)??0))return undefined;
+      return prior;
+    };
     const reachabilityByToken=new Map<number,Set<string>|null>();
     let proofBudget=100_000;
     const reachable=(start:string,token:typeof retainedAdmissions[number])=>{
@@ -350,49 +406,71 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       if(!facts)return undefined;
       const selections=new Map(token.guardSelections.map(guard=>[guard.controllerId,guard]));
       const validated=new Set<string>(),pending=[start],seen=new Set<string>();
+      const indexedPredecessors=new Map<number,typeof retainedAdmissions[number]>();
+      const evaluationEnvironment=(locals:ReadonlyMap<string,ScalarEvaluation>)=>({
+        lookupBinding:(id:string)=>{const value=locals.get(id);if(!value)throw new Error("Missing original frame guard slot");return value;},
+        lookupGeometryProperty:(reference:Extract<import("@nuinuicad/nui-language").TypedScalarExpression,{kind:"geometryProperty"}>)=>guardGeometry(token,reference),
+        lookupCollectionLength:(id:string)=>guardCollection(token,id)?.length,
+        lookupCollectionIndex:(id:string,index:number,type:ScalarEvaluation["type"]):ScalarEvaluation=>{
+          const member=guardCollection(token,id)?.[index]?.value;
+          return member?.kind==="scalar"?member.evaluation:{status:"error",type,issueCode:"evaluation-collection-index-unavailable"};
+        }});
+      const guardLocals=(activation:import("@nuinuicad/nui-language").TypedDependencyActivation|undefined)=>{
+        const locals=new Map(facts),reached=new Set<string>();
+        if(activation?.guards.length&&!activation.guards.every(guard=>{
+          if(guard.staticSelection==="selected")return true;
+          if(guard.staticSelection==="unselected")return false;
+          const proof=selections.get(guard.controllerId);
+          if(!proof||proof.branch!==guard.branch||!guard.controllerExpression||guard.controllerKind==="geometry-value-coalesce")return false;
+          let evaluation:ScalarEvaluation;
+          try{evaluation=evaluateTypedExpression(guard.controllerExpression,evaluationEnvironment(locals));}catch{return false;}
+          if(!equalFinite(evaluation,proof.evaluation)||typedDependencyScalarControllerBranch(evaluation,[guard.branch])!==guard.branch)return false;
+          reached.add(guard.controllerId);
+          if(guard.branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
+            locals.set(guard.controllerBinderId,{status:"ok",type:evaluation.type.valueType as ScalarEvaluation["type"],value:evaluation.value});
+          return true;
+        }))return undefined;
+        return {locals,reached};
+      };
       while(pending.length){
         const key=pending.pop()!;
         if(seen.has(key))continue;
         seen.add(key);
+        for(const read of indexedReadsByEndpoint.get(key)??[]){
+          if(--proofBudget<0)return undefined;
+          if(read.targetSourceOrder>=token.sourceOrder)continue;
+          const selection=guardLocals(read.activation);
+          if(!selection)continue;
+          let evaluation:ScalarEvaluation;
+          try{evaluation=evaluateTypedExpression(read.index,evaluationEnvironment(selection.locals));}catch{continue;}
+          if(evaluation.status!=="ok"||evaluation.value.kind!=="number"||!Number.isSafeInteger(evaluation.value.value)||evaluation.value.value<0)continue;
+          const prior=indexedPredecessor(token,read,evaluation.value.value);
+          if(prior){indexedPredecessors.set(prior.tokenId,prior);for(const id of selection.reached)validated.add(id);}
+        }
         for(const edge of edgesByEndpoint.get(key)??[]){
           if(--proofBudget<0)return undefined;
-          if(edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner)continue;
+          if(edge.reason||edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner||edge.generatedSelectionStage||edge.moduleCarryDemandOnly||(indexedReadsByEndpoint.get(key)??[]).some(read=>orderedGeneratedReadOwnsStage(read,edge)))continue;
           if(edge.requiredness==="conditional"){
-            const locals=new Map(facts);
-            if(!edge.activation?.guards.length||!edge.activation.guards.every(guard=>{
-              if(guard.staticSelection==="selected")return true;
-              if(guard.staticSelection==="unselected")return false;
-              const proof=selections.get(guard.controllerId);
-              if(!proof||proof.branch!==guard.branch||!guard.controllerExpression||guard.controllerKind==="geometry-value-coalesce")return false;
-              let evaluation:ScalarEvaluation;
-              try{evaluation=evaluateTypedExpression(guard.controllerExpression,{lookupBinding:id=>{
-                const value=locals.get(id);
-                if(!value)throw new Error("Missing original frame guard slot");
-                return value;
-              },lookupGeometryProperty:reference=>guardGeometry(token,reference),
-                lookupCollectionLength:id=>guardCollection(token,id)?.length,
-                lookupCollectionIndex:(id,index,type)=>{
-                  const member=guardCollection(token,id)?.[index]?.value;
-                  return member?.kind==="scalar"?member.evaluation:
-                    {status:"error",type,issueCode:"evaluation-collection-index-unavailable"};
-                }});}catch{return false;}
-              if(!equalFinite(evaluation,proof.evaluation)||typedDependencyScalarControllerBranch(evaluation,[guard.branch])!==guard.branch)return false;
-              validated.add(guard.controllerId);
-              if(guard.branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
-                locals.set(guard.controllerBinderId,{status:"ok",type:evaluation.type.valueType as ScalarEvaluation["type"],value:evaluation.value});
-              return true;
-            }))continue;
+            if(!edge.activation?.guards.length)continue;
+            const selection=guardLocals(edge.activation);if(!selection)continue;
+            for(const id of selection.reached)validated.add(id);
           }
           pending.push(typedDependencyEndpointId(edge.to));
         }
       }
       const result=validated.size===selections.size?seen:null;
+      indexedPredecessorsByToken.set(token.tokenId,indexedPredecessors);
       reachabilityByToken.set(token.tokenId,result);return result;
     };
     const requiresProducer=(start:string,template:string,token:typeof retainedAdmissions[number])=>{
       const seen=reachable(start,token);
       if(!seen)return false;
       if(seen.has(`element:${template}`)||seen.has(typedGeometryStageEndpointId(template,["final"])))return true;
+      for(const prior of indexedPredecessorsByToken.get(token.tokenId)?.values()??[]){
+        for(const wait of [prior,...prior.additionalWaits.map(item=>({...prior,...item}))]){
+          if(wait.scope===token.scope&&wait.targetTemplate===template&&wait.producer===token.producer)return true;
+        }
+      }
       for(const frame of lineage(token)){
         const predecessor=verifiedRetained.get(retainedKey({...token,...frame}));
         if(predecessor)for(const key of seen){
@@ -429,8 +507,10 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
           if(prior)priorAdmissions.set(prior.tokenId,prior);
         }
       }
+      for(const [id,prior] of indexedPredecessorsByToken.get(token.tokenId)??[])priorAdmissions.set(id,prior);
       for(const prior of priorAdmissions.values()){
-        if((beginOrder.get(prior.tokenId)??0)<(admissionOrder.get(token.tokenId)??0))continue;
+        if((endOrder.get(prior.tokenId)??0)<(admissionOrder.get(token.tokenId)??0))continue;
+        if((endOrder.get(prior.tokenId)??Number.POSITIVE_INFINITY)>=(beginOrder.get(token.tokenId)??0))return undefined;
         for(const wait of [prior,...prior.additionalWaits.map(item=>({...prior,...item}))]){
           const candidate={...token,scope:wait.scope,targetTemplate:wait.targetTemplate,producer:wait.producer};
           if(!claimed.has(retainedKey(candidate))&&requiresProducer(source,candidate.targetTemplate,candidate))return undefined;
@@ -501,6 +581,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         ownAdmissions.set(typedGeometryStageEndpointId(token.endpoint.templateElementId,["final"]),token);
       }
       priorAdmissionsByFrame.set(frameKey,ownAdmissions);
+      if(token.endpoint.kind==="element")verifiedByRuntime.set(token.endpoint.runtimeElementId,token);
     }
   }
   const generatedVersions=new Map<string,Map<string,string>>();

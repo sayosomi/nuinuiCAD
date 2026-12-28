@@ -198,6 +198,31 @@ export type GeometryCarryPropertyRead = {
   property: string;
   pointKey?: string;
 };
+/** A same-frame indexed generated read is an actual selected ordinal, not
+ * a loop completion or static stage dependency. Preserve this compiler fact
+ * without adding an edge to ordinary scheduling/SCC. */
+export type OrderedGeneratedOccurrenceRead={
+  sourceEndpointId:string;
+  templateElementId:ElementId;
+  index:TypedScalarExpression;
+  stagePath:readonly string[];
+  targetSourceOrder:number;
+  stageFenceOnly?:true;
+  stageEdgeKind?:TypedDependencyKind;
+  activation?:TypedDependencyActivation;
+};
+
+export const orderedGeneratedReadOwnsStage=(read:OrderedGeneratedOccurrenceRead,edge:TypedDependencyEdge):boolean=>{
+  const target=edge.to;
+  return read.stageFenceOnly===true&&read.stageEdgeKind===edge.kind&&target.kind==="geometry-stage"&&
+  read.templateElementId===target.ownerId&&read.stagePath.length===target.stagePath.length&&read.stagePath.every((step,i)=>step===target.stagePath[i])&&
+  (read.activation?.guards.length??0)===(edge.activation?.guards.length??0)&&
+  (read.activation?.guards??[]).every((guard,i)=>{
+    const other=edge.activation!.guards[i]!;
+    return guard.controllerId===other.controllerId&&guard.branch===other.branch&&guard.staticSelection===other.staticSelection;
+  });
+};
+
 export type TypedDependencyGraph = {
   edges: readonly TypedDependencyEdge[];
   directByEndpointId: ReadonlyMap<string, readonly TypedDependencyEdge[]>;
@@ -222,6 +247,7 @@ export type TypedDependencyGraph = {
   readonly geometryCarryPropertyReads?: readonly GeometryCarryPropertyRead[];
   readonly temporalCarryDemandEdges?: readonly TypedDependencyEdge[];
   readonly moduleCarryPhases?:readonly ModuleCarryPhase[];
+  readonly orderedGeneratedOccurrenceReads?:ReadonlyMap<string,readonly OrderedGeneratedOccurrenceRead[]>;
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -1617,13 +1643,15 @@ export const buildTypedDependencyGraph = ({
     activation?: TypedDependencyActivation;
     occurrenceNamespace?: string;
     styleProperty?: string;
+    targetSourceOrder?:number;
   } & DemandMetadata> = [];
   // Indexed scalar property readers need the completed generation owner,
   // but not an independently evaluated template-stage edge.
   const deferredGenerationEdges: Array<{
     from:TypedDependencyEndpoint;ownerId:ElementId;requiredness:TypedDependencyRequiredness;
-    activation?:TypedDependencyActivation;occurrenceNamespace?:string;
+    activation?:TypedDependencyActivation;occurrenceNamespace?:string;targetSourceOrder?:number;
   } & DemandMetadata> = [];
+  const orderedGeneratedOccurrenceReads=new Map<string,OrderedGeneratedOccurrenceRead[]>();
   const deferredGeometryValueEdges: Array<{
     kind?: "geometry-property";
     from: TypedDependencyEndpoint;
@@ -1764,7 +1792,7 @@ export const buildTypedDependencyGraph = ({
         ...(namespace?{occurrenceNamespace:namespace}:{})});
       return true;
     }
-    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,
+    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,targetSourceOrder:reference.targetSourceOrder,
       generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,
         stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],
       requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{}),
@@ -2624,7 +2652,7 @@ export const buildTypedDependencyGraph = ({
             kind: "geometry-property",
             from,
             ownerId: reference.forGroupOccurrenceTemplateElementId,
-            ...(reference.forGroupOccurrenceIndex?{generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}]}:{}),
+            ...(reference.forGroupOccurrenceIndex?{generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],targetSourceOrder:reference.targetSourceOrder??undefined}:{}),
             stagePath: reference.stagePath ?? ["final"],
             styleProperty: reference.property,
             span: reference.span,
@@ -3361,7 +3389,26 @@ export const buildTypedDependencyGraph = ({
     },deferred.occurrenceNamespace);
     return true;
   };
-  for(const deferred of deferredGenerationEdges)addGenerationOwnerDependency(deferred);
+  const isGeneratedModuleScopedTemplate=(template:ElementId)=>{
+    let current=elementsById.get(template),module=false;
+    const seen=new Set<ElementId>();
+    while(current?.parentGroupId&&!seen.has(current.parentGroupId)){
+      seen.add(current.parentGroupId);current=elementsById.get(current.parentGroupId);
+      if(current?.type==="moduleInstance")module=true;
+      else if(module&&current?.type==="forGroup")return true;
+    }
+    return false;
+  };
+  for(const deferred of deferredGenerationEdges){
+    if(addGenerationOwnerDependency(deferred)||!isGeneratedModuleScopedTemplate(deferred.ownerId)||deferred.targetSourceOrder===undefined||deferred.temporalCarryDemand||deferred.moduleCarryDemandOnly||deferred.moduleConservativeSchedulingOwner)continue;
+    const sourceEndpointId=typedDependencyEndpointId(deferred.from),reads=orderedGeneratedOccurrenceReads.get(sourceEndpointId)??[];
+    for(const request of deferred.generatedOccurrenceDemands??[]){
+      reads.push({sourceEndpointId,templateElementId:request.templateElementId,index:request.index,stagePath:request.stagePath,targetSourceOrder:deferred.targetSourceOrder,
+        ...(deferred.activation?{activation:scopeActivationToSource(deferred.activation,deferred.from,deferred.occurrenceNamespace)}:{})});
+    }
+    if(reads.length)orderedGeneratedOccurrenceReads.set(sourceEndpointId,reads);
+  }
+  const directStageIdentities=new Set<string>(),indexedStageReads=new Map<string,OrderedGeneratedOccurrenceRead[]>();
   for (const deferred of deferredStageEdges) {
     const hasGenerationOwner=addGenerationOwnerDependency(deferred);
     const paint = paintEndpoint(deferred.ownerId, deferred.styleProperty);
@@ -3374,7 +3421,7 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner:deferred.moduleConservativeSchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
-    add({
+    const stageEdge:TypedDependencyEdge={
       kind: deferred.kind,
       from: deferred.from,
       to: stageEndpoint({ ownerId: deferred.ownerId, stagePath: deferred.stagePath }),
@@ -3386,8 +3433,23 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
       ...(deferred.moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner:deferred.moduleConservativeSchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
-    }, deferred.occurrenceNamespace);
+    };
+    const activation=deferred.activation?scopeActivationToSource(deferred.activation,deferred.from,deferred.occurrenceNamespace):undefined;
+    const identity=typedDependencyEdgeIdentity({...stageEdge,activation});
+    if(!hasGenerationOwner&&isGeneratedModuleScopedTemplate(deferred.ownerId)&&deferred.targetSourceOrder!==undefined&&deferred.generatedOccurrenceDemands?.length&&
+       !deferred.temporalCarryDemand&&!deferred.moduleCarryDemandOnly&&!deferred.moduleConservativeSchedulingOwner){
+      const sourceEndpointId=typedDependencyEndpointId(deferred.from),reads=orderedGeneratedOccurrenceReads.get(sourceEndpointId)??[];
+      const indexed=indexedStageReads.get(identity)??[];
+      for(const request of deferred.generatedOccurrenceDemands){
+        const read:OrderedGeneratedOccurrenceRead={sourceEndpointId,templateElementId:request.templateElementId,index:request.index,stagePath:request.stagePath,
+          targetSourceOrder:deferred.targetSourceOrder,stageFenceOnly:true,stageEdgeKind:deferred.kind,...(activation?{activation}:{})};
+        reads.push(read);indexed.push(read);
+      }
+      orderedGeneratedOccurrenceReads.set(sourceEndpointId,reads);indexedStageReads.set(identity,indexed);
+    }else directStageIdentities.add(identity);
+    add(stageEdge,deferred.occurrenceNamespace);
   }
+  for(const [identity,reads] of indexedStageReads)if(directStageIdentities.has(identity))for(const read of reads)delete read.stageFenceOnly;
   // A loop evaluates its templates within the loop's own scheduler turn.
   // The owner must wait for each external input of a named-copy template.
   const frameCopies = (geometryValueProgram ?? []).filter(entry =>
@@ -3970,6 +4032,7 @@ export const buildTypedDependencyGraph = ({
   if(geometryCarryPropertyReads.length)Object.defineProperty(result,"geometryCarryPropertyReads",{value:geometryCarryPropertyReads});
   if(temporalEdges.length)Object.defineProperty(result,"temporalCarryDemandEdges",{value:temporalEdges});
   if(moduleCarryPhases.length)Object.defineProperty(result,"moduleCarryPhases",{value:moduleCarryPhases});
+  if(orderedGeneratedOccurrenceReads.size)Object.defineProperty(result,"orderedGeneratedOccurrenceReads",{value:orderedGeneratedOccurrenceReads});
   if(moduleBindingOwnerById?.size)
     Object.defineProperty(result,"moduleBindingOwnerById",{value:moduleBindingOwnerById});
   return result;
