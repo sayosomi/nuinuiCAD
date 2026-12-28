@@ -57,6 +57,8 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
   const expand=(loop:ForGroupElement,runtimeId:string,path:ForGroupGeneratedRow["occurrencePath"],ancestorBindings:ReadonlyMap<string,ScalarEvaluation>,ancestorScope:ReadonlyMap<string,string>):boolean=>{
     let values:number[],memberAt:((index:number)=>ScalarEvaluation|undefined)|undefined;
     let expectedSource:LoopEnter["source"]|undefined,geometryMemberAt:((index:number)=>Member|undefined)|undefined;
+    let selectedRecord:import("../scalars/declarationEvaluator").ScalarProgramCollectionSnapshot|undefined;
+    let selectedRecordLeaf:NonNullable<NonNullable<ForGroupElement["recordIterationFrame"]>["selectedLeaves"]>[number]|undefined;
     const recorded=ledger?.byRuntime.get(runtimeId);
     if(ledger&&(!recorded||recorded.enter.templateForGroupId!==loop.id||!equalFinite(recorded.enter.ancestorOccurrencePath,path)))return false;
     if(loop.iterationSourceValueId){
@@ -66,7 +68,13 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
       const collectionEnv=collectionResolver?.environmentFor(sourceOrder,ancestorBindings,scalarCaptures?.invocationSnapshots.get(runtimeId));
       const node=collectionNodes.get(sourceId);
       const optionalSource=input.geometryCollectionNodes?.find(row=>row.collectionValueId===sourceId&&"optionalIterationSource" in row);
-      const length=optionalSource&&"optionalIterationSource" in optionalSource?optionalSource.optionalIterationSource.members.length:
+      const leaves=loop.recordIterationFrame?.selectedLeaves;
+      if(leaves){
+        selectedRecord=collectionResolver?.selectRecordIterationSource(sourceId,sourceOrder,ancestorBindings,scalarCaptures?.invocationSnapshots.get(runtimeId));
+        selectedRecordLeaf=leaves.find(leaf=>leaf.literalValueId===selectedRecord?.valueId);
+        if(!selectedRecordLeaf||ledger&&!equalFinite(recorded?.enter.selectedRecordSource,{literalValueId:selectedRecordLeaf.literalValueId,memberValueIds:selectedRecordLeaf.memberValueIds}))return false;
+      }
+      const length=leaves?selectedRecordLeaf?.memberValueIds.length:optionalSource&&"optionalIterationSource" in optionalSource?optionalSource.optionalIterationSource.members.length:
         node?geometryCollectionLengthForNode(node,order=>({...environment,...collectionResolver?.environmentFor(order,ancestorBindings),
           lookupBinding:id=>ancestorBindings.get(id)??environment.lookupBinding(id)}),id=>collectionNodes.get(id)):
         collectionEnv?.lookupCollectionLength?.(sourceId);
@@ -131,6 +139,9 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
               const memberValueId=optional[iterationIndex];
               if(memberValueId)value=env.lookupOptionalMember?.({kind:"recordField",collectionValueId:memberValueId,collectionLength:1,
                 targetSourceOrder:sourceOrder,field:{...field,type:field.type.valueType}},field.type);
+            }else if(selectedRecordLeaf&&selectedRecord){
+              const member=selectedRecordLeaf.memberValueIds[iterationIndex];
+              if(member)value=collectionResolver.recordFieldFor(member,0,field,sourceOrder,new Set(),selectedRecord.localBindings,selectedRecord.collectionCarrySnapshots);
             }else value=collectionResolver.recordFieldFor(sourceId,iterationIndex,field,sourceOrder,new Set(),ancestorBindings,captured);
             if(!value||!equalFinite(value,frame.get(field.bindingId))){invalidTrace=true;return false;}
           }

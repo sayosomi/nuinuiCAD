@@ -3955,7 +3955,7 @@ pub(crate) fn validate_binding_versions_payload(
         let mut member_origins = Vec::new();
         let mut none_ordinals = Vec::new();
         let mut absent_ordinals = Vec::new();
-        let literal_id = if selected { source_id } else { leaves[0].0 };
+        let literal_id = (!selected).then_some(leaves[0].0);
         for (leaf_id, declaration_id, literal_ordinal, members) in leaves {
             let member_ids: Vec<_> = members
                 .iter()
@@ -4112,7 +4112,8 @@ pub(crate) fn validate_binding_versions_payload(
                 != element
                     .get("iterationSourceValueId")
                     .and_then(Value::as_str)
-            || receipt.get("literalValueId").and_then(Value::as_str) != Some(literal_id)
+            || receipt.get("literalValueId").and_then(Value::as_str) != literal_id
+            || selected && receipt.get("literalValueId").is_some()
             || receipt.get("selectedLeaves") != selected.then_some(&selected_json)
             || receipt.get("typeIdentity").and_then(Value::as_str) != Some(nominal)
             || receipt.get("sourceOrder").and_then(Value::as_f64)

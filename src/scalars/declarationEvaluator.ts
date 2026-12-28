@@ -75,7 +75,7 @@ export type LazyScalarProgramEvaluator = {
 export type ScalarProgramCollectionResolver = {
   environmentFor: (sourceOrder: number, localBindings?: ReadonlyMap<BindingId, ScalarEvaluation>, collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>) => Pick<ScalarEvaluationEnvironment, "lookupCollectionIndex" | "lookupCollectionLength" | "lookupCollectionLengthEvaluation" | "lookupOptionalMember" | "lookupGeometryCollectionEndpoint">;
   selectMatchCollectionValue: (collectionValueId: string, localBindings?: ReadonlyMap<BindingId, ScalarEvaluation>, collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>) => CollectionMatchSelection | undefined;
-  selectRecordIterationSource: (collectionValueId:string,sourceOrder:number) => ScalarProgramCollectionSnapshot | undefined;
+  selectRecordIterationSource: (collectionValueId:string,sourceOrder:number,localBindings?:CollectionLocalBindings,collectionCarrySnapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>) => ScalarProgramCollectionSnapshot | undefined;
   recordFieldFor: (
     collectionValueId: string,
     index: number,
@@ -685,7 +685,7 @@ export const createScalarProgramCollectionResolver = (
   // boundary. The same canonical context, typed controller and match binder
   // machinery as collection reads is used; coalesce consumes the left
   // selection (including explicit absence) instead of re-evaluating it.
-  const selectRecordIterationSource=(collectionValueId:string,sourceOrder:number):ScalarProgramCollectionSnapshot|undefined=>{
+  const selectRecordIterationSource=(collectionValueId:string,sourceOrder:number,initialBindings:CollectionLocalBindings=new Map(),initialSnapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>):ScalarProgramCollectionSnapshot|undefined=>{
     type Selection={kind:"literal"|"none";snapshot:ScalarProgramCollectionSnapshot};
     const active=new Set<string>();
     const visit=(id:string,localBindings:CollectionLocalBindings=new Map(),snapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>):Selection|undefined=>{
@@ -715,7 +715,7 @@ export const createScalarProgramCollectionResolver = (
         return undefined;
       }finally{active.delete(key);}
     };
-    const selected=visit(collectionValueId);
+    const selected=visit(collectionValueId,initialBindings,initialSnapshots);
     return selected?.kind==="literal"?selected.snapshot:undefined;
   };
   return { environmentFor, recordFieldFor, selectMatchCollectionValue,selectRecordIterationSource };

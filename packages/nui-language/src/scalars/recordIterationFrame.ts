@@ -19,7 +19,7 @@ export type RecordIterationLeafReceipt = {
 export type RecordIterationFrameReceipt = {
   binderValueId:string;
   sourceValueId:string;
-  literalValueId:string;
+  literalValueId?:string;
   typeIdentity:string;
   sourceOrder:number;
   memberValueIds:readonly string[];
@@ -240,7 +240,7 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
       }
     }
     if(leaf&&!leaf.memberValueIds.length&&!consumers.size&&!hasFieldProjection)return null;
-    if(selectedLeaves)return {binderValueId,sourceValueId,literalValueId:sourceValueId,typeIdentity,sourceOrder,
+    if(selectedLeaves)return {binderValueId,sourceValueId,typeIdentity,sourceOrder,
       memberValueIds:[],memberOrigins:[],explicitNoneOrdinals:[],absentMemberOrdinals:[],consumerValueIds:[...consumers].sort(),selectedLeaves};
     return {binderValueId,sourceValueId,literalValueId:leaf!.literalValueId,typeIdentity,sourceOrder,
       memberValueIds:leaf!.memberValueIds,memberOrigins:leaf!.memberOrigins,explicitNoneOrdinals:leaf!.explicitNoneOrdinals,absentMemberOrdinals:leaf!.absentMemberOrdinals,consumerValueIds:[...consumers].sort()};
