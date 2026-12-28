@@ -1227,6 +1227,90 @@ describe("VS Code completion with the active Module host", () => {
     }
   }, 60_000);
 
+  it.each([["A.rim","A.","rim"],["item.cut","item.","cut"],["lib::Cloth","lib::","Cloth"]])(
+    "#3325 completes an unfinished %s from the active saved graph", async (site,prefix,expected) => {
+      const path = "/workspace/sewing-completion";
+      mocks.files.set(`${path}/lib.nui`, encoder.encode([
+        "nui 1",
+        "export fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+        "export module Pattern() {","  line Edge=segment(start:(0,0),end:(8,0))",
+        "  panel Local(outline:[rim: Edge])","  export { cut: Local }","}"
+      ].join("\n")));
+      const template = [
+        "nui 1",'import "./lib.nui" as lib',"instance item=lib::Pattern()",
+        "assembly Toy(fabric:lib::Cloth,front:A) {","  piece A(panel:item.cut)","  piece B(panel:item.cut)",
+        "  sew Join(a:[A.rim],b:[B.rim])","  chamber Main(parts:[A,B],pressurePa:100)","}"
+      ].join("\n");
+      const normalizedSource = template.replace(site,prefix);
+      const root = documentFor(`${path}/main.nui`, normalizedSource);
+      mocks.textDocuments = [root];
+      const host = createVscodeModuleMultiDocumentHost(undefined,true);
+      host.start();
+      try {
+        const semantic = await host.completionSemanticSnapshotFor(asTextDocument(root));
+        assert.isNotNull(semantic);
+        const query = queryDslCompletion({source:{normalizedSource,sourceRevision:semantic.sourceRevision},
+          position:template.indexOf(site)+prefix.length, semantic});
+        expect(query?.candidates.map(c=>c.label)).toEqual([expected]);
+        expect(query?.requireCurrentSavedGraph).toBe(true);
+        expect(await semantic.verifyCurrentGraph()).toBe(true);
+        mocks.files.set(`${path}/lib.nui`, encoder.encode("nui 1"));
+        expect(await semantic.verifyCurrentGraph()).toBe(false);
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
+  it("#3325 follows panel fields, slots and fabric through the active host", async () => {
+    const directory = "/workspace/sewing-language";
+    const library = documentFor(`${directory}/library.nui`, [
+      "nui 1",
+      "export fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+      "export module Pattern() {", "  line Edge=segment(start:(0,0),end:(8,0))",
+      "  panel Local(outline:[rim: Edge])", "  export { cut: Local }", "}"
+    ].join("\n"));
+    const main = documentFor(`${directory}/main.nui`, [
+      "nui 1", 'import "./library.nui" as lib', "instance item=lib::Pattern()",
+      "assembly Toy(fabric:lib::Cloth,front:A) {", "  piece A(panel:item.cut)", "  piece B(panel:item.cut)",
+      "  sew Join(a:[A.rim],b:[B.rim])", "  chamber Main(parts:[A,B],pressurePa:100)", "}"
+    ].join("\n"));
+    for (const doc of [main, library]) mocks.files.set(doc.fileName, encoder.encode(doc.getText()));
+    mocks.findFiles.mockResolvedValue([main.uri,library.uri]);
+    mocks.textDocuments = [main,library];
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(latestCurrentGraphFor(main.uri.toString())?.valid).toBe(true);
+        expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true);
+      });
+      for (const [name, line, count] of [["rim",4,3],["cut",5,3],["Cloth",1,2]] as const) {
+        const origin = main.positionAt(main.getText().indexOf(name)+1);
+        const definition = await host.provideDefinition(asTextDocument(main), origin);
+        expect(definition, name).toMatchObject({ handled:true, value:[{
+          targetUri:{fsPath:library.fileName},targetSelectionRange:{start:{line}}
+        }] });
+        const refs = await host.provideReferences(asTextDocument(main), origin, true);
+        expect(handledValue(refs), name).toHaveLength(count);
+        const edit = await host.provideRenameEdits(asTextDocument(main),origin,"Changed");
+        expect(edit, name).toMatchObject({handled:true,value:{replacements:expect.any(Array)}});
+        const replacements = (handledValue(edit) as unknown as {replacements: {uri:TestUri;range:vscode.Range;newText:string}[]}).replacements;
+        expect(replacements).toHaveLength(count);
+        for (const {uri,range,newText} of replacements) {
+          const doc = uri.fsPath === library.fileName ? library : main;
+          expect(doc.getText().slice(doc.offsetAt(range.start),doc.offsetAt(range.end))).toBe(name);
+          expect(newText).toBe("Changed");
+        }
+      }
+      const alias = main.positionAt(main.getText().indexOf("lib::Cloth")+1);
+      expect(await host.provideRenameEdits(asTextDocument(main),alias,"materials"))
+        .toMatchObject({ handled:true,value:{replacements:[{newText:"materials"},{newText:"materials"},{newText:"materials"}]} });
+    } finally {
+      host.dispose();
+    }
+  }, 30_000);
+
   it("#1841 shares one exact search index across language and Canvas requests and finds open and saved importers", async () => {
     const directory = "/workspace/issue-1841-search";
     const librarySource = "nui 1\nexport module Panel() {\n  point Tip = coordinate(x: 10, y: 0)\n  export { Tip: Tip }\n}\nexport module Blocked() {\n}";

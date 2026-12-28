@@ -34,6 +34,17 @@ export const sewingReference = (value: string) => {
   return { path: parsed.reference.path, members };
 };
 
+/** Share the resolved instance and definition between binding and editing. */
+export function sewingCallee(doc: SewingDocument, instanceId: string) {
+  const analysis = doc.moduleSemanticAnalysis;
+  const callee = analysis?.instancesByStatementId.get(instanceId)?.callee;
+  const definition = callee?.definition ?? (callee && analysis?.definitionsByStatementId.get(callee.definitionStatementId));
+  if (!definition || !callee) return;
+  const documentId = callee.definitionDocumentId ?? doc.documentId;
+  const foreign = documentId !== doc.documentId;
+  return { definition, documentId, foreign };
+}
+
 /** Use the same saved catalog and exact instance callee as ordinary CAD references.
  * Panel exports live in the source export table, never in the list of drawables. */
 export const bindSewingSource = (
@@ -63,13 +74,11 @@ export const bindSewingSource = (
     return { declaration: statement, statementId, documentId: owner };
   }
   if (operation !== "panel" || ref.members.length !== 1 || statement.kind !== "moduleInstance") return;
-  const analysis = compiled.moduleSemanticAnalysis;
-  const callee = analysis?.instancesByStatementId.get(statementId)?.callee;
+  const callee = sewingCallee(compiled, statementId);
   if (!callee) return;
-  const definition = callee.definition ?? analysis?.definitionsByStatementId.get(callee.definitionStatementId);
-  const slot = definition?.sourceExportEntries?.find(item => item.name === ref.members[0] && item.layerKeywordSpan === undefined);
+  const slot = callee.definition.sourceExportEntries?.find(item => item.name === ref.members[0] && item.layerKeywordSpan === undefined);
   if (!slot || slot.geometryOperand || slot.directParameter) return;
-  const documentId = callee.definitionDocumentId ?? owner;
+  const { documentId } = callee;
   const statements = documentId && documentId !== owner
     ? graph?.nodes.get(documentId)?.artifact.parsed.statements : compiled.statements;
   const declaration = statements?.[slot.targetStatementIndex];

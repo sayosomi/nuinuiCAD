@@ -1,5 +1,6 @@
 import { planLexicalCaptureRename } from "../document/lexicalCaptureRename";
-import { mayAffectSewingOperand } from "./sewingSourceEdit";
+import { changesSewingLayerFilter } from "./sewingSourceEdit";
+import { findPanelField } from "./sewingLanguage";
 import { semanticRenameOccurrencesRemainStable } from "../document/semanticRenameOccurrenceProof";
 import { sourceDeclarationsInNamespace, sourceNamespaceForKind } from "./sourceLexicalNamespaceIndex";
 import { moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
@@ -511,8 +512,11 @@ const projectSourceRenameEdits = (
   if (!isAuthoredDslName(newName.trim())) {
     return { ok: false, rejection: { reason: "invalid-name", message: "名前には単一の識別子が必要です。" } };
   }
-  const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find(
+  const declarations = compiled.sourceLexicalNamespace?.allDeclarations ?? [];
+  const { owner, field } = findPanelField(declarations, statementId) ?? {};
+  const declaration = owner ?? declarations.find(
     (candidate) => candidate.statementId === statementId && (
+      candidate.kind === "sewing" ||
       candidate.kind === "extract" ||
       (compiled.namespaceTransition && (candidate.kind === "namespace" || candidate.kind === "geometrySet")) ||
       candidate.kind === "layer" ||
@@ -525,7 +529,16 @@ const projectSourceRenameEdits = (
   if (!declaration || !beforeStatementMap || !beforeStatementMap.statementIdByStatementIndex) {
     return { ok: false, rejection: unavailableRenameRejection() };
   }
-  const conflicts=sourceDeclarationsInNamespace(
+  if (declaration.kind === "layer" && changesSewingLayerFilter(compiled.statements, declaration.name, newName.trim()))
+    return { ok: false, rejection: unavailableRenameRejection() };
+  if (declaration.kind === "sewing" && newName.trim().includes(".")) {
+    return { ok: false, rejection: { reason: "invalid-name", message: "名前には単一の識別子が必要です。" } };
+  }
+  if (field && declaration.statement.kind === "sewing" &&
+      declaration.statement.members.some(m => m !== field && m.name === newName.trim())) {
+    return { ok: false, rejection: { reason: "same-scope-collision", conflictingName: newName.trim(), conflictingLine: declaration.statement.line } };
+  }
+  const conflicts=field ? [] : sourceDeclarationsInNamespace(
     compiled.sourceLexicalNamespace?.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName.trim())??[],
     sourceNamespaceForKind(declaration.kind)
   ).filter(item=>item.statementId!==statementId);
@@ -543,9 +556,8 @@ const projectSourceRenameEdits = (
   const occurrences = occurrenceIndex.occurrences.filter(
     (occurrence) => dslSemanticIdentityKey(occurrence.identity) === identityKey
   );
-  const declarationRange = declaration.nameSpan
-    ? physicalRange(compiled, declaration.statementIndex, declaration.nameSpan)
-    : null;
+  const nameSpan = field?.nameSpan ?? declaration.nameSpan;
+  const declarationRange = nameSpan ? physicalRange(compiled, declaration.statementIndex, nameSpan) : null;
   if (!declarationRange || !occurrences.some(
     (occurrence) => occurrence.kind === "declaration" && occurrence.from === declarationRange.from && occurrence.to === declarationRange.to
   )) return { ok: false, rejection: unavailableRenameRejection() };
@@ -902,7 +914,7 @@ const planDslRenameEditsWithoutQualification = (
     return { status: "rejected", rejection: unavailableRenameRejection() };
   }
   const selected = candidateAt(exact.compiled, sourceOffset);
-  if (!selected || mayAffectSewingOperand(exact.compiled.statements, new Set([selected.target.oldName, newName]))) {
+  if (!selected) {
     return { status: "rejected", rejection: unavailableRenameRejection() };
   }
 
