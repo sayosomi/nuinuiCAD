@@ -10071,17 +10071,16 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
   const library="nui 1\nexport module M() {\nline Edge=segment(start:(0,0),end:(50,0))\nexport { Edge }\n}";
   await writeFile(path,source);await writeFile(dependency,library);
   const doc=documentFor(path,"file://"+path,source);doc.languageId="nui";
-  const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+  const editor=editorFor(doc);
   const host=createVscodeModuleMultiDocumentHost();
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
   mocks.evaluateRust=rust.evaluateInput;
   const context=setup(false,editor,[doc],undefined,()=>host.start());
   try{
-    const graph=await vi.waitFor(()=>{
-      const state=host.diagnosticsStateFor(native);
-      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing saved graph");
-      expect(state.snapshot.diagnostics).toEqual([]);return state.snapshot;
-    });
+    const state=await waitForRegisteredSourceDiagnostics(host,doc,source);
+    if(state.owner!=="multi-document")throw Error("Missing saved graph");
+    const graph=state.snapshot;
+    expect(graph.diagnostics).toEqual([]);
     const compiled=graph.compiled!;
     const elements=compiled.document!.elements;
     const expectedIds=(name:string)=>elements.filter(element=>element.name===name).map(element=>element.id);
