@@ -125,9 +125,23 @@ export function sewingValues(doc: LastGoodDslDocument, result: EvaluationResult)
     const found = resolveSourceLexicalPath(namespace, index, ref.path, { authoredRolePath: true });
     if (found.kind !== "resolved") throw invalid();
     const decl = found.declaration;
+    function project(g: ComputedGeometryValue, property?: string | null): ComputedGeometryValue {
+      if (!property) return g;
+      if (g.kind === "point" || (property !== "start" && property !== "end")) throw invalid();
+      const endpoint =
+        property === "start"
+          ? g.kind === "bezierCurve"
+            ? g.segments[0]?.start
+            : g.start
+          : g.kind === "bezierCurve"
+            ? g.segments.at(-1)?.end
+            : g.end;
+      if (!endpoint) throw invalid();
+      return { kind: "point", x: endpoint.x, y: endpoint.y };
+    }
+    const instanceId = panel.instanceId;
     let statementId = decl.statementId,
-      at = decl.statementIndex,
-      instanceId = panel.instanceId;
+      at = decl.statementIndex;
     const member = ref.postfix?.[0];
     if (member?.kind === "member") {
       if (decl.statement.kind === "extract") {
@@ -139,14 +153,29 @@ export function sewingValues(doc: LastGoodDslDocument, result: EvaluationResult)
         statementId = part;
       } else {
         if (instanceId || decl.statement.kind !== "moduleInstance") throw invalid();
-        const analysis = doc.moduleSemanticAnalysis;
-        const callee = analysis?.instancesByStatementId.get(statementId)?.callee;
-        const def =
-          callee?.definition ?? (callee && analysis?.definitionsByStatementId.get(callee.definitionStatementId));
-        const slot = def?.sourceExportEntries?.find((s) => s.name === member.name && !s.layerKeywordSpan);
-        if (!slot || slot.directParameter) throw invalid();
-        instanceId = decl.statementId;
-        statementId = slot.targetStatementId;
+        // A public operand may select a point or an earlier stage of a private
+        // path. Resolve the exported value before applying caller projections.
+        const receiver = doc.moduleSemanticAnalysis?.instancesByStatementId.get(statementId);
+        if (!receiver || (doc.moduleRuntimeContext && !receiver.identity)) throw invalid();
+        const binding = doc.moduleGeometryRuntime?.resolvePublishedGeometryInput?.(
+          {
+            instanceStatementId: receiver.statementId,
+            instanceIdentity: receiver.identity,
+            exportName: member.name
+          },
+          []
+        );
+        if (!binding || binding.exported.sourceSlot?.conditionalPoint) throw invalid();
+        const { input, exported } = binding;
+        if (input.kind !== "drawable" && input.kind !== "geometryValue") throw invalid();
+        const geometry =
+          input.kind === "drawable"
+            ? runtimeDrawableAtStage(result, input.elementId, input.stagePath)
+            : result.computedGeometryValues?.get(geometryValueOccurrenceKey(input.occurrence))?.value;
+        if (!geometry || geometry.kind === "text" || geometry.kind === "image") throw invalid();
+        const published = project(geometry, input.pointKey);
+        if ((published.kind === "point") !== (exported.interfaceType === "point")) throw invalid();
+        return project(published, ref.property);
       }
     }
     const instance = instanceId ? doc.moduleSemanticAnalysis?.instancesByStatementId.get(instanceId) : undefined;
@@ -173,36 +202,22 @@ export function sewingValues(doc: LastGoodDslDocument, result: EvaluationResult)
       : owners.length === 1
         ? owners[0][0]
         : undefined;
-    // An exported drawable has completed its defining Module. Local panels
-    // capture the prefix in their own document, never a caller line number.
+    // A local panel captures the prefix in its own document.
     const useStatementIndex = index;
     const g = !ownerId
       ? immutable?.value
       : runtimeDrawableAtStage(
           result,
           ownerId,
-          instanceId && !panel.instanceId
-            ? ["final"]
-            : resolveTransformationStageSelection({
-                ownerId,
-                members: [],
-                useStatementIndex,
-                recipes: doc.runtimeTransformationRecipes ?? doc.transformationRecipes ?? []
-              }).stagePath
+          resolveTransformationStageSelection({
+            ownerId,
+            members: [],
+            useStatementIndex,
+            recipes: doc.runtimeTransformationRecipes ?? doc.transformationRecipes ?? []
+          }).stagePath
         );
     if (!g || g.kind === "image" || g.kind === "text") throw invalid();
-    if (!ref.property) return g;
-    if (g.kind === "point" || (ref.property !== "start" && ref.property !== "end")) throw invalid();
-    const endpoint =
-      ref.property === "start"
-        ? g.kind === "bezierCurve"
-          ? g.segments[0]?.start
-          : g.start
-        : g.kind === "bezierCurve"
-          ? g.segments.at(-1)?.end
-          : g.end;
-    if (!endpoint) throw invalid();
-    return { kind: "point", x: endpoint.x, y: endpoint.y };
+    return project(g, ref.property);
   }
   return { field, number, choice, rgb, geometry, where };
 }

@@ -356,3 +356,31 @@ panel Tab(outline:[bottom:Flat,rim:Hat])`)
   expect((await plan(model.replace("center:Face.at","rangeMm:[4,12]"))).inserts.Right).toMatchObject({rangeMm:[4,12]});
   expect((await plan(model.replace("-16.000005","-16.00002"))).inserts.Right).toMatchObject({center:"at"});
 });
+
+const exportedOperand = (published: string, outline: string, mark?: string, laterMove = false) =>
+  pouch.replace("panel Bag(outline:[base:Base, top:Rim])", `module Part() {
+  line PrivateBase = segment(start:(-20,0),end:(20,0))
+  export { Public: ${published} }
+${laterMove ? "  move [PrivateBase](from:(0,0),scale:2)\n" : ""}}
+instance part = Part()
+panel Bag(outline:[base:${outline}, top:Rim]${mark ? ", marks:[tip:" + mark + "]" : ""})`);
+
+it("only exposes the selected endpoint at the Module export stage", async () => {
+  const tip = "PrivateBase#start";
+  await expect(plan(exportedOperand(tip, "part.Public"))).rejects.toThrow(/Bag の輪郭.*線を指定/);
+  await expect(plan(exportedOperand(tip, "part.PrivateBase"))).rejects.toThrow(/part.PrivateBase/);
+  await expect(plan(exportedOperand(tip, "Base", "part.Public#end"))).rejects.toThrow(/part.Public#end/);
+});
+
+it("projects a public point as a mark, preserving the stage before a later move", async () => {
+  const frozen = await plan(exportedOperand("PrivateBase#start", "Base", "part.Public", true));
+  expect(frozen.pieces.Face.marks).toEqual({ tip: [-20, 0] });
+  const end = await plan(exportedOperand("PrivateBase#end", "Base", "part.Public"));
+  expect(end.pieces.Face.marks).toEqual({ tip: [20, 0] });
+});
+
+it("keeps the whole line and both endpoints available when the Module exports the line", async () => {
+  const published = await plan(exportedOperand("PrivateBase", "part.Public", "part.Public#end"));
+  expect(published.pieces.Face.outline).toEqual((await plan(pouch)).pieces.Face.outline);
+  expect(published.pieces.Face.marks).toEqual({ tip: [20, 0] });
+});
