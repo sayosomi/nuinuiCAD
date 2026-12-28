@@ -1246,7 +1246,12 @@ export const compileDslDocument = (
     documentId: compiled.moduleRuntimeContext?.rootDocumentId,
   });
   return diagnostics.length
-    ? { ...compiled, document: null, statementMap: null, diagnostics: [...compiled.diagnostics, ...diagnostics] }
+    ? { ...compiled, document: null, statementMap: null, diagnostics: [...compiled.diagnostics, ...diagnostics],
+        // Sewing contributes no drawable or evaluation inputs. Keep the exact
+        // pre-output program available to Canvas without publishing an assembly.
+        ...(compiled.statementMap && !compiled.unassignedReferenceDraft && !compiled.diagnostics.some(d => d.severity === "error")
+          ? { unassignedReferenceDraft: { compiled, excludedStatementIds: new Set<string>(), sewingOnly: true as const } }
+          : {}) }
     : { ...compiled, sewingAssemblies: assemblies };
 };
 

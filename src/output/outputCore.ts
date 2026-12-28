@@ -44,7 +44,7 @@ import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingM
 import { isFillEligibleClosedPath } from "../geometry/linePaths";
 import { isSelfIntersectingClosedPath } from "../geometry/lineIntersections";
 import { isContainerElementType } from "@nuinuicad/nui-language";
-import { projectEffectiveDrawableLayers, type EffectiveDrawableLayer, type SourceLayerAssignment } from "../model/effectiveDrawableLayer";
+import { sewingArtworkTemplates, compiledLayerAssignments, outputDrawableElementTypes, projectEffectiveDrawableLayers, type EffectiveDrawableLayer } from "@nuinuicad/nui-language";
 import {
   protectedTextLineWidth,
   resolveLogicalTextLayout,
@@ -761,12 +761,6 @@ const resolvePlacementSelection=(
     throw new OutputPlanError(`Placement ${placement.id} has unresolved group ownership ${placement.groupId}.`);
   return{templateIds:descendants(compiled.document.elements,placement.groupId)};
 };
-
-const outputDrawableElementTypes = new Set<CadElement["type"]>([
-  "line", "materializedLine", "copyLine", "symmetricCopyLine", "angleLengthLine", "commonTangentLine",
-  "arcLine", "threePointArcLine", "cornerRadiusArcLine", "polyline", "materializedPath", "bezierCurve",
-  "offsetLine", "joinedPath", "text"
-]);
 
 const validateElementOwnership = (elements: readonly CadElement[]) => {
   const byId = new Map<ElementId, CadElement>();
@@ -1761,42 +1755,7 @@ export const rebuildOutputPlanFromResolvedPlacements = (
 };
 
 function outputLayers(compiledDocument: LastGoodDslDocument, evaluation: EvaluationResult, elementsById: ReadonlyMap<ElementId,CadElement>) {
-  const assignmentByElementId = new Map<ElementId, SourceLayerAssignment>(compiledDocument.document.sourceLayerMembershipsByElementId);
-  const unmappedModuleDrawableIds = new Set<ElementId>();
-  for (const [elementId, origin] of compiledDocument.moduleMaterialization?.originByRuntimeElementId ?? []) {
-    if (origin.kind !== "moduleBody" && origin.kind !== "moduleInstance") continue;
-    let membership: SourceLayerAssignment | undefined;
-    if (origin.sourceDocumentId !== undefined) {
-      const sourceDocument = compiledDocument.moduleRuntimeContext?.documentFor(origin.sourceDocumentId);
-      const sourceMembership = sourceDocument?.sourceLexicalNamespace.layerMembershipsByStatementIndex.get(origin.sourceStatementIndex);
-      if (sourceMembership) membership = {
-        layerIdentity: sourceMembership.layerIdentity,
-        layerName: sourceMembership.layerName,
-        // This membership is the exact namespace row for the origin, not
-        // a Layer guessed from the root document or the drawable's name.
-        ...(sourceMembership.layerIdentity === DEFAULT_SOURCE_LAYER_ID ? {} : { layerDocumentId: origin.sourceDocumentId }),
-        explicit: sourceMembership.explicit
-      };
-      else if (origin.kind === "moduleBody" && sourceDocument?.statements[origin.sourceStatementIndex]?.kind !== "group") {
-        if (outputDrawableElementTypes.has(elementsById.get(elementId)?.type ?? "freePoint")) unmappedModuleDrawableIds.add(elementId);
-      }
-    } else if (!compiledDocument.moduleRuntimeContext) {
-      const sourceMembership = compiledDocument.document.sourceLayerMembershipsBySourceStatementId?.get(origin.sourceStatementId);
-      if (sourceMembership) membership = sourceMembership;
-      else if (origin.kind === "moduleBody" && compiledDocument.statements[origin.sourceStatementIndex]?.kind !== "group" &&
-          outputDrawableElementTypes.has(elementsById.get(elementId)?.type ?? "freePoint")) {
-        unmappedModuleDrawableIds.add(elementId);
-      }
-    } else if (origin.kind === "moduleBody" && outputDrawableElementTypes.has(elementsById.get(elementId)?.type ?? "freePoint")) {
-      unmappedModuleDrawableIds.add(elementId);
-    }
-    if (membership) assignmentByElementId.set(elementId, membership);
-  }
-  // Explicit compiled apply membership is an effective assignment, not a
-  // mutation of the directly authored layer. Its owner may be a caller.
-  for(const element of compiledDocument.document.elements){
-    if(element.effectiveApplyLayer)assignmentByElementId.set(element.id,{...element.effectiveApplyLayer,explicit:true});
-  }
+  const { assignmentByElementId, unmappedModuleDrawableIds } = compiledLayerAssignments(compiledDocument, elementsById);
   const generatedTemplateById = runtimeTemplateIdsByGeneratedId(evaluation.forGroupGeneratedRows);
   const effectiveLayerByElementId = projectEffectiveDrawableLayers({
     elements: compiledDocument.document.elements,
@@ -1818,18 +1777,8 @@ export function artworkDrawables(
   const elements = compiled.document.elements;
   const byId = validateElementOwnership(elements);
   const { membershipFor } = outputLayers(compiled, evaluation, byId);
-  const source = compiled.statements[owner.statementIndex];
-  let selection: PlacementSelection;
-  if (source.kind === "geometrySet") {
-    const group = selectGeometrySetTemplates(compiled, { groupStatementId: owner.statementId, instancePath: [] });
-    if (group.status !== "ready") throw new OutputPlanError("Unresolved artwork group.");
-    selection = { geometrySet: group, templateIds: new Set(group.members.map(m => m.templateElementId)) };
-  } else {
-    const key = compiled.statementMap.elementIdByStatementIndex.get(owner.statementIndex) ??
-      compiled.moduleMaterialization?.elementIdBySourceStatementIndex.get(owner.statementIndex);
-    if (!key || (source.kind !== "moduleInstance" && source.kind !== "group")) throw new OutputPlanError("模様には図形集合またはインスタンスを指定してください。");
-    selection = { templateIds: descendants(elements, key) };
-  }
+  const selection = sewingArtworkTemplates(compiled, owner);
+  if (!selection) throw new OutputPlanError("模様には図形集合またはインスタンスを指定してください。");
   const zero = { x: 0, y: 0 };
   return selectionDrawables(compiled, evaluation, elements, (_, layer) => selects(layer), membershipFor,
     selection, { id: owner.statementId, mirror: mirrored }, zero, zero, 1, 0);
