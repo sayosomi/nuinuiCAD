@@ -59,6 +59,82 @@ pub(crate) struct CollectionCarrySnapshot {
     pub(crate) error: Option<ScalarEvaluation>,
 }
 
+/// Minimal original ordered state for a scheduler-admitted retained event.
+pub(crate) struct RetainedOrderedFrameSelection<'a> {
+    pub(crate) required_bindings: &'a HashSet<String>,
+    pub(crate) pending_bindings: &'a HashSet<String>,
+    pub(crate) required_controls: &'a HashSet<String>,
+    pub(crate) pending_controls: &'a HashSet<String>,
+    pub(crate) collection_carries: &'a HashSet<String>,
+}
+pub(crate) struct RetainedOrderedFrameContext {
+    pub(crate) environment: super::ForGroupExecutionEnvironment<ScalarEvaluation>,
+    controls: HashMap<String, Option<String>>,
+    pending_controls: HashSet<String>,
+    pub(crate) collection_snapshots: HashMap<String, CollectionCarrySnapshot>,
+}
+impl RetainedOrderedFrameContext {
+    #[cfg(test)]
+    pub(crate) fn control(&self, owner: &str) -> Option<&Option<String>> {
+        self.controls.get(owner)
+    }
+    pub(crate) fn settle_control(
+        &mut self,
+        owner: &str,
+        branch: Option<String>,
+    ) -> Result<(), super::ForGroupExecutionError> {
+        if !self.pending_controls.remove(owner) {
+            return Err(super::ForGroupExecutionError::InvalidRetainedOperation);
+        }
+        self.controls.insert(owner.into(), branch);
+        Ok(())
+    }
+}
+
+/// Generated cell already owned by its original actual frame; resume through
+/// the ordinary geometry dispatcher without another expansion or publication.
+pub(crate) struct RetainedGeneratedCell {
+    pub(crate) generated: Value,
+    pub(crate) template_id: String,
+    pub(crate) instance_is_visible: bool,
+    pub(crate) loop_id: Option<String>,
+    pub(crate) ancestor_iteration_variables: Vec<Value>,
+    pub(crate) current_iteration_variable: Value,
+    pub(crate) occurrence_path: Vec<crate::evaluation::types::ForGroupGeneratedOccurrenceStep>,
+    pub(crate) text_iteration_binding_id: Option<String>,
+}
+enum RetainedOrderedPayload {
+    Version { index: usize, sequence: usize },
+    Element(RetainedGeneratedCell),
+}
+struct RetainedOrderedEvent {
+    key: String,
+    waits: Vec<crate::evaluation::generated_ordinal_rows::ScopedOrdinalWait>,
+    dependencies: Vec<String>,
+    binding_receipts: HashMap<String, String>,
+    control_receipts: HashMap<String, String>,
+    context: RetainedOrderedFrameContext,
+    geometry_ids: HashMap<String, String>,
+    geometry_binders: HashMap<String, crate::evaluation::types::GeometryInputTarget>,
+    none_binders: HashSet<String>,
+    record_aliases: HashMap<String, String>,
+    geometry_carries: HashMap<crate::evaluation::types::GeometryValueOccurrence, Option<Value>>,
+    geometry_collections:
+        HashMap<String, Option<Arc<crate::evaluation::types::GeometryInputCollectionNode>>>,
+    payload: RetainedOrderedPayload,
+    journal_token: Option<crate::evaluation::schedule_journal::RetainedEventToken>,
+}
+struct RetainedOrderedFrontier {
+    waits: Vec<crate::evaluation::generated_ordinal_rows::ScopedOrdinalWait>,
+    dependencies: HashSet<String>,
+    required_bindings: HashSet<String>,
+    pending_bindings: HashSet<String>,
+    required_controls: HashSet<String>,
+    pending_controls: HashSet<String>,
+    binding_receipts: HashMap<String, String>,
+    control_receipts: HashMap<String, String>,
+    guard_selections: HashMap<String, (String, ScalarEvaluation)>,
+}
 pub(crate) struct ScalarMutationResolver<'a> {
     geometry_requests: super::geometry_builtin_runtime::GeometryMaterializationRequests,
     geometry_collection_generation_by_owner: HashMap<String, usize>,
@@ -81,6 +157,15 @@ pub(crate) struct ScalarMutationResolver<'a> {
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
     active_whole_record_iteration_aliases: HashMap<String, String>,
     active_frame_geometry_ids: HashMap<String, String>,
+    retained_admission_path: Vec<crate::evaluation::types::ForGroupGeneratedOccurrenceStep>,
+    retained_ordered_events: Vec<RetainedOrderedEvent>,
+    retained_binding_values: HashMap<String, ScalarEvaluation>,
+    retained_control_values: HashMap<String, Option<String>>,
+    retained_draining: bool,
+    last_retained_release_revision: usize,
+    loop_execution_sequence: usize,
+    latest_loop_version_sequence: HashMap<String, usize>,
+    retained_context_active: bool,
 }
 
 #[derive(Default)]
@@ -139,6 +224,15 @@ impl<'a> ScalarMutationResolver<'a> {
             collection_carry_snapshots: HashMap::new(),
             active_whole_record_iteration_aliases: HashMap::new(),
             active_frame_geometry_ids: HashMap::new(),
+            retained_admission_path: Vec::new(),
+            retained_ordered_events: Vec::new(),
+            retained_binding_values: HashMap::new(),
+            retained_control_values: HashMap::new(),
+            retained_draining: false,
+            last_retained_release_revision: 0,
+            loop_execution_sequence: 0,
+            latest_loop_version_sequence: HashMap::new(),
+            retained_context_active: false,
         }
     }
     pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {
@@ -982,11 +1076,20 @@ impl<'a> ScalarMutationResolver<'a> {
     pub(crate) fn history(&self) -> Vec<Value> {
         self.history.clone()
     }
-    pub(super) fn record_history(&mut self, entry: Value) {
+    pub(super) fn record_history(&mut self, entry: Value, sequence: usize) {
         let Some(version_id) = entry.get("versionId").and_then(Value::as_str) else {
             self.history.push(entry);
             return;
         };
+        if self
+            .latest_loop_version_sequence
+            .get(version_id)
+            .is_some_and(|previous| *previous > sequence)
+        {
+            return;
+        }
+        self.latest_loop_version_sequence
+            .insert(version_id.to_owned(), sequence);
         if let Some(index) = self.history.iter().position(|current| {
             current.get("versionId").and_then(Value::as_str) == Some(version_id)
         }) {
@@ -1043,6 +1146,43 @@ impl<'a> ScalarMutationResolver<'a> {
     }
     pub(super) fn pop_loop_conditional_results(&mut self) {
         self.loop_conditional_results.pop();
+    }
+    pub(crate) fn retain_ordered_frame(
+        &self,
+        environment: &super::ForGroupExecutionEnvironment<ScalarEvaluation>,
+        selection: RetainedOrderedFrameSelection<'_>,
+    ) -> Result<RetainedOrderedFrameContext, super::ForGroupExecutionError> {
+        use super::ForGroupExecutionError;
+        let mut controls = HashMap::new();
+        for owner in selection.pending_controls {
+            if self.conditional_result(owner).is_some() {
+                return Err(ForGroupExecutionError::InvalidRetainedOperation);
+            }
+        }
+        for owner in selection.required_controls {
+            if selection.pending_controls.contains(owner) {
+                continue;
+            }
+            let value = self
+                .conditional_result(owner)
+                .ok_or_else(|| ForGroupExecutionError::MissingRetainedBinding(owner.clone()))?;
+            controls.insert(owner.clone(), value.clone());
+        }
+        let mut collection_snapshots = HashMap::new();
+        for id in selection.collection_carries {
+            let snapshot = self
+                .collection_carry_snapshots
+                .get(id)
+                .ok_or_else(|| ForGroupExecutionError::MissingRetainedBinding(id.clone()))?;
+            collection_snapshots.insert(id.clone(), snapshot.clone());
+        }
+        Ok(RetainedOrderedFrameContext {
+            environment: environment
+                .retain_frame(selection.required_bindings, selection.pending_bindings)?,
+            controls,
+            pending_controls: selection.pending_controls.clone(),
+            collection_snapshots,
+        })
     }
     pub(super) fn conditional_result(&self, owner_id: &str) -> Option<&Option<String>> {
         self.loop_conditional_results
