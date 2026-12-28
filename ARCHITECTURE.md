@@ -230,6 +230,15 @@ Each section or mark belongs to its panel declaration across cuts, sides
 and Module instances. Public slots and fields use the saved graph's
 document identity. `sewingCompletion.ts` uses the active operand and these
 bindings without evaluating geometry or invoking the exporter.
+`sewingReferencePick.ts` projects the same operand spans and lexical
+bindings into Reference Pick. Texture choices reuse the Group template
+selection and the effective drawable layer projection shared with output
+in Language Core. A native Canvas candidate can correspond
+to multiple cuts or sides. The Host rechecks the selected spelling at
+the same Source slot before editing. An incomplete assembly retains
+its diagnostics and withholds output. Its pre-assembly drawing can be
+used for an editor-only Canvas projection because sewing contributes
+no drawable or runtime dependency.
 
 When a legal lexical rename would capture a reference, the shared Source
 rename planner may qualify either an edited or otherwise unchanged reader
