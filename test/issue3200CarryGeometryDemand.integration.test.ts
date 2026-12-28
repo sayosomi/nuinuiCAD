@@ -2,7 +2,7 @@ import {afterAll,beforeAll,describe,expect,inject,it} from "vitest";
 import {fixtureFromSource,optionsFor,createRustStdioParityClient} from "./evaluationParitySupport";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
 import {buildRecordImport} from "./issue1439Support";
-import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
+import {compileFreshCanonicalText,isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 
 describe("#3200 immutable geometry dependencies at the expansion boundary",()=>{
@@ -35,9 +35,9 @@ describe("#3200 immutable geometry dependencies at the expansion boundary",()=>{
      const f=fixtureFromSource(raw,true,true);elements=f.elements;opts=optionsFor(f);
     }
     const expected=scope==="module"||scope==="saved"?[[23,41],[31,47],[123,41],[131,47]]:[[23,41],[31,47]];
-    for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
-     expect(payload.errors).toEqual([]);
-     expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Result")?[[g.x,g.y]]:[])).toEqual(expected);
+    for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const){
+     expect.soft(payload.errors,engine).toEqual([]);
+     expect.soft(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Result")?[[g.x,g.y]]:[]),engine).toEqual(expected);
     }
    });
  for(const scope of ["root","example"] as const)
@@ -59,5 +59,66 @@ describe("#3200 immutable geometry dependencies at the expansion boundary",()=>{
     if(selected){expect(payload.errors.length).toBeGreaterThan(0);expect(payload.computedGeometry.some(g=>g.name.endsWith("Result"))).toBe(false);}
     else{expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Result")?[[g.x,g.y]]:[])).toEqual([[23,41]]);}
    }
+  });
+
+  for (const scope of ["root","example","module"] as const) for (const after of [0,1,2,0.5]) it(`${scope} final scalar carry selects exactly the final member: ${after}`, async () => {
+    const body = [
+      "const A:point=coordinate(x:23+N,y:41)", "const B:point=coordinate(x:31+N,y:47)",
+      "const C:point[]=[A,B]",
+      "for i in range(min:0,max:0,step:1) carry Index:number=0 {",
+      "const Copy:number=Index", "point Result=from(source:C[Copy])",
+      `next Index=${after}`, "}",
+      "const FinalIndex:number=Index", "point Final=from(source:C[FinalIndex])"
+    ];
+    const raw = (scope==="root"?["nui 1","const N:number=0",...body]
+      :scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]
+      :["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");
+    const f=fixtureFromSource(raw,true,true),opts=optionsFor(f);
+    const offsets=scope==="module"?[0,100]:[0];
+    for (const [engine,payload] of [["TS",evaluateElementsReferencePayload(f.elements,opts)],["Rust",await rust.evaluate(f.elements,opts)]] as const) {
+      const read = (name:string) => payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith(name)?[[g.x,g.y]]:[]);
+      // A failed static Module occurrence is atomically unavailable. Root
+      // and Example retain successfully evaluated earlier generated members.
+      if (scope!=="module"||after===0||after===1) expect.soft(read("Result"),engine).toEqual(offsets.map(n=>[n+23,41]));
+      if (after===0||after===1) {
+        expect.soft(payload.errors,engine).toEqual([]);
+        expect.soft(read("Final"),engine).toEqual(offsets.map(n=>after===0?[n+23,41]:[n+31,47]));
+      } else {
+        expect.soft(payload.errors.length,engine).toBeGreaterThan(0);
+        expect.soft(read("Final"),engine).toEqual([]);
+      }
+    }
+  });
+  it.each([0,1])("calculation-only Module retains actual selected member and leaves unrelated const untouched (%s)",async selected=>{
+    const source=[
+      "nui 1","module T(good:number,bad:number,unused:number){",
+      "const A:point=coordinate(x:good,y:41)","const B:point=coordinate(x:bad,y:47)",
+      "const Unrelated:point=coordinate(x:unused,y:99)","const C:point[]=[A,B]",
+      `for i in range(min:0,max:0,step:1) carry Index:number=${selected} {`,
+      "const Copy:number=Index","point Result=from(source:C[Copy])","next Index=Index","}",
+      "const Out:number=Result[0]#x","export {Out}","}",
+      "instance I=T(good:23,bad:1/0,unused:1/0)","point Reader=coordinate(x:I.Out,y:0)"
+    ].join("\n");
+    const compiled=compileFreshCanonicalText(source,true,true).doc;
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw Error("missing compiled graph");
+    const elements=compiled.document.elements;
+    const id=elements.find(row=>row.name==="I")!.id;
+    const opts={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id])};
+    for (const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const) {
+      const reader=payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Reader");
+      if(selected===0) {
+        expect.soft(payload.errors,engine).toEqual([]);
+        expect.soft(payload.geometryValueErrors??[],engine).toEqual([]);
+        expect.soft(reader,engine).toMatchObject({x:23,y:0});
+      } else {
+        expect.soft(reader,engine).toBeUndefined();
+        expect.soft(payload.errors.length,engine).toBeGreaterThan(0);
+      }
+      // The unrelated authored declaration is not a preparation candidate.
+      const unrelated=compiled.bindingAnalysis!.catalog.bindings.find(b=>b.name==="unused"&&compiled.typedDependencyGraph!.moduleBindingOwnerById!.get(b.id)===id);
+      expect(unrelated).toBeDefined();
+      expect.soft(payload.computedScalarBindingVersions?.some(entry=>entry.bindingId===unrelated!.id)??false,engine).toBe(false);
+    }
   });
 });
