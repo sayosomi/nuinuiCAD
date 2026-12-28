@@ -104,7 +104,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement,type RetainedOrderedFrameSelection,type RetainedOrderedFrameContext } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, createRecordIterationSourceIndex, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, createRecordIterationSourceIndex, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, recordIterationSourceProofIds, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -141,7 +141,7 @@ import {
   type TypedDependencyGraph
 } from "@nuinuicad/nui-language";
 import { computedReferencePathValue, evaluateNumericValue } from "./numericExpressionsRuntime";
-import { resolveDerivedPoint,isPointAnchorInput,pointAnchorForGeometryInputTarget } from "../model/pointAnchorsRuntime";
+import { resolveDerivedPoint,isPointAnchorInput,pointAnchorForGeometryInputTarget,selectedCollectionPointTarget } from "../model/pointAnchorsRuntime";
 
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
@@ -502,7 +502,7 @@ export const evaluateElements = (
       if(publishCompletedFrameErrors)retiredGeometryValueErrors.push(...retired.reverse());
     }
   };
-  const activeIterationRecordValues = new Map<string, string>();
+  const activeIterationRecordValues = new Map<string, import("../scalars/declarationEvaluator").ScalarProgramCollectionSnapshot>();
   // Validate every compiled frame structurally before any member or loop
   // body is evaluated. Invalid or foreign authorities cannot be hidden by
   // unused bindings, empty arrays, disabled branches, or the evaluation limit.
@@ -535,7 +535,7 @@ export const evaluateElements = (
       const required=!!authority||!!receipt||!!derived||!!(element.iterationSourceValueId&&nominal?.kind==="record"&&nominal.identity&&(sourceIndex.duplicate||sourceIndex.requiresFrame(element.iterationSourceValueId,nominal.identity)));
       if(!required)continue;
       requiredRecordFrameOwners.add(element.id);
-      if(derived&&authority&&receipt&&!sourceIndex.duplicate&&!invalidRecordFrameOwners.has(element.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(element.id,element.iterationSource!,derived,resolveMemberSources(derived.memberValueIds)))&&JSON.stringify(derived)===JSON.stringify(receipt)){
+      if(derived&&authority&&receipt&&!sourceIndex.duplicate&&!invalidRecordFrameOwners.has(element.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(element.id,element.iterationSource!,derived,resolveMemberSources(recordIterationSourceProofIds(derived))))&&JSON.stringify(derived)===JSON.stringify(receipt)){
         validatedRecordFrames.set(element.id,derived);
       }else invalidRecordFrameOwners.add(element.id);
     }
@@ -562,8 +562,7 @@ export const evaluateElements = (
     generatedReadAvailability,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
     resolveIterationRecord: (aliasValueId: string) => {
-      const memberValueId = activeIterationRecordValues.get(aliasValueId);
-      return memberValueId === undefined ? undefined : { valueId: memberValueId, localBindings: new Map<BindingId, ScalarEvaluation>() };
+      return activeIterationRecordValues.get(aliasValueId);
     },
     resolveIterationGeometryProperty: (
       reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
@@ -1743,12 +1742,19 @@ export const evaluateElements = (
         const mapped = selected.kind === "geometryValueMap"
           ? collectionResolvers.materializeGeometryValueMap(selected)
           : materialize(selected, parameterKey);
-        return mapped;
+        const projected=mapped&&selectedCollectionPointTarget(mapped,target);
+        if(mapped&&!projected)invalid(target,"evaluation-geometry-property-unavailable");
+        return projected;
       }
       // Explicit members can also be lazy; only the selected operand belongs
       // to an indexed consumer, never the rest of the collection.
       const selected = target.members[index];
-      if (selected) return materialize(selected, parameterKey);
+      if (selected) {
+        const mapped=materialize(selected,parameterKey);
+        const projected=mapped&&selectedCollectionPointTarget(mapped,target);
+        if(mapped&&!projected)invalid(target,"evaluation-geometry-property-unavailable");
+        return projected;
+      }
       invalid(target, "evaluation-collection-index-invalid");
       return null;
     };
@@ -3510,6 +3516,7 @@ export const evaluateElements = (
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
       let actualRecordFrame:RecordIterationFrameReceipt|null=null;
+      let selectedRecordSnapshot:import("../scalars/declarationEvaluator").ScalarProgramCollectionSnapshot|undefined;
       let readOptionalRecordFields: ((index: number) => ReadonlyMap<BindingId, ScalarEvaluation>) | undefined;
       let iterationGeometryMembersForLoop: readonly (Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "geometryValueMap" }> | undefined)[] | undefined;
       let optionalGeometryMembersForLoop: import("@nuinuicad/nui-language").OptionalGeometryIterationSource | undefined;
@@ -3528,7 +3535,13 @@ export const evaluateElements = (
         const optionalGeometry = options.optionalGeometryIterationSources?.get(forGroupElement.iterationSourceValueId);
         const preparedOptional = iterationType.kind === "optional" && optionalGeometry?.geometryType === iterationType.valueType.kind
           ? optionalGeometry : undefined;
-        const length = preparedOptional?.members.length ?? scalarBindingResolver?.resolveCollectionLength?.(forGroupElement.iterationSourceValueId, sourceOrder) ??
+        const frameOwnerId=(sourceElement??forGroupElement).id;
+        const validatedFrame=validatedRecordFrames.get(frameOwnerId);
+        const selectedSource=validatedFrame?.selectedLeaves;
+        if(selectedSource)selectedRecordSnapshot=scalarBindingResolver?.selectRecordIterationSource?.(forGroupElement.iterationSourceValueId,sourceOrder);
+        const selectedLeaf=selectedSource?.find(leaf=>leaf.literalValueId===selectedRecordSnapshot?.valueId);
+        const length = selectedSource ? selectedLeaf?.memberValueIds.length :
+          preparedOptional?.members.length ?? scalarBindingResolver?.resolveCollectionLength?.(forGroupElement.iterationSourceValueId, sourceOrder) ??
           scalarBindingResolver?.resolveGeometryCollectionLength?.(forGroupElement.iterationSourceValueId, sourceOrder);
         if (length === undefined || length < 0 || !Number.isInteger(length) ||
           (forGroupElement.iterationElementType && !scalarBindingResolver?.resolveCollectionIndex)) {
@@ -3575,11 +3588,14 @@ export const evaluateElements = (
         const recordCollection = moduleRecordValueId
           ? collections?.find(candidate => candidate.valueId === moduleRecordValueId)
           : collection;
-        const frameOwnerId=(sourceElement??forGroupElement).id;
         const requiresCanonicalFrame=requiredRecordFrameOwners.has(frameOwnerId)||!!forGroupElement.recordIterationFrame;
         if(requiresCanonicalFrame){
           const derived=validatedRecordFrames.get(frameOwnerId);
-          if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId)&&derived&&derived.memberValueIds.length===length)actualRecordFrame=derived;
+          if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId)&&derived){
+            if(derived.selectedLeaves&&selectedLeaf&&selectedLeaf.memberValueIds.length===length)
+              actualRecordFrame={...derived,...selectedLeaf};
+            else if(!derived.selectedLeaves&&derived.memberValueIds.length===length)actualRecordFrame=derived;
+          }
           if(!actualRecordFrame){
             if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId))errors.push(geometryError(element,"Record反復の参照元を確認できません。"));
             recordScopedGeneratedLoop(element,sourceElement??element,ancestorElementIdMap,"failed",ancestorOccurrencePath);
@@ -3600,6 +3616,9 @@ export const evaluateElements = (
               }, optionalType, sourceOrder) : undefined);
             return [field.bindingId, result ?? unavailableScalarBinding()];
           }));
+        } else if(actualRecordFrame?.selectedLeaves&&recordProjection&&resolveCollectionRecordField){
+          iterationRecordFieldOverrides=actualRecordFrame.memberValueIds.map((member,index)=>new Map(recordProjection.fields.map(field=>[
+            field.bindingId,resolveMember(index,field.bindingId,()=>resolveCollectionRecordField(member,0,field,sourceOrder,selectedRecordSnapshot))] as const)));
         } else if ((!requiresCanonicalFrame||actualRecordFrame)&&recordCollection?.kind === "literal" && resolveCollectionRecordField) {
           const recordMembers = iterationValues.map((index) => {
             const member = recordCollection.members[index];
@@ -3851,7 +3870,10 @@ export const evaluateElements = (
         if (!wholeRecordAliasId) return;
         activeIterationRecordValues.delete(wholeRecordAliasId);
         const member = wholeRecordMembers?.[ordinal];
-        if (member !== undefined) activeIterationRecordValues.set(wholeRecordAliasId, member);
+        if (member !== undefined) activeIterationRecordValues.set(wholeRecordAliasId,{
+          valueId:member,localBindings:selectedRecordSnapshot?.localBindings??new Map(),
+          collectionCarrySnapshots:selectedRecordSnapshot?.collectionCarrySnapshots
+        });
       };
       const withIterationRecord = <T>(run: () => T): T => {
         try { return run(); }
@@ -3963,7 +3985,9 @@ export const evaluateElements = (
         if (!selected || selected.kind === "collectionIndex" || selected.kind === "collectionValue") return undefined;
         // Capture the compiler-resolved member identity before installing next.
         // Keep geometry lazy: do not evaluate an unrequested member or branch.
-        return captureGeometryCollectionTarget(selected, nodes, lookupBinding, new Set([...seen, key]));
+        const captured=captureGeometryCollectionTarget(selected,nodes,lookupBinding,new Set([...seen,key]));
+        const projected=captured&&selectedCollectionPointTarget(captured,indexed);
+        return projected&&projected.kind!=="collectionIndex"&&projected.kind!=="collectionValue"?projected:undefined;
       };
       const captureGeometryCollectionNode = (
         node: import("../types/geometry").GeometryInputCollectionNode,

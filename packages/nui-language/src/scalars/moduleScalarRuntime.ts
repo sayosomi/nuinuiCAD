@@ -1,3 +1,4 @@
+import {projectSelectedRecordIterationSource,type RecordIterationAuthoredArray} from "./selectedRecordIterationSource";
 import { directGeometryParameterForExport } from "../dsl/moduleDirectParameterExport";
 import { recordFieldCollectionIdentityFor } from "./recordFieldCollectionIdentity";
 import { mapCollectionSelection, MAX_COLLECTION_SELECTION_CANDIDATES } from "./typedExpressionAst";
@@ -33,7 +34,7 @@ import type {
   ModuleGeometrySourceTarget,
   ModuleSemanticAnalysis
 } from "../dsl/moduleSemanticTypes";
-import { rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
+import { collectionIndexPointSelector, rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
 import { captureGeometryCarryProgram } from "../dsl/geometryCarryProgramCapture";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -8386,7 +8387,7 @@ export const compileModuleScalarRuntime = ({
         resolvedGeometryBuiltinForRoot,
         (valueId) => collectionValueIdFor(valueId, null),
         (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
-        undefined,
+        target => recordParameterCollectionForTargetContext(target,null),
         rootInputForStatement(statementIndex),
         undefined, undefined, undefined,
         optionalIterationOwnerId ? {
@@ -8674,6 +8675,8 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (source.kind !== "collectionIndex" || !("target" in source)) return source;
+    const selector=collectionIndexPointSelector(source.target);
+    if(!selector)return null;
     const currentPath = source.currentPath ?? [];
     const context = contextsByKey.get(pathKey(currentPath));
     const loweredIndex = context
@@ -8710,6 +8713,7 @@ export const compileModuleScalarRuntime = ({
     if (source.value && !value) return null;
     return {
       kind: "collectionIndex",
+      ...selector,
       collectionValueId: collectionValueIdFor(source.target.collectionValueId, context ?? null),
       collectionLength: source.target.collectionLength ?? (source.value || members.length === 0 ? null : members.length),
       targetSourceOrder: geometryCollectionInputOrder(value, context?.path ?? [], source.target.targetSourceOrder),
@@ -10659,6 +10663,17 @@ export const compileModuleScalarRuntime = ({
   const moduleRecordIterationAuthority: ModuleRecordIterationAuthority[] = [];
   const usedRequiredModuleRecordCallers = new Set<string>();
   const materializedForGroupCollectionSourcesByElementId = new Map<ElementId, MaterializedForGroupCollectionSource>();
+  const recordIterationDeclarations = new Map<string,RecordIterationAuthoredArray>();
+  const addRecordIterationDeclarations=(context:InstanceContext|null)=>{
+    const namespace=context?sourceNamespaceForContext(context):sourceNamespace;
+    for(const source of namespace?.geometryArraySemanticAnalysis?.genericValues??[]){
+      if(source.ownerModuleDefinitionStatementIndex!==(context?.definition.statementIndex??null))continue;
+      const valueId=collectionValueIdFor(source.statementId,context);
+      recordIterationDeclarations.set(valueId,{valueId,source,path:context?.path??[],records:namespace?.recordSemanticAnalysis});
+    }
+  };
+  addRecordIterationDeclarations(null);
+  for(const context of contextsByKey.values())addRecordIterationDeclarations(context);
   for (const entry of moduleMaterialization.executionStatements) {
     if (entry.type !== "forGroup" || entry.runtimeIdentity?.kind !== "moduleBody") continue;
     const context = contextsByKey.get(pathKey(entry.runtimeInstancePath ?? entry.instancePath));
@@ -10708,7 +10723,9 @@ export const compileModuleScalarRuntime = ({
       const binder=recordIterationBinderValueIdFor(iteration.id);
       const graph=scalarProgram.collectionValues??[];
       if (graph.some(value=>value.kind==="alias"&&value.targetValueId===binder||value.kind==="recordField"&&value.sourceValueId===binder)) {
-        const selectedSource=recordCollectionSourceFor(sourceValueId,context);
+        const selectedProjection=!optional?projectSelectedRecordIterationSource(graph,recordIterationDeclarations,iterationSourceValueId,nominalId):null;
+        if(selectedProjection){scalarProgram.collectionValues=selectedProjection;canonicalFrameInstalled=true;}
+        const selectedSource=canonicalFrameInstalled?null:recordCollectionSourceFor(sourceValueId,context);
         const sourceAnalysis=selectedSource?.context?sourceNamespaceForContext(selectedSource.context)?.recordSemanticAnalysis:sourceNamespace?.recordSemanticAnalysis;
         if(selectedSource?.sourceValueId&&selectedSource.value.kind==="literal"){
           const members=recordIterationLiteralMembers(selectedSource.sourceValueId,selectedSource.value,sourceAnalysis,nominalId,optional);

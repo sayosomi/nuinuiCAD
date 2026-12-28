@@ -283,6 +283,15 @@ pub(crate) trait ScalarDocumentBindingResolver {
         None
     }
 
+    fn select_record_iteration_source(
+        &self,
+        _id: &str,
+        _state: &EvaluationState,
+        _bindings: &HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<super::mutation::CollectionCarrySnapshot> {
+        None
+    }
+
     fn resolve_generic_record_fields(
         &self,
         _owner: &str,
