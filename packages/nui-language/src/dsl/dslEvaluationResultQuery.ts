@@ -21,7 +21,7 @@ import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleG
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
-import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
+import type { CadElement, GeometryInputTarget, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
   sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
@@ -4991,10 +4991,16 @@ export type OutputNumericInspectionSelector = ScalarInspectionAddress & {
 };
 const authoredOutputInspection = Symbol("authored output inspection");
 const generatedOutputInspection = Symbol("actual generated output inspection");
+type OutputMaterializedSourceProof = Readonly<{
+  sourceKey: string; geometryType: "line" | "path";
+  allowedKinds: readonly RuntimeDrawablePublicationKind[]; chain: readonly string[];
+  reference: ModuleGeometryReferenceSemantic;
+}> & ({ readonly kind: "geometryValue"; readonly occurrence: GeometryValueOccurrence } |
+  { readonly kind: "drawable"; readonly elementId: string; readonly elementType: CadElement["type"]; readonly name: string });
 type OutputGeneratedPropertyProof = { node: TypedScalarGeometryPropertyReferenceNode; index: TypedScalarExpression;
-  brackets: DslSpan; template: CadElement; loop: CadElement; property: string; endpoint?: OutputEndpointProof; computedKind: RuntimeDrawablePublicationKind };
+  brackets: DslSpan; template: CadElement; loop: CadElement; property: string; endpoint?: OutputEndpointProof; computedKind?: RuntimeDrawablePublicationKind; materializedSource?: OutputMaterializedSourceProof };
 export type OutputGeneratedPropertyObservation = { node: TypedScalarGeometryPropertyReferenceNode; index: TypedScalarExpression;
-  templateId: string; loopId: string; generatedId: string; ordinal: number; value: number; property: string; pointKey?: "start" | "end" };
+  templateId: string; loopId: string; generatedId: string; ordinal: number; value: number; property: string; pointKey?: "start" | "end"; sourceKey?: string; sourceKind?: RuntimeDrawablePublicationKind };
 type GeneratedOutputInspectionReceipt = { target:DslOutputNumericEvaluationResultTarget;
   result:ScalarInspectionResult<OutputNumericInspectionSelector>; observationFor:(node:TypedScalarExpression)=>OutputGeneratedPropertyObservation|undefined };
 type OutputNumericBinding = NonNullable<ReturnType<typeof currentOutputNumericSlot>>["binding"];
@@ -5081,8 +5087,137 @@ const generatedOutputPropertyFamilies: Partial<Record<CadElement["type"],{
   polyline:{category:"line",construction:"polyline",endpoint:true,properties:generatedOutputPathProperties},
   joinedPath:{category:"line",construction:"join",endpoint:true,properties:generatedOutputPathProperties},
   offsetLine:{category:"line",construction:"offset",endpoint:true,properties:generatedOutputPathProperties},
+  materializedPath:{category:"path",construction:"from",endpoint:true,properties:generatedOutputPathProperties},
   text:{category:"text",construction:"label",properties:["fontSize"]}
 };
+
+/** A materialized path's interface alone does not establish its concrete
+ * runtime kind. Prove the authored outer Source operand and its exact
+ * compiler-lowered terminal, without invoking any other Source command. */
+const proveGeneratedMaterializedSource = (compiled:CompiledDslDocument, template:CadElement, index:number,
+  statement:Extract<DslStatement,{kind:"element"}>, executionPosition:number, spend:(units:number)=>boolean):OutputMaterializedSourceProof|null => {
+  const namespace=compiled.sourceLexicalNamespace,map=compiled.statementMap,analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  if(!namespace||!map||!analysis||template.type!=="materializedPath"||statement.exported||statement.extractPart||statement.opensBlock||
+      !spend(statement.attrs.length))return null;
+  const attrs=statement.attrs.filter(attr=>attr.key==="source"),attr=attrs[0],valueSpan=statement.payloadSpans.source;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if(attrs.length!==1||!attr||typeof attr.value!=="string"||!valueSpan||!logical||logical.range.sourceRevision!==map.sourceRevision||
+      attr.valueStart!==valueSpan.start||attr.valueEnd!==valueSpan.end||!spend(valueSpan.end-valueSpan.start)||
+      logical.logicalText.slice(valueSpan.start,valueSpan.end)!==attr.value)return null;
+  const projected=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,valueSpan),physical=projected?.segments[0];
+  if(!physical||projected?.segments.length!==1||projected.sourceRevision!==map.sourceRevision||
+      compiled.spans.sourceMap.source.slice(physical.from,physical.to)!==attr.value||
+      [attr.physicalSpan,statement.payloadPhysicalSpans?.source].some(span=>span?.sourceRevision!==map.sourceRevision||
+        span.segments.length!==1||span.segments[0]!.from!==physical.from||span.segments[0]!.to!==physical.to))return null;
+  const sites=analysis.rootGeometryReferencesByStatementId.get(template.id);
+  if(!sites||!spend(sites.length))return null;
+  const sourceSites=sites.filter(site=>site.parameterKey==="source"&&!site.runtimeOnly),site=sourceSites[0],reference=site?.reference;
+  if(sourceSites.length!==1||!site||!reference||!sameSpan(site.span,valueSpan))return null;
+  const authoredTarget=compiled.geometryInputTargetsByElementId?.get(template.id)?.get("source");
+  // This is exactly the existing evaluation-options merge precedence, but
+  // for the one current selected slot rather than a second document map.
+  const runtimeTarget=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(template.id)?.get("source")??authoredTarget;
+  if(!authoredTarget||typeof authoredTarget!=="object"||!("kind" in authoredTarget)||!runtimeTarget||typeof runtimeTarget!=="object"||!("kind" in runtimeTarget)||
+      !("sourceText" in authoredTarget)||authoredTarget.sourceText!==attr.value||
+      ("sourceText" in runtimeTarget&&runtimeTarget.sourceText!==undefined&&runtimeTarget.sourceText!==attr.value))return null;
+  const chain:string[]=[];
+  const edges=compiled.typedDependencyGraph?.directByEndpointId.get(`element:${template.id}`);
+  if(!edges||!spend(edges.length))return null;
+  const requiredEdges=edges.filter(edge=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&
+    edge.from.kind==="element"&&edge.from.id===template.id&&edge.from.statementIndex===index);
+  const sameLowered=(lowered:GeometryInputTarget, target:ModuleGeometrySourceTarget):boolean => {
+    if(target.kind==="geometryValue")return lowered.kind==="geometryValue"&&lowered.geometryType===target.declaredInterfaceType&&
+      lowered.pointKey===undefined&&!lowered.stagePath?.length&&!!lowered.occurrence&&Array.isArray(lowered.occurrence.instancePath)&&ordinaryValueOccurrence(lowered.occurrence)&&
+      lowered.occurrence.sourceStatementId===target.statementId;
+    return target.kind==="sourceGeometry"&&lowered.kind==="drawable"&&lowered.elementId===target.statementId&&
+      lowered.geometryType===(target.interfaceType??target.geometryKind)&&lowered.pointKey===undefined&&
+      lowered.stagePath?.length===1&&lowered.stagePath[0]==="final";
+  };
+  let currentReference=reference, useIndex=index, span=valueSpan, text=attr.value;
+  let expectedTarget=reference.target;
+  if(!expectedTarget||!sameLowered(authoredTarget,expectedTarget))return null;
+  while(spend(1)){
+    const target=currentReference.target;
+    if(!target||target!==expectedTarget||(target.kind!=="geometryValue"&&target.kind!=="sourceGeometry")||
+        target.pointKey!==undefined||target.identity!==undefined||target.statementIndex>=useIndex||
+        currentReference.source!==text||currentReference.resolution!=="resolved"||currentReference.coordinate!==null||
+        currentReference.role!=="lineReference"||currentReference.expectedGeometryKind!=="line"||!currentReference.nameSpan||
+        !sameSpan(currentReference.span,span)||!sameSpan(currentReference.nameSpan,span)||!spend(text.length))return null;
+    const path=readDslReferencePath(text);
+    if(path.kind!=="valid"||path.end!==text.length||path.path.moduleBody)return null;
+    const found=resolveSourceLexicalPath(namespace,useIndex,path.path,{authoredRolePath:true,spendWork:spend});
+    const sourceStatement=compiled.statements[target.statementIndex],sourceMapInfo=map.statements[target.statementIndex];
+    if(found.kind!=="resolved"||found.declaration.statement!==sourceStatement||found.declaration.statementIndex!==target.statementIndex||
+      found.declaration.statementId!==target.statementId||map.statementIdByStatementIndex?.get(target.statementIndex)!==target.statementId||
+      map.statementIndexByStatementId?.get(target.statementId)!==target.statementIndex||sourceStatement?.sourceRevision!==map.sourceRevision||
+      sourceMapInfo?.sourceRevision!==map.sourceRevision||map.statementRangeById.get(target.statementId)!==sourceMapInfo||
+      namespace.scopeIndex.scopeOfStatement.get(target.statementIndex)!==found.declaration.scopeId||
+      staticSourceOwnerForScope(namespace,found.declaration.scopeId,spend)?.boundary.kind!=="root")return null;
+    chain.push(target.statementId);
+    if(target.kind==="sourceGeometry"){
+      if(found.declaration.kind!=="geometry"||sourceStatement.kind!=="element"||sourceStatement.exported||sourceStatement.extractPart||sourceStatement.opensBlock||
+        target.geometryKind!=="line"||target.stagePath?.length!==1||target.stagePath[0]!=="final"||currentReference.valueType||
+        (target.interfaceType!==undefined&&target.interfaceType!=="line"&&target.interfaceType!=="path")||
+        sourceStatement.category!==target.category)return null;
+      const source=compiled.sourceElementsByStatementIndex.get(target.statementIndex),family=source&&generatedOutputPropertyFamilies[source.type];
+      if(!source||!family?.endpoint||family.category!==sourceStatement.category||family.construction!==sourceStatement.construction||
+        constructionFor(sourceStatement.category,sourceStatement.construction)?.elementType!==source.type||
+        source.parentGroupId!=null||source.id!==target.statementId||source.name!==sourceStatement.name||
+        map.elementIdByStatementIndex.get(target.statementIndex)!==source.id||map.byElementId.get(source.id)!==sourceMapInfo||
+        !sameLowered(runtimeTarget,target))return null;
+      const positions=compiled.scalarExecutionPositionByRuntimeElementId;
+      const position=positions?positions.get(source.id):compiled.bindingVersions?.requiresExecutionOrdering?undefined:target.statementIndex;
+      if(position===undefined||!Number.isSafeInteger(position)||position<0||position>=executionPosition||
+        !requiredEdges.some(edge=>edge.to.kind==="geometry-stage"&&edge.to.ownerId===source.id&&
+          edge.to.id===transformationStageKey(source.id,undefined,["final"])&&edge.to.stagePath.length===1&&edge.to.stagePath[0]==="final"&&
+          edge.to.statementIndex===target.statementIndex))return null;
+      const published=runtimeElementPublicationContract(source.type);
+      if(published.kind!=="drawable")return null;
+      return Object.freeze({kind:"drawable",sourceKey:`drawable:${source.id}`,elementId:source.id,elementType:source.type,
+        name:source.name,geometryType:(target.interfaceType??target.geometryKind) as "line"|"path",allowedKinds:published.allowedKinds,
+        chain:Object.freeze(chain),reference});
+    }
+    const kind=target.declaredInterfaceType;
+    if((kind!=="line"&&kind!=="path")||target.ownerModuleDefinitionStatementId!==null||target.ownerModuleDefinitionStatementIndex!==null||
+      target.directRequiredRecordPathAlias||target.stagePath?.length||currentReference.valueType?.kind!==kind||
+      found.declaration.kind!=="typedDeclaration"||sourceStatement.kind!=="typedDeclaration"||sourceStatement.exported||sourceStatement.bindingKind!=="const"||sourceStatement.valueType?.kind!==kind)return null;
+    const value=analysis.geometryValuesByStatementId.get(target.statementId),initializer=sourceStatement.payloadSpans.initializer;
+    const sourceLogical=compiled.spans.logicalStatementByRangeFrom.get(sourceStatement.documentRange.from);
+    if(!initializer||!sourceLogical||sourceLogical.range.sourceRevision!==map.sourceRevision||
+      !spend(initializer.end-initializer.start)||sourceLogical.logicalText.slice(initializer.start,initializer.end)!==sourceStatement.initializer||
+      !value||analysis.geometryValuesByStatementIndex.get(target.statementIndex)!==value||value.statementId!==target.statementId||
+      value.statementIndex!==target.statementIndex||value.name!==sourceStatement.name||value.declaredValueType?.kind!==kind||value.declaredInterfaceType!==kind||
+      value.ownerModuleDefinitionStatementId!==null||value.ownerModuleDefinitionStatementIndex!==null||value.exported||isInlineGeometryOperand(value)||
+      value.directRequiredRecordPathAlias||value.backingTarget!==target.backingTarget)return null;
+    if(value.backingTarget){
+      const alias=value.initializer;
+      if(!alias||alias.target!==value.backingTarget||value.construction||value.valueExpression||!sourceStatement.initializer)return null;
+      expectedTarget=value.backingTarget;currentReference=alias;useIndex=target.statementIndex;span=initializer;text=sourceStatement.initializer;
+      continue;
+    }
+    if(value.initializer||(!value.construction&&value.valueExpression?.kind!=="if")||
+      (value.construction&&!sameSpan(value.construction.span,initializer))||
+      (value.valueExpression&&(!sameSpan(value.valueExpression.span,initializer)||
+        value.valueExpression.kind!=="if"&&value.valueExpression.kind!=="construction"))||
+      !sameLowered(runtimeTarget,target))return null;
+    const occurrence=Object.freeze({sourceStatementId:target.statementId,instancePath:Object.freeze([] as string[])});
+    const key=geometryValueOccurrenceKey(occurrence),position=compiled.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(key);
+    // The graph's immutable-value rank is a different coordinate from
+    // scalar/element execution order (e.g. join/offset depend on drawables).
+    if(position===undefined||!Number.isSafeInteger(position)||position<0||
+      !requiredEdges.some(edge=>edge.to.kind==="geometry-value"&&edge.to.id===key&&edge.to.statementIndex===target.statementIndex))return null;
+    const publication=runtimeElementPublicationContract(kind==="line"?"materializedLine":"materializedPath");
+    if(publication.kind!=="drawable")return null;
+    return Object.freeze({kind:"geometryValue",sourceKey:`value:${key}`,occurrence,geometryType:kind,allowedKinds:publication.allowedKinds,
+      chain:Object.freeze(chain),reference});
+  }
+  return null;
+};
+
+const sameMaterializedSourceProof=(a:OutputMaterializedSourceProof|undefined,b:OutputMaterializedSourceProof|undefined):boolean=>
+  a===undefined||b===undefined?a===b:a.kind===b.kind&&a.sourceKey===b.sourceKey&&a.geometryType===b.geometryType&&a.reference===b.reference&&
+    a.allowedKinds===b.allowedKinds&&a.chain.length===b.chain.length&&a.chain.every((id,index)=>id===b.chain[index])&&
+    (a.kind!=="drawable"||b.kind==="drawable"&&a.elementId===b.elementId&&a.elementType===b.elementType&&a.name===b.name);
 
 /** The compiler already resolved this exact output slot's template. Prove
  * its direct authored owner and named outer scope using bounded known maps,
@@ -5158,8 +5293,10 @@ const outputGeneratedPropertyProof = (compiled: CompiledDslDocument, useIndex:nu
       constructionFor(statement.category,statement.construction)?.elementType!==template.type||
       (pointKey===undefined?!family.properties.includes(property):!endpointEligible)||!catalogProperty||
       !numericGeometryPropertySupportedByStaticTarget(numericGeometryStaticTargetForElement(template),catalogProperty)||
-      publication.kind!=="drawable"||publication.allowedKinds.length!==1)return null;
-    const computedKind=publication.allowedKinds[0]!;
+      publication.kind!=="drawable"||template.type!=="materializedPath"&&publication.allowedKinds.length!==1)return null;
+    const materializedSource=template.type==="materializedPath"?proveGeneratedMaterializedSource(compiled,template,index,statement,executionPosition,spend):undefined;
+    if(template.type==="materializedPath"&&!materializedSource)return null;
+    const computedKind=materializedSource?undefined:publication.allowedKinds[0]!;
     const scopeId=namespace.scopeIndex.scopeOfStatement.get(index),scope=scopeId&&namespace.scopeIndex.scopes.get(scopeId),outer=scope&&scope.parentId;
     if(!scope||scope.kind!=="forGroup"||scope.openingStatementIndex!==loopIndex||scope.entryStatementIndex>index||scope.exitStatementIndex<=index||scope.exitStatementIndex>useIndex||
       !outer||namespace.scopeIndex.scopeOfStatement.get(loopIndex)!==outer||staticSourceOwnerForScope(namespace,outer,spend)?.boundary.kind!=="root")return null;
@@ -5193,7 +5330,7 @@ const outputGeneratedPropertyProof = (compiled: CompiledDslDocument, useIndex:nu
         sourceNamespaceScopeIdForDeclaration(resolved.lookup.declaration)!==outer)return null;
     }else if(outer!==namespace.scopeIndex.rootScopeId)return null;
     if(!proveIndex(indexNode))return null;
-    return {node,index:indexNode,brackets:{start:node.elementNameSpan.end+before.indexOf("["),end:indexNode.span.end+after.indexOf("]")+1},template,loop,property,endpoint,computedKind};
+    return {node,index:indexNode,brackets:{start:node.elementNameSpan.end+before.indexOf("["),end:indexNode.span.end+after.indexOf("]")+1},template,loop,property,endpoint,computedKind,...(materializedSource?{materializedSource}:{})};
   };
   const memo=(node:TypedScalarExpression)=>{if(!proofs.has(node))proofs.set(node,prove(node));return proofs.get(node)??undefined;};
   const collection:CollectionInspectionProof=Object.assign(()=>false,{
@@ -5254,7 +5391,7 @@ export const currentOutputNumericInspection = (compiled: CompiledDslDocument,tar
   const checked:OutputGeneratedPropertyProof[]=[];
   for(const expected of proof.generated){
     const actual=generated.prove(expected.node);
-    if(!actual||actual.index!==expected.index||actual.template!==expected.template||actual.loop!==expected.loop||actual.property!==expected.property||actual.computedKind!==expected.computedKind||!sameSpan(actual.brackets,expected.brackets)||
+    if(!actual||actual.index!==expected.index||actual.template!==expected.template||actual.loop!==expected.loop||actual.property!==expected.property||actual.computedKind!==expected.computedKind||!sameMaterializedSourceProof(actual.materializedSource,expected.materializedSource)||!sameSpan(actual.brackets,expected.brackets)||
       actual.endpoint?.pointKey!==expected.endpoint?.pointKey||actual.endpoint?.axis!==expected.endpoint?.axis||
       (actual.endpoint&&expected.endpoint&&(!sameSpan(actual.endpoint.endpointSpan,expected.endpoint.endpointSpan)||
         !sameSpan(actual.endpoint.axisSpan,expected.endpoint.axisSpan))))return null;
@@ -6131,6 +6268,8 @@ export const readDslScalarInspectionRows = (
       const observed=generatedReceipt?.observationFor(node),indexRow=result.nodes[rawCursor];
       if(!observed||observed.node!==node||observed.index!==generated.index||observed.templateId!==generated.template.id||observed.loopId!==generated.loop.id||
         observed.property!==generated.property||observed.pointKey!==generated.endpoint?.pointKey||
+        observed.sourceKey!==generated.materializedSource?.sourceKey||
+        (generated.materializedSource?!observed.sourceKind||!generated.materializedSource.allowedKinds.includes(observed.sourceKind):observed.sourceKind!==undefined)||
         !Number.isSafeInteger(observed.ordinal)||observed.ordinal<0||!observed.generatedId||captured.value.kind!=="number"||!Object.is(captured.value.value,observed.value)||
         indexRow?.value.kind!=="number"||!Object.is(indexRow.value.value,observed.ordinal))return null;
     }

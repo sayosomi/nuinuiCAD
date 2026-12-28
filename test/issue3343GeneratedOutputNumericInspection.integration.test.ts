@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { expect, inject, it, vi } from "vitest";
-import { queryDslOutputNumericEvaluationResult, readDslScalarInspectionRows } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, queryDslOutputNumericEvaluationResult, readDslScalarInspectionRows } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -374,11 +374,11 @@ it("#3343 next refuses undefined direction, invalid/poison/empty and unreachable
   }finally{await rust.dispose();}
 });
 
-it("#3343 does not admit variable-kind materialized path even if ordinary output succeeds",async()=>{
+it("#3343 does not admit unproved variable-kind dynamic materialized path even if ordinary output succeeds",async()=>{
   const rust=nativeClient();
   try{
     for(const [expression,body,prefix,value] of [
-      ["A[1]#length + 500","path A=from(source:X)",["const X:path=polyline(points:[(0,0),(10,0),(10,3)])"],513]
+      ["A[1]#length + 500","path A=from(source:Items[i])",["const X:path=segment(start:(0,0),end:(10,0))","const Y:path=polyline(points:[(0,0),(10,0),(10,3)])","const Items:path[]=[X,Y]"],513]
     ] as const){
       const lines=fixture(expression,body,undefined,[...prefix]),doc=compile(lines),line=lines.findIndex(x=>x.startsWith("layout L"));
       expect(queryDslOutputNumericEvaluationResult(doc,locate(lines,"+",line))).toBeNull();
@@ -579,6 +579,208 @@ it("#3343 compound uses all existing output numeric slots with exactly one actua
       const plan=output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation});
       expect(plan.placements[0]).toMatchObject({scale:8,at:{x:8,y:9},angleDeg:270});expect(plan.marginMm).toBe(8);
       expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.printOutputs[0]!,evaluation}).print?.overlapMm).toBe(8);
+    }
+  }finally{await rust.dispose();}
+});
+
+const materializedConstructors=[
+  ["line","line","segment(start:(1,2),end:(7,10))",[],[10,53.13010235415595,233.13010235415595,1,2,7,10]],
+  ["arcLine","arc","arc(center:(1,2),radius:7,start:0,end:90)",[],[7*Math.PI/2,90,0,8,2,1,9]],
+  ["bezierCurve","curve","bezier(start:(1,2),end:(7,10),startAngle:0,startLength:2,endAngle:180,endLength:3)",[],[11.413614595033724,0,0,1,2,7,10]],
+  ["polyline","line","polyline(points:[(1,2),(7,2),(7,10)],closed:false)",[],[14,0,270,1,2,7,10]],
+  ["joinedPath","line","join(paths:[U,V],closed:false)",["line U=segment(start:(0,0),end:(10,0))","line V=segment(start:(10,0),end:(10,3))"],[13,0,270,0,0,10,3]],
+  ["offsetLine","line","offset(sources:[U],distance:3,side:@left,closed:false)",["line U=segment(start:(0,0),end:(10,0))"],[10,0,180,0,3,10,3]]
+] as const;
+const materializedProperties=["length","startAngleDeg","endAngleDeg","start#x","start#y","end#x","end#y"] as const;
+
+it.each(materializedConstructors)("#3343 materialized static %s: both authored source forms and all seven properties", async(kind,category,construction,prefix,values)=>{
+  const rust=nativeClient();
+  try{
+    for(const form of ["const","drawable"] as const)for(const [i,property] of materializedProperties.entries()){
+      const ref=`A[1]#${property}`,lines=fixture(ref+" + 500","path A=from(source:X)",undefined,
+        [...prefix,form==="const"?`const X:path=${construction}`:`${category} X=${construction}`]);
+      const doc=compile(lines),line=lines.findIndex(text=>text.startsWith("layout L")),text=lines[line]!;
+      const axis=property.split("#").at(-1)!,leaf=selected(doc,lines,axis,line,text.lastIndexOf("#")),root=selected(doc,lines,"+",line,text.lastIndexOf("#"));
+      expect(leaf.expression).toBe(ref);
+      for(const char of [text.indexOf("A["),text.indexOf("["),text.indexOf("[")+1,text.indexOf("]"),text.indexOf("#"),text.lastIndexOf("#"),...(property.includes("#")?[text.indexOf("#")+1]:[])])
+        expect(queryDslOutputNumericEvaluationResult(doc,{line,character:char})).toBeNull();
+      const node=leaf.authored.node;
+      if(node.kind!=="geometryProperty"||!node.forGroupOccurrenceTemplateElementId)throw Error("missing generated materialized carrier");
+      for(const evaluation of await engines(doc,rust)){
+        expect(evaluation.errors).toEqual([]);
+        const rows=evaluation.forGroupGeneratedRows!.filter(row=>row.templateElementId===node.forGroupOccurrenceTemplateElementId);
+        expect(rows.map(row=>row.iterationIndex)).toEqual([0,1]);expect(rows[0]!.generatedElementId).not.toBe(rows[1]!.generatedElementId);
+        for(const row of rows){expect(evaluation.computedGeometry.get(row.generatedElementId)?.kind).toBe(kind);expect(evaluation.preMutationGeometry?.get(row.generatedElementId)?.kind).toBe(kind);}
+        const map=vi.spyOn(doc.document.elements,"map"),execute=vi.spyOn(scalarEvaluator,"evaluateTypedExpression");
+        try{
+          const captured=output.evaluateOutputNumericInspection(doc,leaf,evaluation);
+          if(captured?.status!=="ok")throw Error("missing reached materialized result");
+          expect(captured.nodes[1]).toMatchObject({path:[{role:"index"}],value:{kind:"number",value:1}});
+          const visible=readDslScalarInspectionRows(doc,leaf,captured);
+          expect(visible).toEqual([{expression:ref,value:{kind:"number",value:expect.closeTo(values[i]!,9)}}]);
+          expect(visible?.[0]?.value.value).toBe(captured.nodes[0]?.value.value);
+          expect(readDslScalarInspectionRows(doc,leaf,{...captured})).toBeNull();
+          expect(execute).toHaveBeenCalledTimes(2);execute.mockClear();
+          expect(readDslScalarInspectionRows(doc,root,output.evaluateOutputNumericInspection(doc,root,evaluation))?.[0]?.value.value).toBeCloseTo(values[i]!+500,9);
+          expect(execute).toHaveBeenCalledTimes(2);expect(map).not.toHaveBeenCalled();
+        }finally{execute.mockRestore();map.mockRestore();}
+        expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation}).placements[0]?.scale).toBeCloseTo(values[i]!+500,9);
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#3343 materialized source follows exact static aliases and actual conditional publication, never re-evaluates branch",async()=>{
+  const rust=nativeClient();
+  try{
+    const poly=materializedConstructors[3][2],segment=materializedConstructors[0][2],arc=materializedConstructors[1][2];
+    const sameNs=fixture("C::A[1]#length + 500","path A=from(source:X)",undefined,["namespace D {","const X:path="+segment,"}","namespace C {","const X:path="+poly]);
+    sameNs.splice(9,0,"}");
+    const qualified=fixture("C::A[k+1]#end#y + 500","path A=from(source:E::X)",undefined,["const k:number=0","namespace D {","const X:path="+segment,"}","namespace E {","const X:path="+poly,"}","namespace C {"]);
+    qualified.splice(12,0,"}");
+    for(const [lines,value,ordinal] of [
+      [fixture("A[1]#length + 500","path A=from(source:X)",undefined,["const U:path="+poly,"const V:path=U","const X:path=V"]),14,1],
+      [fixture("A[1]#length + 500","path A=from(source:X)",undefined,["arc U="+arc,"const X:path=U"]),7*Math.PI/2,1],
+      [fixture("A[1]#length + 500","path A=from(source:X)",undefined,["const U:path="+poly,"path X=from(source:U)"]),14,1],
+      [fixture("A[1]#end#x + 500","path A=from(source:X)",undefined,["const X:line="+segment]),7,1],
+      [fixture("A[1]#end#y + 500","path A=from(source:X)",undefined,["const Flag:boolean=false",`const X:path=if(Flag){${segment}}else{${arc}}`]),9,1],
+      [fixture("A[1]#length + 500","path A=from(source:X)",undefined,["const Flag:boolean=true",`const X:path=if(Flag){${segment}}else{arc(center:(1,2),radius:1/0,start:0,end:90)}`]),10,1],
+      [fixture("A[k]#length + 500","path A=from(source:X)",undefined,["for t in range(min:0,max:1,step:1){","point Mark=coordinate(x:99,y:t)","}","const k:number=Mark[1].loop.t","const X:path="+poly]),14,1],
+      [fixture("A[0]#length + 500","path A=from(source:X)","range(min:0,max:0,step:1)",["const X:path="+poly]),14,0],
+      [sameNs,14,1],[qualified,10,1]
+    ] as const){
+      const doc=compile(lines),line=lines.findIndex(text=>text.startsWith("layout L")),token=lines[line]!.includes("#end#y")?"y":lines[line]!.includes("#end#x")?"x":"length";
+      const target=selected(doc,lines,token,line,lines[line]!.lastIndexOf("#"));
+      for(const evaluation of await engines(doc,rust)){
+        const captured=output.evaluateOutputNumericInspection(doc,target,evaluation);
+        expect(readDslScalarInspectionRows(doc,target,captured)?.[0]?.value.value).toBeCloseTo(value,9);
+        expect(captured?.status==="ok"&&captured.nodes[1]?.value.value).toBe(ordinal);
+        expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation}).placements[0]?.scale).toBeCloseTo(value+500,9);
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#3343 materialized selected source, terminal occurrence, base/final kind and actual row must agree",async()=>{
+  const rust=nativeClient();
+  try{
+    const pre=["const Under:path=segment(start:(1,2),end:(7,10))","const X:path=Under","const Decoy:path=arc(center:(1,2),radius:7,start:0,end:90)","arc Other=arc(center:(1,2),radius:7,start:0,end:90)"];
+    const lines=fixture("A[1]#end#x + 500","path A=from(source:X)",undefined,pre),doc=compile(lines),line=lines.findIndex(t=>t.startsWith("layout L")),target=selected(doc,lines,"x",line,lines[line]!.lastIndexOf("#"));
+    const node=target.authored.node;
+    if(node.kind!=="geometryProperty"||!node.forGroupOccurrenceTemplateElementId)throw Error("missing materialized template");
+    const id=node.forGroupOccurrenceTemplateElementId,analysis=doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis!,alias=[...analysis.geometryValuesByStatementId.values()].find(v=>v.name==="X")!,under=[...analysis.geometryValuesByStatementId.values()].find(v=>v.name==="Under")!,decoy=[...analysis.geometryValuesByStatementId.values()].find(v=>v.name==="Decoy")!;
+    const origin={sourceStatementId:under.statementId,instancePath:[]},originKey=geometryValueOccurrenceKey(origin),decoyKey=geometryValueOccurrenceKey({sourceStatementId:decoy.statementId,instancePath:[]});
+    const compiledTargets=doc.geometryInputTargetsByElementId!,runtime=doc.moduleGeometryRuntime!,runtimeTargets=runtime.geometryInputTargetsByRuntimeElementId;
+    const replaceSlot=(map:typeof compiledTargets,patch:Record<string,unknown>)=>{
+      const next=new Map(map),slots=new Map(next.get(id)!);slots.set("source",{...slots.get("source"),...patch} as never);next.set(id,slots);return next;
+    };
+    const rootSites=analysis.rootGeometryReferencesByStatementId,site=rootSites.get(id)![0]!;
+    const changedSites=new Map(rootSites);changedSites.set(id,[{...site,reference:{...site.reference,source:"Decoy"}}]);
+    const changedMap=analysis.geometryValuesByStatementId,values=new Map(changedMap);
+    values.set(alias.statementId,{...alias,backingTarget:{...alias.backingTarget!,statementId:decoy.statementId} as never});
+    const oldGraph=doc.typedDependencyGraph!,missingEdges=new Map(oldGraph.directByEndpointId);missingEdges.delete(`element:${id}`);
+    const caret=locate(lines,"x",line,lines[line]!.lastIndexOf("#"));
+    for(const forged of [
+      {...doc,geometryInputTargetsByElementId:replaceSlot(compiledTargets,{occurrence:{sourceStatementId:decoy.statementId,instancePath:[]}})},
+      {...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:replaceSlot(runtimeTargets,{occurrence:{sourceStatementId:alias.statementId,instancePath:[]}})}},
+      {...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:replaceSlot(runtimeTargets,{occurrence:{sourceStatementId:under.statementId,instancePath:["other"]}})}},
+      {...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:replaceSlot(runtimeTargets,{occurrence:undefined})}},
+      {...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:replaceSlot(runtimeTargets,{stagePath:["base"]})}},
+      {...doc,moduleSemanticAnalysis:{...analysis,geometryValuesByStatementId:values}},
+      {...doc,moduleSemanticAnalysis:{...analysis,rootGeometryReferencesByStatementId:changedSites}},
+      {...doc,typedDependencyGraph:{...oldGraph,directByEndpointId:missingEdges}}
+    ])expect(queryDslOutputNumericEvaluationResult(forged,caret)).toBeNull();
+    for(const evaluation of await engines(doc,rust)){
+      const capture=output.evaluateOutputNumericInspection(doc,target,evaluation);
+      expect(readDslScalarInspectionRows(doc,target,capture)?.[0]?.value.value).toBeCloseTo(7,9);
+      // A current target object cannot be reused after its exact lowered
+      // backing slot is changed in place, even when the authored sidecar
+      // still looks identical.
+      const mutableRuntime=runtimeTargets as Map<string,ReadonlyMap<string,unknown>>;
+      const heldRuntime=mutableRuntime.get(id)!;
+      try{
+        mutableRuntime.set(id,replaceSlot(runtimeTargets,{occurrence:{sourceStatementId:alias.statementId,instancePath:[]}}).get(id)!);
+        expect(output.evaluateOutputNumericInspection(doc,target,evaluation)).toBeUndefined();
+        expect(readDslScalarInspectionRows(doc,target,capture)).toBeNull();
+      }finally{mutableRuntime.set(id,heldRuntime);}
+      const selectedRow=evaluation.forGroupGeneratedRows!.find(row=>row.templateElementId===id&&row.iterationIndex===1)!,other=evaluation.forGroupGeneratedRows!.find(row=>row.templateElementId===id&&row.iterationIndex===0)!;
+      const actual=evaluation.computedGeometry.get(selectedRow.generatedElementId)!,base=evaluation.preMutationGeometry!.get(selectedRow.generatedElementId)!;
+      const otherArc=[...evaluation.computedGeometry.values()].find(geometry=>geometry.name==="Other")!;
+      expect(actual.kind).toBe("line");expect(base.kind).toBe("line");expect(otherArc.kind).toBe("arcLine");
+      const wrongKind={...otherArc,elementId:selectedRow.generatedElementId,name:selectedRow.elementName};
+      const computed=new Map(evaluation.computedGeometry),preMutation=new Map(evaluation.preMutationGeometry),sourceValues=new Map(evaluation.computedGeometryValues),published=sourceValues.get(originKey)!;
+      const reject=(forged:typeof evaluation)=>expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,forged))).toBeNull();
+      computed.set(selectedRow.generatedElementId,wrongKind);reject({...evaluation,computedGeometry:computed});
+      preMutation.set(selectedRow.generatedElementId,wrongKind);reject({...evaluation,preMutationGeometry:preMutation});
+      reject({...evaluation,computedGeometry:computed,preMutationGeometry:preMutation});
+      computed.set(selectedRow.generatedElementId,evaluation.computedGeometry.get(other.generatedElementId)!);reject({...evaluation,computedGeometry:computed});
+      preMutation.set(selectedRow.generatedElementId,{...base,elementId:other.generatedElementId});reject({...evaluation,preMutationGeometry:preMutation});
+      preMutation.delete(selectedRow.generatedElementId);reject({...evaluation,preMutationGeometry:preMutation});
+      sourceValues.set(originKey,sourceValues.get(decoyKey)!);reject({...evaluation,computedGeometryValues:sourceValues});
+      sourceValues.set(originKey,{...published,occurrence:{...origin,instancePath:["other"]}});reject({...evaluation,computedGeometryValues:sourceValues});
+      sourceValues.set(originKey,{...published,occurrence:{...origin,mappedMemberIndex:1}});reject({...evaluation,computedGeometryValues:sourceValues});
+      sourceValues.set(originKey,{...published,value:sourceValues.get(decoyKey)!.value});reject({...evaluation,computedGeometryValues:sourceValues});
+      sourceValues.set(originKey,{...published,value:undefined} as never);reject({...evaluation,computedGeometryValues:sourceValues});
+      sourceValues.set(originKey,{...published,occurrence:undefined} as never);reject({...evaluation,computedGeometryValues:sourceValues});
+      sourceValues.delete(originKey);reject({...evaluation,computedGeometryValues:sourceValues});
+      reject({...evaluation,forGroupGeneratedRows:evaluation.forGroupGeneratedRows!.filter(row=>row.generatedElementId!==selectedRow.generatedElementId)});
+      expect(output.evaluateOutputNumericInspection(compile(lines),target,evaluation)).toBeUndefined();
+      expect(output.evaluateOutputNumericInspection(doc,target,{...evaluation,evaluationLimitIndex:0})).toBeUndefined();
+      // This controlled publication changes final shape coordinates, not kind.
+      // Inspection should read the selected final geometry, not compare or
+      // reconstruct it from the immutable source coordinates. It is not a
+      // compiler-admitted non-final reverse/transform case.
+      if(actual.kind!=="line")throw Error("missing line");
+      computed.set(selectedRow.generatedElementId,{...actual,end:{x:17,y:20}});
+      expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,{...evaluation,computedGeometry:computed}))?.[0]?.value.value).toBe(17);
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#3343 materialized drawable source cannot substitute a foreign ID or same-interface kind",async()=>{
+  const rust=nativeClient();
+  try{
+    const lines=fixture("A[1]#length + 500","path A=from(source:X)",undefined,["line X=segment(start:(0,0),end:(10,0))","arc Decoy=arc(center:(0,0),radius:7,start:0,end:90)"]);
+    const doc=compile(lines),line=lines.findIndex(t=>t.startsWith("layout L")),target=selected(doc,lines,"length",line),source=doc.document.elements.find(e=>e.name==="X")!,decoy=doc.document.elements.find(e=>e.name==="Decoy")!;
+    for(const evaluation of await engines(doc,rust)){
+      expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,evaluation))?.[0]?.value.value).toBe(10);
+      const wrong=evaluation.computedGeometry.get(decoy.id)!,computed=new Map(evaluation.computedGeometry);
+      const reject=()=>expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,{...evaluation,computedGeometry:computed}))).toBeNull();
+      computed.set(source.id,wrong);reject();computed.set(source.id,{...wrong,elementId:source.id,name:source.name});reject();computed.delete(source.id);reject();
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#3343 materialized retains nonfinal, dynamic and unsupported source guards and lazy ordinary result",async()=>{
+  const rust=nativeClient();
+  try{
+    const poly=materializedConstructors[3][2];
+    for(const [lines,value] of [
+      [fixture("A[1]#end#x + 500","path A=from(source:X)",undefined,["line X=segment(start:(1,2),end:(7,10))","move X(from:(0,0),to:(5,0))"]),512],
+      [fixture("A[1]#start#x + 500","path A=from(source:X)\nreverse A()",undefined,["const X:path="+poly]).flatMap(t=>t.split("\n")),507]
+    ] as const){
+      const doc=compile(lines),line=lines.findIndex(t=>t.startsWith("layout L"));
+      for(const token of ["+","x"])expect(queryDslOutputNumericEvaluationResult(doc,locate(lines,token,line,lines[line]!.lastIndexOf("#")))).toBeNull();
+      for(const evaluation of await engines(doc,rust))expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation}).placements[0]?.scale).toBe(value);
+    }
+    for(const [ref,body,range,prefix,lazy] of [
+      ["A[2]#length + 500","path A=from(source:X)",undefined,["const X:path="+poly],false],
+      ["A[-1]#length + 500","path A=from(source:X)",undefined,["const X:path="+poly],false],
+      ["A[0]#length + 500","path A=from(source:X)","Empty",["const Empty:number[]=[]","const X:path="+poly],false],
+      ["if(true){3}else{A[2]#length + 500}","path A=from(source:X)",undefined,["const X:path="+poly],true]
+    ] as const){
+      const lines=fixture(ref,body,range,[...prefix]),doc=compile(lines),line=lines.findIndex(t=>t.startsWith("layout L")),target=selected(doc,lines,"length",line);
+      for(const evaluation of await engines(doc,rust)){
+        expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,evaluation))).toBeNull();
+        if(lazy){const root=selected(doc,lines,"if",line);expect(readDslScalarInspectionRows(doc,root,output.evaluateOutputNumericInspection(doc,root,evaluation))?.[0]?.value.value).toBe(3);}
+        else expect(()=>output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation})).toThrow(output.OutputPlanError);
+      }
+    }
+    for(const [ref,body,prefix] of [["A[1]#x + 500","point A=from(source:X)",["const X:point=coordinate(x:7,y:3)"]],
+      ["A[1]#length + 500","line A=from(source:X)",["const X:line=segment(start:(1,2),end:(7,10))"]],
+      ["A[1]#length + 500","line X=segment(start:(0,i),end:(2+5*i,i))\npath A=from(source:X)",[]]] as const){
+      const lines=fixture(ref,body,undefined,[...prefix]).flatMap(text=>text.split("\n")),doc=compile(lines),line=lines.findIndex(t=>t.startsWith("layout L"));
+      expect(queryDslOutputNumericEvaluationResult(doc,locate(lines,"+",line))).toBeNull();
     }
   }finally{await rust.dispose();}
 });
