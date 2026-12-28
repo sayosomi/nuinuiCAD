@@ -282,7 +282,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         // #1897: invalid declarations must be refused without opening a Pick.
         // Geometry defaults are invalid in the saved provider. Never turn
         // the occupied caller token into an authorized completed point slot.
-        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
+        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringMatching(/Safe reference confirmation|安全な参照確定/)
+        ));
         expect(replies().some(item => item.type === "referencePickStartRequest")).toBe(false);
         expect(patches).toEqual([]);
         expect(doc.getText()).toBe(raw);
@@ -302,7 +304,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
         expect(evaluation.errors).toEqual([]);
         expect([...evaluation.computedGeometry.values()].find(g => g.name === "Out")).toMatchObject({ kind: "point", x: 5, y: 0 });
-        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
+        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringMatching(/Safe reference confirmation|安全な参照確定/)
+        ));
         expect(replies().some(item => item.type === "referencePickStartRequest")).toBe(false);
         expect([...evaluation.computedGeometry.values()].find(g => g.name === "New")).toMatchObject({ kind: "point", x: 10, y: 6 });
         expect(patches).toEqual([]);
