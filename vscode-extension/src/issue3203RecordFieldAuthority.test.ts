@@ -299,3 +299,15 @@ it("#3205 standalone local optional interpolation has one field occurrence per a
   occurrence("root.nui",root,"V?.xs ?? 0","xs","Values"),occurrence("root.nui",root,"V?.xs ?? 1","xs","Values")];
  await rename({"root.nui":root},edits,edits);
 },30000);
+
+for(const route of ["point","text"] as const)it(`#3344 invalid ordinary optional ${route} refuses rename without unrelated changes`,async()=>{
+ const lib="nui 1\nexport record Pack(xs:number,other:number=5)";
+ const facade=lib;
+ const root=["nui 1",'import "./lib.nui" as left','import "./facade.nui" as right',
+  "const V:left::Pack?=left::Pack(xs:7)","const W:right::Pack=right::Pack(xs:19)",
+  route==="point"?"point Marker=coordinate(x:V.xs,y:0)":'text Marker=label(text:"${V.xs}",anchor:none,size:3)',
+  "point Independent=coordinate(x:W.xs,y:0)"].join("\n");
+ const edits=[occurrence("lib.nui",lib,"Pack(xs:number","xs","Values"),occurrence("root.nui",root,"V.xs","xs","Values")];
+ await rename({"root.nui":root,"lib.nui":lib,"facade.nui":facade},edits,[],"other",undefined,true,
+   {file:"root.nui",code:route==="point"?"numeric-binding-unresolved":"text-template-hole-invalid"});
+},30000);

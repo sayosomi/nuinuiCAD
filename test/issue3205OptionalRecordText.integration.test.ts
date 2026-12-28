@@ -112,16 +112,16 @@ describe("#3205 exact direct optional Record field text observation",()=>{
     expect(isLastGoodDslDocument(compiled)).toBe(false);
   });
 
-  it("does not change the existing root direct non-guarded known-present field path",async()=>{
-    // Exact protected Base already resolves this statically present receiver
-    // in text and drawing, despite rejecting the typed const variant. That
-    // separate optional syntax boundary is not repaired by #3205.
+  it("#3344 rejects ordinary reads even for a known-present optional Record",async()=>{
     const source=["nui 1",record,"const V:Pack?=Pack(xs:7)",
       'text Marker=label(text:"${V.xs}",anchor:none,size:3)',"point Witness=coordinate(x:V.xs,y:0)"].join("\n");
-    for(const payload of await checkGraph(source,{})){
-      expect(payload.errors).toEqual([]);
-      expect(payload.computedGeometry.flatMap(g=>g.kind==="text"?[g.text]:g.kind==="point"?[g.x]:[])).toEqual(["7",7]);
-    }
+    const {compiled,errors}=await buildRecordImport(source,{},undefined,true);
+    expect(errors.map(error=>error.code)).toEqual(expect.arrayContaining(["text-template-hole-invalid","numeric-binding-unresolved"]));
+    expect(isLastGoodDslDocument(compiled)).toBe(false);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({code:"text-template-hole-invalid"}),
+      expect.objectContaining({code:"numeric-binding-unresolved"})
+    ]));
   });
 
 });
