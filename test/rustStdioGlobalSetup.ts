@@ -124,6 +124,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "vscode-extension/src/extensionReadonlyOverlap.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/referencePickCommandFeature.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/showEvaluationResultCommandFeature.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/geometryReferenceRetargetCommandFeature.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts"),
   resolve(repositoryRoot, "src/vscode/OutputPreviewApp.test.tsx"),
   resolve(repositoryRoot, "src/vscode/VSCodeApp.test.tsx"),
