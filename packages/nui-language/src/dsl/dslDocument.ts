@@ -1,4 +1,4 @@
-import { directModuleRecordAliasCycles } from "./moduleRecordAliasDependencies";
+import { moduleRecordAliasCycles } from "./moduleRecordAliasDependencies";
 import {hasAuthoredRecordIterationSource,projectSelectedRecordIterationSource,type RecordIterationAuthoredArray} from "../scalars/selectedRecordIterationSource";
 import { emptyExtractRightDiagnosticSourceFor } from "./dslGeneratedReferenceSource";
 import { hasGeometryBuiltinCall } from "../scalars/builtinGeometryArgumentResolution";
@@ -4680,7 +4680,7 @@ const compileDslDocumentCore = (
   if(diagnosticGraphRoot && bindingGraphContext?.analysis.diagnostics.some(diagnostic=>diagnostic.code==="dependency-cycle"))
     return rejectPreflight();
   if(!graphNamespace && sourceSemanticCompilation){
-    const cycles=directModuleRecordAliasCycles([{analysis:sourceSemanticCompilation,statements:parsed.statements,spans}]);
+    const cycles=moduleRecordAliasCycles([{analysis:sourceSemanticCompilation,statements:parsed.statements,spans}]);
     if(cycles.length){
       const diagnostics=cycles.map(row=>({...row.diagnostic,relatedInformation:row.participants
         .filter(participant=>participant.diagnostic!==row.diagnostic && participant.owner===row.owner)
