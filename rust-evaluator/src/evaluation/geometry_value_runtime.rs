@@ -279,11 +279,272 @@ pub(crate) struct GeometryValueProgramEntry {
     pub(crate) declared_interface_type: String,
     pub(crate) occurrence: GeometryValueOccurrence,
     pub(crate) source_execution_position: f64,
+    has_source_execution_position: bool,
     pub(crate) execution_position: f64,
     pub(crate) lazy: bool,
     pub(crate) inline_capture_binding_ids: Option<Vec<String>>,
     pub(crate) frame_owner_ids: Vec<String>,
     pub(crate) construction: GeometryValueConstruction,
+}
+
+/// A direct eager immutable occurrence participates in the document's source
+/// clock, not a generated/map/carry frame's temporal clock.
+pub(crate) fn ordinary_geometry_value_source_order(
+    entry: &GeometryValueProgramEntry,
+) -> Option<usize> {
+    (!entry.lazy
+        && entry.has_source_execution_position
+        && entry.frame_owner_ids.is_empty()
+        && entry.occurrence.mapped_member_index.is_none()
+        && entry.occurrence.runtime_generation.is_none()
+        && entry.source_execution_position >= 0.0)
+        .then_some(entry.source_execution_position as usize)
+}
+
+/// Collect only scalar selection prerequisites of ordinary collection operands.
+/// This is typed metadata, not member materialization. The canonical graph
+/// intersects these IDs with the currently active branch-edge roster.
+pub(crate) fn ordinary_geometry_value_collection_selector_bindings(
+    entry: &GeometryValueProgramEntry,
+    collections: &std::collections::HashMap<String, std::sync::Arc<GeometryInputCollectionNode>>,
+) -> std::collections::HashSet<String> {
+    use super::scalars::document_reference_binding_ids;
+    use std::collections::HashSet;
+
+    fn collection_controls(
+        node: &GeometryInputCollectionNode,
+        bindings: &mut HashSet<String>,
+    ) -> bool {
+        match node {
+            GeometryInputCollectionNode::None | GeometryInputCollectionNode::Leaf { .. } => true,
+            GeometryInputCollectionNode::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                bindings.extend(document_reference_binding_ids(condition));
+                collection_controls(then_branch, bindings)
+                    && collection_controls(else_branch, bindings)
+            }
+            GeometryInputCollectionNode::Match {
+                scrutinee, arms, ..
+            } => {
+                bindings.extend(document_reference_binding_ids(scrutinee));
+                arms.iter()
+                    .all(|(_, branch)| collection_controls(branch, bindings))
+            }
+            GeometryInputCollectionNode::Coalesce {
+                left_branch,
+                right_branch,
+            } => {
+                collection_controls(left_branch, bindings)
+                    && collection_controls(right_branch, bindings)
+            }
+            // These shapes own distinct ordered/lexical materialization paths.
+            GeometryInputCollectionNode::CarryReference { .. }
+            | GeometryInputCollectionNode::GeometryValueMap { .. }
+            | GeometryInputCollectionNode::CapturedMatch { .. } => false,
+        }
+    }
+
+    fn target_bindings(
+        target: &GeometryValueProgramTarget,
+        collections: &std::collections::HashMap<
+            String,
+            std::sync::Arc<GeometryInputCollectionNode>,
+        >,
+        bindings: &mut HashSet<String>,
+    ) {
+        let GeometryValueProgramTarget::CollectionIndex { target, .. } = target else {
+            return;
+        };
+        let GeometryInputTarget::CollectionIndex {
+            collection_value_id,
+            index,
+            members,
+            value,
+            ..
+        } = target.as_ref()
+        else {
+            return;
+        };
+        let mut selected = HashSet::new();
+        let node = value.as_ref().or_else(|| {
+            members
+                .is_empty()
+                .then(|| {
+                    collections
+                        .get(collection_value_id)
+                        .map(|node| node.as_ref())
+                })
+                .flatten()
+        });
+        if let Some(node) = node {
+            if !collection_controls(node, &mut selected) {
+                return;
+            }
+        } else if members.is_empty() {
+            return;
+        }
+        selected.extend(document_reference_binding_ids(index));
+        bindings.extend(selected);
+    }
+
+    fn point_bindings(
+        point: &GeometryValuePoint,
+        collections: &std::collections::HashMap<
+            String,
+            std::sync::Arc<GeometryInputCollectionNode>,
+        >,
+        bindings: &mut HashSet<String>,
+    ) {
+        if let GeometryValuePoint::Target(target) = point {
+            target_bindings(target, collections, bindings);
+        }
+    }
+
+    fn construction_bindings(
+        node: &GeometryValueConstruction,
+        collections: &std::collections::HashMap<
+            String,
+            std::sync::Arc<GeometryInputCollectionNode>,
+        >,
+        bindings: &mut HashSet<String>,
+    ) {
+        use GeometryValueConstruction::*;
+        // Visit operands only, never evaluate or expand candidate collection
+        // members. Controller edges are filtered by the actual graph selection.
+        match node {
+            Reference { target } => target_bindings(target, collections, bindings),
+            Coalesce { left, right } => {
+                construction_bindings(left, collections, bindings);
+                construction_bindings(right, collections, bindings);
+            }
+            If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let mut selected = HashSet::new();
+                construction_bindings(then_branch, collections, &mut selected);
+                construction_bindings(else_branch, collections, &mut selected);
+                if !selected.is_empty() {
+                    selected.extend(document_reference_binding_ids(condition));
+                }
+                bindings.extend(selected);
+            }
+            Match { scrutinee, arms } => {
+                let mut selected = HashSet::new();
+                for arm in arms {
+                    construction_bindings(&arm.expression, collections, &mut selected);
+                }
+                if !selected.is_empty() {
+                    selected.extend(document_reference_binding_ids(scrutinee));
+                }
+                bindings.extend(selected);
+            }
+            OffsetPoint { from, .. } | PolarPoint { from, .. } => {
+                point_bindings(from, collections, bindings)
+            }
+            Between { start, end, .. } | Segment { start, end } => {
+                point_bindings(start, collections, bindings);
+                point_bindings(end, collections, bindings);
+            }
+            OnLine { line, .. } => target_bindings(line, collections, bindings),
+            Intersection { line1, line2, .. } => {
+                target_bindings(line1, collections, bindings);
+                target_bindings(line2, collections, bindings);
+            }
+            CommonTangent { first, second, .. } => {
+                target_bindings(first, collections, bindings);
+                target_bindings(second, collections, bindings);
+            }
+            TangentOffset { line, base, .. } => {
+                target_bindings(line, collections, bindings);
+                point_bindings(base, collections, bindings);
+            }
+            BezierExtremePoint { source, .. } | BezierBulgePoint { source, .. } => {
+                target_bindings(source, collections, bindings)
+            }
+            PolarLine { start, .. } => point_bindings(start, collections, bindings),
+            Arc { center, .. } => point_bindings(center, collections, bindings),
+            Through {
+                point1,
+                point2,
+                point3,
+                ..
+            } => {
+                for point in [point1, point2, point3] {
+                    point_bindings(point, collections, bindings);
+                }
+            }
+            Bezier {
+                start,
+                end,
+                intermediates,
+                ..
+            } => {
+                point_bindings(start, collections, bindings);
+                point_bindings(end, collections, bindings);
+                for intermediate in intermediates {
+                    point_bindings(&intermediate.point, collections, bindings);
+                }
+            }
+            Polyline { points, .. } => {
+                for point in points {
+                    point_bindings(point, collections, bindings);
+                }
+            }
+            OffsetPath { sources, .. } | JoinedPath { paths: sources, .. } => {
+                for target in sources {
+                    target_bindings(target, collections, bindings);
+                }
+            }
+            ExtractInterval {
+                source,
+                left,
+                right,
+            } => {
+                target_bindings(source, collections, bindings);
+                for bound in [left, right] {
+                    if let GeometryValueExtractBound::Point(point) = bound {
+                        point_bindings(point, collections, bindings);
+                    }
+                }
+            }
+            TransformCopy {
+                start_point,
+                end_point,
+                source,
+                ..
+            } => {
+                point_bindings(start_point, collections, bindings);
+                if let Some(point) = end_point {
+                    point_bindings(point, collections, bindings);
+                }
+                target_bindings(source, collections, bindings);
+            }
+            MirrorCopy {
+                axis1,
+                axis2,
+                base_lines,
+            } => {
+                point_bindings(axis1, collections, bindings);
+                point_bindings(axis2, collections, bindings);
+                for target in base_lines {
+                    target_bindings(target, collections, bindings);
+                }
+            }
+            None | Coordinate { .. } => {}
+        }
+    }
+
+    let mut bindings = HashSet::new();
+    if ordinary_geometry_value_source_order(entry).is_some() {
+        construction_bindings(&entry.construction, collections, &mut bindings);
+    }
+    bindings
 }
 
 struct GeometryValueProgramEntryView<'a> {
@@ -606,11 +867,12 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
         .ok_or_else(|| {
             "geometry value program entry executionPosition must be finite".to_owned()
         })?;
-    let source_execution_position = entry_object
+    let authored_source_execution_position = entry_object
         .get("sourceExecutionPosition")
         .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
-        .unwrap_or(execution_position);
+        .filter(|value| value.is_finite());
+    let source_execution_position =
+        authored_source_execution_position.unwrap_or(execution_position);
     let lazy = entry_object
         .get("lazy")
         .and_then(Value::as_bool)
@@ -1356,6 +1618,7 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
         declared_interface_type,
         occurrence,
         source_execution_position,
+        has_source_execution_position: authored_source_execution_position.is_some(),
         execution_position,
         lazy,
         inline_capture_binding_ids,

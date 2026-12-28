@@ -103,9 +103,9 @@ pub(crate) use mutation::{
     GeometryValueReleaseContext, RetainedGeneratedCell, ScalarMutationResolver,
 };
 pub(crate) use mutation_payload::{
-    validate_binding_versions_payload, ValidatedBindingVersion, ValidatedBindingVersionKind,
-    ValidatedBindingVersions, ValidatedImmutableGeometryCarryTargetPlan,
-    ValidatedImmutableGeometryCollectionSource,
+    document_reference_binding_ids, validate_binding_versions_payload, ValidatedBindingVersion,
+    ValidatedBindingVersionKind, ValidatedBindingVersions,
+    ValidatedImmutableGeometryCarryTargetPlan, ValidatedImmutableGeometryCollectionSource,
 };
 pub(crate) use program_payload::{
     validate_scalar_program_for_inspection, validate_scalar_program_payload,

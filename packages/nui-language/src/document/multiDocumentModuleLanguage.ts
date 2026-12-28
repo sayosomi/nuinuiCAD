@@ -1,4 +1,6 @@
-import { mayAffectSewingOperand } from "../dsl/sewingSourceEdit";
+import { changesSewingLayerFilter } from "../dsl/sewingSourceEdit";
+import { findPanelField, panelMemberId } from "../dsl/sewingLanguage";
+import { isAuthoredDslName } from "../dsl/dslTokens";
 import { directValueParameterForExport } from "../dsl/moduleDirectParameterExport";
 import { issueQualifiedRenameReceipt } from "./qualifiedRenameReceipt";
 import { compiledSourceIsExact, createRenameSemanticOccurrenceIndex, moduleCallImportAliasReferences, qualifiedRecordImportReferences } from "./graphAliasOccurrences";
@@ -32,6 +34,7 @@ import {
 import {
   buildMultiDocumentSemanticOccurrenceIndex,
   projectDslSemanticDocumentView,
+  reExportReferenceOccurrencesForNode,
   type DslSemanticIdentityResolver,
   type MultiDocumentRenameDocumentProof,
   type MultiDocumentRenameEdit,
@@ -156,8 +159,20 @@ export const createMultiDocumentModuleIdentityResolver = (
   const defaultIdentity = (identity: DslSemanticIdentity) => documentId
     ? qualifySemanticIdentity(documentId, dslSemanticIdentityKey(identity))
     : null;
+  const graph = compiled.moduleRuntimeContext?.graph;
   const recordFields=recordFieldGraphAuthority(compiled);
   return (identity: DslSemanticIdentity) => {
+    if (identity.kind === "source" && graph && documentId) {
+      const owner = identity.documentId ?? documentId;
+      const node = graph.nodes.get(owner);
+      if (!node?.valid) return null;
+      // Import names and file-level fabrics already have a graph declaration.
+      const id = identity.statementId;
+      if (node.artifact.imports.some(item => item.identity.localIdentity === id) ||
+          node.artifact.declarations.some(item => item.family === "fabric" && item.identity.localIdentity === id))
+        return qualifySemanticIdentity(owner, id);
+      if (identity.documentId) return qualifySemanticIdentity(owner, dslSemanticIdentityKey({ kind: "source", statementId: id }));
+    }
     if(identity.kind==="recordField"){
       const target=recordFields.identityFor(identity.field);
       if(target)return target;
@@ -321,9 +336,22 @@ const publicModuleMemberDeclarations = (
         }
       }
       for (const slot of definition.sourceExportEntries ?? []) {
-        if (!slot.layerKeywordSpan || node.artifact.parsed.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
+        const target = node.artifact.parsed.statements[slot.targetStatementIndex];
+        const panel = !slot.layerKeywordSpan && target?.kind === "sewing" && target.operation === "panel" ? target : undefined;
+        if ((!panel && (!slot.layerKeywordSpan || target?.kind !== "layerDeclaration")) ||
             node.artifact.statementIdByStatementIndex.get(slot.targetStatementIndex) !== slot.targetStatementId) continue;
         const range = exactPublicExportSlotRange(node.artifact, definition, slot);
+        if (range && panel) panel.members.forEach((field, ordinal) => {
+          const span = field.namePhysicalSpan;
+          if (!span || span.segments.length !== 1 || span.sourceRevision !== panel.sourceRevision) return;
+          const physical = span.segments[0]!;
+          if (owner.normalizedSource.slice(physical.from, physical.to) !== field.name) return;
+          const statementId = panelMemberId(slot.targetStatementId, ordinal);
+          result.push({ source: owner, range: physical,
+            identity: qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "source", statementId })),
+            sourceSlot: { name: field.name, targetStatementId: slot.targetStatementId }
+          });
+        });
         if (range) result.push({
           source: owner, identity: publicExportSlotIdentity(documentId, definition, slot), range,
           sourceSlot: { name: slot.name, targetStatementId: slot.targetStatementId }
@@ -404,6 +432,22 @@ export const projectMultiDocumentModuleSemanticDocumentView = (input: {
   };
 };
 
+/** A private layer can still be selected by name in another file's
+ * artwork. Only libraries that expose Modules need reverse discovery. */
+export const sewingLayerImporterCheck = (
+  compiled: CompiledDslDocument, identity: DocumentQualifiedSemanticIdentity<string>, newName: string
+) => {
+  const layers = compiled.sourceLexicalNamespace?.layerDeclarations;
+  if (!layers?.length || !compiled.statements.some(s => s.kind === "moduleDefinition" && s.exported)) return;
+  const layer = layers.find(d => dslSemanticIdentityKey({ kind: "source", statementId: d.statementId }) === identity.localIdentity);
+  if (!layer) return;
+  return (graph: MultiDocumentImportGraph<unknown>) => {
+    if (!graph.nodes.has(identity.documentId)) return true;
+    const root = graph.nodes.get(graph.rootDocumentId);
+    return !!root && !changesSewingLayerFilter(root.artifact.parsed.statements, layer.name, newName.trim());
+  };
+};
+
 /** Explicit F2 proof. Compare candidate owners at the exact transformed ranges,
  * using the same saved dependencies and the canonical occurrence projection. */
 export const proveGraphImportAliasCandidate = (input: {
@@ -414,15 +458,15 @@ export const proveGraphImportAliasCandidate = (input: {
   edits: readonly MultiDocumentRenameEdit[];
 }): boolean => {
   const graph = input.compiled.moduleRuntimeContext?.graph;
-  if (!graph?.valid || !compiledSourceIsExact(graph.rootSource, input.compiled)) return false;
+  if (!graph?.valid || !aliasRootIsExact(graph, input.compiled)) return false;
   const root = graph.nodes.get(graph.rootDocumentId);
   const directive = root?.artifact.imports.find(item => item.identity.localIdentity === input.statementId);
-  if (!root || !directive || mayAffectSewingOperand(input.compiled.statements, new Set([directive.alias, input.name]))) return false;
+  if (!root || !directive) return false;
   const checked = compileSourceSemanticRenameCandidate(input.candidateSource, input.compiled, {
     statementId: input.statementId, name: input.name
   });
   const candidateGraph = checked?.moduleRuntimeContext?.graph;
-  if (!checked || !candidateGraph?.valid || !compiledSourceIsExact(candidateGraph.rootSource, checked)) return false;
+  if (!checked || !candidateGraph?.valid || !aliasRootIsExact(candidateGraph, checked)) return false;
   const candidateRoot = candidateGraph.nodes.get(candidateGraph.rootDocumentId);
   if (!candidateRoot || candidateRoot.publicApi.publicEntriesByName.size !== root.publicApi.publicEntriesByName.size ||
       [...root.publicApi.publicEntriesByName].some(([name, entry]) => {
@@ -511,7 +555,7 @@ export const planGraphImportAliasCapture = (compiled:CompiledDslDocument,stateme
   const graph=compiled.moduleRuntimeContext?.graph;
   const root=graph?.nodes.get(graph.rootDocumentId);
   const directive=root?.artifact.imports.find(item=>item.identity.localIdentity===statementId);
-  if(!graph?.valid||!directive||!compiledSourceIsExact(graph.rootSource,compiled))return null;
+  if(!graph?.valid||!directive||!aliasRootIsExact(graph,compiled))return null;
   const plan=planLexicalCaptureRenameWithWitnesses(compiled,{kind:"source",statementId},directive.alias,name);
   if(!plan)return null;
   const {edits,qualifications}=plan;
@@ -1031,6 +1075,12 @@ const publicMemberRootIsExact = (graph: MultiDocumentImportGraph, compiled: Comp
     compiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision;
 };
 
+// A consumer or a file that only re-exports a fabric may have no Module
+// rows. Require the exact saved graph, stable IDs and successful compilation.
+const aliasRootIsExact = (graph: MultiDocumentImportGraph, compiled: CompiledDslDocument) =>
+  compiledSourceIsExact(graph.rootSource, compiled) ||
+  (!compiled.moduleSemanticAnalysis && compiled.moduleRuntimeContext?.valid && publicMemberRootIsExact(graph, compiled));
+
 const compilePublicMemberCandidate = (graph: MultiDocumentImportGraph): CompiledDslDocument | null => {
   const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
   if (!artifact) return null;
@@ -1196,33 +1246,38 @@ const provePublicMemberRename = (
   // no Module semantic rows. Use the same exact graph/root proof that the
   // complete candidate recompilation already uses for such source files.
   if (!defining || !definingSource || !definingGraph || !publicMemberRootIsExact(definingGraph,defining)) return null;
-  const definingView = projectMultiDocumentModuleSemanticDocumentView({ source: definingSource, compiled: defining });
-  const member = definingView.publicMemberDeclarations?.find(entry =>
+  const definingIndex = createDslSemanticOccurrenceIndex(defining);
+  const definingView = projectMultiDocumentModuleSemanticDocumentView({
+    source: definingSource, compiled: defining, occurrenceIndex: definingIndex
+  });
+  const fabric = definingGraph.nodes.get(identity.documentId)?.artifact.declarations.find(d =>
+    d.exported && d.family === "fabric" && sameIdentity(d.identity, identity));
+  const member = fabric ? { range: fabric.declaration.range } : definingView.publicMemberDeclarations?.find(entry =>
     entry.source.documentId === identity.documentId && sameIdentity(entry.identity, identity));
   if (!member) return null;
   const oldName = definingSource.normalizedSource.slice(member.range.from, member.range.to);
   if (!oldName || newName === oldName) return null;
-  // A consumer with only a panel reference can have no indexed edit.
-  // Check every known root before relying on the occurrence inventory.
-  const names = new Set([oldName, newName]);
-  for (const consumer of input.compiledByDocument.values()) {
-    if (mayAffectSewingOperand(consumer.statements, names)) return null;
-  }
+  const fieldIdentity = definingIndex.occurrences.find(o =>
+    o.kind === "declaration" && o.from === member.range.from && o.to === member.range.to &&
+    o.identity.kind === "source" && dslSemanticIdentityKey(o.identity) === identity.localIdentity)?.identity;
+  const panelField = fieldIdentity?.kind === "source" &&
+    findPanelField(defining.sourceLexicalNamespace?.allDeclarations ?? [], fieldIdentity.statementId);
+  if ((panelField || fabric) && (!isAuthoredDslName(newName) || newName.includes("."))) return null;
 
   // Public nominal fields reuse the same graph transaction and whole-
   // workspace occurrence proof as Module members. Their defining edit
   // authority is the existing nominal Record rename analyzer.
   const identityResolver=createMultiDocumentModuleIdentityResolver(defining);
-  const fieldDeclaration=createDslSemanticOccurrenceIndex(defining).occurrences.find(row=>
+  const fieldDeclaration=definingIndex.occurrences.find(row=>
     row.kind==="declaration"&&row.from===member.range.from&&row.to===member.range.to&&
     row.identity.kind==="recordField"&&(() => {
       const projected=identityResolver(row.identity);
       return projected!==null&&sameIdentity(projected,identity);
     })());
   const recordFieldTarget=fieldDeclaration?.identity.kind==="recordField"?fieldDeclaration.identity:undefined;
-  // The Record-only root proof is not a relaxation of existing Module
-  // member edit authority.
-  if(!recordFieldTarget&&!compiledSourceIsExact(definingSource,defining))return null;
+  // Record and fabric libraries can be exact without a Module analysis.
+  // publicMemberRootIsExact above also checks the graph and all stable IDs.
+  if (!recordFieldTarget && !fabric && !compiledSourceIsExact(definingSource, defining)) return null;
 
   const bySource = new Map<DocumentId, MultiDocumentSemanticOccurrence[]>();
   for (const occurrence of universe.occurrences) {
@@ -1290,6 +1345,16 @@ const provePublicMemberRename = (
   }
 
   let definingCandidate: CompiledDslDocument | null = null;
+  // File re-exports are owned by the import graph. Prove their exact
+  // identities and ranges on both sides alongside the authored operands.
+  const proofView = (graph: MultiDocumentImportGraph, compiled: CompiledDslDocument) => {
+    const view = projectMultiDocumentModuleSemanticDocumentView({ source: graph.rootSource, compiled });
+    const node = graph.nodes.get(graph.rootDocumentId);
+    if (!fabric || !node) return view;
+    const refs = [...reExportReferenceOccurrencesForNode(graph, node)].map(({ kind, identity, location }) =>
+      ({ kind, identity, range: location.range }));
+    return { ...view, occurrences: [...view.occurrences, ...refs] };
+  };
   const provedRoots = new Set<DocumentId>();
   for (const graph of new Set([input.graph, ...(input.graphs ?? [])])) {
     const documentId = graph.rootDocumentId;
@@ -1297,7 +1362,7 @@ const provePublicMemberRename = (
     const source = universe.sourceByDocument.get(documentId);
     if (!before || !source || !sameSourceSnapshot(source, graph.rootSource) ||
         !publicMemberRootIsExact(graph, before)) return null;
-    const oldView = projectMultiDocumentModuleSemanticDocumentView({ source, compiled: before });
+    const oldView = proofView(graph, before);
     const supplied = bySource.get(documentId) ?? [];
     const actual = oldView.occurrences.filter(occurrence => sameIdentity(occurrence.identity, identity));
     if (actual.length !== supplied.length || actual.some(o => !supplied.some(occurrence =>
@@ -1308,7 +1373,7 @@ const provePublicMemberRename = (
     const after = candidateGraph && compilePublicMemberCandidate(candidateGraph);
     if (!after || !candidateGraph || moduleSemanticStableFingerprint(before, split?.backingId) !== moduleSemanticStableFingerprint(after, split?.backingId) ||
         recordFieldTarget&&recordSemanticStableFingerprint(before)!==recordSemanticStableFingerprint(after)) return null;
-    const afterView = projectMultiDocumentModuleSemanticDocumentView({ source: candidateGraph.rootSource, compiled: after });
+    const afterView = proofView(candidateGraph, after);
     const editedDocument = candidates.get(documentId);
     if (!(split && documentId === identity.documentId && editedDocument
       ? semanticViewSurvivesDirectPublicSplit(oldView, afterView, identity, editedDocument)
@@ -1320,6 +1385,15 @@ const provePublicMemberRename = (
     if (documentId === identity.documentId) definingCandidate = after;
   }
   if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
+  if (fabric || panelField) {
+    const root = definingCandidate.moduleRuntimeContext?.graph.rootSource;
+    if (!root) return null;
+    const renamed = fabric
+      ? definingCandidate.moduleRuntimeContext?.graph.nodes.get(identity.documentId)?.artifact.declarations.find(d =>
+          d.exported && d.family === "fabric" && sameIdentity(d.identity, identity))?.name
+      : publicModuleMemberDeclarations(definingCandidate, root).find(d => sameIdentity(d.identity, identity))?.sourceSlot?.name;
+    return renamed === newName ? candidates : null;
+  }
   if(recordFieldTarget){
     const definition=definingCandidate.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(recordFieldTarget.field.recordStatementId);
     const field=definition&&readableRecordFields(definition).find(item=>item.fieldIndex===recordFieldTarget.field.fieldIndex);
@@ -1331,7 +1405,7 @@ const provePublicMemberRename = (
 
   type ExactMember =
     | { kind: "parameter"; parameter: ResolvedModuleParameter; target: ModuleSemanticTarget }
-    | { kind: "export"; entry: ResolvedModuleExport | { kind: "layer"; name: string; exportedStatementId: string; ownerModuleDefinitionStatementId: string }; target: ModuleSemanticTarget };
+    | { kind: "export"; entry: ResolvedModuleExport | { kind: "layer" | "panel"; name: string; exportedStatementId: string; ownerModuleDefinitionStatementId: string }; target: ModuleSemanticTarget };
   const exactMember = (compiled: CompiledDslDocument): ExactMember | undefined =>
     compiled.moduleSemanticAnalysis?.definitions.flatMap<ExactMember>(definition => {
       const rootSource = compiled.moduleRuntimeContext?.graph.rootSource;
@@ -1341,14 +1415,16 @@ const provePublicMemberRename = (
           compiled.moduleRuntimeContext?.graph.nodes.get(identity.documentId)?.artifact.statementIdByStatementIndex.get(definition.statementIndex) === definition.statementId
           ? [{ kind: "parameter", parameter: member.parameter, target: member.target }] : [];
       }) : [];
-      const layers = (definition.sourceExportEntries ?? []).flatMap(slot => {
-        if (!slot.layerKeywordSpan || definition.identity?.documentId !== identity.documentId ||
+      const sourceSlots = (definition.sourceExportEntries ?? []).flatMap(slot => {
+        const target = compiled.statements[slot.targetStatementIndex];
+        const panel = !slot.layerKeywordSpan && target?.kind === "sewing" && target.operation === "panel";
+        if ((!panel && (!slot.layerKeywordSpan || target?.kind !== "layerDeclaration")) ||
+            definition.identity?.documentId !== identity.documentId ||
             !sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
-            compiled.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
             compiled.statementMap?.statementIdByStatementIndex?.get(slot.targetStatementIndex) !== slot.targetStatementId) return [];
         return [{
           kind: "export" as const,
-          entry: { kind: "layer" as const, name: slot.name, exportedStatementId: slot.targetStatementId,
+          entry: { kind: panel ? "panel" as const : "layer" as const, name: slot.name, exportedStatementId: slot.targetStatementId,
             ownerModuleDefinitionStatementId: definition.statementId },
           target: publicSlotTarget(slot, definition.statementId)
         }];
@@ -1369,7 +1445,7 @@ const provePublicMemberRename = (
           ? [{ kind: "export", entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
           : [];
       });
-      return [...parameters, ...layers, ...values];
+      return [...parameters, ...sourceSlots, ...values];
     })[0];
   const declaration = exactMember(defining);
   const renamed = exactMember(definingCandidate);

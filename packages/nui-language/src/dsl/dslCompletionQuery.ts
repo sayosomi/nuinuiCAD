@@ -1,3 +1,4 @@
+import { sewingCompletion, sewingStatementOptions } from "./sewingCompletion";
 import { staticCopyOrdinal,copyControlOwner,proveStaticCopyOccurrence,proveCompletedCopyPrefix,authoredLiteralOccurrenceUpperBound } from "./dslSourceGeometryCopyOccurrence";
 import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
 import { modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -1949,7 +1950,8 @@ const queryCandidates = (
     .filter(arg => !context.used.has(arg.name))
     .map(arg => ({ kind: "argumentName" as const, label: arg.name, identity: arg.name }));
   if (context.kind === "knotArgument") return bezierKnotFields.filter(field => !context.used.has(field)).map(label => ({ kind: "argumentName" as const, label, identity: label }));
-  if (context.kind === "keyword") return context.options.map((label) => ({ kind: "keyword" as const, label }));
+  if (context.kind === "keyword") return sewingStatementOptions(context.options, exact ? compiled : undefined, position)
+    .map((label) => ({ kind: "keyword" as const, label }));
   if (context.kind === "modifierProperty") return context.options.map((label) => ({ kind: "property" as const, label }));
   if (context.kind === "modifierValue") {
     const metadata = modifierPropertyMetadata(context.property);
@@ -2515,6 +2517,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     };
   }
   let strictInput = logicalInputAt(source, position, stagedAuthoredReferenceRoles);
+  if (exactLocalContext && strictInput.statement && strictInput.layerGapPosition === undefined &&
+      exactLocalContext.spans.sourceMap.source === source.normalizedSource &&
+      exactLocalContext.spans.sourceMap.sourceRevision === source.sourceRevision) {
+    const sewing = sewingCompletion(exactLocalContext, strictInput.lineText, strictInput.localPosition, position);
+    if (sewing) return sewing;
+  }
   const direct=semanticIsExact(source,semantic)?directModuleExportConstLogicalAt(source.normalizedSource,position,semantic?.compiled):null;
   if(direct){
     const offset=direct.offset??layerGapOffset(direct.map,direct.sub,position,stagedAuthoredReferenceRoles);
