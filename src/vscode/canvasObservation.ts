@@ -122,6 +122,7 @@ export const canvasObservationSnapshot = (input: {
   moduleMaterialization?: Pick<CanvasModuleMaterialization, "originByRuntimeElementId">;
   selectionSubject: CadSelectionSubject;
   selectionGeneration?: number;
+  canvasCanSelectBelongingRange?: boolean;
   canvasReadOnlyElementIds?: ReadonlySet<ElementId> | null;
   nestedPublicSnapshotIds?: ReadonlySet<ElementId>;
   compiledDocumentRevision: number;
@@ -173,6 +174,7 @@ export const canvasObservationSnapshot = (input: {
     } : {}),
     coordinatePointConversionTargetIds,
     canvasCanSelectInstance,
+    ...(input.canvasCanSelectBelongingRange!==undefined?{canvasCanSelectBelongingRange:input.canvasCanSelectBelongingRange,canvasHasRangeSelection:input.selectionSubject.kind==="range"}:{}),
     selectedElementSources: selection.selectedElementSources,
     selectionSubject: selection.selectionSubject,
     compiledDocumentRevision: input.compiledDocumentRevision,

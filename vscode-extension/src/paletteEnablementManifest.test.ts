@@ -31,7 +31,6 @@ const outputPreviewWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
 const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
-const canvasSelectionEnablement = `${canvasWhen} && nuinuiCAD.canvasHasSelection`;
 const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)`;
 
 const expectedCommandEnablement = new Map<string, string>([
@@ -56,8 +55,8 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.findUnusedItems", sourceWhen],
   ["nuinuiCAD.showEvaluationResult", sourceWhen],
   ["nuinuiCAD.copySourceGeometryReference", `${sourceWhen} && !editorHasMultipleSelections`],
-  ["nuinuiCAD.clearCanvasSelection", `${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)`],
-  ["nuinuiCAD.selectParentGroup", canvasSelectionEnablement],
+  ["nuinuiCAD.clearCanvasSelection", `${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)`],
+  ["nuinuiCAD.selectParentGroup", `${canvasWhen} && nuinuiCAD.canvasCanSelectBelongingRange`],
   ["nuinuiCAD.selectInstance", `${canvasWhen} && nuinuiCAD.canvasCanSelectInstance`],
   ["nuinuiCAD.exportCurrentOutput", "nuinuiCAD.outputPreviewExportAvailable"],
   ["nuinuiCAD.duplicateAsSnapshot", duplicateSnapshotEnablement],
