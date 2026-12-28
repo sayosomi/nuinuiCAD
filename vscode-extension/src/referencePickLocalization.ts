@@ -13,10 +13,6 @@ export const referencePickTranslationCatalog = {
     en: "nuinuiCAD: Canvas is unavailable. Open Canvas for this file, evaluate geometry, and start Reference Pick again.",
     ja: "nuinuiCAD: Canvasを利用できません。このファイルのCanvasを開いて図形を評価し、Reference Pickを再実行してください。"
   },
-  "referencePick.noTarget": {
-    en: "nuinuiCAD: There is no reference target that can be selected from Canvas at the current Source caret position. Use Copy reference in the ordinary Canvas to obtain a reference.",
-    ja: "nuinuiCAD: 現在の Source のキャレット位置には、Canvas から選択できる参照先がありません。参照を取得するには通常のCanvasで「参照をコピー」を使用してください。"
-  },
   "referencePick.candidateUnavailable": {
     en: "nuinuiCAD: Canvas references are unavailable. Complete or evaluate independent geometry, open Canvas, then start Pick again.",
     ja: "nuinuiCAD: Canvas参照を利用できません。独立した図形を完成・評価し、Canvasを開いてPickを再実行してください。"

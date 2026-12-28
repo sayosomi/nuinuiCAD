@@ -209,7 +209,7 @@ type ReferencePickTargetCandidate = {
 export type DslReferencePickTargetResolution =
   | { kind: "target"; target: DslReferencePickTarget }
   | { kind: "ambiguous"; targets: readonly DslReferencePickTarget[] }
-  | { kind: "none" };
+  | { kind: "none"; reason?: "unproved-field" };
 
 const semanticSourceText = (semantic: DslReferencePickSemanticSnapshot) =>
   semantic.sourceText ?? semantic.compiled?.spans.sourceMap.source;
@@ -1785,6 +1785,30 @@ export const queryDslReferencePickTarget = ({
   return resolution.kind === "target" ? resolution.target : null;
 };
 
+/** Distinguish a concrete attempted call field from a neutral caret. Use
+ * the same current authored call and argument spans as target resolution;
+ * no guessed parameter role or candidate authority is granted here.
+ * The inclusive token edge covers VS Code's selection end on a comma. */
+const attemptedCallFieldAt = (
+  source: SourceSnapshot, position: number, map: LogicalStatementSourceMap,
+  statements: readonly StatementReference[]
+): boolean => {
+  const exact=exactPositionAt(source,position,map,statements);
+  if(!exact)return false;
+  const call=dslCallAuthoringContextAt(source,position,{
+    sourceMap:map,statement:exact.statement,statementIndex:exact.statementIndex
+  });
+  if(!call||call.sourceRevision!==source.sourceRevision||
+     call.sourceOrderAnchor.statementIndex!==exact.statementIndex)return false;
+  const open=call.callee.logicalOpenParen;
+  const close=matchingDslDelimiter(call.logicalText,open);
+  const args=scanCallArgs(call.logicalText,{start:open+1,end:close<0?call.logicalText.length:close}).args;
+  return args.some(arg=>{
+    const from=arg.keySpan?.start??arg.valueSpan.start,to=arg.valueSpan.end;
+    return from<to&&call.logicalCursorPosition>=from&&call.logicalCursorPosition<=to;
+  });
+};
+
 /**
  * Resolves the broad Source activation region without weakening the exact
  * mutation range. Multiple targets on one line remain explicit ambiguity so
@@ -1866,7 +1890,7 @@ export const queryDslReferencePickTargetResolution = ({
     targetCandidateAt(source, position - 1, compiled, map, queryCache, undefined, noteUnsupportedOperand);
   }
   if(exactCandidate?.exactPureOwner)return {kind:"target",target:targetWithActivation(exactCandidate,exactCandidate.region)};
-  if (!exactCandidate && unsupportedOperand) return { kind: "none" };
+  if (!exactCandidate && unsupportedOperand) return { kind: "none", reason: "unproved-field" };
   // Blank continuation lines have no logical offset. Reuse the next real
   // fragment only inside an explicitly proven list span.
   if (!exactCandidate) {
@@ -1889,7 +1913,9 @@ export const queryDslReferencePickTargetResolution = ({
   const candidates = targetCandidatesOnLine(source, position, compiled, map, queryCache)
     .filter(candidate => candidate.target.multiplicity !== "multiple" || !candidate.target.activationRange);
   const resolved = targetResolutionForCandidates(source, position, exactCandidate, candidates);
-  return resolved.kind === "none" && checkedTarget ? { kind: "target", target: checkedTarget } : resolved;
+  if(resolved.kind!=="none")return resolved;
+  if(checkedTarget)return { kind: "target", target: checkedTarget };
+  return attemptedCallFieldAt(source,position,map,statementsOnLine)?{kind:"none",reason:"unproved-field"}:resolved;
 };
 
 export type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
