@@ -1170,6 +1170,17 @@ fn evaluate_document_with_schedule_capture(
     })?;
     if let Some(graph) = conditional_dependency_graph.as_ref() {
         graph
+            .validate_conditional_frame_preparations(
+                &input.elements,
+                binding_versions.as_ref(),
+                scalar_program.as_ref(),
+                &geometry_value_program,
+            )
+            .map_err(|message| EvaluationCommandError {
+                code: "conditional-dependency-graph-invalid".into(),
+                message,
+            })?;
+        graph
             .validate_ordered_generated_occurrence_reads(&input)
             .map_err(|message| EvaluationCommandError {
                 code: "conditional-dependency-graph-invalid".into(),
@@ -3570,6 +3581,14 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     )
     .expect("evaluation test input conditional_dependency_graph must be valid");
     if let Some(graph) = conditional_dependency_graph.as_ref() {
+        graph
+            .validate_conditional_frame_preparations(
+                &input.elements,
+                binding_versions.as_ref(),
+                scalar_program.as_ref(),
+                &geometry_value_program,
+            )
+            .expect("conditional frame preparation payload must be valid");
         graph
             .validate_ordered_generated_occurrence_reads(&input)
             .expect("ordered generated occurrence read payload must be valid");

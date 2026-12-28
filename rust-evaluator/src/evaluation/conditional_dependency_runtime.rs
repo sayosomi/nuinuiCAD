@@ -45,6 +45,16 @@ struct RawConditionalDependencyGraph {
     ordered_generated_occurrence_reads: Vec<RawOrderedGeneratedOccurrenceRead>,
     #[serde(default)]
     retained_logical_activations: Vec<RawRetainedLogicalActivation>,
+    #[serde(default)]
+    conditional_frame_preparations: Vec<ConditionalFramePreparation>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConditionalFramePreparation {
+    owner_element_id: String,
+    producer_endpoint_id: String,
+    reader_endpoint_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -397,6 +407,7 @@ pub(crate) struct ConditionalDependencyGraph {
     module_demand: Option<ModuleDemandScope>,
     ordered_generated_occurrence_reads: HashMap<String, Vec<OrderedGeneratedOccurrenceRead>>,
     retained_logical_activations: HashMap<usize, Vec<ConditionalDependencyActivation>>,
+    conditional_frame_preparations: Vec<ConditionalFramePreparation>,
 }
 
 /// Execution demand over the compiler's existing active dependency graph.
@@ -710,6 +721,47 @@ pub(crate) fn decode_conditional_dependency_graph(
         }
     }
     let mut graph = ConditionalDependencyGraph::from_edges(edges);
+    let mut preparation_ids = HashSet::new();
+    let no_branches = HashMap::new();
+    for candidate in raw.conditional_frame_preparations {
+        let owner_key = format!("element:{}", candidate.owner_element_id);
+        let reader = graph.endpoint_for_key(&candidate.reader_endpoint_id);
+        let producer = graph.endpoint_for_key(&candidate.producer_endpoint_id);
+        let proved_read = graph
+            .geometry_prerequisite_index_by_key
+            .get(&candidate.reader_endpoint_id)
+            .is_some_and(|index| {
+                graph.geometry_prerequisite_nodes[*index]
+                    .outgoing
+                    .iter()
+                    .any(|read| {
+                        let edge = &graph.edges[read.edge_index];
+                        endpoint_key(&edge.to) == candidate.producer_endpoint_id
+                            && edge.reason.is_none()
+                            && !edge.temporal_carry_demand
+                            && !edge.module_carry_demand_only
+                            && edge.module_conservative_scheduling_owner.is_none()
+                            && edge.module_completion.is_none()
+                            && edge_may_be_active(edge, &no_branches)
+                    })
+            });
+        if candidate.owner_element_id.is_empty()
+            || candidate.reader_endpoint_id == owner_key
+            || !graph
+                .geometry_prerequisite_index_by_key
+                .contains_key(&owner_key)
+            || reader.is_none()
+            || !producer.is_some_and(|endpoint| endpoint.kind == "geometry-value")
+            || !proved_read
+            || !preparation_ids.insert((
+                candidate.owner_element_id.clone(),
+                candidate.producer_endpoint_id.clone(),
+            ))
+        {
+            return Err("unproved conditional frame preparation".to_owned());
+        }
+        graph.conditional_frame_preparations.push(candidate);
+    }
     if !raw.retained_logical_activations.is_empty() {
         let identities = graph
             .edges
@@ -1148,6 +1200,27 @@ pub(crate) fn branch_for_controller_value(
         };
     }
     None
+}
+
+/// Ordinary projection can exclude a guarded feedback edge only on a known
+/// opposite branch. A controller that has not run remains a possible path.
+fn edge_may_be_active(
+    edge: &ConditionalDependencyEdge,
+    branch_selections: &HashMap<String, String>,
+) -> bool {
+    edge.requiredness.as_deref() != Some("conditional")
+        || edge.activation.as_ref().is_none_or(|activation| {
+            activation
+                .guards
+                .iter()
+                .all(|guard| match guard.static_selection.as_deref() {
+                    Some("selected") => true,
+                    Some("unselected") => false,
+                    _ => branch_selections
+                        .get(&guard.controller_id)
+                        .is_none_or(|branch| branch == &guard.branch),
+                })
+        })
 }
 
 fn edge_is_active(
@@ -1847,7 +1920,188 @@ impl ConditionalDependencyGraph {
             module_demand: None,
             ordered_generated_occurrence_reads: HashMap::new(),
             retained_logical_activations: HashMap::new(),
+            conditional_frame_preparations: Vec::new(),
         }
+    }
+
+    fn endpoint_for_key(&self, key: &str) -> Option<&ConditionalDependencyEndpoint> {
+        let index = *self.geometry_prerequisite_index_by_key.get(key)?;
+        Some(
+            match self.geometry_prerequisite_nodes[index].first_occurrence {
+                DependencyEndpointLocation::From(edge_index) => &self.edges[edge_index].from,
+                DependencyEndpointLocation::To(edge_index) => &self.edges[edge_index].to,
+            },
+        )
+    }
+
+    /// Join each scheduling-only candidate to the ordered Root/Example
+    /// frame, exact external eager occurrence and canonical authored read.
+    /// All scalar/program/frame metadata here has already passed the normal
+    /// request decoders. No runtime source names are resolved.
+    pub(crate) fn validate_conditional_frame_preparations(
+        &self,
+        elements: &[Value],
+        versions: Option<&super::scalars::ValidatedBindingVersions>,
+        scalar_program: Option<&super::scalars::ValidatedScalarProgram>,
+        values: &[super::geometry_value_runtime::GeometryValueProgramEntry],
+    ) -> Result<(), String> {
+        if self.conditional_frame_preparations.is_empty() {
+            return Ok(());
+        }
+        let failure = || "unproved conditional frame preparation owner or occurrence".to_owned();
+        let versions = versions.ok_or_else(failure)?;
+        let elements = elements
+            .iter()
+            .filter_map(|element| super::types::element_id(element).map(|id| (id, element)))
+            .collect::<HashMap<_, _>>();
+        let values = values
+            .iter()
+            .map(|entry| (geometry_value_endpoint_id(&entry.occurrence), entry))
+            .collect::<HashMap<_, _>>();
+        let loop_by_statement = versions
+            .for_group_owners_by_element_id
+            .iter()
+            .map(|(id, row)| (row.owner_statement_id.as_str(), id.as_str()))
+            .collect::<HashMap<_, _>>();
+        let loop_by_binder = versions
+            .for_group_owners_by_element_id
+            .iter()
+            .map(|(id, row)| (row.iteration_binding_id.as_str(), id.as_str()))
+            .collect::<HashMap<_, _>>();
+        let versions_by_id = versions
+            .versions
+            .iter()
+            .map(|version| (version.version_id.as_str(), version))
+            .collect::<HashMap<_, _>>();
+        let mut versions_by_binding = HashMap::new();
+        for version in &versions.versions {
+            versions_by_binding
+                .entry(version.binding_id.as_str())
+                .or_insert(version);
+        }
+        let scalar_by_id = scalar_program
+            .into_iter()
+            .flat_map(|program| &program.statements)
+            .map(|row| (row.binding_id.as_str(), row))
+            .collect::<HashMap<_, _>>();
+        // Cache physical ancestry for every exact reader/owner pair. A
+        // generated child can belong to an ancestor ordered frame, but not
+        // to a sibling or to a foreign Module instance.
+        let mut ancestry_cache = HashMap::<(String, String), bool>::new();
+        let mut in_frame = |element_id: &str, owner_id: &str| {
+            *ancestry_cache
+                .entry((element_id.to_owned(), owner_id.to_owned()))
+                .or_insert_with(|| {
+                    let mut current = elements.get(element_id).copied();
+                    let mut seen = HashSet::new();
+                    while let Some(element) = current {
+                        let Some(id) = super::types::element_id(element) else {
+                            return false;
+                        };
+                        if !seen.insert(id.clone())
+                            || super::types::element_type(element) == Some("moduleInstance")
+                        {
+                            return false;
+                        }
+                        if id == owner_id {
+                            return true;
+                        }
+                        current = super::types::parent_group_id(element)
+                            .and_then(|parent| elements.get(&parent).copied());
+                    }
+                    false
+                })
+        };
+        for candidate in &self.conditional_frame_preparations {
+            let owner = versions
+                .for_group_owners_by_element_id
+                .get(&candidate.owner_element_id)
+                .filter(|owner| !owner.module_execution_owner)
+                .ok_or_else(failure)?;
+            if !versions
+                .immutable_for_groups
+                .contains_key(&owner.owner_statement_id)
+                || elements
+                    .get(&candidate.owner_element_id)
+                    .and_then(|element| super::types::element_type(element))
+                    != Some("forGroup")
+            {
+                return Err(failure());
+            }
+            let producer = values
+                .get(&candidate.producer_endpoint_id)
+                .ok_or_else(failure)?;
+            if producer.lazy
+                || !producer.occurrence.instance_path.is_empty()
+                || !producer.frame_owner_ids.is_empty()
+                || versions
+                    .element_source_orders
+                    .get(&candidate.owner_element_id)
+                    .is_none_or(|order| producer.source_execution_position >= *order as f64)
+            {
+                return Err(failure());
+            }
+            let reader = self
+                .endpoint_for_key(&candidate.reader_endpoint_id)
+                .ok_or_else(failure)?;
+            let reader_belongs = match reader.kind.as_str() {
+                "element" => {
+                    reader.id != candidate.owner_element_id
+                        && in_frame(&reader.id, &candidate.owner_element_id)
+                }
+                "geometry-stage" | "transformation-recipe" | "style-property" => reader
+                    .owner_id
+                    .as_ref()
+                    .is_some_and(|id| in_frame(id, &candidate.owner_element_id)),
+                "geometry-value" => {
+                    values
+                        .get(&candidate.reader_endpoint_id)
+                        .is_some_and(|entry| {
+                            entry.occurrence.instance_path.is_empty()
+                                && entry.frame_owner_ids.iter().any(|id| {
+                                    loop_by_statement.get(id.as_str()).is_some_and(|element| {
+                                        in_frame(element, &candidate.owner_element_id)
+                                    })
+                                })
+                        })
+                }
+                "binding" | "version" => {
+                    let row = if reader.kind == "version" {
+                        versions_by_id.get(reader.id.as_str())
+                    } else {
+                        versions_by_binding.get(reader.id.as_str())
+                    };
+                    row.is_some_and(|version| {
+                        version
+                            .control
+                            .get("ownerChain")
+                            .and_then(Value::as_array)
+                            .is_some_and(|chain| {
+                                chain.iter().any(|scope| {
+                                    scope.get("kind").and_then(Value::as_str) == Some("forGroup")
+                                        && scope
+                                            .get("ownerStatementId")
+                                            .and_then(Value::as_str)
+                                            .and_then(|id| loop_by_statement.get(id))
+                                            .is_some_and(|element| {
+                                                in_frame(element, &candidate.owner_element_id)
+                                            })
+                                })
+                            })
+                    }) || (reader.kind == "binding"
+                        && scalar_by_id
+                            .get(reader.id.as_str())
+                            .and_then(|row| row.iteration_owner_binding_id.as_deref())
+                            .and_then(|id| loop_by_binder.get(id))
+                            .is_some_and(|element| in_frame(element, &candidate.owner_element_id)))
+                }
+                _ => false,
+            };
+            if !reader_belongs {
+                return Err(failure());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn frame_bindings_with_sparse_prerequisites(
@@ -4164,6 +4418,66 @@ impl ConditionalDependencyGraph {
         )
     }
 
+    /// The ordinary graph projection alone owns dynamic preparation order.
+    /// Use a reverse index over possible edges; each candidate owner needs
+    /// one traversal, not one graph search per member. Accepted dependencies
+    /// are scheduling-only and never become value-demand or controller edges.
+    fn conditional_frame_preparation_dependencies(
+        &self,
+        branch_selections: &HashMap<String, String>,
+    ) -> Vec<(String, String)> {
+        if self.conditional_frame_preparations.is_empty() {
+            return Vec::new();
+        }
+        let mut reverse = HashMap::<String, HashSet<String>>::new();
+        for edge in &self.edges {
+            if edge.temporal_carry_demand
+                || edge.module_carry_demand_only
+                || !edge_may_be_active(edge, branch_selections)
+            {
+                continue;
+            }
+            reverse
+                .entry(endpoint_key(&edge.to))
+                .or_default()
+                .insert(endpoint_key(&edge.from));
+        }
+        let mut owner_order = Vec::new();
+        let mut candidates = HashMap::<&str, Vec<&ConditionalFramePreparation>>::new();
+        for row in &self.conditional_frame_preparations {
+            let key = row.owner_element_id.as_str();
+            if !candidates.contains_key(key) {
+                owner_order.push(key);
+            }
+            candidates.entry(key).or_default().push(row);
+        }
+        let mut admitted = Vec::new();
+        for owner in owner_order {
+            let owner_key = format!("element:{owner}");
+            let mut pending = vec![owner_key.clone()];
+            let mut readers = HashSet::new();
+            while let Some(current) = pending.pop() {
+                if !readers.insert(current.clone()) {
+                    continue;
+                }
+                if let Some(dependents) = reverse.get(&current) {
+                    pending.extend(dependents.iter().cloned());
+                }
+            }
+            for row in &candidates[owner] {
+                if readers.contains(&row.producer_endpoint_id) {
+                    continue;
+                }
+                admitted.push((owner_key.clone(), row.producer_endpoint_id.clone()));
+                reverse
+                    .entry(row.producer_endpoint_id.clone())
+                    .or_default()
+                    .insert(owner_key.clone());
+            }
+        }
+        admitted
+    }
+
     pub(crate) fn project_with_selected_preparations(
         &self,
         element_ids: &[ElementId],
@@ -4191,6 +4505,12 @@ impl ConditionalDependencyGraph {
             {
                 continue;
             }
+            let dependencies = dependencies_by_node.entry(from).or_default();
+            if !dependencies.contains(&to) {
+                dependencies.push(to);
+            }
+        }
+        for (from, to) in self.conditional_frame_preparation_dependencies(branch_selections) {
             let dependencies = dependencies_by_node.entry(from).or_default();
             if !dependencies.contains(&to) {
                 dependencies.push(to);
@@ -5040,6 +5360,75 @@ mod tests {
         assert_eq!(cycle.element_id, "a");
         assert_eq!(cycle.missing_dependency_id, "element:b");
         assert_eq!(cycle.message, "依存関係 cycle: A -> B -> A");
+    }
+
+    #[test]
+    fn conditional_frame_preparation_requires_every_possible_feedback_path_to_be_excluded() {
+        let edge = |from_kind: &str, from_id: &str, to_kind: &str, to_id: &str| {
+            serde_json::json!({
+                "kind":"geometry",
+                "from":{"kind":from_kind,"id":from_id,"name":from_id},
+                "to":{"kind":to_kind,"id":to_id,"name":to_id},
+                "requiredness":"required"
+            })
+        };
+        let mut a_feedback = edge("geometry-value", "a", "element", "one");
+        a_feedback["requiredness"] = serde_json::json!("conditional");
+        a_feedback["activation"] =
+            serde_json::json!({"guards":[{"controllerId":"gate-a","branch":"else"}]});
+        let mut b_feedback = edge("geometry-value", "b", "element", "two");
+        b_feedback["requiredness"] = serde_json::json!("conditional");
+        b_feedback["activation"] =
+            serde_json::json!({"guards":[{"controllerId":"gate-b","branch":"else"}]});
+        let payload = serde_json::json!({
+            "edges":[
+                edge("element","child-one","geometry-value","a"),
+                edge("element","child-two","geometry-value","b"),
+                a_feedback,b_feedback,
+                edge("geometry-value","a","element","two"),
+                edge("geometry-value","b","element","one")
+            ],
+            "conditionalFramePreparations":[
+                {"ownerElementId":"one","producerEndpointId":"geometry-value:a","readerEndpointId":"element:child-one"},
+                {"ownerElementId":"two","producerEndpointId":"geometry-value:b","readerEndpointId":"element:child-two"}
+            ]
+        });
+        let graph = decode_conditional_dependency_graph(Some(&payload))
+            .unwrap()
+            .unwrap();
+        assert!(graph
+            .conditional_frame_preparation_dependencies(&HashMap::new())
+            .is_empty());
+        let selected = HashMap::from([
+            ("gate-a".to_owned(), "then".to_owned()),
+            ("gate-b".to_owned(), "then".to_owned()),
+        ]);
+        // Both individually acyclic candidates would create a scheduling
+        // cycle together. The second owner observes the first admitted edge.
+        assert_eq!(
+            graph.conditional_frame_preparation_dependencies(&selected),
+            vec![("element:one".to_owned(), "geometry-value:a".to_owned())]
+        );
+        let ids = vec![
+            "one".to_owned(),
+            "two".to_owned(),
+            "child-one".to_owned(),
+            "child-two".to_owned(),
+        ];
+        assert!(graph.project(&ids, ids.len(), &selected).cycles.is_empty());
+        let selected_feedback = HashMap::from([
+            ("gate-a".to_owned(), "else".to_owned()),
+            ("gate-b".to_owned(), "else".to_owned()),
+        ]);
+        assert!(graph
+            .conditional_frame_preparation_dependencies(&selected_feedback)
+            .is_empty());
+        let mut duplicate = payload.clone();
+        duplicate["conditionalFramePreparations"]
+            .as_array_mut()
+            .unwrap()
+            .push(payload["conditionalFramePreparations"][0].clone());
+        assert!(decode_conditional_dependency_graph(Some(&duplicate)).is_err());
     }
 
     #[test]
