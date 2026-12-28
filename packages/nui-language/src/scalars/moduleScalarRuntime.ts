@@ -3330,15 +3330,23 @@ export const compileModuleScalarRuntime = ({
   };
   const registerComputedConstructorSlots = (
     context: InstanceContext, analysis: RecordSemanticAnalysis | null | undefined,
-    definition: RecordDefinitionSemantic, fieldBindingsByPath: ReadonlyMap<string, { id: BindingId }>
+    definition: RecordDefinitionSemantic, fields: readonly import("../dsl/moduleSemanticTypes").ModuleRecordConstructorFieldSemantic[],
+    fieldBindingsByPath: ReadonlyMap<string, { id: BindingId }>
   ) => {
     if (!analysis) return;
     for (const { field, path } of scalarFieldPathsFor(definition, [], analysis)) {
       const owner = computedDefinitionForField(analysis, field);
       const bindingId = fieldBindingsByPath.get(recordFieldPathKey(path))?.id;
       if (!owner || !bindingId) continue;
-      const symbolicReceiverId = recordComputedReceiverKeyFor(owner.statementId);
       const prefix = path.slice(0, -1);
+      // An inline constructor owns its computed initializer. A nested
+      // reference/none owns a projection from its existing Record instead;
+      // registering a second template would duplicate the scalar producer.
+      if (prefix.length) {
+        const parent = constructorFieldAtPath(fields, prefix)?.valueExpression;
+        if (parent?.kind !== "record" || parent.expression?.kind !== "constructor") continue;
+      }
+      const symbolicReceiverId = recordComputedReceiverKeyFor(owner.statementId);
       const receiverBindings = new Map(scalarRecordFieldPaths(analysis, owner).flatMap(({ path: memberPath }) => {
         const id = fieldBindingsByPath.get(recordFieldPathKey([...prefix, ...memberPath]))?.id;
         return id ? [[recordScalarBindingIdForPath(symbolicReceiverId, memberPath), id] as const] : [];
@@ -3448,7 +3456,7 @@ export const compileModuleScalarRuntime = ({
           allBindingInfos.push(info);
         }
       }
-      if (parameterBinding.value.reference.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, fieldBindingsByPath);
+      if (parameterBinding.value.reference.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, parameterBinding.value.reference.constructor.fields, fieldBindingsByPath);
       if (fieldBindings.size > 0) recordParameters.set(parameter.parameterIndex, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordParameterFieldBindingsByPath.set(parameter.parameterIndex, fieldBindingsByPath);
     }
@@ -3561,7 +3569,7 @@ export const compileModuleScalarRuntime = ({
           }
         }
       }
-      if (recordValue.value.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, fieldBindingsByPath);
+      if (recordValue.value.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, recordValue.fields, fieldBindingsByPath);
       if (fieldBindings.size > 0) recordValues.set(recordValue.value.statementId, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordValueFieldBindingsByPath.set(recordValue.value.statementId, fieldBindingsByPath);
     }
