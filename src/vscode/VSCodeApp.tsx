@@ -1,5 +1,6 @@
 import { projectLogicalContainerReveal,type LogicalContainerRevealPresentation } from "./logicalContainerReveal";
-import { decodeContainerReveal } from "./containerRevealProjection";
+import { createBelongingRangeSelectionIndexFromTemplates, prepareBelongingRangeTemplateInventory, type BelongingRangeSelection } from "../model/belongingRangeSelection";
+import { decodeBelongingRangeTemplates, decodeContainerReveal } from "./containerRevealProjection";
 import { resolveContainerMembershipFrames } from "../model/containerRevealMembership";
 import {prepareGeneratedOccurrenceInputInspection,parseGeneratedOccurrenceInputInspectionResult} from "../geometry/generatedOccurrenceInputInspection";
 import {proveGeneratedOccurrenceInputSite} from "@nuinuicad/nui-language";
@@ -1831,6 +1832,68 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       : null;
   }, [currentHostSourceAuthorityFor]);
 
+  const belongingRangeCache=useRef<{
+    authority:object; version:number; evaluation:object; frameToken:object; layers:object; generatedTokens:object|null;
+    index:ReturnType<typeof createBelongingRangeSelectionIndexFromTemplates>
+  }|null>(null);
+  const currentBelongingRange=useCallback(()=>{
+    const version=latestHostDocumentVersionRef.current;
+    if(version===null||canvasModalMode())return null;
+    const host=currentHostSourceAuthorityFor(version);
+    if(!host||host.state.previewElements!==null)return null;
+    const runtime=multiDocumentRuntimePresentationRef.current;
+    const publication=multiDocumentGraphPublicationRef.current;
+    const graph=runtime&&publication?.status==="current"&&publication.documentVersion===version&&
+      publication.graph.valid&&publication.hostDocumentUri===host.source.hostDocumentUri&&
+      publication.graph.rootSource.normalizedSource===host.source.normalizedSource&&
+      runtime.graphRevision===publication.canvasRuntime?.graphRevision;
+    const local=runtime?null:currentAuthoritativeDocument(version);
+    if(runtime&&!graph||!runtime&&!local)return null;
+    const revision=runtime?.graphRevision??local!.state.compiledDocumentRevision;
+    const status=evaluationStateRef.current;
+    if(!evaluationStateIsCurrentFor(status,revision))return null;
+    const frame=drawingCanvasRef.current?.belongingRangeFrameFor?.(status.evaluation);
+    if(!frame)return null;
+    const authority=runtime??local!.compiled;
+    const cached=belongingRangeCache.current;
+    let index=cached?.authority===authority&&cached.version===version&&cached.evaluation===status.evaluation&&cached.frameToken===frame.frameToken&&
+      cached.layers===frame.layers&&cached.generatedTokens===frame.generatedTokens?cached.index:null;
+    if(!index){
+      const templates=runtime?decodeBelongingRangeTemplates(runtime):prepareBelongingRangeTemplateInventory(local!.compiled);
+      if(!templates)return null;
+      index=createBelongingRangeSelectionIndexFromTemplates({templates,elements:runtime?.elements??local!.state.elements,
+        evaluation:status.evaluation,frameToken:frame.frameToken,showCanvasPoints:useCadUiStore.getState().showCanvasPoints,
+        canvasLayerPresentation:frame.layers,generatedSelectionTokens:frame.generatedTokens??undefined});
+      belongingRangeCache.current={authority,version,evaluation:status.evaluation,frameToken:frame.frameToken,layers:frame.layers,
+        generatedTokens:frame.generatedTokens,index};
+    }
+    const ui=useCadUiStore.getState(),subject=ui.selectionSubject;
+    const selection:BelongingRangeSelection|null=subject.kind==="range"?subject:
+      subject.kind==="binding"?null:subject.kind==="generated"?{kind:"drawables",ordinaryIds:[],generated:[subject]}:
+      subject.kind==="canvas"?{kind:"drawables",ordinaryIds:subject.canvasMembers.flatMap(m=>m.kind==="ordinary"?[m.elementId]:[]),
+        generated:subject.canvasMembers.filter(m=>m.kind==="generated")}:
+      {kind:"drawables",ordinaryIds:ui.selectedElementIds,generated:[]};
+    if(!selection)return null;
+    const result=index.resolve(selection);
+    return result.status==="ready"?{index,candidates:result.candidates,selectionGeneration:nativeSelectionGenerationRef.current,version}:null;
+  },[canvasModalMode,currentAuthoritativeDocument,currentHostSourceAuthorityFor]);
+  const canSelectBelongingRange=useCallback(()=>Boolean(currentBelongingRange()?.candidates.length),[currentBelongingRange]);
+  const pendingBelongingRangeChoice=useRef<ReturnType<typeof currentBelongingRange> & {requestId:number}|null>(null);
+  const belongingRangeRequestId=useRef(0);
+  const selectActiveBelongingRange=useCallback(()=>{
+    const current=currentBelongingRange();
+    pendingBelongingRangeChoice.current=null;
+    if(!current?.candidates.length)return false;
+    if(current.candidates.length===1){
+      useCadUiStore.getState().setBelongingRangeSelection(current.candidates[0]!);
+      return true;
+    }
+    const requestId=++belongingRangeRequestId.current;
+    pendingBelongingRangeChoice.current={...current,requestId};
+    api.postMessage({type:"canvasBelongingRangeChoiceRequest",requestId,documentVersion:current.version,
+      items:current.candidates.map(subject=>({key:subject.key,label:subject.name,description:subject.declaration.kind}))});
+    return true;
+  },[api,currentBelongingRange]);
   const selectActiveCanvasInstance = useCallback((): boolean => {
     const state = useCadDocumentStore.getState();
     const runtimePresentation = multiDocumentRuntimePresentationRef.current;
@@ -2020,6 +2083,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const publication = multiDocumentGraphPublicationRef.current;
     const runtimePresentation = multiDocumentRuntimePresentationRef.current;
     const hostDocumentUri = currentHost?.source.hostDocumentUri;
+    const before=useCadUiStore.getState();
+    const range=currentBelongingRange();
+    if(before.selectionSubject.kind==="range"&&!range)before.clearElementSelection();
     const uiState = useCadUiStore.getState();
     // Only the validated, non-identity runtime is installed alongside its
     // publication; a newly received publication clears the runtime immediately.
@@ -2050,6 +2116,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           elements: runtimePresentation.elements,
           moduleMaterialization: runtimePresentation.moduleMaterialization,
           selectionSubject: uiState.selectionSubject,
+          canvasCanSelectBelongingRange:Boolean(range?.candidates.length),
           selectionGeneration: nativeSelectionGenerationRef.current,
           canvasReadOnlyElementIds: uiState.canvasReadOnlyElementIds,
           nestedPublicSnapshotIds:runtimePresentation.nestedPublicSnapshotIds,
@@ -2093,6 +2160,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         elements: current.state.elements,
         moduleMaterialization: current.state.doc.moduleMaterialization,
         selectionSubject: uiState.selectionSubject,
+        canvasCanSelectBelongingRange:Boolean(range?.candidates.length),
         selectionGeneration: nativeSelectionGenerationRef.current,
         canvasReadOnlyElementIds: uiState.canvasReadOnlyElementIds,
         compiledDocumentRevision: current.state.compiledDocumentRevision,
@@ -2100,7 +2168,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         evaluationState: evaluationStateRef.current
       })
     });
-  }, [api, currentAuthoritativeDocument, currentHostSourceAuthorityFor]);
+  }, [api, currentAuthoritativeDocument, currentHostSourceAuthorityFor,currentBelongingRange]);
 
   const postCanvasReferenceCopy = useCallback((message: CanvasReferenceCopyFromWebview) => {
     if (benchmarkConfig) return;
@@ -3268,10 +3336,20 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           getCanvasViewportRect: () => canvasFocusRef.current?.getBoundingClientRect() ?? null,
           recordSelectionHistory: true,
           selectInstance: selectActiveCanvasInstance,
+          selectBelongingRange: selectActiveBelongingRange,
           finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
           nativeDocumentHistory: true
         });
 
+      } else if(message.type==="canvasBelongingRangeChoiceResult"){
+        const pending=pendingBelongingRangeChoice.current;
+        if(pending?.requestId!==message.requestId)return;
+        pendingBelongingRangeChoice.current=null;
+        const current=currentBelongingRange();
+        if(!current||pending.version!==message.documentVersion||current.version!==pending.version||
+          current.index!==pending.index||current.selectionGeneration!==pending.selectionGeneration)return;
+        const chosen=current.candidates.find(subject=>subject.key===message.key);
+        if(chosen&&pending.candidates.includes(chosen))useCadUiStore.getState().setBelongingRangeSelection(chosen);
       } else if (message.type === "canvasGeneratedDefinitionConfirm") {
         const pending = lastGeneratedDefinitionRequest.current;
         const matches = pending?.requestId === message.requestId && pending.generation === message.generation;
@@ -4501,7 +4579,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, imageResourcesForSourceMessage, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, imageResourcesForSourceMessage, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, selectActiveBelongingRange, currentBelongingRange, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish
@@ -4719,6 +4797,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     <main className="canvas-workspace" style={surfaceStyle}>
       <VSCodeDrawingCanvas
         ref={drawingCanvasRef}
+        canSelectBelongingRange={canSelectBelongingRange}
         immutableGeometryReveal={currentImmutableGeometryReveal}
         postLayerViewUpdate={postLayerViewUpdate}
         layerViewFrame={layerViewFrame}

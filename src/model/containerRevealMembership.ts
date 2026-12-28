@@ -1,7 +1,7 @@
 import {
   runtimeAncestors, prepareDrawableOccurrenceInventory, selectContainerMembershipOccurrences,
   type ContainerMembershipDeclaration, type ContainerTemplateMembershipSelection,
-  type DrawableSelectionOccurrence, type DrawableSourceMember
+  type DrawableSelectionOccurrence, type DrawableSourceMember, type DrawableTemplateOwner, type SourceOwner
 } from "@nuinuicad/nui-language";
 import type { CadElement, ElementId, EvaluationResult, ForGroupGeneratedRow } from "../types/geometry";
 import { runtimeOccurrenceIdsFor } from "./runtimeOccurrence";
@@ -14,15 +14,15 @@ export type ContainerFrameOwner = {
   generatedOccurrence?:ForGroupGeneratedRow;
   ordinal?:number;
 };
-export type ContainerMembershipFrame = {
+export type ContainerMembershipFrame<O extends DrawableTemplateOwner=SourceOwner> = {
   instancePath:readonly string[];
   owner?:ContainerFrameOwner;
   /** Actual enclosing iteration path of a generated source-only operation. */
   operationOccurrencePath?:readonly ForGroupGeneratedRow["occurrencePath"][number][];
-  members:readonly DrawableSelectionOccurrence<DrawableSourceMember>[];
+  members:readonly DrawableSelectionOccurrence<DrawableSourceMember,O>[];
 };
-export type ContainerMembershipFrames =
-  | {status:"ready";declaration:ContainerMembershipDeclaration;frames:readonly ContainerMembershipFrame[]}
+export type ContainerMembershipFrames<O extends DrawableTemplateOwner=SourceOwner> =
+  | {status:"ready";declaration:ContainerMembershipDeclaration;frames:readonly ContainerMembershipFrame<O>[]}
   | {status:"invalid";reason:"unavailable"|"wrongContext"|"unresolvedPublicMember"|"missingTemplate"|"missingOccurrenceOrder"|"unprovedOccurrence"};
 
 export const prepareContainerMembershipFrameInventory=(elements:readonly CadElement[],evaluation:EvaluationResult)=>{
@@ -42,7 +42,7 @@ export const prepareContainerMembershipFrameInventory=(elements:readonly CadElem
 };
 export type ContainerMembershipFrameInventory=ReturnType<typeof prepareContainerMembershipFrameInventory>;
 
-const rejected=():ContainerMembershipFrames=>({status:"invalid",reason:"unprovedOccurrence"});
+const rejected=():Extract<ContainerMembershipFrames,{status:"invalid"}>=>({status:"invalid",reason:"unprovedOccurrence"});
 
 /**
  * Partition the already proven authored membership plan into exact concrete
@@ -52,10 +52,10 @@ const rejected=():ContainerMembershipFrames=>({status:"invalid",reason:"unproved
  * visibility/error/currentness, shape and edit authority remain with the
  * current Canvas presentation consumers.
  */
-export const resolveContainerMembershipFrames=(
-  selection:ContainerTemplateMembershipSelection,elements:readonly CadElement[],evaluation:EvaluationResult,
+export const resolveContainerMembershipFrames=<O extends DrawableTemplateOwner>(
+  selection:ContainerTemplateMembershipSelection<O>,elements:readonly CadElement[],evaluation:EvaluationResult,
   inventory=prepareContainerMembershipFrameInventory(elements,evaluation)
-):ContainerMembershipFrames=>{
+):ContainerMembershipFrames<O>=>{
   if(selection.status!=="ready")return selection;
   if(inventory.elements!==elements||inventory.evaluation!==evaluation)return rejected();
   const {byId,prepared}=inventory;
@@ -63,7 +63,7 @@ export const resolveContainerMembershipFrames=(
   if(prepared.malformedRows)return rejected();
   const {rowsByGeneratedId:byGeneratedId,rowsByTemplate:generatedRowsByTemplate}=prepared;
 
-  const frames:ContainerMembershipFrame[]=[];
+  const frames:ContainerMembershipFrame<O>[]=[];
   const seenOwners=new Set<ElementId>();
   for(const context of selection.contexts){
     const occurrences=selectContainerMembershipOccurrences(context.selection,prepared);
@@ -87,8 +87,8 @@ export const resolveContainerMembershipFrames=(
       }
     }
 
-    const aggregate:DrawableSelectionOccurrence<DrawableSourceMember>[]=[];
-    const partition=new Map<ElementId,DrawableSelectionOccurrence<DrawableSourceMember>[]>();
+    const aggregate:DrawableSelectionOccurrence<DrawableSourceMember,O>[]=[];
+    const partition=new Map<ElementId,DrawableSelectionOccurrence<DrawableSourceMember,O>[]>();
     for(const occurrence of occurrences.members){
       const template=byId.get(occurrence.templateElementId);
       if(!template||occurrence.owner.runtimeElementId!==template.id)return rejected();
@@ -130,9 +130,9 @@ export const resolveContainerMembershipFrames=(
     }
   }
   if(selection.declaration.kind==="extract"||selection.declaration.kind==="transformCopy"){
-    const operationFrames:ContainerMembershipFrame[]=[];
+    const operationFrames:ContainerMembershipFrame<O>[]=[];
     for(const frame of frames){
-      const partitions=new Map<string,{path:readonly ForGroupGeneratedRow["occurrencePath"][number][];members:DrawableSelectionOccurrence<DrawableSourceMember>[]}>();
+      const partitions=new Map<string,{path:readonly ForGroupGeneratedRow["occurrencePath"][number][];members:DrawableSelectionOccurrence<DrawableSourceMember,O>[]}>();
       for(const member of frame.members){
         const path=member.generatedOccurrence?.occurrencePath??[];
         const key=JSON.stringify(path.map(step=>[step.templateForGroupId,step.iterationIndex]));

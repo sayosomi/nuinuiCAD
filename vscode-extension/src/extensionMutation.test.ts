@@ -11303,6 +11303,50 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
     const sharedAuthority=containerRevealMembershipAuthorityFor(compiled,graph.rootDocumentId,graph.graphRevision,graph.sourceRevision);
     expect(sharedAuthority).toBe(containerRevealMembershipAuthorityFor(compiled,graph.rootDocumentId,graph.graphRevision,graph.sourceRevision));
     expect(authority.containerRevealMembership).toEqual(sharedAuthority);
+    const {decodeBelongingRangeTemplates}=await import("../../src/vscode/containerRevealProjection");
+    expect(decodeBelongingRangeTemplates(authority)).not.toBeNull();
+    const rangeRoot=compiled.document!.elements.find(element=>element.name==="RootLine")!;
+    const {replaceCanvasSelection,selectGeneratedCanvasOccurrence}=await import("../../src/commands/selectionCommands");
+    await act(async()=>{
+      panel!.active=true;mocks.activeTabInput=canvasTabInputFor();emitPanelViewState(panel!);emitTabsChange();
+      expect(replaceCanvasSelection([rangeRoot.id],rangeRoot.id,true,"requested",
+        useCadUiStore.getState().canvasSelectionEligibleElementIds??undefined,authority.elements)).toBe(true);
+    });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([rangeRoot.id]);
+    await vi.waitFor(()=>expect(toHost.findLast(m=>m.type==="canvasObservationPublication")?.snapshot).toMatchObject({canvasCanSelectBelongingRange:true}));
+
+    await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasCanSelectBelongingRange")).toBe(true));
+    mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>items.find(item=>item.label==="Outer"));
+    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();await Promise.all([...pending]);});
+    await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"range",subject:{name:"Outer"}}));
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+    expect(toHost.filter(message=>message.type==="rustEvaluationRequest")).toHaveLength(evaluationRequests);
+    await act(async()=>{commandHandlerFor("nuinuiCAD.clearCanvasSelection")!();await Promise.all([...pending]);});
+    await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements"));
+    const generated=[...evaluation.computedGeometry.values()].find(g=>g.kind==="line"&&g.start.x===500)!;
+    await act(async()=>{expect(selectGeneratedCanvasOccurrence(generated.elementId)).toBe(true);});
+    await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasCanSelectBelongingRange")).toBe(true));
+    const beforeSingle=mocks.showQuickPick.mock.calls.length;
+    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();await Promise.all([...pending]);});
+    await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"range",subject:{name:"Repeated",visibleMemberIds:[generated.elementId]}}));
+    expect(mocks.showQuickPick.mock.calls.length).toBe(beforeSingle);
+    await act(async()=>{commandHandlerFor("nuinuiCAD.clearCanvasSelection")!();await Promise.all([...pending]);});
+    await act(async()=>{expect(replaceCanvasSelection([rangeRoot.id],rangeRoot.id,true,"requested",
+      useCadUiStore.getState().canvasSelectionEligibleElementIds??undefined,authority.elements)).toBe(true);});
+    let chooseRange:((value:unknown)=>void)|undefined;
+    let chooseItems:readonly {label:string}[]=[];
+    mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>{
+      chooseItems=items;return new Promise(resolve=>{chooseRange=resolve;});
+    });
+    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();});
+    await vi.waitFor(()=>expect(chooseItems.some(item=>item.label==="Outer")).toBe(true));
+    // A different selection while the native chooser is open retires its exact authority.
+    await act(async()=>{expect(selectGeneratedCanvasOccurrence(generated.elementId)).toBe(true);});
+    await act(async()=>{chooseRange!(chooseItems.find(item=>item.label==="Outer"));await Promise.all([...pending]);});
+    expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"generated",generatedElementId:generated.elementId});
+    await act(async()=>{commandHandlerFor("nuinuiCAD.clearCanvasSelection")!();await Promise.all([...pending]);});
+    expect(toHost.filter(message=>message.type==="rustEvaluationRequest")).toHaveLength(evaluationRequests);
+
     const {resolveContainerMembershipFrames}=await import("../../src/model/containerRevealMembership");
     const invoke = async(fragment:string,offset:number,available=true) => {
       await placeCaret(source.indexOf(fragment)+offset);

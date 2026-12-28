@@ -1,6 +1,6 @@
 import {
   createContainerDeclarationTemplatesLookup, sourceOwnerByRuntimeElementId,
-  type CompiledDslDocument, type ContainerMembershipDeclaration,
+  type CompiledDslDocument, type ContainerMembershipDeclaration, type ContainerTemplateMembershipSelection, type DrawableTemplateOwner,
   type SourceLexicalDeclaration, type SourceOwner
 } from "@nuinuicad/nui-language";
 import type { DocumentId } from "@nuinuicad/nui-language/workspace";
@@ -9,7 +9,6 @@ import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementI
 import type { CanvasLayerPresentation } from "./canvasLayerPresentation";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "./generatedCanvasSelection";
 import { prepareContainerMembershipFrameInventory, resolveContainerMembershipFrames, type ContainerMembershipFrame } from "./containerRevealMembership";
-import { runtimeOccurrenceIdsFor } from "./runtimeOccurrence";
 
 /** A logical selection subject, not an ElementId or an ordinary selection set.
  * The exact frame token is retired upon replacement of Canvas presentation. */
@@ -18,7 +17,7 @@ export type BelongingRangeSubject = Readonly<{
   frameToken:object;
   declaration:ContainerMembershipDeclaration;
   name:string;
-  membership:ContainerMembershipFrame;
+  membership:ContainerMembershipFrame<DrawableTemplateOwner>;
   /** Exact enclosing loop path of an iteration-local lexical range. */
   scopeOccurrencePath?:GeneratedCanvasSelection["occurrencePath"];
   /** Complete current evaluated membership for containment proof. */
@@ -53,32 +52,31 @@ const declarationFor=(catalog:SourceCatalog,row:SourceLexicalDeclaration):Contai
   return {kind,statementId:row.statementId,statementIndex:row.statementIndex,documentId:catalog.documentId};
 };
 
-/** One current compiler/evaluator membership inventory. Reuses the authored
- * #3302 membership/query and exact occurrence partition. It does not create
- * a second Source resolver, publish geometry or grant edit authority. */
-export const createBelongingRangeSelectionIndex=({
-  compiled,evaluation,frameToken,showCanvasPoints,canvasLayerPresentation,generatedSelectionTokens
-}:{
-  compiled:CompiledDslDocument;
-  evaluation:EvaluationResult;
-  frameToken:object;
-  showCanvasPoints:boolean;
-  canvasLayerPresentation?:CanvasLayerPresentation;
-  /** Optional current render-issued selection tokens. Their visibility token
-   * retires independently of a still-current evaluation frame. */
-  generatedSelectionTokens?:GeneratedCanvasSelectionIndex;
-})=>{
+export type BelongingRangeStructuralScope={declaration:ContainerMembershipDeclaration;frameOwnerTemplateId?:ElementId};
+export type BelongingRangeTemplateEntry<O extends DrawableTemplateOwner=SourceOwner>={
+  name:string;
+  selection:Extract<ContainerTemplateMembershipSelection<O>,{status:"ready"}>;
+  /** Exact lexical loop templates per membership context; null is unproved. */
+  scopeControlsByContext:readonly (readonly ElementId[]|null)[];
+};
+export type BelongingRangeTemplateInventory<O extends DrawableTemplateOwner=SourceOwner>={
+  entries:readonly BelongingRangeTemplateEntry<O>[];
+  structuralScopesByTemplateId:ReadonlyMap<ElementId,readonly BelongingRangeStructuralScope[]|null>;
+};
+
+/** Source/materialization-owned inventory; one lookup and one source
+ * catalog per graph. The Canvas consumes only its exact typed receipts. */
+export const prepareBelongingRangeTemplateInventory=(
+  compiled:CompiledDslDocument,
+  membershipLookup=createContainerDeclarationTemplatesLookup(compiled)
+):BelongingRangeTemplateInventory|null=>{
   const elements=compiled.document?.elements;
-  const unavailable=():BelongingRangeCandidates=>({status:"invalid",reason:"unavailable"});
   if(!elements||!compiled.statementMap||!compiled.sourceLexicalNamespace||
-      compiled.unassignedReferenceDraft||compiled.moduleRuntimeContext&&!compiled.moduleRuntimeContext.valid)
-    return {subjects:[] as readonly BelongingRangeSubject[],resolve:unavailable};
+      compiled.unassignedReferenceDraft||compiled.moduleRuntimeContext&&!compiled.moduleRuntimeContext.valid)return null;
   const rootId=compiled.moduleRuntimeContext?.rootDocumentId??compiled.moduleMaterialization?.rootDocumentId;
   const owners=sourceOwnerByRuntimeElementId({...compiled,statementMap:compiled.statementMap});
-  const inventory=prepareContainerMembershipFrameInventory(elements,evaluation);
-  if(inventory.prepared.malformedRows||inventory.byId.size!==elements.length)
-    return {subjects:[] as readonly BelongingRangeSubject[],resolve:unavailable};
-
+  const elementsById=new Map(elements.map(element=>[element.id,element]));
+  if(elementsById.size!==elements.length)return null;
   const catalogs=new Map<DocumentId|undefined,SourceCatalog>();
   const addCatalog=(documentId:DocumentId|undefined,statements:Readonly<CompiledDslDocument["statements"]>,statementIds:ReadonlyMap<number,string>|undefined,rows:readonly SourceLexicalDeclaration[])=>{
     if(!statementIds)return;
@@ -96,7 +94,119 @@ export const createBelongingRangeSelectionIndex=({
     if(id===rootId)continue;
     addCatalog(id,doc.statements,doc.statementIdByStatementIndex,doc.sourceLexicalNamespace.allDeclarations);
   }
-  if(!catalogs.has(rootId))return {subjects:[] as readonly BelongingRangeSubject[],resolve:unavailable};
+  if(!catalogs.has(rootId))return null;
+  const controlKey=(documentId:DocumentId|undefined,statementId:string,statementIndex:number,instancePath:readonly string[])=>JSON.stringify([documentId??null,statementId,statementIndex,instancePath]);
+  const controlOwners=new Map<string,ElementId|null>();
+  for(const owner of owners.values()){
+    if(elementsById.get(owner.runtimeElementId)?.type!=="forGroup")continue;
+    const key=controlKey(owner.sourceDocumentId??rootId,owner.sourceStatementId,owner.sourceStatementIndex,
+      owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[]);
+    controlOwners.set(key,controlOwners.has(key)?null:owner.runtimeElementId);
+  }
+  const scopeControls=(catalog:SourceCatalog,row:SourceLexicalDeclaration,instancePath:readonly string[])=>{
+    if(row.kind!=="namespace"&&row.kind!=="geometrySet")return [];
+    const ids:ElementId[]=[];
+    const seen=new Set<number>([row.statementIndex]);
+    let enclosure=row.statement.enclosing;
+    while(enclosure){
+      const index=enclosure.statementIndex,statement=catalog.statements[index];
+      if(!statement||seen.has(index))return null;
+      seen.add(index);
+      if(statement.kind==="moduleDefinition")break;
+      if(statement.kind==="element"&&statement.type==="forGroup"){
+        const statementId=catalog.statementIds.get(index);
+        const id=statementId&&controlOwners.get(controlKey(catalog.documentId,statementId,index,instancePath));
+        if(!id)return null;
+        ids.unshift(id);
+      }
+      enclosure=statement.enclosing;
+    }
+    return ids;
+  };
+
+  const entries:BelongingRangeTemplateEntry[]=[];
+  for(const catalog of catalogs.values())for(const row of catalog.declarationsByIndex.values()){
+    const declaration=declarationFor(catalog,row);
+    if(!declaration)continue;
+    const selection=membershipLookup(declaration);
+    if(selection.status==="ready")entries.push({name:row.name,selection,
+      scopeControlsByContext:selection.contexts.map(context=>scopeControls(catalog,row,context.instancePath))});
+  }
+  const provedDeclarations=new Set(entries.map(entry=>declarationKey(entry.selection.declaration)));
+  const sourceFor=(owner:SourceOwner)=>{
+    const catalog=catalogs.get(owner.sourceDocumentId??rootId);
+    return catalog&&catalog.statementIds.get(owner.sourceStatementIndex)===owner.sourceStatementId?catalog:null;
+  };
+  const structuralScopesFor=(template:CadElement):readonly BelongingRangeStructuralScope[]|null=>{
+    const templateOwner=owners.get(template.id);
+    if(!templateOwner)return null;
+    const ancestors:CadElement[]=[];
+    const seen=new Set<ElementId>([template.id]);
+    let parentId=template.parentGroupId;
+    while(parentId){
+      const parent=elementsById.get(parentId);
+      if(!parent||seen.has(parent.id))return null;
+      seen.add(parent.id);
+      if(parent.type==="moduleInstance")ancestors.push(parent);
+      parentId=parent.parentGroupId;
+    }
+    const result:BelongingRangeStructuralScope[]=[];
+    const append=(declaration:ContainerMembershipDeclaration,frameOwnerTemplateId:ElementId|undefined)=>{
+      if(provedDeclarations.has(declarationKey(declaration)))result.push({declaration,...(frameOwnerTemplateId?{frameOwnerTemplateId}:{})});
+    };
+    const appendLexical=(owner:SourceOwner,scopeOwnerId:ElementId|undefined)=>{
+      const catalog=sourceFor(owner);
+      if(!catalog)return false;
+      const visited=new Set<number>([owner.sourceStatementIndex]);
+      let enclosure=catalog.statements[owner.sourceStatementIndex]?.enclosing;
+      while(enclosure){
+        const index=enclosure.statementIndex,statement=catalog.statements[index];
+        if(!statement||visited.has(index))return false;
+        visited.add(index);
+        if(statement.kind==="moduleDefinition")break;
+        if(statement.kind==="namespace"||statement.kind==="extract"){
+          const row=catalog.declarationsByIndex.get(index);
+          const declaration=row&&declarationFor(catalog,row);
+          if(!declaration)return false;
+          append(declaration,scopeOwnerId);
+        }
+        enclosure=statement.enclosing;
+      }
+      return true;
+    };
+    if(!appendLexical(templateOwner,ancestors[0]?.id))return null;
+    for(const [index,ancestor] of ancestors.entries()){
+      const owner=owners.get(ancestor.id),catalog=owner&&sourceFor(owner);
+      const row=owner&&catalog?.declarationsByIndex.get(owner.sourceStatementIndex);
+      const declaration=row&&catalog&&declarationFor(catalog,row);
+      if(!owner||!declaration||declaration.kind!=="moduleInstance")return null;
+      append(declaration,ancestor.id);
+      if(!appendLexical(owner,ancestors[index+1]?.id))return null;
+    }
+    return result;
+  };
+  const structuralScopesByTemplateId=new Map<ElementId,readonly BelongingRangeStructuralScope[]|null>();
+  for(const element of elements)if(owners.has(element.id))structuralScopesByTemplateId.set(element.id,structuralScopesFor(element));
+  return {entries,structuralScopesByTemplateId};
+};
+
+type BelongingRangeFrameInput={
+  evaluation:EvaluationResult;
+  frameToken:object;
+  showCanvasPoints:boolean;
+  canvasLayerPresentation?:CanvasLayerPresentation;
+  generatedSelectionTokens?:GeneratedCanvasSelectionIndex;
+};
+const unavailable=():BelongingRangeCandidates=>({status:"invalid",reason:"unavailable"});
+const unavailableIndex=()=>({subjects:[] as readonly BelongingRangeSubject[],resolve:unavailable});
+
+/** One exact current Canvas evaluation/visibility index; no Source reads or
+ * evaluation calls are performed when resolving a selected occurrence. */
+export const createBelongingRangeSelectionIndexFromTemplates=({
+  templates,elements,evaluation,frameToken,showCanvasPoints,canvasLayerPresentation,generatedSelectionTokens
+}:BelongingRangeFrameInput&{templates:BelongingRangeTemplateInventory<DrawableTemplateOwner>;elements:readonly CadElement[]})=>{
+  const inventory=prepareContainerMembershipFrameInventory(elements,evaluation);
+  if(inventory.prepared.malformedRows||inventory.byId.size!==elements.length)return unavailableIndex();
   const presentation={elements,evaluation,showCanvasPoints,canvasLayerPresentation};
   const generatedIndex=indexGeneratedCanvasSelection({elements,evaluation,frame:frameToken});
   const visibleGenerated=canvasGeneratedSelectionEligibility(presentation,generatedIndex);
@@ -106,36 +216,8 @@ export const createBelongingRangeSelectionIndex=({
     !evaluation.calculationOnlyElementIds?.has(id)&&!evaluation.conditionInactiveElementIds?.has(id)&&
     evaluation.effectiveEnabledElementIds?.has(id)!==false;
   const visible=(id:ElementId)=>visibleOrdinary.has(id)||visibleGenerated.has(id);
-  const lookup=createContainerDeclarationTemplatesLookup(compiled);
-  const controlKey=(documentId:DocumentId|undefined,statementId:string,statementIndex:number,instancePath:readonly string[])=>JSON.stringify([documentId??null,statementId,statementIndex,instancePath]);
-  const controlOwners=new Map<string,ElementId|null>();
-  for(const owner of owners.values()){
-    if(inventory.byId.get(owner.runtimeElementId)?.type!=="forGroup")continue;
-    const key=controlKey(owner.sourceDocumentId??rootId,owner.sourceStatementId,owner.sourceStatementIndex,
-      owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[]);
-    controlOwners.set(key,controlOwners.has(key)?null:owner.runtimeElementId);
-  }
-  // Source Reveal deliberately retains a declaration-wide frame. Reverse
-  // selection of a lexical declaration *inside* a loop instead proves its
-  // concrete enclosing iteration from the exact control template and rows.
-  const localScopeFrames=(catalog:SourceCatalog,row:SourceLexicalDeclaration,frame:ContainerMembershipFrame)=>{
-    if(row.kind!=="namespace"&&row.kind!=="geometrySet")return [{membership:frame}];
-    const ids:ElementId[]=[];
-    const seen=new Set<number>([row.statementIndex]);
-    let enclosure=row.statement.enclosing;
-    while(enclosure){
-      const index=enclosure.statementIndex,statement=catalog.statements[index];
-      if(!statement||seen.has(index))return [];
-      seen.add(index);
-      if(statement.kind==="moduleDefinition")break;
-      if(statement.kind==="element"&&statement.type==="forGroup"){
-        const statementId=catalog.statementIds.get(index);
-        const id=statementId&&controlOwners.get(controlKey(catalog.documentId,statementId,index,frame.instancePath));
-        if(!id)return [];
-        ids.unshift(id);
-      }
-      enclosure=statement.enclosing;
-    }
+  const localScopeFrames=(kind:ContainerMembershipDeclaration["kind"],ids:readonly ElementId[]|null,frame:ContainerMembershipFrame<DrawableTemplateOwner>)=>{
+    if(ids===null)return [];
     if(!ids.length)return [{membership:frame}];
     type Partition={scopeOccurrencePath:GeneratedCanvasSelection["occurrencePath"];indices:number[]};
     const partitions=new Map<string,Partition>();
@@ -152,7 +234,7 @@ export const createBelongingRangeSelectionIndex=({
       if(partition)partition.indices.push(memberIndex);
       else partitions.set(key,{scopeOccurrencePath:local,indices:[memberIndex]});
     }
-    if(!partitions.size||external.length&&row.kind!=="geometrySet")return [];
+    if(!partitions.size||external.length&&kind!=="geometrySet")return [];
     // Index ancestor scopes once. A Group may include a static/outer-frame
     // authored member; only matching ancestor occurrences are shared.
     if(external.length){
@@ -177,14 +259,12 @@ export const createBelongingRangeSelectionIndex=({
   const subjectByKey=new Map<string,BelongingRangeSubject>();
   const byMember=new Map<ElementId,BelongingRangeSubject[]>();
   const concreteInstances=new Map<ElementId,BelongingRangeSubject>();
-  for(const catalog of catalogs.values())for(const row of catalog.declarationsByIndex.values()){
-    const declaration=declarationFor(catalog,row);
-    if(!declaration)continue;
-    const selection=lookup(declaration);
-    if(selection.status!=="ready")continue;
+  for(const {selection,name,scopeControlsByContext} of templates.entries){
+    if(scopeControlsByContext.length!==selection.contexts.length)continue;
     const members=resolveContainerMembershipFrames(selection,elements,evaluation,inventory);
     if(members.status!=="ready")continue;
-    for(const frame of members.frames)for(const scoped of localScopeFrames(catalog,row,frame)){
+    const controlsByPath=new Map(selection.contexts.map((context,index)=>[JSON.stringify(context.instancePath),scopeControlsByContext[index]!] as const));
+    for(const frame of members.frames)for(const scoped of localScopeFrames(selection.declaration.kind,controlsByPath.get(JSON.stringify(frame.instancePath))??null,frame)){
       const {membership}=scoped;
       const scopeOccurrencePath="scopeOccurrencePath" in scoped?scoped.scopeOccurrencePath:undefined;
       const canonicalMemberIds=membership.members.map(member=>member.elementId).filter(active);
@@ -195,7 +275,7 @@ export const createBelongingRangeSelectionIndex=({
       // Duplicate subjects are not silently merged. The current inventory
       // cannot prove which concrete owner is selected.
       if(subjectByKey.has(key))return {subjects:[] as readonly BelongingRangeSubject[],resolve:unavailable};
-      const subject:BelongingRangeSubject={key,frameToken,declaration:members.declaration,name:row.name,
+      const subject:BelongingRangeSubject={key,frameToken,declaration:members.declaration,name,
         membership,...(scopeOccurrencePath?{scopeOccurrencePath}:{}),canonicalMemberIds,visibleMemberIds};
       subjects.push(subject);subjectByKey.set(key,subject);
       if(subject.declaration.kind==="moduleInstance"&&membership.owner){
@@ -210,65 +290,26 @@ export const createBelongingRangeSelectionIndex=({
     }
   }
 
-  // Structural ancestry is derived from source enclosure and actual Module
-  // ancestors of the selected occurrence, never from coincidentally equal
-  // memberships. Explicit Groups are separate, many-to-many associations.
+  // Exact source/lexical scopes were proven at template publication.
+  // Rebind only actual ancestor IDs from the selected evaluator row.
   const buildStructuralChain=(elementId:ElementId):readonly BelongingRangeSubject[]|null=>{
     const row=inventory.prepared.rowsByGeneratedId.get(elementId);
     const template=inventory.byId.get(row?.templateElementId??elementId);
-    if(!template||!owners.has(template.id)||row===null)return null;
-    const actualIds=row?runtimeOccurrenceIdsFor(template,inventory.byId,row):undefined;
+    if(!template||row===null)return null;
+    const scopes=templates.structuralScopesByTemplateId.get(template.id);
+    if(!scopes)return null;
+    const actualIds=row?inventory.generatedAncestors(template,row):undefined;
     if(row&&!actualIds)return null;
-    const ancestors:CadElement[]=[];
-    const seen=new Set<ElementId>([template.id]);
-    let parentId=template.parentGroupId;
-    while(parentId){
-      const parent=inventory.byId.get(parentId);
-      if(!parent||seen.has(parent.id))return null;
-      seen.add(parent.id);
-      if(parent.type==="moduleInstance")ancestors.push(parent);
-      parentId=parent.parentGroupId;
-    }
     const candidates=byMember.get(elementId)??[];
     const result:BelongingRangeSubject[]=[];
-    const append=(declaration:ContainerMembershipDeclaration,actualOwnerId:ElementId|undefined)=>{
-      const matches=candidates.filter(subject=>structural(subject)&&declarationKey(subject.declaration)===declarationKey(declaration)&&
+    for(const scope of scopes){
+      const actualOwnerId=scope.frameOwnerTemplateId===undefined?undefined:
+        actualIds?actualIds.get(scope.frameOwnerTemplateId):scope.frameOwnerTemplateId;
+      if(scope.frameOwnerTemplateId&&!actualOwnerId)return null;
+      const matches=candidates.filter(subject=>structural(subject)&&declarationKey(subject.declaration)===declarationKey(scope.declaration)&&
         subject.membership.owner?.runtimeElementId===actualOwnerId);
-      if(matches.length>1)return false;
+      if(matches.length>1)return null;
       if(matches.length===1&&!result.includes(matches[0]!))result.push(matches[0]!);
-      return true;
-    };
-    const sourceFor=(owner:SourceOwner)=>{
-      const catalog=catalogs.get(owner.sourceDocumentId??rootId);
-      return catalog&&catalog.statementIds.get(owner.sourceStatementIndex)===owner.sourceStatementId?catalog:null;
-    };
-    const appendLexical=(owner:SourceOwner,scopeOwnerId:ElementId|undefined)=>{
-      const catalog=sourceFor(owner);
-      if(!catalog)return false;
-      const visited=new Set<number>([owner.sourceStatementIndex]);
-      let enclosure=catalog.statements[owner.sourceStatementIndex]?.enclosing;
-      while(enclosure){
-        const index=enclosure.statementIndex,statement=catalog.statements[index];
-        if(!statement||visited.has(index))return false;
-        visited.add(index);
-        if(statement.kind==="moduleDefinition")break;
-        if(statement.kind==="namespace"||statement.kind==="extract"){
-          const row=catalog.declarationsByIndex.get(index);
-          const declaration=row&&declarationFor(catalog,row);
-          if(!declaration||!append(declaration,scopeOwnerId))return false;
-        }
-        enclosure=statement.enclosing;
-      }
-      return true;
-    };
-    const actual=(element:CadElement|undefined)=>element?(actualIds?actualIds.get(element.id):element.id):undefined;
-    if(!appendLexical(owners.get(template.id)!,actual(ancestors[0])))return null;
-    for(const [index,ancestor] of ancestors.entries()){
-      const owner=owners.get(ancestor.id),catalog=owner&&sourceFor(owner);
-      const declarationRow=owner&&catalog?.declarationsByIndex.get(owner.sourceStatementIndex);
-      const declaration=declarationRow&&catalog&&declarationFor(catalog,declarationRow);
-      if(!owner||!declaration||declaration.kind!=="moduleInstance"||!append(declaration,actual(ancestor))||
-          !appendLexical(owner,actual(ancestors[index+1])))return null;
     }
     return result;
   };
@@ -292,7 +333,7 @@ export const createBelongingRangeSelectionIndex=({
       for(const id of selection.ordinaryIds){
         if(explicitIds.has(id))return bad();
         explicitIds.add(id);
-        if(!owners.has(id))return bad();
+        if(!templates.structuralScopesByTemplateId.has(id))return bad();
         if(inventory.byId.get(id)?.type==="moduleInstance"){
           // The existing ordinary Instance selection is already a concrete
           // range. Its membership is for containment only, not a new editor
@@ -340,4 +381,9 @@ export const createBelongingRangeSelectionIndex=({
     return {status:"ready",candidates:[...(nearestStructural?[nearestStructural]:[]),...groups]};
   };
   return {subjects,resolve};
+};
+
+export const createBelongingRangeSelectionIndex=({compiled,...frame}:BelongingRangeFrameInput&{compiled:CompiledDslDocument})=>{
+  const templates=prepareBelongingRangeTemplateInventory(compiled);
+  return templates&&compiled.document?createBelongingRangeSelectionIndexFromTemplates({templates,elements:compiled.document.elements,...frame}):unavailableIndex();
 };
