@@ -75,6 +75,20 @@ pub(crate) struct GeometryValueOccurrence {
     pub(crate) runtime_generation: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CollectionPointKey {
+    Start,
+    End,
+}
+impl CollectionPointKey {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum GeometryInputTarget {
     CapturedUnavailable {
@@ -121,6 +135,8 @@ pub(crate) enum GeometryInputTarget {
         value: GeometryInputCollectionNode,
     },
     CollectionIndex {
+        point_key: Option<CollectionPointKey>,
+        stage_path: Option<Vec<String>>,
         collection_value_id: String,
         collection_length: Option<f64>,
         target_source_order: f64,

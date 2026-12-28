@@ -216,6 +216,9 @@ const referencesRustSupportedPointTargetValue = (
     );
   }
   if (target.kind === "collectionIndex") {
+    if(target.pointKey)return (target.pointKey==="start"||target.pointKey==="end")&&(target.value
+      ? referencesRustSupportedLineCollectionNode(target.value,elementsById)
+      : target.members.every(member=>referencesRustSupportedLineTargetValue(member,elementsById)));
     return target.value
       ? referencesRustSupportedPointCollectionNode(target.value, elementsById)
       : target.members.every((member) => referencesRustSupportedPointTargetValue(member, elementsById));

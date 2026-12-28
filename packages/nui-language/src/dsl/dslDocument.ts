@@ -4797,6 +4797,7 @@ const compileDslDocumentCore = (
       const value = geometryCollectionNodeForValueId(target.collectionValueId);
       return {
         kind: "collectionIndex",
+        ...(target.pointKey === "start" || target.pointKey === "end" ? {pointKey:target.pointKey,...(target.stagePath?{stagePath:target.stagePath}:{})} : {}),
         collectionValueId: target.collectionValueId,
         collectionLength: target.collectionLength,
         // Authored immutable collections are compiled into value nodes, not

@@ -8710,6 +8710,7 @@ export const compileModuleScalarRuntime = ({
     if (source.value && !value) return null;
     return {
       kind: "collectionIndex",
+      ...(source.target.pointKey === "start" || source.target.pointKey === "end" ? {pointKey:source.target.pointKey,...(source.target.stagePath?{stagePath:source.target.stagePath}:{})} : {}),
       collectionValueId: collectionValueIdFor(source.target.collectionValueId, context ?? null),
       collectionLength: source.target.collectionLength ?? (source.value || members.length === 0 ? null : members.length),
       targetSourceOrder: geometryCollectionInputOrder(value, context?.path ?? [], source.target.targetSourceOrder),
