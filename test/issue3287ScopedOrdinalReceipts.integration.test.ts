@@ -548,6 +548,31 @@ it.each(["&&","||"] as const)("direct builtin drawable arguments preserve mandat
     if(ownerArg?.kind!=="geometryReference"||!ownerArg.target||ownerArg.target.kind!==undefined)throw Error("Missing copied argument");
     Object.assign(ownerArg.target,{stagePath:["final"],statementId:exactRows[0]!.elementId});
     await expect(process.requestWithWireReceipt(wrongOwner,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const guide=expression.right.left.args[0];
+    if(guide?.kind!=="geometryReference"||guide.target?.kind!=="geometryValue")throw Error("Missing actual Guide geometry value");
+    // The original decoder historically allowed mixed fields on a drawable
+    // target. The runtime then prioritizes the geometry-value occurrence,
+    // silently changing the selected measurement while the stage proof still
+    // claims Base. The exact original wire must reject this at validation.
+    for(const fields of [{occurrence:guide.target.occurrence},{kind:"drawable",occurrence:guide.target.occurrence},
+      {bindingId:"binding:wrong"},{binderId:"binding:wrong"},{index:null}]){
+      const mixed=structuredClone(prepared.input);
+      const mixedExpr=mixed.conditionExpressions![0]!.expression;
+      if(mixedExpr.kind!=="binary"||mixedExpr.right.kind!=="binary"||mixedExpr.right.left.kind!=="call")throw Error("Missing copied call");
+      const mixedArg=mixedExpr.right.left.args[1];
+      if(mixedArg?.kind!=="geometryReference"||!mixedArg.target||mixedArg.target.kind!==undefined)throw Error("Missing copied argument");
+      Object.assign(mixedArg.target,fields);
+      await expect(process.requestWithWireReceipt(mixed,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    }
+    // A malformed discriminant must not make the ordinary target disappear
+    // from the mandatory proof census when the client also strips its guard.
+    const malformed=structuredClone(stripped);
+    const malformedExpr=malformed.conditionExpressions![0]!.expression;
+    if(malformedExpr.kind!=="binary"||malformedExpr.right.kind!=="binary"||malformedExpr.right.left.kind!=="call")throw Error("Missing copied call");
+    const malformedArg=malformedExpr.right.left.args[1];
+    if(malformedArg?.kind!=="geometryReference"||!malformedArg.target||malformedArg.target.kind!==undefined)throw Error("Missing copied argument");
+    Object.assign(malformedArg.target,{kind:null,occurrence:guide.target.occurrence});
+    await expect(process.requestWithWireReceipt(malformed,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
     const unknown=structuredClone(prepared.input);
     const unknownExpr=unknown.conditionExpressions![0]!.expression;
     if(unknownExpr.kind!=="binary"||unknownExpr.right.kind!=="binary"||unknownExpr.right.left.kind!=="call")throw Error("Missing copied call");

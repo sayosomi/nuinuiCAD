@@ -1446,10 +1446,10 @@ pub(crate) fn ordinary_drawable_call_stages(
             Some("geometryReference" | "geometryEndpoint")
         ) && argument.get("target").is_some_and(|target| {
             target.is_object()
-                && match target.get("kind") {
-                    None => true,
-                    Some(kind) => kind.as_str() == Some("drawable"),
-                }
+                // The canonical decoder currently treats a non-string kind
+                // as the default drawable. Include that shape in the proof
+                // census so it cannot disappear from mandatory validation.
+                && matches!(target.get("kind").and_then(Value::as_str), None | Some("drawable"))
         })
     };
     if !json
@@ -1469,31 +1469,76 @@ pub(crate) fn ordinary_drawable_call_stages(
         .map(decode_call_argument_shape)
         .collect::<Result<Vec<_>, _>>()?;
     validate_call_argument_shapes(call.target, &arguments, call.r#type.as_ref())?;
-    Ok(call
-        .args
-        .iter()
-        .zip(arguments)
-        .filter_map(|(raw, decoded)| {
-            if !ordinary(raw) {
-                return None;
+    let mut stages = Vec::new();
+    for (raw, decoded) in call.args.iter().zip(arguments) {
+        if !ordinary(raw) {
+            continue;
+        }
+        // A retained drawable stage may not authorize a different semantic
+        // receiver. The general target decoder supports other target families;
+        // their extra fields are never authority for a drawable-only proof.
+        let raw_target = as_object(
+            require_field(
+                as_object(raw, "builtin call argument")?,
+                "target",
+                "builtin call argument",
+            )?,
+            "ordinary drawable target",
+        )?;
+        reject_unexpected_fields(
+            raw_target,
+            &[
+                "kind",
+                "statementId",
+                "statementIndex",
+                "geometryType",
+                "pointKey",
+                "stagePath",
+            ],
+            "ordinary drawable target",
+        )?;
+        if raw_target
+            .get("kind")
+            .is_some_and(|kind| kind.as_str() != Some("drawable"))
+        {
+            return Err(issue(
+                Code::InvalidBuiltinArgument,
+                "ordinary drawable argument has an invalid target kind",
+            ));
+        }
+        let target = match decoded {
+            CallArgumentShape::GeometryReference {
+                target: Some(target),
+                ..
             }
-            let target = match decoded {
-                CallArgumentShape::GeometryReference {
-                    target: Some(target),
-                    ..
-                }
-                | CallArgumentShape::GeometryEndpoint {
-                    target: Some(target),
-                    ..
-                } => target,
-                _ => return None,
-            };
-            Some((
-                target.statement_id,
-                target.stage_path.unwrap_or_else(|| vec!["final".into()]),
-            ))
-        })
-        .collect())
+            | CallArgumentShape::GeometryEndpoint {
+                target: Some(target),
+                ..
+            } => target,
+            _ => {
+                return Err(issue(
+                    Code::InvalidBuiltinArgument,
+                    "ordinary drawable argument has no target",
+                ))
+            }
+        };
+        if target.geometry_value_occurrence.is_some()
+            || target.geometry_value_binder_id.is_some()
+            || target.for_group_template_element_id.is_some()
+            || target.for_group_target_source_order.is_some()
+            || target.for_group_index.is_some()
+        {
+            return Err(issue(
+                Code::InvalidBuiltinArgument,
+                "ordinary drawable argument has a conflicting target identity",
+            ));
+        }
+        stages.push((
+            target.statement_id,
+            target.stage_path.unwrap_or_else(|| vec!["final".into()]),
+        ));
+    }
+    Ok(stages)
 }
 
 /// A `call` node's own fields, validated - `args` are borrowed references to
