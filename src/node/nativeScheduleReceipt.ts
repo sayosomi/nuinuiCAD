@@ -18,7 +18,8 @@ type NativeMemberValue = {kind:"ordinal"|"explicitNone"|"unavailable"|"unsupport
   {kind:"geometryValue";occurrence:GeometryValueOccurrence;geometryType:string;pointKey:string|null;stagePath:string[]|null};
 type LoopEnter = {kind:"loopEnter";invocationId:number;templateForGroupId:string;runtimeForGroupId:string;
   ancestorOccurrencePath:ForGroupGeneratedOccurrenceStep[];iterationBindingId:string;source:NativeIterationSource;
-  members:{ordinal:number;variableValue:number;value:NativeMemberValue}[]};
+  members:{ordinal:number;variableValue:number;value:NativeMemberValue}[];
+  selectedRecordSource?:{literalValueId:string;memberValueIds:string[]}};
 type LoopExit = {kind:"loopExit";invocationId:number;completed:boolean};
 type FrameEnter={kind:"frameEnter";invocationId:number;ordinal:number};
 type FrameExit={kind:"frameExit";invocationId:number;ordinal:number;completed:boolean};
@@ -414,7 +415,7 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
       }
       continue;
     }
-    if(row.kind!=="loopEnter"||!keys(row,["kind","invocationId","templateForGroupId","runtimeForGroupId","ancestorOccurrencePath","iterationBindingId","source","members"])||
+    if(row.kind!=="loopEnter"||!keys(row,["kind","invocationId","templateForGroupId","runtimeForGroupId","ancestorOccurrencePath","iterationBindingId","source","members"],["selectedRecordSource"])||
       row.invocationId!==eventIndex||!id(row.templateForGroupId)||!id(row.runtimeForGroupId)||!id(row.iterationBindingId)||
       !Array.isArray(row.ancestorOccurrencePath)||!Array.isArray(row.members))return undefined;
     for(const step of row.ancestorOccurrencePath){const part=record(step);if(!part||!keys(part,["templateForGroupId","iterationIndex"])||!id(part.templateForGroupId)||!index(part.iterationIndex))return undefined;}
@@ -433,6 +434,12 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
       if(!keys(source,["kind","valueId","elementValueType"])||!id(source.valueId)||!valueType(source.elementValueType,true,false))return undefined;
       expected=Array.from({length:row.members.length},(_,ordinal)=>ordinal);
     }else return undefined;
+    if(row.selectedRecordSource!==undefined){
+      const selected=record(row.selectedRecordSource),type=record(source.elementValueType);
+      if(source.kind!=="collection"||type?.kind!=="record"||!id(type.identity)||!selected||
+        !keys(selected,["literalValueId","memberValueIds"])||!id(selected.literalValueId)||!path(selected.memberValueIds)||
+        (selected.memberValueIds as string[]).length!==row.members.length)return undefined;
+    }
     if(expected.length!==row.members.length)return undefined;
     for(const [ordinal,member] of row.members.entries()){
       const item=record(member);if(!item||!keys(item,["ordinal","variableValue","value"])||item.ordinal!==ordinal||
