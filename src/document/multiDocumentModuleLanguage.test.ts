@@ -241,6 +241,37 @@ it("#1967 uses the defining saved slots for typed public names and keeps Record 
 });
 
 describe("#1890 coordinated public member proof", () => {
+  it.each([true, false])("#3325 guards a saved slot used in a sewing operand (%s)", async linked => {
+    const text = [
+      "nui 1", "export module Pattern() {", "  line Edge=segment(start:(0,0),end:(8,0))",
+      "  export { rim: Edge }", "}"
+    ].join("\n");
+    const library = savedSource("sewing-lib", "sewing-v1", text);
+    const source = rootSource("sewing-root", [
+      "nui 1", 'import "./lib.nui" as lib', "instance item=lib::Pattern()", "line Dup=from(source:item.rim)",
+      "panel P(outline:[A:" + (linked ? "item.rim" : "Dup") + "])"
+    ].join("\n"));
+    const caller = await buildRoot(source, new Map([[`${source.documentId}|./lib.nui`, library]]), undefined, undefined, true);
+    const ownerSource = rootSource(library.documentId, text);
+    const ids = caller.graph.nodes.get(library.documentId)!.artifact.statementIdByStatementIndex;
+    const owner = await buildRoot(ownerSource, new Map(), ids, undefined, true);
+    const indexes = [owner, caller].map(({ graph, compiled }) => {
+      expect(compiled.diagnostics).toEqual([]);
+      return buildMultiDocumentSemanticOccurrenceIndex({ graph, documentViews: [
+        projectMultiDocumentModuleSemanticDocumentView({ source: graph.rootSource, compiled })
+      ] });
+    });
+    const plan = planMultiDocumentRename({
+      index: indexes[0], documentId: library.documentId, position: text.indexOf("rim:") + 1, newName: "Changed",
+      reverseImporters: { status: "complete", indexes: [indexes[1]] },
+      proveDocument: createMultiDocumentModuleRenameDocumentProof({
+        graph: owner.graph, analysis: owner.analysis, graphs: [caller.graph],
+        compiledByDocument: new Map([[source.documentId, caller.compiled], [library.documentId, owner.compiled]])
+      })
+    });
+    expect(plan.status).toBe(linked ? "rejected" : "ok");
+  });
+
   it("#1967 follows only the exact saved public slot, not a same-named foreign slot or the internal target", async () => {
     const memberText = [
       "nui 1", "export module Marker() {",

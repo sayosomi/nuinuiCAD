@@ -1,4 +1,5 @@
 import { planLexicalCaptureRename } from "../document/lexicalCaptureRename";
+import { mayAffectSewingOperand } from "./sewingSourceEdit";
 import { semanticRenameOccurrencesRemainStable } from "../document/semanticRenameOccurrenceProof";
 import { sourceDeclarationsInNamespace, sourceNamespaceForKind } from "./sourceLexicalNamespaceIndex";
 import { moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
@@ -901,7 +902,9 @@ const planDslRenameEditsWithoutQualification = (
     return { status: "rejected", rejection: unavailableRenameRejection() };
   }
   const selected = candidateAt(exact.compiled, sourceOffset);
-  if (!selected) return { status: "rejected", rejection: unavailableRenameRejection() };
+  if (!selected || mayAffectSewingOperand(exact.compiled.statements, new Set([selected.target.oldName, newName]))) {
+    return { status: "rejected", rejection: unavailableRenameRejection() };
+  }
 
   let edits: readonly DslRenameEdit[];
   let relocation: DirectConstRelocation|undefined;

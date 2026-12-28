@@ -9,6 +9,59 @@ document, including any `example` blocks. Warnings alone do not block export.
 Unsaved changes can still appear in the preview. To export, click the button
 in the visible Output Preview; you do not need to focus the panel first.
 
+## Sewing declarations
+
+The compiler can check which pieces belong together before generating
+geometry. The sewing JSON command, length checks, pressure evaluation and
+texture rendering are still in development.
+
+Here is a small pouch. Both sides use the same panel. The rim direction
+is recorded separately from the order in which the outline was drawn.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+fabric Cloth(
+  weftDeg: 0, weftStiffness: 50, warpStiffness: 60, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.8,
+)
+line Base = segment(start: (0, 0), end: (20, 0))
+arc Rim = arc(center: (10, 0), radius: 10, start: 0, end: 180)
+panel Pocket(outline: [bottom: Base, top: Rim])
+assembly Pouch(fabric: Cloth, front: Front) {
+  piece Front(panel: Pocket)
+  piece Back(panel: Pocket)
+  sew Bottom(a: [Front.bottom], b: [Back.bottom])
+  sew Top(a: [Front.top], b: [Back.top])
+  chamber Body(parts: [Front, Back], pressurePa: 120)
+}
+```
+
+The material and pressure numbers are illustrative. To share a material,
+move the declaration into another `.nui` file with its own `nui 1` header,
+write `export fabric Cloth(...)` there, import the file with
+`import "./fabrics.nui" as cloth` and select `fabric: cloth::Cloth`.
+
+Use `outline` for the finished seam lines. Register a notch with
+`marks: [center: Notch]` and refer to it as `Front.center`.
+A Module can declare a panel beside private lines and publish it with
+`export { Pocket }`. Select that panel through an instance with
+`piece Front(panel: sample.Pocket)`.
+
+For one full front cut from a half outline, supply
+`symmetry: [TopPoint, BottomPoint]` on the panel. Inside a single
+`bothSides { ... }` block, `Front.top` selects the corresponding half.
+Declaring a separate `piece Back` inside the block makes two backs.
+Outside, `parts: [Front, Back]` includes all three pieces. A seam can name
+the backs individually with `Back.L.center` and `Back.R.center`.
+
+Use `dart` for the two legs of a dart. Use `insert` with the finished root
+and a center mark for a flat insert or a separate bag. List the flat
+piece's unsewn sections in `free [...]`. Give each bag its own `chamber`.
+Use `attach` for an external bag. The compiler infers when to fill the bag
+from those connections. Use `color` for a list of pieces and `texture` for
+artwork on one side of a piece.
+
 ## Layouts and placement
 
 `layout` is a named top-level declaration containing direct `place` entries.

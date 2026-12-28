@@ -34,7 +34,7 @@ export const statementMoveTargets = {
   recordDefinition: [noTarget,noTarget], recordComputedField: [noTarget,noTarget],
   layerDeclaration: [noTarget,noTarget], modifierDefinition: [noTarget,noTarget],
   modifierProfileBlock: [noTarget,noTarget], modifierProperty: [noTarget,noTarget],
-  layout: [noTarget,noTarget], place: [noTarget,noTarget], print: [noTarget,noTarget], svg: [noTarget,noTarget],
+  sewing: [noTarget,noTarget], layout: [noTarget,noTarget], place: [noTarget,noTarget], print: [noTarget,noTarget], svg: [noTarget,noTarget],
   extract: [noTarget,noTarget], transformation: [noTarget,noTarget], typedDeclaration: [noTarget,noTarget], next: [noTarget,noTarget]
 } satisfies Record<DslStatement["kind"],readonly [Disposition,Disposition]>;
 
@@ -295,6 +295,7 @@ const retiredReaderFields=new Set([
   "statement.layerDeclaration.configured-layer","statement.layerDeclaration.visibility","statement.print.scale","statement.svg.scale"
 ]);
 const separateDeclarationRoles=new Set([
+  "statement.sewing.name", "statement.sewing.panel-member", "lexical.sewing",
   "statement.namespace.name","statement.geometrySet.name","statement.layerDeclaration.name","statement.layout.name","statement.print.name",
   "statement.svg.name","statement.import.alias","statement.moduleDefinition.name","statement.recordDefinition.name","statement.recordComputedField.name",
   "statement.modifierDefinition.name","statement.moduleInstance.name","statement.extract.name","statement.extract.member-name",
@@ -357,6 +358,10 @@ const internalNamespaceIdentityRoles=["lexical.geometry","semantic.element","sem
 export { internalNamespaceIdentityRoles };
 const internalNamespaceIdentityRoleSet=new Set<string>(internalNamespaceIdentityRoles);
 const classifyPendingDirection=(row:InventoryRole,kind:MoveKind,direction:Direction):Disposition|undefined=>{
+  if(row.id==="statement.sewing.sewing-argument" && direction==="outside-to-inside")
+    return {status:"known-unsupported",issue:3325,evidence:"sewing-move",reason:"Sewing references have no automatic requalification yet. Refuse moves of their receivers."};
+  if(row.id==="statement.sewing.sewing-argument" && direction==="outside-to-outside")
+    return {status:"proved",evidence:"sewing-move",reason:"Unrelated panel references survive moves of other drawables or groups."};
   if(retiredReaderFields.has(row.id))return na("Retired block/visibility form in current nui 1; no live separately resolved reference.");
   if(nonReaderMetadata.has(row.id))return na("Schema or structural container, not an independent reader; the nested authored operands and statement roster have their own roles.");
   if(separateDeclarationRoles.has(row.id))return na("Declaration name rather than a reader; exact declaration/parent and unedited identity are covered by the separately checked target roster and candidate bijection.");

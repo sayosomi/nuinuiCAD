@@ -58,6 +58,19 @@ Stable IDs map to the linked source document for each section.
 - `reverse target (...)` — `dsl-ref:construction:transformation/reverse`
 
 ### Statements — [`docs/dsl/en/syntax.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md)
+- `panel` — `dsl-ref:statement:panel`
+- `fabric` — `dsl-ref:statement:fabric`
+- `assembly` — `dsl-ref:statement:assembly`
+- `bothSides` — `dsl-ref:statement:bothSides`
+- `piece` — `dsl-ref:statement:piece`
+- `sew` — `dsl-ref:statement:sew`
+- `dart` — `dsl-ref:statement:dart`
+- `insert` — `dsl-ref:statement:insert`
+- `free` — `dsl-ref:statement:free`
+- `chamber` — `dsl-ref:statement:chamber`
+- `attach` — `dsl-ref:statement:attach`
+- `color` — `dsl-ref:statement:color`
+- `texture` — `dsl-ref:statement:texture`
 - `nui` — `dsl-ref:statement:nui`
 - `for` — `dsl-ref:statement:for`
 - `place` — `dsl-ref:statement:place`

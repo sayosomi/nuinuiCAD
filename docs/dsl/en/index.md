@@ -44,7 +44,7 @@ and the geometry and output declarations that are currently available. The
   exports.
 - [Records](records.md) — nominal source-only record values.
 - [Styles](modifiers.md) — drawing Styles and property-wise cascade.
-- [Output](output.md) — layouts, print output, and SVG output.
+- [Output](output.md) — sewing declarations, layouts, print output, and SVG output.
 - [Builtins](builtins.md) — scalar and geometry measurement functions.
 
 Reference identities in the linked pages are stable language-neutral metadata.

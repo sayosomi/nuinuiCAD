@@ -174,15 +174,15 @@ it("materializes indexed immutable point values with ordinary Rust eligibility",
       ?.find((entry) => entry.elementId === observedElement.id)
       ?.parameters.find((parameter) => parameter.parameterKey === "source")?.target);
     expect(rustSourceTarget, `${scenario.id} prepared production target`).toBeDefined();
-    expect(rustSourceTarget?.kind).toBe(compiledInputTarget?.kind);
-    if (compiledInputTarget?.kind === "collectionIndex" && rustSourceTarget?.kind === "collectionIndex") {
-      expect(rustSourceTarget).toMatchObject({
-        collectionValueId: compiledInputTarget.collectionValueId,
-        targetSourceOrder: -1,
-        value: compiledInputTarget.value
-      });
-    } else if (compiledInputTarget?.kind === "geometryValue" && rustSourceTarget?.kind === "geometryValue") {
-      expect(rustSourceTarget.occurrence).toEqual(compiledInputTarget.occurrence);
+    if (scenario.collection) {
+      // Fixed selection prepares the exact selected leaf for evaluation.
+      // The compiler-owned collection and ordinal authority is verified above.
+      expect(rustSourceTarget).toEqual(indexedMember(compiledInputTarget));
+    } else {
+      expect(rustSourceTarget?.kind).toBe(compiledInputTarget?.kind);
+      if (compiledInputTarget?.kind === "geometryValue" && rustSourceTarget?.kind === "geometryValue") {
+        expect(rustSourceTarget.occurrence).toEqual(compiledInputTarget.occurrence);
+      }
     }
 
     const production = await Promise.race([
