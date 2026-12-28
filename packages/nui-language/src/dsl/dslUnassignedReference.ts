@@ -4,7 +4,7 @@ import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
-import { generatedReferenceRoleDescriptorsFor, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
+import { generatedReferenceRoleDescriptorsFor, generatedReferenceSlotsInHead, isGeneratedDraftVacancy } from "./dslGeneratedReferenceSource";
 import { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
 export { authoredReferenceSlotOwnerFor } from "./sourceOwnership";
 import { isPrivateTextLabel, textLengthReceiverMarkersFor, structuredMemberMarkers, structuredReferenceSource } from "./dslStructuredReferenceSource";
@@ -153,10 +153,10 @@ export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: numbe
   const source = head.attrs.filter(attribute => attribute.key === "source");
   if (source.length !== 1) return [];
   const leaves = generatedReferenceSlotsInHead(authored, head);
-  const holes = leaves.filter(leaf => leaf.state === "hole");
+  const holes = leaves.filter(isGeneratedDraftVacancy);
   const expected = (source[0]?.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN ? 1 : 0) +
     head.parts.reduce((count, part) => part.kind === "interval" ? count +
-      Number(part.left === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) + Number(part.right === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) : count, 0);
+      Number(part.left === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) + Number(part.right === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN || part.right === "") : count, 0);
   if (holes.length !== expected) return [];
   const slots: ExtractUnassignedSlot[] = holes.flatMap(({label,logicalSpan,physicalSpan,range,geometryInterface,structuredSlot}) =>
     (geometryInterface === "point" || geometryInterface === "path") && (!structuredSlot || structuredSlot.field !== "source")

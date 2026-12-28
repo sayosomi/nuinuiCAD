@@ -358,6 +358,14 @@ is projected through the existing Canvas extent and path presentation only;
 the temporary overlay does not materialize a drawable, participate in hit
 testing, change Layer state, or enter output planning.
 
+The same temporary Canvas presentation can show an exact drawable Reveal target
+hidden only by a Canvas Layer gate. Its candidate roster comes from the normal
+authored or generated-occurrence resolution; the actual and request-local
+unmasked projections compare the same accepted evaluation without changing
+Layer settings or selection eligibility. Mixed targets retain ordinary visible
+selection and add only the proved hidden pieces to the temporary presentation.
+The presentation never grants selection, Pick, edit or output authority.
+
 The `extract` declaration is a source-only virtual namespace. Its named members
 use the existing materialized-path owner and compiler-resolved immutable
 `extractInterval` program nodes. The TypeScript reference and Rust production

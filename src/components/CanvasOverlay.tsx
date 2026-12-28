@@ -1,4 +1,4 @@
-import { canvasIdentityLabelPosition, textHitCorners } from "./DrawingCanvasHitTest";
+import { canvasIdentityLabelPosition } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
 import { pickRefForOption, pickRefKey } from "../model/pickReferences";
 import type { ViewportSize } from "./canvasViewport";
@@ -29,6 +29,7 @@ import type {
 import { POINT_HIT_RADIUS_PX, type ScreenPoint } from "./DrawingCanvasHitTest";
 import { canvasDirectionArrowGeometryForPath } from "./canvasDirectionArrow";
 import { LabelTextRuns } from "./LabelTextRuns";
+import { canvasLabelTextRunProps } from "./canvasLabelTextPresentation";
 import { sourceOwnerCaptionText } from "../model/sourceLexicalCaptions";
 
 type CanvasOverlayProps = {
@@ -216,21 +217,7 @@ export const CanvasOverlay = ({
   const selectedLabels = selectedElementIdSet.size > 0
     ? overlayTexts.filter(({ text }) => selectedElementIdSet.has(text.elementId))
     : [];
-  const labelTextProps = ({ text, screen, fontSizePx, labelReceipt }: CanvasOverlayText) => {
-    const origin = text.anchorPosition && text.anchorPosition !== "topLeft"
-      ? textHitCorners({ text: text.text, screen, fontSizePx, labelReceipt, angleDeg: text.angleDeg,
-        anchorPosition: text.anchorPosition })[0] ?? screen
-      : screen;
-    return {
-      text: text.text,
-      fontFamily: labelFontFamily,
-      x: origin.x,
-      y: origin.y,
-      anchor: "top-left" as const,
-      fontSize: fontSizePx,
-      transform: text.angleDeg ? `rotate(${-(text.angleDeg % 360)} ${origin.x} ${origin.y})` : undefined
-    };
-  };
+  const labelTextProps = (label:CanvasOverlayText)=>canvasLabelTextRunProps(label,labelFontFamily);
   const pointNamesEnabled = showCanvasPointNames;
   const geometryNamesEnabled = showCanvasGeometryNames;
   const identityCandidatesById = new Map<ElementId, CanvasIdentityCandidate>();
