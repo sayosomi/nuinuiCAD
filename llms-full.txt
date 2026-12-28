@@ -3660,6 +3660,21 @@ A Module can declare a panel beside private lines and publish it with
 `export { Pocket }`. Select that panel through an instance with
 `piece Front(panel: sample.Pocket)`.
 
+In VS Code, request completion after `Front.` in a seam list to see
+outline sections, or in a match pair to see marks. In `Front.top`, use
+Go to Definition on `Front` to find the piece, or on `top` to find the
+section in its panel. Find All References and Rename Symbol use the same
+distinction. Renaming `top` on `Pocket` also updates `Back.top` when
+both pieces use that panel. An unrelated panel can keep its own `top`.
+The selectors `.L` and `.R` stay in place when you rename the piece.
+
+For a saved import, use `cloth::` to complete exported fabrics and
+`sample.` in the `panel` field to complete public panels. Renaming an
+exported panel alias changes its callers and keeps the internal name.
+A workspace rename needs an up-to-date view of the affected documents.
+The texture selector `all Ink` matches layers by name across instances.
+Update such selectors explicitly before renaming a matching layer.
+
 For one full front cut from a half outline, supply
 `symmetry: [TopPoint, BottomPoint]` on the panel. Inside a single
 `bothSides { ... }` block, `Front.top` selects the corresponding half.
