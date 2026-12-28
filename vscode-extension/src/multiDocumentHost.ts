@@ -1,3 +1,4 @@
+import { sewingPickDrawing, sewingPickValueOffset } from "@nuinuicad/nui-language";
 import { observeNativeReferencePickFrame } from "../../src/node/nativeReferencePickFrame";
 import { moduleScalarArgumentPickTransitionSeeds } from "../../src/vscode/referencePickModuleScalarReceipt";
 import { moduleExportPickTransitionSeeds } from "../../src/vscode/referencePickModuleExportReceipt";
@@ -258,6 +259,9 @@ export type VscodeMultiDocumentCanvasRuntimeProjector = (input: {
 }) => VscodeMultiDocumentCanvasRuntimeSnapshot | null;
 
 export type VscodeMultiDocumentLanguageSemanticSnapshot = {
+  /** Source of the Canvas projection when sewing output is unfinished. */
+  sewingSource?: CompiledDslDocument;
+  isCurrentGraph?: () => boolean;
   documentVersion: number;
   sourceDocumentUri: string;
   rootDocumentId: string;
@@ -1301,7 +1305,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const compiled = snapshot.compiled;
     const graph = snapshot.graph;
     const candidate = compiled?.unassignedReferenceDraft?.compiled.moduleRuntimeContext?.graph;
-    return Boolean(compiled?.graphUnassignedReferenceTargets?.size && compiled.document === null &&
+    return Boolean((compiled?.graphUnassignedReferenceTargets?.size || compiled?.unassignedReferenceDraft?.sewingOnly) && compiled.document === null &&
       compiled.moduleRuntimeContext?.graph === graph && candidate?.rootSource === graph.rootSource &&
       candidate.dependencyFingerprints === graph.dependencyFingerprints);
   }
@@ -2268,6 +2272,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent()) return null;
     const { documentId, graph, compiled } = current;
+    if (compiled?.unassignedReferenceDraft?.sewingOnly && compiled.moduleRuntimeContext?.graph === graph) {
+      const drawing = sewingPickDrawing(compiled);
+      const source = graph.rootSource;
+      const target = queryDslReferencePickTarget({source, position: normalizedSourceOffset,
+        semantic: {compiled: drawing, sourceRevision: source.sourceRevision}});
+      if (!target?.sewing || !isLastGoodDslDocument(drawing)) return null;
+      return { documentVersion: current.documentVersion, sourceDocumentUri: current.documentUri, rootDocumentId: String(documentId),
+        graphRevision: current.graphRevision, sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled: drawing, sewingSource: compiled, isCurrentGraph: current.isCurrent };
+    }
     if (!compiled?.unassignedReferenceDraft || compiled.moduleRuntimeContext?.graph !== graph ||
         compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
         compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
@@ -2300,7 +2313,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     semantic: VscodeMultiDocumentLanguageSemanticSnapshot): Promise<(() => boolean) | null> {
     const current=await this.currentRootSemanticStateFor(document);
     if(!current?.isCurrent())return null;
-    const {graph,compiled}=current;
+    const {graph}=current;
+    const compiled=current.compiled && sewingPickDrawing(current.compiled);
     if(!compiled||!isLastGoodDslDocument(compiled)||compiled!==semantic.compiled||
        graph.rootDocumentId!==semantic.rootDocumentId||current.graphRevision!==semantic.graphRevision||
        current.documentVersion!==semantic.documentVersion||current.documentUri!==semantic.sourceDocumentUri||
@@ -2318,19 +2332,23 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   },accepts:(compiled:CompiledDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>)=>unknown){
     const current = await this.currentRootSemanticStateFor(document);
     if(!current?.isCurrent()||!this.options.semanticRootCompiler)return null;
-    const {graph,compiled}=current;
+    const {graph}=current;
+    const compiled=current.compiled && sewingPickDrawing(current.compiled);
     const artifact=graph.nodes.get(graph.rootDocumentId)?.artifact;
     if(!compiled||!isLastGoodDslDocument(compiled)||artifact?.source!==graph.rootSource||!edit.replacement)return null;
     const target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,
       semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
     if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to||
-       !accepts(compiled,target))return null;
+       (compiled!==current.compiled && !target.sewing) || !accepts(compiled,target))return null;
     const state=this.diagnosticsStateFor(document);
     const saved=graph.dependencyFingerprints.size>0;
-    const savedSnapshot=saved&&state.status==="current"&&state.owner==="multi-document"&&state.snapshot.compiled===compiled
+    const savedSnapshot=saved&&state.status==="current"&&state.owner==="multi-document"&&state.snapshot.compiled===current.compiled
       ?state.snapshot:undefined;
     if(saved&&!savedSnapshot)return null;
-    const valid=savedSnapshot?await this.verifySavedPickGraph(document,savedSnapshot):
+    const verifySaved=(snapshot:VscodeMultiDocumentDiagnosticSnapshot)=>snapshot.compiled?.unassignedReferenceDraft?.sewingOnly
+      ?this.verifySavedUnassignedPickGraph(document,snapshot)
+      :this.verifySavedPickGraph(document,snapshot);
+    const valid=savedSnapshot?await verifySaved(savedSnapshot):
       await this.verifyLocalCompletedPickGraph(document,{
         compiled,documentVersion:current.documentVersion,sourceDocumentUri:current.documentUri,
         rootDocumentId:String(graph.rootDocumentId),graphRevision:current.graphRevision,
@@ -2343,15 +2361,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const text=graph.rootSource.normalizedSource;
       const next=await rebuildGraph?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
       if(!next||!stillCurrent())return null;
-      const completed=this.options.semanticRootCompiler?.(next,{counterfactual:{previous:compiled,edit}});
+      const raw=this.options.semanticRootCompiler?.(next,{counterfactual:{previous:compiled,edit}});
+      const completed=raw && target.sewing ? sewingPickDrawing(raw) : raw;
       if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next)return null;
-      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,
+      const valueFrom = edit.range.from + sewingPickValueOffset(target.sewing, edit.replacement);
+      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:valueFrom,
         semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
-      if(!nextTarget||nextTarget.range.from!==edit.range.from||nextTarget.range.to!==edit.range.from+edit.replacement.length||
+      if(!nextTarget||nextTarget.range.from!==valueFrom||nextTarget.range.to!==edit.range.from+edit.replacement.length||
          !accepts(completed,nextTarget))return null;
       return {completed,nextTarget};
     };
-    const finalCurrent=async()=>stillCurrent()&&(!savedSnapshot||await this.isSavedGraphSnapshotCurrent(document,savedSnapshot))&&stillCurrent();
+    const finalCurrent=async()=>stillCurrent()&&(!savedSnapshot||!!(await verifySaved(savedSnapshot))?.())&&stillCurrent();
     return {compiled,target,rebuild,stillCurrent,finalCurrent};
   }
 
@@ -2360,7 +2380,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return a.sourceAnchor.statementId===b.sourceAnchor.statementId&&a.sourceAnchor.scopeId===b.sourceAnchor.scopeId&&
       a.role===b.role&&a.multiplicity===b.multiplicity&&(a.syntax??"reference")===(b.syntax??"reference")&&
       (a.role==="numericPropertyBase"||a.expectedGeometryInterface===b.expectedGeometryInterface)&&
-      b.range.from===edit.range.from&&b.range.to===edit.range.from+edit.replacement.length;
+      b.range.from===edit.range.from+sewingPickValueOffset(a.sewing,edit.replacement)&&b.range.to===edit.range.from+edit.replacement.length;
   }
 
   /** One authored confirmation route for all completed Pick roles. The
@@ -2368,9 +2388,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * sides of the literal edit. No downstream geometry evaluation occurs. */
   async verifyCompletedReferencePickAuthoringEdit(document:vscode.TextDocument,edit:{
     range:{from:number;to:number};replacement:string
-  },mode:"construction"|"module-scalar"|"module-export"|"module-argument"|"measurement"|"stage",
+  },mode:"sewing"|"construction"|"module-scalar"|"module-export"|"module-argument"|"measurement"|"stage",
     recordFence?:(fence:()=>boolean)=>void){
-    const accepts=mode==="construction"?occupiedConstructionPickSource:
+    const accepts=mode==="sewing"?
+      (_:CompiledDslDocument,target:NonNullable<ReturnType<typeof queryDslReferencePickTarget>>)=>target.sewing:
+      mode==="construction"?occupiedConstructionPickSource:
       mode==="module-scalar"?completedModuleScalarArgumentPickSource:
       mode==="module-export"?completedModuleExportPickSource:
       mode==="module-argument"?completedModuleArgumentSourceAt:
@@ -2380,6 +2402,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const context=await this.completedPickEditContext(document,edit,accepts);
     if(!context)return false;
     const next=await context.rebuild();if(!next||!this.samePickAuthoringSlot(context.target,next.nextTarget,edit)||
+       context.target.sewing?.key!==next.nextTarget.sewing?.key ||
+       (context.target.sewing && context.target.sewing.start + sewingPickValueOffset(context.target.sewing,edit.replacement) !== next.nextTarget.sewing?.start) ||
        !await context.finalCurrent())return false;
     recordFence?.(context.stillCurrent);
     return context.stillCurrent();
@@ -2641,7 +2665,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
     const next=await rebuild?.(graph.rootSource.normalizedSource,artifact.statementIdByStatementIndex);
     if(!next||next===graph||!current())return null;
-    const authored=this.options.semanticRootCompiler(next,{counterfactual:{previous:authority}});
+    const raw=this.options.semanticRootCompiler(next,{counterfactual:{previous:authority}});
+    const authored=raw && !authority.unassignedReferenceDraft ? sewingPickDrawing(raw) : raw;
     const compiled=authored&&project(authored);
     if(!authored||authored.moduleRuntimeContext?.graph!==next||!compiled||!isLastGoodDslDocument(compiled))return null;
     if(authority.unassignedReferenceDraft){
