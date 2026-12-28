@@ -77,6 +77,8 @@ finished outlines and marks, refer to shared fabrics, and describe the
 pieces, seams and chambers of an assembly. Group pieces that share a
 continuous filling space in one chamber. In VS Code, use completion,
 Go to Definition, Find All References and Rename Symbol on sewing names.
+Use Reference Pick on a value or `<?>` to select a line, point, panel
+member or named value. See [picking sewing references](dsl/en/output.md#picking-sewing-references).
 Save the source and its imports before running **Export Sewing JSON**.
 
 ## Print Layout
