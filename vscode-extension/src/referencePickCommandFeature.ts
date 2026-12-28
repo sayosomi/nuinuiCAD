@@ -1787,9 +1787,6 @@ export const registerVscodeReferencePickFeature = ({
     const captured = referencePickTargetStateFor(editor, languageAnalysisSession);
     if (!captured) {
       refreshContext(editor);
-      void vscode.window.showErrorMessage(
-        referencePickTranslatorFor(displayLanguageFor())("referencePick.noTarget")
-      );
       return;
     }
 
@@ -1831,13 +1828,12 @@ export const registerVscodeReferencePickFeature = ({
       if (!selected) return;
       selectedTarget = selected.target;
     }
-    if (!selectedTarget) {
-      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.noTarget"));
-      return;
-    }
+    // A caret without a semantic target is not a failed editing operation.
+    // Do not open Canvas, change an existing session, or interrupt the user.
+    if (!selectedTarget) return;
     const targetProof = referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget);
     if (!targetProof) {
-      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.noTarget"));
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.unprovedTarget"));
       return;
     }
     const capturedCompile = (graphSemantic ?? captured.semantic)?.compiled;

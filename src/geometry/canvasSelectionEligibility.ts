@@ -5,7 +5,7 @@ import type {
   ElementId,
   EvaluationResult,
 } from "../types/geometry";
-import { canvasPresentationEligibleElementIds } from "./canvasDrawingBounds";
+import { canvasDrawablePresentationElementIds, canvasPresentationEligibleElementIds } from "./canvasDrawingBounds";
 import { groupCanvasGeometry } from "./groupCanvasGeometry";
 import { moduleInstanceCanvasGeometry } from "./moduleInstanceCanvasGeometry";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
@@ -16,7 +16,7 @@ import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
  * authored group-like containers additionally qualify when their shared group
  * presentation geometry has a renderable descendant and safe aggregate bounds.
  * Concrete Module instances qualify when their materialized descendant set
- * contains at least one ordinary drawable presentation.
+ * contains at least one current drawable presentation (authored or generated).
  *
  * Module instances are identities only: this set does not create overlay or
  * hit-test geometry for them.
@@ -54,7 +54,14 @@ export const canvasSelectionEligibleElementIds = ({
     }
   }
 
-  if (!moduleMaterialization || ordinaryIds.size === 0) return eligibleIds;
+  if (!moduleMaterialization) return eligibleIds;
+  // Generated occurrences can qualify a container without entering the
+  // authored selection set. The shared drawable projection also respects
+  // Points, layer, activity, and current evaluated geometry.
+  const presentedIds = evaluation.forGroupGeneratedRows?.length
+    ? canvasDrawablePresentationElementIds({ elements, evaluation, showCanvasPoints, canvasLayerPresentation })
+    : ordinaryIds;
+  if (presentedIds.size === 0) return eligibleIds;
 
   const moduleInstanceIds = elements
     .filter((element) => element.type === "moduleInstance")
@@ -67,7 +74,7 @@ export const canvasSelectionEligibleElementIds = ({
       moduleMaterialization,
       canvasLayerPresentation
     });
-    if (geometry?.descendantIds.some((descendantId) => ordinaryIds.has(descendantId))) {
+    if (geometry?.descendantIds.some((descendantId) => presentedIds.has(descendantId))) {
       eligibleIds.add(instanceId);
     }
   }

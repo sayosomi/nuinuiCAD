@@ -1385,7 +1385,7 @@ namespace Outer {
     expect(ensureCanvas).not.toHaveBeenCalled();
     expect(mocks.bridgeFactory).not.toHaveBeenCalled();
     expect(bridge.start).not.toHaveBeenCalled();
-    expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("Copy reference"));
+    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
 
     feature.dispose();
   });
@@ -1881,11 +1881,14 @@ namespace Outer {
     }
   });
 
-  it("explains ordinary reference copy in Japanese without a target", async () => {
-    const editor = createEditor();
-    editor.selection = selectionAt(editor.document.getText(), 0);
+  it.each([
+    { name: "blank line", caret: source.length + 1 },
+    { name: "comment", caret: source.length + 6 }
+  ])("does nothing without a semantic target ($name)", async ({ caret }) => {
+    const text = source + "\n\n// no target";
+    const editor = createEditorForSource(text, caret);
     mocks.activeTextEditor = editor;
-    const languageSession = createLanguageAnalysisSession(source);
+    const languageSession = createLanguageAnalysisSession(text);
     const ensureCanvas = vi.fn();
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => languageSession,
@@ -1895,10 +1898,9 @@ namespace Outer {
 
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
 
-    expect(mocks.showErrorMessage).toHaveBeenCalledWith(
-      "nuinuiCAD: 現在の Source のキャレット位置には、Canvas から選択できる参照先がありません。参照を取得するには通常のCanvasで「参照をコピー」を使用してください。"
-    );
+    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     expect(ensureCanvas).not.toHaveBeenCalled();
+    expect(editor.document.getText()).toBe(text);
     feature.dispose();
   });
 
