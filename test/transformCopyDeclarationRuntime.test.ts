@@ -10,7 +10,8 @@ import {
   resolveSourceLexicalPath
 } from "@nuinuicad/nui-language";
 import { compileCanonicalText, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
-import { describe, expect, it } from "vitest";
+import { isAbsolute } from "node:path";
+import { describe, expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildOutputPlan } from "../src/output/outputCore";
@@ -42,8 +43,12 @@ const evaluate = (source: string, previous?: ReturnType<typeof fixtureFromSource
   } : fixtureFromSource(source);
   const options = optionsFor(fixture);
   const payload = evaluateElementsReferencePayload(fixture.elements, options);
-  if (import.meta.env.VITE_RUN_RUST_PARITY === "1") {
-    expect(normalizeParityPayload(evaluateWithRustOptions(process.cwd(), fixture.elements, options))).toEqual(normalizeParityPayload(payload));
+  if (process.env.VITE_RUN_RUST_PARITY === "1") {
+    const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath");
+    if (typeof prebuiltBinaryPath !== "string" || !isAbsolute(prebuiltBinaryPath)) {
+      throw new Error("transformCopyDeclarationRuntime parity requires the provided absolute rustFixtureParityBinaryPath");
+    }
+    expect(normalizeParityPayload(evaluateWithRustOptions(process.cwd(), fixture.elements, options, { prebuiltBinaryPath }))).toEqual(normalizeParityPayload(payload));
   }
   const result = evaluationPayloadToResult(payload);
   return { fixture, result };

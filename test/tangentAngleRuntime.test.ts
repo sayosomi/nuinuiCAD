@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { emptyDocument, queryDslCompletion, queryDslSignatureHelp } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -11,13 +11,20 @@ import { buildRecordImport } from "./issue1439Support";
 import { evaluateWithRustFixture, evaluateWithRustOptions, fixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const parity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
+const parity = process.env.VITE_RUN_RUST_PARITY === "1";
+const parityExecutionOptions = () => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath");
+  if (typeof prebuiltBinaryPath !== "string" || !isAbsolute(prebuiltBinaryPath)) {
+    throw new Error("tangentAngleRuntime parity requires the provided absolute rustFixtureParityBinaryPath");
+  }
+  return { prebuiltBinaryPath };
+};
 
 const evaluate = (source: string) => {
   const fixture = fixtureFromSource("nui 1\n" + source, true);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   const payload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-  if (parity) expect(normalizeParityPayload(evaluateWithRustFixture(repoRoot, fixture))).toEqual(normalizeParityPayload(payload));
+  if (parity) expect(normalizeParityPayload(evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions()))).toEqual(normalizeParityPayload(payload));
   const result = evaluationPayloadToResult(payload);
   const point = (name: string) => Array.from(result.computedGeometry.values()).find(e => e.name === name);
   const scalar = (name: string) => {
@@ -141,7 +148,7 @@ export module Face() {
     const elements = compiled.document!.elements;
     const options = buildEvaluationOptions({ compiledDocument: compiled });
     const payload = evaluateElementsReferencePayload(elements, options);
-    if (parity) expect(normalizeParityPayload(evaluateWithRustOptions(repoRoot, elements, options))).toEqual(normalizeParityPayload(payload));
+    if (parity) expect(normalizeParityPayload(evaluateWithRustOptions(repoRoot, elements, options, parityExecutionOptions()))).toEqual(normalizeParityPayload(payload));
     const result = evaluationPayloadToResult(payload);
     expect(result.errors).toEqual([]);
     expect(Array.from(result.computedGeometry.values()).find(e => e.name === "Values"))
