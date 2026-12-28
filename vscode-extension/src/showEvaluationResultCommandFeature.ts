@@ -718,8 +718,13 @@ export const registerVscodeShowEvaluationResultFeature = ({
     }
     if (target.kind === "localRange") {
       const result = evaluated.evaluation.localLoopInspectionResult;
-      return result && sameLocalLoopInspectionSelector(loop, result.selector)
-        ? setLoopResults(result, target.value.expression, result.selector.collection?.valueType) : setReason(text.noValue);
+      if(!result||!sameLocalLoopInspectionSelector(loop,result.selector))return setReason(text.noValue);
+      if(target.value.carryPhase){
+        const row=result.status==="complete"&&!result.unreached&&!result.failed&&result.rows.length===1?result.rows[0]:undefined;
+        return row?.route==="ordered"&&row.terminal==="committed"&&row.ordinal===0&&row.value.kind==="number"
+          ?setResults([successRowFor(row.value,{expression:target.value.expression})]):setReason(text.noValue);
+      }
+      return setLoopResults(result,target.value.expression,result.selector.collection?.valueType);
     }
     if (target.kind === "moduleLoopBatch") {
       const result = evaluated.evaluation.moduleLoopInspectionBatchResult;

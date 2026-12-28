@@ -47,7 +47,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     "ownerElementId", "ownerStatementId", "scopeId", "iterationBindingId", "requiresExecutionOrdering", "selected",
     ...(Object.hasOwn(value, "collection") ? ["collection"] : []),
     ...(Object.hasOwn(value, "ancestor") ? ["ancestor"] : []),
-    ...(Object.hasOwn(value, "moduleInstanceId") ? ["moduleInstanceId"] : [])
+    ...(Object.hasOwn(value, "moduleInstanceId") ? ["moduleInstanceId"] : []),
+    ...(Object.hasOwn(value, "carryPhase") ? ["carryPhase"] : [])
   ]) || !id(value.ownerStatementId) || !id(value.ownerElementId) || !id(value.scopeId) || !id(value.iterationBindingId) ||
       typeof value.requiresExecutionOrdering !== "boolean" || !record(value.selected)) return undefined;
   const selected = value.selected;
@@ -63,6 +64,18 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
             (selected.kind !== "const-name" && selected.kind !== "const-expression"))) return undefined;
   } else if (value.ownerElementId !== value.ownerStatementId || value.scopeId !== `for:${value.ownerStatementId}` ||
       value.iterationBindingId !== `binding:iteration:${value.ownerStatementId}`) return undefined;
+  const carryPhase=value.carryPhase;
+  if(Object.hasOwn(value,"carryPhase")){
+    if(!record(carryPhase)||!shape(carryPhase,["kind","carryBindingId","nextBindingId","nextSourceOrder"])||
+        !["seed","local","next"].includes(carryPhase.kind as string)||!id(carryPhase.carryBindingId)||!id(carryPhase.nextBindingId)||
+        carryPhase.carryBindingId===carryPhase.nextBindingId||!natural(carryPhase.nextSourceOrder)||!value.requiresExecutionOrdering||
+        moduleOwner||Object.hasOwn(value,"ancestor")||Object.hasOwn(value,"collection")||Object.hasOwn(selected,"lexical")||
+        selected.kind!=="const-expression"||selected.valueType!=="number"||!Array.isArray(selected.targetPath)||selected.targetPath.length||
+        !record(selected.rootSpan)||!record(selected.targetSpan)||selected.rootSpan.start!==selected.targetSpan.start||selected.rootSpan.end!==selected.targetSpan.end||
+        (carryPhase.kind==="seed"?(selected.bindingId!==carryPhase.carryBindingId||selected.statementId!==value.ownerStatementId)
+          :carryPhase.kind==="next"?(selected.bindingId!==carryPhase.nextBindingId||selected.statementId!==carryPhase.nextBindingId||selected.sourceOrder!==carryPhase.nextSourceOrder)
+          :selected.bindingId!==`binding:${selected.statementId}`))return undefined;
+  }
   if (Object.hasOwn(value, "collection")) {
     if (!record(value.collection) || !shape(value.collection, ["valueId", "valueType"]) ||
         !id(value.collection.valueId) || !exactMemberType(value.collection.valueType)) return undefined;
@@ -104,7 +117,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     if ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
         !shape(selected, ["kind", "bindingId", "statementId", "sourceOrder", "valueType", "rootSpan", "targetSpan", "targetPath",
           ...(Object.hasOwn(selected, "lexical") ? ["lexical"] : [])]) ||
-        !id(selected.bindingId) || !id(selected.statementId) || (!moduleOwner && selected.bindingId !== `binding:${selected.statementId}`) ||
+        !id(selected.bindingId) || !id(selected.statementId) || (!moduleOwner && !carryPhase && selected.bindingId !== `binding:${selected.statementId}`) ||
         !valueKinds.some(kind => kind === selected.valueType) || !Array.isArray(selected.targetPath) ||
         selected.targetPath.length > maxNodes) return undefined;
     if (Object.hasOwn(selected, "lexical")) {
@@ -219,6 +232,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
       !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
   const selector = parseLocalLoopInspectionSelector(value.selector);
   if (!selector) return undefined;
+  if(selector.carryPhase&&(value.rows.length>1||value.rows.length===1&&(value.status!=="complete"||value.unreached||value.failed)))return undefined;
   // A generated Module can retain complete binder rows from healthy outer frames.
   if (!selector.collection && selector.selected.kind === "binder" &&
       (value.unreached || value.failed && (!selector.moduleInstanceId || (!selector.ancestor && value.rows.length !== 0)))) return undefined;
@@ -255,7 +269,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
     if (!record(row) || !shape(row, [
       "route", "terminal", "ordinal", "binder", "value", "nodes", ...(selector.collection && !geometryMember ? ["member"] : []), ...(selector.ancestor ? ["path"] : [])
     ]) ||
-        !natural(row.ordinal) || row.ordinal <= previousOrdinal || !natural(row.nodes) ||
+        !natural(row.ordinal) || row.ordinal <= previousOrdinal || selector.carryPhase&&(row.ordinal!==0||row.route!=="ordered") || !natural(row.nodes) ||
         row.nodes < 2 + (selector.collection ? 1 : 0) + (selector.ancestor ? depth : 0) ||
         (rowNodes += row.nodes) > value.nodeCount ||
         (row.ordinal !== previousOrdinal + 1 && !value.unreached && !value.failed) ||
@@ -301,6 +315,8 @@ export const sameLocalLoopInspectionSelector = (
       left.ownerStatementId !== right.ownerStatementId || left.scopeId !== right.scopeId ||
       left.moduleInstanceId !== right.moduleInstanceId || left.iterationBindingId !== right.iterationBindingId ||
       left.requiresExecutionOrdering !== right.requiresExecutionOrdering ||
+      left.carryPhase?.kind!==right.carryPhase?.kind||left.carryPhase?.carryBindingId!==right.carryPhase?.carryBindingId||
+      left.carryPhase?.nextBindingId!==right.carryPhase?.nextBindingId||left.carryPhase?.nextSourceOrder!==right.carryPhase?.nextSourceOrder||
       left.collection?.valueId !== right.collection?.valueId || !sameMemberType(left.collection?.valueType, right.collection?.valueType) ||
       left.ancestor?.ownerId !== right.ancestor?.ownerId ||
       left.ancestor?.lineage?.length !== right.ancestor?.lineage?.length ||

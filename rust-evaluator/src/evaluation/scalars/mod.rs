@@ -104,7 +104,7 @@ pub(crate) use mutation::{
 };
 pub(crate) use mutation_payload::{
     document_reference_binding_ids, validate_binding_versions_payload, ValidatedBindingVersion,
-    ValidatedBindingVersionKind, ValidatedBindingVersions,
+    ValidatedBindingVersionKind, ValidatedBindingVersions, ValidatedImmutableForGroupPlan,
     ValidatedImmutableGeometryCarryTargetPlan, ValidatedImmutableGeometryCollectionSource,
 };
 pub(crate) use program_payload::{

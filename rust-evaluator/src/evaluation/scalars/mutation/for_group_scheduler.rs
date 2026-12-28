@@ -8,7 +8,9 @@ use super::*;
 use crate::evaluation::conditional_dependency_runtime::ConditionalDependencyGraph;
 use crate::evaluation::for_group::PreparedForGroupIterations;
 use crate::evaluation::geometry_value_runtime::evaluate_geometry_value_program_parts;
-use crate::evaluation::local_loop_inspection::Route as InspectionRoute;
+use crate::evaluation::local_loop_inspection::{
+    Route as InspectionRoute, ScalarCarryInspectionPhase,
+};
 use crate::evaluation::scalar_expression_runtime::{
     evaluate_document_typed_expression, lookup_for_group_geometry_property_observed,
     lookup_geometry_property, lookup_geometry_value_binder_property,
@@ -1140,7 +1142,22 @@ impl ScalarMutationResolver<'_> {
                 values.push(json!({"bindingId":carry.binding_id,"evaluation":scalar_evaluation_json(&initial)}));
             }
             let success = !matches!(initial, ScalarEvaluation::Error { .. });
+            let inspection = state.local_loop_inspection.as_mut().filter(|request| {
+                request.wants_carry_observation(
+                    owner_statement_id,
+                    &carry.binding_id,
+                    ScalarCarryInspectionPhase::Seed,
+                )
+            });
+            let observed = inspection.as_ref().map(|_| initial.clone());
             environment.seed(&carry.binding_id, initial)?;
+            if let Some(request) = inspection {
+                let committed = match environment.read(&carry.binding_id) {
+                    Some(LoopRead::Slot(value)) if Some(&value) == observed.as_ref() => Some(value),
+                    _ => None,
+                };
+                request.observe_carry_commit(committed);
+            }
             if success {
                 if let Some(scope) = selected.as_mut() {
                     scope.commit();
@@ -1362,7 +1379,22 @@ impl ScalarMutationResolver<'_> {
         });
         for (binding_id, value, mut selected) in next_values {
             let success = !matches!(value, ScalarEvaluation::Error { .. });
+            let inspection = state.local_loop_inspection.as_mut().filter(|request| {
+                request.wants_carry_observation(
+                    owner_statement_id,
+                    &binding_id,
+                    ScalarCarryInspectionPhase::Next,
+                )
+            });
+            let observed = inspection.as_ref().map(|_| value.clone());
             environment.commit(&binding_id, value)?;
+            if let Some(request) = inspection {
+                let committed = match environment.read(&binding_id) {
+                    Some(LoopRead::Slot(value)) if Some(&value) == observed.as_ref() => Some(value),
+                    _ => None,
+                };
+                request.observe_carry_commit(committed);
+            }
             if success {
                 if let Some(scope) = selected.as_mut() {
                     scope.commit();
@@ -1990,6 +2022,15 @@ impl ScalarMutationResolver<'_> {
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
 
         if let Some(request) = state.local_loop_inspection.as_mut() {
+            request.prove_carry_phase(
+                &owner.owner_statement_id,
+                self.program
+                    .immutable_for_groups
+                    .get(&owner.owner_statement_id),
+                self.source_order_for_element(element_id)
+                    .unwrap_or_default(),
+                owner.exit_source_order,
+            );
             if let Some(address) = request.ordered_const_address(&owner.owner_statement_id) {
                 let proven = loop_versions
                     .iter()
