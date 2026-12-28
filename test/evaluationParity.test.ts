@@ -1,8 +1,8 @@
 import { issue1705AuthoredHandleOracle } from "./fixtures/evaluation/issue1705HandleOracle";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileCanonicalText, compileFreshCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import {
   analyzeTextTemplate,
@@ -37,7 +37,6 @@ import {
   runtimeDiagnosticsFor,
   evaluateWithRustOptions,
   createRustStdioParityClient,
-  evaluateWithRustStdioOptions,
   fixtureFromSource,
   capturedReferenceTarget
 } from "./evaluationParitySupport";
@@ -45,6 +44,14 @@ import {
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const runRustParity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
 const fixtureNames = runRustParity ? parityFixtureNames(repoRoot) : [];
+const parityExecutionOptions = (key: "rustStdioParityBinaryPath" | "rustFixtureParityBinaryPath") => {
+  const prebuiltBinaryPath = inject(key);
+  if (typeof prebuiltBinaryPath !== "string" || !isAbsolute(prebuiltBinaryPath)) {
+    throw new Error(`evaluationParity requires the provided absolute ${key}`);
+  }
+  return { prebuiltBinaryPath };
+};
+
 
 const scalarBindingFor = (
   fixture: ReturnType<typeof readParityFixture>,
@@ -161,7 +168,7 @@ const buildSay433TypeScriptCases = () => {
 
 let rustStdio: ReturnType<typeof createRustStdioParityClient> | undefined;
 beforeAll(() => {
-  if (runRustParity) rustStdio = createRustStdioParityClient(repoRoot);
+  if (runRustParity) rustStdio = createRustStdioParityClient(repoRoot, parityExecutionOptions("rustStdioParityBinaryPath"));
 });
 afterAll(() => rustStdio?.dispose());
 
@@ -6050,7 +6057,7 @@ line Extended = from(source: extended)`, true);
     expect(options.transformationRecipes).toHaveLength(3);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
       expect(result.errors).toEqual([]);
@@ -6275,7 +6282,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     for (const payload of [tsPayload, rustPayload]) {
@@ -6305,7 +6312,7 @@ line Extended = from(source: extended)`, true);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
       const selected = scalarBindingFor(fixture, tsPayload, "selected");
@@ -6334,7 +6341,7 @@ line Extended = from(source: extended)`, true);
       expect(graph?.edges.some((edge) => edge.activation?.guards.some((guard) => guard.controllerId))).toBe(true);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
       const tsResult = evaluationPayloadToResult(tsPayload);
       const rustResult = evaluationPayloadToResult(rustPayload);
@@ -6379,7 +6386,7 @@ line Extended = from(source: extended)`, true);
       expect(isRustEligibleFixture(fixture)).toBe(true);
 
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
       for (const payload of [tsPayload, rustPayload]) {
         const result = evaluationPayloadToResult(payload);
@@ -6434,7 +6441,7 @@ line Extended = from(source: extended)`, true);
     )).toBe(false);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const payload of [tsPayload, rustPayload]) {
       const result = evaluationPayloadToResult(payload);
@@ -6479,7 +6486,7 @@ line Extended = from(source: extended)`, true);
       expect(isRustEligibleFixture(fixture)).toBe(true);
 
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
       for (const payload of [tsPayload, rustPayload]) {
         const result = evaluationPayloadToResult(payload);
@@ -6523,7 +6530,7 @@ line Extended = from(source: extended)`, true);
       expect(isRustEligibleFixture(fixture)).toBe(true);
 
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
       for (const payload of [tsPayload, rustPayload]) {
         const result = evaluationPayloadToResult(payload);
@@ -6557,7 +6564,7 @@ line Extended = from(source: extended)`, true);
       )).toBe(true);
 
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
       const consumer = fixture.elements.find((element) => element.name === "Consumer")!;
       const later = fixture.elements.find((element) => element.name === "Later")!;
@@ -6604,7 +6611,7 @@ line Extended = from(source: extended)`, true);
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const consumerA = fixture.elements.find((element) => element.name === "ConsumerA")!;
@@ -6663,7 +6670,7 @@ line Extended = from(source: extended)`, true);
       .not.toBe(yEdges[0]!.activation!.guards[0]!.controllerId);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const laterX = fixture.elements.find((element) => element.name === "LaterX")!;
@@ -6700,7 +6707,7 @@ line Extended = from(source: extended)`, true);
       expect(isRustEligibleFixture(fixture)).toBe(true);
 
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+      const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
       for (const payload of [tsPayload, rustPayload]) {
         const result = evaluationPayloadToResult(payload);
@@ -6727,7 +6734,7 @@ line Extended = from(source: extended)`, true);
     ].join("\n"), true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     const aId = fixture.elements.find((element) => element.name === "A")!.id;
     expect(evaluationPayloadToResult(tsPayload).computedGeometry.get(aId)).toBeDefined();
@@ -6749,7 +6756,7 @@ line Extended = from(source: extended)`, true);
       ]
     };
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expect(tsPayload.errors).toEqual([]);
@@ -6780,7 +6787,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const ts = evaluationPayloadToResult(tsPayload);
@@ -6824,7 +6831,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
@@ -7039,7 +7046,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     for (const payload of [tsPayload, rustPayload]) {
@@ -7073,7 +7080,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
@@ -7110,7 +7117,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
@@ -7145,7 +7152,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
@@ -7183,7 +7190,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
@@ -7226,7 +7233,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const valueFor = (
@@ -7369,7 +7376,7 @@ line Extended = from(source: extended)`, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const elementNamed = (name: string) => {
@@ -7454,7 +7461,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const valueFor = (
@@ -7497,7 +7504,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const valueFor = (
@@ -7542,7 +7549,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     const valueEntryFor = (
       result: ReturnType<typeof evaluationPayloadToResult>,
@@ -7618,7 +7625,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const payload of [tsPayload, rustPayload]) {
       const result = evaluationPayloadToResult(payload);
@@ -7651,7 +7658,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expect(evaluationPayloadToResult(tsPayload).errors).toEqual([]);
     expect(evaluationPayloadToResult(rustPayload).errors).toEqual([]);
@@ -7689,7 +7696,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const ts = evaluationPayloadToResult(tsPayload);
@@ -7746,7 +7753,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const ts = evaluationPayloadToResult(tsPayload);
@@ -7799,7 +7806,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const ts = evaluationPayloadToResult(tsPayload);
@@ -7849,7 +7856,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const valueFor = (
@@ -7884,7 +7891,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const pointB = fixture.elements.find((element) => element.name === "B");
@@ -7906,7 +7913,7 @@ line Extended = from(source: extended)`, true);
         `arc Turn=arc(center:(0,0),radius:5,start:0,end:90,direction:if(${ref}#input#x==7){@counterclockwise}else{@clockwise})`].join("\n");
       const fixture=fixtureFromSource(source,true),options=optionsFor(fixture);
       expect(fixture.compiled?.diagnostics).toEqual([]);expect(isRustEligibleFixture(fixture)).toBe(true);
-      const ts=evaluateElementsReferencePayload(fixture.elements,options),rust=evaluateWithRustOptions(repoRoot,fixture.elements,options);
+      const ts=evaluateElementsReferencePayload(fixture.elements,options),rust=evaluateWithRustOptions(repoRoot,fixture.elements,options, parityExecutionOptions("rustFixtureParityBinaryPath"));
       expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
       for(const payload of [ts,rust]){
         const result=evaluationPayloadToResult(payload),get=(name:string)=>result.computedGeometry.get(fixture.elements.find(row=>row.name===name)!.id);
@@ -7926,7 +7933,7 @@ line Extended = from(source: extended)`, true);
     ].join("\n"));
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, "count"), 3);
     expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, "count"), 3);
@@ -7946,7 +7953,7 @@ line Extended = from(source: extended)`, true);
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const payload of [tsPayload, rustPayload]) {
       expectScalarNumberClose(scalarBindingFor(fixture, payload, "result"), 1);
@@ -8010,7 +8017,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, "amount"), 10);
     expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, "amount"), 10);
@@ -8043,7 +8050,7 @@ line Extended = from(source: extended)`, true);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const valueFor = (
@@ -8316,7 +8323,7 @@ line Extended = from(source: extended)`, true);
     ].join("\n"), true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const name of ["localLength", "exportLength"]) {
       expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, name), 3);
@@ -8377,7 +8384,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const instance = fixture.elements.find((element) => element.name === "A")!;
@@ -8412,7 +8419,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const [name, expected] of [["aItem", 10], ["aCount", 1], ["bItem", 30], ["bCount", 2]] as const) {
       expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, name), expected);
@@ -8434,7 +8441,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, "count"), 2);
     expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, "count"), 2);
@@ -8471,7 +8478,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const [name, expected] of [["trueCount", 1], ["trueItem", 1], ["falseCount", 2], ["falseItem", 3]] as const) {
       expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, name), expected);
@@ -8534,7 +8541,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, "selectedX"), 12);
     expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, "selectedX"), 12);
@@ -8742,7 +8749,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const ts = evaluationPayloadToResult(tsPayload);
@@ -9207,7 +9214,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     for (const payload of [tsPayload, rustPayload]) {
       expect(evaluationPayloadToResult(payload).errors).toEqual([]);
@@ -9239,7 +9246,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, "distance"), 4);
     expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, "distance"), 4);
@@ -9263,7 +9270,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const payload of [tsPayload, rustPayload]) {
       expect(evaluationPayloadToResult(payload).errors).toEqual([]);
@@ -9286,7 +9293,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const payload of [tsPayload, rustPayload]) {
       expect(evaluationPayloadToResult(payload).errors).toEqual([]);
@@ -9319,7 +9326,7 @@ line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const name of ["indexItem", "lengthItem", "matchItem"] as const) {
       const expected = name === "indexItem" ? 10 : name === "lengthItem" ? 11 : 12;
@@ -9352,7 +9359,7 @@ line Extended = from(source: extended)`, true);
     ].join("\n"));
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
     const selected = fixture.elements.find((element) => element.name === "Selected")!;
@@ -9380,7 +9387,7 @@ line Extended = from(source: extended)`, true);
     ].join("\n"));
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
     const invalid = fixture.elements.find((element) => element.name === "Invalid")!;
@@ -9568,7 +9575,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, name);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
@@ -9600,7 +9607,14 @@ line Extended = from(source: extended)`, true);
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = await evaluateWithRustStdioOptions(repoRoot, fixture.elements, options);
+    const independentRust = createRustStdioParityClient(repoRoot, parityExecutionOptions("rustStdioParityBinaryPath"));
+    const rustPayload = await (async () => {
+      try {
+        return await independentRust.evaluate(fixture.elements, options);
+      } finally {
+        independentRust.dispose();
+      }
+    })();
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const tsResult = evaluationPayloadToResult(tsPayload);
@@ -10079,7 +10093,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-geometry-value-module-runtime-order.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const use = fixture.elements.find((element) => element.name === "Use")!;
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -10140,7 +10154,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-geometry-value-segment-consumer.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
 
@@ -10174,7 +10188,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-declarations-templates.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
     const label = fixture.elements.find((element) => element.type === "text" && element.name === "Label")!;
@@ -10195,7 +10209,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-reference-free-boolean-template.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
     const booleanLiteral = fixture.elements.find((element) => element.type === "text" && element.name === "BooleanLiteral")!;
@@ -10214,7 +10228,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-tangent-offset-curve-side.nui");
     const options = optionsFor(fixture);
     const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
-    const rust = evaluationPayloadToResult(evaluateWithRustFixture(repoRoot, fixture));
+    const rust = evaluationPayloadToResult(evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath")));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     expect(ts.errors).toEqual([]);
@@ -10275,7 +10289,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-drawing-modifier-cascade.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const ts = evaluationPayloadToResult(tsPayload);
     const rust = evaluationPayloadToResult(rustPayload);
     const styled = fixture.elements.find((element) => element.name === "Styled");
@@ -10305,7 +10319,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-anonymous-drawing-modifiers.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(isRustEligibleFixture(fixture)).toBe(true);
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expect(fixture.elements.every(element => element.name === "")).toBe(true);
@@ -10338,7 +10352,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-builtin-functions.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
@@ -10393,7 +10407,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-builtin-constant-pi.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const piBinding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find((binding) => binding.kind === "typed" && binding.name === "piValue");
@@ -10426,7 +10440,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-choice-geometry-properties.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     for (const payload of [tsPayload, rustPayload]) {
@@ -10447,7 +10461,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-bezier-intermediate-handle-properties.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
@@ -10463,7 +10477,7 @@ line Extended = from(source: extended)`, true);
     const fixture = readParityFixture(repoRoot, "nui1-trigonometric-functions.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     for (const payload of [tsPayload, rustPayload]) {
@@ -10521,7 +10535,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const expected = 2 * Math.asin(0.05) * 180 / Math.PI;
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     for (const payload of [tsPayload, rustPayload]) {
       for (const name of ["Direct", "Reversed", "Nested", "Control"]) {
         expectScalarNumberClose(scalarBindingFor(fixture, payload, name), expected);
@@ -10534,7 +10548,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = readParityFixture(repoRoot, "nui1-spread-angle.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const expected = 11.4783409545;
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -10577,7 +10591,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = readParityFixture(repoRoot, "nui1-geometry-builtin-functions.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
@@ -10658,7 +10672,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = readParityFixture(repoRoot, "nui1-line-angle.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     for (const payload of [tsPayload, rustPayload]) {
@@ -10690,7 +10704,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = readParityFixture(repoRoot, "nui1-optional-value-control-flow.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     for (const payload of [tsPayload, rustPayload]) {
@@ -10802,7 +10816,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = readParityFixture(repoRoot, "nui1-module-geometry-builtin-functions.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     for (const payload of [tsPayload, rustPayload]) {
@@ -10959,7 +10973,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = readParityFixture(repoRoot, "nui1-module-numeric-geometry-builtin.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const tsResult = evaluationPayloadToResult(tsPayload);
     const rustResult = evaluationPayloadToResult(rustPayload);
     const modulePoint = fixture.elements.find((element) => element.name === "Q");
@@ -10979,7 +10993,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = readParityFixture(repoRoot, "nui1-module-root-geometry-builtin-functions.nui");
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
     for (const payload of [tsPayload, rustPayload]) {
@@ -11014,7 +11028,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expectScalarNumberClose(scalarBindingFor(fixture, tsPayload, "swapped"), 5);
     expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, "swapped"), 5);
@@ -11043,7 +11057,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
-    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
+    const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options, parityExecutionOptions("rustFixtureParityBinaryPath"));
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     for (const payload of [tsPayload, rustPayload]) {
       expectScalarNumberClose(scalarBindingFor(fixture, payload, "count"), 2);
@@ -11551,7 +11565,7 @@ describe.runIf(runRustParity)("#2310 Source Layer boolean publication", () => {
       name => fixture.elements.find(element => element.name?.split("::").at(-1) === name)!.id
     );
     const typeScript = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-    const productionRust = evaluateWithRustFixture(repoRoot, fixture);
+    const productionRust = evaluateWithRustFixture(repoRoot, fixture, parityExecutionOptions("rustFixtureParityBinaryPath"));
     const main = { kind: "line", start: { x: 10, y: 10 }, end: { x: 30, y: 10 } };
     const enabled = { kind: "line", start: { x: 40, y: 20 }, end: { x: 50, y: 20 } };
     for (const payload of [typeScript, productionRust]) {
