@@ -2,7 +2,7 @@ import type { CompiledDslDocument } from "./dslDocument";
 import { exactAuthoredValueSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { extractDeclarationArgumentsFor } from "./dslExtractDeclarationSchema";
 import { geometryReferenceRoleForValueType, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
-import type { DslSpan, DslStatement } from "./dslTypes";
+import type { DslDiagnostic, DslSpan, DslStatement, ParseDslResult } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
@@ -98,20 +98,58 @@ export const generatedReferenceSourceForAnchor = (compiled: CompiledDslDocument,
     slots: generatedReferenceSlotsInHead(compiled.spans, owner.statement) };
 };
 
+/** A closed Extract's empty right interval boundary is the same typed
+ * authoring vacancy as an explicit marker, but its physical span is zero-width.
+ * Empty copy operands, left boundaries and argument slots retain their policy. */
+export const isEmptyExtractRightSlot = (slot: GeneratedReferenceSourceSlot) =>
+  slot.state === "empty" && slot.structuredSlot?.field === "right" &&
+  slot.logicalSpan.start === slot.logicalSpan.end && slot.range.from === slot.range.to &&
+  slot.physicalSpan.segments.length === 0;
+
+export const isGeneratedDraftVacancy = (slot: GeneratedReferenceSourceSlot) =>
+  slot.state === "hole" || isEmptyExtractRightSlot(slot);
+
 export const sameGeneratedMarkerSource = (slot: GeneratedReferenceSourceSlot, marker: GraphUnassignedReferenceTarget) =>
-  slot.state === "hole" && slot.label === marker.label && slot.role === marker.role &&
+  isGeneratedDraftVacancy(slot) && slot.label === marker.label && slot.role === marker.role &&
   slot.geometryInterface === marker.geometryInterface &&
   slot.structuredSlot?.index === marker.structuredSlot?.index && slot.structuredSlot?.name === marker.structuredSlot?.name &&
   slot.structuredSlot?.field === marker.structuredSlot?.field &&
   slot.logicalSpan.start === marker.logicalSpan.start && slot.logicalSpan.end === marker.logicalSpan.end &&
   slot.range.from === marker.range.from && slot.range.to === marker.range.to &&
-  marker.physicalSpan.sourceRevision === slot.physicalSpan.sourceRevision && marker.physicalSpan.segments.length === 1 &&
-  marker.physicalSpan.segments[0]?.from === slot.range.from && marker.physicalSpan.segments[0]?.to === slot.range.to;
+  marker.physicalSpan.sourceRevision === slot.physicalSpan.sourceRevision &&
+  (isEmptyExtractRightSlot(slot) ? marker.physicalSpan.segments.length === 0 :
+    marker.physicalSpan.segments.length === 1 && marker.physicalSpan.segments[0]?.from === slot.range.from &&
+    marker.physicalSpan.segments[0]?.to === slot.range.to);
 
 export const generatedMarkerSetMatches = (leaves: readonly GeneratedReferenceSourceSlot[], markers: readonly GraphUnassignedReferenceTarget[]) => {
-  const holes = leaves.filter(leaf => leaf.state === "hole");
+  const holes = leaves.filter(isGeneratedDraftVacancy);
   return holes.length === markers.length && holes.every(leaf =>
     markers.filter(marker => sameGeneratedMarkerSource(leaf, marker)).length === 1);
+};
+
+/** Admit only one parser-reported blank Extract right boundary in the current document.
+ * Its excluded generated member, not the entire head, owns the execution omission. */
+export const emptyExtractRightDiagnosticSourceFor = (authored: ParseDslResult, diagnostic: DslDiagnostic) => {
+  if (diagnostic.code !== "extract-point-boundary-required" || diagnostic.severity !== "error" ||
+      diagnostic.column !== 1 || diagnostic.physicalSpan?.sourceRevision !== authored.sourceRevision ||
+      diagnostic.physicalSpan.segments.length !== 0 ||
+      authored.diagnostics.filter(row=>row.code===diagnostic.code&&
+        row.physicalSpan?.sourceRevision===authored.sourceRevision&&row.physicalSpan.segments.length===0).length!==1) return null;
+  const matches = authored.statements.flatMap((head, headIndex) => {
+    if (head.kind !== "extract" || head.declaration !== "extract" || head.line !== diagnostic.line ||
+        head.sourceRevision !== authored.sourceRevision ||
+        diagnostic.statementIndex !== undefined && diagnostic.statementIndex !== headIndex ||
+        !authoredReferenceSlotOwnerFor(authored.statements, head)) return [];
+    const slots = generatedReferenceSlotsInHead(authored, head).filter(isEmptyExtractRightSlot);
+    return slots.flatMap(slot => {
+      const members = authored.statements.flatMap((member, memberIndex) =>
+        member.kind === "element" && member.extractPart?.declarationIndex === headIndex &&
+        member.extractPart.partIndex === slot.structuredSlot?.index && member.name === slot.structuredSlot.name
+          ? [memberIndex] : []);
+      return members.length === 1 ? [{ headIndex, memberIndex: members[0]!, slot }] : [];
+    });
+  });
+  return matches.length === 1 ? matches[0]! : null;
 };
 
 /** Member publication identity is derived from the same parsed head and

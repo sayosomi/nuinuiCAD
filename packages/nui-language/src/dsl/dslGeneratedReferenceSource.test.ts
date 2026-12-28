@@ -82,14 +82,20 @@ describe("canonical generated head leaf and member ownership",()=>{
     expect(query(authentic)).toMatchObject({range:structured.range,expectedGeometryInterface:structured.geometryInterface});
     expect(query({...authentic,graphUnassignedReferenceTargets:new Map([[index,forged]])})).toBeNull();
   });
-  it("recognizes a zero-width boundary without turning it into a hole receipt",()=>{
-    const {slots,source,compiled}=compile("extract Split(source:Rail,parts:[Left:start..P, Right:P..])");
+  it("recognizes a zero-width boundary with exact typed draft authority without inventing source text",()=>{
+    const {slots,source,compiled,parsed,index}=compile("extract Split(source:Rail,parts:[Left:start..P, Right:P..])");
     const empty=slots.find(slot=>slot.state==="empty");
     expect(empty?.structuredSlot).toEqual({index:1,name:"Right",field:"right"});
     expect(empty?.range.from).toBe(empty?.range.to);
     if(!empty)throw Error("missing empty authored leaf");
     expect(queryDslReferencePickTarget({source,position:empty.range.from,semantic:{compiled,sourceRevision:17}})).toMatchObject({range:empty.range,expectedGeometryInterface:"point"});
-    expect(generatedMarkerSetMatches(slots,[])).toBe(true);
+    const markers=extractUnassignedSlotsFor(parsed,index);
+    expect(markers).toHaveLength(1);
+    expect(markers[0]?.physicalSpan.segments).toEqual([]);
+    expect(markers[0]?.range).toEqual(empty.range);
+    expect(generatedMarkerSetMatches(slots,markers)).toBe(true);
+    expect(generatedMarkerSetMatches(slots,[])).toBe(false);
+    expect(generatedMarkerSetMatches(slots,[{...markers[0]!,range:{from:empty.range.from+1,to:empty.range.to+1}}])).toBe(false);
   });
   it("rejects duplicate members and admits the exact static Example Extract leaf",()=>{
     const duplicate=compile("transformCopy Copy(startPoint:A,parts:[Same:<?>, Same:Rail])");
