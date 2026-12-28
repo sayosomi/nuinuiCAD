@@ -78,6 +78,7 @@ import {
   querySourceReferencesOperationInIndex,
   queryMultiDocumentImportFileTarget,
   queryMultiDocumentImportFileReferences,
+  sewingLayerImporterCheck,
   proveGraphImportAliasCandidate,
   planGraphImportAliasCapture,
   queryMultiDocumentReferences,
@@ -2116,6 +2117,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const authorityResult = await this.importedModuleRenameAuthorityFor(document);
       if (!query.isCurrent() || await this.blocksDirtyModuleMemberRename(document, query) || !query.isCurrent()) {
         return { handled: true, value: undefined };
+      }
+      const identity = query.selected?.occurrence.identity;
+      const check = query.compiled && identity?.documentId === query.documentId &&
+        sewingLayerImporterCheck(query.compiled, identity, newName);
+      if (check && identity) {
+        const reverse = await this.discoverReverseImporters(query, identity);
+        try {
+          if (reverse.discovery.status !== "complete" || !reverse.isCurrent?.() || !reverse.graphs.every(check))
+            return { handled: true, value: undefined };
+        } finally {
+          reverse.releaseIdentityAuthorities?.();
+        }
       }
       if (authorityResult.status === "not-imported" || authorityResult.status === "import-only") {
         return { handled: false };

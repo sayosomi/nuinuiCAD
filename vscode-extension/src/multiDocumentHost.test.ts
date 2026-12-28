@@ -1227,6 +1227,176 @@ describe("VS Code completion with the active Module host", () => {
     }
   }, 60_000);
 
+  it.each([["A.rim","A.","rim"],["item.cut","item.","cut"],["lib::Cloth","lib::","Cloth"],
+    ["::lib::Cloth","::lib::","Cloth"]])(
+    "#3325 completes an unfinished %s from the active saved graph", async (site,prefix,expected) => {
+      const path = "/workspace/sewing-completion";
+      mocks.files.set(`${path}/lib.nui`, encoder.encode([
+        "nui 1",
+        "export fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+        "export module Pattern() {","  line Edge=segment(start:(0,0),end:(8,0))",
+        "  panel Local(outline:[rim: Edge])","  export { cut: Local }","}"
+      ].join("\n")));
+      const template = [
+        "nui 1",'import "./lib.nui" as lib',"instance item=lib::Pattern()",
+        "assembly Toy(fabric:lib::Cloth,front:A) {","  piece A(panel:item.cut,fabric: ::lib::Cloth)","  piece B(panel:item.cut)",
+        "  sew Join(a:[A.rim],b:[B.rim])","  chamber Main(parts:[A,B],pressurePa:100)","}"
+      ].join("\n");
+      const normalizedSource = template.replace(site,prefix);
+      const root = documentFor(`${path}/main.nui`, normalizedSource);
+      mocks.textDocuments = [root];
+      const host = createVscodeModuleMultiDocumentHost(undefined,true);
+      host.start();
+      try {
+        const semantic = await host.completionSemanticSnapshotFor(asTextDocument(root));
+        assert.isNotNull(semantic);
+        const query = queryDslCompletion({source:{normalizedSource,sourceRevision:semantic.sourceRevision},
+          position:template.indexOf(site)+prefix.length, semantic});
+        expect(query?.candidates.map(c=>c.label)).toEqual([expected]);
+        expect(query?.requireCurrentSavedGraph).toBe(true);
+        expect(await semantic.verifyCurrentGraph()).toBe(true);
+        mocks.files.set(`${path}/lib.nui`, encoder.encode("nui 1"));
+        expect(await semantic.verifyCurrentGraph()).toBe(false);
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
+  it.each([false,true])("#3325 renames a standalone fabric via a saved library (facade %s)", async facade => {
+    const directory = "/workspace/sewing-fabric";
+    const library = documentFor(`${directory}/fabrics.nui`, [
+      "nui 1",
+      "export fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)"
+    ].join("\n"));
+    const catalog = documentFor(`${directory}/catalog.nui`, [
+      "nui 1", 'import "./fabrics.nui" as upstream', "export upstream::Cloth"
+    ].join("\n"));
+    const main = documentFor(`${directory}/main.nui`, [
+      "nui 1", facade ? 'import "./catalog.nui" as kit' : 'import "./fabrics.nui" as kit',
+      "line Edge=segment(start:(0,0),end:(8,0))", "panel Cut(outline:[rim:Edge])",
+      "fabric Plain(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+      "assembly Toy(fabric:Plain,front:kit) {", "  piece kit(panel:Cut,fabric: ::kit::Cloth)",
+      "  piece B(panel:Cut)","  sew Join(a:[kit.rim],b:[B.rim])","  chamber Body(parts:[kit,B],pressurePa:100)","}"
+    ].join("\n"));
+    const docs = facade ? [library,catalog,main] : [library,main];
+    for (const doc of docs) mocks.files.set(doc.fileName,encoder.encode(doc.getText()));
+    mocks.findFiles.mockResolvedValue(docs.map(doc=>doc.uri));
+    mocks.textDocuments = docs;
+    const host = createVscodeModuleMultiDocumentHost(undefined,true);
+    host.start();
+    try {
+      await vi.waitFor(()=>docs.forEach(doc=>expect(latestCurrentGraphFor(doc.uri.toString())?.valid).toBe(true)));
+      if (facade) {
+        const origin = catalog.positionAt(catalog.getText().indexOf("upstream::")+1);
+        expect(await host.provideRenameEdits(asTextDocument(catalog),origin,"stock"))
+          .toMatchObject({handled:true,value:{replacements:[{newText:"stock"},{newText:"stock"}]}});
+      }
+      const alias = main.positionAt(main.getText().indexOf("kit::")+1);
+      expect(handledValue(await host.provideDefinition(asTextDocument(main),alias))).toMatchObject([{
+        targetUri:{fsPath:main.fileName},targetSelectionRange:{start:{line:1}}
+      }]);
+      expect(await host.provideRenameEdits(asTextDocument(main),alias,"stock"))
+        .toMatchObject({handled:true,value:{replacements:[{newText:"stock"},{newText:"stock"}]}});
+      expect(await host.provideRenameEdits(asTextDocument(main),main.positionAt(main.getText().indexOf("rim")),"side"))
+        .toMatchObject({handled:true,value:{replacements:Array(3).fill({newText:"side"})}});
+      for (const doc of docs) {
+        const pos = doc.positionAt(doc.getText().indexOf("Cloth")+1);
+        expect(handledValue(await host.provideReferences(asTextDocument(doc),pos,true))).toHaveLength(docs.length);
+        const edit = await host.provideRenameEdits(asTextDocument(doc),pos,"Changed");
+        const replacements = (handledValue(edit) as unknown as {
+          replacements: {uri:TestUri;range:vscode.Range;newText:string}[]
+        })?.replacements;
+        expect(replacements,doc.fileName).toHaveLength(docs.length);
+        for (const target of docs) {
+          const change = replacements.find(entry=>entry.uri.fsPath===target.fileName)!;
+          expect(change.newText).toBe("Changed");
+          expect(target.getText().slice(target.offsetAt(change.range.start),target.offsetAt(change.range.end))).toBe("Cloth");
+        }
+      }
+    } finally {
+      host.dispose();
+    }
+  },30_000);
+
+  it.each(["Ink","Shade","Other"])("#3325 protects all %s filters in a saved importer", async filter => {
+    const directory = "/workspace/sewing-layers";
+    const library = documentFor(`${directory}/library.nui`, [
+      "nui 1","export module Artwork() {","  layer Ink","  line Stripe in Ink=segment(start:(0,0),end:(8,0))",
+      "  export { Stripe }","}"
+    ].join("\n"));
+    const main = documentFor(`${directory}/main.nui`, [
+      "nui 1",'import "./library.nui" as lib',"instance art=lib::Artwork()",
+      "line Edge=segment(start:(0,0),end:(8,0))","panel Cut(outline:[rim:Edge])",
+      "fabric Plain(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+      "assembly Toy(fabric:Plain,front:A) {","  piece A(panel:Cut)",`  texture Image(target:A,source:art,layers:[all ${filter}])`,
+      "  piece B(panel:Cut)","  sew Join(a:[A.rim],b:[B.rim])","  chamber Body(parts:[A,B],pressurePa:100)","}"
+    ].join("\n"));
+    for (const doc of [library,main]) mocks.files.set(doc.fileName,encoder.encode(doc.getText()));
+    mocks.findFiles.mockResolvedValue([library.uri,main.uri]);
+    mocks.textDocuments = [library];
+    const host = createVscodeModuleMultiDocumentHost(undefined,true);
+    host.start();
+    try {
+      await vi.waitFor(()=>expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
+      for (const offset of [library.getText().indexOf("Ink"),library.getText().lastIndexOf("Ink")]) {
+        const edit = await host.provideRenameEdits(asTextDocument(library),library.positionAt(offset+1),"Shade");
+        expect(edit).toMatchObject(filter==="Other" ? {handled:false} : {handled:true,value:undefined});
+      }
+    } finally {
+      host.dispose();
+    }
+  },30_000);
+
+  it("#3325 follows panel fields, slots and fabric through the active host", async () => {
+    const directory = "/workspace/sewing-language";
+    const library = documentFor(`${directory}/library.nui`, [
+      "nui 1",
+      "export fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+      "export module Pattern() {", "  line Edge=segment(start:(0,0),end:(8,0))",
+      "  panel Local(outline:[rim: Edge])", "  export { cut: Local }", "}"
+    ].join("\n"));
+    const main = documentFor(`${directory}/main.nui`, [
+      "nui 1", 'import "./library.nui" as lib', "instance item=lib::Pattern()",
+      "assembly Toy(fabric:lib::Cloth,front:A) {", "  piece A(panel:item.cut)", "  piece B(panel:item.cut)",
+      "  sew Join(a:[A.rim],b:[B.rim])", "  chamber Main(parts:[A,B],pressurePa:100)", "}"
+    ].join("\n"));
+    for (const doc of [main, library]) mocks.files.set(doc.fileName, encoder.encode(doc.getText()));
+    mocks.findFiles.mockResolvedValue([main.uri,library.uri]);
+    mocks.textDocuments = [main,library];
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(latestCurrentGraphFor(main.uri.toString())?.valid).toBe(true);
+        expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true);
+      });
+      for (const [name, line, count] of [["rim",4,3],["cut",5,3],["Cloth",1,2]] as const) {
+        const origin = main.positionAt(main.getText().indexOf(name)+1);
+        const definition = await host.provideDefinition(asTextDocument(main), origin);
+        expect(definition, name).toMatchObject({ handled:true, value:[{
+          targetUri:{fsPath:library.fileName},targetSelectionRange:{start:{line}}
+        }] });
+        const refs = await host.provideReferences(asTextDocument(main), origin, true);
+        expect(handledValue(refs), name).toHaveLength(count);
+        const edit = await host.provideRenameEdits(asTextDocument(main),origin,"Changed");
+        expect(edit, name).toMatchObject({handled:true,value:{replacements:expect.any(Array)}});
+        const replacements = (handledValue(edit) as unknown as {replacements: {uri:TestUri;range:vscode.Range;newText:string}[]}).replacements;
+        expect(replacements).toHaveLength(count);
+        for (const {uri,range,newText} of replacements) {
+          const doc = uri.fsPath === library.fileName ? library : main;
+          expect(doc.getText().slice(doc.offsetAt(range.start),doc.offsetAt(range.end))).toBe(name);
+          expect(newText).toBe("Changed");
+        }
+      }
+      const alias = main.positionAt(main.getText().indexOf("lib::Cloth")+1);
+      expect(await host.provideRenameEdits(asTextDocument(main),alias,"materials"))
+        .toMatchObject({ handled:true,value:{replacements:[{newText:"materials"},{newText:"materials"},{newText:"materials"}]} });
+    } finally {
+      host.dispose();
+    }
+  }, 30_000);
+
   it("#1841 shares one exact search index across language and Canvas requests and finds open and saved importers", async () => {
     const directory = "/workspace/issue-1841-search";
     const librarySource = "nui 1\nexport module Panel() {\n  point Tip = coordinate(x: 10, y: 0)\n  export { Tip: Tip }\n}\nexport module Blocked() {\n}";

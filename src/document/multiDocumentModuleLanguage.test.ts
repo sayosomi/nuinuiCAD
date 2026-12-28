@@ -241,7 +241,7 @@ it("#1967 uses the defining saved slots for typed public names and keeps Record 
 });
 
 describe("#1890 coordinated public member proof", () => {
-  it.each([true, false])("#3325 guards a saved slot used in a sewing operand (%s)", async linked => {
+  it.each([true, false])("#3325 changes only readers of the exact saved slot in panel operands (%s)", async linked => {
     const text = [
       "nui 1", "export module Pattern() {", "  line Edge=segment(start:(0,0),end:(8,0))",
       "  export { rim: Edge }", "}"
@@ -269,7 +269,9 @@ describe("#1890 coordinated public member proof", () => {
         compiledByDocument: new Map([[source.documentId, caller.compiled], [library.documentId, owner.compiled]])
       })
     });
-    expect(plan.status).toBe(linked ? "rejected" : "ok");
+    expect(plan.status).toBe("ok");
+    if (plan.status === "ok") expect(plan.plan.documents.find(doc => doc.source.documentId === source.documentId)?.edits)
+      .toHaveLength(linked ? 2 : 1);
   });
 
   it("#1967 follows only the exact saved public slot, not a same-named foreign slot or the internal target", async () => {
@@ -1791,4 +1793,95 @@ it("#3055 direct and prepared Hover keep defining documents distinct even when l
    expect(queryDslGeometryHoverDeclarationRange({source,semantic,elementId:owner.runtimeElementId})).toBeNull();
    expect(view?.declarationRange(owner.runtimeElementId)).toBeNull();
  }
+});
+
+describe("#3325 saved sewing symbols", () => {
+  const text = [
+    "nui 1",
+    "export fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+    "export module Pattern() {", "  line Edge=segment(start:(0,0),end:(8,0))",
+    "  panel Local(outline:[rim: Edge], marks:[center: Edge#start])",
+    "  export { cut: Local }", "}"
+  ].join("\n");
+  const library = savedSource("panel-lib", "v1", text);
+  const source = rootSource("sewing-consumer", [
+    "nui 1", 'import "./lib.nui" as lib', "instance other=lib::Pattern()", "instance item=lib::Pattern()",
+    "assembly Toy(fabric:lib::Cloth,front:A) {",
+    "  piece A(panel:item.cut)", "  piece B(panel:other.cut)",
+    "  sew Join(a:[A.rim],b:[B.rim],match:[(A.center,B.center)])",
+    "  chamber Main(parts:[A,B],pressurePa:100)", "}"
+  ].join("\n"));
+  const modules = new Map([[`${source.documentId}|./lib.nui`,library]]);
+  it.each([
+    ["cut", "cut: Local", 2], ["rim", "rim: Edge", 2],
+    ["center", "center: Edge", 2], ["Cloth", "Cloth(", 1]
+  ] as const)("navigates and proves edits for %s from distinct instances", async (name, site, count) => {
+    const caller = await buildRoot(source, modules, undefined, undefined, true);
+    const ids = caller.graph.nodes.get(library.documentId)!.artifact.statementIdByStatementIndex;
+    const owner = await buildRoot(rootSource(library.documentId, text), new Map(), ids, undefined, true);
+    const [declarations, readers] = [owner, caller].map(({ graph, compiled }) => {
+      expect(compiled.diagnostics).toEqual([]);
+      return buildMultiDocumentSemanticOccurrenceIndex({ graph, documentViews: [
+        projectMultiDocumentModuleSemanticDocumentView({source: graph.rootSource, compiled})
+      ] });
+    });
+    const position = source.normalizedSource.indexOf(name);
+    const definition = queryMultiDocumentDefinition({index:readers, documentId:source.documentId,position});
+    expect(definition?.target.source.documentId).toBe(library.documentId);
+    expect(definition?.target.range.from).toBe(text.indexOf(site));
+    const request = { index:declarations, documentId:library.documentId, position:text.indexOf(site),
+      reverseImporters: { status:"complete" as const, indexes:[readers] } };
+    expect(queryMultiDocumentReferences(request)?.references).toHaveLength(count);
+    const proveDocument = createMultiDocumentModuleRenameDocumentProof({
+      graph: owner.graph, analysis: owner.analysis, graphs:[caller.graph],
+      compiledByDocument:new Map([[source.documentId,caller.compiled],[library.documentId,owner.compiled]])
+    });
+    const plan = planMultiDocumentRename({ ...request, newName:"Changed", proveDocument });
+    expect(plan.status,JSON.stringify(plan)).toBe("ok");
+    if (plan.status === "ok") {
+      const edits = plan.plan.documents.find(d=> d.source.documentId === source.documentId)!.edits;
+      expect(edits.map(e=>e.expectedText)).toEqual(Array(count).fill(name));
+      expect(edits.every(e=>e.newText === "Changed")).toBe(true);
+    }
+    expect(planMultiDocumentRename({ ...request, newName:"Changed", proveDocument,
+      reverseImporters:undefined }).status).toBe("rejected");
+  });
+
+  it("retains the saved fabric without a Module when editing geometry and artwork", async () => {
+    const fabric = savedSource("cloth-only", "v1", text.split("\nexport module")[0]!);
+    const input = rootSource("artwork", [
+      "nui 1",'import "./cloth.nui" as kit',
+      "line Edge=segment(start:(0,0),end:(8,0))",
+      "panel Cut(outline:[rim:Edge],marks:[center:Edge#start])",
+      "layer Ink","line Stroke in Ink=segment(start:(0,0),end:(8,0))","group Art = [Stroke]",
+      "assembly Toy(fabric:kit::Cloth,front:A) {","  piece A(panel:Cut)","  piece B(panel:Cut)",
+      "  texture Image(target:A,source:Art,layers:[Ink],order:[Stroke])",
+      "  sew Join(a:[A.rim],b:[B.rim])","  chamber Body(parts:[A,B],pressurePa:100)","}"
+    ].join("\n"));
+    const { compiled } = await buildRoot(input, new Map([[`${input.documentId}|./cloth.nui`,fabric]]),undefined,undefined,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const snapshot = {source:input,semantic:{compiled,sourceRevision:input.sourceRevision}};
+    for (const name of ["Edge","Stroke","Ink","Art"]) {
+      const positions = [...input.normalizedSource.matchAll(new RegExp(name,"g"))].map(m=>m.index!);
+      expect(positions.length).toBeGreaterThan(1);
+      for (const pos of positions) {
+        const r = planDslRenameEditsResult(snapshot,pos,"Renamed");
+        expect(r.status,name).toBe("ok");
+        if (r.status === "ok") expect(r.plan.edits.map(e=>[e.from,e.expectedText,e.newText]))
+          .toEqual(positions.map(from=>[from,name,"Renamed"]));
+      }
+    }
+    expect(planDslRenameEditsResult(snapshot,input.normalizedSource.indexOf("Edge"),"Stroke").status).toBe("rejected");
+  });
+
+  it.each([["item.cut","item.","cut"],["A.rim","A.","rim"],["lib::Cloth","lib::","Cloth"]])(
+    "completes %s from a current saved dependency", async (site,prefix,label) => {
+      const pos = source.normalizedSource.indexOf(site);
+      const current = rootSource(source.documentId,source.normalizedSource.replace(site,prefix));
+      const {compiled} = await buildRoot(current,modules,undefined,undefined,true);
+      const result = queryDslCompletion({source:current,position:pos+prefix.length,semantic:{compiled,sourceRevision:1}});
+      expect(result?.candidates.map(c=>c.label)).toEqual([label]);
+      expect(result?.requireCurrentSavedGraph).toBe(true);
+    }
+  );
 });
