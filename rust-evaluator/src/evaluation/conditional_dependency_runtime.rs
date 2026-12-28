@@ -13,8 +13,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::scalars::{
-    validate_typed_expression_payload, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarType,
-    ScalarValue, TypedScalarExpression,
+    ordinary_drawable_call_stages, validate_typed_expression_payload,
+    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarType, ScalarValue,
+    TypedScalarExpression,
 };
 use super::types::{DependencyError, ElementId, EvaluationState, GeometryValueOccurrence};
 
@@ -1567,6 +1568,17 @@ fn direct_guard_authority<'a>(
                 .entry(key)
                 .or_default()
                 .push(path.clone());
+        }
+        if node.get("kind").and_then(Value::as_str) == Some("call") {
+            for (owner, stage) in ordinary_drawable_call_stages(node)
+                .map_err(|_| "unproved ordered generated occurrence read".to_owned())?
+            {
+                authorities
+                    .logical
+                    .entry(LogicalReadKey::Stage(owner, stage))
+                    .or_default()
+                    .push(path.clone());
+            }
         }
         let Some(object) = node.as_object() else {
             if let Some(array) = node.as_array() {

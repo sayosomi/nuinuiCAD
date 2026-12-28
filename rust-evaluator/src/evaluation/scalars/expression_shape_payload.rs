@@ -1432,6 +1432,70 @@ pub(crate) fn validate_call_argument_shapes(
     Ok(())
 }
 
+/// Project only the ordinary drawable arguments of a valid typed builtin call.
+/// The ordinary target has no discriminant in the compiler wire. Decode it
+/// through the existing argument/signature authority rather than treating any
+/// object with a statementId as a read. Generated, collection, carry and
+/// geometry-value targets continue through their own proof paths.
+pub(crate) fn ordinary_drawable_call_stages(
+    json: &Value,
+) -> Result<Vec<(String, Vec<String>)>, ScalarPayloadIssue> {
+    let ordinary = |argument: &Value| {
+        matches!(
+            argument.get("kind").and_then(Value::as_str),
+            Some("geometryReference" | "geometryEndpoint")
+        ) && argument.get("target").is_some_and(|target| {
+            target.is_object()
+                && match target.get("kind") {
+                    None => true,
+                    Some(kind) => kind.as_str() == Some("drawable"),
+                }
+        })
+    };
+    if !json
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|args| args.iter().any(ordinary))
+    {
+        return Ok(Vec::new());
+    }
+    let call = validate_call_shape(as_object(json, "call node")?)?;
+    if call.r#type.is_none() {
+        return Ok(Vec::new());
+    }
+    let arguments = call
+        .args
+        .iter()
+        .map(decode_call_argument_shape)
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_call_argument_shapes(call.target, &arguments, call.r#type.as_ref())?;
+    Ok(call
+        .args
+        .iter()
+        .zip(arguments)
+        .filter_map(|(raw, decoded)| {
+            if !ordinary(raw) {
+                return None;
+            }
+            let target = match decoded {
+                CallArgumentShape::GeometryReference {
+                    target: Some(target),
+                    ..
+                }
+                | CallArgumentShape::GeometryEndpoint {
+                    target: Some(target),
+                    ..
+                } => target,
+                _ => return None,
+            };
+            Some((
+                target.statement_id,
+                target.stage_path.unwrap_or_else(|| vec!["final".into()]),
+            ))
+        })
+        .collect())
+}
+
 /// A `call` node's own fields, validated - `args` are borrowed references to
 /// still-undecoded child JSON values for the iterative expression decoder.
 pub(crate) struct CallShape<'a> {
