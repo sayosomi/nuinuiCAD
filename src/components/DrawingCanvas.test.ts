@@ -2259,7 +2259,7 @@ describe("DrawingCanvas rendering", () => {
     );
     expect(renderHostOverlay).toHaveBeenLastCalledWith(
       { width: 500, height: 400 },
-      { canvasModeChromeHeight: 48 }
+      { canvasModeChromeHeight: 48, labelFontFamily: undefined, labelFontReady: true }
     );
     expect(useCadUiStore.getState().canvasViewport).toBe(canvasViewportBefore);
 
