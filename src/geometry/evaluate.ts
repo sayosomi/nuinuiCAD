@@ -6356,7 +6356,16 @@ export const evaluateElements = (
           ? candidate.sourceEndpointId.slice("binding:".length) : undefined;
         const versionId = bindingId ? options.bindingVersions?.versionIdsByBindingId.get(bindingId)?.at(-1) : undefined;
         const version = versionId ? options.bindingVersions?.versionsById.get(versionId) : undefined;
-        const controllerSourcePosition = entrySourcePosition ?? (version?.control.kind === "linear" ? version.sourceOrder : undefined);
+        const controllerElementId = candidate.sourceEndpointId.startsWith("element:")
+          ? candidate.sourceEndpointId.slice("element:".length) : undefined;
+        const elementSourcePosition = controllerElementId ? options.scalarExecutionPositionByElementId?.get(controllerElementId)
+          ?? options.statementInfoByElementId?.get(controllerElementId)?.statementIndex : undefined;
+        // Drawable controllers may own a selected collection without a scalar or
+        // geometry-value declaration. Advance their bindings only at the current
+        // source frontier, not when examining a future drawable.
+        const controllerSourcePosition = entrySourcePosition ?? (version?.control.kind === "linear" ? version.sourceOrder : undefined)
+          ?? (elementSourcePosition !== undefined && elementSourcePosition <= sourceExecutionPositionLimit
+            ? elementSourcePosition : undefined);
         if (controllerSourcePosition !== undefined &&
           (!linearMutationOrderingActive || controllerSourcePosition <= sourceExecutionPositionLimit)) {
           const dependencyReadyVersionIds = dependencyReadyVersionIdsForSourceOrder(controllerSourcePosition);

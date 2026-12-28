@@ -236,3 +236,41 @@ fn rejects_incomplete_or_type_mismatched_optional_match_binder_metadata() {
         .remove("binderType");
     assert!(validate_scalar_program_payload(&missing_both).is_err());
 }
+
+#[test]
+fn record_field_geometry_endpoint_views_keep_the_same_nominal_collection_owner() {
+    let mut wire = valid_program();
+    let make_id = |parts: serde_json::Value| format!("record-field-collection:{}", parts);
+    for parts in [
+        json!(["records", "field-record", 0]),
+        json!(["records", "field-record", 0, "start"]),
+        json!([
+            "records",
+            "path",
+            [["outer-record", 1], ["field-record", 0]],
+            "end"
+        ]),
+    ] {
+        wire["collectionValues"] = json!([{
+            "valueId": "records",
+            "kind": "literal",
+            "members": [],
+            "geometryFieldViews": [{
+                "valueId": make_id(parts),
+                "node": {"kind":"leaf","targets":[]}
+            }]
+        }]);
+        let checked = validate_scalar_program_payload(&wire).unwrap();
+        assert_eq!(checked.collection_values[0].geometry_field_views.len(), 1);
+    }
+    for parts in [
+        json!(["different-owner", "field-record", 0, "start"]),
+        json!(["records", "field-record", 0, "unknown"]),
+        json!(["records", "field-record", 0, null]),
+        json!(["records", "field-record", 0, "start", "end"]),
+        json!(["records", "path", [["field-record", -1]], "end"]),
+    ] {
+        wire["collectionValues"][0]["geometryFieldViews"][0]["valueId"] = json!(make_id(parts));
+        assert!(validate_scalar_program_payload(&wire).is_err());
+    }
+}

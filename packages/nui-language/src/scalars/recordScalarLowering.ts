@@ -30,7 +30,7 @@ import type {
   SourceNamespaceBindingResolver
 } from "./bindingCatalog";
 import type { BindingResolution } from "./bindingResolution";
-import { projectAuthoredLoopMember, projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredLoopMember, projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
 import { parseScalarExpression } from "./expressionParser";
 import type { ScalarExpressionResolvedReference } from "./typedExpressionAst";
 import type { ScalarExpressionType } from "./types";
@@ -134,7 +134,10 @@ export type ForeignRecordDefaultSlot = {
   receiverBindings?: ReadonlyMap<BindingId, BindingId>;
 };
 
-export type DeferredRecordDefaultProjection = {
+export type DeferredRecordFieldProjection = {
+  /** A selected nested constructor operand needs the resolved Record runtime,
+   * just like a definition-owned default; do not reparse its index as a scalar. */
+  selectedOperand?:true;
   bindingId: BindingId;
   recordValueStatementId: RecordValueIdentity;
   fieldName: string;
@@ -165,7 +168,7 @@ export type RecordScalarLoweringPlan = {
   /** Exact authored constructor field expressions, in record declaration order. */
   initializers: readonly RecordScalarFieldInitializer[];
   foreignDefaultSlots: readonly ForeignRecordDefaultSlot[];
-  deferredDefaultProjections: readonly DeferredRecordDefaultProjection[];
+  deferredFieldProjections: readonly DeferredRecordFieldProjection[];
   /** Every lowerable record value, including aliases, mapped to its backing scalar slots. */
   fieldBindingIdsByValueStatementId: ReadonlyMap<RecordValueIdentity, ReadonlyMap<number, BindingId>>;
   /** Scalar backing for nested record member paths. */
@@ -305,13 +308,15 @@ export const indexedRecordValueCollectionIdFor = (
 export const recordFieldCollectionValueIdFor = (
   collectionValueId: string,
   field: Pick<RecordFieldIdentity, "recordStatementId" | "fieldIndex">,
-  fieldPath: readonly RecordFieldIdentity[] = [field]
+  fieldPath: readonly RecordFieldIdentity[] = [field],
+  pointKey?: "start"|"end"|"center"
 ) => fieldPath.length === 1
-  ? `record-field-collection:${JSON.stringify([collectionValueId, field.recordStatementId, field.fieldIndex])}`
+  ? `record-field-collection:${JSON.stringify([collectionValueId, field.recordStatementId, field.fieldIndex, ...(pointKey ? [pointKey] : [])])}`
   : `record-field-collection:${JSON.stringify([
       collectionValueId,
       "path",
-      fieldPath.map((candidate) => [candidate.recordStatementId, candidate.fieldIndex])
+      fieldPath.map((candidate) => [candidate.recordStatementId, candidate.fieldIndex]),
+      ...(pointKey ? [pointKey] : [])
     ])}`;
 
 /** Stable identity for the collection contents stored in a record field.
@@ -621,7 +626,7 @@ export const planRecordScalarLowering = ({
   const nextSeedOrder = (index: number) => { const order = seedOrderByStatement.get(index) ?? 0; seedOrderByStatement.set(index, order + 1); return order; };
   const initializers: RecordScalarFieldInitializer[] = [];
   const foreignDefaultSlots: ForeignRecordDefaultSlot[] = [];
-  const deferredDefaultProjections: DeferredRecordDefaultProjection[] = [];
+  const deferredFieldProjections: DeferredRecordFieldProjection[] = [];
   const fieldBindingIdsByValueStatementId = new Map<RecordValueIdentity, ReadonlyMap<number, BindingId>>();
   const fieldBindingIdsByAccessPathByValueStatementId = new Map<RecordValueIdentity, ReadonlyMap<string, BindingId>>();
   const unresolvedValueStatementIds: RecordValueIdentity[] = [];
@@ -635,7 +640,7 @@ export const planRecordScalarLowering = ({
   const constructorFieldAtPath = (
     constructorFields: readonly RecordConstructorFieldSemantic[],
     path: readonly RecordFieldIdentity[]
-  ): { field: RecordConstructorFieldSemantic; path: readonly RecordFieldIdentity[]; ast?: ScalarExpressionAst } | null => {
+  ): { field: RecordConstructorFieldSemantic; path: readonly RecordFieldIdentity[]; ast?: ScalarExpressionAst; selectedOperand?:true } | null => {
     let fields = constructorFields;
     let inheritedDefaultOrigin: RecordConstructorFieldSemantic["defaultOrigin"];
     let current: RecordConstructorFieldSemantic | null = null;
@@ -656,7 +661,16 @@ export const planRecordScalarLowering = ({
       if (!definition) return null;
       const nested = parseRecordConstructorFields({ initializer: current.value, initializerSpan: current.valueSpan, definition });
       if (!nested) {
-        const parsed = parseScalarExpression(current.value, { start: 0, end: current.value.length });
+        const parsed = parseScalarExpression(`${" ".repeat(current.valueSpan.start)}${current.value}`, current.valueSpan,
+          {rolePostfix:true});
+        const selected=parsed.ast?.kind==="collectionIndex"?parsed.ast:
+          parsed.ast?.kind==="referenceAccess"?projectAuthoredCollectionIndex(parsed.ast)??projectAuthoredPublicCollectionIndex(parsed.ast):null;
+        if(selected){
+          // The complete typed Record expression already owns the index,
+          // including geometry operands and lexical scope. Defer the leaf
+          // to that projection rather than reparsing the scalar index here.
+          return {field:current,path,selectedOperand:true};
+        }
         if (parsed.ast?.kind !== "reference") return null;
         const names = path.slice(index + 1).map(identity => analysis.definitionsByStatementId.get(identity.recordStatementId)
           ?.fields.find(candidate => candidate.fieldIndex === identity.fieldIndex)?.name);
@@ -763,12 +777,24 @@ export const planRecordScalarLowering = ({
       const pathBindings = new Map<string, BindingId>();
       let complete = true;
       let diagnosticOwnerAssigned = false;
-      const needsSemanticProjection = recordValueNeedsSemanticProjection(selectedRecordExpression);
-      for (const { field, path, type: expectedType } of scalarRecordFieldPaths(analysis, definition)) {
+      const fieldPaths = scalarRecordFieldPaths(analysis, definition);
+      // Branch-local nested constructors and whole-Record aliases already
+      // own resolved nominal paths in the Module semantic projection.
+      // Re-parsing a leaf as a top-level scalar would select a sibling
+      // with the same field ordinal, silently changing the value.
+      const needsSemanticProjection = recordValueNeedsSemanticProjection(selectedRecordExpression) ||
+        (selectedRecordExpression.kind === "if" || selectedRecordExpression.kind === "match") &&
+        fieldPaths.some(({ path }) => path.length > 1);
+      for (const { field, path, type: expectedType } of fieldPaths) {
         const bindingId = recordScalarBindingIdForPath(value.statementId, path);
-        const member = computedMemberFor(field);
-        const ast = needsSemanticProjection || member ? null : projectRecordFieldExpression(selectedRecordExpression, field, path);
-        if (!ast && !needsSemanticProjection && !member) {
+        // A selected or aliased record already owns its computed values.
+        // Read its actual field rather than constructing a new self receiver.
+        const computedMember = computedMemberFor(field);
+        const selectedComputed = computedMember && (selectedRecordExpression.kind === "collectionIndex" || selectedRecordExpression.kind === "reference");
+        const member = selectedComputed ? null : computedMember;
+        const semanticProjection = needsSemanticProjection || selectedComputed;
+        const ast = semanticProjection || member ? null : projectRecordFieldExpression(selectedRecordExpression, field, path);
+        if (!ast && !semanticProjection && !member) {
           complete = false;
           continue;
         }
@@ -793,11 +819,11 @@ export const planRecordScalarLowering = ({
           appendComputedInitializer(value, bindingId, path, expectedType, member);
           continue;
         }
-        if (needsSemanticProjection) {
+        if (semanticProjection) {
           // Resolve all fields on each real constructor before projecting.
           // Neither definition-scope defaults nor typed earlier argument
           // expressions belong in a later field's lexical traversal.
-          deferredDefaultProjections.push({
+          deferredFieldProjections.push({
             bindingId, recordValueStatementId: value.statementId, fieldName: field.name,
             fieldPath: path, type: expectedType, statementIndex: value.statementIndex
           });
@@ -861,13 +887,18 @@ export const planRecordScalarLowering = ({
           resolutionMode: "preResolvedOnly",
           catalogOrder: "source"
         });
-        if (member && constructorField?.ast?.kind !== "noneLiteral") {
+        if (member && constructorField?.ast?.kind !== "noneLiteral"&&!constructorField?.selectedOperand) {
           appendComputedInitializer(value, bindingId, path, expectedType, member);
           continue;
         }
         if (!constructorField) continue;
+        if(constructorField.selectedOperand){
+          deferredFieldProjections.push({bindingId,recordValueStatementId:value.statementId,fieldName:field.name,
+            fieldPath:path,type:expectedType,statementIndex:value.statementIndex,selectedOperand:true});
+          continue;
+        }
         if (recordFieldUsesLocalArgument(constructorField.field)) {
-          deferredDefaultProjections.push({
+          deferredFieldProjections.push({
             bindingId, recordValueStatementId: value.statementId, fieldName: field.name,
             fieldPath: path, type: expectedType, statementIndex: value.statementIndex
           });
@@ -881,7 +912,7 @@ export const planRecordScalarLowering = ({
             // The origin owns a whole record, not this leaf. Project the leaf
             // from the definition-owned semantic tree rather than treating
             // the outer initializer as a scalar or reparsing it in the caller.
-            deferredDefaultProjections.push({
+            deferredFieldProjections.push({
               bindingId, recordValueStatementId: value.statementId, fieldName: field.name,
               fieldPath: path, type: expectedType, statementIndex: value.statementIndex
             });
@@ -952,7 +983,7 @@ export const planRecordScalarLowering = ({
     bindingSeeds,
     initializers,
     foreignDefaultSlots,
-    deferredDefaultProjections,
+    deferredFieldProjections,
     fieldBindingIdsByValueStatementId,
     fieldBindingIdsByAccessPathByValueStatementId,
     unresolvedValueStatementIds
@@ -1559,11 +1590,12 @@ export const resolveComputedRecordSelf = (
   receiver: RecordComputedReceiver,
   node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
   analysis: RecordSemanticAnalysis,
-  plan: RecordScalarLoweringPlan
+  plan: RecordScalarLoweringPlan,
+  allowOptionalTraversal = false
 ): AdditionalRecordScalarPropertyResolution | null => {
   if (node.elementName !== "self") return null;
   const member = node.occurrenceIndex ? null :
-    resolveRecordMember(receiver.definition, id => analysis.definitionsByStatementId.get(id), node.property);
+    resolveRecordMember(receiver.definition, id => analysis.definitionsByStatementId.get(id), node.property, allowOptionalTraversal);
   const path = member?.type && !member.property && member.collectionIndex === undefined
     ? [...receiver.fieldPrefix, ...member.fieldPath] : null;
   const bindingId = path ? receiver.validationOnly
@@ -1584,6 +1616,37 @@ export const resolveComputedRecordSelf = (
   };
 };
 
+/** A computed self field is a nominal field slot, including optional
+ * presence already encoded by the flattened scalar field binding. Validate
+ * every guard against its receiver before using that same slot. */
+export const resolveComputedRecordSelfGuarded = (
+  receiver: RecordComputedReceiver,
+  node: Extract<ScalarExpressionAst, {kind:"optionalMember"}>,
+  analysis: RecordSemanticAnalysis,
+  plan: RecordScalarLoweringPlan
+): {property:Extract<ScalarExpressionAst,{kind:"geometryProperty"}>;resolution:AdditionalRecordScalarPropertyResolution}|null => {
+  const members:string[]=[];
+  let base:ScalarExpressionAst=node;
+  while(base.kind==="optionalMember"){members.unshift(base.member);base=base.receiver;}
+  if(base.kind!=="geometryProperty" || base.elementName!=="self") return null;
+  const property={...base,span:node.span,property:[base.property,...members].join("."),
+    propertySpan:{start:base.propertySpan.start,end:node.memberSpan.end}};
+  let prior=base.property, traversed=false;
+  for(const member of members){
+    const resolved=resolveRecordMember(receiver.definition,id=>analysis.definitionsByStatementId.get(id),prior,traversed);
+    if(!resolved||!isDslOptionalValueType(resolved.valueType)||!isDslRecordValueType(dslRequiredValueTypeOf(resolved.valueType))||
+        member.includes(".")||member.includes("[")){
+      return {property,resolution:{resolution:{kind:"resolvedType",bindingId:null,type:null},
+        issue:{code:"record-computed-invalid-self-member",span:node.memberSpan,
+          message:"計算フィールドの optional self member の受け手または field が不正です。",
+          presentation:{key:"diagnostic.record-computed-invalid-self-member",parameters:{field:property.property}}}}};
+    }
+    prior+=`.${member}`;traversed=true;
+  }
+  const resolution=resolveComputedRecordSelf(receiver,property,analysis,plan,true);
+  return resolution?{property,resolution}:null;
+};
+
 /**
  * Rewrites only record-owned dotted property syntax to the ordinary scalar
  * reference AST shape. Existing geometry properties remain unchanged.
@@ -1600,7 +1663,8 @@ export const prepareRecordScalarExpression = ({
   referenceResolutions,
   collectionIndexResolutionSpanStarts,
   skipPropertySpanStarts,
-  additionalPropertyResolver
+  additionalPropertyResolver,
+  additionalOptionalMemberResolver
 }: {
   ast: ScalarExpressionAst;
   statementIndex: number;
@@ -1611,6 +1675,7 @@ export const prepareRecordScalarExpression = ({
   collectionIndexResolutionSpanStarts?: ReadonlySet<number>;
   skipPropertySpanStarts?: ReadonlySet<number>;
   additionalPropertyResolver?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => AdditionalRecordScalarPropertyResolution | null;
+  additionalOptionalMemberResolver?: (node:Extract<ScalarExpressionAst,{kind:"optionalMember"}>)=>{property:Extract<ScalarExpressionAst,{kind:"geometryProperty"}>;resolution:AdditionalRecordScalarPropertyResolution}|null;
 }): PreparedRecordScalarExpression => {
   type PropertyNode = Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   // The initial property walk already emits dependencies for these exact
@@ -1764,8 +1829,12 @@ export const prepareRecordScalarExpression = ({
           index: rewrite(node.index, boundNames)
         };
       }
-      case "optionalMember":
-        return node;
+      case "optionalMember": {
+        const guarded=additionalOptionalMemberResolver?.(node);
+        if(!guarded)return node;
+        additionalPropertiesBySpanStart.set(node.span.start,guarded.resolution);
+        return rewrite(guarded.property,boundNames);
+      }
       case "call":
         return {
           ...node,
@@ -1786,6 +1855,7 @@ export const prepareRecordScalarExpression = ({
     ...propertyResolution,
     ast: rewritten,
     references,
+    issues: [...propertyResolution.issues,...[...additionalPropertiesBySpanStart.values()].flatMap(property=>property.issue?[property.issue]:[])],
     dependencies: [
       ...propertyResolution.dependencies,
       ...[...additionalPropertiesBySpanStart.values()].flatMap((property) => property.dependency ? [property.dependency] : [])
@@ -1895,7 +1965,9 @@ export const moduleRecordFieldExpressionFor = (
           collectionElementType: field.type
         }, ...reference.target.index.references],
         geometryProperties: reference.target.index.geometryProperties,
-        geometryBuiltinArguments: reference.target.index.geometryBuiltinArguments
+        geometryBuiltinArguments: reference.target.index.geometryBuiltinArguments,
+        ...(reference.target.index.optionalMembers?{optionalMembers:reference.target.index.optionalMembers}:{}),
+        ...(reference.target.index.authoredReferenceRoles?{authoredReferenceRoles:true as const}:{})
       };
     }
     const baseName = reference.source.trim().replace(/^@/, "");

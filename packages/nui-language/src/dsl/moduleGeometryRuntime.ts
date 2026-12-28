@@ -39,6 +39,7 @@ import {
   type GeometryAlias,
   geometryInputTargetSourceForAlias,
   type RuntimeGeometryInputTarget,
+  type GeometryInputTargetSource,
   type ModulePublishedGeometryLookup,
   type ForGroupOccurrenceInputTargetSource,
   type GeneratedOccurrenceAuthoredInputSite,
@@ -56,6 +57,7 @@ import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 export type { ModuleGeometryPropertyRuntimeTarget };
 
 export type ModuleGeometryBuiltinRuntimeTarget =
+  | { kind: "collectionIndex"; source: GeometryInputTargetSource; geometryType: ModuleGeometryInterfaceType; projectionPointKey?: string; stagePath?: readonly string[] }
   | {
       kind: "drawable";
       elementId: ElementId;
@@ -922,6 +924,16 @@ export const buildModuleGeometryRuntime = ({
     }
     const alias = sourceAliasForTarget(target, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
     if (!alias) return undefined;
+    if (alias.kind === "collectionIndex") {
+      // Selected endpoint fields already carry projected members. Register
+      // them as a distinct point collection, never overwrite the raw line
+      // collection used by scalar property reads or path arguments.
+      const projected = target.kind === "recordFieldValue" && target.pointKey && expectedGeometryType === "point";
+      if (!projected && !isModuleGeometryInterfaceAssignable(alias.target.elementInterfaceType, expectedGeometryType)) return undefined;
+      return { kind: "collectionIndex", geometryType: expectedGeometryType,
+        ...(projected ? { projectionPointKey: target.pointKey } : {}),
+        source: { kind: "collectionIndex", target: alias.target, members: alias.members, ...(alias.value ? { value: alias.value } : {}) } };
+    }
     if (alias.kind === "forGroupOccurrence") {
       if (!isModuleGeometryInterfaceAssignable(alias.geometryType, expectedGeometryType)) return undefined;
       return {

@@ -21,9 +21,8 @@
 // precedence/associativity is never redefined elsewhere.
 
 import {
-  projectAuthoredBuiltinEndpoint,
-  projectAuthoredBuiltinGeometryMember,
-  projectAuthoredCollectionIndex,
+  projectAuthoredBuiltinOperand,
+  projectAuthoredLoopMember,
   type ScalarBinaryOperator,
   type ScalarCallArgumentNode,
   type ScalarExpressionAst,
@@ -660,14 +659,8 @@ class Parser {
         ? signature.parameters.find(parameter => parameter.name === argument.name)?.type
         : signature.parameters[index]?.type;
       const { expression } = argument;
-      if (expression.kind !== "referenceAccess") return argument;
-      const isEndpoint = typeof expected === "object" && expected?.kind === "geometryEndpoint";
-      const projected = isEndpoint || expected === "point" ? projectAuthoredBuiltinEndpoint(expression, expected === "point") : null;
-      const indexed = expected === "point" || expected === "line" || expected === "path"
-        ? projectAuthoredCollectionIndex(expression) : null;
-      const member = expected === "point" || expected === "line" || expected === "path"
-        ? projectAuthoredBuiltinGeometryMember(expression) : null;
-      const operand = projected ?? indexed ?? member;
+      if (expression.kind !== "referenceAccess" || projectAuthoredLoopMember(expression)) return argument;
+      const operand = projectAuthoredBuiltinOperand(expression, expected);
       return operand ? { ...argument, expression: operand } : argument;
     });
   }

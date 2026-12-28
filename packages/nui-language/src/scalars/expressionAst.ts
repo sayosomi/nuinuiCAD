@@ -1,3 +1,4 @@
+import { getBuiltinFunctionDefinition } from "./builtinFunctions";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 // AST/diagnostic types for typed scalar expressions used by declaration
 // initializers, `next` RHS values, and conditions. This module defines the
@@ -281,6 +282,19 @@ export const projectAuthoredBuiltinEndpoint = (
   node: ScalarReferenceAccessNode, allowCenter = false
 ): ScalarGeometryPropertyReferenceNode | null => {
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const last = node.postfix.at(-1);
+  if (last?.kind === "geometry" && !last.optional && (last.name === "start" || last.name === "end" || allowCenter && last.name === "center")) {
+    const prefix = node.postfix.slice(0, -1);
+    const end = prefix.at(-1);
+    if (end?.kind === "member" && !end.optional) {
+      const source = { ...node, span: { start: node.span.start, end: end.nameRange.end }, postfix: prefix };
+      const ordinary = projectAuthoredOrdinaryMember(source);
+      const selected = ordinary?.occurrenceIndex ? ordinary : projectAuthoredPublicRecordCollectionField(source)?.field;
+      if (selected?.occurrenceIndex) return { ...selected, span: node.span,
+        property: `${selected.property}.${last.name}`, propertySpan: { start: selected.propertySpan.start, end: last.nameRange.end },
+        endpointReceiverSpan: { start: node.span.start, end: last.markerRange.start } };
+    }
+  }
   const member = node.postfix[0]?.kind === "member" && !node.postfix[0].optional ? node.postfix[0] : null;
   const indexPart = node.postfix[member ? 1 : 0];
   const indexed = indexPart?.kind === "index" ? indexPart : null;
@@ -293,13 +307,17 @@ export const projectAuthoredBuiltinEndpoint = (
     elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,
     elementNameSpan: member ? { start: node.receiver.nameSpan.start, end: member.nameRange.end } : node.receiver.nameSpan,
     property: endpoint.name, propertySpan: endpoint.nameRange,
+    endpointReceiverSpan: { start: node.span.start, end: endpoint.markerRange.start },
     ...(indexed ? { occurrenceIndex: indexed.index, occurrenceIndexSpan: indexed.index.span, occurrenceRange: indexed.range } : {})
   };
 };
 
 /** A geometry-typed builtin argument can carry a direct member name. The
  * receiver and export still have to be proven by geometry argument resolution. */
-export const projectAuthoredBuiltinGeometryMember = (node: ScalarReferenceAccessNode): ScalarReferenceNode | null => {
+export const projectAuthoredBuiltinGeometryMember = (node: ScalarReferenceAccessNode): ScalarReferenceNode | ScalarGeometryPropertyReferenceNode | null => {
+  const ordinary = projectAuthoredOrdinaryMember(node);
+  const selected = ordinary?.occurrenceIndex ? ordinary : projectAuthoredPublicRecordCollectionField(node)?.field;
+  if (selected?.occurrenceIndex) return selected;
   const member = node.postfix[0];
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan ||
       node.postfix.length !== 1 || member?.kind !== "member" || member.optional) return null;
@@ -322,6 +340,21 @@ export interface ScalarCollectionIndexNode {
 
 /** A nui 1 `@Element.property` reference.  Resolution to a stable element
  * identity happens with the compiled document, not in the syntax parser. */
+/** Shared syntactic role projection; a loop-shaped access must first be
+ * offered to the lexical occurrence owner before choosing a nominal field. */
+export const projectAuthoredBuiltinOperand = (
+  expression: ScalarReferenceAccessNode,
+  expected: import("./builtinFunctions").BuiltinParameterType | undefined
+): ScalarExpressionAst | null => {
+  const isEndpoint = typeof expected === "object" && expected?.kind === "geometryEndpoint";
+  const projected = isEndpoint || expected === "point" ? projectAuthoredBuiltinEndpoint(expression, expected === "point") : null;
+  const indexed = expected === "point" || expected === "line" || expected === "path"
+    ? projectAuthoredCollectionIndex(expression) : null;
+  const member = expected === "point" || expected === "line" || expected === "path"
+    ? projectAuthoredBuiltinGeometryMember(expression) : null;
+  return projected ?? indexed ?? member;
+};
+
 export interface ScalarGeometryPropertyReferenceNode {
   readonly authoredStyle?: true;
   readonly kind: "geometryProperty";
@@ -337,6 +370,9 @@ export interface ScalarGeometryPropertyReferenceNode {
   readonly occurrenceIndex?: ScalarExpressionAst;
   readonly occurrenceIndexSpan?: ScalarSpan;
   readonly occurrenceRange?: ScalarSpan;
+  /** For a measurement endpoint, the path-producing operand excludes the
+   * terminal #start/#end. The full span still owns the measurement slot. */
+  readonly endpointReceiverSpan?: ScalarSpan;
 }
 
 /** A second collection index applied to a field on an indexed nominal record.
@@ -396,9 +432,21 @@ export const projectAuthoredGuardedScalarAccess = (
       operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
     } };
   }
-  // Keep the public member span separate from the required Record path.
+  // Preserve the selected Record identity while projecting a guarded
+  // nested member. The required prefix is resolved by the ordinary
+  // nominal member resolver; the optional receiver is its final field.
   const guard = node.postfix.at(-1);
   const prefix = node.postfix.slice(0, -1);
+  if (first?.kind === "index" && prefix.length >= 2 && guard?.kind === "member" && guard.optional) {
+    const last = prefix.at(-1)!;
+    const end = last.kind === "index" ? last.range.end : last.nameRange.end;
+    const receiver = projectAuthoredOrdinaryMember({ ...node, span: { start: node.span.start, end }, postfix: prefix });
+    if (receiver) return { role: "member", access: {
+      kind: "optionalMember", span: node.span, receiver,
+      operatorSpan: guard.markerRange, memberSpan: guard.nameRange, member: guard.name
+    } };
+  }
+  // Keep the public member span separate from the required Record path.
   if (prefix.length >= 2 && guard?.kind === "member" && guard.optional &&
       node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan &&
       prefix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> => part.kind === "member" && !part.optional) &&
@@ -581,6 +629,48 @@ export const scalarExpressionChildren = (node: ScalarExpressionAst): readonly Sc
     case "numberLiteral": case "stringLiteral": case "booleanLiteral": case "noneLiteral":
     case "unresolvedChoiceLiteral": case "reference": return [];
   }
+};
+
+/** Complete deferred builtin operand roles after the canonical lexical
+ * occurrence proof. The ordinary Record route retains its original role
+ * whenever no generated binder owns that source access. */
+export const projectDeferredBuiltinLoopOperands = (
+  ast: ScalarExpressionAst,
+  loopMembers: ReadonlyMap<number,unknown>
+): ScalarExpressionAst => {
+  let changed=false;
+  const visit=(node:ScalarExpressionAst):ScalarExpressionAst=>{
+    switch(node.kind){
+      case "referenceAccess":return {...node,receiver:visit(node.receiver),postfix:node.postfix.map(part=>part.kind==="index"?{...part,index:visit(part.index)}:part)};
+      case "geometryProperty":return node.occurrenceIndex?{...node,occurrenceIndex:visit(node.occurrenceIndex)}:node;
+      case "collectionIndex":return {...node,index:visit(node.index)};
+      case "recordFieldCollectionIndex":return {...node,receiver:node.receiver.occurrenceIndex?{...node.receiver,occurrenceIndex:visit(node.receiver.occurrenceIndex)}:node.receiver,index:visit(node.index)};
+      case "optionalMember":return {...node,receiver:visit(node.receiver)};
+      case "unary":return {...node,operand:visit(node.operand)};
+      case "binary":return {...node,left:visit(node.left),right:visit(node.right)};
+      case "pointOffset":return {...node,from:visit(node.from),dx:visit(node.dx),dy:visit(node.dy)};
+      case "group":return {...node,expression:visit(node.expression)};
+      case "valueIf":return {...node,condition:visit(node.condition),thenBranch:visit(node.thenBranch),elseBranch:node.elseBranch?visit(node.elseBranch):null};
+      case "valueMatch":return {...node,scrutinee:visit(node.scrutinee),arms:node.arms.map(arm=>({...arm,expression:visit(arm.expression)}))};
+      case "call":{
+        const signature=getBuiltinFunctionDefinition(node.name)?.signatures.find(candidate=>candidate.callingStyle==="named"?
+          node.args.every(arg=>arg.kind==="named"):candidate.parameters.length===node.args.length&&node.args.every(arg=>arg.kind==="positional"));
+        return {...node,args:node.args.map((arg,index)=>{
+          let expression=arg.expression;
+          if(expression.kind==="referenceAccess"&&projectAuthoredLoopMember(expression)&&!loopMembers.has(expression.span.start)){
+            const expected=signature?.callingStyle==="named"&&arg.kind==="named"?
+              signature.parameters.find(parameter=>parameter.name===arg.name)?.type:signature?.parameters[index]?.type;
+            const projected=projectAuthoredBuiltinOperand(expression,expected);
+            if(projected){expression=projected;changed=true;}
+          }
+          return {...arg,expression:visit(expression)};
+        })};
+      }
+      default:return node;
+    }
+  };
+  const projected=visit(ast);
+  return changed?projected:ast;
 };
 
 export type ScalarExpressionIssueCode =

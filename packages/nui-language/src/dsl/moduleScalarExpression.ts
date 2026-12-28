@@ -1,7 +1,7 @@
 import type { ModuleStaticNameReference } from "./moduleSemanticTypes";
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import { projectAuthoredLoopMember, type AuthoredLoopMemberAccess, projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectDeferredBuiltinLoopOperands, projectAuthoredBuiltinOperand, projectAuthoredLoopMember, type AuthoredLoopMemberAccess, projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -483,6 +483,16 @@ const resolveAndTypecheck = ({
     });
   };
 
+  const retainLoopMember = (
+    node: Extract<ScalarExpressionAst,{kind:"referenceAccess"}>,
+    target: import("./moduleSemanticTypes").LoopMemberSourceTarget,
+    boundNames: ReadonlySet<string>,
+    collectionMatchBinders: ReadonlyMap<string, ModuleCollectionMatchBinder>
+  ): ScalarExpressionAst => {
+    loopMemberReferences.set(node.span.start,target);
+    loopMemberSites.push({span:node.span,target});
+    return {...node,postfix:node.postfix.map(part=>part.kind==="index"?{...part,index:resolve(part.index,boundNames,collectionMatchBinders)}:part)};
+  };
   const resolve = (
     node: ScalarExpressionAst,
     boundNames: ReadonlySet<string> = new Set(),
@@ -493,11 +503,7 @@ const resolveAndTypecheck = ({
       case "referenceAccess": {
         const loopAccess = projectAuthoredLoopMember(node);
         const loopTarget = loopAccess && !boundNames.has(loopAccess.receiver.name) && resolveLoopMember?.(loopAccess);
-        if (loopTarget) {
-          loopMemberReferences.set(node.span.start,loopTarget);
-          loopMemberSites.push({span:node.span,target:loopTarget});
-          return {...node,postfix:node.postfix.map(part=>part.kind==="index"?{...part,index:resolve(part.index,boundNames,collectionMatchBinders)}:part)};
-        }
+        if (loopTarget) return retainLoopMember(node,loopTarget,boundNames,collectionMatchBinders);
         const collectionIndex = projectAuthoredCollectionIndex(node) ?? projectAuthoredPublicCollectionIndex(node);
         if (collectionIndex && (!collectionIndex.authoredMember ||
             !boundNames.has(collectionIndex.authoredMember.receiver.name) && canResolveAuthoredCollectionIndex?.(collectionIndex.authoredMember))) {
@@ -842,7 +848,18 @@ const resolveAndTypecheck = ({
             const parameterType = signature?.callingStyle === "named" && argument.kind === "named"
               ? signature.parameters.find(parameter => parameter.name === argument.name)?.type
               : signature?.parameters[argumentIndex]?.type;
-            const sourceArgument = argument.expression;
+            let sourceArgument = argument.expression;
+            if (sourceArgument.kind==="referenceAccess" && parameterType!==undefined && isBuiltinGeometryParameterType(parameterType)) {
+              const access=projectAuthoredLoopMember(sourceArgument);
+              if(access){
+                const target=!boundNames.has(access.receiver.name)&&resolveLoopMember?.(access);
+                if(target)return {...argument,expression:retainLoopMember(sourceArgument,target,boundNames,collectionMatchBinders)};
+                // A nominal Record may legitimately contain fields named
+                // loop and item. Resolve its ordinary role only after the
+                // lexical occurrence owner declined this authored access.
+                sourceArgument=projectAuthoredBuiltinOperand(sourceArgument,parameterType)??sourceArgument;
+              }
+            }
             if (
               definition &&
               signature &&
@@ -885,7 +902,8 @@ const resolveAndTypecheck = ({
                 name: sourceArgument.kind === "reference"
                   ? sourceArgument.name
                   : endpointBaseName ?? sourceText?.slice(sourceArgument.span.start, sourceArgument.span.end) ?? (sourceArgument.kind === "collectionIndex" ? sourceArgument.name : `${sourceArgument.elementName}.${sourceArgument.property}`),
-                span: sourceArgument.span,
+                span: isEndpointParameter && sourceArgument.kind === "geometryProperty" && sourceArgument.endpointReceiverSpan
+                  ? sourceArgument.endpointReceiverSpan : sourceArgument.span,
                 expectedGeometryType,
                 ...(hasEndpointKey ? { endpointKey: endpointKey as "start" | "end" } : {})
               });
@@ -917,7 +935,7 @@ const resolveAndTypecheck = ({
               if(sourceArgument.kind==="geometryProperty"&&sourceArgument.occurrenceIndex)return {...argument,expression:{
                 ...sourceArgument,occurrenceIndex:resolve(sourceArgument.occurrenceIndex,boundNames,collectionMatchBinders)
               }};
-              return argument;
+              return sourceArgument===argument.expression?argument:{...argument,expression:sourceArgument};
             }
             return { ...argument, expression: resolve(sourceArgument, boundNames, collectionMatchBinders) };
           })
@@ -1126,7 +1144,7 @@ const resolveAndTypecheck = ({
   }));
   return {
     semantic: {
-      ast, type, references: resolvedReferences, geometryProperties, optionalMembers, geometryBuiltinArguments,
+      ast:projectDeferredBuiltinLoopOperands(ast,loopMemberReferences), type, references: resolvedReferences, geometryProperties, optionalMembers, geometryBuiltinArguments,
       ...(loopMemberSites.length ? {loopMemberReferences:loopMemberSites} : {}),
       ...(sourceOptionalMatchBindings.length?{sourceOptionalMatchBindings}:{}),
       ...(staticNames.length ? { staticNames } : {}),
@@ -1232,7 +1250,9 @@ const typecheckGeometryTarget = (
       return {
         statementId: target.record.statementId,
         statementIndex: target.record.statementIndex,
-        geometryType: isDslGeometryValueType(target.valueType)
+        geometryType: pointKey && expectedGeometryType === "point" ? "point" :
+          expectedGeometryType === "path" && isDslGeometryValueType(target.valueType) &&
+            isModuleGeometryInterfaceAssignable(target.valueType.kind, "path") ? "path" : isDslGeometryValueType(target.valueType)
           ? target.valueType.kind
           : expectedGeometryType,
         ...(pointKey ? { pointKey } : {})
@@ -1252,7 +1272,9 @@ const typecheckGeometryTarget = (
       return {
         statementId: target.record.collectionValueId,
         statementIndex: target.record.targetSourceOrder,
-        geometryType: isDslGeometryValueType(target.valueType)
+        geometryType: pointKey && expectedGeometryType === "point" ? "point" :
+          expectedGeometryType === "path" && isDslGeometryValueType(target.valueType) &&
+            isModuleGeometryInterfaceAssignable(target.valueType.kind, "path") ? "path" : isDslGeometryValueType(target.valueType)
           ? target.valueType.kind
           : expectedGeometryType,
         ...(pointKey ? { pointKey } : {})

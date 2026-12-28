@@ -3,7 +3,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 
 type Measurement=NonNullable<NonNullable<ReturnType<typeof completedModuleScalarArgumentPickSource>>["measurement"]>;
-type MeasurementTarget=NonNullable<ReturnType<NonNullable<LastGoodDslDocument["moduleGeometryRuntime"]>["resolveBuiltinTarget"]>>;
+type MeasurementTarget=NonNullable<ReturnType<typeof completedModuleScalarArgumentPickSource>>["measurementTargets"] extends ReadonlyMap<string,infer Target> ? Target : never;
 const measurementTargetMatches=(actual:unknown,expected:MeasurementTarget|undefined)=>{
   if(!actual||typeof actual!=="object"||!expected)return false;
   const row=actual as import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget;

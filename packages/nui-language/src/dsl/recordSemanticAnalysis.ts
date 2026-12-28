@@ -1,3 +1,4 @@
+import { findDirectedDependencyComponents } from "../document/dependencyComponents";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import type { DslDiagnostic, DslDiagnosticPresentation, DslRecordField, DslRecordTypeReference, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
@@ -105,6 +106,8 @@ export type RecordValueReferenceSemantic = {
   name: string;
   span: DslSpan;
   targetTypeIdentity: RecordTypeIdentity | null;
+  /** Exact lexical owner of a local whole-Record alias (including forward reads). */
+  targetValueStatementId?: RecordValueIdentity;
   deferredAuthoredModuleExport?: true;
   deferredLoopMember?: true;
   iterationStatementId?: string;
@@ -226,6 +229,8 @@ export type RecordSemanticAnalysis = {
   valuesByStatementId: ReadonlyMap<RecordValueIdentity, RecordValueSemantic>;
   valuesByStatementIndex: ReadonlyMap<number, RecordValueSemantic>;
   moduleParameters: readonly RecordModuleParameterSemantic[];
+  /** Mandatory whole-Record alias edges, retained even for partial analysis. */
+  recordAliasDependencies?: readonly { from: RecordValueIdentity; to: RecordValueIdentity; span: DslSpan }[];
   diagnostics: readonly DslDiagnostic[];
 };
 
@@ -695,11 +700,16 @@ const analyzeRecordValueLeaf = ({
       } };
     }
     let targetTypeIdentity: RecordTypeIdentity | null = null;
+    let targetValueStatementId: RecordValueIdentity | undefined;
     let targetValueType: DslValueType | undefined;
     const absolute = parsedReference.reference.path.absolute;
-    const lookup = absolute || parsedReference.reference.path.segments.length === 1
-      ? input.resolveDeclaration(statementIndex, name)
-      : null;
+    // The canonical lexical resolver can prove relative namespace paths as
+    // local Record declarations too. Only unresolved/nonlocal qualified
+    // paths remain deferred to Module export authority.
+    const resolvedLookup = input.resolveDeclaration(statementIndex, name);
+    const lookup = absolute || parsedReference.reference.path.segments.length === 1 ||
+      (resolvedLookup.kind === "resolved" && resolvedLookup.declaration.kind === "recordValue")
+      ? resolvedLookup : null;
     const parameterSemantic = absolute || lookup === null || lookup.kind === "resolved" || lookup.kind === "ambiguous"
       ? null
       : recordModuleParameterAt(
@@ -712,6 +722,7 @@ const analyzeRecordValueLeaf = ({
     if (lookup !== null && lookup.kind === "resolved") {
       if (lookup.declaration.kind === "recordValue") {
         const target = valuesByStatementIndex.get(lookup.declaration.statementIndex);
+        targetValueStatementId = lookup.declaration.statementId;
         targetTypeIdentity = target?.typeIdentity ?? null;
         targetValueType = target?.declaredValueType;
       } else {
@@ -732,7 +743,7 @@ const analyzeRecordValueLeaf = ({
     }
     return {
       constructor: null,
-      reference: { name, span, targetTypeIdentity, ...(targetValueType ? { valueType: targetValueType } : {}) },
+      reference: { name, span, targetTypeIdentity, ...(targetValueStatementId ? { targetValueStatementId } : {}), ...(targetValueType ? { valueType: targetValueType } : {}) },
       collectionIndex: null
     };
   }
@@ -1215,12 +1226,49 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
         `${" ".repeat(field.valueSpan.start)}${field.value}`, field.valueSpan);
     }
   }
+  // A whole-Record alias has no scalar leaf of its own. Its mandatory
+  // source dependency must be represented before any runtime projection,
+  // including when the Record is never consumed.
+  const recordAliasDependencies = [...valuesByStatementId.values()].flatMap(value => {
+    const reference = value.reference ?? (value.valueExpression?.kind === "reference" ? value.valueExpression.reference : null);
+    const to = reference?.targetValueStatementId;
+    const target = to ? valuesByStatementId.get(to) : null;
+    return reference && to && target && target.typeIdentity && target.typeIdentity === value.typeIdentity
+      ? [{ from: value.statementId, to, span: reference.span }] : [];
+  });
+  const aliasByOwner = new Map(recordAliasDependencies.map(edge => [edge.from, edge]));
+  const components = findDirectedDependencyComponents([...valuesByStatementId.keys()], id => {
+    const edge = aliasByOwner.get(id);
+    return edge ? [edge.to] : [];
+  });
+  for (const component of components) {
+    if (!component.isCycle) continue;
+    const cycleMembers: string[] = [];
+    let member = component.ids[0]!;
+    // These are mandatory single-owner alias edges. Use their actual
+    // traversal order for the message, not the lexical SCC member order.
+    do {
+      cycleMembers.push(member);
+      member = aliasByOwner.get(member)!.to;
+    } while (member !== component.ids[0]);
+    const names = cycleMembers.map(id => valuesByStatementId.get(id)!.name);
+    // Report every participating authored declaration, not arbitrary
+    // downstream consumers or a fabricated evaluation occurrence.
+    for (const id of component.ids) {
+      const value = valuesByStatementId.get(id)!;
+      const edge = aliasByOwner.get(id)!;
+      const statement = statements[value.statementIndex];
+      if (statement) diagnostics.push(diagnostic(statement, edge.span, "dependency-cycle",
+        `依存関係 cycle: ${names.join(" -> ")}`, { names: names.join(" -> ") }));
+    }
+  }
   const analysis = {
     definitionsByStatementId,
     definitionsByStatementIndex,
     valuesByStatementId,
     valuesByStatementIndex,
     moduleParameters,
+    recordAliasDependencies,
     diagnostics
   };
   if (rows?.length) authoredRecordImportsByAnalysis.set(analysis, rows);
