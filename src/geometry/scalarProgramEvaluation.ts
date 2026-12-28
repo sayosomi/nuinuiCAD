@@ -1,4 +1,4 @@
-import {generatedOrdinalRows} from "./generatedOrdinalRows";
+import {generatedOrdinalRoster,hasUniqueGeneratedOrdinal,type ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
 import type { ScalarInspectionCapture } from "../scalars/scalarInspection";
 import type { CadElement, ComputedGeometry, ElementId } from "../types/geometry";
 import type { ComputedGeometryValue } from "./evaluationTypes";
@@ -151,6 +151,8 @@ export type DocumentGeometryRuntime = {
    * generated references reject an ambiguous future occurrence instead of
    * accidentally selecting the first row evaluated so far. */
   forGroupExpectedOccurrenceCountByTemplateId?: ReadonlyMap<ElementId, number>;
+  /** Concrete generated Module owner -> template cardinality within that call. */
+  scopedGeneratedExpectedCounts?:ScopedGeneratedExpectedCounts;
 };
 
 // The same reached immutable occurrence may be read through a property or
@@ -206,10 +208,11 @@ const selectGeneratedOccurrenceRow = (
   resolveIndex?: OccurrenceIndexResolver,
   read?:{targetSourceOrder:number;stagePath?:readonly string[]}
 ): { row?: import("./evaluationTypes").ForGroupGeneratedRow; error?: Extract<ScalarEvaluation, { status: "error" }> } => {
-  const rows = generatedOrdinalRows(templateElementId,geometry.forGroupGeneratedRows??[],geometry.elementsById,geometry.currentFrameElementIds?.());
+  const roster = generatedOrdinalRoster(templateElementId,geometry.forGroupGeneratedRows??[],geometry.elementsById,geometry.currentFrameElementIds?.());
   const error = (issueCode: Extract<ScalarEvaluation, { status: "error" }>["issueCode"]) =>
     ({ status: "error" as const, type: { kind: "number" as const }, issueCode });
-  if(!rows)return {error:error("evaluation-collection-index-unavailable")};
+  if(!roster)return {error:error("evaluation-collection-index-unavailable")};
+  const {rows}=roster;
   const requiresDependencyProof=read!==undefined&&read.targetSourceOrder>=sourceOrder;
   if(requiresDependencyProof&&!geometry.generatedReadAvailability?.mayRead(templateElementId,read?.stagePath))
     return {error:error("evaluation-collection-index-unavailable")};
@@ -218,8 +221,7 @@ const selectGeneratedOccurrenceRow = (
     return row&&(!requiresDependencyProof||geometry.generatedReadAvailability?.allowsRow(templateElementId,read?.stagePath,row,ordinal))?row:undefined;
   };
   if (!index) {
-    const expectedCount = geometry.forGroupExpectedOccurrenceCountByTemplateId?.get(templateElementId);
-    return { row: (expectedCount ?? rows.length) === 1 && rows.length === 1 ? accept(0) : undefined };
+    return { row: hasUniqueGeneratedOrdinal(roster,templateElementId,geometry.forGroupExpectedOccurrenceCountByTemplateId,geometry.scopedGeneratedExpectedCounts) ? accept(0) : undefined };
   }
   if (!resolveIndex) return { error: error("evaluation-collection-index-unavailable") };
   const evaluated = resolveIndex(index, sourceOrder);
