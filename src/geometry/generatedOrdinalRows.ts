@@ -70,7 +70,8 @@ export const generatedOrdinalRoster=(
 };
 
 type ParentLoopFrame = { runtimeLoop:ElementId; ordinal:number };
-type LoopReceipt = { count:number; parentFrame?:ParentLoopFrame };
+type LoopReceipt = { count:number | "failed"; parentFrame?:ParentLoopFrame };
+export type ScopedCountReceipt = {kind:"pending"} | {kind:"failed"} | {kind:"complete"; count:number};
 type LoopCardinality = {
   parent?:ElementId;
   invocations:Map<ElementId,LoopReceipt>;
@@ -88,7 +89,7 @@ export class ScopedGeneratedExpectedCounts {
   }>();
 
   record(scope:ElementId,templateLoop:ElementId,runtimeLoop:ElementId,parent:ElementId|undefined,
-    count:number,ownedTemplates:readonly ElementId[],parentFrame?:ParentLoopFrame):void {
+    count:number | "failed",ownedTemplates:readonly ElementId[],parentFrame?:ParentLoopFrame):void {
     const state=this.scopes.get(scope)??{loops:new Map(),templateOwners:new Map()};
     this.scopes.set(scope,state);
     const loop=state.loops.get(templateLoop)??{parent,invocations:new Map(),conflicted:false};
@@ -98,38 +99,54 @@ export class ScopedGeneratedExpectedCounts {
       (prior!==undefined&&(prior.count!==count||prior.parentFrame?.runtimeLoop!==parentFrame?.runtimeLoop||
         prior.parentFrame?.ordinal!==parentFrame?.ordinal)))loop.conflicted=true;
     loop.invocations.set(runtimeLoop,{count,parentFrame});
-    for(const id of ownedTemplates)state.templateOwners.set(id,templateLoop);
+    for(const id of ownedTemplates){
+      const owner=state.templateOwners.get(id);
+      if(owner!==undefined&&owner!==templateLoop){
+        loop.conflicted=true;
+        const previous=state.loops.get(owner);
+        if(previous)previous.conflicted=true;
+      }else state.templateOwners.set(id,templateLoop);
+    }
   }
 
-  expected(scope:ElementId,template:ElementId):number|undefined {
+  receipt(scope:ElementId,template:ElementId):ScopedCountReceipt {
     const state=this.scopes.get(scope);
     const owner=state?.templateOwners.get(template);
-    if(!state||owner===undefined)return undefined;
+    if(!state||owner===undefined)return {kind:"pending"};
     const seen=new Set<ElementId>();
-    const total=(id:ElementId):number|undefined=>{
-      if(seen.has(id))return undefined;
+    const total=(id:ElementId):ScopedCountReceipt=>{
+      if(seen.has(id))return {kind:"failed"};
       seen.add(id);
       const loop=state.loops.get(id);
-      if(!loop||loop.conflicted)return undefined;
-      const expectedInvocations=loop.parent===undefined?1:total(loop.parent);
-      if(expectedInvocations===undefined||loop.invocations.size!==expectedInvocations)return undefined;
+      if(!loop)return {kind:"pending"};
+      if(loop.conflicted)return {kind:"failed"};
+      const parent=loop.parent===undefined?{kind:"complete",count:1} as const:total(loop.parent);
+      if(parent.kind!=="complete")return parent;
+      if(loop.invocations.size>parent.count)return {kind:"failed"};
       let result=0;
       const covered=new Map<ElementId,Set<number>>();
       for(const receipt of loop.invocations.values()){
         if(loop.parent!==undefined){
           const frame=receipt.parentFrame;
           const parentReceipt=frame&&state.loops.get(loop.parent)?.invocations.get(frame.runtimeLoop);
-          if(!frame||!parentReceipt||frame.ordinal<0||frame.ordinal>=parentReceipt.count)return undefined;
+          if(!frame||!parentReceipt||!Number.isSafeInteger(frame.ordinal)||frame.ordinal<0||parentReceipt.count==="failed"||frame.ordinal>=parentReceipt.count)return {kind:"failed"};
           const ordinals=covered.get(frame.runtimeLoop)??new Set<number>();
-          if(ordinals.has(frame.ordinal))return undefined;
+          if(ordinals.has(frame.ordinal))return {kind:"failed"};
           ordinals.add(frame.ordinal);
           covered.set(frame.runtimeLoop,ordinals);
         }
+        if(receipt.count==="failed")return {kind:"failed"};
         result+=receipt.count;
+        if(!Number.isSafeInteger(receipt.count)||receipt.count<0||!Number.isSafeInteger(result))return {kind:"failed"};
       }
-      return result;
+      return loop.invocations.size===parent.count?{kind:"complete",count:result}:{kind:"pending"};
     };
     return total(owner);
+  }
+
+  expected(scope:ElementId,template:ElementId):number|undefined {
+    const receipt=this.receipt(scope,template);
+    return receipt.kind==="complete"?receipt.count:undefined;
   }
 }
 

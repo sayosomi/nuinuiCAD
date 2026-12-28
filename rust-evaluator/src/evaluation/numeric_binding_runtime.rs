@@ -2208,6 +2208,7 @@ mod tests {
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+            scoped_generated_expected_counts: Default::default(),
             schedule_journal: None,
             elements: vec![
                 json!({
@@ -2282,6 +2283,7 @@ mod tests {
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+            scoped_generated_expected_counts: Default::default(),
             schedule_journal: None,
             elements: vec![element],
             elements_by_id: HashMap::from([(String::from("p"), 0)]),

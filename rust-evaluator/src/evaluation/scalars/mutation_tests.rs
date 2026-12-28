@@ -56,6 +56,7 @@ fn evaluation_state() -> EvaluationState {
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+        scoped_generated_expected_counts: Default::default(),
         schedule_journal: None,
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),

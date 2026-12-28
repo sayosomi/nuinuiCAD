@@ -2966,7 +2966,7 @@ export const evaluateElements = (
   };
 
   const recordScopedGeneratedLoop=(runtime:CadElement,template:CadElement,frame:ReadonlyMap<ElementId,ElementId>,
-    count:number,path:readonly ForGroupGeneratedOccurrenceStep[],ownedTemplates?:readonly CadElement[])=>{
+    count:number | "failed",path:readonly ForGroupGeneratedOccurrenceStep[],ownedTemplates?:readonly CadElement[])=>{
     const scope=generatedOrdinalScope(template.id,(owner,id)=>publishedModuleOwners.lookup(owner,id),elementsById,frame);
     if(scope?.kind!=="generated-module"||frame.get(template.id)!==runtime.id)return;
     let parentId=template.parentGroupId;
@@ -3175,6 +3175,7 @@ export const evaluateElements = (
       const materialized = actualReads && rangeRead ? actualReads.within(rangeRead, applyNumeric) : applyNumeric();
       if (!materialized.ok) {
         errors.push(...materialized.errors);
+        if(isForGroupElement(element))recordScopedGeneratedLoop(element,sourceElement??element,ancestorElementIdMap,"failed",ancestorOccurrencePath);
         return;
       }
       element = materialized.element;
@@ -3321,6 +3322,7 @@ export const evaluateElements = (
             missingDependencyName: forGroupElement.iterationSource,
             message: `${element.name} の collection iteration source を評価できません。`
           });
+          recordScopedGeneratedLoop(element,sourceElement??element,ancestorElementIdMap,"failed",ancestorOccurrencePath);
           return;
         }
         iterationValues = Array.from({ length }, (_, index) => index);
@@ -3363,6 +3365,7 @@ export const evaluateElements = (
           if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId)&&derived&&derived.memberValueIds.length===length)actualRecordFrame=derived;
           if(!actualRecordFrame){
             if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId))errors.push(geometryError(element,"Record反復の参照元を確認できません。"));
+            recordScopedGeneratedLoop(element,sourceElement??element,ancestorElementIdMap,"failed",ancestorOccurrencePath);
             return;
           }
         }
@@ -3439,7 +3442,10 @@ export const evaluateElements = (
           iterationGeometryMembersForLoop = iterationGeometryMembers;
         }
       } else {
-        if (min === undefined || max === undefined || step === undefined) return;
+        if (min === undefined || max === undefined || step === undefined) {
+          recordScopedGeneratedLoop(element,sourceElement??element,ancestorElementIdMap,"failed",ancestorOccurrencePath);
+          return;
+        }
         const range = forGroupRangeValues(min, max, step);
         if ("error" in range) {
           forGroupRangeError(element, range.error);

@@ -103,7 +103,8 @@ pub(crate) fn prepare_for_group_iterations(
     current_source_order: Option<f64>,
     range_read: Option<usize>,
     state: &mut EvaluationState,
-) -> Option<PreparedForGroupIterations> {
+) -> Result<PreparedForGroupIterations, super::generated_ordinal_rows::ScopedCountReceipt> {
+    use super::generated_ordinal_rows::ScopedCountReceipt;
     let has_collection_metadata = [
         "iterationSource",
         "iterationSourceValueId",
@@ -144,7 +145,7 @@ pub(crate) fn prepare_for_group_iterations(
         .zip(element.get("iterationElementValueType"));
     let Some((collection_value_id, element_value_type)) = collection_source else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     };
     if let Some(source) = state
         .optional_geometry_iteration_sources
@@ -159,7 +160,7 @@ pub(crate) fn prepare_for_group_iterations(
             || element.get("iterationElementType").is_some()
         {
             push_collection_iteration_source_error(element, source_id, source_name, state);
-            return None;
+            return Err(ScopedCountReceipt::Failed);
         }
         let geometry_members = source
             .members
@@ -177,7 +178,7 @@ pub(crate) fn prepare_for_group_iterations(
             })
             .collect::<Vec<_>>();
         let length = geometry_members.len();
-        return Some(PreparedForGroupIterations {
+        return Ok(PreparedForGroupIterations {
             member_reads: vec![],
             range_bounds: None,
             iteration_values: (0..length).map(|index| index as f64).collect(),
@@ -187,17 +188,17 @@ pub(crate) fn prepare_for_group_iterations(
     }
     let Some(resolver) = resolver else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     };
     let Some(length) =
         resolver.resolve_collection_length(collection_value_id, state, &mut HashSet::new())
     else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     };
     if !length.is_finite() || length < 0.0 || length.fract() != 0.0 {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     }
 
     let iteration_values = (0..length as usize)
@@ -212,7 +213,7 @@ pub(crate) fn prepare_for_group_iterations(
     if let Some(element_type) = element.get("iterationElementType") {
         let Ok(element_type) = decode_scalar_type(element_type) else {
             push_collection_iteration_source_error(element, source_id, source_name, state);
-            return None;
+            return Err(ScopedCountReceipt::Failed);
         };
         let iteration_value_overrides = iteration_values
             .iter()
@@ -229,7 +230,7 @@ pub(crate) fn prepare_for_group_iterations(
                 ))
             })
             .collect();
-        return Some(PreparedForGroupIterations {
+        return Ok(PreparedForGroupIterations {
             range_bounds: None,
             iteration_values,
             member_reads,
@@ -269,7 +270,7 @@ pub(crate) fn prepare_for_group_iterations(
             .take(iteration_values.len())
             .collect()
     };
-    Some(PreparedForGroupIterations {
+    Ok(PreparedForGroupIterations {
         range_bounds: None,
         member_reads,
         geometry_members: PreparedGeometryMembers::Ordinary(geometry_members),
@@ -648,7 +649,8 @@ fn prepare_for_group_range(
     element: &Value,
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
-) -> Option<([f64; 3], Vec<f64>)> {
+) -> Result<([f64; 3], Vec<f64>), super::generated_ordinal_rows::ScopedCountReceipt> {
+    use super::generated_ordinal_rows::ScopedCountReceipt;
     let min = evaluate_numeric_or_push(
         element.get("min").unwrap_or(&Value::Null),
         state,
@@ -670,9 +672,13 @@ fn prepare_for_group_range(
         &local_variables.0,
         &local_variables.1,
     );
-    let (min, max, step) = min.zip(max).zip(step).map(|((a, b), c)| (a, b, c))?;
+    let (min, max, step) = min
+        .zip(max)
+        .zip(step)
+        .map(|((a, b), c)| (a, b, c))
+        .ok_or(ScopedCountReceipt::Failed)?;
     match ascending_range_values(min, max, step) {
-        Ok(values) => Some(([min, max, step], values)),
+        Ok(values) => Ok(([min, max, step], values)),
         Err(reason) => {
             let name = element_name(element);
             let message = match reason {
@@ -704,7 +710,7 @@ fn prepare_for_group_range(
                 missing_dependency_name: Some(element_name(element).into()),
                 message,
             });
-            None
+            Err(ScopedCountReceipt::Complete(0))
         }
     }
 }
@@ -715,7 +721,9 @@ pub(crate) fn for_group_loop_values(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) -> Option<Vec<f64>> {
-    prepare_for_group_range(element, local_variables, state).map(|(_, values)| values)
+    prepare_for_group_range(element, local_variables, state)
+        .ok()
+        .map(|(_, values)| values)
 }
 
 pub(super) fn generated_for_element_id(
@@ -1095,6 +1103,7 @@ mod tests {
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+            scoped_generated_expected_counts: Default::default(),
             schedule_journal: None,
             elements: vec![element],
             elements_by_id: HashMap::from([(id, 0)]),
@@ -1180,7 +1189,7 @@ mod tests {
             None,
             &mut state
         )
-        .is_none());
+        .is_err());
         assert_eq!(state.errors[0].missing_dependency_id, "source");
     }
 

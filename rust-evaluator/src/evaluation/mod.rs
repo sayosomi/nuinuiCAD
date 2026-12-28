@@ -4295,6 +4295,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+        scoped_generated_expected_counts: Default::default(),
         computed_geometry_order: Vec::new(),
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),
@@ -6623,7 +6624,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         if element_type(&element) == Some("forGroup") {
             state.generated_read_availability.retire_group(&id);
             let _unproved_frame = state.generated_read_availability.suspend();
-            let Some(prepared_iterations) = prepare_for_group_iterations(
+            let Ok(prepared_iterations) = prepare_for_group_iterations(
                 &element,
                 &local_variables,
                 active_scalar_binding_resolver,

@@ -231,6 +231,17 @@ impl<'a> GenericForGroupRuntime<'a> {
                 )
             },
         );
+        if let Some(runtime) = element_id(instance_for_group) {
+            super::generated_ordinal_rows::record_scoped_generated_loop(
+                state,
+                &template_for_group_id,
+                &runtime,
+                ancestor_element_id_map,
+                ancestor_occurrence_path,
+                super::generated_ordinal_rows::ScopedCountReceipt::Complete(iteration_values.len()),
+                for_group_owned_template_ids(self.original_elements, &template_for_group_id),
+            );
+        }
         record_for_group_expected_occurrences(
             self.original_elements,
             &template_for_group_id,
@@ -353,6 +364,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                     .module_demand
                     .map_or(true, |demand| demand.register_row(&row))
                 {
+                    state
+                        .scoped_generated_expected_counts
+                        .publish(&row, state.for_group_generated_rows.len());
                     state.for_group_generated_rows.push(row);
                 }
             }
@@ -743,6 +757,24 @@ impl<'a> GenericForGroupRuntime<'a> {
         if let Some(condition_group_id) =
             inactive_conditional_group_id(&generated_element, state, self.conditional_group_states)
         {
+            if element_type(&generated_element) == Some("forGroup")
+                && self
+                    .conditional_group_states
+                    .get(&condition_group_id)
+                    .copied()
+                    .flatten()
+                    .is_some()
+            {
+                super::generated_ordinal_rows::record_scoped_generated_loop(
+                    state,
+                    &template_id,
+                    &generated_id,
+                    ancestor_element_id_map,
+                    occurrence_path,
+                    super::generated_ordinal_rows::ScopedCountReceipt::Complete(0),
+                    for_group_owned_template_ids(self.original_elements, &template_id),
+                );
+            }
             self.condition_inactive_ids.insert(generated_id.clone());
             state
                 .group_states
@@ -857,6 +889,17 @@ impl<'a> GenericForGroupRuntime<'a> {
                 Ok(materialized) => generated_element = materialized,
                 Err(errors) => {
                     state.errors.extend(errors);
+                    if element_type(&generated_element) == Some("forGroup") {
+                        super::generated_ordinal_rows::record_scoped_generated_loop(
+                            state,
+                            &template_id,
+                            &generated_id,
+                            ancestor_element_id_map,
+                            occurrence_path,
+                            super::generated_ordinal_rows::ScopedCountReceipt::Failed,
+                            for_group_owned_template_ids(self.original_elements, &template_id),
+                        );
+                    }
                     return;
                 }
             }
@@ -895,15 +938,27 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .source_statement_indices
                 .get(&template_id)
                 .map(|source_order| *source_order as f64);
-            let Some(nested_prepared_iterations) = prepare_for_group_iterations(
+            let nested_prepared_iterations = match prepare_for_group_iterations(
                 &generated_element,
                 &local_variables,
                 active_resolver,
                 nested_source_order,
                 range_read,
                 state,
-            ) else {
-                return;
+            ) {
+                Ok(prepared) => prepared,
+                Err(receipt) => {
+                    super::generated_ordinal_rows::record_scoped_generated_loop(
+                        state,
+                        &template_id,
+                        &generated_id,
+                        ancestor_element_id_map,
+                        occurrence_path,
+                        receipt,
+                        for_group_owned_template_ids(self.original_elements, &template_id),
+                    );
+                    return;
+                }
             };
             drop(mutation_iteration_resolver);
             if let Some(resolver) = mutation_resolver
