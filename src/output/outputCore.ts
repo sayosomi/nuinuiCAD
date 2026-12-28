@@ -6,11 +6,12 @@ import {
   DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, parseDslAuthoredGeometryOperandReference,
   runtimeDescendantIds, runtimeAncestors, selectGeometrySetTemplates, selectGeometrySetOccurrences,
   printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity,
-  currentOutputNumericInspection, type DslOutputNumericEvaluationResultTarget
+  elementDisplayName, currentOutputNumericInspection, attestOutputGeneratedInspection, type OutputGeneratedPropertyObservation, type DslOutputNumericEvaluationResultTarget
 } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
-import { generatedOccurrenceRowFor, resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
+import { forGroupGeneratedElementId, forGroupIterationLabel } from "../geometry/forGroupExpansion";
+import { generatedOccurrenceRowFor, resolveDocumentGeometryProperty, type SelectedGeneratedPropertyRead } from "../geometry/scalarProgramEvaluation";
 import type { ScalarEvaluation,LayoutPlacementTarget,GeometrySetTemplateSelection } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { authoredDrawingOrderById, compareAuthoredDrawingOrder, type AuthoredDrawingOrder } from "../geometry/authoredDrawingOrder";
@@ -1087,22 +1088,30 @@ const statementIndexById = (compiledDocument: LastGoodDslDocument) => new Map([
 
 const scalarError = (message: string): ScalarEvaluation => ({ status: "error", type: { kind: "number" }, issueCode: message });
 
+type GeneratedOutputInspectionContext = {
+  proofs: NonNullable<ReturnType<typeof currentOutputNumericInspection>>["generatedByNode"];
+  elements: ReadonlyMap<string,CadElement>;
+  observations: Map<Parameters<typeof evaluateTypedExpression>[0],OutputGeneratedPropertyObservation>;
+  remainingRows:number;
+};
+
 /** One typed producer for normal output planning and explicit Source inspection. */
 const evaluateTypedOutputNumeric = (
   root: Parameters<typeof evaluateTypedExpression>[0],
   compiledDocument: LastGoodDslDocument, evaluation: EvaluationResult,
-  observer?: Pick<ScalarInspectionFrame, "observe">
+  observer?: Pick<ScalarInspectionFrame, "observe"|"geometryPropertyLookup">,
+  generatedInspection?:GeneratedOutputInspectionContext
 ): ScalarEvaluation => {
   // Ordinary output retains its existing geometry context. The explicit
   // direct-property lane needs only published geometry; do not enumerate
   // all elements just to observe one selected arithmetic expression.
   let elementsById = observer ? undefined : new Map(compiledDocument.document.elements.map(element => [element.id, element]));
   const elementMap = () => elementsById ??= new Map(compiledDocument.document.elements.map(element => [element.id, element]));
-  const geometryFor = () => ({
+  const geometryFor = (elements?:ReadonlyMap<string,CadElement>) => ({
     computedGeometry: evaluation.computedGeometry,
     baseTransformationGeometry: evaluation.preMutationGeometry,
     transformationStageGeometry: evaluation.transformationStageGeometry,
-    elementsById: elementMap(),
+    elementsById: elements ?? elementMap(),
     forGroupGeneratedRows: evaluation.forGroupGeneratedRows,
     activities: new Map()
   });
@@ -1114,6 +1123,43 @@ const evaluateTypedOutputNumeric = (
       const resolveIndex = (index: Parameters<typeof evaluateTypedExpression>[0]) =>
         evaluateTypedExpression(index, environment);
       const templateId = reference.forGroupOccurrenceTemplateElementId;
+      if(templateId&&observer){
+        const proof=generatedInspection?.proofs.get(reference);
+        if(!proof||!generatedInspection||generatedInspection.observations.has(reference)||proof.loop.type!=="forGroup")return scalarError("generated output property is unavailable");
+        const seen=new Set<string>(),owned=new Set<string>();
+        let selected:{row:ForGroupGeneratedRow;ordinal:number}|undefined;
+        const lookup:SelectedGeneratedPropertyRead={
+          rosterRow:(row,ordinal)=>{
+            if(--generatedInspection.remainingRows<0)return false;
+            if(seen.has(row.generatedElementId)&&(ordinal!==undefined||owned.has(row.generatedElementId)))return false;
+            seen.add(row.generatedElementId);
+            if(ordinal===undefined)return true;
+            owned.add(row.generatedElementId);
+            return row.templateElementId===proof.template.id&&row.forGroupId===proof.loop.id&&row.iterationIndex===ordinal&&
+              row.occurrencePath?.length===1&&row.occurrencePath[0]?.templateForGroupId===proof.loop.id&&row.occurrencePath[0]?.iterationIndex===ordinal&&
+              row.generatedElementId===forGroupGeneratedElementId({forGroupId:proof.loop.id,templateElementId:proof.template.id,iterationIndex:ordinal})&&
+              row.elementType===proof.template.type&&proof.loop.type==="forGroup"&&row.variableName===(proof.loop.variableName.trim()||"i")&&Number.isFinite(row.variableValue)&&
+              row.elementName===elementDisplayName({...proof.template,id:row.generatedElementId,
+                name:`[${forGroupIterationLabel(row.variableName,row.variableValue)}] ${proof.template.name}`});
+          },
+          selected:(row,ordinal)=>{
+            if(selected)return false;
+            selected={row,ordinal};return true;
+          },
+          published:(row,computed,value)=>{
+            if(!selected||selected.row!==row||computed.elementId!==row.generatedElementId||computed.name!==row.elementName||
+              evaluation.effectiveEnabledElementIds?.has(row.generatedElementId)===false||
+              (proof.template.type==="freePoint"?computed.kind!=="point":computed.kind!=="line"))return false;
+            generatedInspection.observations.set(reference,{node:proof.node,index:proof.index,templateId:proof.template.id,
+              loopId:proof.loop.id,generatedId:row.generatedElementId,ordinal:selected.ordinal,value});
+            return true;
+          }
+        };
+        return observer.geometryPropertyLookup?.(reference,observeIndex=>resolveDocumentGeometryProperty(
+          geometryFor(generatedInspection.elements),reference,Number.POSITIVE_INFINITY,undefined,
+          index=>index===proof.index?evaluateTypedExpression(index,{...environment,onExpressionEvaluated:observeIndex}):scalarError("generated index is unavailable"),
+          undefined,undefined,"ordered-read",lookup))??scalarError("generated output observation is unavailable");
+      }
       const field = reference.property === "style.width" ? "widthPx" :
         reference.property === "style.fillOpacity" ? "fillOpacity" : undefined;
       if (field && reference.type?.kind === "number" && reference.targetSourceOrder !== null) {
@@ -1161,6 +1207,11 @@ export const evaluateOutputNumericInspection = (
 ) => {
   const slot = currentOutputNumericInspection(compiledDocument,target);
   if (!slot || evaluation.errors.length || evaluation.geometryValueErrors?.length) return undefined;
+  if(slot.generated.length&&evaluation.evaluationLimitIndex!==compiledDocument.document.elements.length)return undefined;
+  const generatedInspection:GeneratedOutputInspectionContext|undefined=slot.generated.length?{
+    proofs:slot.generatedByNode,elements:new Map(slot.generated.flatMap(proof=>[[proof.template.id,proof.template],[proof.loop.id,proof.loop]] as const)),
+    observations:new Map(),remainingRows:20000
+  }:undefined;
   const selector = target.selector;
   const capture = createScalarInspectionCapture(selector, {
     get: id => {
@@ -1171,12 +1222,13 @@ export const evaluateOutputNumericInspection = (
   });
   if (!capture.beginOutputAttempt?.(selector.statementIndex,selector.statementId)) return undefined;
   const frame = capture.frame({statementIndex:selector.statementIndex,statementId:selector.statementId,
-    parameterKey:selector.parameterKey},slot.root);
+    parameterKey:selector.parameterKey,...(generatedInspection?{generatedProperties:new Set(slot.generatedByNode.keys())}:{})},slot.root);
   if (!frame) return undefined;
-  const scalar = evaluateTypedOutputNumeric(slot.root,compiledDocument,evaluation,frame);
+  const scalar = evaluateTypedOutputNumeric(slot.root,compiledDocument,evaluation,frame,generatedInspection);
   capture.accept(frame,scalar.status === "ok" && scalar.type.kind === "number" &&
     scalar.value.kind === "number" && Number.isFinite(scalar.value.value));
-  return capture.result(scalar);
+  const result=capture.result(scalar);
+  return generatedInspection&&result?attestOutputGeneratedInspection(target,result,generatedInspection.observations):result;
 };
 
 const resolveNumeric = ({
