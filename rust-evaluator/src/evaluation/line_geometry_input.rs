@@ -2488,82 +2488,123 @@ fn materialize_target(
             }
             materialize_collection_node(value, resolver, state, current_source_order)
         }
-        GeometryInputTarget::CollectionIndex {
-            point_key,
-            collection_value_id,
-            collection_length,
-            target_source_order,
-            index,
-            members,
-            value,
-        } => {
-            state.actual_reads.read("binding", collection_value_id);
-            if current_source_order.is_some_and(|source_order| {
-                *target_source_order > source_order
-                    || (!allow_equal_source_order && *target_source_order == source_order)
-            }) {
-                return Err("evaluation-collection-index-unavailable".to_owned());
+        GeometryInputTarget::CollectionIndex { .. } => materialize_collection_index_target(
+            target,
+            resolver,
+            state,
+            current_source_order,
+            allow_equal_source_order,
+        )
+        .map(|(_, targets)| targets),
+        _ => Ok(vec![clone_static_geometry_input_target(target)?]),
+    }
+}
+
+/// Use the same selected-index materialization for drawing/geometry values
+/// and immutable point carry. The selected ordinal is retained by the
+/// carry schedule receipt; ordinary input materialization discards it.
+fn materialize_collection_index_target(
+    target: &GeometryInputTarget,
+    resolver: Option<&dyn ScalarDocumentBindingResolver>,
+    state: &mut EvaluationState,
+    current_source_order: Option<f64>,
+    allow_equal_source_order: bool,
+) -> Result<(usize, Vec<GeometryInputTarget>), String> {
+    let GeometryInputTarget::CollectionIndex {
+        point_key,
+        collection_value_id,
+        collection_length,
+        target_source_order,
+        index,
+        members,
+        value,
+    } = target
+    else {
+        return Err("evaluation-collection-index-invalid".to_owned());
+    };
+
+    state.actual_reads.read("binding", collection_value_id);
+    if current_source_order.is_some_and(|source_order| {
+        *target_source_order > source_order
+            || (!allow_equal_source_order && *target_source_order == source_order)
+    }) {
+        return Err("evaluation-collection-index-unavailable".to_owned());
+    }
+    let Some(resolver) = resolver else {
+        return Err("evaluation-binding-unavailable".to_owned());
+    };
+    let index =
+        match evaluate_document_typed_expression(index, resolver, state, current_source_order) {
+            ScalarEvaluation::Ok {
+                value: ScalarValue::Number(index),
+                ..
+            } if index.is_finite()
+                && index.fract() == 0.0
+                && index >= 0.0
+                && collection_length.map_or(true, |length| index < length) =>
+            {
+                index as usize
             }
-            let Some(resolver) = resolver else {
-                return Err("evaluation-binding-unavailable".to_owned());
-            };
-            let index = match evaluate_document_typed_expression(
+            ScalarEvaluation::Ok { .. } => {
+                return Err("evaluation-collection-index-invalid".to_owned())
+            }
+            ScalarEvaluation::Error { issue_code, .. } => return Err(issue_code),
+        };
+    if let Some(value) = value.as_ref() {
+        return project_selected_collection_targets(
+            materialize_selected_collection_member(
+                value,
                 index,
                 resolver,
                 state,
                 current_source_order,
-            ) {
-                ScalarEvaluation::Ok {
-                    value: ScalarValue::Number(index),
-                    ..
-                } if index.is_finite()
-                    && index.fract() == 0.0
-                    && index >= 0.0
-                    && collection_length.map_or(true, |length| index < length) =>
-                {
-                    index as usize
-                }
-                ScalarEvaluation::Ok { .. } => {
-                    return Err("evaluation-collection-index-invalid".to_owned())
-                }
-                ScalarEvaluation::Error { issue_code, .. } => return Err(issue_code),
-            };
-            if let Some(value) = value.as_ref() {
-                return project_selected_collection_targets(
-                    materialize_selected_collection_member(
-                        value,
-                        index,
-                        resolver,
-                        state,
-                        current_source_order,
-                    )?,
-                    *point_key,
-                );
-            }
-            if members.is_empty() {
-                if let Some(value) = state.read_geometry_collection(collection_value_id).cloned() {
-                    return project_selected_collection_targets(
-                        materialize_selected_collection_member(
-                            value.as_ref(),
-                            index,
-                            resolver,
-                            state,
-                            current_source_order,
-                        )?,
-                        *point_key,
-                    );
-                }
-            }
-            let member = members
-                .get(index)
-                .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
-            project_selected_collection_targets(
-                materialize_target(member, Some(resolver), state, current_source_order, false)?,
+            )?,
+            *point_key,
+        )
+        .map(|targets| (index, targets));
+    }
+    if members.is_empty() {
+        if let Some(value) = state.read_geometry_collection(collection_value_id).cloned() {
+            return project_selected_collection_targets(
+                materialize_selected_collection_member(
+                    value.as_ref(),
+                    index,
+                    resolver,
+                    state,
+                    current_source_order,
+                )?,
                 *point_key,
             )
+            .map(|targets| (index, targets));
         }
-        _ => Ok(vec![clone_static_geometry_input_target(target)?]),
     }
+    let member = members
+        .get(index)
+        .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
+    project_selected_collection_targets(
+        materialize_target(member, Some(resolver), state, current_source_order, false)?,
+        *point_key,
+    )
+    .map(|targets| (index, targets))
+}
+
+pub(crate) fn materialize_geometry_collection_index_for_carry(
+    target: &GeometryInputTarget,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    current_source_order: f64,
+) -> Result<(usize, GeometryInputTarget), String> {
+    let (index, mut targets) = materialize_collection_index_target(
+        target,
+        Some(resolver),
+        state,
+        Some(current_source_order),
+        true,
+    )?;
+    if targets.len() != 1 {
+        return Err("evaluation-collection-index-invalid".to_owned());
+    }
+    Ok((index, targets.remove(0)))
 }
 
 pub(crate) fn materialize_geometry_input_target_for_geometry_value(
