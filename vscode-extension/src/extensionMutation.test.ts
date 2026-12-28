@@ -11959,7 +11959,7 @@ it("#3306 registered nested public member definition, reference copy and standal
   }
 },30000);
 
-it.each(["current","cold","module-multiple"] as const)("#3323 registered local generated part Reveal (%s)", async mode => {
+it.each(["current","cold","module-multiple"] as const)("#3323 registered local generated part Reveal (%s)", withRegisteredHostProof(async mode => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-3323-source-")));
   const root = join(folder, "root.nui");
   const fixture = "nui 1\n\nnamespace Outer {\n  line OuterLine=segment(start:(0,30),end:(35,30))\n  namespace Inner {\n    line Top=segment(start:(0,0),end:(20,0))\n    line Bottom=segment(start:(0,15),end:(20,15))\n  }\n}\nline Extra=segment(start:(40,10),end:(55,10))\ngroup Both=Outer::Inner::*\ngroup Overlap=[Outer::Inner::Top,Extra]\n\nmodule Panel(X:number,Y:number) {\n  namespace Edge {\n    line Top=segment(start:(X,Y),end:(X+25,Y))\n    line Bottom=segment(start:(X,Y+15),end:(X+25,Y+15))\n  }\n  line Side=segment(start:(X+25,Y),end:(X+25,Y+15))\n}\ninstance Left=Panel(X:0,Y:65)\ninstance Right=Panel(X:50,Y:65)\n\nline Rail=segment(start:(0,110),end:(25,110))\nline Rail2=segment(start:(0,125),end:(25,125))\ntransformCopy Copies(\n  startPoint:(0,110),\n  endPoint:(50,110),\n  parts:[Top:Rail,Bottom:Rail2],\n)\n";
@@ -12106,4 +12106,4 @@ it.each(["current","cold","module-multiple"] as const)("#3323 registered local g
     mocks.actualNativeRustProcess=undefined;setVscodeWebviewApi(previousApi);getContext.mockRestore();width.mockRestore();height.mockRestore();bounds.mockRestore();
     vi.unstubAllGlobals();vi.unstubAllEnvs();await native.dispose();await rm(folder,{recursive:true,force:true});
   }
-},30000);
+}),30000);
