@@ -1209,7 +1209,7 @@ fn edge_may_be_active(
     branch_selections: &HashMap<String, String>,
 ) -> bool {
     edge.requiredness.as_deref() != Some("conditional")
-        || edge.activation.as_ref().is_none_or(|activation| {
+        || edge.activation.as_ref().map_or(true, |activation| {
             activation
                 .guards
                 .iter()
@@ -1218,7 +1218,7 @@ fn edge_may_be_active(
                     Some("unselected") => false,
                     _ => branch_selections
                         .get(&guard.controller_id)
-                        .is_none_or(|branch| branch == &guard.branch),
+                        .map_or(true, |branch| branch == &guard.branch),
                 })
         })
 }
@@ -2037,7 +2037,9 @@ impl ConditionalDependencyGraph {
                 || versions
                     .element_source_orders
                     .get(&candidate.owner_element_id)
-                    .is_none_or(|order| producer.source_execution_position >= *order as f64)
+                    .map_or(true, |order| {
+                        producer.source_execution_position >= *order as f64
+                    })
             {
                 return Err(failure());
             }
