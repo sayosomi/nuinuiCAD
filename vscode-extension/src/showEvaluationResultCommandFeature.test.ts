@@ -5948,6 +5948,63 @@ describe("#3343 registered Source generated output numeric inspection",()=>{
   });
 });
 
+describe("#3343 registered Source simple generated construction families",()=>{
+  const cases=[
+    ["offset point","point A=offset(from:(0,0),dx:2+5*i,dy:i)",[],"x","7"],
+    ["polar point","point A=polar(from:(0,0),angle:0,distance:2+5*i)",[],"y","0"],
+    ["segment","line A=segment(start:(0,i),end:(2+5*i,i))",[],"endAngleDeg","180"],
+    ["polar line","line A=polar(start:(0,i),angle:0,length:2+5*i)",[],"length","7"],
+    ["arc","arc A=arc(center:(0,i),radius:2+5*i,start:90,end:0,direction:@clockwise)",[],"sweepAngleDeg","-90"],
+    ["through arc","arc A=through(point1:(0,i),point2:(5,5+i),point3:(10,i),start:0,end:90)",[],"radius","5"],
+    ["corner arc","arc A=corner(end1:X#end,end2:Y#start,radius:2+i,index:0)",
+      ["line X=segment(start:(0,0),end:(20,0))","line Y=segment(start:(20,0),end:(20,20))"],"startRadiusAngleDeg","270"],
+    ["bezier","curve A=bezier(start:(0,i),end:(20,i),startAngle:0,startLength:2+5*i,endAngle:180,endLength:3)",[],"startHandleLength","7"],
+    ["bezier knot","curve A=bezier(start:(0,i),end:(20,i),startAngle:0,startLength:2,endAngle:180,endLength:3,intermediates:[knot(point:(10,4+i),angle:0,incoming:2+i,outgoing:3+i)])",[],"endHandleLength","3"],
+    ["polyline","line A=polyline(points:[(0,i),(2+5*i,i),(2+5*i,i+3)],closed:false)",[],"endAngleDeg","270"],
+    ["join","line A=join(paths:[X,Y],closed:false)",["line X=segment(start:(0,0),end:(10,0))","line Y=segment(start:(10,0),end:(10,3))"],"length","13"],
+    ["offset","line A=offset(sources:[X],distance:2+i,side:@left,closed:false)",["line X=segment(start:(0,0),end:(10,0))"],"length","10"],
+    ["label","text A=label(text:\"hello\",anchor:(0,i),size:2+5*i)",[],"fontSize","7"]
+  ] as const;
+  it.each(cases)("copies exactly one actual simple %s property without planning output",async(_family,body,prefix,property,value)=>{
+    const lines=["nui 1",...prefix,"for i in range(min:0,max:1,step:1){",body,"}","namespace G {",
+      "line AB=segment(start:(0,0),end:(10,0))","}","group GSet=G::*",`layout L(scale:A[1]#${property} + 500){`,
+      "place GSet(at:(0,0))","}","svg S(layout:L,layers:[default],margin:1)"];
+    const line=lines.findIndex(text=>text.startsWith("layout L")),binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection"),expression=vi.spyOn(outputScalarEvaluator,"evaluateTypedExpression");
+    const plan=vi.spyOn(outputInspection,"buildOutputPlan"),evaluatePlan=vi.spyOn(outputInspection,"evaluateOutputPlan");
+    try{
+      const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      request.mockImplementation(input=>rust.evaluateInput(input));
+      fixture.editor.selection.active={line,character:lines[line]!.indexOf(property,lines[line]!.indexOf("#"))};
+      await run();
+      expect(request).toHaveBeenCalledOnce();expect(request.mock.calls[0]?.[0]).not.toHaveProperty("inspectionSelector");
+      expect(producer).toHaveBeenCalledOnce();expect(expression).toHaveBeenCalledTimes(2);
+      expect(plan).not.toHaveBeenCalled();expect(evaluatePlan).not.toHaveBeenCalled();
+      expect(pickers[0]!.items).toHaveLength(1);expect(pickers[0]!.items[0]).toMatchObject({label:value});
+      pickers[0]!.select(0);pickers[0]!.accept();expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(value);
+    }finally{producer.mockRestore();expression.mockRestore();plan.mockRestore();evaluatePlan.mockRestore();await rust.dispose();}
+  });
+  it.each(["+","sweepAngleDeg"] as const)("keeps the raw signed generated angle for the %s selection",async token=>{
+    const lines=["nui 1","for i in range(min:0,max:1,step:1){",
+      "arc A=arc(center:(0,i),radius:7,start:90,end:0,direction:@clockwise)","}","namespace G {",
+      "line AB=segment(start:(0,0),end:(10,0))","}","group GSet=G::*","layout L {",
+      "place GSet(at:(0,0),angle:A[1]#sweepAngleDeg + 0)","}","svg S(layout:L,layers:[default],margin:1)"];
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    try{
+      const {fixture,run,request,pickers}=setup(lines.join("\n"),"en",true,true,true);
+      request.mockImplementation(input=>rust.evaluateInput(input));
+      fixture.editor.selection.active={line:9,character:lines[9]!.indexOf(token)};
+      await run();expect(request).toHaveBeenCalledOnce();
+      expect(pickers[0]!.items).toHaveLength(1);expect(pickers[0]!.items[0]).toMatchObject({label:"-90"});
+      pickers[0]!.select(0);pickers[0]!.accept();expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-90");
+    }finally{await rust.dispose();}
+  });
+});
+
 describe.each(["TS","Rust"] as const)("#1947 %s registered Source seed invocation",engine=>{
   it.each([
     {prefix:[],source:"range(min:4,max:8,step:2)",seed:"8+5",next:"total+7",expected:"13"},
