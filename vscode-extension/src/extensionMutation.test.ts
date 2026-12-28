@@ -11274,7 +11274,17 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
     if(evaluationReply?.type!=="rustEvaluationResponse")throw Error("Missing registered normal native evaluation");
     const evaluation=evaluationPayloadToResult(evaluationReply.payload as EvaluationPayload);
     expect(evaluation.errors).toEqual([]);
-    const {decodeContainerReveal}=await import("../../src/vscode/containerRevealProjection");
+    const evaluationRequests=toHost.filter(message=>message.type==="rustEvaluationRequest").length;
+    const {decodeContainerReveal,containerRevealMembershipAuthorityFor}=await import("../../src/vscode/containerRevealProjection");
+    const {canvasRuntimePresentationFor}=await import("../../src/vscode/multiDocumentRuntimeTransport");
+    const publication=toView.findLast(message=>message.type==="multiDocumentGraphPublication");
+    if(publication?.type!=="multiDocumentGraphPublication"||publication.status!=="current"||!publication.canvasRuntime)
+      throw Error("Missing current graph membership publication");
+    const authority=canvasRuntimePresentationFor(publication.canvasRuntime);
+    expect(authority.containerRevealMembership?.declarations.length).toBeGreaterThan(2);
+    const sharedAuthority=containerRevealMembershipAuthorityFor(compiled,graph.rootDocumentId,graph.graphRevision,graph.sourceRevision);
+    expect(sharedAuthority).toBe(containerRevealMembershipAuthorityFor(compiled,graph.rootDocumentId,graph.graphRevision,graph.sourceRevision));
+    expect(authority.containerRevealMembership).toEqual(sharedAuthority);
     const {resolveContainerMembershipFrames}=await import("../../src/model/containerRevealMembership");
     const invoke = async(fragment:string,offset:number,available=true) => {
       await placeCaret(source.indexOf(fragment)+offset);
@@ -11299,7 +11309,7 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
         sourceRevision:graph.sourceRevision,sourceTarget:{kind:"container-declaration",containerKind:kind,name,documentId:graph.rootDocumentId}});
       if(request.sourceTarget?.kind!=="container-declaration")throw Error("Container target not transported");
       expect("runtimeProjection" in request ? request.runtimeProjection : undefined).toBeUndefined();
-      const decoded=decodeContainerReveal(request.sourceTarget,request.containerProjection);
+      const decoded=decodeContainerReveal(request.sourceTarget,request.containerProjection,authority);
       if(!decoded)throw Error("Exact typed graph projection not decoded");
       const frames=resolveContainerMembershipFrames(decoded,compiled.document!.elements,evaluation);
       if(frames.status!=="ready")throw Error(frames.reason);
@@ -11312,10 +11322,79 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
       await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
         .toMatchObject({status:"failed",reason:"no-revealable-runtime-target"}));
       expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      if (!request.containerProjection) throw Error("Missing authentic member wire");
+      // The genuine current JSON above succeeds. Malformed nested provenance
+      // on the same member must instead return null, never throw in the
+      // decoder or navigate using a partially present source location.
+      const malformedMember = (edit: (member: Record<string,unknown>)=>void) => {
+        const wire=JSON.parse(JSON.stringify(request.containerProjection));
+        edit(wire.contexts[0].selection.members[0]);
+        return wire as NonNullable<typeof request.containerProjection>;
+      };
+      const malformedOwner = (edit: (owner: Record<string,unknown>)=>void) =>
+        malformedMember(member=>edit(member.owner as Record<string,unknown>));
+      const malformedOrigin = (edit: (origin: Record<string,unknown>)=>void) =>
+        malformedOwner(owner=>edit(owner.origin as Record<string,unknown>));
+      const malformed = [
+        malformedOwner(owner=>{owner.sourceLocation={};}),
+        malformedOwner(owner=>{owner.sourceLocation={source:owner.source,range:null};}),
+        malformedOwner(owner=>{owner.statement={range:{}};}),
+        malformedOwner(owner=>{owner.sourceIdentity=false;})
+      ];
+      if(name==="Outer")malformed.push(malformedMember(member=>{
+        (member.source as Record<string,unknown>).via=null;
+      }));
+      if(name==="Inside")malformed.push(
+        malformedOrigin(origin=>{origin.sourceLocation={};}),
+        malformedOrigin(origin=>{origin.sourceLocation={source:origin.source,range:null};}),
+        malformedOrigin(origin=>{origin.runtimeInstancePath=null;}),
+        malformedOrigin(origin=>{origin.instancePath={};})
+      );
+      for(const wire of malformed)expect(decodeContainerReveal(request.sourceTarget,wire,authority)).toBeNull();
+      const beforeMalformed=toHost.length;
+      await act(async()=>window.dispatchEvent(new MessageEvent("message",{data:{
+        ...request,containerProjection:malformed[0]
+      }})));
+      await vi.waitFor(()=>expect(toHost.slice(beforeMalformed).find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"failed",reason:"source-mismatch"}));
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
       if (name === "All") {
         // Inject delayed/incorrect transport copies at the same actual
         // Webview receiver, not a second membership resolver.
+        const actualForeign=compiled.document!.elements.find(element=>element.name==="Ordinary");
+        if(!actualForeign||!request.containerProjection)throw Error("Missing unrelated control drawable");
+        const forged=JSON.parse(JSON.stringify(request.containerProjection)) as NonNullable<typeof request.containerProjection>;
+        const original=forged.contexts[0]!.selection.members[0]!;
+        // The originally reported pair swap: both runtime IDs agree, but
+        // independent source-owner and declaration membership do not.
+        const swapped = {...forged,contexts:[{...forged.contexts[0]!,selection:{...forged.contexts[0]!.selection,
+          members:[{...original,templateElementId:actualForeign.id,owner:{...original.owner,runtimeElementId:actualForeign.id}},
+            ...forged.contexts[0]!.selection.members.slice(1)]}},...forged.contexts.slice(1)]};
+        expect(decodeContainerReveal(request.sourceTarget,swapped,authority)).toBeNull();
+        const {sourceOwnerForRuntimeElementId}=await import("@nuinuicad/nui-language");
+        const actualForeignOwner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},actualForeign.id);
+        if(!actualForeignOwner||!("via" in original.source))throw Error("Missing source owner");
+        // Even a complete, genuinely current nonmember owner and a forged
+        // source atom pointing at it cannot replace the published Group plan.
+        const swappedOwner={...swapped,contexts:[{...swapped.contexts[0]!,selection:{...swapped.contexts[0]!.selection,
+          members:[{...original,templateElementId:actualForeign.id,owner:actualForeignOwner,
+            source:{...original.source,atom:{kind:"drawable" as const,statementId:actualForeignOwner.sourceStatementId,
+              statementIndex:actualForeignOwner.sourceStatementIndex}}},...swapped.contexts[0]!.selection.members.slice(1)]}},
+          ...swapped.contexts.slice(1)]};
+        expect(decodeContainerReveal(request.sourceTarget,swappedOwner,authority)).toBeNull();
+        // Membership itself remains correct; the independent current owner
+        // still has to prove its Source identity, not just the ordered ID.
+        const wrongSourceOwner={...forged,contexts:[{...forged.contexts[0]!,selection:{...forged.contexts[0]!.selection,
+          members:[{...original,owner:{...original.owner,statement:{...original.owner.statement,sourceRevision:original.owner.statement.sourceRevision+1}}},
+            ...forged.contexts[0]!.selection.members.slice(1)]}},...forged.contexts.slice(1)]};
+        expect(decodeContainerReveal(request.sourceTarget,wrongSourceOwner,authority)).toBeNull();
+        const wrongRanks={...forged,templateRanks:forged.templateRanks.slice(1)};
+        expect(decodeContainerReveal(request.sourceTarget,wrongRanks,authority)).toBeNull();
+        expect(decodeContainerReveal(request.sourceTarget,{...forged,contexts:[...forged.contexts,...forged.contexts]},authority)).toBeNull();
         for (const stale of [
+          { ...request, containerProjection:swapped },
+          { ...request, containerProjection:swappedOwner },
+          { ...request, containerProjection:wrongSourceOwner },
           { ...request, graphRevision: graph.graphRevision - 1 },
           { ...request, sourceRevision: graph.sourceRevision + 1 },
           { ...request, containerProjection: undefined }
@@ -11327,7 +11406,19 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
           expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
         }
       }
+      if(name==="Inside"&&request.containerProjection){
+        const projection=request.containerProjection;
+        const first=projection.contexts[0]!,second=projection.contexts[1]!;
+        const member=first.selection.members[0]!;
+        const origin=member.owner.origin;
+        if(!origin)throw Error("Missing concrete Module owner");
+        const wrongPath={...projection,contexts:[{...first,selection:{...first.selection,members:[
+          {...member,owner:{...member.owner,origin:{...origin,runtimeInstancePath:second.instancePath}}},
+          ...first.selection.members.slice(1)]}},second]};
+        expect(decodeContainerReveal(request.sourceTarget,wrongPath,authority)).toBeNull();
+      }
     }
+    expect(toHost.filter(message=>message.type==="rustEvaluationRequest")).toHaveLength(evaluationRequests);
     const emptyStart=toView.length, emptyErrors=mocks.showErrorMessage.mock.calls.length;
     await invoke("group Empty",6);
     await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(emptyErrors));

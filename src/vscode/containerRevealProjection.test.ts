@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument, queryDslCanvasRevealSourceTarget, queryDslCanvasContainerDeclarationSourceTarget,
-  queryDslCanvasSourceTarget, queryDslOutputPreviewRevealSourceTarget
+  queryDslCanvasSourceTarget, queryDslOutputPreviewRevealSourceTarget,
+  containerMembershipDeclarationFor, selectContainerDeclarationTemplates, createContainerDeclarationTemplatesLookup
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -62,8 +63,18 @@ describe("#3302 Source authority and JSON container membership bridge", () => {
     if (!projected) throw Error("No container projection");
     const wire = JSON.parse(JSON.stringify(projected)) as typeof projected;
     expect(wire.templateRanks.length).toBeGreaterThan(wire.contexts[0]!.selection.members.length);
-    const restored = decodeContainerReveal(target.target,wire);
-    if (!restored) throw Error("No restored membership");
+    // A local Reveal never crosses the JSON graph bridge. Without the
+    // independent current publication, even a genuine projection is refused.
+    expect(decodeContainerReveal(target.target,wire)).toBeNull();
+    const restored = selectContainerDeclarationTemplates(compiled,containerMembershipDeclarationFor(target.target));
+    if (restored.status!=="ready") throw Error("No local membership");
+    const shared = createContainerDeclarationTemplatesLookup(compiled);
+    const group = shared(containerMembershipDeclarationFor(target.target));
+    const namespace = query(source.indexOf("namespace Outer")+10);
+    if (namespace.status!=="resolved"||namespace.target.kind!=="container-declaration")throw Error("No namespace source target");
+    const other = shared(containerMembershipDeclarationFor(namespace.target));
+    if(group.status!=="ready"||other.status!=="ready")throw Error("No shared inventory");
+    expect(group.contexts[0]!.selection.templateRanks).toBe(other.contexts[0]!.selection.templateRanks);
     const evaluated = evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
     const frames = resolveContainerMembershipFrames(restored,compiled.document.elements,evaluated);
     expect(frames.status).toBe("ready");
