@@ -2526,6 +2526,9 @@ export const buildTypedDependencyGraph = ({
       });
     }
   }
+  // Indexed seed operands need the shared collection dependency visitor,
+  // initialized below. Keep the existing direct seed path unchanged.
+  const indexedGeometryCarrySeeds: (()=>void)[]=[];
   // An immutable geometry carry is initialized at loop entry. Make its
   // resolved geometry source a prerequisite of the compiled loop execution
   // owner so both evaluators release the same seed first. Module owners join
@@ -2546,7 +2549,19 @@ export const buildTypedDependencyGraph = ({
       const addSeed=(from:TypedDependencyEndpoint)=>{
       const target = carry.initializerTarget;
       const namespace = `${plan.ownerStatementId}:${carry.bindingId}:initializer`;
-      if (target.kind === "geometryValue") {
+      if (target.kind === "geometryCollectionIndex") {
+        // The collection ID is a value owner, never a drawable stage ID.
+        // Reinstall the phase's demand metadata when the shared visitor is ready.
+        const seedDemandOnly=moduleCarryDemandOnly;
+        const conservativeOwner=moduleConservativeSchedulingOwner;
+        indexedGeometryCarrySeeds.push(()=>{
+          const previousDemandOnly=moduleCarryDemandOnly,previousOwner=moduleConservativeSchedulingOwner;
+          moduleCarryDemandOnly=seedDemandOnly;
+          moduleConservativeSchedulingOwner=conservativeOwner;
+          try{addResolvedGeometryTargetDependency(from,target,[],namespace);}
+          finally{moduleCarryDemandOnly=previousDemandOnly;moduleConservativeSchedulingOwner=previousOwner;}
+        });
+      } else if (target.kind === "geometryValue") {
         addGeometryValueDependency(from, target.occurrence, null, [], namespace);
       } else if (target.kind === "geometryCarry" || target.kind === "geometryValueForBinder") {
         const bindingId = target.kind === "geometryCarry" ? target.bindingId : target.binderId;
@@ -2912,7 +2927,8 @@ export const buildTypedDependencyGraph = ({
     selectedIndex: number | undefined,
     guards: readonly TypedDependencyActivationGuard[],
     occurrenceNamespace?: string,
-    selector?: ModuleDemandIndex
+    selector?: ModuleDemandIndex,
+    skipMember?: (target:GeometryInputTarget)=>boolean
   ): void => {
     for (const dependency of geometryInputTargetsInCollectionNode(node, selectedIndex, geometryCollectionNodesByValueId, (mapped, branchGuards) => {
       if (mapped.source.kind !== "scalar") return;
@@ -2965,6 +2981,7 @@ export const buildTypedDependencyGraph = ({
       const read=selector?.expression??(index===undefined?undefined:{kind:"numberLiteral" as const,span:{start:0,end:0},value:index,type:{kind:"number" as const}});
       addGeometryCollectionCarryRead(from,valueId,read,[...guards,...branchGuards],occurrenceNamespace);
     })) {
+      if(skipMember?.(dependency.target))continue;
       const mergedGuards = [...guards, ...dependency.guards];
       withDemandIndex(selector?{selector,ordinal:dependency.ordinal}:undefined,
         ()=>addGeometryInputTargetDependency(from,dependency.target,mergedGuards,occurrenceNamespace));
@@ -2976,7 +2993,8 @@ export const buildTypedDependencyGraph = ({
     guards: readonly TypedDependencyActivationGuard[],
     occurrenceNamespace?: string,
     ignoredBindingIds: ReadonlySet<BindingId> = new Set(),
-    orderedDirectAuthority=false,retainedActivation?:TypedDependencyActivation
+    orderedDirectAuthority=false,retainedActivation?:TypedDependencyActivation,
+    skipCollectionMember?: (target:GeometryInputTarget)=>boolean
   ): void => {
     if (target.kind === "geometryCollectionIndex") {
       addGeometryCollectionOwnerDependency(from, target.collectionValueId, guards, occurrenceNamespace);
@@ -2985,7 +3003,7 @@ export const buildTypedDependencyGraph = ({
       const collectionNode = geometryCollectionNodesByValueId?.get(target.collectionValueId);
       if (collectionNode) {
         const selectedIndex = target.index?.kind === "numberLiteral" ? target.index.value : undefined;
-        addGeometryCollectionNodeDependencies(from, collectionNode, selectedIndex, guards, occurrenceNamespace, selectedIndex===undefined?indexSelector(from,target.collectionValueId,target.collectionLength,target.index,occurrenceNamespace):undefined);
+        addGeometryCollectionNodeDependencies(from, collectionNode, selectedIndex, guards, occurrenceNamespace, selectedIndex===undefined?indexSelector(from,target.collectionValueId,target.collectionLength,target.index,occurrenceNamespace):undefined,skipCollectionMember);
       }
     } else if (target.kind === "geometryValue") {
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);
@@ -3134,6 +3152,8 @@ export const buildTypedDependencyGraph = ({
     }
   }
 
+  for(const addSeed of indexedGeometryCarrySeeds)addSeed();
+  const lazyGeometryValueOccurrenceKeys=new Set((geometryValueProgram??[]).filter(entry=>entry.lazy).map(entry=>geometryValueOccurrenceKey(entry.occurrence)));
   const addImmutableGeometryCarryPlanDependencies = (
     plan: ImmutableForGroupPlan,
     ownerElementId: ElementId,
@@ -3162,6 +3182,18 @@ export const buildTypedDependencyGraph = ({
       target: import("./typedExpressionAst").ScalarExpressionResolvedGeometryTarget,
       guards: readonly TypedDependencyActivationGuard[]
     ) => {
+      if (target.kind === "geometryCollectionIndex") {
+        // Conservative owner scheduling waits for external producers only;
+        // members authored within this iteration are read from its incoming
+        // or current frame, not by creating a loop-to-body dependency cycle.
+        const skipMember=precise?undefined:(member:GeometryInputTarget)=>
+          member.kind==="drawable"?targetIsOwnedByLoop(member.elementId):
+          member.kind==="forGroupOccurrence"?targetIsOwnedByLoop(member.templateElementId):
+          member.kind==="geometryValue"?lazyGeometryValueOccurrenceKeys.has(geometryValueOccurrenceKey(member.occurrence)):
+          member.kind==="geometryCarry"?loopCarryBindingIds.has(member.bindingId):false;
+        addResolvedGeometryTargetDependency(from,target,guards,namespace,precise?new Set():loopCarryBindingIds,false,undefined,skipMember);
+        return;
+      }
       if (target.kind === "geometryValue") {
         addGeometryValueDependency(from, target.occurrence, null, guards, namespace);
         return;

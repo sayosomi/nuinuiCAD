@@ -1587,7 +1587,7 @@ fn target_point(
     point_from_geometry_value(geometry, target.point_key.as_deref(), state)
 }
 
-fn point_from_input_target(
+pub(crate) fn point_from_input_target(
     target: &GeometryInputTarget,
     state: &EvaluationState,
     point_key_override: Option<&str>,

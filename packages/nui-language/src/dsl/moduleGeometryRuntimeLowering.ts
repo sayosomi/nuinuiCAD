@@ -1194,7 +1194,7 @@ export const resolverForBody = ({
   resolveLineCollectionAt?: (token: string, statementIndex: number, currentPath: readonly string[]) =>
     readonly ElementId[] | RuntimeGeometryInputTarget | null;
   resolveLineReferenceTargetAt?: (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometrySourceTarget) => RuntimeGeometryInputTarget | null;
-  resolvePointReferenceAt?: (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometrySourceTarget) => PointAnchor | RuntimeGeometryInputTarget | null;
+  resolvePointReferenceAt?: (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometrySourceTarget, asInputTarget?: boolean) => PointAnchor | RuntimeGeometryInputTarget | null;
 }): DslGeometryResolverOverrides => {
   const siteFor = (
     token: string, roles: readonly ModuleGeometryReferenceSemantic["role"][], sourceSpan?: DslSpan
@@ -1380,7 +1380,9 @@ export const resolverForBody = ({
         const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
         if (loweredTarget && loweredTarget.kind !== "collectionIndex") return occurrenceWithAuthoredSite(loweredTarget, site, sourceSpan);
       }
-      const indexed = resolvePointReferenceAt?.(token, statementIndex, currentPath, site?.reference.target ?? undefined);
+      // A materialization source needs the selected typed geometry target,
+      // not a visual point anchor that drops exact drawable identity.
+      const indexed = resolvePointReferenceAt?.(token, statementIndex, currentPath, site?.reference.target ?? undefined, Boolean(materializationSource));
       if (indexed) return occurrenceWithAuthoredSite(indexed, site, sourceSpan);
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
