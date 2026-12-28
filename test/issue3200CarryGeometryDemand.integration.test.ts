@@ -146,4 +146,90 @@ describe("#3200 immutable geometry dependencies at the expansion boundary",()=>{
     }
   });
 
+  for (const location of ["local","saved"] as const) for(const selectedPoison of [false,true]) it(`nested sparse ${location} concrete calls, selected poison=${selectedPoison}`,async()=>{
+    const body=["module S(left:number,right:number,ordinal:number){",
+      "const A:point=coordinate(x:left,y:41)","const B:point=coordinate(x:right,y:47)","const C:point[]=[A,B]",
+      "for i in range(min:0,max:0,step:1) carry Index:number=ordinal{","const Copy:number=Index",
+      "point Result=from(source:C[Copy])","next Index=Index","}","const Out:number=Result[0]#x","export {Out}","}"];
+    const callee=location==="saved"?"lib::S":"S";
+    const source=["nui 1",...(location==="saved"?['import "./lib.nui" as lib']:body),
+      "module Outer(left:number,right:number,ordinal:number){",`instance Inner=${callee}(left:left,right:right,ordinal:ordinal)`,
+      "const Alias:number=Inner.Out","export {Alias}","}",
+      "module Top(left:number,right:number,ordinal:number){","instance Child=Outer(left:left,right:right,ordinal:ordinal)",
+      "const Through:number=Child.Alias","export {Through}","}",
+      "instance First=Outer(left:23,right:1/0,ordinal:0)",
+      `instance Second=Top(left:1/0,right:${selectedPoison?"1/0":"67"},ordinal:1)`,
+      `instance Ordinary=${callee}(left:101,right:102,ordinal:0)`,
+      "point ReaderA=coordinate(x:First.Alias,y:0)","point ReaderB=coordinate(x:Second.Through,y:0)"].join("\n");
+    const compiled=location==="saved"?(await buildRecordImport(source,{"lib.nui":["nui 1","export "+body[0],...body.slice(1)].join("\n")},undefined,true)).compiled
+      :compileFreshCanonicalText(source,true,true).doc;
+    expect(compiled.diagnostics).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("missing nested scope");
+    const elements=compiled.document.elements;
+    const first=elements.find(e=>e.name==="First")!.id,second=elements.find(e=>e.name==="Second")!.id;
+    const ordinary=elements.find(e=>e.name==="Ordinary")!.id;
+    const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const paths=(id:string)=>snapshots.find(snapshot=>snapshot.instanceId===id)!.instancePath;
+    const opts={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([first,second])};
+    const templates=elements.filter(e=>e.name==="Result");
+    expect(templates).toHaveLength(3);
+    for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const){
+      const point=(name:string)=>payload.computedGeometry.find(g=>g.kind==="point"&&g.name===name);
+      expect.soft(point("ReaderA"),engine).toMatchObject({x:23,y:0});
+      if(selectedPoison){expect.soft(point("ReaderB"),engine).toBeUndefined();expect.soft(payload.errors.length,engine).toBeGreaterThan(0);}
+      else{expect.soft(point("ReaderB"),engine).toMatchObject({x:67,y:0});expect.soft(payload.errors,engine).toEqual([]);expect.soft(payload.geometryValueErrors??[],engine).toEqual([]);}
+      for(const [id,expected] of [[first,[23,41]],[second,selectedPoison?null:[67,47]],[ordinary,[101,41]]] as const){
+        const snapshot=snapshots.find(s=>s.instanceId===id)!;
+        const template=templates.find(t=>snapshot.descendantIds.includes(t.id))!;
+        const rows=payload.forGroupGeneratedRows?.filter(row=>row.templateElementId===template.id)??[];
+        const actual=rows.flatMap(row=>{
+          const g=payload.computedGeometry.find(v=>v.elementId===row.generatedElementId);
+          if(g?.kind!=="point")return [];
+          expect.soft(row.occurrencePath.map(step=>step.iterationIndex),engine).toEqual([0]);
+          expect.soft(payload.calculationOnlyElementIds?.includes(g.elementId)??false,engine).toBe(id!==ordinary);
+          return [[g.x,g.y]];
+        });
+        expect.soft(actual,engine).toEqual(expected?[expected]:[]);
+        const values=(payload.computedGeometryValues??[]).filter(value=>paths(id).every((part,i)=>value.occurrence.instancePath[i]===part))
+          .flatMap(value=>value.value.kind==="point"?[[value.value.x,value.value.y]]:[]);
+        expect.soft(values,engine).toEqual(id===ordinary?[[101,41],[102,47]]:expected?[expected]:[]);
+      }
+      const ownedPoisonBindings=compiled.bindingAnalysis!.catalog.bindings.filter(b=>(b.name==="right"||b.name==="left")&&
+        (payload.computedScalarBindingVersions??[]).some(v=>v.bindingId===b.id&&v.evaluation.status!=="ok"));
+      if(!selectedPoison)expect.soft(ownedPoisonBindings,engine).toEqual([]);
+    }
+  });
+
+  for(const location of ["local","saved"] as const)for(const selected of [0,1])it(`nested sparse ${location} selected cycle=${selected===1}`,async()=>{
+    const body=["module S(good:number){","const A:point=coordinate(x:good,y:41)",
+      "const B:point=coordinate(x:Result[0]#x,y:47)","const L:point[]=[A]","const M:point[]=[B]",
+      `for i in range(min:0,max:0,step:1) carry Index:number=${selected}{`,"const Copy:number=Index",
+      "const Choice:point[]=if(Copy==0){L}else{M}","point Result=from(source:Choice[0])","next Index=Index","}",
+      "const Out:number=Result[0]#x","export {Out}","}"];
+    const callee=location==="saved"?"lib::S":"S";
+    const source=["nui 1",...(location==="saved"?['import "./lib.nui" as lib']:body),
+      "module Outer(good:number){",`instance Inner=${callee}(good:good)`,"const Alias:number=Inner.Out","export {Alias}","}",
+      "instance I=Outer(good:23)","point Reader=coordinate(x:I.Alias,y:0)"].join("\n");
+    const compiled=location==="saved"?(await buildRecordImport(source,{"lib.nui":["nui 1","export "+body[0],...body.slice(1)].join("\n")},undefined,true)).compiled
+      :compileFreshCanonicalText(source,true,true).doc;
+    expect(compiled.diagnostics).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("missing nested cycle scope");
+    const elements=compiled.document.elements,id=elements.find(e=>e.name==="I")!.id;
+    const opts={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id])};
+    for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const){
+      const result=payload.computedGeometry.find(g=>g.name.endsWith("Result"));
+      const reader=payload.computedGeometry.find(g=>g.name==="Reader");
+      if(selected===0){
+        expect.soft(payload.errors,engine).toEqual([]);
+        expect.soft(payload.geometryValueErrors??[],engine).toEqual([]);
+        expect.soft(result,engine).toMatchObject({x:23,y:41});
+        expect.soft(reader,engine).toMatchObject({x:23,y:0});
+      }else{
+        expect.soft(payload.errors.length,engine).toBeGreaterThan(0);
+        expect.soft(result,engine).toBeUndefined();
+        expect.soft(reader,engine).toBeUndefined();
+      }
+    }
+  });
+
 });
