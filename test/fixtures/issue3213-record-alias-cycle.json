@@ -1,0 +1,83 @@
+{
+  "bare": {
+    "body": [
+      "const C:Q=B",
+      "const B:Q=C"
+    ],
+    "names": [
+      "C",
+      "B"
+    ]
+  },
+  "self": {
+    "body": [
+      "const B:Q=B",
+      "point R=from(source:B.p)"
+    ],
+    "names": [
+      "B"
+    ]
+  },
+  "geometry": {
+    "body": [
+      "const C:Q=B",
+      "const B:Q=C",
+      "const E:Q=B",
+      "point R=from(source:E.p)"
+    ],
+    "names": [
+      "C",
+      "B"
+    ]
+  },
+  "property": {
+    "body": [
+      "const C:Q=B",
+      "const B:Q=C",
+      "const E:Q=B",
+      "point R=coordinate(x:E.p#x,y:E.p#y)"
+    ],
+    "names": [
+      "C",
+      "B"
+    ]
+  },
+  "scalar": {
+    "body": [
+      "const C:Q=B",
+      "const B:Q=C",
+      "const E:Q=B",
+      "point R=coordinate(x:E.n,y:41)"
+    ],
+    "names": [
+      "C",
+      "B"
+    ]
+  },
+  "array": {
+    "body": [
+      "const C:Q=B",
+      "const B:Q=C",
+      "const E:Q=B",
+      "const L:Q[]=[E]",
+      "point R=coordinate(x:L[0].n,y:41)"
+    ],
+    "names": [
+      "C",
+      "B"
+    ]
+  },
+  "cycle3": {
+    "body": [
+      "const X:Q=Z",
+      "const Y:Q=X",
+      "const Z:Q=Y",
+      "point R=from(source:X.p)"
+    ],
+    "names": [
+      "X",
+      "Y",
+      "Z"
+    ]
+  }
+}
