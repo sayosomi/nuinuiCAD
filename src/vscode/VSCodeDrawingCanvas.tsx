@@ -1,3 +1,4 @@
+import {equalFinite as sameRangeLayerOverrides} from "../geometry/runtimePublicationEquality";
 import {belongingRangeFrameBounds} from "./belongingRangeFrame";
 import type {BelongingRangeSubject} from "../model/belongingRangeSelection";
 import { CanvasContainerFrame } from "../components/CanvasContainerFrame";
@@ -224,7 +225,7 @@ type VSCodeDrawingCanvasProps = {
   currentSelectionGeneration?: () => number;
   canSelectBelongingRange?:()=>boolean;
   retireBelongingRange?:()=>void;
-  belongingRangeSubjectIsCurrent?:(subject:BelongingRangeSubject,evaluation:object,frameToken:object,layers:object,generatedTokens:object|null)=>boolean;
+  belongingRangeSubjectIsCurrent?:(subject:BelongingRangeSubject,evaluation:object,frameToken:object,layers:ReturnType<typeof projectCanvasLayerPresentation>,generatedTokens:GeneratedCanvasSelectionIndex|null)=>boolean;
   emptyCopyDisplay?: CanvasRefusalDisplayIdentity | null;
   retireDefinitionRefusalFocus?: () => void;
   publishEmptyCopyDisplay?: (gate: number, display: CanvasRefusalDisplayIdentity | null, documentVersion: number) => void;
@@ -1224,7 +1225,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasPoints
     }, generatedIndex) : null, [canvasLayerPresentation,
       canvasPresentation.elements, evaluation, generatedIndex, showCanvasPoints]);
-    const ordinaryRangeFrameToken=useMemo(()=>({layers:canvasLayerPresentation,elements:canvasPresentation.elements,evaluation,current:generatedFrameIsCurrent,showCanvasPoints}),[canvasLayerPresentation,canvasPresentation.elements,evaluation,generatedFrameIsCurrent,showCanvasPoints]);
+    const ordinaryRangeFrameToken=useMemo(()=>({elements:canvasPresentation.elements,evaluation,current:generatedFrameIsCurrent,showCanvasPoints}),[canvasPresentation.elements,evaluation,generatedFrameIsCurrent,showCanvasPoints]);
     const currentGeneratedEligibility = useCadUiStore(state => state.generatedCanvasSelectionEligibility);
     const generatedHits = useMemo(() => generatedEligibility && currentGeneratedEligibility
       ? new Map([...currentGeneratedEligibility].filter(([id, proof]) => generatedEligibility.get(id)?.frame === proof.frame))
@@ -3589,7 +3590,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       belongingRangeFrameFor: expected => {
         const ui=useCadUiStore.getState(),published=ui.generatedCanvasSelectionEligibility;
         if(!generatedFrameIsCurrent||expected!==evaluation||ui.showCanvasPoints!==showCanvasPoints||
-          ui.hiddenCanvasLayerIds!==hiddenCanvasLayerIds||ui.canvasLayerViewOverrides!==viewOverrides||
+          !shallow(ui.hiddenCanvasLayerIds,hiddenCanvasLayerIds)||
+          (ui.canvasLayerViewOverrides!==viewOverrides&&!sameRangeLayerOverrides(ui.canvasLayerViewOverrides,viewOverrides))||
           published!==publishedGeneratedEligibility.current||ui.canvasSelectionEligibleElementIds===null)return null;
         const frameToken=generatedIndex?.values().next().value?.frame??ordinaryRangeFrameToken;
         return {frameToken,layers:canvasLayerPresentation,generatedTokens:published};

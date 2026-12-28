@@ -11317,8 +11317,19 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
 
     await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasCanSelectBelongingRange")).toBe(true));
     const viewportBeforeRange=useCadUiStore.getState().canvasViewport;
-    mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>items.find(item=>item.label==="Outer"));
-    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();await Promise.all([...pending]);});
+    let equivalentChoice:((value:unknown)=>void)|undefined;
+    let equivalentItems:readonly {label:string}[]=[];
+    mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>{
+      equivalentItems=items;return new Promise(resolve=>{equivalentChoice=resolve;});
+    });
+    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();});
+    await vi.waitFor(()=>expect(equivalentItems.some(item=>item.label==="Outer")).toBe(true));
+    await act(async()=>{
+      const ui=useCadUiStore.getState();
+      useCadUiStore.setState({hiddenCanvasLayerIds:new Set(ui.hiddenCanvasLayerIds),
+        canvasLayerViewOverrides:new Map([...ui.canvasLayerViewOverrides].map(([id,row])=>[id,{...row}]))});
+    });
+    await act(async()=>{equivalentChoice!(equivalentItems.find(item=>item.label==="Outer"));await Promise.all([...pending]);});
     await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"range",subject:{name:"Outer"}}));
     expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
     const rangeOverlay=await vi.waitFor(()=>{
@@ -11327,6 +11338,16 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
     });
     expect(rangeOverlay.querySelector("text")?.textContent).toBe("Outer");
     expect(rangeOverlay.getAttribute("data-belonging-range-kind")).toBe("namespace");
+    const selectedRange=useCadUiStore.getState().selectionSubject;
+    const priorHidden=useCadUiStore.getState().hiddenCanvasLayerIds;
+    const priorOverrides=useCadUiStore.getState().canvasLayerViewOverrides;
+    await act(async()=>{
+      useCadUiStore.setState({hiddenCanvasLayerIds:new Set(priorHidden),
+        canvasLayerViewOverrides:new Map([...priorOverrides].map(([id,row])=>[id,{...row}]))});
+      await Promise.all([...pending]);
+    });
+    expect(useCadUiStore.getState().selectionSubject).toBe(selectedRange);
+    expect(mounted!.container.querySelector('[data-belonging-range-frame]')).not.toBeNull();
     const belongingContext=mounted!.container.querySelector("[data-vscode-context]")!;
     await act(async()=>fireEvent.contextMenu(belongingContext,{button:2,clientX:490,clientY:390}));
     expect(JSON.parse(belongingContext.getAttribute("data-vscode-context")!)).toMatchObject({
@@ -11344,6 +11365,29 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
     await act(async()=>{commandHandlerFor("nuinuiCAD.clearCanvasSelection")!();await Promise.all([...pending]);});
     await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements"));
     expect(mounted!.container.querySelector('[data-belonging-range-frame]')).toBeNull();
+    await act(async()=>expect(replaceCanvasSelection([rangeRoot.id],rangeRoot.id,true,"requested",
+      useCadUiStore.getState().canvasSelectionEligibleElementIds??undefined,authority.elements)).toBe(true));
+    mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>items.find(item=>item.label==="Outer"));
+    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();await Promise.all([...pending]);});
+    await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"range"}));
+    const pointsBefore=useCadUiStore.getState().showCanvasPoints;
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(!pointsBefore));
+    expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+    expect(mounted!.container.querySelector('[data-belonging-range-frame]')).toBeNull();
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(pointsBefore));
+    await act(async()=>expect(replaceCanvasSelection([rangeRoot.id],rangeRoot.id,true,"requested",
+      useCadUiStore.getState().canvasSelectionEligibleElementIds??undefined,authority.elements)).toBe(true));
+    mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>items.find(item=>item.label==="Outer"));
+    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();await Promise.all([...pending]);});
+    await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"range"}));
+    const actualHide=mounted!.getByRole("checkbox",{name:"Show all layers named Hide"}) as HTMLInputElement;
+    expect(actualHide.checked).toBe(true);
+    await act(async()=>{fireEvent.click(actualHide);await Promise.all([...pending]);});
+    await vi.waitFor(()=>expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(rangeRoot.id)).toBe(false));
+    expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+    expect(mounted!.container.querySelector('[data-belonging-range-frame]')).toBeNull();
+    await act(async()=>{fireEvent.click(actualHide);await Promise.all([...pending]);});
+    await vi.waitFor(()=>expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(rangeRoot.id)).toBe(true));
     const savedLine=[...evaluation.computedGeometry.values()].find(g=>g.kind==="line"&&g.start.x===300)!;
     const savedInstance=authority.elements.find(element=>element.type==="moduleInstance"&&element.name==="Saved")!;
     await act(async()=>expect(replaceCanvasSelection([savedLine.elementId],savedLine.elementId,true,"requested",

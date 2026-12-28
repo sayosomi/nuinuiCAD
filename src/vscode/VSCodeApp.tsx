@@ -1,3 +1,4 @@
+import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { projectLogicalContainerReveal,type LogicalContainerRevealPresentation } from "./logicalContainerReveal";
 import { belongingRangeChoiceItems, createBelongingRangeSelectionIndexFromTemplates, prepareBelongingRangeTemplateInventory, type BelongingRangeSelection, type BelongingRangeSubject } from "../model/belongingRangeSelection";
 import { decodeBelongingRangeTemplates, decodeContainerReveal } from "./containerRevealProjection";
@@ -22,6 +23,7 @@ import type {
 import { createVscodeSurfaceFeedbackIncarnationId, type VscodeCanvasFeedbackGraphIdentity, type VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
@@ -66,7 +68,7 @@ import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
 import { canvasDrawablePresentationElementIds, canvasDrawingBoundsForVisibleIds, canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { navigableMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
-import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
+import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import {
   canvasSelectionEligibleElementIds as computeCanvasSelectionEligibleElementIds
 } from "../geometry/canvasSelectionEligibility";
@@ -1832,8 +1834,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       : null;
   }, [currentHostSourceAuthorityFor]);
 
+  const sameRangeLayers=useCallback((left:CanvasLayerPresentation,right:CanvasLayerPresentation)=>left===right||(
+    shallow(left.hiddenLayerIds,right.hiddenLayerIds)&&shallow(left.layerIdByElementId,right.layerIdByElementId)&&
+    shallow(left.unmappedModuleDrawableIds,right.unmappedModuleDrawableIds)&&
+    shallow(left.calculationOnlyElementIds,right.calculationOnlyElementIds)
+  ),[]);
   const belongingRangeCache=useRef<{
-    authority:object; version:number; evaluation:object; frameToken:object; layers:object; generatedTokens:object|null;
+    authority:object; version:number; evaluation:object; frameToken:object; layers:CanvasLayerPresentation; generatedTokens:GeneratedCanvasSelectionIndex|null;
     index:ReturnType<typeof createBelongingRangeSelectionIndexFromTemplates>
   }|null>(null);
   const currentBelongingRange=useCallback(()=>{
@@ -1858,7 +1865,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const authority=runtime??local!.compiled;
     const cached=belongingRangeCache.current;
     let index=cached?.authority===authority&&cached.version===version&&cached.evaluation===status.evaluation&&cached.frameToken===frame.frameToken&&
-      cached.layers===frame.layers&&cached.generatedTokens===frame.generatedTokens?cached.index:null;
+      sameRangeLayers(cached.layers,frame.layers)&&shallow(cached.generatedTokens,frame.generatedTokens)?cached.index:null;
     if(!index){
       const templates=runtime?decodeBelongingRangeTemplates(runtime):prepareBelongingRangeTemplateInventory(local!.compiled);
       if(!templates)return null;
@@ -1875,15 +1882,15 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       {kind:"drawables",ordinaryIds:ui.selectedElementIds,generated:[]};
     const result=index.resolve(selection);
     return result.status==="ready"?{index,candidates:result.candidates,selectionGeneration:nativeSelectionGenerationRef.current,version}:null;
-  },[canvasModalMode,currentAuthoritativeDocument,currentHostSourceAuthorityFor]);
-  const belongingRangeSubjectIsCurrent=useCallback((subject:BelongingRangeSubject,evaluation:object,frameToken:object,layers:object,generatedTokens:object|null)=>{
+  },[canvasModalMode,currentAuthoritativeDocument,currentHostSourceAuthorityFor,sameRangeLayers]);
+  const belongingRangeSubjectIsCurrent=useCallback((subject:BelongingRangeSubject,evaluation:object,frameToken:object,layers:CanvasLayerPresentation,generatedTokens:GeneratedCanvasSelectionIndex|null)=>{
     const cached=belongingRangeCache.current,version=latestHostDocumentVersionRef.current;
     return cached!==null&&version!==null&&cached.version===version&&cached.evaluation===evaluation&&
-      cached.frameToken===frameToken&&cached.layers===layers&&cached.generatedTokens===generatedTokens&&
+      cached.frameToken===frameToken&&sameRangeLayers(cached.layers,layers)&&shallow(cached.generatedTokens,generatedTokens)&&
       currentHostSourceAuthorityFor(version)!==null&&
       (multiDocumentRuntimePresentationRef.current??currentAuthoritativeDocument(version)?.compiled)===cached.authority&&
       cached.index.subjects.includes(subject);
-  },[currentAuthoritativeDocument,currentHostSourceAuthorityFor]);
+  },[currentAuthoritativeDocument,currentHostSourceAuthorityFor,sameRangeLayers]);
   const canSelectBelongingRange=useCallback(()=>Boolean(currentBelongingRange()?.candidates.length),[currentBelongingRange]);
   const pendingBelongingRangeChoice=useRef<ReturnType<typeof currentBelongingRange> & {requestId:number}|null>(null);
   const belongingRangeRequestId=useRef(0);
@@ -1895,10 +1902,15 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return ()=>{if(belongingRangeObservationLifetime.current===lifetime)belongingRangeObservationLifetime.current=null;};
   },[]);
   const retireBelongingRange=useCallback(()=>{
+    const ui=useCadUiStore.getState();
+    const hasRange=ui.selectionSubject.kind==="range";
+    const hasSelection=hasRange||ui.selectionSubject.kind==="canvas"||ui.selectionSubject.kind==="generated"||
+      ui.selectionSubject.kind==="elements"&&ui.selectedElementIds.length>0;
+    const needsPublication=hasSelection||pendingBelongingRangeChoice.current!==null;
     pendingBelongingRangeChoice.current=null;
     belongingRangeCache.current=null;
-    const ui=useCadUiStore.getState();
-    if(ui.selectionSubject.kind==="range")ui.clearElementSelection();
+    if(hasRange)ui.clearElementSelection();
+    if(!needsPublication)return;
     const lifetime=belongingRangeObservationLifetime.current;
     if(lifetime&&!lifetime.queued){
       lifetime.queued=true;
@@ -1910,10 +1922,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
   },[]);
   useLayoutEffect(()=>useCadUiStore.subscribe((next,previous)=>{
-    if(next.showCanvasPoints!==previous.showCanvasPoints||next.hiddenCanvasLayerIds!==previous.hiddenCanvasLayerIds||
-      next.canvasLayerViewOverrides!==previous.canvasLayerViewOverrides||next.activePickModeSession!==previous.activePickModeSession||
+    if(next.showCanvasPoints!==previous.showCanvasPoints||!shallow(next.hiddenCanvasLayerIds,previous.hiddenCanvasLayerIds)||
+      (next.canvasLayerViewOverrides!==previous.canvasLayerViewOverrides&&
+      !sameGeneratedRevealProof(next.canvasLayerViewOverrides,previous.canvasLayerViewOverrides))||next.activePickModeSession!==previous.activePickModeSession||
       next.activeMeasurementInsertTarget!==previous.activeMeasurementInsertTarget)retireBelongingRange();
-    else if(next.selectionSubject!==previous.selectionSubject||next.selectedElementIds!==previous.selectedElementIds)
+    else if(next.selectionSubject!==previous.selectionSubject||!shallow(next.selectedElementIds,previous.selectedElementIds))
       pendingBelongingRangeChoice.current=null;
   }),[retireBelongingRange]);
   useLayoutEffect(()=>useCadDocumentStore.subscribe((next,previous)=>{
