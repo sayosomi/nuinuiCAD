@@ -2022,6 +2022,18 @@ impl ScalarMutationResolver<'_> {
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
 
         if let Some(request) = state.local_loop_inspection.as_mut() {
+            let seed_collection_proven = request.seed_collection_source(&owner.owner_statement_id)
+                .is_some_and(|id| {
+                    use super::super::program_payload::{ValidatedScalarProgramCollectionMember as Member, ValidatedScalarProgramCollectionValue as Collection};
+                    self.program.collection_values.iter().find(|value| value.value_id == id)
+                        .is_some_and(|value| matches!(&value.value, Collection::Literal(members)
+                            if members.len() == iteration_values.len() && members.iter().all(|member|
+                                matches!(member, Member::Literal { r#type: ScalarType::Number, .. } |
+                                    Member::Binding { r#type: ScalarType::Number, .. }))))
+                        && iteration_value_overrides.len() == iteration_values.len()
+                        && iteration_value_overrides.iter().all(|value| matches!(value,
+                            Some(ScalarEvaluation::Ok { r#type: ScalarType::Number, value: ScalarValue::Number(number) }) if number.is_finite()))
+                });
             request.prove_carry_phase(
                 &owner.owner_statement_id,
                 self.program
@@ -2030,6 +2042,7 @@ impl ScalarMutationResolver<'_> {
                 self.source_order_for_element(element_id)
                     .unwrap_or_default(),
                 owner.exit_source_order,
+                seed_collection_proven,
             );
             if let Some(address) = request.ordered_const_address(&owner.owner_statement_id) {
                 let proven = loop_versions

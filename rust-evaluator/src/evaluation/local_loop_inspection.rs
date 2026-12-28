@@ -821,7 +821,9 @@ impl LocalLoopInspection {
             if !ordered_document
                 || module_instance.is_some()
                 || fields.contains_key("ancestor")
-                || collection.is_some()
+                || collection
+                    .as_ref()
+                    .is_some_and(|(_, ty)| phase["kind"] != "seed" || *ty != ScalarType::Number)
             {
                 return None;
             }
@@ -1037,7 +1039,12 @@ impl LocalLoopInspection {
             || !self.source_matches(template, count, source_evidence, parent_depth.is_none())
             || (route == Route::Ordered && !self.ordered_document)
             || (self.record_field.is_some() && route != Route::Ordered)
-            || (self.carry_phase.is_some() && (route != Route::Ordered || count != 1))
+            || (self.carry_phase.as_ref().is_some_and(|phase| {
+                route != Route::Ordered
+                    || (phase.phase != ScalarCarryInspectionPhase::Seed && count != 1)
+                    || (self.collection.is_some() && count == 1)
+                    || (self.collection.is_none() && count == 0)
+            }))
         {
             self.invalidate();
             return Observation::None;
@@ -1522,12 +1529,29 @@ impl LocalLoopInspection {
 
     /// The phase selector is a proof over the one canonical immutable plan;
     /// neither an equal-valued binding nor a future commit can substitute.
+    fn is_seed_invocation(&self) -> bool {
+        self.carry_phase
+            .as_ref()
+            .is_some_and(|phase| phase.phase == ScalarCarryInspectionPhase::Seed)
+            && self
+                .invocation
+                .is_some_and(|(route, count)| route == Route::Ordered && count != 1)
+    }
+
+    pub(crate) fn seed_collection_source(&self, owner: &str) -> Option<&str> {
+        if owner != self.owner || !self.valid || !self.is_seed_invocation() {
+            return None;
+        }
+        self.collection.as_ref().map(|(id, _)| id.as_str())
+    }
+
     pub(crate) fn prove_carry_phase(
         &mut self,
         owner: &str,
         plan: Option<&super::scalars::ValidatedImmutableForGroupPlan>,
         entry_order: usize,
         exit_order: usize,
+        seed_collection_proven: bool,
     ) {
         if owner != self.owner
             || !self
@@ -1554,7 +1578,9 @@ impl LocalLoopInspection {
         let Some(address) = self.address.as_ref() else {
             return self.invalidate();
         };
-        let valid = plan.owner_statement_id == owner
+        let valid = (self.collection.is_none()
+            || self.is_seed_invocation() && seed_collection_proven)
+            && plan.owner_statement_id == owner
             && plan.geometry_carries.is_empty()
             && plan.collection_carries.is_empty()
             && plan.geometry_collection_carries.is_empty()
@@ -1712,6 +1738,9 @@ impl LocalLoopInspection {
                 .is_some_and(|(route, _)| route == Route::Ordered)
         {
             return;
+        }
+        if self.is_seed_invocation() {
+            return; // Structural invocation completion, not a body occurrence commit.
         }
         let binder = context.iteration_value;
         if self.selector["scopeId"].as_str() != Some(context.loop_scope_id)
@@ -1990,6 +2019,14 @@ impl LocalLoopInspection {
                 }
             }
         } else if observation == Observation::Selected {
+            if self.is_seed_invocation() {
+                self.finished = self.valid
+                    && completed
+                    && self.carry_phase_proven
+                    && self.observed_carry.is_some();
+                self.valid &= self.finished;
+                return;
+            }
             self.finished = self.valid
                 && completed
                 && self.invocation.is_some_and(|(_, count)| count == self.seen);
@@ -2041,6 +2078,33 @@ impl LocalLoopInspection {
     }
 
     pub(super) fn result(self) -> Option<Value> {
+        if self.is_seed_invocation() {
+            if !self.valid || !self.finished || self.generated_legacy.is_some() {
+                return None;
+            }
+            let (_, count) = self.invocation?;
+            let mut result = json!({
+                "selector": self.selector, "status": "complete", "unreached": false,
+                "failed": false, "nodeCount": 0, "rows": []
+            });
+            match self.observed_carry? {
+                ScalarEvaluation::Error { .. } => result["failed"] = json!(true),
+                ScalarEvaluation::Ok {
+                    r#type: ScalarType::Number,
+                    value: ScalarValue::Number(value),
+                } if value.is_finite() && self.limits.rows >= 1 && self.limits.nodes >= 1 => {
+                    result["nodeCount"] = json!(1);
+                    result["seedInvocation"] = json!({
+                        "terminal": "completed", "iterationCount": count,
+                        "value": { "kind": "number", "value": value }
+                    });
+                    let value_bytes = bounded_json_bytes(&json!(value), 32)?;
+                    bounded_json_bytes(&result, self.limits.bytes.checked_sub(32 - value_bytes)?)?;
+                }
+                _ => return None,
+            }
+            return Some(result);
+        }
         (self.valid && self.finished && self.generated_legacy.is_none()).then(|| json!({
             "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
             "unreached": self.unreached, "failed": self.failed, "nodeCount": self.limits.nodes-self.remaining_nodes, "rows": self.rows

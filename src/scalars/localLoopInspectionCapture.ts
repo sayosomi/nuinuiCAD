@@ -44,6 +44,8 @@ export type LocalLoopInspectionResult = {
   failed: boolean;
   nodeCount: number;
   rows: readonly LocalLoopInspectionRow[];
+  /** Actual ordered invocation, not an occurrence row or a next commit. */
+  seedInvocation?: { terminal: "completed"; iterationCount: number; value: Extract<PrimitiveValue,{kind:"number"}> };
 };
 
 const encoder = new TextEncoder();
@@ -143,7 +145,10 @@ export const createLocalLoopInspectionCapture = (
       !natural(limits.nodes) || limits.nodes > nodeLimit ||
       !natural(limits.bytes) || limits.bytes > byteLimit) return undefined;
   const ordinalOffset = prepared.ordinalOffset ?? 0;
-  if (selector.carryPhase && (prepared.route !== "ordered" || prepared.iterationCount !== 1 || ordinalOffset !== 0) ||
+  const seedInvocation=selector.carryPhase?.kind==="seed"&&prepared.iterationCount!==1;
+  if (selector.carryPhase && (prepared.route !== "ordered" || (!seedInvocation&&prepared.iterationCount !== 1) ||
+      ordinalOffset !== 0 || selector.collection&&(!seedInvocation||selector.collection.valueType!=="number") ||
+      seedInvocation&&!selector.collection&&(prepared.iterationCount===0||(prepared.iterationCount??0)>1000)) ||
       !natural(ordinalOffset) || (ordinalOffset !== 0 && !selector.ancestor) ||
       (prepared.iterationCount !== undefined && !natural(ordinalOffset + prepared.iterationCount)) ||
       (selector.moduleInstanceId && prepared.route !== "ordered") ||
@@ -163,6 +168,7 @@ export const createLocalLoopInspectionCapture = (
   let truncated = false;
   let unreached = false;
   let failed = false;
+  let observedSeed: ScalarEvaluation | undefined;
   const collectionType = selector.collection?.valueType;
   const geometryMember = typeof collectionType === "object" && collectionType.kind === "geometryMember";
   if (geometryMember && ((selector.selected.kind !== "const-name" && selector.selected.kind !== "const-expression") ||
@@ -173,12 +179,16 @@ export const createLocalLoopInspectionCapture = (
     : selector.selected.valueType;
 
   return {
+    observeSeedInvocation(value: ScalarEvaluation) {
+      if (!seedInvocation||!valid||completed||observedSeed!==undefined) { valid=false; return; }
+      observedSeed=value;
+    },
     spent: () => ({rows: rows.length, nodes: limits.nodes - remainingNodes, rowBytes: limits.bytes - shell - remainingBytes}),
     /** The observer must not allocate a frame larger than this request budget. */
     budgetForNext: () => valid && !completed && !truncated && rows.length < limits.rows && remainingBytes > 0 && remainingNodes > identityNodes
       ? { nodes: remainingNodes - identityNodes, bytes: remainingBytes } : undefined,
     retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome, member?: ScalarValue, ancestry?: { prefix: NonNullable<LocalLoopInspectionRow["path"]>; innerOrdinal: number }) {
-      if (!valid || completed || !natural(ordinal) || ordinal !== attempted ||
+      if (seedInvocation || !valid || completed || !natural(ordinal) || ordinal !== attempted ||
           (prepared.iterationCount !== undefined && ordinal >= prepared.iterationCount) ||
           !Number.isFinite(binder) || witness.route !== prepared.route ||
           (witness.route === "ordered" ? witness.terminal !== "committed" : witness.terminal !== "retired")) {
@@ -242,6 +252,15 @@ export const createLocalLoopInspectionCapture = (
       rows.push(row);
     },
     finish(completion: "complete" | "aborted", nestedCount?: number): LocalLoopInspectionResult | undefined {
+      if(seedInvocation){
+        if(!valid||completed||completion!=="complete"||!observedSeed||prepared.iterationCount===undefined){valid=false;return undefined;}
+        completed=true;
+        if(observedSeed.status!=="ok")return {selector,status:"complete",unreached:false,failed:true,nodeCount:0,rows:[]};
+        if(observedSeed.type.kind!=="number"||observedSeed.value.kind!=="number"||!Number.isFinite(observedSeed.value.value))return undefined;
+        const result:LocalLoopInspectionResult={selector,status:"complete",unreached:false,failed:false,nodeCount:1,rows:[],
+          seedInvocation:{terminal:"completed",iterationCount:prepared.iterationCount,value:observedSeed.value}};
+        return limits.rows>=1&&limits.nodes>=1&&bytesOf(result)+32-bytesOf(observedSeed.value.value)<=limits.bytes?result:undefined;
+      }
       if (!valid || completed || completion !== "complete" || attempted !== (prepared.iterationCount ?? nestedCount)) {
         valid = false;
         return undefined;
