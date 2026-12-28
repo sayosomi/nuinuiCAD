@@ -96,7 +96,7 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
     return proven;
   }
   if (row.id === "lexical.sewing" || row.id.startsWith("statement.sewing."))
-    return allOperations("external-gap", "Sewing declarations and their operands still need editor occurrence binding under #3325.", "sewing-identifier-gap");
+    return allOperations("shared-proven", "Sewing operands use lexical identities and panel-owned section or mark slots.", "sewing-source-identities");
   if (row.id === "argument.transformation.move.mirrorX" || row.id === "argument.mutation.move.mirrorX")
     return allOperations("external-gap", "The move recipe currently loses a scalar reflection input before Source analysis (#2949).", "move-reflection-owner-gap");
   if (retiredRoles.has(row.id))
@@ -140,6 +140,7 @@ for(const proof of [...identifierConstructionProofs,...identifierBuiltinProofs,.
   bindProof(proof.id,proof.roles.filter(role=>readOnlyIterationRoles.has(role)),["definition","references"]);
 }
 for(const [role,proof] of Object.entries(coveredRoles)) bindProof(proof,[role]);
+bindProof("sewing-source-identities", ["lexical.sewing", "statement.sewing.name", "statement.sewing.panel-member", "statement.sewing.sewing-argument"]);
 bindProof(generatedProof,["statement.extract.member-name"]);
 bindProof("direct-const-backed-public",["statement.moduleExportBlock.direct-const"]);
 bindProof("geometry-property-schema-selector",["scalar.referenceAccess.property","scalar.geometryProperty.property","typed.geometryProperty.property"],["definition"]);

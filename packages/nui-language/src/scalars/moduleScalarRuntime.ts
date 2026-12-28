@@ -34,7 +34,7 @@ import type {
   ModuleGeometrySourceTarget,
   ModuleSemanticAnalysis
 } from "../dsl/moduleSemanticTypes";
-import { collectionIndexPointSelector, rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
+import { directOptionalRecordTextExpression, collectionIndexPointSelector, rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
 import { captureGeometryCarryProgram } from "../dsl/geometryCarryProgramCapture";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -205,6 +205,15 @@ export type MaterializedStylePaintSite = {
   scalarSourceName?: string;
   fallback?: NonNullable<import("../dsl/moduleSemanticTypes").ModuleStylePaintSite["fallback"]>["color"];
 };
+
+// Collection/optional projection discovery is common to the drawing scalar
+// and admitted text hole. Their consumer-specific output lowering stays separate.
+function* moduleBodyRecordScalarConsumers(body: ModuleBodyStatementSemantic): Iterable<ModuleScalarExpressionSemantic> {
+  for (const site of body.scalarExpressions) yield site.expression;
+  for (const site of body.textTemplateHoles) {
+    if (directOptionalRecordTextExpression(site.expression)) yield site.expression;
+  }
+}
 
 export type ModuleScalarRuntimeCompilation = {
   diagnostics: readonly DslDiagnostic[];
@@ -6287,9 +6296,9 @@ export const compileModuleScalarRuntime = ({
       }
     }
     for (const body of context.definition.bodyStatements) {
-      for (const site of body.scalarExpressions) {
-        appendRecordFieldProjection(site.expression, context);
-        appendOptionalMemberProjection(site.expression, context);
+      for (const expression of moduleBodyRecordScalarConsumers(body)) {
+        appendRecordFieldProjection(expression, context);
+        appendOptionalMemberProjection(expression, context);
       }
     }
     for (const carry of context.definition.immutableCarries ?? []) {
@@ -6619,7 +6628,7 @@ export const compileModuleScalarRuntime = ({
         appendOptionalCollectionMatchAliases(local.initializer, context);
       }
       for (const body of context.definition.bodyStatements) {
-        body.scalarExpressions.forEach((site) => appendOptionalCollectionMatchAliases(site.expression, context));
+        for (const expression of moduleBodyRecordScalarConsumers(body)) appendOptionalCollectionMatchAliases(expression, context);
       }
       for (const mapped of context.definition.mappedScalarCollectionBodies) {
         appendOptionalCollectionMatchAliases(mapped.body, context);
@@ -8352,7 +8361,8 @@ export const compileModuleScalarRuntime = ({
     const statementIndex = statementIndexByIdentity.get(statementId);
     if (statementIndex === undefined) continue;
     const loweredSites = sites.flatMap(site => {
-      if (moduleRuntimeContext && !site.publicReferenceName && !site.indexedRecordField) return [];
+      if (moduleRuntimeContext && !site.publicReferenceName && !site.indexedRecordField &&
+          !directOptionalRecordTextExpression(site.expression)) return [];
       const lowered = lowerExpression(site.expression,
         target => rootBindingForTarget(target, statementIndex), bindingsById,
         rootGeometryPropertyFor, rootCollectionLengthFor, resolvedGeometryBuiltinForRoot,

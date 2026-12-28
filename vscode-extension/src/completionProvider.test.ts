@@ -1716,3 +1716,18 @@ it.each([["en", "Layer", "English help"], ["ja", "レイヤー", "日本語の�
     });
     expect(projected[0]?.documentation).toBeInstanceOf(vscode.MarkdownString);
   });
+
+it("#3325 replaces just the section after a piece in a CRLF sewing document", () => {
+  const lines = [
+    "nui 1", "// 🧵", "line Base=segment(start:(0,0),end:(10,0))", "panel Cut(outline:[外周:Base],marks:[印:Base#end])",
+    "fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+    "assembly Toy(fabric:Cloth,front:A) {", "  piece A(panel:Cut)", "  piece B(panel:Cut)",
+    "  sew Join(a:[A.外],b:[B.外周])", "  chamber Main(parts:[A,B],pressurePa:100)", "}"
+  ];
+  const start = lines[8].indexOf("外");
+  const items = itemsFor(lines.join("\r\n"), 8, start + 1, true);
+  expect(items.map(completionName)).toEqual(["外周"]);
+  expect(items[0]).toMatchObject({insertText:"外周",range:{
+    start:{line:8,character:start},end:{line:8,character:start+1}
+  }});
+});

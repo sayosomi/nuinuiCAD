@@ -17,6 +17,7 @@ const existingTargetFiles = [
 const constReaderTargetFile=targetFile("test/constReaderRust.integration.test.ts");
 const migratedTargetFiles = [
   constReaderTargetFile,
+  targetFile("test/geometryValueScalarSelectorRust.integration.test.ts"),
   targetFile("src/dsl/issue2983OptionalBinder.test.ts"),
   targetFile("test/moduleDemandRust.integration.test.ts"),
   targetFile("test/moduleDemandQueryRust.integration.test.ts"),
@@ -40,7 +41,10 @@ const migratedTargetFiles = [
   targetFile("test/issue1493ModuleEvaluation.integration.test.ts"),
   targetFile("test/scalarInspectionRust.integration.test.ts"),
   targetFile("test/issue1948OutputNumericInspection.integration.test.ts"),
+  targetFile("test/issue3205OptionalRecordText.integration.test.ts"),
+  targetFile("test/issue3344OptionalRecordOrdinaryAccess.integration.test.ts"),
   targetFile("test/issue2094DynamicVisibleRust.integration.test.ts"),
+  targetFile("test/issue3206ConditionalFramePreparation.integration.test.ts"),
   targetFile("mcp-server/test/documentEvaluation.test.ts")
 ];
 const allTargetFiles = [...existingTargetFiles, outputPreviewFile, ...migratedTargetFiles];

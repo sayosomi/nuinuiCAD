@@ -2170,6 +2170,7 @@ const compileDslDocumentCore = (
   const immutableCarryCollectionValues: GenericArrayValueSemantic[] = [];
   const sourceCarryCollectionValues: (GenericArrayValueSemantic | GeometryArrayValueSemantic)[] = [];
   const immutableCarryCollectionControlFlowValues: {
+    valueId: string;
     statementIndex: number;
     ownerModuleDefinitionStatementIndex: number | null;
     source: string;
@@ -2219,6 +2220,18 @@ const compileDslDocumentCore = (
       // expansion. In particular, a direct named collection or a literal's
       // member is not an independently declared runtime binding.
       if (isDslGeometryValueType(valueType.elementType)) {
+        // Conditional geometry operands already have an exact analyzed
+        // phase in the collection graph. Publish that same authority to
+        // Source rather than resolving the phase again from text.
+        const phase = collectionSemanticAnalysis?.valuesByStatementId.get(expressionSource.valueId);
+        if (phase?.carrySource) {
+          if (phase.statementIndex === expressionSource.statementIndex &&
+              phase.carrySource.raw === expressionSource.raw &&
+              phase.carrySource.span.start === expressionSource.span.start &&
+              phase.carrySource.span.end === expressionSource.span.end &&
+              phase.value) sourceCarryCollectionValues.push(phase);
+          continue;
+        }
         const resolved = collectionSemanticAnalysis?.resolveGeometryArrayExpressionAt({
           statementIndex: expressionSource.statementIndex,
           statementId: expressionSource.valueId,
@@ -2266,6 +2279,7 @@ const compileDslDocumentCore = (
       if (resolved.value.kind === "if" || resolved.value.kind === "match" || resolved.value.kind === "coalesce" ||
           (ownerModuleDefinitionStatementIndex !== null && resolved.value.kind === "literal")) {
         immutableCarryCollectionControlFlowValues.push({
+          valueId: expressionSource.valueId,
           statementIndex: expressionSource.statementIndex,
           ownerModuleDefinitionStatementIndex,
           source: `${" ".repeat(expressionSource.span.start)}${expressionSource.raw}`,
@@ -2432,10 +2446,18 @@ const compileDslDocumentCore = (
     seen = new Set<string>(),
     expectedType?: DslArrayValueType,
     document?: import("./moduleRuntimeContext").ModuleRuntimeDocument,
-    carryCompilation = immutableCarryCompilation
+    carryCompilation = immutableCarryCompilation,
+    carrySourceId?: string
   ): GeometryCollectionCarrySourceResolution | null => {
     const namespace = document?.sourceLexicalNamespace ?? sourceLexicalNamespace;
     if (!namespace) return null;
+    const phase = carrySourceId ? namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(carrySourceId) : undefined;
+    const phaseType = dslRequiredValueTypeOf(phase?.declaredValueType);
+    if (phase) {
+      if (phase.carrySource?.raw !== raw || phase.statementIndex !== statementIndex || !phase.value ||
+          !isDslArrayValueType(phaseType) || !isDslGeometryValueType(phaseType.elementType)) return null;
+      return { source: { kind: "value", valueId: phase.statementId }, valueType: phaseType };
+    }
     const parsedReference = parseDslSourceReference(raw.trim());
     if (parsedReference.kind === "valid" && parsedReference.reference.occurrenceIndex === null) {
       const path = parsedReference.reference.path;
@@ -6201,9 +6223,9 @@ const compileDslDocumentCore = (
         declaration.initializer,
         declaration.ownerStatementIndex,
         new Set(),
-        valueType, document, carryCompilation
+        valueType, document, carryCompilation, `${carryCollectionIdForDeclaration(declaration)}:initializer`
       );
-      const nextSource = geometryCollectionSourceForRaw(next.expression, next.statementIndex, new Set(), valueType, document, carryCompilation);
+      const nextSource = geometryCollectionSourceForRaw(next.expression, next.statementIndex, new Set(), valueType, document, carryCompilation, `${carryCollectionIdForDeclaration(declaration)}:next`);
       if (!initializer || !nextSource || !isDslValueTypeAssignable(initializer.valueType, valueType) || !isDslValueTypeAssignable(nextSource.valueType, valueType)) return [];
       return [{
         bindingId: declaration.bindingId,
@@ -7451,8 +7473,8 @@ const compileDslDocumentCore = (
       const ownerStatementId = stableStatementIdByIndex.get(declaration.ownerStatementIndex);
       const ownerStatement = parsed.statements[declaration.ownerStatementIndex];
       if (!next || !ownerStatementId || !ownerStatement || !includeStatement(ownerStatement, declaration.ownerStatementIndex)) continue;
-      const initializer = geometryCollectionSourceForRaw(declaration.initializer, declaration.ownerStatementIndex, new Set(), valueType);
-      const nextSource = geometryCollectionSourceForRaw(next.expression, next.statementIndex, new Set(), valueType);
+      const initializer = geometryCollectionSourceForRaw(declaration.initializer, declaration.ownerStatementIndex, new Set(), valueType, undefined, undefined, `${carryCollectionIdForDeclaration(declaration)}:initializer`);
+      const nextSource = geometryCollectionSourceForRaw(next.expression, next.statementIndex, new Set(), valueType, undefined, undefined, `${carryCollectionIdForDeclaration(declaration)}:next`);
       const initializerAssignable = initializer && isDslValueTypeAssignable(initializer.valueType, valueType);
       const nextAssignable = nextSource && isDslValueTypeAssignable(nextSource.valueType, valueType);
       if (!initializer || !initializerAssignable) {

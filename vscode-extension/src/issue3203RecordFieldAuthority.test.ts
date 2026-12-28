@@ -245,3 +245,69 @@ for(const present of [true,false])for(const scope of ["local","saved"] as const)
  const edits=[occurrence(owner,scope==="local"?root:lib,"Pack(xs:number","xs","Values"),occurrence("root.nui",root,"Public?.xs","xs","Values")];
  await rename(scope==="local"?{"root.nui":root}:{"root.nui":root,"lib.nui":lib},edits,[],"other",undefined,true,{file:"root.nui",code:"numeric-binding-unresolved"});
 },30000);
+
+for(const present of [true,false])for(const sameOrdinal of [true,false])it(`#3205 optional Record field interpolation keeps exact saved nominal type present=${present} sameOrdinal=${sameOrdinal}`,async()=>{
+ const lib="nui 1\nexport record Pack(xs:number,other:number=5)";
+ const facade=sameOrdinal?lib:"nui 1\nexport record Pack(other:number=5,xs:number)";
+ const root=["nui 1",'import "./lib.nui" as left','import "./facade.nui" as right',
+  `const V:left::Pack?=${present?"left::Pack(xs:7)":"none"}`,"const W:right::Pack?=right::Pack(xs:23)",
+  'text Marker=label(text:"${V?.xs ?? 0}",anchor:none,size:3)',
+  "point Witness=coordinate(x:V?.xs ?? 1,y:0)",
+  "const Number:number=V?.xs ?? 2",
+  'text Independent=label(text:"${W?.xs ?? 0}",anchor:none,size:3)'].join("\n");
+ const texts={"root.nui":root,"lib.nui":lib,"facade.nui":facade};
+ const left=[occurrence("lib.nui",lib,"Pack(xs:number","xs","Values"),
+   ...(present?[occurrence("root.nui",root,"left::Pack(xs:7","xs","Values")]:[]),
+   occurrence("root.nui",root,"V?.xs ?? 0","xs","Values"),
+   occurrence("root.nui",root,"V?.xs ?? 1","xs","Values"),
+   occurrence("root.nui",root,"V?.xs ?? 2","xs","Values")];
+ const right=[occurrence("facade.nui",facade,sameOrdinal?"Pack(xs:number":",xs:number","xs","Values"),
+   occurrence("root.nui",root,"right::Pack(xs:23","xs","Values"),
+   occurrence("root.nui",root,"W?.xs ?? 0","xs","Values")];
+ await rename(texts,left,left);
+ await rename(texts,right,right);
+},30000);
+
+for(const scope of ["local","saved"] as const)it(`#3205 text hole in ${scope} Module shares direct Record field Source authority`,async()=>{
+ const lib=["nui 1","export record Pack(xs:number,other:number=5)","export module Reader(N:number){",
+  "const V:Pack?=Pack(xs:N)",'text Marker=label(text:"${V?.xs ?? 0}",anchor:none,size:3)',
+  "point Witness=coordinate(x:V?.xs ?? 1,y:N)","}"].join("\n");
+ const facade="nui 1\nexport record Pack(other:number=5,xs:number)";
+ const root=(scope==="saved"?["nui 1",'import "./lib.nui" as lib','import "./facade.nui" as right',
+   "instance One=lib::Reader(N:7)","instance Two=lib::Reader(N:23)",
+   "const Caller:lib::Pack?=lib::Pack(xs:9)"]:
+   [lib,'import "./facade.nui" as right',"instance One=Reader(N:7)","instance Two=Reader(N:23)",
+   "const Caller:Pack?=Pack(xs:9)"]).concat([
+   'text CallerMarker=label(text:"${Caller?.xs ?? 0}",anchor:none,size:3)',
+   "const W:right::Pack?=right::Pack(xs:33)",
+   'text Independent=label(text:"${W?.xs ?? 0}",anchor:none,size:3)']).join("\n");
+ const texts=scope==="saved"?{"root.nui":root,"lib.nui":lib,"facade.nui":facade}:{"root.nui":root,"facade.nui":facade};
+ const owner=scope==="saved"?"lib.nui":"root.nui",ownerText=scope==="saved"?lib:root;
+ const edits=[occurrence(owner,ownerText,"Pack(xs:number","xs","Values"),
+   occurrence(owner,ownerText,"Pack(xs:N","xs","Values"),
+   occurrence(owner,ownerText,"V?.xs ?? 0","xs","Values"),
+   occurrence(owner,ownerText,"V?.xs ?? 1","xs","Values"),
+   occurrence("root.nui",root,"Pack(xs:9","xs","Values"),
+   occurrence("root.nui",root,"Caller?.xs ?? 0","xs","Values")];
+ await rename(texts,edits,edits);
+},30000);
+
+it("#3205 standalone local optional interpolation has one field occurrence per authored token",async()=>{
+ const root=["nui 1","record Pack(xs:number,other:number=5)","const V:Pack?=Pack(xs:7)",
+  'text Marker=label(text:"${V?.xs ?? 0}",anchor:none,size:3)',"point Witness=coordinate(x:V?.xs ?? 1,y:0)"].join("\n");
+ const edits=[occurrence("root.nui",root,"Pack(xs:number","xs","Values"),occurrence("root.nui",root,"Pack(xs:7","xs","Values"),
+  occurrence("root.nui",root,"V?.xs ?? 0","xs","Values"),occurrence("root.nui",root,"V?.xs ?? 1","xs","Values")];
+ await rename({"root.nui":root},edits,edits);
+},30000);
+
+for(const route of ["point","text"] as const)it(`#3344 invalid ordinary optional ${route} refuses rename without unrelated changes`,async()=>{
+ const lib="nui 1\nexport record Pack(xs:number,other:number=5)";
+ const facade=lib;
+ const root=["nui 1",'import "./lib.nui" as left','import "./facade.nui" as right',
+  "const V:left::Pack?=left::Pack(xs:7)","const W:right::Pack=right::Pack(xs:19)",
+  route==="point"?"point Marker=coordinate(x:V.xs,y:0)":'text Marker=label(text:"${V.xs}",anchor:none,size:3)',
+  "point Independent=coordinate(x:W.xs,y:0)"].join("\n");
+ const edits=[occurrence("lib.nui",lib,"Pack(xs:number","xs","Values"),occurrence("root.nui",root,"V.xs","xs","Values")];
+ await rename({"root.nui":root,"lib.nui":lib,"facade.nui":facade},edits,[],"other",undefined,true,
+   {file:"root.nui",code:route==="point"?"numeric-binding-unresolved":"text-template-hole-invalid"});
+},30000);

@@ -681,6 +681,9 @@ export const evaluateElements = (
     );
   };
   let typedDependencyEndpointRankById = new Map<string, number>();
+  let geometryValueEndpointRankById = new Map<string, number>();
+  let activeDependencyProjection: ReturnType<typeof resolveTypedDependencyGraphRuntime> | undefined;
+  let dependencyScheduleDirty = false;
   let bindingVersionDependencyExecutionPositionById = new Map<string, number>();
   let dependencyPrerequisiteEndpointIdsByVersionId = new Map<string, readonly string[]>();
   let dependencyScheduledPrerequisiteVersionIdsByVersionId = new Map<string, readonly string[]>();
@@ -2815,7 +2818,6 @@ export const evaluateElements = (
         !endpointIsReady(dependencyId);
     });
   };
-  let geometryValueEndpointRankById = new Map<string, number>();
   let geometryValuePrerequisitesReady: (endpointId: string) => boolean = () => true;
   const evaluateGeometryValuesThrough = (
     executionPosition: number,
@@ -2985,6 +2987,7 @@ export const evaluateElements = (
     const changed=moduleDemand.refresh(elements,evaluatedElementIds,templateDescendantIds,conditionalGroupStates,
       conditionalBranchSelections,element=>!inactiveConditionalGroupId(element));
     if(changed){
+      dependencyScheduleDirty = true;
       linearMutationResolver?.setModuleDemand(moduleDemand.sparseBindingIds,moduleDemand.demandedBindings());
       for(const owner of moduleDemand.expandedFrameDemandOwners()){
         if(completedElementIds.delete(owner)){
@@ -5875,10 +5878,23 @@ export const evaluateElements = (
     graphEndpointById.set(typedDependencyEndpointId(edge.from), edge.from);
     graphEndpointById.set(typedDependencyEndpointId(edge.to), edge.to);
   }
-  if (options.typedDependencyGraph) {
-    const initialProjection = resolveTypedDependencyGraphRuntime(options.typedDependencyGraph, conditionalBranchSelections);
-    setTypedDependencyEndpointRanks(initialProjection.dependencyOrder);
-  }
+  // The ordinary frontier and the controller activation path share one
+  // dependency projection. Actual branch selection changes the topology;
+  // sparse demand changes only the admitted binding prerequisites.
+  const projectActiveDependencyFrontier = () => {
+    if (!options.typedDependencyGraph) return undefined;
+    activeDependencyProjection = resolveTypedDependencyGraphRuntime(options.typedDependencyGraph, conditionalBranchSelections);
+    geometryValueEndpointRankById = new Map(activeDependencyProjection.dependencyOrder.map((id,index) => [id,index] as const));
+    setTypedDependencyEndpointRanks(activeDependencyProjection.dependencyOrder);
+    dependencyScheduleDirty = false;
+    return activeDependencyProjection;
+  };
+  projectActiveDependencyFrontier();
+  const refreshDemandBindingSchedule = () => {
+    if (!dependencyScheduleDirty) return;
+    setTypedDependencyEndpointRanks(activeDependencyProjection?.dependencyOrder ?? []);
+    dependencyScheduleDirty = false;
+  };
   endpointIsReady = (endpointId: string, visiting = new Set<string>()): boolean => {
     const endpoint = graphEndpointById.get(endpointId);
     if (!endpoint || visiting.has(endpointId)) return false;
@@ -6032,7 +6048,7 @@ export const evaluateElements = (
   const hasConditionalControllers = options.typedDependencyGraph?.edges.some(edge =>
     edge.activation?.guards.some(guard => guard.controllerExpression || guard.controllerKind === "geometry-value-coalesce")
   ) ?? false;
-  const activateReadyConditionalControllers = (sourceExecutionPositionLimit: number) => {
+  const activateReadyConditionalControllers = (sourceExecutionPositionLimit: number, pendingElement: CadElement) => {
     if (!options.typedDependencyGraph ||
         (!hasConditionalControllers && !(moduleDemand?.pendingIndices().length))) {
       return { changed: false, nonStyleActivated: false };
@@ -6043,6 +6059,7 @@ export const evaluateElements = (
     let changed = false;
     let nonStyleActivated = false;
     let progressed = true;
+    let preparedPendingElement = false;
     while (progressed) {
       progressed = false;
       // Resolve a compiler-owned selected index at the existing controller
@@ -6072,6 +6089,17 @@ export const evaluateElements = (
       ) : []) {
         if (conditionalBranchSelections.has(candidate.controllerId)||
           (moduleDemand&&!moduleDemand.allowsController(candidate.controllerId,candidate.sourceEndpointId))) continue;
+        // Element-owned selectors have neither a geometry-value entry nor a
+        // binding-version clock. Only the current ordinary consumer supplies
+        // the missing source/rank fence, before the readiness check. This
+        // cannot advance a different pending owner or a generated frame.
+        if (!preparedPendingElement && pendingElements[0] === pendingElement &&
+            candidate.sourceEndpointId === `element:${pendingElement.id}` &&
+            !isContainerElement(pendingElement) && !inactiveConditionalGroupId(pendingElement)) {
+          refreshDemandBindingSchedule();
+          advanceLinearBindingsBefore(pendingElement);
+          preparedPendingElement = true;
+        }
         const entryIndex = geometryValueIndexByEndpointId.get(candidate.sourceEndpointId);
         const entry = entryIndex === undefined ? undefined : geometryValueProgram[entryIndex];
         const entrySourcePosition = entry?.sourceExecutionPosition ?? entry?.executionPosition;
@@ -6164,12 +6192,8 @@ export const evaluateElements = (
       }
     }
     if (changed) {
-      const activeGraph = resolveTypedDependencyGraphRuntime(
-        options.typedDependencyGraph,
-        conditionalBranchSelections
-      );
-      setTypedDependencyEndpointRanks(activeGraph.dependencyOrder);
-      for (const cycle of activeGraph.cycles) {
+      const activeGraph = projectActiveDependencyFrontier();
+      for (const cycle of activeGraph?.cycles ?? []) {
         const key = cycle.endpointIds.join("|");
         if (reportedConditionalCycles.has(key)) continue;
         reportedConditionalCycles.add(key);
@@ -6188,11 +6212,8 @@ export const evaluateElements = (
     return { changed, nonStyleActivated };
   };
   const reorderPendingElements = (pending: CadElement[]) => {
-    if (!options.typedDependencyGraph) return;
-    const activeOrder = resolveTypedDependencyGraphRuntime(
-      options.typedDependencyGraph,
-      conditionalBranchSelections
-    ).evaluationOrder;
+    if (!activeDependencyProjection) return;
+    const activeOrder = activeDependencyProjection.evaluationOrder;
     const rank = new Map(activeOrder.map((id, index) => [id, index] as const));
     const originalOrder = new Map(pending.map((element, index) => [element.id, index] as const));
     pending.sort((left, right) =>
@@ -6508,35 +6529,31 @@ export const evaluateElements = (
     if(selected>0)pendingElements.unshift(pendingElements.splice(selected,1)[0]!);
     return true;
   };
-  while (prioritizeDemand()) {
+  pendingScheduler: while (prioritizeDemand()) {
     let element: CadElement;
     while (true) {
+      refreshDemandBindingSchedule();
       const nextElement = pendingElements[0]!;
       const nextSourceExecutionPosition = options.scalarExecutionPositionByElementId?.get(nextElement.id) ??
         options.statementInfoByElementId?.get(nextElement.id)?.statementIndex ??
         evaluationPosition;
-      const firstActivation = activateReadyConditionalControllers(nextSourceExecutionPosition);
-      if (firstActivation.changed && (firstActivation.nonStyleActivated || !linearMutationOrderingActive)) {
-        reorderPendingElements(pendingElements);
-        prioritizeDemand();
+      const firstActivation = activateReadyConditionalControllers(nextSourceExecutionPosition, nextElement);
+      if (firstActivation.changed) {
+        if (firstActivation.nonStyleActivated || !linearMutationOrderingActive) reorderPendingElements(pendingElements);
+        if (!prioritizeDemand()) break pendingScheduler;
+        continue;
       }
-      const activeDependencyProjection = options.typedDependencyGraph
-        ? resolveTypedDependencyGraphRuntime(options.typedDependencyGraph, conditionalBranchSelections)
-        : undefined;
-      geometryValueEndpointRankById = new Map(
-        activeDependencyProjection?.dependencyOrder.map((id, index) => [id, index] as const) ?? []
-      );
-      setTypedDependencyEndpointRanks(activeDependencyProjection?.dependencyOrder ?? []);
       const nextRank = geometryValueEndpointRankById.get(`element:${pendingElements[0]!.id}`) ?? evaluationPosition;
       const nextSourceOrder = options.scalarExecutionPositionByElementId?.get(pendingElements[0]!.id) ??
         options.statementInfoByElementId?.get(pendingElements[0]!.id)?.statementIndex ??
         evaluationPosition;
       evaluateGeometryValuesThrough(nextRank, nextSourceOrder, conditionalBranchSelections);
-      const lastActivation = activateReadyConditionalControllers(nextSourceOrder);
+      refreshDemandBindingSchedule();
+      const lastActivation = activateReadyConditionalControllers(nextSourceOrder, pendingElements[0]!);
       if (lastActivation.changed) {
         // Style activation can update the dependency graph without advancing a scoped source timeline.
         if (lastActivation.nonStyleActivated || !linearMutationOrderingActive) reorderPendingElements(pendingElements);
-        prioritizeDemand();
+        if (!prioritizeDemand()) break pendingScheduler;
         continue;
       }
       element = pendingElements.shift()!;

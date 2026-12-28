@@ -9186,6 +9186,30 @@ describe("#2565 registered Move to Another Group", () => {
     }, text);
   });
 
+  // Model the native editor's edit publication before its promise resolves,
+  // rather than leaving old bytes in place until the test's later replay.
+  const applyRegisteredMoveAndFollow=(doc:TestDocument,editor:TestEditor,source:string)=>{
+    let applied:string|undefined;
+    editor.edit.mockImplementationOnce(async (apply:(builder:TestEditor["editBuilder"])=>void)=>{
+      apply(editor.editBuilder);
+      const edits=editor.editBuilder.replace.mock.calls.map(([range,text])=>[doc.offsetAt(range.start),doc.offsetAt(range.end),text] as const).sort((a,b)=>b[0]-a[0]);
+      applied=edits.reduce((text,[from,to,replacement])=>text.slice(0,from)+replacement+text.slice(to),source);
+      doc.setSourceText(applied);doc.version++;doc.isDirty=true;emitDocumentChange(doc);
+      const at=doc.positionAt(0);
+      editor.selection={start:at,end:at,anchor:at,active:at,isEmpty:true} as TestEditor["selection"];
+      editor.selections=[editor.selection];
+      mocks.selectionChangeListeners.forEach(listener=>listener({textEditor:editor,selections:editor.selections}));
+      return true;
+    });
+    return (declaration:string,name:string)=>{
+      expect(applied).toBeDefined();
+      const expected=doc.positionAt(applied!.indexOf(declaration)+declaration.indexOf(name));
+      expect(editor.selection.active).toEqual(expected);expect(editor.selection.anchor).toEqual(expected);
+      expect(editor.revealRange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({start:expected,end:expected}));
+      return applied!;
+    };
+  };
+
   it.each(["confirm", "cancel", "dependency drift", "tab departed", "caret departed", "formal outputs", "formal-only point changed", "same Canvas order", "Japanese confirm", "mixed layer conditions", "same named owners"] as const)(
     "#2761 registered sibling segment with an overlap-order change: %s", async action => {
       const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
@@ -9259,6 +9283,7 @@ describe("#2565 registered Move to Another Group", () => {
             }
             return action === "cancel" ? undefined : args[2];
           });
+          const follow=["confirm","formal outputs","same Canvas order","Japanese confirm","mixed layer conditions","same named owners"].includes(action)?applyRegisteredMoveAndFollow(doc,editor,text):undefined;
           await command();
           if (action === "formal-only point changed") {
             expect(forcedFormalChange).toBe(true);
@@ -9315,9 +9340,7 @@ describe("#2565 registered Move to Another Group", () => {
             }
           }
           expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
-          const edits = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
-            [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const).sort((a,b) => b[0] - a[0]);
-          const actual = edits.reduce((source, [from, to, value]) => source.slice(0, from) + value + source.slice(to), text);
+          const actual=follow!(moving.trimStart(),"Travel");
           expect(actual.indexOf(moving)).toBeLessThan(actual.indexOf("  namespace Between {"));
           expect(actual).toContain("from: Destination::Travel#end");
         } finally {
@@ -9486,6 +9509,7 @@ describe("#2565 registered Move to Another Group", () => {
           destinationChosen=true;
           return items.find(row=>row.label.endsWith("Destination"));
         });
+        const follow=scenario!=="cancel"&&scenario!=="dependency drift"?applyRegisteredMoveAndFollow(doc,editor,source):undefined;
         await command();
         expect(mocks.showQuickPick).toHaveBeenCalledOnce();
         expect(mocks.showWarningMessage.mock.calls.find(call=>call[2]==="Move with these order changes")).toBeUndefined();
@@ -9495,8 +9519,7 @@ describe("#2565 registered Move to Another Group", () => {
           return;
         }
         expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
-        const edits=editor.editBuilder.replace.mock.calls.map(([range,replacement])=>[doc.offsetAt(range.start),doc.offsetAt(range.end),replacement] as const).sort((a,b)=>b[0]-a[0]);
-        const changed=edits.reduce((text,[from,to,replacement])=>text.slice(0,from)+replacement+text.slice(to),source);
+        const changed=follow!(anchor.trimStart(),"Anchor");
         expect(changed).toContain("      "+anchor.trimStart());expect(changed.indexOf("namespace Destination")).toBeLessThan(changed.indexOf(anchor.trimStart()));
         expect(changed).toContain("from:Outer::Destination::Anchor");
         const publish=async(text:string,reason?:number)=>{doc.setSourceText(text);doc.version++;doc.isDirty=true;emitDocumentChange(doc,reason);return read(text);};
@@ -9743,6 +9766,7 @@ describe("#2565 registered Move to Another Group", () => {
           expect(dest).toBeDefined();
           return dest;
         });
+        const follow=!(cross || crossOrder || saved || foreign || generated || layerChange || directExport || closed || differentStyle || disabled)?applyRegisteredMoveAndFollow(doc,editor,source):undefined;
         await command();
         if (cross || crossOrder || saved || foreign || generated || layerChange || directExport || closed || differentStyle || disabled) {
           expect(mocks.showQuickPick).toHaveBeenCalledTimes(saved || foreign || crossOrder ? 1 : 0);
@@ -9753,9 +9777,7 @@ describe("#2565 registered Move to Another Group", () => {
         }
         expect(mocks.showWarningMessage).not.toHaveBeenCalled();
         expect(editor.edit).toHaveBeenCalledOnce();
-        const edits = editor.editBuilder.replace.mock.calls.map(([range, text]) =>
-          [doc.offsetAt(range.start), doc.offsetAt(range.end), text] as const).sort((a,b)=>b[0]-a[0]);
-        const changed = edits.reduce((s,[start,end,replacement])=>s.slice(0,start)+replacement+s.slice(end), source);
+        const changed=follow!(author.trimStart(),"DraftBase");
         expect(changed).toBe(moved);
         expect(await readFile(libPath, "utf8")).toBe(library);
         const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
@@ -9990,6 +10012,7 @@ describe("#2565 registered Move to Another Group", () => {
           }
           return scenario==="descendant"?rows[1]:rows[0];
         });
+        const follow=["safe","underindented comments","descendant"].includes(scenario)?applyRegisteredMoveAndFollow(doc,editor,source):undefined;
         await command();
         expect(mocks.showQuickPick).toHaveBeenCalledTimes(["nonadjacent","style","layer","visible","public"].includes(scenario)?0:1);
         if (scenario !== "safe" && scenario !== "underindented comments" && scenario !== "descendant") {
@@ -9998,9 +10021,7 @@ describe("#2565 registered Move to Another Group", () => {
           return;
         }
         expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
-        const changes = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
-          [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const).sort((a,b) => b[0] - a[0]);
-        const changed = changes.reduce((text, [from,to,replacement]) => text.slice(0,from) + replacement + text.slice(to), source);
+        const changed=follow!("namespace box","box");
         expect(changed).toBe(expected);
         const rust = createRustStdioParityClient(process.cwd(), {
           prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string

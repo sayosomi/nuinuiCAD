@@ -156,18 +156,36 @@ const proofCases: readonly Proof[] = [
     expect(queryDslReferences({source,semantic,position})).toBeNull();
     expect(planDslRenameEditsResult({source,semantic},position,"Renamed")).toMatchObject({status:"rejected"});
   } },
-  { id: "sewing-identifier-gap", run: () => {
+  { id: "sewing-source-identities", run: () => {
     for (const name of ["Segment", "1本目"]) {
-      const text = "nui 1\nline Segment = segment(start:(0,0), end:(3,0))\nline Derived=from(source:Segment)\npanel Cut(outline:[base:Segment])".replaceAll("Segment", name);
+      const text = [
+        "nui 1", "line Segment = segment(start:(0,0), end:(3,0))", "line Derived=from(source:Segment)",
+        "panel Cut(outline:[base:Segment])", "panel Other(outline:[base:Derived])",
+        "fabric Cloth(weftDeg:0,weftStiffness:40,warpStiffness:60,shearStiffness:25,bend:0,densityKgM2:0.3,roughness:0.8)",
+        "assembly Toy(fabric:Cloth,front:A) {", "  piece A(panel:Cut)", "  piece B(panel:Other)",
+        "  sew Edge(a:[A.base],b:[B.base])", "  chamber Main(parts:[A,B],pressurePa:100)", "}"
+      ].join("\n").replaceAll("Segment", name);
       const source = { normalizedSource: text, sourceRevision: 7 };
       const compiled = compileDslDocument(text, { sourceRevision: 7 });
       expect(compiled.diagnostics).toEqual([]);
       const semantic = { sourceRevision: 7, compiled, sourceText: text };
-      expect(planDslRenameEditsResult({ source, semantic }, text.indexOf(name), "Renamed")).toMatchObject({status:"rejected"});
-      for (const position of [text.indexOf("Cut"), text.indexOf("base"), text.lastIndexOf(name)]) {
-        expect(queryDslDefinition({ source, semantic, position })).toBeNull();
-        expect(queryDslReferences({ source, semantic, position })).toBeNull();
-        expect(planDslRenameEditsResult({ source, semantic }, position, "Changed")).toMatchObject({ status: "rejected" });
+      for (const [token, reader, count] of [
+        [name, text.lastIndexOf(name), 3], ["Cut", text.lastIndexOf("Cut"), 2], ["base", text.indexOf("A.base") + 2, 2]
+      ] as const) {
+        const from = text.indexOf(token);
+        const declarationRange = {from, to:from + token.length};
+        const q = {source, semantic, position:reader};
+        expect(queryDslDefinition(q)?.declarationRange).toEqual(declarationRange);
+        expect(queryDslReferences(q)?.referenceRanges).toHaveLength(count-1);
+        for (const position of [from, reader]) {
+          const result = planDslRenameEditsResult({source,semantic}, position, "Changed");
+          expect(result.status).toBe("ok");
+          if (result.status === "ok") {
+            expect(result.plan.edits).toHaveLength(count);
+            expect(result.plan.edits.map(e=>e.from)).toContain(reader);
+            expect(result.plan.edits.map(e=>e.from)).not.toContain(text.indexOf("B.base")+2);
+          }
+        }
       }
     }
   } },

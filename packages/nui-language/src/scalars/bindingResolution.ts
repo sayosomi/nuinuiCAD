@@ -21,7 +21,7 @@ export type BindingResolution =
       name: string;
       scopeId: ScopeId;
       statementIndex: number;
-      reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private";
+      reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private" | "optionalValueRequired";
       declarationKind?: string;
       statementId?: string;
     };
