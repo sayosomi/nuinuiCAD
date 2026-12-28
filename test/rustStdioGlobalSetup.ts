@@ -161,6 +161,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3179SelectedRecordFieldContents.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3187RecordGeometryOperand.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3186OptionalRecordFieldProjection.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3193CarryCollectionRead.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3186LazyGuard.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3181NestedRecordScalarBindings.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3191SelectedRecordConstructor.integration.test.ts"),

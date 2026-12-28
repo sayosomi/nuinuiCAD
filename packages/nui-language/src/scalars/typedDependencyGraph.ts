@@ -2584,19 +2584,37 @@ export const buildTypedDependencyGraph = ({
       for (const carry of plan.geometryCollectionCarries ?? []) geometryCollectionOwnerByValueId.set(carry.collectionValueId, endpoint);
     }
   }
+  // Every carry consumer uses the same frame boundary. A direct scalar
+  // controller in a collection is no different from a scalar declaration:
+  // outside the owner it waits for completion, inside it reads the incoming
+  // snapshot without adding an edge back to the running loop.
+  const carryReadEscapesOwner = (
+    from: TypedDependencyEndpoint, owner: TypedDependencyEndpoint, ownerStatementId: string
+  ): boolean => {
+    const fromBindingId=from.kind==="binding"?from.id:from.kind==="version"?from.bindingId:undefined;
+    const localBindingRead=fromBindingId!==undefined&&(bindingVersions?.versionIdsByBindingId.get(fromBindingId)??[]).some(id=>
+      bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control=>control.kind==="forGroup"&&control.ownerStatementId===ownerStatementId));
+    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>
+      geometryValueOccurrenceKey(entry.occurrence)===from.id&&(entry.lazy||entry.frameOwnerIds?.includes(ownerStatementId)));
+    let current=from.kind==="element"?from.id:
+      from.kind==="style-property"||from.kind==="geometry-stage"||from.kind==="transformation-recipe"?from.ownerId:undefined;
+    while(current&&current!==owner.id)current=elementsById.get(current)?.parentGroupId;
+    return !moduleCarryDemandOnly&&!temporalCarryDemand&&!localBindingRead&&!localValueRead&&current!==owner.id;
+  };
+  const addScalarCarryReadiness = (
+    from: TypedDependencyEndpoint, bindingId: BindingId, span: DslSpan | null,
+    guards: readonly TypedDependencyActivationGuard[], lazy: boolean | undefined, namespace?: string
+  ) => {
+    const owner=scalarCarryOwnerByBindingId.get(bindingId);
+    if(!owner||!carryReadEscapesOwner(from,owner.endpoint,owner.ownerStatementId))return;
+    add({kind:"initializer",from,to:owner.endpoint,span,
+      requiredness:guards.length||lazy?"conditional":"required",
+      ...(guards.length?{activation:{guards}}:{})},namespace);
+  };
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
-    const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
-    const versions = (bindingVersions?.versionIdsByBindingId.get(statement.bindingId) ?? [])
-      .flatMap(id => bindingVersions?.versionsById.get(id) ?? []);
-    for (const reference of referencesIn(statement.declaration.initializer, scalarCollectionsById)) {
-      const owner = reference.bindingId ? scalarCarryOwnerByBindingId.get(reference.bindingId) : undefined;
-      if (!owner || versions.some(version => version.control.ownerChain.some(control =>
-        control.kind === "forGroup" && control.ownerStatementId === owner.ownerStatementId))) continue;
-      // Escaped reads require the completed loop; body reads use its incoming
-      // snapshot and must not acquire a dependency back to their own owner.
-      add({ kind: "initializer", from, to: owner.endpoint, span: reference.span,
-        requiredness: reference.lazy ? "conditional" : "required",
-        ...(reference.activation ? { activation: reference.activation } : {}) });
+    const from=bindingEndpoint(bindingAnalysis,statement.bindingId);
+    for(const reference of referencesIn(statement.declaration.initializer,scalarCollectionsById)){
+      if(reference.bindingId)addScalarCarryReadiness(from,reference.bindingId,reference.span,reference.activation?.guards??[],reference.lazy);
     }
   }
   const addGeometryCollectionOwnerDependency = (from: TypedDependencyEndpoint, valueId: string, guards: readonly TypedDependencyActivationGuard[], namespace?: string) => {
@@ -2757,14 +2775,7 @@ export const buildTypedDependencyGraph = ({
     // An escaped collection read cannot run merely because its index is
     // known: the selected runtime carry must have completed. Body-local
     // reads instead observe the incoming frame and must not introduce a cycle.
-    const localBindingRead=from.kind==="binding"&&(bindingVersions?.versionIdsByBindingId.get(from.id)??[]).some(id=>bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control=>control.kind==="forGroup"&&control.ownerStatementId===slot.ownerStatementId));
-    // A lazy geometry value is evaluated on demand in its consumer's frame;
-    // it is not an eager scheduling owner. Pulling its captured carry back
-    // to the completed loop would create a false dependency cycle.
-    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&(entry.lazy||entry.frameOwnerIds?.includes(slot.ownerStatementId)));
-    let current=from.kind==="element"?from.id:from.kind==="style-property"||from.kind==="geometry-stage"?from.ownerId:undefined;
-    while(current&&current!==owner.id)current=elementsById.get(current)?.parentGroupId;
-    const escaped=!moduleCarryDemandOnly&&!temporalCarryDemand&&!localBindingRead&&!localValueRead&&current!==owner.id;
+    const escaped=carryReadEscapesOwner(from,owner,slot.ownerStatementId);
     const addReadiness=()=>{if(escaped)add({kind:"geometry",from,to:owner,span:index?.span??null,requiredness:guards.length?"conditional":"required",...(guards.length?{activation:{guards}}:{})},namespace);};
     const common={kind:"initializer" as const,from,span:index?.span??null,requiredness:guards.length?"conditional" as const:"required" as const,
       ...(guards.length?{activation:{guards}}:{}),moduleCarryDemandOnly:true as const};
@@ -2835,6 +2846,7 @@ export const buildTypedDependencyGraph = ({
       addScalarCollectionRead(from,read,[...guards,...(activation?.guards??[])],occurrenceNamespace))) {
       if (!reference.bindingId || ignoredBindingIds.has(reference.bindingId) || !bindingAnalysis?.catalog.bindingsById.has(reference.bindingId)) continue;
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
+      addScalarCarryReadiness(from,reference.bindingId,reference.span,mergedGuards,reference.lazy,occurrenceNamespace);
       const edge:TypedDependencyEdge={
         kind: bindingEdgeKind,
         from,
