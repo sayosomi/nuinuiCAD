@@ -30,6 +30,7 @@ import {
   type CanvasGridSettings
 } from "./canvasGrid";
 import { imageAssetForSource } from "./imageAssetCache";
+import { paintCanvasImageProjection } from "./canvasImagePaint";
 import type { ViewportSize } from "./canvasViewport";
 import {
   visibleGridStep,
@@ -393,25 +394,18 @@ export const renderCanvasGeometry = ({
     if (!visibleElementIds.has(item.image.elementId)) continue;
     const isSelected = selectedElementIdSet.has(item.image.elementId);
     const isPrimarySelected = item.image.elementId === selectedElementId;
-    const origin = worldToScreen(item.image.origin, size, viewport);
     const asset = imageAssetForSource(item.sourceUrl, onImageAssetSettled);
-    const width = item.image.widthMm * viewport.zoom;
-    const height = item.image.heightMm * viewport.zoom;
-
-    ctx.save();
-    ctx.translate(origin.x, origin.y);
-    ctx.rotate(-((item.image.angleDeg * Math.PI) / 180));
-    ctx.scale(item.image.mirrorX ? -1 : 1, 1);
-    if (asset.status === "loaded") {
-      ctx.drawImage(asset.image, 0, 0, width, height);
-    } else {
-      ctx.fillStyle = canvasTheme.background;
-      ctx.strokeStyle = asset.status === "error" ? canvasTheme.error : canvasTheme.muted;
-      ctx.lineWidth = 1;
-      ctx.fillRect(0, 0, width, height);
-      ctx.strokeRect(0, 0, width, height);
-    }
-    ctx.restore();
+    paintCanvasImageProjection(ctx,item.image,size,viewport,(width,height)=>{
+      if (asset.status === "loaded") {
+        ctx.drawImage(asset.image, 0, 0, width, height);
+      } else {
+        ctx.fillStyle = canvasTheme.background;
+        ctx.strokeStyle = asset.status === "error" ? canvasTheme.error : canvasTheme.muted;
+        ctx.lineWidth = 1;
+        ctx.fillRect(0, 0, width, height);
+        ctx.strokeRect(0, 0, width, height);
+      }
+    });
 
     if (isSelected || isPrimarySelected) {
       const outline = () => {

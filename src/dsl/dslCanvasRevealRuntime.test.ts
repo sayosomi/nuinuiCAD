@@ -11,7 +11,7 @@ import type {
 import type { DslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   queryDslCanvasRevealRuntimeStatementOwner,
-  queryDslCanvasRevealRuntimeTarget, resolveGeneratedDeclarationReveal
+  queryDslCanvasRevealRuntimeTarget, resolveGeneratedDeclarationReveal, exactRevealDegradationsAfterTemporary
 } from "./dslCanvasRevealRuntime";
 import {
   compileDslDocument,
@@ -687,4 +687,20 @@ it("#2056 S1 declaration roster selects only current eligible generated members 
   expect(ordinal.status).toBe("resolved");
   if(ordinal.status!=="resolved")throw Error("Missing authored ordinal");
   expect(projectDslRevealRuntimeTarget({target:ordinal.target,compiled:c,elements:c.document.elements}).generatedDeclaration).toBeUndefined();
+});
+
+it("#3295 temporary exact admission removes only completed Layer omissions without suppressing genuine failures",()=>{
+  const elements=["Visible","LayerHidden","Disabled","Unavailable","Partial"].map(element);
+  const presentation={elements,effectiveVisibleElementIds:new Set(["Visible","Disabled","Partial"]),
+    effectiveEnabledElementIds:new Set(["Visible","LayerHidden","Unavailable","Partial"]),
+    selectionEligibleElementIds:new Set(["Visible","Partial"])};
+  expect(exactRevealDegradationsAfterTemporary({
+    candidates:["Visible","LayerHidden","Disabled",null,"Partial"],presentation,
+    visibleIds:new Set(["Visible","Partial"]),completeTargetIds:new Set(["LayerHidden"]),incompleteTargetIds:new Set(["Partial"])
+  })).toEqual([{kind:"partial-targets",omittedCount:3,causes:["disabled","runtime-target-unavailable"]}]);
+  expect(exactRevealDegradationsAfterTemporary({
+    candidates:[],generatedRoster:[{kind:"candidate",id:"Visible"},{kind:"candidate",id:"LayerHidden"},
+      {kind:"candidate",id:"Unavailable"},{kind:"omitted",cause:"runtime-target-unavailable"}],
+    visibleIds:new Set(["Visible"]),completeTargetIds:new Set(["LayerHidden"]),incompleteTargetIds:new Set()
+  })).toEqual([{kind:"partial-targets",omittedCount:2,causes:["hidden","runtime-target-unavailable"]}]);
 });
