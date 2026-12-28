@@ -13,6 +13,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
+import {conditionalCarrySourceCases} from "../../test/conditionalCarrySourceCases";
 
 type SourceFile = "root.nui" | "lib.nui";
 type ExpectedEdit = { file: SourceFile; from: number; to: number; text: string };
@@ -1018,3 +1019,14 @@ for(const scope of ["root","example","module","saved"] as const)it.each(["Initia
  await rename(texts,edits,edits,undefined,{requestedName:"Renamed",selected:edits,undoRedo:true,undoRedoOwner:owner});
  await evaluate(texts,scope==="module"||scope==="saved"?[{name:"Result",x:7,y:8},{name:"Result",x:107,y:8}]:[{name:"Result",x:7,y:8}],edits);
 },30000);
+
+for(const scope of ["root","example","module","saved"] as const)for(const form of ["if-direct","if-alias","match-direct","coalesce-direct","conditional-initializer"] as const){
+ const fixture=conditionalCarrySourceCases(scope,form);
+ for(const target of fixture.targets)it(`#3202 registered conditional carry Source ${scope}/${form} ${target.name}`,async()=>{
+   const texts={"root.nui":fixture.root,"lib.nui":fixture.lib};
+   const requestedName=target.name+"Renamed";
+   const edits=target.ranges.map(range=>({file:fixture.owner,...range,text:requestedName}));
+   await rename(texts,edits,edits,undefined,{requestedName,selected:edits,undoRedo:true,undoRedoOwner:fixture.owner});
+   await evaluate(texts,fixture.expected.map(([x,y])=>({name:"Result",x,y})),edits);
+ },30000);
+}

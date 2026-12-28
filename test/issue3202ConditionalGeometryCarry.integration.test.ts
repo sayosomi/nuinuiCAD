@@ -4,6 +4,8 @@ import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine
 import {buildRecordImport} from "./issue1439Support";
 import {compileFreshCanonicalText,isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
+import {createDslSemanticOccurrenceIndex,planDslRenameEditsResult,queryDslDefinition,queryDslReferences} from "@nuinuicad/nui-language";
+import {conditionalCarrySourceCases} from "./conditionalCarrySourceCases";
 
 describe("#3202 shared conditional geometry collection carry producer",()=>{
  let rust:ReturnType<typeof createRustStdioParityClient>;
@@ -142,6 +144,70 @@ describe("#3202 shared conditional geometry collection carry producer",()=>{
   const source=(scope==="root"?["nui 1",...body]:scope==="example"?["nui 1","example {",...body,"}"]:["nui 1","module T(){",...body,"}","instance One=T()"]).join("\n");
   const result=compileFreshCanonicalText(source,true,true);
   expect(result.diagnostics.filter(d=>d.severity==="error")).toContainEqual(expect.objectContaining({code:branch==="Wrong"?"geometry-array-assignability-mismatch":"geometry-array-reference-undefined"}));
+ });
+
+ for(const scope of ["root","example","module","saved"] as const)for(const form of ["if-direct","if-alias","match-direct","coalesce-direct","conditional-initializer"] as const)it(`#3202 Source phase authority ${scope}/${form}`,async()=>{
+   const fixture=conditionalCarrySourceCases(scope,form),source=fixture.source;
+   const fresh=compileFreshCanonicalText(source,true,true);
+   expect(fresh.diagnostics).toEqual([]);
+   const compiled=fresh.doc;
+   const index=createDslSemanticOccurrenceIndex(compiled),revision=compiled.spans.sourceMap.sourceRevision;
+   const query={source:{normalizedSource:source,sourceRevision:revision},semantic:{sourceRevision:revision,compiled}};
+   const phases=compiled.sourceCarryCollectionValues??[];
+   expect(phases).toHaveLength(2);
+   expect(phases.map(phase=>phase.statementId.split(":").at(-1))).toEqual(["initializer","next"]);
+   expect(phases[0]!.statementId.slice(0,-":initializer".length)).toBe(phases[1]!.statementId.slice(0,-":next".length));
+   const analysis=compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
+   for(const phase of phases){
+     if(phase.value?.kind==="if"||phase.value?.kind==="match"||phase.value?.kind==="coalesce"){
+       expect(analysis?.valuesByStatementId.get(phase.statementId)).toBe(phase);
+       expect(analysis?.valuesByStatementIndex.get(phase.statementIndex)).not.toBe(phase);
+     }
+   }
+   const at=({from,to}:{from:number;to:number})=>index.occurrences.filter(row=>row.from===from&&row.to===to);
+   const verify=async(text:string)=>{
+     const c=scope==="saved"?(await buildRecordImport(fixture.root,{"lib.nui":text},undefined,true)).compiled:compileFreshCanonicalText(text,true,true).doc;
+     expect(c.diagnostics).toEqual([]);
+     if(!isLastGoodDslDocument(c))throw Error("Missing renamed canonical source");
+     const elements=c.document.elements,opts=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:c.document.evaluationLimitIndex});
+     for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+       expect(payload.errors).toEqual([]);
+       const coordinates=(name:string)=>payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith(name)?[[g.x,g.y]]:[]);
+       expect(coordinates("Result")).toEqual(fixture.expected);
+       expect(coordinates("Incoming")).toEqual(fixture.incoming);
+     }
+   };
+   await verify(source);
+   for(const target of fixture.targets){
+     const [decl,...refs]=target.ranges;
+     const declaration=at(decl!);
+     expect(declaration).toHaveLength(1);
+     for(const ref of refs){
+       expect(at(ref)).toEqual([expect.objectContaining({kind:"reference",identity:declaration[0]!.identity})]);
+       expect(queryDslDefinition({...query,position:ref.from+1})?.declarationRange).toEqual(decl);
+     }
+     expect(queryDslReferences({...query,position:decl!.from+1})?.referenceRanges).toEqual(refs);
+     const edits=target.ranges.map(range=>({...range,expectedText:target.name,newText:target.name+"Renamed"}));
+     for(const range of target.ranges){
+       const plan=planDslRenameEditsResult(query,range.from+1,target.name+"Renamed");
+       expect(plan.status).toBe("ok");
+       if(plan.status==="ok")expect(plan.plan.edits).toEqual(edits);
+     }
+     const renamed=[...edits].reverse().reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),source);
+     await verify(renamed);
+   }
+   // A runtime phase must not forge a second declaration at the next LHS.
+   const carry=fixture.range("carry Q:point[]","Q"),next=fixture.range("next Q=","Q");
+   expect(at(carry)).toHaveLength(1);
+   expect(at(next)).toEqual([expect.objectContaining({kind:"reference",identity:at(carry)[0]!.identity})]);
+ });
+
+ it("does not extend statement-for header grammar to inline block-valued initializers",()=>{
+   const fixture=conditionalCarrySourceCases("root","conditional-initializer");
+   const raw=fixture.source.replace("carry Q:point[]=Initial {","carry Q:point[]=if(N==0){Seed}else{Following} {");
+   const result=compileFreshCanonicalText(raw,true,true);
+   expect(result.status).toBe("fatal");
+   expect(result.diagnostics).toContainEqual(expect.objectContaining({code:"trailing-token-after-block"}));
  });
 
 });
