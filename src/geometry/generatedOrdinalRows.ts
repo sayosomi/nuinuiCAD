@@ -57,7 +57,8 @@ export const generatedOrdinalScope=(
 
 export const generatedOrdinalRoster=(
   template:ElementId,rows:readonly ForGroupGeneratedRow[],
-  elements:ReadonlyMap<ElementId,CadElement>,frame?:ReadonlyMap<ElementId,ElementId>
+  elements:ReadonlyMap<ElementId,CadElement>,frame?:ReadonlyMap<ElementId,ElementId>,
+  observeRow?:(row:ForGroupGeneratedRow,ordinal:number|undefined)=>boolean
 )=>{
   const scope=generatedOrdinalScope(template,(owner,runtime)=>{
     const matches=rows.filter(row=>row.templateElementId===owner&&row.generatedElementId===runtime&&row.elementType==="moduleInstance");
@@ -65,8 +66,18 @@ export const generatedOrdinalRoster=(
   },elements,frame);
   if(!scope)return null;
   const prefix=scope.kind==="generated-module"?scope.prefix:undefined;
-  return {scope,rows:rows.filter(row=>row.templateElementId===template&&(!prefix||row.occurrencePath.length>=prefix.length&&
-    prefix.every((step,i)=>row.occurrencePath[i]?.templateForGroupId===step.templateForGroupId&&row.occurrencePath[i]?.iterationIndex===step.iterationIndex)))};
+  const matches=(row:ForGroupGeneratedRow)=>row.templateElementId===template&&(!prefix||row.occurrencePath.length>=prefix.length&&
+    prefix.every((step,i)=>row.occurrencePath[i]?.templateForGroupId===step.templateForGroupId&&row.occurrencePath[i]?.iterationIndex===step.iterationIndex));
+  if(!observeRow)return {scope,rows:rows.filter(matches)};
+  // Optional selected inspection observes the same roster pass, never a
+  // second scan or a different generated index lookup.
+  const selected:ForGroupGeneratedRow[]=[];
+  for(const row of rows){
+    const include=matches(row);
+    if(!observeRow(row,include?selected.length:undefined))return null;
+    if(include)selected.push(row);
+  }
+  return {scope,rows:selected};
 };
 
 type ParentLoopFrame = { runtimeLoop:ElementId; ordinal:number };
