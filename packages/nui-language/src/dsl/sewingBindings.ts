@@ -1,9 +1,10 @@
 import { createGraphExternalNamespaceResolver, type MultiDocumentImportGraph } from "../document/multiDocumentImportGraph";
 import type { MultiDocumentPublicApiEntry } from "../document/multiDocumentPublicApi";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { CompiledDslDocument } from "./dslDocument";
 import type { ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
-import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { DslStatement } from "./dslTypes";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
@@ -23,6 +24,43 @@ export type SewingBinding = {
   instanceId?: string;
   importId?: string;
 };
+
+/** Panel points may select the endpoints of a path, never control
+ * handles, arc centers or indexed occurrences. Shared by Pick and output. */
+export function sewingGeometryReference(value: string) {
+  const parsed = parseDslSourceReference(value);
+  const ref = parseDslAuthoredGeometryOperandReference(value) ??
+    (parsed.kind === "valid" && !parsed.reference.postfix?.length ? parsed.reference : undefined);
+  if (!ref || ref.occurrenceRange || (ref.property && ref.property !== "start" && ref.property !== "end")) return;
+  return ref;
+}
+
+/** The same public slot can bind a drawable or a captured value. Decide
+ * from the lowered binding for this instance, including saved Modules. */
+export function sewingPublishedGeometry(compiled: CompiledDslDocument, instanceId: string, exportName: string) {
+  const receiver = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(instanceId);
+  if (!receiver || (compiled.moduleRuntimeContext && !receiver.identity)) return;
+  const binding = compiled.moduleGeometryRuntime?.resolvePublishedGeometryInput?.({
+    instanceStatementId: receiver.statementId, instanceIdentity: receiver.identity, exportName
+  }, []);
+  if (!binding || binding.exported.sourceSlot?.conditionalPoint) return;
+  const { input } = binding;
+  if (input.kind !== "drawable" && input.kind !== "geometryValue") return;
+  if (input.pointKey && input.pointKey !== "start" && input.pointKey !== "end") return;
+  // from(...) can lower to a staged drawable. The captured value still
+  // has no stroke at its own authored declaration.
+  const { exported } = binding;
+  const documentId = exported.exportedIdentity?.documentId;
+  const owner = documentId ? compiled.moduleRuntimeContext?.documentFor(documentId)?.statements : compiled.statements;
+  const declaration = owner?.[exported.exportedStatementIndex];
+  // A calculation-only call publishes values even for direct element
+  // exports. It contributes no selectable Canvas elements.
+  const call = compiled.statements[receiver.statementIndex];
+  const drawable = call?.kind === "moduleInstance" && !call.calculationOnly &&
+    input.kind === "drawable" && declaration?.kind === "element" &&
+    !input.stagePath?.length && !input.pointKey;
+  return { input, exported, drawable };
+}
 
 export const sewingReference = (value: string) => {
   const parsed = parseDslSourceReferenceAt(value, 0, value.length, { rolePostfix: true });
