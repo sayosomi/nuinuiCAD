@@ -70,7 +70,8 @@ resolve the selected value only when invoked.
 
 Use [sewing declarations](dsl/en/output.md#sewing-declarations) to name
 finished outlines and marks, refer to shared fabrics, and describe the
-pieces, seams and chambers of an assembly. In VS Code, use completion,
+pieces, seams and chambers of an assembly. Group pieces that share a
+continuous filling space in one chamber. In VS Code, use completion,
 Go to Definition, Find All References and Rename Symbol on sewing names.
 Save the source and its imports before running **Export Sewing JSON**.
 

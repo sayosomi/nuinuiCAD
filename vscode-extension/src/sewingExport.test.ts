@@ -14,7 +14,8 @@ const fabric =
   "fabric Fabric(weftDeg:0, weftStiffness:48, warpStiffness:65, shearStiffness:25, bend:0.00003, densityKgM2:0.3, roughness:0.8)";
 const panel = `line Base = segment(start:(-20,0),end:(20,0))
 arc Rim = arc(center:(0,0),radius:20,start:0,end:180)
-panel Shape(outline:[base:Base, rim:Rim])`;
+point Notch = coordinate(x:-10,y:0)
+panel Shape(outline:[base:Base, rim:Rim],marks:[notch:Notch])`;
 const assembly = (name: string, pressure: number, material = "Fabric", shape = "Shape") =>
   `assembly ${name}(fabric:${material},front:Front) {
   piece Front(panel:${shape})
@@ -26,16 +27,16 @@ const assembly = (name: string, pressure: number, material = "Fabric", shape = "
 const local = ["nui 1", fabric, panel, assembly("First", 135)].join("\n");
 const library = `nui 1
 export ${fabric}
-export module Cut() {
-  ${panel.replaceAll("\n", "\n  ")}
+export module Cut(offset:number) {
+  ${panel.replace("x:-10", "x:offset-10").replaceAll("\n", "\n  ")}
   export { Shape }
 }`;
 const imported = `nui 1
 import "./cut.nui" as lib
-instance A = lib::Cut()
+instance A = lib::Cut(offset:0)
 ${assembly("Single", 180, "lib::Fabric", "A.Shape")}`;
 
-async function run(
+async function run<T>(
   source: string,
   action: (ctx: {
     host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
@@ -43,8 +44,9 @@ async function run(
     target: string;
     invoke: () => Promise<void>;
     doc: ReturnType<typeof documentFor>;
-  }) => Promise<void>
+  }) => Promise<T>
 ) {
+  mocks.showSaveDialog.mockReset();
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-sewing-"));
   const file = join(folder, "root.nui"),
     target = join(folder, "model.sewing.json");
@@ -61,14 +63,15 @@ async function run(
     mocks.actualNativeRustProcess = native;
     setup(false, editorFor(doc), [doc], undefined, () => host.start());
     if (source.includes("import ")) {
-      const snapshot = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
-      expect(snapshot?.compiled.document, JSON.stringify(snapshot?.compiled.diagnostics)).toBeTruthy();
+      // Wait for the imported graph even when the source is invalid.
+      await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+      expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument).status).toBe("current");
     }
     const command = commandHandlerFor("nuinuiCAD.exportSewingJson");
     expect(command).toBeTypeOf("function");
     expect(mocks.showSaveDialog).not.toHaveBeenCalled();
     mocks.showSaveDialog.mockResolvedValue(testUri("file://" + target, target, "file"));
-    await action({
+    return await action({
       host,
       folder,
       target,
@@ -98,6 +101,74 @@ it.each([local, imported])("exports a saved source via the registered command an
     expect(Object.keys(data.seams)).toEqual(["Bottom", "Top"]);
   });
 });
+it("keeps imported panel marks instance-local and refreshes the saved fabric before a new export", async () => {
+  const reference = await run(local, async ({ invoke, target }) => {
+    await invoke();
+    return JSON.parse(await readFile(target, "utf8")).pieces.Front;
+  });
+  const source = imported
+    .replace("assembly Single", "instance B = lib::Cut(offset:4)\nassembly Single")
+    .replace("piece Back(panel:A.Shape)", "piece Back(panel:B.Shape)")
+    .replace("sew Bottom(", "sew Bottom(match:[(Front.notch,Back.notch)],toleranceMm:4,");
+  await run(source, async ({ invoke, folder, target, host, doc }) => {
+    await invoke();
+    expect(mocks.showErrorMessage.mock.calls).toEqual([]);
+    const original = JSON.parse(await readFile(target, "utf8"));
+    const { Front, Back } = original.pieces;
+    expect(Front).toEqual({ ...reference, fabric: "lib.Fabric" });
+    expect(Front.marks).toEqual({ notch: [-10, 0] });
+    expect(Back.marks).toEqual({ notch: [-6, 0] });
+    expect(original.seams.Bottom.matchMm).toEqual([[10, 14]]);
+    expect(original.fabrics[Front.fabric].weftStiffness).toBe(48);
+
+    await writeFile(join(folder, "cut.nui"), library.replace("48", "55"));
+    await invoke();
+    expect(mocks.showSaveDialog).toHaveBeenCalledTimes(1);
+    expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(await readFile(target, "utf8"))).toEqual(original);
+    expect(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)).toBeTruthy();
+    await invoke();
+    expect(mocks.showSaveDialog).toHaveBeenCalledTimes(2);
+    expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+    const updated = JSON.parse(await readFile(target, "utf8"));
+    expect(updated.fabrics[Front.fabric].weftStiffness).toBe(55);
+    expect(updated.pieces).toEqual(original.pieces);
+  });
+});
+
+it.each([
+  ["const Pressure:number=Pressure", "Pressure", "const Pressure:number=135", "const Pressure"],
+  ["piece Back(panel:Missing)", "Back", "piece Back(panel:Shape)", "piece Back"],
+  ["sew Again(a:[Front.base],b:[Back.base])", "Again", "sew Top(a:[Front.rim],b:[Back.rim])", "sew Again"],
+  ["free [Front.rim,Back.rim]", "Front", "sew Top(a:[Front.rim],b:[Back.rim])", "piece Front"]
+])("shows a source location for %s and preserves the previous file", async (replacement, owner, before, anchor) => {
+  const source = local
+    .replace("assembly First", "const Pressure:number=135\nassembly First")
+    .replace("pressurePa:135", "pressurePa:Pressure")
+    .replace(before, replacement);
+  const line = source.split("\n").findIndex(row => row.trim().startsWith(anchor)) + 1;
+  await run(source, async ({ invoke, target }) => {
+    await writeFile(target, "previous");
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(await readFile(target, "utf8")).toBe("previous");
+    const message = mocks.showErrorMessage.mock.calls.flat().join(" ");
+    expect(message).toContain(owner);
+    expect(message).toContain("root.nui:" + line + ":");
+  });
+});
+
+it("reports a private panel reference against the importing source", async () => {
+  const source = imported.replace("panel:A.Shape", "panel:A.Base");
+  await run(source, async ({ invoke }) => {
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    const message = mocks.showErrorMessage.mock.calls.flat().join(" ");
+    expect(message).toContain("root.nui:5:");
+    expect(message).toContain("A.Base");
+  });
+});
+
 it("asks which assembly to export and saves only the selected one", async () => {
   await run(local + "\n" + assembly("Second", 208), async ({ invoke, target }) => {
     mocks.showQuickPick.mockResolvedValue("Second");
@@ -262,6 +333,28 @@ it.each([
     expect(mocks.showSaveDialog).not.toHaveBeenCalled();
   });
 });
+// The 20 mm semicircle occupies [-21, 21] × [-1, 21] including the
+// 1 mm border. The PNG starts at the upper left and has 24 pixels per mm.
+function pouchPixels(png: string, points: [number, number][]) {
+  const renderer = new Resvg(
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1008" height="528"><image width="1008" height="528" xlink:href="data:image/png;base64,${png}"/></svg>`
+  );
+  try {
+    const raster = renderer.render();
+    try {
+      const pixels = raster.pixels;
+      return points.map(([x, y]) => {
+        const offset = 4 * ((21 - y) * 24 * 1008 + (x + 21) * 24);
+        return Array.from(pixels.slice(offset, offset + 4));
+      });
+    } finally {
+      raster.free();
+    }
+  } finally {
+    renderer.free();
+  }
+}
+
 it.each([
   [over + "\n" + under, [0, 0, 255, 255]],
   [under.replace("[base]", "[base,detail]"), [0, 0, 255, 255]],
@@ -273,20 +366,7 @@ it.each([
     expect(mocks.showErrorMessage.mock.calls).toEqual([]);
     const { images, pieces } = JSON.parse(await readFile(target, "utf8"));
     const png = images[pieces.Front.texture.image].dataBase64;
-    const renderer = new Resvg(
-      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1008" height="528"><image width="1008" height="528" xlink:href="data:image/png;base64,${png}"/></svg>`
-    );
-    try {
-      const raster = renderer.render();
-      try {
-        const pos = 4 * (264 * 1008 + 504);
-        expect(Array.from(raster.pixels.slice(pos, pos + 4))).toEqual(rgba);
-      } finally {
-        raster.free();
-      }
-    } finally {
-      renderer.free();
-    }
+    expect(pouchPixels(png, [[0, 10]])).toEqual([rgba]);
   });
 });
 
@@ -306,5 +386,66 @@ it.each([
     expect(message).not.toContain("Underlay");
     expect(message).toMatch(reason);
     expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+  });
+});
+
+async function exportArtwork(source: string) {
+  return run(source, async ({ invoke, target }) => {
+    await imageSupport();
+    await invoke();
+    expect(mocks.showErrorMessage.mock.calls).toEqual([]);
+    return JSON.parse(await readFile(target, "utf8"));
+  });
+}
+
+it("reflects asymmetric artwork with each cut in pattern millimeters", async () => {
+  const source = pattern("").split("assembly First")[0].replace("(0,5),end:(0,15)", "(-5,5),end:(-5,15)") +
+    `assembly Pair(fabric:Fabric,front:Half.L) {
+  bothSides {
+    piece Half(panel:Shape)
+    texture Ink(target:Half,source:Paint,layers:[base,detail])
+  }
+  sew Bottom(a:[Half.L.base],b:[Half.R.base])
+  sew Top(a:[Half.L.rim],b:[Half.R.rim])
+  chamber Main(parts:[Half],pressurePa:135)
+}`;
+  const { images, pieces } = await exportArtwork(source);
+  for (const [side, x] of [["L", -5], ["R", 5]] as const) {
+    const mapping = pieces["Half." + side].texture;
+    expect(mapping).toEqual({
+      image: "Ink." + side, side: "outside", originMm: [-21, -1], uMm: [42, 0], vMm: [0, 22]
+    });
+    expect(pouchPixels(images[mapping.image].dataBase64, [[x, 10], [-x, 10], [x, 7], [-x, 7]])).toEqual([
+      [0, 0, 255, 255], [255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]
+    ]);
+  }
+});
+
+it("isolates the texture side, ink and print placement from the sewing result", async () => {
+  const source = pattern(under + "\n" + over);
+  const original = await exportArtwork(source);
+  const inside = await exportArtwork(source.replaceAll("target:Front", "target:Front,side:@inside"));
+  expect(inside.pieces.Front.texture.side).toBe("inside");
+  expect(original.pieces.Front.texture.side).toBe("outside");
+  inside.pieces.Front.texture.side = "outside";
+  expect(inside).toEqual(original);
+  const recolored = await exportArtwork(source.replace("#ff0000", "#00ff00"));
+  expect(recolored.images).not.toEqual(original.images);
+  expect({ ...recolored, images: original.images }).toEqual(original);
+  const layout = `
+layout Paper(scale:1.4) {
+  place Paint(at:(181,75))
+}
+print Print(layout:Paper,layers:[base,detail],paper:a4,orientation:portrait,overlap:10)
+svg Copy(layout:Paper,layers:[base,detail],margin:5)`;
+  expect(await exportArtwork(source + layout)).toEqual(original);
+});
+
+it("refuses conflicting texture sides before opening a file picker", async () => {
+  const text = pattern(under + "\n" + over.replace("target:", "side:@inside,target:"));
+  await run(text, async ({ invoke }) => {
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).toMatch(/Accent.*side.*両面/);
   });
 });

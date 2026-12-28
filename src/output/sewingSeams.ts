@@ -202,6 +202,14 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       throw Error(where(s.source, "a") + " の縫い方向が決まりません。接続、合印または reverse を指定してください。");
     }
   }
+  // A dart can consume an entire rim without joining the cut to its
+  // chamber. Only seams propagate a direction from the chamber's reference piece.
+  for (const chamber of plan.chambers) {
+    const loose = chamber.parts.find((piece) => !directions.has(piece));
+    if (loose) {
+      throw Error(where(chamber.source, "parts") + " の " + loose.name + " が同じ室の布と縫い合わされていません。");
+    }
+  }
   const seams = Object.fromEntries(
     plan.seams.map((s) => {
       const { a, b, matchMm } = resolved.get(s)!;
