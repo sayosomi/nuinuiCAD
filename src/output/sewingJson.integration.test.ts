@@ -328,3 +328,31 @@ it("requires matching filled layers, one perimeter bend and a strictly interior 
     .replace("piece Two(", "piece Two(fabric:Bias,");
   await expect(plan(shifted)).rejects.toThrow(/Extra.*布目/);
 });
+
+it("requires one connected free rim above the inset at the simulation pitch", async () => {
+  const deep = symmetrical.replace("center:Face.slot", "center:Face.slot,insetMm:3.6");
+  // Three intervals reach only 4 sin(60°); four reach the full height of 4.
+  const pitched = (pitch: number) => plan(deep.replace("front:Face", "front:Face,pitchMm:" + pitch));
+  await expect(pitched(5)).rejects.toThrow(/Joint.*根元.*pitchMm/);
+  expect((await pitched(4)).inserts["Joint.L"].insetMm).toBe(3.6);
+});
+
+it("uses receiver match snapping only on centered inserts when checking occupied intervals", async () => {
+  const model = pouch
+    .replace("panel Bag(outline:[base:Base, top:Rim])", `point Pair = coordinate(x:-16.000005,y:0)
+point At = coordinate(x:-12,y:0)
+panel Bag(outline:[base:Base,top:Rim],marks:[pair:Pair,at:At])
+line Flat = segment(start:(0,0),end:(8,0))
+arc Hat = arc(center:(4,0),radius:4,start:0,end:180)
+panel Tab(outline:[bottom:Flat,rim:Hat])`)
+    .replace("sew Bottom(", "sew Bottom(match:[(Face.pair,Back.pair)],")
+    .replace("  chamber Body", `  piece One(panel:Tab)
+  piece Two(panel:Tab)
+  insert Left(root:One.bottom,into:Bottom,rangeMm:[0,4])
+  insert Right(root:Two.bottom,into:Bottom,center:Face.at)
+  free [One.rim,Two.rim]
+  chamber Body`);
+  await expect(plan(model)).rejects.toThrow(/Right.*重なります/);
+  expect((await plan(model.replace("center:Face.at","rangeMm:[4,12]"))).inserts.Right).toMatchObject({rangeMm:[4,12]});
+  expect((await plan(model.replace("-16.000005","-16.00002"))).inserts.Right).toMatchObject({center:"at"});
+});

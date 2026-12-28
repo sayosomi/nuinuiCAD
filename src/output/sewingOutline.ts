@@ -205,7 +205,7 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number) {
     throw Error("輪郭の分割数が範囲外です。pitchMm を調整してください。");
   if (!curved && Math.abs(chordArea) < 1e-10) throw Error("分割後の輪郭が直線です。pitchMm を小さくしてください。");
   if (isSelfIntersectingClosedContour({ closed: true, segments })) throw Error("輪郭が自己交差しています。");
-  return { paths, marks, bounds: { xmin, xmax, ymin, ymax } };
+  return { paths, marks, pitch, bounds: { xmin, xmax, ymin, ymax } };
 }
 
 /** Boundary points cannot anchor an external attachment. Use the same
@@ -229,34 +229,59 @@ export function insidePanel({ paths }: Panel, [x, y]: XY) {
   return inside;
 }
 
+// The importer resamples each free section by cumulative distance before
+// cutting off hidden fabric. Its coarse vertices can miss a short curved tip.
+function pitchedPoints({ points, section }: Path, pitch: number): XY[] {
+  const count = Math.ceil(section.lengthMm / pitch);
+  const cumulative = [0];
+  for (let i = 1; i < points.length; i++) cumulative.push(cumulative[i - 1] + gap(points[i - 1], points[i]));
+  const result: XY[] = [];
+  let j = 1;
+  for (let i = 0; i < count; i++) {
+    const distance = (cumulative.at(-1)! * i) / count;
+    while (j < cumulative.length - 1 && cumulative[j] <= distance) j++;
+    const t = (distance - cumulative[j - 1]) / (cumulative[j] - cumulative[j - 1] || 1);
+    const [x, y] = points[j - 1];
+    result.push([x + t * (points[j][0] - x), y + t * (points[j][1] - y)]);
+  }
+  return result;
+}
+
 /** Intersect a parallel cut with the free rim in traversal order. A valid
  * inset leaves one continuous run and two endpoints on the new root. */
-export function insetRootLength({ paths }: Panel, root: Path, inset: number) {
+export function insetRootLength({ paths, pitch }: Panel, root: Path, inset: number) {
   const { lengthMm } = root.section;
   if (!inset) return lengthMm;
   const [a, b] = root.points;
   const dx = (b[0] - a[0]) / lengthMm,
     dy = (b[1] - a[1]) / lengthMm;
   const j = paths.indexOf(root);
-  const free = [...paths.slice(j + 1), ...paths.slice(0, j)].flatMap((p) => p.points.slice(0, -1));
-  free.push(a);
-  let low = 0,
-    high = 0;
-  const heights = free.map(([x, y]) => {
-    const h = dx * (y - a[1]) - dy * (x - a[0]);
-    low = Math.min(low, h);
-    high = Math.max(high, h);
-    return h;
-  });
-  const sign = -low > high ? -1 : 1;
-  const hits: XY[] = [];
-  for (let i = 1; i < free.length; i++) {
-    const prev = sign * heights[i - 1] - inset,
-      next = sign * heights[i] - inset;
-    if (prev > 0 === next > 0) continue;
-    const t = prev / (prev - next);
-    const [x, y] = free[i - 1];
-    hits.push([x + t * (free[i][0] - x), y + t * (free[i][1] - y)]);
-  }
-  return hits.length === 2 ? gap(hits[0], hits[1]) : 0;
+  const rim = [...paths.slice(j + 1), ...paths.slice(0, j)];
+  // Measure width on the dense contour. Separately require a surviving
+  // connected run in the vertices the layout stage actually receives.
+  const cut = (free: XY[]) => {
+    free.push(a);
+    let low = 0,
+      high = 0;
+    const heights = free.map(([x, y]) => {
+      const h = dx * (y - a[1]) - dy * (x - a[0]);
+      low = Math.min(low, h);
+      high = Math.max(high, h);
+      return h;
+    });
+    const sign = -low > high ? -1 : 1;
+    const hits: XY[] = [];
+    for (let i = 1; i < free.length; i++) {
+      const prev = sign * heights[i - 1] - inset,
+        next = sign * heights[i] - inset;
+      if (prev > 0 === next > 0) continue;
+      const t = prev / (prev - next);
+      const [x, y] = free[i - 1];
+      hits.push([x + t * (free[i][0] - x), y + t * (free[i][1] - y)]);
+    }
+    return hits.length === 2 ? gap(hits[0], hits[1]) : 0;
+  };
+  const dense = cut(rim.flatMap((p) => p.points.slice(0, -1)));
+  if (dense <= eps || cut(rim.flatMap((p) => pitchedPoints(p, pitch))) <= eps) return 0;
+  return dense;
 }

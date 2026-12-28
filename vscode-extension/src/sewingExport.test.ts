@@ -289,3 +289,22 @@ it.each([
     }
   });
 });
+
+it.each([
+  [over.replace("[detail]", "[all base[999],detail]"), /レイヤー/],
+  [over.replace("[detail]", "[all Art::base,detail]"), /レイヤー/],
+  [over.replace("Paint", "Paint[1]"), /source/],
+  [over, /範囲内/]
+] as const)("identifies the failing texture by its own name and line (%s)", async (second, reason) => {
+  const text = pattern(under + "\n" + second).replace("(0,5),end:(0,15)", "(17,17),end:(18,18)");
+  const line = text.split("\n").indexOf(second) + 1;
+  await run(text, async ({ invoke }) => {
+    await imageSupport();
+    await invoke();
+    const message = mocks.showErrorMessage.mock.calls.flat().join(" ");
+    expect(message).toContain(line + " 行目 Accent");
+    expect(message).not.toContain("Underlay");
+    expect(message).toMatch(reason);
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+  });
+});

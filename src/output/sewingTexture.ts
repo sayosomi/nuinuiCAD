@@ -1,4 +1,5 @@
 import {
+  isAuthoredDslName,
   parseDslSourceReference,
   resolveSourceLexicalPath,
   resolveSourceOutputLayerPath
@@ -8,7 +9,7 @@ import { authoredDrawingOrderById, compareAuthoredDrawingOrder } from "../geomet
 import type { EvaluationResult } from "../geometry/evaluationTypes";
 import { artworkDrawables, type OutputDrawable, type OutputPathSegment } from "./outputCore";
 import { gap, type Panel } from "./sewingOutline";
-import { attr, id, list, type Assembly } from "./sewingSource";
+import { attr, id, list, type Assembly, type Values } from "./sewingSource";
 
 export type RenderPng = (svg: string) => string;
 export type Texture = { image: string; side: string; originMm: number[]; uMm: number[]; vMm: number[] };
@@ -86,10 +87,20 @@ export function sewingTexture(
   result: EvaluationResult,
   rows: Assembly["textures"],
   { bounds, paths: rim }: Panel,
+  where: Values["where"],
   render?: RenderPng
 ) {
   const ranks = new Map<string, number>();
-  const layersBySource = rows.map(({ source, index, target }) => {
+  type Row = Assembly["textures"][number];
+  function located<T>(row: Row, run: () => T) {
+    try {
+      return run();
+    } catch (e) {
+      throw Error(where(row.source) + " の模様 " + (e instanceof Error ? e.message : e), { cause: e });
+    }
+  }
+  function select(row: Row) {
+    const { source, index, target } = row;
     const ref = parseDslSourceReference(attr(source, "source") ?? "");
     const found =
       ref.kind === "valid" &&
@@ -105,9 +116,12 @@ export function sewingTexture(
     const names = new Set<string>(),
       layers = new Set<string>();
     for (const entry of selectors) {
-      const all = /^all\s+(.+)$/u.exec(entry);
-      if (all) {
-        names.add(all[1]);
+      if (/^all\s/u.test(entry)) {
+        const name = entry.slice(3).trim();
+        if (!isAuthoredDslName(name) || name.includes("."))
+          throw Error("all の後には修飾していないレイヤー名を1つ指定してください。");
+        if (names.has(name)) throw Error("同じレイヤー指定を複数回選択できません。");
+        names.add(name);
         continue;
       }
       const name = parseDslSourceReference(entry);
@@ -121,6 +135,7 @@ export function sewingTexture(
               .lookup
           : undefined;
       if (layer?.kind !== "resolved") throw Error("模様のレイヤー " + entry + " を解決できません。");
+      if (layers.has(layer.declaration.statementId)) throw Error("同じレイヤーを複数回選択できません。");
       layers.add(layer.declaration.statementId);
     }
     const selects: Parameters<typeof artworkDrawables>[3] = (l) =>
@@ -147,8 +162,9 @@ export function sewingTexture(
       }
     }
     if (!items.some(pathSvg)) throw Error("模様の対象が空です。source と layers を確認してください。");
-    return { owner: found.declaration, selects, items };
-  });
+    return { row, owner: found.declaration, selects, items };
+  }
+  const layersBySource = rows.map((row) => located(row, () => select(row)));
   // A texture declaration filters the source. It does not make the entire
   // layer paint over all earlier declarations. Merge selectors before drawing.
   const owners = new Set(layersBySource.map((l) => l.owner));
@@ -192,8 +208,8 @@ export function sewingTexture(
     'stroke-linecap="round" stroke-linejoin="round">' +
     items.map(pathSvg).join("") +
     "</g></svg>";
-  if (!render) throw Error("模様の PNG 出力には画像処理が必要です。");
-  if (rows.length > 1) for (const row of layersBySource) render(svg(row.items));
+  if (!render) throw Error(where(rows[0].source) + " の模様の PNG 出力には画像処理が必要です。");
+  if (rows.length > 1) for (const { row, items } of layersBySource) located(row, () => render(svg(items)));
   const image = id(rows[0].name);
   const texture: Texture = {
     image,
@@ -202,5 +218,8 @@ export function sewingTexture(
     uMm: [w, 0],
     vMm: [0, h]
   };
-  return { texture, image: { mimeType: "image/png", colorSpace: "sRGB", dataBase64: render(svg(combined)) } };
+  return {
+    texture,
+    image: { mimeType: "image/png", colorSpace: "sRGB", dataBase64: located(rows[0], () => render(svg(combined))) }
+  };
 }

@@ -244,7 +244,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const intervals = new Map<Seam, XY[]>();
   const inserts = Object.fromEntries(
     plan.inserts.map(({ source, name, root, into, center, reverseRoot }) => {
-      const { a: host } = resolved.get(into)!;
+      const { a: host, matchMm } = resolved.get(into)!;
       const base = "piece" in root ? options([root])[0] : resolved.get(root)!.a;
       const invalid = (reason: string) => Error(where(source, "root") + " " + reason);
       if (
@@ -267,7 +267,14 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
           throw invalid(String(e));
         }
         const half = (widthMm ?? base.length) / 2;
-        rangeMm = [pos - half, pos + half];
+        // Only center-based interval ends snap to the nearest side-a knot
+        // in the 0.1 importer. Explicit ranges are already final distances.
+        const knots = [0, ...matchMm.map(([x]) => x), host.length];
+        const snapped = (x: number) => {
+          const near = knots.reduce((a, b) => (Math.abs(b - x) < Math.abs(a - x) ? b : a));
+          return Math.abs(near - x) < eps ? near : x;
+        };
+        rangeMm = [snapped(pos - half), snapped(pos + half)];
       } else {
         const pair = list(source, "rangeMm").map((x) => v.number(source, x, "rangeMm"));
         if (pair.length !== 2) throw invalid("rangeMm には2つの距離を指定してください。");
@@ -280,7 +287,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       const insetMm = field(source, "insetMm", 0);
       const ease = choice(source, "ease", ["none", "stretchShorter"], "stretchShorter");
       const length = insetRootLength(panel(base.piece), base.paths[0], insetMm);
-      if (length <= eps) throw invalid("insetMm により根元が消えるか分割されます。");
+      if (length <= eps) throw invalid("根元が消えるか分割されます。insetMm と pitchMm を確認してください。");
       if (ease === "none" && Math.abs(hi - lo - length) >= 0.001)
         throw invalid("根元の長さと取付区間の幅が一致しません。");
       used.push(rangeMm);

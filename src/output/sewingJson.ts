@@ -77,13 +77,9 @@ export function planSewingJson(
       const paint = plan.textures.filter((t) => t.target === p);
       let texture: Texture | undefined;
       if (paint.length) {
-        try {
-          const layer = sewingTexture(doc, result, paint, shape, render);
-          texture = layer.texture;
-          images[texture.image] = layer.image;
-        } catch (e) {
-          throw Error(where(paint[0].source) + " の模様 " + (e instanceof Error ? e.message : e), { cause: e });
-        }
+        const layer = sewingTexture(doc, result, paint, shape, where, render);
+        texture = layer.texture;
+        images[texture.image] = layer.image;
       }
       const fabric = clothId(p);
       const existing = materials.get(fabric);

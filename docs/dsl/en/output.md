@@ -122,7 +122,11 @@ center belongs to side a of Top. The root length supplies the width.
 Set `width` in millimeters to override it. The extra hidden depth
 `insetMm` defaults to zero. Use `root: reverse(BaseSeam)` for a reversed
 root. The insert needs a straight root. Its parallel inset must leave a
-single connected root. The default insert ease is `@stretchShorter`.
+single connected root, including at the chosen mesh pitch. If a curved
+tip disappears, decrease `pitchMm` or `insetMm`. For a centered insert,
+each interval end less than 0.00001 mm from the nearest side-a match or
+seam endpoint snaps to it before checking for overlap. An explicit
+`rangeMm` stays unchanged. The default insert ease is `@stretchShorter`.
 With `ease: @none`, the interval must match the length after the inset
 to within 0.001 mm. To attach a closed external bag, pick a segment
 endpoint on its first piece and a point strictly inside a main chamber
@@ -133,7 +137,8 @@ attachment. All chambers require a positive `pressurePa`.
 For example, `texture Art(target: Face, source: Drawing, layers: [all color])`
 takes visible paths and fills on layers named color in the specified
 geometry set or instance. Select whole sources, layers and paths without
-occurrence indices. Artwork uses drawing order even when the layers are
+occurrence indices. Write a single unqualified layer name after `all`.
+Artwork uses drawing order even when the layers are
 listed in separate texture declarations. Each selection must leave some
 visible ink inside the unsewn panel.
 Use `order: [art::base, art::detail]` to put named root paths on top in
