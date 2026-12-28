@@ -1,8 +1,9 @@
-import {typedDependencyEndpointId,typedGeometryStageEndpointId,type BindingVersionGraph,type ScalarEvaluation} from "@nuinuicad/nui-language";
+import {typedDependencyEndpointId,typedGeometryStageEndpointId,typedDependencyScalarControllerBranch,type BindingVersionGraph,type ScalarEvaluation} from "@nuinuicad/nui-language";
 import {forGroupOwnedTemplateElements,forGroupGeneratedElementId} from "./forGroupExpansion";
 import type {EvaluationResult} from "./evaluationTypes";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import { parseNativeScheduleReceipt, type NativeScheduleEvent, type NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
+import {evaluateTypedExpression} from "../scalars/expressionEvaluator";
 import { equalFinite } from "./runtimePublicationEquality";
 
 type LoopEnter = Extract<NativeScheduleEvent,{kind:"loopEnter"}>;
@@ -64,6 +65,27 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   const drawableOutcomes=new Map<string,Extract<NativeScheduleEvent,{kind:"generatedElementOutcome"}>>();
 
 
+  const frameBindings=(runtimeId:string,ordinal:number)=>{
+    const invocation=byRuntime.get(runtimeId),frame=invocation?.frames.get(ordinal);
+    if(!invocation||!frame)return undefined;
+    const facts=new Map<string,ScalarEvaluation>();
+    const member=invocation.enter.members[ordinal];
+    if(!member)return undefined;
+    if(member.value.kind==="ordinal")facts.set(invocation.enter.iterationBindingId,{status:"ok",type:{kind:"number"},value:{kind:"number",value:member.variableValue}});
+    else if(member.value.kind==="scalar")facts.set(invocation.enter.iterationBindingId,member.value.evaluation);
+    const seed=ordinal===0?invocation.seeds.get("scalar"):invocation.frames.get(ordinal-1)?.commits.get("scalar");
+    if(seed?.kind==="scalarCarrySeed"||seed?.kind==="scalarCarryCommit")for(const row of seed.values)facts.set(row.bindingId,row.evaluation);
+    for(const row of frame.recordFields??[])facts.set(row.bindingId,row.evaluation);
+    for(const version of frame.versions.values())if(version.evaluation!==undefined)facts.set(version.bindingId,version.evaluation);
+    for(const [id,observations] of frame.locals){
+      const last=observations.at(-1);
+      if(last&&!last.transient)facts.set(id,last.evaluation);
+    }
+    return facts;
+  };
+  const admissionFacts=new Map<number,Map<string,ScalarEvaluation>>();
+  const framesByPath=new Map<string,{runtimeId:string;ordinal:number}>();
+  const pathKey=(path:LoopEnter["ancestorOccurrencePath"])=>JSON.stringify(path.map(step=>[step.templateForGroupId,step.iterationIndex]));
   for(const event of receipt.events){
     if(event.kind==="loopEnter"){
       if(byId.has(event.invocationId)||byRuntime.has(event.runtimeForGroupId))return undefined;
@@ -74,7 +96,21 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       continue;
     }
     if(event.kind==="generatedRow"){generatedRows.push(event);continue;}
-    if(event.kind==="retainedEventAdmit"){retainedAdmissions.push(event);continue;}
+    if(event.kind==="retainedEventAdmit"){
+      retainedAdmissions.push(event);
+      const enter=byId.get(event.invocationId)?.enter;
+      if(!enter)return undefined;
+      const path=[...enter.ancestorOccurrencePath,{templateForGroupId:enter.templateForGroupId,iterationIndex:event.ordinal}];
+      const facts=new Map<string,ScalarEvaluation>();
+      for(let depth=1;depth<=path.length;depth++){
+        const owner=framesByPath.get(pathKey(path.slice(0,depth)));
+        const values=owner&&frameBindings(owner.runtimeId,owner.ordinal);
+        if(!values)return undefined;
+        for(const [id,value] of values)facts.set(id,value);
+      }
+      admissionFacts.set(event.tokenId,facts);
+      continue;
+    }
     if(event.kind==="retainedEventBegin"){retainedBegins.set(event.tokenId,event);continue;}
     if(event.kind==="scopedLoopCount"){scopedProofs.push(event.proof);continue;}
     if(event.kind==="generatedElementOutcome"){drawableOutcomes.set(event.runtimeElementId,event);continue;}
@@ -88,7 +124,13 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     const invocation=byId.get(event.invocationId);if(!invocation)return undefined;
     if(event.kind==="frameEnter"){
       if(invocation.frames.has(event.ordinal))return undefined;
-      invocation.frames.set(event.ordinal,{ordinal:event.ordinal,versions:new Map(),locals:new Map(),commits:new Map()});continue;
+      invocation.frames.set(event.ordinal,{ordinal:event.ordinal,versions:new Map(),locals:new Map(),commits:new Map()});
+      if(hasRetained){
+        const key=pathKey([...invocation.enter.ancestorOccurrencePath,{templateForGroupId:invocation.enter.templateForGroupId,iterationIndex:event.ordinal}]);
+        if(framesByPath.has(key))return undefined;
+        framesByPath.set(key,{runtimeId:invocation.enter.runtimeForGroupId,ordinal:event.ordinal});
+      }
+      continue;
     }
     if(event.kind==="scalarCarrySeed"||event.kind==="typedCarry"&&event.phase==="seed"){
       const kind=carryKind(event);if(invocation.seeds.has(kind))return undefined;
@@ -166,25 +208,67 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         generatedModuleOwner(proof.templateLoop)!==scope.templateElementId||elements.get(proof.templateLoop)?.type!=="forGroup"||
         !prefix(proof.occurrencePath,scopePath)||!equalFinite([...ownedBy(proof.templateLoop)].sort(),[...proof.ownedTemplates].sort())||
         proof.parentTemplateLoop!==null&&loopOwner(proof.templateLoop)!==proof.parentTemplateLoop)return undefined;
+      if(proof.reason!=="prepared"){
+        if(!native)return undefined;
+        const exactError=native.errors.find(error=>error.elementId===proof.runtimeLoop&&error.generatedTemplateElementId===proof.templateLoop);
+        if(proof.reason==="inactive"){
+          if(!native.conditionInactiveElementIds?.has(proof.runtimeLoop))return undefined;
+        }else if(!exactError)return undefined;
+        else if(proof.reason==="invalidRange"){
+          const loop=elements.get(proof.templateLoop);
+          if(loop?.type!=="forGroup"||loop.iterationSourceValueId||
+            !["の min は有限の値にしてください。","の max は有限の値にしてください。","の step は有限の値にしてください。",
+            "の min は max 以下にしてください。","の step は0より大きい値にしてください。","の範囲は1000回以下にしてください。"].some(suffix=>exactError.message.endsWith(suffix)))return undefined;
+        }
+      }
+
     }
     // Actual retained endpoints must have an authored selected dependency
     // path to the original producer. Unknown conditional data edges are not
     // treated as selected; statement controllers themselves have required
     // graph dependencies.
-    const selectedEdges=new Map<string,string[]>();
-    for(const edge of input.scalarExpressionPayload?.conditionalDependencyGraph?.edges??[]){
-      if(edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner||
-        edge.requiredness==="conditional"&&(!edge.activation?.guards.length||edge.activation.guards.some(guard=>guard.staticSelection!=="selected")))continue;
-      const key=typedDependencyEndpointId(edge.from),list=selectedEdges.get(key)??[];
-      list.push(typedDependencyEndpointId(edge.to));selectedEdges.set(key,list);
-    }
-    const requiresProducer=(start:string,template:string)=>{
+    const graphEdges=input.scalarExpressionPayload?.conditionalDependencyGraph?.edges??[];
+    const verifiedRetained=new Map<string,Set<string>>();
+    const retainedKey=(token:typeof retainedAdmissions[number])=>JSON.stringify([token.invocationId,token.ordinal,token.scope,token.targetTemplate,token.producer]);
+    const requiresProducer=(start:string,template:string,token:typeof retainedAdmissions[number])=>{
+      const facts=admissionFacts.get(token.tokenId);
+      if(!facts)return false;
+      const selections=new Map(token.guardSelections.map(guard=>[guard.controllerId,guard]));
+      const validated=new Set<string>();
+      const selectedEdges=new Map<string,string[]>();
+      for(const edge of graphEdges){
+        if(edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner)continue;
+        if(edge.requiredness==="conditional"){
+          const locals=new Map(facts);
+          if(!edge.activation?.guards.length||!edge.activation.guards.every(guard=>{
+            if(guard.staticSelection==="selected")return true;
+            if(guard.staticSelection==="unselected")return false;
+            const proof=selections.get(guard.controllerId);
+            if(!proof||proof.branch!==guard.branch||!guard.controllerExpression||guard.controllerKind==="geometry-value-coalesce")return false;
+            let evaluation:ScalarEvaluation;
+            try{evaluation=evaluateTypedExpression(guard.controllerExpression,{lookupBinding:id=>{
+              const value=locals.get(id);
+              if(!value)throw new Error("Missing original frame guard slot");
+              return value;
+            }});}catch{return false;}
+            if(!equalFinite(evaluation,proof.evaluation)||typedDependencyScalarControllerBranch(evaluation,[guard.branch])!==guard.branch)return false;
+            validated.add(guard.controllerId);
+            if(guard.branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
+              locals.set(guard.controllerBinderId,{status:"ok",type:evaluation.type.valueType as ScalarEvaluation["type"],value:evaluation.value});
+            return true;
+          }))continue;
+        }
+        const key=typedDependencyEndpointId(edge.from),list=selectedEdges.get(key)??[];
+        list.push(typedDependencyEndpointId(edge.to));selectedEdges.set(key,list);
+      }
+      if(validated.size!==selections.size)return false;
+      const predecessor=verifiedRetained.get(retainedKey(token));
       const target=`element:${template}`;
       const stage=typedGeometryStageEndpointId(template,["final"]);
       const pending=[start],seen=new Set<string>();
       while(pending.length){
         const key=pending.pop()!;
-        if(key===target||key===stage)return true;
+        if(key===target||key===stage||key!==start&&predecessor?.has(key))return true;
         if(seen.has(key))continue;
         seen.add(key);
         for(const next of selectedEdges.get(key)??[])pending.push(next);
@@ -200,6 +284,8 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         generatedModuleOwner(token.targetTemplate)!==scope.templateElementId||
         producer.templateElementId!==token.targetTemplate||!prefix(consumerPath,scopePath)||!prefix(producerPath,scopePath))return undefined;
       const begin=retainedBegins.get(token.tokenId),ownerLoop=loopOwner(token.targetTemplate);
+      const producerOrder=sourceOrders.get(token.targetTemplate);
+      if(producerOrder===undefined||producerOrder>=token.sourceOrder)return undefined;
       if(!begin||!ownerLoop||byId.get(producer.invocationId)?.enter.templateForGroupId!==ownerLoop)return undefined;
       // parseNativeScheduleReceipt independently proved actual count
       // chronology before Begin, including every real settled parent frame.
@@ -211,7 +297,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         const owner=owners.get(invocation.enter.templateForGroupId);
         if(!version||version.bindingId!==token.endpoint.bindingId||version.sourceOrder!==token.sourceOrder||!owner||
           !versionsByOwner.get(owner.ownerStatementId)?.has(token.endpoint.versionId)||
-          !requiresProducer(`binding:${token.endpoint.bindingId}`,token.targetTemplate))return undefined;
+          !requiresProducer(`binding:${token.endpoint.bindingId}`,token.targetTemplate,token))return undefined;
         const outcome=invocation.frames.get(token.ordinal)?.versions.get(token.endpoint.versionId);
         if(!outcome||begin.receipt.count!==1&&outcome.status==="executed")return undefined;
 
@@ -224,7 +310,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
           endpoint.runtimeElementId!==forGroupGeneratedElementId({forGroupId:invocation.enter.runtimeForGroupId,templateElementId:template.id,iterationIndex:token.ordinal})||
           sourceOrders.get(template.id)!==token.sourceOrder||(!row&&template.type!=="conditionalGroup")||
           row&&(row.templateElementId!==template.id||row.invocationId!==token.invocationId||row.ordinal!==token.ordinal)||
-          !requiresProducer(`element:${template.id}`,token.targetTemplate)||
+          !requiresProducer(`element:${template.id}`,token.targetTemplate,token)||
           !outcome||outcome.templateElementId!==template.id||outcome.invocationId!==token.invocationId||outcome.ordinal!==token.ordinal||!native)return undefined;
         // Terminal element/control evidence must agree with real runtime
         // publication, not merely token Begin/End.
@@ -241,6 +327,15 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         }
 
       }
+      const prior=verifiedRetained.get(retainedKey(token))??new Set<string>();
+      if(token.endpoint.kind==="bindingVersion"){
+        prior.add(`binding:${token.endpoint.bindingId}`);
+        prior.add(`version:${token.endpoint.versionId}`);
+      }else{
+        prior.add(`element:${token.endpoint.templateElementId}`);
+        prior.add(typedGeometryStageEndpointId(token.endpoint.templateElementId,["final"]));
+      }
+      verifiedRetained.set(retainedKey(token),prior);
     }
   }
   const generatedVersions=new Map<string,Map<string,string>>();
@@ -295,24 +390,6 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
         !carriesMatch(frame.commits,false))return undefined;
     }
   }
-  const frameBindings=(runtimeId:string,ordinal:number)=>{
-    const invocation=byRuntime.get(runtimeId),frame=invocation?.frames.get(ordinal);
-    if(!invocation||!frame)return undefined;
-    const facts=new Map<string,ScalarEvaluation>();
-    const member=invocation.enter.members[ordinal];
-    if(!member)return undefined;
-    if(member.value.kind==="ordinal")facts.set(invocation.enter.iterationBindingId,{status:"ok",type:{kind:"number"},value:{kind:"number",value:member.variableValue}});
-    else if(member.value.kind==="scalar")facts.set(invocation.enter.iterationBindingId,member.value.evaluation);
-    const seed=ordinal===0?invocation.seeds.get("scalar"):invocation.frames.get(ordinal-1)?.commits.get("scalar");
-    if(seed?.kind==="scalarCarrySeed"||seed?.kind==="scalarCarryCommit")for(const row of seed.values)facts.set(row.bindingId,row.evaluation);
-    for(const row of frame.recordFields??[])facts.set(row.bindingId,row.evaluation);
-    for(const version of frame.versions.values())if(version.evaluation!==undefined)facts.set(version.bindingId,version.evaluation);
-    for(const [id,observations] of frame.locals){
-      const last=observations.at(-1);
-      if(last&&!last.transient)facts.set(id,last.evaluation);
-    }
-    return facts;
-  };
   const finalCarries=new Map<string,ScalarEvaluation>();
   // Rust's final public scalar binding table keeps the last completed
   // invocation of each compiler-owned carry, including nested carries.

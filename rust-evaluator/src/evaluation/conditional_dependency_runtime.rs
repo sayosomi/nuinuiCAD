@@ -2677,6 +2677,103 @@ impl ConditionalDependencyGraph {
         excluded_instance_id.map(|instance_id| (instance_id, false))
     }
 
+    /// Canonical direct selected data prerequisites for a retained frame
+    /// admission. Do not admit unknown guarded or temporal carry edges.
+    /// The caller maps the returned template endpoints to its actual frame.
+    pub(super) fn retained_direct_inputs(
+        &self,
+        endpoint: &str,
+        branches: &HashMap<String, String>,
+        mut evaluate: impl FnMut(
+            &TypedScalarExpression,
+            &HashMap<String, ScalarEvaluation>,
+        ) -> ScalarEvaluation,
+    ) -> Vec<(
+        String,
+        String,
+        bool,
+        Vec<(String, String, ScalarEvaluation)>,
+    )> {
+        let mut result = Vec::new();
+        for entry in self
+            .geometry_prerequisite_index_by_key
+            .get(endpoint)
+            .into_iter()
+            .flat_map(|i| &self.geometry_prerequisite_nodes[*i].outgoing)
+        {
+            let edge = &self.edges[entry.edge_index];
+            if edge.module_completion.is_some()
+                || edge.temporal_carry_demand
+                || edge.module_conservative_scheduling_owner.is_some()
+                || edge.generated_selection_stage
+                || edge.module_carry_demand_only
+            {
+                continue;
+            }
+            let mut receipts = Vec::new();
+            let active = if edge.requiredness.as_deref() != Some("conditional") {
+                edge_is_active(edge, branches)
+            } else {
+                edge.activation.as_ref().is_some_and(|activation| {
+                    let mut locals = HashMap::new();
+                    activation.guards.iter().all(|guard| {
+                        match guard.static_selection.as_deref() {
+                            Some("selected") => return true,
+                            Some("unselected") => return false,
+                            _ => {}
+                        }
+                        let Some(expression) = guard.controller_expression.as_ref().filter(|_| {
+                            guard.controller_kind.as_deref() != Some("geometry-value-coalesce")
+                        }) else {
+                            return false;
+                        };
+                        let evaluation = evaluate(expression, &locals);
+                        let ScalarEvaluation::Ok { r#type, value } = &evaluation else {
+                            return false;
+                        };
+                        let branch = branch_for_controller_value(
+                            value,
+                            r#type,
+                            &HashSet::from([guard.branch.clone()]),
+                        );
+                        if branch.as_deref() != Some(guard.branch.as_str()) {
+                            return false;
+                        }
+                        if guard.branch == "match:some" {
+                            if let (ScalarType::Optional { value_type }, Some(binder)) =
+                                (r#type, guard.controller_binder_id.as_ref())
+                            {
+                                if !matches!(value, ScalarValue::None) {
+                                    locals.insert(
+                                        binder.clone(),
+                                        ScalarEvaluation::Ok {
+                                            r#type: value_type.as_ref().clone(),
+                                            value: value.clone(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        receipts.push((
+                            guard.controller_id.clone(),
+                            guard.branch.clone(),
+                            evaluation,
+                        ));
+                        true
+                    })
+                })
+            };
+            let target = &edge.to;
+            let id = if target.kind == "geometry-stage" {
+                target.owner_id.as_ref().unwrap_or(&target.id)
+            } else {
+                &target.id
+            };
+            result.push((target.kind.clone(), id.clone(), active, receipts));
+        }
+        result
+    }
+
     // Snapshot-reader edges include transitive scheduling fences. Only project
     // direct data inputs into a concrete frame. The scalar evaluator appends
     // the selected conditional reads before the frame is retired.

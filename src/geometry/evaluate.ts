@@ -1,4 +1,4 @@
-import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal,pendingScopedOrdinal,PublishedGeneratedModuleOwners,RetainedScopedOrdinalEvents,ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
+import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal,pendingScopedOrdinal,PublishedGeneratedModuleOwners,RetainedScopedOrdinalEvents,ScopedGeneratedExpectedCounts,type ScopedOrdinalWait} from "./generatedOrdinalRows";
 import { createGeneratedReadAvailability } from "./generatedReadAvailability";
 import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
@@ -102,7 +102,7 @@ import { typedDependencyScalarControllerBranch, type ScalarEvaluation } from "@n
 import type { TextTemplateAst } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
-import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
+import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement,type RetainedOrderedFrameSelection,type RetainedOrderedFrameContext } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
 import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, createRecordIterationSourceIndex, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
@@ -3004,6 +3004,122 @@ export const evaluateElements = (
     retainedScopedOrdinalEvents.settle(scope.runtimeOwner,scopedGeneratedExpectedCounts);
   };
 
+  const retainedVersionValues=new Map<string,ScalarEvaluation>();
+  const ownerTemplateByStatement=new Map([...options.forGroupMutationOwnerByElementId??[],...options.moduleForGroupExecutionOwnerByElementId??[]]
+    .map(([template,owner])=>[owner.ownerStatementId,template]));
+  const conditionalOwnerByTemplate=new Map([...options.conditionalOwnerStatementIdByElementId??[],...options.moduleConditionalOwnerStatementIdByElementId??[]]);
+  const conditionalTemplateByOwner=new Map([...conditionalOwnerByTemplate].map(([template,owner])=>[owner,template]));
+  const bindingOwnerById=new Map((options.bindingVersions?.versions??[]).flatMap(version=>{
+    const owner=[...version.control.ownerChain].reverse().find(part=>part.kind==="forGroup");
+    const template=owner&&ownerTemplateByStatement.get(owner.ownerStatementId);
+    return template?[[version.bindingId,template] as const]:[];
+  }));
+  const retainedBindingKey=(binding:BindingId,path:readonly ForGroupGeneratedOccurrenceStep[])=>{
+    const template=bindingOwnerById.get(binding),depth=path.findIndex(step=>step.templateForGroupId===template);
+    return JSON.stringify(["binding",binding,depth===-1?path:path.slice(0,depth+1)]);
+  };
+  const retainedElementKey=(id:ElementId)=>`element:${id}`;
+  type RetainedFrontier={
+    waits:ScopedOrdinalWait[];dependencies:string[];selection:RetainedOrderedFrameSelection;
+    bindingReceipts:Map<BindingId,string>;controlReceipts:Map<string,ElementId>;
+  };
+  const retainedFrontier=(
+    endpoint:string,frameIds:ReadonlyMap<ElementId,ElementId>,path:readonly ForGroupGeneratedOccurrenceStep[],
+    frame:import("@nuinuicad/nui-language").ForGroupExecutionFrame<ScalarEvaluation>,sourceOrder:number,
+    conditionalOwners:readonly string[]=[],pendingOutput?:BindingId,ownController?:string
+  ):RetainedFrontier|undefined=>{
+    const graph=options.typedDependencyGraph;
+    if(!graph||!path.length||!retainedScopedOrdinalEvents.hasPending())return undefined;
+    const dependencies=new Set<string>(),waits=new Map<string,ScopedOrdinalWait>();
+    const requiredBindings=new Set<BindingId>(),pendingBindings=new Set<BindingId>();
+    const requiredControls=new Set<string>(),pendingControls=new Set<string>();
+    const bindingReceipts=new Map<BindingId,string>(),controlReceipts=new Map<string,ElementId>();
+    const addPending=(key:string)=>{
+      const event=retainedScopedOrdinalEvents.event(key);
+      if(!event)return false;
+      dependencies.add(key);
+      for(const wait of event.waits??[event.wait])waits.set(JSON.stringify([wait.scope,wait.template,wait.producer]),wait);
+      return true;
+    };
+    const addBinding=(binding:BindingId)=>{
+      const key=retainedBindingKey(binding,path);
+      if(addPending(key)){pendingBindings.add(binding);bindingReceipts.set(binding,key);}
+      else if(frame.read(binding)!==undefined)requiredBindings.add(binding);
+    };
+    const addControl=(owner:string)=>{
+      if(!knownConditionalMutationOwnerIds.has(owner))return;
+      const template=conditionalTemplateByOwner.get(owner),runtime=template&&frameIds.get(template);
+      if(!runtime)return;
+      if(addPending(retainedElementKey(runtime))){
+        pendingControls.add(owner);controlReceipts.set(owner,runtime);
+      }else if(conditionalGroupStates.has(runtime))requiredControls.add(owner);
+    };
+    const guardSelections=new Map<string,string>();
+    const frameLookup=(binding:BindingId):ScalarEvaluation=>{
+      const actual=frame.read(binding);
+      if(typeof actual==="number")return {status:"ok",type:{kind:"number"},value:{kind:"number",value:actual}};
+      return actual??unavailableScalarBinding();
+    };
+    const edgeSelected=(edge:import("@nuinuicad/nui-language").TypedDependencyEdge)=>{
+      if(edge.requiredness!=="conditional")return true;
+      if(!edge.activation?.guards.length)return false;
+      const locals=new Map<BindingId,ScalarEvaluation>();
+      for(const guard of edge.activation.guards){
+        if(guard.staticSelection==="selected")continue;
+        if(guard.staticSelection==="unselected")return false;
+        let branch=guardSelections.get(guard.controllerId);
+        if(!branch&&guard.controllerExpression&&guard.controllerKind!=="geometry-value-coalesce"){
+          const evaluation=evaluateOccurrenceIndexForEvaluation(guard.controllerExpression,sourceOrder,id=>locals.get(id)??frameLookup(id));
+          branch=typedDependencyScalarControllerBranch(evaluation,[guard.branch]);
+          if(branch)guardSelections.set(guard.controllerId,branch);
+          if(branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
+            locals.set(guard.controllerBinderId,{status:"ok",type:evaluation.type.valueType,value:evaluation.value} as ScalarEvaluation);
+        }
+        if(branch!==guard.branch)return false;
+      }
+      return true;
+    };
+    const visited=new Set<string>(),pending=[endpoint];
+    while(pending.length){
+      const key=pending.pop()!;if(visited.has(key))continue;visited.add(key);
+      for(const edge of graph.directByEndpointId.get(key)??[]){
+        if(edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner)continue;
+        const target=edge.to;
+        const selected=edgeSelected(edge);
+        // If an actual required controller is itself pending, future selected
+        // branch inputs must read their already-existing original slots.
+        // Retain those present slots without executing an unselected branch.
+        if(target.kind==="binding"&&!selected){if(frame.read(target.id)!==undefined)requiredBindings.add(target.id);continue;}
+        if(!selected)continue;
+        if(target.kind==="binding"){addBinding(target.id);continue;}
+        if(target.kind==="version"){
+          const version=options.bindingVersions?.versionsById.get(target.id);
+          if(version)addBinding(version.bindingId);
+          continue;
+        }
+        if(target.kind==="element"||target.kind==="geometry-stage"){
+          const template=target.kind==="element"?target.id:target.ownerId;
+          const runtime=frameIds.get(template);
+          if(runtime)addPending(retainedElementKey(runtime));
+          const owner=conditionalOwnerByTemplate.get(template);
+          if(owner)addControl(owner);
+          continue;
+        }
+        if(target.kind==="geometry-value")pending.push(typedDependencyEndpointId(target));
+      }
+    }
+    for(const owner of conditionalOwners)addControl(owner);
+    if(!dependencies.size||!waits.size)return undefined;
+    if(pendingOutput)pendingBindings.add(pendingOutput);
+    if(ownController&&knownConditionalMutationOwnerIds.has(ownController))pendingControls.add(ownController);
+    return {waits:[...waits.values()],dependencies:[...dependencies],bindingReceipts,controlReceipts,
+      selection:{requiredBindings,pendingBindings,requiredControls,pendingControls,collectionCarries:new Set()}};
+  };
+  const retainedInputs=(context:RetainedOrderedFrameContext,frontier:RetainedFrontier)=>{
+    for(const [binding,key] of frontier.bindingReceipts)context.frame.declareLocal(binding,retainedVersionValues.get(key)??unavailableScalarBinding());
+    for(const [owner,runtime] of frontier.controlReceipts)context.settleControl(owner,conditionalGroupStates.get(runtime)??null);
+  };
+  let resumingRetainedGeneratedEvent=false;
   const deferredCarryOwners=new Set<ElementId>();
   const failedGeneratedCalls=new Set<ElementId>();
   let nestedCarryReplayRequested=false;
@@ -3020,7 +3136,7 @@ export const evaluateElements = (
     const previousFrameElementIds=activeForGroupElementIdMap;
     try {
     activeForGroupElementIdMap = ancestorElementIdMap;
-    advanceLinearBindingsBefore(element, sourceElement);
+    if(!resumingRetainedGeneratedEvent)advanceLinearBindingsBefore(element, sourceElement);
     if(moduleDemand)captureReadyModuleInstanceBases();
     const inactiveGroupId = inactiveConditionalGroupId(element);
     if (inactiveGroupId) {
@@ -4328,6 +4444,26 @@ export const evaluateElements = (
             if (failed) failedGeneratedCalls.add(call);
           },
           ordinaryFrameBindingRequiresDemand:moduleDemand?.frameBindingRequiresDemand,
+          retainVersion:(version,liveFrame,resume)=>{
+            const path=[...ancestorOccurrencePath,{templateForGroupId:sourceForGroup.id,iterationIndex:liveFrame.iterationIndex}];
+            const ids=new Map(activeForGroupElementIdMap);
+            const controllers=version.control.ownerChain.filter(owner=>owner.kind==="conditionalBranch").map(owner=>owner.ownerStatementId);
+            const frontier=retainedFrontier(`binding:${version.bindingId}`,ids,path,liveFrame,version.sourceOrder,controllers,version.bindingId);
+            if(!frontier)return false;
+            const context=linearMutationResolver.retainOrderedFrame(liveFrame,frontier.selection);
+            const key=retainedBindingKey(version.bindingId,path);
+            retainedScopedOrdinalEvents.retain(key,{wait:frontier.waits[0]!,waits:frontier.waits,dependencies:frontier.dependencies,run:(_receipt,quiescent)=>{
+              if(quiescent){retainedVersionValues.set(key,unavailableScalarBinding());return;}
+              const previous=activeForGroupElementIdMap;activeForGroupElementIdMap=ids;
+              try{
+                retainedInputs(context,frontier);
+                const value=resume(context);
+                if(value)retainedVersionValues.set(key,value);
+              }finally{activeForGroupElementIdMap=previous;}
+            }});
+            return true;
+          },
+
           ordinaryFrameDemand:evaluate=>{
             if(frameDirty){
               frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate,id=>frameSelections.get(id),{owner:carryRuntimeOwner,ordinal:frameOrdinal});
@@ -4557,6 +4693,32 @@ export const evaluateElements = (
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
           admitGeneratedRuntimeElement(generatedElement,templateElement,element);
+          if(context.frame){
+            const ownController=templateElement.type==="conditionalGroup"?conditionalOwnerByTemplate.get(templateElement.id):undefined;
+            const frontier=retainedFrontier(`element:${templateElement.id}`,childAncestorElementIdMap,childAncestorOccurrencePath,context.frame,statement.sourceOrder,[],undefined,ownController);
+            if(frontier){
+              const retained=linearMutationResolver.retainOrderedFrame(context.frame,frontier.selection);
+              const variables=childAncestorIterationVariables,ids=childAncestorElementIdMap,path=childAncestorOccurrencePath;
+              const ordinal=context.iterationIndex,member=geometryMemberAt(ordinal),none=geometryMemberIsExplicitNone(ordinal);
+              pendingScopedOrdinalConsumers.add(generatedElement.id);
+              retainedScopedOrdinalEvents.retain(retainedElementKey(generatedElement.id),{wait:frontier.waits[0]!,waits:frontier.waits,
+                dependencies:frontier.dependencies,run:(_receipt,quiescent)=>{
+                  pendingScopedOrdinalConsumers.delete(generatedElement.id);
+                  if(quiescent){
+                    errors.push(geometryError(generatedElement,`${generatedElement.name} の geometry collection index を評価できません。(evaluation-collection-index-unavailable)`));
+                    failedElementIds.add(generatedElement.id);completedElementIds.add(generatedElement.id);return;
+                  }
+                  retainedInputs(retained,frontier);
+                  const previous=resumingRetainedGeneratedEvent;resumingRetainedGeneratedEvent=true;
+                  try{linearMutationResolver.withRetainedOrderedFrame(retained,()=>withGeometryBinder(iterationBindingId,member,()=>{
+                    const errorStart=errors.length;
+                    evaluateRuntimeElement(generatedElement,templateElement,variables,ids,path);
+                    attributeGeneratedControlErrors(errorStart,generatedElement,templateElement.id);
+                  },none));}finally{resumingRetainedGeneratedEvent=previous;}
+                }});
+              return "completed";
+            }
+          }
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
             const errorStart = errors.length;
             const previousTrace = conditionEvaluationTraces.get(generatedElement.id);
@@ -4917,7 +5079,7 @@ export const evaluateElements = (
       const wait=roster&&candidate.targetSourceOrder<order&&pendingScopedOrdinal(roster,candidate.templateElementId,scopedGeneratedExpectedCounts,id=>computedGeometry.has(id)||pendingScopedOrdinalConsumers.has(id));
       if(wait){
         pendingScopedOrdinalConsumers.add(element.id);
-        retainedScopedOrdinalEvents.retain(element.id,{wait,run:receipt=>{
+        retainedScopedOrdinalEvents.retain(retainedElementKey(element.id),{wait,dependencies:pendingScopedOrdinalConsumers.has(wait.producer)?[retainedElementKey(wait.producer)]:[],run:receipt=>{
           const previous=activeForGroupElementIdMap;
           const restore=generatedReadAvailability?.enter("element",element.id);
           const owner=actualReads?.owner;

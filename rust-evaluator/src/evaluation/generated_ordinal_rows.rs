@@ -183,9 +183,40 @@ pub(crate) struct ScopedGeneratedExpectedCounts {
     published_module_owners: HashMap<String, Option<usize>>,
     retained: HashMap<String, Vec<RetainedSourceEvent>>,
     pending_consumers: HashSet<String>,
+    ordered_waits: HashMap<String, Vec<ScopedOrdinalWait>>,
+    source_waits: HashMap<String, ScopedOrdinalWait>,
+    ordered_revision: usize,
 }
 
 impl ScopedGeneratedExpectedCounts {
+    pub(crate) fn has_pending_waits(&self) -> bool {
+        !self.source_waits.is_empty() || !self.ordered_waits.is_empty()
+    }
+    pub(crate) fn ordered_revision(&self) -> usize {
+        self.ordered_revision
+    }
+    pub(crate) fn pending_waits(&self, key: &str) -> Vec<ScopedOrdinalWait> {
+        if let Some(waits) = self.ordered_waits.get(key) {
+            return waits.clone();
+        }
+        if let Some(id) = key.strip_prefix("element:") {
+            if let Some(wait) = self.source_waits.get(id) {
+                return vec![wait.clone()];
+            }
+        }
+        vec![]
+    }
+    pub(crate) fn register_ordered_waits(&mut self, key: String, waits: Vec<ScopedOrdinalWait>) {
+        self.ordered_waits.insert(key, waits);
+        self.ordered_revision = self.ordered_revision.saturating_add(1);
+    }
+    pub(crate) fn remove_ordered_waits(&mut self, key: &str) {
+        self.ordered_waits.remove(key);
+        self.ordered_revision = self.ordered_revision.saturating_add(1);
+    }
+    pub(crate) fn ordered_wait_pending(&self, key: &str) -> bool {
+        !self.pending_waits(key).is_empty()
+    }
     pub(crate) fn has_pending_consumer(&self, id: &str) -> bool {
         self.pending_consumers.contains(id)
     }
@@ -251,7 +282,12 @@ impl ScopedGeneratedExpectedCounts {
         {
             entry.conflicted = true;
         }
+        let changed = entry.invocations.get(&runtime) != Some(&receipt);
         entry.invocations.insert(runtime, receipt);
+        if changed {
+            self.ordered_revision = self.ordered_revision.saturating_add(1);
+        }
+
         for template in owned_templates {
             if let Some(previous) = scope
                 .template_owners
@@ -376,6 +412,13 @@ impl ScopedGeneratedExpectedCounts {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ScopedOrdinalWait {
+    pub(crate) scope: String,
+    pub(crate) template: String,
+    pub(crate) producer: String,
+}
+
 struct RetainedSourceEvent {
     consumer: Value,
     consumer_template: String,
@@ -385,6 +428,7 @@ struct RetainedSourceEvent {
     frame: HashMap<String, String>,
     path: Vec<ForGroupGeneratedOccurrenceStep>,
     local_variables: (HashMap<String, f64>, HashMap<String, String>),
+    journal_token: Option<super::schedule_journal::RetainedEventToken>,
 }
 
 struct RetainedSourceResolver<'a>(&'a HashMap<String, String>);
@@ -499,10 +543,37 @@ pub(crate) fn retain_pending_source_leaf(
     if !state
         .scoped_generated_expected_counts
         .pending_consumers
-        .insert(consumer_id)
+        .insert(consumer_id.clone())
     {
         return true;
     }
+    state.scoped_generated_expected_counts.source_waits.insert(
+        consumer_id.clone(),
+        ScopedOrdinalWait {
+            scope: scope.clone(),
+            template: target_template.clone(),
+            producer: producer.clone(),
+        },
+    );
+    let pending_proof = state
+        .scoped_generated_expected_counts
+        .pending_receipt(&scope, &target_template);
+    let journal_token = state.schedule_journal.as_mut().and_then(|journal| {
+        pending_proof.as_ref().and_then(|proof| {
+            journal.retain_event(
+                super::schedule_journal::RetainedEndpoint::Element {
+                    template_element_id: template.into(),
+                    runtime_element_id: consumer_id.clone(),
+                },
+                source_order as usize,
+                &scope,
+                &target_template,
+                &producer,
+                proof,
+                vec![],
+            )
+        })
+    });
     state
         .scoped_generated_expected_counts
         .retained
@@ -517,6 +588,7 @@ pub(crate) fn retain_pending_source_leaf(
             frame: frame.clone(),
             path: path.to_vec(),
             local_variables: local_variables.clone(),
+            journal_token,
         });
     true
 }
@@ -549,6 +621,14 @@ fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: 
             .scoped_generated_expected_counts
             .pending_consumers
             .remove(&id);
+        state
+            .scoped_generated_expected_counts
+            .source_waits
+            .remove(&id);
+        state.scoped_generated_expected_counts.ordered_revision = state
+            .scoped_generated_expected_counts
+            .ordered_revision
+            .saturating_add(1);
         let consumer_identity = state.for_group_generated_rows.iter().any(|row| {
             row.generated_element_id == id
                 && row.template_element_id == event.consumer_template
@@ -566,7 +646,22 @@ fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: 
                     && rows[0].generated_element_id == event.producer
                     && state.computed_geometry.contains_key(&event.producer)
             });
+        let terminal_proof = state
+            .scoped_generated_expected_counts
+            .terminal_receipt(scope, &event.target_template);
+        let journal_active = event
+            .journal_token
+            .as_ref()
+            .zip(terminal_proof.as_ref())
+            .is_some_and(|(token, proof)| {
+                state
+                    .schedule_journal
+                    .as_mut()
+                    .is_some_and(|journal| journal.begin_retained_event(token, proof))
+            });
         let _reads = state.actual_reads.enter("element", &id);
+        let error_start = state.errors.len();
+        let mut observed = false;
         if unique {
             if let Err(error) =
                 super::line_geometry_input::materialize_geometry_input_targets_for_runtime(
@@ -586,33 +681,49 @@ fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: 
                         element_name(&event.consumer)
                     ),
                 ));
-                continue;
+            } else {
+                if let Some(index) = state.elements_by_id.get(&id).copied() {
+                    state.elements[index] = event.consumer.clone();
+                }
+                super::evaluate_element_by_type(
+                    id.clone(),
+                    event.consumer,
+                    event.local_variables,
+                    &mut HashMap::new(),
+                    super::ConditionalGroupContext {
+                        lookup_id: &event.consumer_template,
+                        by_element_id: &HashMap::new(),
+                        scalar_binding_resolver: None,
+                        source_order: Some(event.source_order as usize),
+                        geometry_element_ids: Some(&event.frame),
+                    },
+                    super::TextTemplateContext {
+                        lookup_id: &event.consumer_template,
+                        by_element_id: &HashMap::new(),
+                        scalar_binding_resolver: None,
+                        iteration_number: None,
+                    },
+                    state,
+                );
+                observed = true;
             }
-            if let Some(index) = state.elements_by_id.get(&id).copied() {
-                state.elements[index] = event.consumer.clone();
-            }
-            super::evaluate_element_by_type(
-                id,
-                event.consumer,
-                event.local_variables,
-                &mut HashMap::new(),
-                super::ConditionalGroupContext {
-                    lookup_id: &event.consumer_template,
-                    by_element_id: &HashMap::new(),
-                    scalar_binding_resolver: None,
-                    source_order: Some(event.source_order as usize),
-                    geometry_element_ids: Some(&event.frame),
-                },
-                super::TextTemplateContext {
-                    lookup_id: &event.consumer_template,
-                    by_element_id: &HashMap::new(),
-                    scalar_binding_resolver: None,
-                    iteration_number: None,
-                },
-                state,
-            );
         } else {
             state.errors.push(super::geometry_error(&event.consumer, format!("{} の geometry collection index を評価できません。(evaluation-collection-index-unavailable)", element_name(&event.consumer))));
+        }
+        if journal_active {
+            if let Some(journal) = state.schedule_journal.as_mut() {
+                let completed =
+                    state.errors.len() == error_start && state.computed_geometry.contains_key(&id);
+                if !observed {
+                    journal.generated_element_outcome(
+                        &id,
+                        &event.consumer_template,
+                        super::schedule_journal::GeneratedElementOutcome::Failed,
+                        None,
+                    );
+                }
+                journal.end_retained_event(event.journal_token.as_ref().unwrap(), completed);
+            }
         }
     }
 }

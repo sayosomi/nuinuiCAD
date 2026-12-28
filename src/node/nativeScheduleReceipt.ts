@@ -1,4 +1,4 @@
-import { ascendingRangeValues, parseScalarEvaluationJson, type DslNonArrayValueType, type GeometryValueOccurrence, type ScalarEvaluation } from "@nuinuicad/nui-language";
+import { ascendingRangeValues, parseScalarEvaluationJson, typedDependencyScalarControllerBranch, type DslNonArrayValueType, type GeometryValueOccurrence, type ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { ForGroupGeneratedOccurrenceStep } from "../geometry/evaluationTypes";
 import {ScopedGeneratedExpectedCounts} from "../geometry/generatedOrdinalRows";
 import { equalFinite, isRuntimePublicationData } from "../geometry/runtimePublicationEquality";
@@ -33,7 +33,7 @@ type GeneratedElementOutcome={kind:"generatedElementOutcome";invocationId:number
 type RetainedEndpoint={kind:"bindingVersion";versionId:string;bindingId:string} |
   {kind:"element";templateElementId:string;runtimeElementId:string};
 type RetainedEventAdmit={kind:"retainedEventAdmit";tokenId:number;invocationId:number;ordinal:number;
-  endpoint:RetainedEndpoint;sourceOrder:number;scope:string;targetTemplate:string;producer:string};
+  endpoint:RetainedEndpoint;sourceOrder:number;scope:string;targetTemplate:string;producer:string;guardSelections:{controllerId:string;branch:string;evaluation:ScalarEvaluation}[]};
 type RetainedEventBegin={kind:"retainedEventBegin";tokenId:number;receipt:{scope:string;template:string;count:number|null}};
 type RetainedEventEnd={kind:"retainedEventEnd";tokenId:number;completed:boolean};
 type ScalarCarrySeed={kind:"scalarCarrySeed";invocationId:number;ownerStatementId:string;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
@@ -211,8 +211,10 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
     if(row.kind==="retainedEventAdmit"){
       const endpoint=record(row.endpoint);
       if(activeRetained||!open||open.active===undefined||row.invocationId!==open.enter.invocationId||row.ordinal!==open.active||
-        !keys(row,["kind","tokenId","invocationId","ordinal","endpoint","sourceOrder","scope","targetTemplate","producer"])||
+        !keys(row,["kind","tokenId","invocationId","ordinal","endpoint","sourceOrder","scope","targetTemplate","producer","guardSelections"])||
         row.tokenId!==nextToken||!index(row.sourceOrder)||!id(row.scope)||!generatedRows.has(row.scope)||!id(row.targetTemplate)||!id(row.producer)||!generatedRows.has(row.producer)||!computedProducers.has(row.producer)||!endpoint)return undefined;
+      const guardIds=new Set<string>();
+      if(!Array.isArray(row.guardSelections)||row.guardSelections.some(value=>{const g=record(value);if(!g||!keys(g,["controllerId","branch","evaluation"])||!id(g.controllerId)||guardIds.has(g.controllerId)||!id(g.branch)||!scalarEvaluation(g.evaluation)||typedDependencyScalarControllerBranch(parseScalarEvaluationJson(g.evaluation),[g.branch])!==g.branch)return true;guardIds.add(g.controllerId);return false;}))return undefined;
       const producer=publishedRows.get(row.producer),scope=publishedRows.get(row.scope);
       if(!producer||producer.template!==row.targetTemplate||!scope||
         !scope.framePath.every((step,index)=>step.templateForGroupId===producer.framePath[index]?.templateForGroupId&&step.iterationIndex===producer.framePath[index]?.iterationIndex)||

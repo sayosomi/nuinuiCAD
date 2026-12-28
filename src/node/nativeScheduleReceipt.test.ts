@@ -42,6 +42,7 @@ it("#2941 rejects noncanonical, conflicting or misplaced demand facts",()=>{
 
 import {nativeFrameLedger} from "../geometry/nativeFrameLedger";
 import type {EvaluateDocumentInput} from "../geometry/rustEvaluationInput";
+import type {EvaluationResult} from "../geometry/evaluationTypes";
 
 const retainedFixture=()=>{
   const one={source:{kind:"range",min:0,max:0,step:1},members:[{ordinal:0,variableValue:0,value:{kind:"ordinal"}}]};
@@ -56,7 +57,7 @@ const retainedFixture=()=>{
   const childCount={kind:"scopedLoopCount",proof:{scope:module,scopeTemplate:"M",templateLoop:"L",runtimeLoop:inner,
     parentTemplateLoop:"O",parentRuntimeLoop:outer,parentOrdinal:0,count:1,reason:"prepared",ownedTemplates:["P"],occurrencePath:outerPath(0)}};
   const settledCount={kind:"scopedLoopCount",proof:{...childCount.proof,runtimeLoop:"L@O@R:0:1",parentOrdinal:1,count:0,reason:"inactive",occurrencePath:outerPath(1)}};
-  const admission={kind:"retainedEventAdmit",tokenId:0,invocationId:6,ordinal:0,sourceOrder:4,
+  const admission={kind:"retainedEventAdmit",guardSelections:[],tokenId:0,invocationId:6,ordinal:0,sourceOrder:4,
     endpoint:{kind:"bindingVersion",versionId:"v",bindingId:"N"},scope:module,targetTemplate:"P",producer};
   const begin={kind:"retainedEventBegin",tokenId:0,receipt:{scope:module,template:"P",count:1}};
   const end={kind:"retainedEventEnd",tokenId:0,completed:true};
@@ -98,15 +99,16 @@ const retainedFixture=()=>{
       {kind:"read",from:{kind:"binding",id:"N"},to:{kind:"element",id:"P",name:"P",statementIndex:3},span:null,requiredness:"required"}
     ]}}
   } as unknown as EvaluateDocumentInput;
-  return {wire:{...complete,events},input,admission,begin,end,version,inner,outer,rootCount,childCount,settledCount,producer};
+  const native={computedGeometry:new Map(),errors:[],warnings:[],conditionInactiveElementIds:new Set(["L@O@R:0:1"])} as EvaluationResult;
+  return {wire:{...complete,events},input,native,admission,begin,end,version,inner,outer,rootCount,childCount,settledCount,producer};
 };
 
 it("#3287 retains the actual closed invocation/ordinal rather than the new active frame",()=>{
-  const {wire,input,inner,outer}=retainedFixture();
+  const {wire,input,native,inner,outer}=retainedFixture();
   const parsed=parseNativeScheduleReceipt(wire);
   expect(parsed).toBeDefined();
   if(!parsed)return;
-  const ledger=nativeFrameLedger(input,parsed);
+  const ledger=nativeFrameLedger(input,parsed,undefined,undefined,native);
   expect(ledger?.frameBindings(inner,0)?.get("N")).toEqual({status:"ok",type:{kind:"number"},value:{kind:"number",value:12}});
   expect(ledger?.frameBindings(outer,1)?.has("N")).toBe(false);
 });
@@ -134,15 +136,15 @@ it("#3287 rejects early begin before actual future empty receipt, absent and for
   ])expect(parseNativeScheduleReceipt(invalid)).toBeUndefined();
 });
 it("#3287 checks compiler source order and selected dependency after chronological decoding",()=>{
-  const {wire,input,admission}=retainedFixture();
+  const {wire,input,native,admission}=retainedFixture();
   const wrongOrder=parseNativeScheduleReceipt({...wire,events:wire.events.map((row,index)=>index===11?{...admission,sourceOrder:5}:row)});
   expect(wrongOrder).toBeDefined();
-  expect(wrongOrder&&nativeFrameLedger(input,wrongOrder)).toBeUndefined();
+  expect(wrongOrder&&nativeFrameLedger(input,wrongOrder,undefined,undefined,native)).toBeUndefined();
   const parsed=parseNativeScheduleReceipt(wire);
   expect(parsed).toBeDefined();
   if(!parsed)return;
   const unrelated={...input,scalarExpressionPayload:{...input.scalarExpressionPayload!,conditionalDependencyGraph:{edges:[]}}};
-  expect(nativeFrameLedger(unrelated,parsed)).toBeUndefined();
+  expect(nativeFrameLedger(unrelated,parsed,undefined,undefined,native)).toBeUndefined();
 });
 it("#3287 rejects a claimed terminal count inconsistent with prior scoped loop receipts",()=>{
   const {wire,begin}=retainedFixture();
@@ -159,4 +161,13 @@ it("#3287 does not let a retained element token complete without its exact obser
   expect(parseNativeScheduleReceipt({...wire,events:events.filter((_,index)=>index!==18)})).toBeUndefined();
   expect(parseNativeScheduleReceipt({...wire,events:events.map((row,index)=>index===18?{...row,runtimeElementId:"foreign"}:row)})).toBeUndefined();
   expect(parseNativeScheduleReceipt({...wire,events:events.map((row,index)=>index===19?{...row,completed:false}:row)})).toBeUndefined();
+});
+
+it("#3287 cannot accept forged inactive zero without exact native condition outcome",()=>{
+  const {wire,input,native}=retainedFixture();
+  const parsed=parseNativeScheduleReceipt(wire);
+  expect(parsed).toBeDefined();
+  if(!parsed)return;
+  expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionInactiveElementIds:new Set()})).toBeUndefined();
+  expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionInactiveElementIds:new Set(["L@O@R:0:0"])})).toBeUndefined();
 });

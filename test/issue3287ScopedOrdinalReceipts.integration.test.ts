@@ -5,6 +5,9 @@ import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,docume
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 import {prepareRustEvaluation} from "../src/geometry/rustEvaluationRunner";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
+import {RustEvaluationProcess} from "../src/node/rustEvaluationProcess";
+import {nativeFrameLedger} from "../src/geometry/nativeFrameLedger";
+import {inspectRuntimePublication} from "../src/geometry/runtimePublicationEvidence";
 import {createRustStdioParityClient} from "./evaluationParitySupport";
 
 let rust:ReturnType<typeof createRustStdioParityClient>;
@@ -73,6 +76,13 @@ it.each(["nested","saved"] as const)("keeps separate concrete Module owners: %s"
 it.each([
   {name:"direct dependent",statement:"point Follow=from(source:Probe)",points:[[101,4],[201,4]]},
   {name:"prepared offset in original frame",statement:"point Follow=offset(from:Probe,dx:j,dy:X)",points:[[102,5],[202,6]]},
+  {name:"ordered scalar",statement:"const N:number=Probe#x+j\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
+  {name:"ordered scalar chain",statement:"const N:number=Probe#x+j\nconst K:number=N*2\npoint Follow=coordinate(x:K,y:X)",points:[[204,1],[404,2]]},
+  {name:"retired conditional controller",statement:"if(Probe#x>150){\npoint Follow=coordinate(x:j,y:X)\n}",points:[[1,2]]},
+  {name:"selected scalar guard",statement:"const N:number=if(j>0){Probe#x+j}else{0}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
+  {name:"unselected scalar guard",statement:"const N:number=if(j<0){Probe#x+j}else{7}\npoint Follow=coordinate(x:N,y:X)",points:[[7,1],[7,2]]},
+  {name:"guard uses exact Module parameter",statement:"const N:number=if(X==1){Probe#x+j}else{8}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[8,2]]},
+  {name:"guard depends on pending predecessor",statement:"const N:number=if(Probe#x>150){j+10}else{X*100}\npoint Follow=coordinate(x:N,y:X)",points:[[100,1],[11,2]]},
   {name:"independent ordinary geometry",statement:"point Follow=coordinate(x:j,y:X)",points:[[1,1],[1,2]]},
 ])("$name executes in its own actual invocation",async row=>{
   const mod=moduleFor(cases[0].inner);
@@ -82,4 +92,36 @@ it.each([
     expect(engine.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual(row.points);
     expect(resultPoints(engine)).toEqual([[101,4],[201,4]]);
   }
+});
+
+it("retirement uses the exact original frame, one actual release and no expansion replay",async ()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+    "const N:number=if(X==1){Probe#x+j}else{8}","point Follow=coordinate(x:N,y:X)");
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+  const prepared=prepareRustEvaluation(compiled.document.elements,options);
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{});
+    const journal=wire.scheduleReceipt;
+    const decoded=inspectRuntimePublication(wire.payload);
+    if(!journal||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+    expect(journal.status).toBe("complete");
+    const ledger=(proof:typeof journal)=>nativeFrameLedger(prepared.input,proof,compiled.bindingVersions,undefined,decoded.result);
+    expect(ledger(journal)).toBeDefined();
+    const admissions=journal.events.filter(e=>e.kind==="retainedEventAdmit");
+    expect(admissions).toHaveLength(4);
+    expect(journal.events.filter(e=>e.kind==="retainedEventBegin")).toHaveLength(admissions.length);
+    expect(journal.events.filter(e=>e.kind==="retainedEventEnd")).toHaveLength(admissions.length);
+    expect(journal.events.filter(e=>e.kind==="loopEnter")).toHaveLength(7);
+    const generated=journal.events.filter(e=>e.kind==="generatedRow");
+    expect(new Set(generated.map(row=>row.generatedElementId)).size).toBe(generated.length);
+    expect(admissions.filter(e=>e.guardSelections.length)).toHaveLength(1);
+    const forged={...journal,events:journal.events.map(e=>e.kind==="retainedEventAdmit"&&e.guardSelections.length?{
+      ...e,guardSelections:e.guardSelections.map(proof=>({...proof,branch:"else",evaluation:{status:"ok" as const,type:{kind:"boolean" as const},value:{kind:"boolean" as const,value:false}}}))
+    }:e)};
+    expect(ledger(forged)).toBeUndefined();
+  }finally{process.dispose();}
 });

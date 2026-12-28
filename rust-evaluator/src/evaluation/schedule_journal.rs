@@ -88,6 +88,14 @@ pub(crate) enum GeneratedElementOutcome {
     Inactive,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RetainedGuardProof {
+    pub controller_id: String,
+    pub branch: String,
+    pub evaluation: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RetainedEventToken {
     token_id: usize,
@@ -98,6 +106,7 @@ pub(crate) struct RetainedEventToken {
     scope: String,
     target_template: String,
     producer: String,
+    guard_selections: Vec<RetainedGuardProof>,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,6 +180,7 @@ enum ScheduleEvent {
         scope: String,
         target_template: String,
         producer: String,
+        guard_selections: Vec<RetainedGuardProof>,
     },
     RetainedEventBegin {
         token_id: usize,
@@ -752,6 +762,22 @@ impl ScheduleJournal {
         });
     }
 
+    pub(crate) fn generated_element_outcome_if_unobserved(
+        &mut self,
+        runtime: &str,
+        template: &str,
+        outcome: GeneratedElementOutcome,
+        branch: Option<&str>,
+    ) {
+        if self
+            .active_retained
+            .as_ref()
+            .is_some_and(|(_, observed, _)| observed.is_none())
+        {
+            self.generated_element_outcome(runtime, template, outcome, branch);
+        }
+    }
+
     pub(crate) fn generated_element_outcome(
         &mut self,
         runtime: &str,
@@ -814,6 +840,7 @@ impl ScheduleJournal {
         target_template: &str,
         producer: &str,
         pending_receipt: &PendingScopedCountReceipt,
+        guard_selections: Vec<RetainedGuardProof>,
     ) -> Option<RetainedEventToken> {
         if self.status != ReceiptStatus::Complete {
             return None;
@@ -852,6 +879,7 @@ impl ScheduleJournal {
             scope: scope.into(),
             target_template: target_template.into(),
             producer: producer.into(),
+            guard_selections: guard_selections.clone(),
         };
         self.next_retained_token += 1;
         self.push_event(ScheduleEvent::RetainedEventAdmit {
@@ -863,6 +891,7 @@ impl ScheduleJournal {
             scope: scope.into(),
             target_template: target_template.into(),
             producer: producer.into(),
+            guard_selections,
         });
         if self.status != ReceiptStatus::Complete {
             return None;
@@ -1422,6 +1451,7 @@ mod tests {
                 "P",
                 producer,
                 &super::super::generated_ordinal_rows::pending_test_receipt(scope, "P"),
+                vec![],
             )
             .unwrap();
         journal.end_iteration(true);

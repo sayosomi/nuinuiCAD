@@ -90,6 +90,44 @@ impl RetainedOrderedFrameContext {
     }
 }
 
+/// Generated cell already owned by its original actual frame; resume through
+/// the ordinary geometry dispatcher without another expansion or publication.
+pub(crate) struct RetainedGeneratedCell {
+    pub(crate) generated: Value,
+    pub(crate) template_id: String,
+    pub(crate) instance_is_visible: bool,
+    pub(crate) loop_id: Option<String>,
+    pub(crate) ancestor_iteration_variables: Vec<Value>,
+    pub(crate) current_iteration_variable: Value,
+    pub(crate) occurrence_path: Vec<crate::evaluation::types::ForGroupGeneratedOccurrenceStep>,
+    pub(crate) text_iteration_binding_id: Option<String>,
+}
+enum RetainedOrderedPayload {
+    Version(usize),
+    Element(RetainedGeneratedCell),
+}
+struct RetainedOrderedEvent {
+    key: String,
+    waits: Vec<crate::evaluation::generated_ordinal_rows::ScopedOrdinalWait>,
+    dependencies: Vec<String>,
+    binding_receipts: HashMap<String, String>,
+    control_receipts: HashMap<String, String>,
+    context: RetainedOrderedFrameContext,
+    geometry_ids: HashMap<String, String>,
+    payload: RetainedOrderedPayload,
+    journal_token: Option<crate::evaluation::schedule_journal::RetainedEventToken>,
+}
+struct RetainedOrderedFrontier {
+    waits: Vec<crate::evaluation::generated_ordinal_rows::ScopedOrdinalWait>,
+    dependencies: HashSet<String>,
+    required_bindings: HashSet<String>,
+    pending_bindings: HashSet<String>,
+    required_controls: HashSet<String>,
+    pending_controls: HashSet<String>,
+    binding_receipts: HashMap<String, String>,
+    control_receipts: HashMap<String, String>,
+    guard_selections: HashMap<String, (String, ScalarEvaluation)>,
+}
 pub(crate) struct ScalarMutationResolver<'a> {
     geometry_requests: super::geometry_builtin_runtime::GeometryMaterializationRequests,
     geometry_collection_generation_by_owner: HashMap<String, usize>,
@@ -112,6 +150,13 @@ pub(crate) struct ScalarMutationResolver<'a> {
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
     active_whole_record_iteration_aliases: HashMap<String, String>,
     active_frame_geometry_ids: HashMap<String, String>,
+    retained_admission_path: Vec<crate::evaluation::types::ForGroupGeneratedOccurrenceStep>,
+    retained_ordered_events: Vec<RetainedOrderedEvent>,
+    retained_binding_values: HashMap<String, ScalarEvaluation>,
+    retained_control_values: HashMap<String, Option<String>>,
+    retained_draining: bool,
+    last_retained_release_revision: usize,
+    retained_context_active: bool,
 }
 
 #[derive(Default)]
@@ -170,6 +215,13 @@ impl<'a> ScalarMutationResolver<'a> {
             collection_carry_snapshots: HashMap::new(),
             active_whole_record_iteration_aliases: HashMap::new(),
             active_frame_geometry_ids: HashMap::new(),
+            retained_admission_path: Vec::new(),
+            retained_ordered_events: Vec::new(),
+            retained_binding_values: HashMap::new(),
+            retained_control_values: HashMap::new(),
+            retained_draining: false,
+            last_retained_release_revision: 0,
+            retained_context_active: false,
         }
     }
     pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {

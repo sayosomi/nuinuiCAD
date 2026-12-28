@@ -79,7 +79,7 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
         const owner=invocations.get(event.invocationId);
         if(owner===undefined||retainedTokens.has(event.tokenId))return undefined;
         retainedTokens.set(event.tokenId,{owner,ordinal:event.ordinal,endpoint:event.endpoint});
-        push([owner,event.ordinal,"retained",event.endpoint],{kind:event.kind,sourceOrder:event.sourceOrder,scope:event.scope,targetTemplate:event.targetTemplate,producer:event.producer});
+        push([owner,event.ordinal,"retained",event.endpoint],{kind:event.kind,sourceOrder:event.sourceOrder,scope:event.scope,targetTemplate:event.targetTemplate,producer:event.producer,guardSelections:event.guardSelections});
         continue;
       }
       if(event.kind==="retainedEventBegin"||event.kind==="retainedEventEnd"){

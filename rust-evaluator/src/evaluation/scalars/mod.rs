@@ -98,7 +98,7 @@ pub(crate) use geometry_builtin_runtime::{
 pub(crate) use mutation::capture_selected_geometry_collection_target;
 pub(crate) use mutation::{
     DependencyBindingSchedule, ForGroupExecutionStatement, GeometryValueReleaseContext,
-    ScalarMutationResolver,
+    RetainedGeneratedCell, ScalarMutationResolver,
 };
 pub(crate) use mutation_payload::{
     validate_binding_versions_payload, ValidatedBindingVersion, ValidatedBindingVersionKind,

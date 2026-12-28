@@ -509,6 +509,45 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         );
                     }
                 }
+                resolver.release_retained_ordered_events(
+                    state,
+                    |resolver, environment, cell, ids, state| {
+                        let template = cell.template_id.clone();
+                        let generated = [(cell.generated, template.clone())];
+                        self.run_generated_statement::<false, false>(
+                            resolver,
+                            environment,
+                            &template,
+                            None,
+                            false,
+                            &generated,
+                            &[],
+                            cell.instance_is_visible,
+                            cell.loop_id.as_deref(),
+                            &cell.ancestor_iteration_variables,
+                            ids,
+                            &cell.current_iteration_variable,
+                            &cell.occurrence_path,
+                            cell.text_iteration_binding_id.as_deref(),
+                            state,
+                        )?;
+                        let loop_resolver = resolver.for_group_binding_resolver(environment);
+                        execute_transformation_recipes_through(
+                            self.transformation_recipes,
+                            self.numeric_entries_by_element_id,
+                            Some(&loop_resolver),
+                            &ElementCompletionFacts {
+                                completed: &HashSet::new(),
+                                failed: &HashSet::new(),
+                            },
+                            state,
+                            Some(ids),
+                            self.conditional_group_states,
+                            self.module_demand,
+                        );
+                        Ok(())
+                    },
+                )?;
                 let loop_resolver = resolver.for_group_binding_resolver(environment);
                 execute_transformation_recipes_through(
                     self.transformation_recipes,
@@ -620,6 +659,26 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         if state
             .scoped_generated_expected_counts
             .has_pending_consumer(&generated_id)
+        {
+            return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
+        if state.scoped_generated_expected_counts.has_pending_waits()
+            && resolver.retain_ordered_generated_cell(
+                scalars::RetainedGeneratedCell {
+                    generated: generated_element.clone(),
+                    template_id: template_id.clone(),
+                    instance_is_visible,
+                    loop_id: loop_id.map(str::to_owned),
+                    ancestor_iteration_variables: ancestor_iteration_variables.to_vec(),
+                    current_iteration_variable: current_iteration_variable.clone(),
+                    occurrence_path: current_occurrence_path.to_vec(),
+                    text_iteration_binding_id: text_iteration_binding_id.map(str::to_owned),
+                },
+                self.dependency_graph,
+                self.branch_selections,
+                environment,
+                state,
+            )?
         {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         }

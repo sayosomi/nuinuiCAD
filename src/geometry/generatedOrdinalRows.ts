@@ -178,13 +178,14 @@ export const pendingScopedOrdinal=(
   return {scope:roster.scope.runtimeOwner,template,producer};
 };
 
-type RetainedEvent={wait:ScopedOrdinalWait;waits?:readonly ScopedOrdinalWait[];dependencies?:readonly string[];run:(receipt:ScopedCountReceipt)=>void};
+type RetainedEvent={wait:ScopedOrdinalWait;waits?:readonly ScopedOrdinalWait[];dependencies?:readonly string[];run:(receipt:ScopedCountReceipt,quiescent?:boolean)=>void};
 /** Admission and retirement are scheduler-owned, keyed by exact consumer.
  * Only actual count/dependency receipts wake a pending event; quiescence fails the rest. */
 export class RetainedScopedOrdinalEvents {
   private readonly events=new Map<string,RetainedEvent>();
   private readonly byScope=new Map<ElementId,Set<string>>();
   private readonly dependents=new Map<string,Set<string>>();
+  hasPending():boolean{return this.events.size>0;}
   event(consumer:string):RetainedEvent|undefined{return this.events.get(consumer);}
   retain(consumer:string,event:RetainedEvent):void{
     if(this.events.has(consumer))throw Error("Duplicate retained generated consumer");
@@ -213,6 +214,6 @@ export class RetainedScopedOrdinalEvents {
   failRemaining():void{
     const events=[...this.events.values()];
     this.events.clear();this.byScope.clear();this.dependents.clear();
-    for(const event of events)event.run({kind:"failed"});
+    for(const event of events)event.run({kind:"failed"},true);
   }
 }
