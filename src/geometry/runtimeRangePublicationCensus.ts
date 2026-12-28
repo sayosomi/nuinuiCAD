@@ -3,7 +3,7 @@ import type { CadElement, ForGroupElement, NumericValue } from "../types/geometr
 import type { EvaluationResult, ForGroupGeneratedRow } from "./evaluationTypes";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import { createScalarProgramCollectionResolver } from "../scalars/declarationEvaluator";
-import { geometryCollectionLengthForNode, resolveGeometryCollectionMemberForNode } from "./scalarProgramEvaluation";
+import { geometryCollectionLengthForNode, resolveGeometryCollectionMemberForNode, resolveDocumentGeometryProperty, resolveDocumentGeometryTarget } from "./scalarProgramEvaluation";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
 import { forGroupGeneratedElementId, forGroupIterationLabel, forGroupOwnedTemplateElements, forGroupRangeValues, forGroupTemplateDescendantIds } from "./forGroupExpansion";
 import { conditionTraceMatchesExpression } from "./runtimeConditionPublication";
@@ -54,7 +54,7 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
       return selected.status==="ok"&&selected.value.kind==="number"?selected.value.value:undefined;
     }catch{return undefined;}
   };
-  const expand=(loop:ForGroupElement,runtimeId:string,path:ForGroupGeneratedRow["occurrencePath"],ancestorBindings:ReadonlyMap<string,ScalarEvaluation>):boolean=>{
+  const expand=(loop:ForGroupElement,runtimeId:string,path:ForGroupGeneratedRow["occurrencePath"],ancestorBindings:ReadonlyMap<string,ScalarEvaluation>,ancestorScope:ReadonlyMap<string,string>):boolean=>{
     let values:number[],memberAt:((index:number)=>ScalarEvaluation|undefined)|undefined;
     let expectedSource:LoopEnter["source"]|undefined,geometryMemberAt:((index:number)=>Member|undefined)|undefined;
     const recorded=ledger?.byRuntime.get(runtimeId);
@@ -138,9 +138,28 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
         for(const [id,value] of frame)bindings.set(id,value);
       }
       const localMissed=new Set<string>(),decisions=new Map<string,"then"|"else">();
-      const localEnvironment={...environment,...collectionResolver?.environmentFor(loop.iterationSourceOrder??0,bindings,scalarCaptures?.frameSnapshots.get(JSON.stringify([runtimeId,iterationIndex]))),lookupBinding:(id:string)=>bindings.get(id)??environment.lookupBinding(id)};
-      const ordinaryFrame=demand?.ordinaryFrame(loop.id,memberIds!,
+      const scope=new Map(ancestorScope);
+      for(const member of members)scope.set(member.id,forGroupGeneratedElementId({forGroupId:runtimeId,templateElementId:member.id,iterationIndex}));
+      // Only a caller with native geometry custody may verify generated
+      // geometry leaves. The exact occurrence IDs are compiler-derived.
+      const frameElements=new Map(elements.map(element=>[element.id,element]));
+      for(const [template,id] of scope){
+        const element=frameElements.get(template);
+        if(element)frameElements.set(id,{...element,id});
+      }
+      const geometry={computedGeometry:native.computedGeometry,baseTransformationGeometry:native.preMutationGeometry,
+        transformationStageGeometry:native.transformationStageGeometry,computedGeometryValues:native.computedGeometryValues,
+        forGroupGeneratedRows:native.forGroupGeneratedRows,elementsById:frameElements,activities:new Map(),currentFrameElementIds:()=>scope};
+      const localEnvironment:ScalarEvaluationEnvironment={...environment,...collectionResolver?.environmentFor(loop.iterationSourceOrder??0,bindings,scalarCaptures?.frameSnapshots.get(JSON.stringify([runtimeId,iterationIndex]))),
+        lookupBinding:(id:string)=>bindings.get(id)??environment.lookupBinding(id),
+        ...(environment.lookupGeometryProperty?{lookupGeometryProperty:reference=>resolveDocumentGeometryProperty(geometry,reference,reference.targetSourceOrder??0,undefined,
+          expression=>evaluateTypedExpression(expression,localEnvironment),scope,undefined,"verified-publication")}:{}),
+        ...(environment.lookupGeometryTarget?{lookupGeometryTarget:target=>resolveDocumentGeometryTarget(geometry,target,0,
+          expression=>evaluateTypedExpression(expression,localEnvironment),"verified-publication")}:{}),
+      };
+      const projectOrdinaryFrame=()=>demand?.ordinaryFrame(loop.id,memberIds!,
         native.dependencyActivationSelections??new Map(),expression=>evaluateTypedExpression(expression,localEnvironment),
+        id=>decisions.get(id),{owner:runtimeId,ordinal:iterationIndex},
         (controller,branch)=>{
           if(branch===undefined){invalidTrace=true;return;}
           const key=JSON.stringify([runtimeId,iterationIndex]);
@@ -148,16 +167,28 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
           facts.set(controller,branch);
           callerBranches.set(key,facts);
         });
-      if(invalidTrace)return false;
-      const slots=ledger?.generatedVersions.get(runtimeId);
-      if(slots){
-        const frame=recorded?.frames.get(iterationIndex);
-        if(!frame||!ordinaryFrame){invalidTrace=true;return false;}
-        for(const [version,binding] of slots){
-          if(frame.versions.has(version)!==ordinaryFrame.has(`binding:${binding}`)){invalidTrace=true;return false;}
-        }
-      }
+      let ordinaryFrame=projectOrdinaryFrame();
       const localValues=new Map([...native.computedScalarBindings??[],...bindings]);
+      for(const member of members){
+        if(!sourceEnabled.has(member.id))continue;
+        const parentId=member.parentGroupId;
+        if(parentId&&(localMissed.has(parentId)||decisions.has(parentId)&&decisions.get(parentId)!==(member.conditionalBranch??"then")))localMissed.add(member.id);
+        if(localMissed.has(member.id)||member.type!=="conditionalGroup")continue;
+        const selected=!demand||demand.allowsGenerated(loop.id,member.id,iterationIndex,occurrencePath,rows,runtimeId,ordinaryFrame);
+        if(!selected)continue;
+        const id=scope.get(member.id)!;
+        const expression=expressions.get(member.id),trace=native.conditionEvaluationTraces?.get(id);
+        if(!expression||!trace){invalidTrace=true;return false;}
+        let value:ScalarEvaluation;
+        try{value=evaluateTypedExpression(expression,localEnvironment);}catch{return false;}
+        if(value.status!=="ok"||value.value.kind!=="boolean")return false;
+        if(!equalFinite(value,trace.finalEvaluation)||!conditionTraceMatchesExpression(expression,trace,localValues,
+          localEnvironment.lookupGeometryProperty??(()=>({status:"error",type:{kind:"number"},issueCode:"evaluation-geometry-property-unavailable"})))){
+          invalidTrace=true;return false;
+        }
+        decisions.set(member.id,value.value.value?"then":"else");traceIds.add(id);
+        ordinaryFrame=projectOrdinaryFrame();
+      }
       for(const member of members){
         if(!sourceEnabled.has(member.id))continue;
         const id=forGroupGeneratedElementId({forGroupId:runtimeId,templateElementId:member.id,iterationIndex});
@@ -170,20 +201,11 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
         if(active&&selected)enabled.add(id);
         if(!active)inactive.add(id);
         if(visible.has(runtimeId)&&sourceVisible.has(member.id))visible.add(id);
-        if(member.type==="conditionalGroup"&&active&&selected){
-          const expression=expressions.get(member.id),trace=native.conditionEvaluationTraces?.get(id);
-          if(!expression||!trace){invalidTrace=true;return false;}
-          let value:ScalarEvaluation;
-          try{value=evaluateTypedExpression(expression,localEnvironment);}catch{return false;}
-          if(value.status!=="ok"||value.value.kind!=="boolean")return false;
-          if(!equalFinite(value,trace.finalEvaluation)||!conditionTraceMatchesExpression(expression,trace,localValues,
-            localEnvironment.lookupGeometryProperty??(()=>({status:"error",type:{kind:"number"},issueCode:"evaluation-geometry-property-unavailable"})))){
-            invalidTrace=true;return false;
-          }
-          decisions.set(member.id,value.value.value?"then":"else");traceIds.add(id);
+        if(member.type==="conditionalGroup"&&active&&selected&&!decisions.has(member.id)){
+          invalidTrace=true;return false;
         }
         if(member.type==="forGroup"){
-          if(active&&selected&&!expand(member,id,occurrencePath,bindings))return false;
+          if(active&&selected&&!expand(member,id,occurrencePath,bindings,scope))return false;
           continue;
         }
         if(isGroupElement(member))continue;
@@ -191,12 +213,21 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
         rows.push({forGroupId:runtimeId,templateElementId:member.id,generatedElementId:id,iterationIndex,occurrencePath,
           variableName,variableValue,elementName:elementDisplayName({...member,id,name}),elementType:member.type});
       }
+      if(invalidTrace)return false;
+      const slots=ledger?.generatedVersions.get(runtimeId);
+      if(slots){
+        const frame=recorded?.frames.get(iterationIndex);
+        if(!frame||!ordinaryFrame){invalidTrace=true;return false;}
+        for(const [version,binding] of slots){
+          if(frame.versions.has(version)!==ordinaryFrame.endpointIds.has(`binding:${binding}`)){invalidTrace=true;return false;}
+        }
+      }
     }
     return true;
   };
   for(const loop of loops){
     if(templates.has(loop.id)||!sourceEnabled.has(loop.id))continue;
-    if(!expand(loop,loop.id,[],new Map()))return invalidTrace?{status:"mismatch" as const}:unsupported;
+    if(!expand(loop,loop.id,[],new Map(),new Map()))return invalidTrace?{status:"mismatch" as const}:unsupported;
   }
   if(ledger&&matchedInvocations.size!==ledger.byRuntime.size)return {status:"mismatch" as const};
   const keyed=(items:readonly ForGroupGeneratedRow[])=>new Map(items.map(row=>[row.generatedElementId,row]));

@@ -267,6 +267,7 @@ pub(super) struct ModuleDemandExecution {
     ordinary_carry_demand_owners: HashSet<ElementId>,
     carry_scopes: HashMap<ElementId, CarryExecutionScope>,
     binding_frame_owner: HashMap<String, ElementId>,
+    frame_sparse_prerequisite_bindings: HashSet<String>,
     carry_scope_receipts: RefCell<Vec<(ElementId, CarryExecutionScope)>>,
     carry_phases_by_access: HashMap<String, ModuleCarryPhase>,
     carry_seed_bindings: HashMap<ElementId, HashSet<String>>,
@@ -280,6 +281,10 @@ pub(super) struct ModuleDemandExecution {
     changed_frame_owners: HashSet<ElementId>,
 }
 
+pub(crate) struct OrdinaryFrameDemand {
+    pub(crate) endpoint_ids: HashSet<String>,
+    inactive_elements: HashSet<ElementId>,
+}
 impl ModuleDemandExecution {
     pub(super) fn new(
         graph: &ConditionalDependencyGraph,
@@ -426,6 +431,26 @@ impl ModuleDemandExecution {
                 }
             }
         }
+        let mut sparse_frame_owners = HashSet::new();
+        for id in &sparse_instance_ids {
+            let mut parent = parent_by_id.get(id);
+            while let Some(owner) = parent {
+                if loop_ids.contains(owner) {
+                    if !sparse_elements.contains(owner) {
+                        sparse_frame_owners.insert(owner.clone());
+                    }
+                    break;
+                }
+                parent = parent_by_id.get(owner);
+            }
+        }
+        let frame_sparse_prerequisite_bindings = graph.frame_bindings_with_sparse_prerequisites(
+            &sparse_elements,
+            &sparse_bindings,
+            &sparse_values,
+            &binding_frame_owner,
+            &sparse_frame_owners,
+        );
         let mut ordinary_binding_roots = Vec::new();
         let mut versions_by_binding = Vec::new();
         if let Some(versions) = binding_versions {
@@ -547,6 +572,7 @@ impl ModuleDemandExecution {
             ordinary_carry_demand_owners,
             carry_scopes: HashMap::new(),
             binding_frame_owner,
+            frame_sparse_prerequisite_bindings,
             carry_scope_receipts: RefCell::new(Vec::new()),
             carry_phases_by_access: scope
                 .carry_phases
@@ -1896,6 +1922,10 @@ impl ModuleDemandExecution {
     pub(super) fn expanded_frame_demand_owners(&self) -> &[ElementId] {
         &self.expanded_frame_demand_owners
     }
+    pub(crate) fn frame_binding_requires_demand(&self, id: &str) -> bool {
+        self.sparse_bindings.contains(id) || self.frame_sparse_prerequisite_bindings.contains(id)
+    }
+
     pub(super) fn frame_demands(&self, owner: &str) -> Option<&HashMap<usize, HashSet<String>>> {
         self.frame_demands.get(owner)
     }
@@ -2011,10 +2041,9 @@ impl ModuleDemandExecution {
         branches: &HashMap<String, String>,
         state: &mut EvaluationState,
         resolver: Option<&dyn ScalarDocumentBindingResolver>,
-        conditions: &HashMap<ElementId, super::scalars::TypedScalarExpression>,
-        source_order_for_element: impl Fn(&str) -> Option<usize>,
-        geometry_element_ids: Option<&HashMap<String, String>>,
-    ) -> Option<HashSet<String>> {
+        selection: impl Fn(&str) -> Option<Option<&'static str>>,
+        actual_frame: (&str, usize),
+    ) -> Option<OrdinaryFrameDemand> {
         let selected_loop = self.generated_query_frames.get(owner);
         if selected_loop.is_none()
             && (self.sparse_elements.contains(owner)
@@ -2024,18 +2053,8 @@ impl ModuleDemandExecution {
         {
             return None;
         }
-        let select = |id: &String, state: &mut EvaluationState| {
-            super::resolve_conditional_group_condition(
-                conditions.get(id)?,
-                resolver?,
-                state,
-                source_order_for_element(id),
-                geometry_element_ids,
-            )
-            .0
-        };
         let mut seeds = Vec::new();
-        let mut selections = HashMap::new();
+        let mut inactive_elements = HashSet::new();
         for id in templates
             .iter()
             .filter(|id| !self.sparse_elements.contains(*id))
@@ -2059,12 +2078,22 @@ impl ModuleDemandExecution {
                 }
                 child = parent;
             }
-            if guards.into_iter().rev().all(|(id, branch)| {
-                *selections
-                    .entry(id)
-                    .or_insert_with_key(|id| select(id, state))
-                    == Some(branch.as_str())
-            }) {
+            let mut active = true;
+            for (guard, branch) in guards.into_iter().rev() {
+                match selection(&guard) {
+                    Some(selected) if selected == Some(branch.as_str()) => {}
+                    Some(_) => {
+                        inactive_elements.insert(id.clone());
+                        active = false;
+                        break;
+                    }
+                    None => {
+                        active = false;
+                        break;
+                    }
+                }
+            }
+            if active {
                 seeds.push(format!("element:{id}"));
             }
         }
@@ -2079,6 +2108,19 @@ impl ModuleDemandExecution {
             }
         }
         let leaves = seeds.iter().cloned().collect();
+        let temporal = self
+            .frame_demands
+            .get(actual_frame.0)
+            .and_then(|frames| frames.get(&actual_frame.1));
+        let finish = |mut endpoint_ids: HashSet<String>, inactive_elements: HashSet<ElementId>| {
+            if let Some(temporal) = temporal {
+                endpoint_ids.extend(temporal.iter().cloned());
+            }
+            OrdinaryFrameDemand {
+                endpoint_ids,
+                inactive_elements,
+            }
+        };
         let mut facts = branches.clone();
         loop {
             let frame = match graph.project_module_demand(
@@ -2093,11 +2135,14 @@ impl ModuleDemandExecution {
                         &state.elements[state.elements_by_id[owner]],
                         message,
                     ));
-                    return Some(HashSet::new());
+                    return Some(OrdinaryFrameDemand {
+                        endpoint_ids: HashSet::new(),
+                        inactive_elements,
+                    });
                 }
             };
             let Some(resolver) = resolver else {
-                return Some(frame.endpoint_ids);
+                return Some(finish(frame.endpoint_ids, inactive_elements));
             };
             let before = facts.len();
             if !frame.pending_controller_ids.is_empty() {
@@ -2127,7 +2172,7 @@ impl ModuleDemandExecution {
                 }
             }
             if facts.len() == before {
-                return Some(frame.endpoint_ids);
+                return Some(finish(frame.endpoint_ids, inactive_elements));
             }
         }
     }
@@ -2135,7 +2180,7 @@ impl ModuleDemandExecution {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn allows_generated(
         &self,
-        ordinary_frame: Option<&HashSet<String>>,
+        ordinary_frame: Option<&OrdinaryFrameDemand>,
         owner: &str,
         runtime_owner: &str,
         template: &str,
@@ -2144,7 +2189,8 @@ impl ModuleDemandExecution {
         rows: &[ForGroupGeneratedRow],
     ) -> bool {
         if let Some(frame) = ordinary_frame {
-            return frame.contains(&format!("element:{template}"));
+            return frame.endpoint_ids.contains(&format!("element:{template}"))
+                || frame.inactive_elements.contains(template);
         }
         // Indexed consumers do not turn ordinary loops into sparse loops.
         if !self.is_sparse_template(owner) {
