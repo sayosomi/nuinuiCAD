@@ -264,6 +264,15 @@ pub(crate) trait ScalarDocumentBindingResolver {
         None
     }
 
+    /// Project a bare drawable at the moment it is selected or captured.
+    /// Only the existing exact frame identity is authoritative; a static or
+    /// already-captured runtime identity remains itself.
+    fn capture_drawable_element_id<'id>(&self, element_id: &'id str) -> std::borrow::Cow<'id, str> {
+        self.current_geometry_element_id(element_id)
+            .map(std::borrow::Cow::Owned)
+            .unwrap_or(std::borrow::Cow::Borrowed(element_id))
+    }
+
     // Only the ordinary declaration resolver owns an iteration-local scalar
     // program. Ordered evaluation keeps its own frame mechanics.
     fn iteration_declaration_resolver<'frame>(
