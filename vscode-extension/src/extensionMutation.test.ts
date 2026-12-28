@@ -11367,6 +11367,26 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
     expect(mounted!.container.querySelector('[data-belonging-range-frame]')).toBeNull();
     await act(async()=>expect(replaceCanvasSelection([rangeRoot.id],rangeRoot.id,true,"requested",
       useCadUiStore.getState().canvasSelectionEligibleElementIds??undefined,authority.elements)).toBe(true));
+    let staleVisibilityChoice:((value:unknown)=>void)|undefined;
+    let staleVisibilityItems:readonly {label:string}[]=[];
+    mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>{
+      staleVisibilityItems=items;return new Promise(resolve=>{staleVisibilityChoice=resolve;});
+    });
+    await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();});
+    await vi.waitFor(()=>expect(staleVisibilityItems.some(item=>item.label==="Outer")).toBe(true));
+    const originalPoints=useCadUiStore.getState().showCanvasPoints;
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(!originalPoints));
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(originalPoints));
+    // Snapshot the ordinary selection after the actual presentation
+    // transitions, then always settle the native chooser before assertions.
+    // The old choice cannot replace that selection with a retired range.
+    const afterVisibility=useCadUiStore.getState().selectedElementIds;
+    await act(async()=>{staleVisibilityChoice!(staleVisibilityItems.find(item=>item.label==="Outer"));await Promise.all([...pending]);});
+    expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(afterVisibility);
+    await vi.waitFor(()=>expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(rangeRoot.id)).toBe(true));
+    await act(async()=>expect(replaceCanvasSelection([rangeRoot.id],rangeRoot.id,true,"requested",
+      useCadUiStore.getState().canvasSelectionEligibleElementIds??undefined,authority.elements)).toBe(true));
     mocks.showQuickPick.mockImplementationOnce(async(items:readonly {label:string}[])=>items.find(item=>item.label==="Outer"));
     await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();await Promise.all([...pending]);});
     await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"range"}));
