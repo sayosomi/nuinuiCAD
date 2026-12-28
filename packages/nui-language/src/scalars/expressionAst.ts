@@ -432,9 +432,21 @@ export const projectAuthoredGuardedScalarAccess = (
       operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
     } };
   }
-  // Keep the public member span separate from the required Record path.
+  // Preserve the selected Record identity while projecting a guarded
+  // nested member. The required prefix is resolved by the ordinary
+  // nominal member resolver; the optional receiver is its final field.
   const guard = node.postfix.at(-1);
   const prefix = node.postfix.slice(0, -1);
+  if (first?.kind === "index" && prefix.length >= 2 && guard?.kind === "member" && guard.optional) {
+    const last = prefix.at(-1)!;
+    const end = last.kind === "index" ? last.range.end : last.nameRange.end;
+    const receiver = projectAuthoredOrdinaryMember({ ...node, span: { start: node.span.start, end }, postfix: prefix });
+    if (receiver) return { role: "member", access: {
+      kind: "optionalMember", span: node.span, receiver,
+      operatorSpan: guard.markerRange, memberSpan: guard.nameRange, member: guard.name
+    } };
+  }
+  // Keep the public member span separate from the required Record path.
   if (prefix.length >= 2 && guard?.kind === "member" && guard.optional &&
       node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan &&
       prefix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> => part.kind === "member" && !part.optional) &&

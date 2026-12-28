@@ -160,6 +160,8 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3155RecordMatchConstructor.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3179SelectedRecordFieldContents.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3187RecordGeometryOperand.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3186OptionalRecordFieldProjection.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3186LazyGuard.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3181NestedRecordScalarBindings.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3156RecordCoalesceMap.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3162OptionalRecordMapSource.integration.test.ts"),

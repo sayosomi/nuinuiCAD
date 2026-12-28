@@ -56,6 +56,7 @@ import {
 import {
   planRecordScalarLowering,
   resolveComputedRecordSelf,
+  resolveComputedRecordSelfGuarded,
   recordScalarBindingIdForPath,
   recordComputedReceiverKeyFor,
   scalarRecordFieldPaths,
@@ -1018,7 +1019,8 @@ export const analyzeTypedDeclarations = ({
           collectionIndexResolutionSpanStarts,
           skipPropertySpanStarts: geometryPropertySpanStarts,
           additionalPropertyResolver: node => (receiver ? resolveComputedRecordSelf(receiver, node, recordAnalysis, recordPlan) : null)
-            ?? additionalRecordPropertyResolver?.({ statementIndex, node }) ?? null
+            ?? additionalRecordPropertyResolver?.({ statementIndex, node }) ?? null,
+          ...(receiver?{additionalOptionalMemberResolver:node=>resolveComputedRecordSelfGuarded(receiver,node,recordAnalysis,recordPlan)}:{})
         });
       }
     : undefined;
