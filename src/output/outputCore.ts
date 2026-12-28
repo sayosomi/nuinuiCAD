@@ -8,6 +8,7 @@ import {
   printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity,
   elementDisplayName, currentOutputNumericInspection, attestOutputGeneratedInspection, type OutputGeneratedPropertyObservation, type DslOutputNumericEvaluationResultTarget
 } from "@nuinuicad/nui-language";
+import { runtimeDrawableAtStage } from "../geometry/runtimeDrawablePublication";
 import { createScalarInspectionCapture, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
 import { forGroupGeneratedElementId, forGroupIterationLabel } from "../geometry/forGroupExpansion";
@@ -1144,10 +1145,21 @@ const evaluateTypedOutputNumeric = (
           published:(row,computed,value)=>{
             if(!selected||selected.row!==row||reference.property!==proof.property||reference.forGroupOccurrencePointKey!==proof.endpoint?.pointKey||
               computed.elementId!==row.generatedElementId||computed.name!==row.elementName||
-              evaluation.effectiveEnabledElementIds?.has(row.generatedElementId)===false||
-              computed.kind!==proof.computedKind)return false;
+              evaluation.effectiveEnabledElementIds?.has(row.generatedElementId)===false)return false;
+            const source=proof.materializedSource;
+            if(source){
+              const publication=source.kind==="geometryValue"
+                ? evaluation.computedGeometryValues?.get(geometryValueOccurrenceKey(source.occurrence)) : undefined;
+              const drawable=source.kind==="drawable"?runtimeDrawableAtStage(evaluation,source.elementId,["final"]):null;
+              if(source.kind==="geometryValue"&&(!publication?.occurrence||publication.occurrence.sourceStatementId!==source.occurrence.sourceStatementId||
+                !Array.isArray(publication.occurrence.instancePath)||publication.occurrence.instancePath.length!==0||publication.occurrence.mappedMemberIndex!==undefined||publication.occurrence.runtimeGeneration!==undefined)||
+                source.kind==="drawable"&&(!drawable||drawable.name!==source.name||evaluation.effectiveEnabledElementIds?.has(source.elementId)===false))return false;
+              const kind=publication?.value?.kind??drawable?.kind;
+              const base=runtimeDrawableAtStage(evaluation,row.generatedElementId,["base"]);
+              if(!kind||!source.allowedKinds.includes(kind)||!base||base.name!==row.elementName||base.kind!==kind||computed.kind!==kind)return false;
+            }else if(computed.kind!==proof.computedKind)return false;
             generatedInspection.observations.set(reference,{node:proof.node,index:proof.index,templateId:proof.template.id,
-              loopId:proof.loop.id,generatedId:row.generatedElementId,ordinal:selected.ordinal,value,property:reference.property,pointKey:proof.endpoint?.pointKey});
+              loopId:proof.loop.id,generatedId:row.generatedElementId,ordinal:selected.ordinal,value,property:reference.property,pointKey:proof.endpoint?.pointKey,...(source?{sourceKey:source.sourceKey,sourceKind:computed.kind}:{})});
             return true;
           }
         };
