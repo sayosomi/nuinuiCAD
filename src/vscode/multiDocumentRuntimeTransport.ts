@@ -1,3 +1,4 @@
+import { containerRevealMembershipAuthorityFor, type ContainerRevealMembershipAuthority } from "./containerRevealProjection";
 import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import { canvasIdentityOwnerCaptionsFor,canvasIdentityOwnerPathsFromCaptions } from "../model/referencePickPresentationPath";
 import { mixedPolarInputInvariantFor, type MixedPolarInputInvariantProof } from "./canvasMixedPolarDrag";
@@ -153,6 +154,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     identityOwnerCaptions?: readonly (readonly [ElementId,readonly SourceLexicalCaption[]])[];
     /** Narrow compiler-verified owner evidence; never includes ModuleRuntimeContext. */
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+    /** Exact ordered logical container association from the current Host graph. */
+    containerRevealMembership?: ContainerRevealMembershipAuthority;
     nestedPublicSnapshotIds?: readonly ElementId[];
     /** Mirror owners with a proven direct caller in this exact root frame. */
     directExternalMirrorNavigationIds?: readonly ElementId[];
@@ -200,6 +203,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   identityOwnerPaths?: ReadonlyMap<ElementId,string>;
   identityOwnerCaptions?: ReadonlyMap<ElementId,readonly SourceLexicalCaption[]>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+  containerRevealMembership?: ContainerRevealMembershipAuthority;
   nestedPublicSnapshotIds?: ReadonlySet<ElementId>;
   directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
 };
@@ -658,6 +662,9 @@ const projectCanvasRuntime = ({
   );
   if (!preparedRustEvaluation.rustEligible) return null;
   const sourceOwnership = sourceOwnershipFor(document, graph, graphRevision);
+  const containerRevealMembership = !evaluationOnly && !unassignedDraft && !provenMissingSegmentEndpoints?.size
+    ? containerRevealMembershipAuthorityFor(document, String(graph.rootDocumentId), graphRevision, graph.rootSource.sourceRevision)
+    : undefined;
   const nestedPublicSnapshotIds = !evaluationOnly && !unassignedDraft && requiresModuleRuntime
     ? (()=>{const proof=createNestedPublicCanvasMemberLookup(document);return document.document.elements.flatMap(element=>
         element.type==="line"&&proof(element.id)?[element.id]:[]);})() : [];
@@ -723,7 +730,8 @@ const projectCanvasRuntime = ({
         ...(!unassignedDraft ? { sourceEditing, mixedPolarInputInvariants } : {}),
         ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
         ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
-        sourceOwnership
+        sourceOwnership,
+        ...(containerRevealMembership ? { containerRevealMembership } : {})
       }
     };
   }
@@ -763,6 +771,7 @@ const projectCanvasRuntime = ({
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
       ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
       sourceOwnership,
+      ...(containerRevealMembership ? { containerRevealMembership } : {}),
       ...(nestedPublicSnapshotIds.length?{nestedPublicSnapshotIds}:{}),
       ...(lockedBezierStartLengthIds.length ? { lockedBezierStartLengthIds } : {}),
       ...(relativePathStationIds.length ? {relativePathStationIds}:{}),
@@ -961,6 +970,9 @@ export const canvasRuntimePresentationFor = (
     ...(snapshot.modulePresentation.nestedPublicSnapshotIds?.length?{nestedPublicSnapshotIds:new Set(snapshot.modulePresentation.nestedPublicSnapshotIds)}:{}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }
-      : {})
+      : {}),
+    ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
+      snapshot.modulePresentation.containerRevealMembership
+      ? { containerRevealMembership: snapshot.modulePresentation.containerRevealMembership } : {})
   };
 };

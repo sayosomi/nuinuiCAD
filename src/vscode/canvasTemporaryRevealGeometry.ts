@@ -13,7 +13,9 @@ import { immutableRevealGeometryBounds, type ImmutableGeometryReveal } from "./c
 export type TemporaryRevealShape = ImmutableGeometryReveal |
   {kind:"text"; text:ComputedText; labelReceipt?:LabelTextReceipt; bounds:CanvasDrawingBounds; displayName?:string} |
   {kind:"image"; image:ComputedImage; asset:HTMLImageElement; bounds:CanvasDrawingBounds; displayName?:string};
-export type TemporaryRevealPresentation = ImmutableGeometryReveal | {kind:"cohort"; shapes:readonly TemporaryRevealShape[]};
+export type TemporaryInstanceRevealFrame={instanceId:string;name:string;bounds:CanvasDrawingBounds};
+export type TemporaryRevealPresentation = ImmutableGeometryReveal | {kind:"cohort"; shapes:readonly TemporaryRevealShape[];
+  instanceFrames?:readonly TemporaryInstanceRevealFrame[]};
 
 export const mergeTemporaryRevealBounds = (
   a:CanvasDrawingBounds|null, b:CanvasDrawingBounds|null
@@ -80,6 +82,8 @@ export const temporaryRevealShapeForPiece = (
 export type ProjectedTemporaryReveal = {
   shapes:readonly TemporaryRevealShape[];
   bounds:CanvasDrawingBounds|null;
+  /** Exact projected bounds of each admitted candidate, for logical frame partitioning. */
+  boundsByTarget:ReadonlyMap<string,CanvasDrawingBounds>;
   /** Entire target's hidden parts must be projected for its omission to be resolved. */
   completeTargetIds:ReadonlySet<string>;
   /** Some parts were unavailable; preserve a partial warning. */
@@ -93,7 +97,9 @@ export const projectTemporaryLayerReveal = (
   const shapes:TemporaryRevealShape[]=[],completeTargetIds=new Set<string>(),incompleteTargetIds=new Set<string>();
   const seenGeometry=new Map<string,TemporaryRevealShape|null>(),seenMirrors=new Map<string,Map<object,TemporaryRevealShape|null>>();
   let bounds:CanvasDrawingBounds|null=null;
+  const boundsByTarget=new Map<string,CanvasDrawingBounds>();
   for(const target of cohort){
+    let targetBounds:CanvasDrawingBounds|null=null;
     let all=target.hidden.length>0;
     for(const piece of target.hidden){
       let mirrorGroups=piece.kind==="mirror"?seenMirrors.get(piece.id):undefined;
@@ -103,12 +109,10 @@ export const projectTemporaryLayerReveal = (
         shape=temporaryRevealShapeForPiece(piece,evaluation,nameFor?.(piece),imageAssetFor);
         if(piece.kind==="drawable")seenGeometry.set(piece.id,shape);
         else mirrorGroups!.set(piece.group,shape);
-        if(shape){
-          shapes.push(shape);
-          bounds=mergeTemporaryRevealBounds(bounds,temporaryRevealShapeBounds(shape));
-        }
+        if(shape)shapes.push(shape);
       }
-      if(!shape)all=false;
+      if(shape)targetBounds=mergeTemporaryRevealBounds(targetBounds,temporaryRevealShapeBounds(shape));
+      else all=false;
     }
     if(target.hidden.length)(all?completeTargetIds:incompleteTargetIds).add(target.id);
     // A mixed container's already drawn pieces contribute to the overall
@@ -121,8 +125,10 @@ export const projectTemporaryLayerReveal = (
       const visibleBounds=shape?temporaryRevealShapeBounds(shape):
         piece.kind==="drawable"&&piece.geometry.kind==="image"&&evaluation.computedGeometry.get(piece.id)===piece.geometry
           ?boundsForPoints(imageWorldCorners(piece.geometry)):null;
-      bounds=mergeTemporaryRevealBounds(bounds,visibleBounds);
+      targetBounds=mergeTemporaryRevealBounds(targetBounds,visibleBounds);
     }
+    if(targetBounds)boundsByTarget.set(target.id,targetBounds);
+    bounds=mergeTemporaryRevealBounds(bounds,targetBounds);
   }
-  return {shapes,bounds,completeTargetIds,incompleteTargetIds};
+  return {shapes,bounds,boundsByTarget,completeTargetIds,incompleteTargetIds};
 };
