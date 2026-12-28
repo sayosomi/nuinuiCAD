@@ -17,11 +17,30 @@ export type ContainerFrameOwner = {
 export type ContainerMembershipFrame = {
   instancePath:readonly string[];
   owner?:ContainerFrameOwner;
+  /** Actual enclosing iteration path of a generated source-only operation. */
+  operationOccurrencePath?:readonly ForGroupGeneratedRow["occurrencePath"][number][];
   members:readonly DrawableSelectionOccurrence<DrawableSourceMember>[];
 };
 export type ContainerMembershipFrames =
   | {status:"ready";declaration:ContainerMembershipDeclaration;frames:readonly ContainerMembershipFrame[]}
   | {status:"invalid";reason:"unavailable"|"wrongContext"|"unresolvedPublicMember"|"missingTemplate"|"missingOccurrenceOrder"|"unprovedOccurrence"};
+
+export const prepareContainerMembershipFrameInventory=(elements:readonly CadElement[],evaluation:EvaluationResult)=>{
+  const byId=new Map(elements.map(element=>[element.id,element]));
+  const prepared=prepareDrawableOccurrenceInventory<ForGroupGeneratedRow>(evaluation);
+  const generatedAncestry=new Map<ForGroupGeneratedRow,ReturnType<typeof runtimeOccurrenceIdsFor>>();
+  const ordinaryAncestry=new Map<ElementId,ReadonlySet<ElementId>>();
+  const generatedAncestors=(template:CadElement,row:ForGroupGeneratedRow)=>{
+    if(!generatedAncestry.has(row))generatedAncestry.set(row,runtimeOccurrenceIdsFor(template,byId,row));
+    return generatedAncestry.get(row)??null;
+  };
+  const ordinaryAncestors=(template:CadElement)=>{
+    if(!ordinaryAncestry.has(template.id))ordinaryAncestry.set(template.id,new Set(runtimeAncestors(byId,template).map(ancestor=>ancestor.id)));
+    return ordinaryAncestry.get(template.id)!;
+  };
+  return {elements,evaluation,byId,prepared,generatedAncestors,ordinaryAncestors};
+};
+export type ContainerMembershipFrameInventory=ReturnType<typeof prepareContainerMembershipFrameInventory>;
 
 const rejected=():ContainerMembershipFrames=>({status:"invalid",reason:"unprovedOccurrence"});
 
@@ -34,12 +53,13 @@ const rejected=():ContainerMembershipFrames=>({status:"invalid",reason:"unproved
  * current Canvas presentation consumers.
  */
 export const resolveContainerMembershipFrames=(
-  selection:ContainerTemplateMembershipSelection,elements:readonly CadElement[],evaluation:EvaluationResult
+  selection:ContainerTemplateMembershipSelection,elements:readonly CadElement[],evaluation:EvaluationResult,
+  inventory=prepareContainerMembershipFrameInventory(elements,evaluation)
 ):ContainerMembershipFrames=>{
   if(selection.status!=="ready")return selection;
-  const byId=new Map(elements.map(element=>[element.id,element]));
+  if(inventory.elements!==elements||inventory.evaluation!==evaluation)return rejected();
+  const {byId,prepared}=inventory;
   if(byId.size!==elements.length)return rejected();
-  const prepared=prepareDrawableOccurrenceInventory<ForGroupGeneratedRow>(evaluation);
   if(prepared.malformedRows)return rejected();
   const {rowsByGeneratedId:byGeneratedId,rowsByTemplate:generatedRowsByTemplate}=prepared;
 
@@ -61,7 +81,7 @@ export const resolveContainerMembershipFrames=(
       if(!rows.length)owners.set(ownerTemplate.id,{templateElementId:ownerTemplate.id,runtimeElementId:ownerTemplate.id});
       for(const {row,ordinal} of rows){
         if(byGeneratedId.get(row.generatedElementId)!==row||byId.has(row.generatedElementId)||
-          !runtimeOccurrenceIdsFor(ownerTemplate,byId,row))return rejected();
+          !inventory.generatedAncestors(ownerTemplate,row))return rejected();
         owners.set(row.generatedElementId,{templateElementId:ownerTemplate.id,runtimeElementId:row.generatedElementId,
           generatedOccurrence:row,ordinal});
       }
@@ -77,13 +97,13 @@ export const resolveContainerMembershipFrames=(
       if(occurrence.generatedOccurrence){
         const row=byGeneratedId.get(occurrence.elementId);
         if(!row||row!==occurrence.generatedOccurrence||byId.has(occurrence.elementId))return rejected();
-        const ancestry=runtimeOccurrenceIdsFor(template,byId,row);
+        const ancestry=inventory.generatedAncestors(template,row);
         if(!ancestry)return rejected();
         actualOwnerId=ownerTemplateId?ancestry.get(ownerTemplateId):undefined;
       }else{
         if(occurrence.elementId!==template.id||byGeneratedId.has(occurrence.elementId))return rejected();
         if(ownerTemplateId!==undefined){
-          if(!runtimeAncestors(byId,template).some(ancestor=>ancestor.id===ownerTemplateId))return rejected();
+          if(!inventory.ordinaryAncestors(template).has(ownerTemplateId))return rejected();
           actualOwnerId=ownerTemplateId;
         }
       }
@@ -108,6 +128,21 @@ export const resolveContainerMembershipFrames=(
           !evaluation.calculationOnlyElementIds?.has(owner.templateElementId))frames.push({instancePath:context.instancePath,owner,members});
       }
     }
+  }
+  if(selection.declaration.kind==="extract"||selection.declaration.kind==="transformCopy"){
+    const operationFrames:ContainerMembershipFrame[]=[];
+    for(const frame of frames){
+      const partitions=new Map<string,{path:readonly ForGroupGeneratedRow["occurrencePath"][number][];members:DrawableSelectionOccurrence<DrawableSourceMember>[]}>();
+      for(const member of frame.members){
+        const path=member.generatedOccurrence?.occurrencePath??[];
+        const key=JSON.stringify(path.map(step=>[step.templateForGroupId,step.iterationIndex]));
+        const previous=partitions.get(key);
+        if(previous)previous.members.push(member);
+        else partitions.set(key,{path,members:[member]});
+      }
+      for(const {path,members} of partitions.values())operationFrames.push({...frame,operationOccurrencePath:path,members});
+    }
+    return{status:"ready",declaration:selection.declaration,frames:operationFrames};
   }
   return{status:"ready",declaration:selection.declaration,frames};
 };

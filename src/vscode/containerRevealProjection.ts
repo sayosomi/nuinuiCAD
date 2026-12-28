@@ -179,7 +179,8 @@ const memberSourceKey = (source: DrawableSourceMember) => [
   source.atom.kind,source.atom.statementId,source.atom.statementIndex,
   source.atom.kind==="publicMember"?source.atom.memberName:null,
   "via" in source ? source.via.map(step=>[step.groupStatementId,step.selectorIndex]) :
-    source.kind==="namespace"?["namespace",source.namespaceStatementId]:["instance",source.instanceStatementId]
+    source.kind==="namespace"?["namespace",source.namespaceStatementId]:
+    source.kind==="operation"?["operation",source.operationStatementId]:["instance",source.instanceStatementId]
 ];
 const sameDeclaration=(left:ContainerMembershipDeclaration,right:ContainerMembershipDeclaration)=>
   left.kind===right.kind&&left.statementId===right.statementId&&left.statementIndex===right.statementIndex&&left.documentId===right.documentId;

@@ -1,5 +1,6 @@
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
+import { createGeneratedMemberCensusLookup } from "./dslGeneratedReferenceSource";
 import type { CompiledDslDocument,DslDocumentData } from "./dslDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import { namespaceDrawableSourceAtoms, type GeometrySetSourceAtom, type GeometrySetSourceMember } from "./geometrySetSelection";
@@ -74,7 +75,10 @@ export type NamespaceDrawableSourceMember = {
 export type InstanceDrawableSourceMember = {
   kind:"instance"; instanceStatementId:string; atom:GeometrySetSourceAtom;
 };
-export type DrawableSourceMember = GeometrySetSourceMember | NamespaceDrawableSourceMember | InstanceDrawableSourceMember;
+export type OperationDrawableSourceMember = {
+  kind:"operation"; operationStatementId:string; atom:GeometrySetSourceAtom;
+};
+export type DrawableSourceMember = GeometrySetSourceMember | NamespaceDrawableSourceMember | InstanceDrawableSourceMember | OperationDrawableSourceMember;
 export type DrawableTemplateMember<S extends DrawableSourceMember> = {
   templateElementId: ElementId;
   source:S;
@@ -294,7 +298,7 @@ export const selectInstanceDeclarationTemplates=(
 });
 
 export type ContainerMembershipDeclaration = {
-  kind:"geometrySet"|"namespace"|"moduleInstance";
+  kind:"geometrySet"|"namespace"|"moduleInstance"|"extract"|"transformCopy";
   documentId?:DocumentId;
   statementId:string;
   statementIndex:number;
@@ -411,13 +415,14 @@ const exactMembershipOwnerFor=(compiled:GeometrySetSelectionDocument,inventory:D
  * created. Saved-source contexts use the existing qualified graph census. */
 export const createContainerDeclarationTemplatesLookup=(compiled:GeometrySetSelectionDocument)=>{
   const inventory=drawableTemplateInventoryFor(compiled);
+  const operationCensuses=new Map<readonly DslStatement[],ReturnType<typeof createGeneratedMemberCensusLookup>>();
   const exactOwner=inventory&&exactMembershipOwnerFor(compiled,inventory);
   const definitionPaths=compiled.moduleRuntimeContext&&compiled.statementMap
     ?createExactModuleDefinitionRuntimePathsLookup({...compiled,statementMap:compiled.statementMap}):undefined;
   return (target:ContainerMembershipDeclaration):ContainerTemplateMembershipSelection=>{
   const source=selectionSourceDocumentFor(compiled,target.documentId);
   if("status" in source)return source;
-  const declaration=exactSourceDeclaration(source,target.kind,target.statementId,target.statementIndex);
+  const declaration=exactSourceDeclaration(source,target.kind==="transformCopy"?"extract":target.kind,target.statementId,target.statementIndex);
   if(!declaration||!source.namespace||!source.statementIds)return{status:"invalid",reason:"unavailable"};
   if(!inventory)return{status:"invalid",reason:"unavailable"};
   if(!exactOwner)return{status:"invalid",reason:"missingTemplate"};
@@ -441,6 +446,22 @@ export const createContainerDeclarationTemplatesLookup=(compiled:GeometrySetSele
       const plan=instanceMembershipSourcePlan(declaration);
       if(!plan)return{status:"invalid",reason:"unavailable"};
       members=plan.members;
+      break;
+    }
+    case "extract": case "transformCopy": {
+      // The parser's generated-part census already proves exact ordinal,
+      // source owner and distinct member identities. No operation head is
+      // ever materialized as a fake drawable or inferred by part spelling.
+      if(declaration.statement.kind!=="extract"||declaration.statement.declaration!==target.kind)return{status:"invalid",reason:"unavailable"};
+      let lookup=operationCensuses.get(source.statements);
+      if(!lookup){lookup=createGeneratedMemberCensusLookup(source.statements,source.statementIds);operationCensuses.set(source.statements,lookup);}
+      const census=lookup(declaration.statementIndex);
+      if(!census||census.id!==declaration.statementId)return{status:"invalid",reason:"unavailable"};
+      members=declaration.statement.parts.map((_,ordinal)=>{
+        const member=census.members.get(ordinal)!;
+        return {kind:"operation" as const,operationStatementId:declaration.statementId,
+          atom:{kind:"drawable" as const,statementId:member.id,statementIndex:member.index}};
+      });
       break;
     }
   }
@@ -593,4 +614,5 @@ export const selectContainerMembershipOccurrences=(
   selection:DrawableTemplateSelection<DrawableSourceMember>,inventory:DrawableOccurrenceInventory
 )=>selectDrawableOccurrences(selection,inventory,source=>"via" in source?JSON.stringify(source.via):
   source.kind==="namespace"?JSON.stringify(["namespace",source.namespaceStatementId]):
+  source.kind==="operation"?JSON.stringify(["operation",source.operationStatementId]):
     JSON.stringify(["instance",source.instanceStatementId]));

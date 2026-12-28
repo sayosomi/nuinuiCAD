@@ -21,6 +21,9 @@ export const projectLogicalContainerReveal=({
   imageAssetFor?:(image:ComputedImage)=>HTMLImageElement|undefined;
 })=>{
   const {declaration}=membership;
+  // Operation scopes are Canvas membership subjects; Source Reveal continues
+  // to use its existing dedicated generated-part navigation route.
+  if(declaration.kind==="extract"||declaration.kind==="transformCopy")return null;
   const byId=new Map(input.elements.map(element=>[element.id,element]));
   const candidates=new Set(membership.frames.flatMap(frame=>frame.members.map(member=>member.elementId)));
   const exactMirrorIds=new Set([...candidates].filter(id=>byId.get(id)?.type==="symmetricCopyLine"));
