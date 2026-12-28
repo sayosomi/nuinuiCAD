@@ -594,6 +594,28 @@ export type ModuleOptionalMemberReference = {
   resolution: ModuleGeometryPropertyReference["resolution"];
 };
 
+/** The text consumer can share the existing scalar Record projection when
+ * the analyzed receipt proves an authored, direct optional numeric field.
+ * Do not admit nested/collection/member-geometry chains via this lane. */
+export const directOptionalRecordTextExpression = (expression: ModuleScalarExpressionSemantic): boolean => {
+  const members = expression.optionalMembers;
+  return !!members?.length && members.every(member => {
+    const target = member.target;
+    const receiver = member.receiverType;
+    if (member.resolution !== "resolved" || !member.authoredOperator || member.memberType?.kind !== "number" ||
+        receiver?.kind !== "optional" || receiver.valueType.kind !== "record" ||
+        target?.kind !== "recordField" || target.type?.kind !== "number" || target.valueType.kind !== "number" ||
+        target.property !== undefined || target.collectionIndex !== undefined || target.collectionFieldPath !== undefined ||
+        (target.record.kind !== "recordValue" && target.record.kind !== "recordParameter") ||
+        target.record.sourceLocalMatchBinderId !== undefined ||
+        receiver.valueType.identity !== target.record.typeIdentity ||
+        target.field.recordStatementId !== target.record.typeIdentity) return false;
+    const path = target.fieldPath ?? [target.field];
+    return path.length === 1 && path[0]?.recordStatementId === target.field.recordStatementId &&
+      path[0]?.fieldIndex === target.field.fieldIndex;
+  });
+};
+
 export type ModuleRecordConstructorFieldSemantic = RecordConstructorFieldSemantic & {
   expression: ModuleScalarExpressionSemantic | null;
   /** Generalized immutable field initializer. `expression` above is retained

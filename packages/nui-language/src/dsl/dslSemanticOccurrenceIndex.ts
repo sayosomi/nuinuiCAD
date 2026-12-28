@@ -66,7 +66,7 @@ import type {
   RecordDefinitionSemantic,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
-import { isInlineGeometryOperand } from "./moduleSemanticTypes";
+import { directOptionalRecordTextExpression, isInlineGeometryOperand } from "./moduleSemanticTypes";
 import type {
   ModuleRecordReferenceSemantic,
   ModuleRecordFieldValueExpressionSemantic,
@@ -2372,9 +2372,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === undefined) continue;
     for (const site of sites) {
-      if (!site.publicReferenceName) continue;
-      addSpecialScalarOccurrences(statementIndex, site.expression);
-      for (const reference of site.expression.references) addRootScalarReference(statementIndex, reference);
+      if (directOptionalRecordTextExpression(site.expression)) {
+        // Same analyzed Record receiver/nominal field as other scalar sites.
+        // Text syntax is not a separate Source identity or rename target.
+        addRecordMapScalarExpression(statementIndex, site.expression);
+      } else if (site.publicReferenceName) {
+        addSpecialScalarOccurrences(statementIndex, site.expression);
+        for (const reference of site.expression.references) addRootScalarReference(statementIndex, reference);
+      }
     }
   }
   // Pure geometry construction inputs are semantic reference occurrences too.
