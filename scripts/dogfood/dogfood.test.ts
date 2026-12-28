@@ -304,6 +304,7 @@ const makeBuildContext = (): BuildContext => {
   writeText(join(extensionPath, "language-configuration.json"), "{}\n");
   writeText(join(extensionPath, "syntaxes", "nui.tmLanguage.json"), "{\"scopeName\":\"source.nui\"}\n");
   writeText(join(extensionPath, "media", "spline.svg"), "<svg/>\n");
+  writeText(join(extensionPath, "media", "print-calibration-A4.nui"), fs.readFileSync(resolve("vscode-extension/media/print-calibration-A4.nui"), "utf8"));
   writeText(join(extensionPath, "media", "nested", "extra.svg"), "<svg/>\n");
   writeText(join(extensionPath, "dist", "extension.js"), "extension runtime\n");
   writeText(join(extensionPath, "dist", "webview.js"), "webview runtime\n");
@@ -679,7 +680,7 @@ describe("dogfood snapshot identity and paths", () => {
 });
 
 describe("dogfood build and immutable publication", () => {
-  it("copies only allowlisted runtime resources and records deterministic content hashes", () => {
+  it("copies only allowlisted runtime resources and records deterministic content hashes", async () => {
     const context = makeBuildContext();
     const metadata = buildSelectedSnapshot(context);
     const snapshotPath = snapshotPathFor(context, metadata.identity);
@@ -697,6 +698,12 @@ describe("dogfood build and immutable publication", () => {
     expect(relativeFiles.sort()).toEqual([...Object.keys(metadata.files), "snapshot.json"].sort());
     expect(Object.keys(metadata.files)).toContain("extension/package.nls.ja.json");
     expect(Object.keys(metadata.files)).toContain("extension/media/nested/extra.svg");
+    const calibrationPath = "extension/media/print-calibration-A4.nui";
+    const packagedCalibration = fs.readFileSync(join(snapshotPath, calibrationPath));
+    expect(packagedCalibration).toEqual(fs.readFileSync(resolve("vscode-extension/media/print-calibration-A4.nui")));
+    expect(metadata.files[calibrationPath]).toBe(createHash("sha256").update(packagedCalibration).digest("hex"));
+    const {readBundledPrintCalibrationSource}=await import("../../vscode-extension/src/printCalibrationSource");
+    expect(await readBundledPrintCalibrationSource(join(snapshotPath,"extension"))).toBe(packagedCalibration.toString("utf8"));
     expect(Object.keys(metadata.files)).toContain("extension/syntaxes/nui.tmLanguage.json");
     expect(relativeFiles).not.toContain("extension/snippets/nui.json");
     expect(relativeFiles).not.toContain("extension/src/extension.ts");
@@ -710,6 +717,24 @@ describe("dogfood build and immutable publication", () => {
       .digest("hex");
     expect(metadata.files["extension/dist/extension.js"]).toBe(extensionHash);
     expect(validateSnapshot(snapshotPath, { platform: process.platform, architecture: process.arch })).toEqual(metadata);
+  });
+
+  it("requires the calibration Source for a new snapshot, but validates older manifests", () => {
+    const context = makeBuildContext();
+    const metadata = buildSelectedSnapshot(context);
+    const snapshotPath = snapshotPathFor(context, metadata.identity);
+    const calibrationPath = "extension/media/print-calibration-A4.nui";
+    // A previously published snapshot without this resource remains valid.
+    const oldFiles = {...metadata.files};
+    delete oldFiles[calibrationPath];
+    fs.rmSync(join(snapshotPath, calibrationPath));
+    fs.writeFileSync(join(snapshotPath, "snapshot.json"), JSON.stringify({...metadata, files:oldFiles}), "utf8");
+    expect(validateSnapshot(snapshotPath, { platform: process.platform, architecture: process.arch })).toMatchObject({files:oldFiles});
+
+    const missing = makeBuildContext();
+    fs.rmSync(join(missing.repositoryPath, "vscode-extension", "media", "print-calibration-A4.nui"));
+    expect(() => buildSelectedSnapshot(missing)).toThrow("Missing required extension runtime file media/print-calibration-A4.nui");
+    expect(fs.existsSync(join(missing.dogfoodRoot, "current.json"))).toBe(false);
   });
 
   it("rejects a missing required language configuration before publishing a snapshot", () => {

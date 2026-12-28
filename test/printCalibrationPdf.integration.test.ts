@@ -7,6 +7,9 @@ import { evaluateElementsReference } from "../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { buildOutputPlan } from "../src/output/outputCore";
+import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { evaluatePrintCalibrationPlan } from "../vscode-extension/src/printCalibrationSheet";
+import { readBundledPrintCalibrationSource } from "../vscode-extension/src/printCalibrationSource";
 import { parsePdf, type PdfOp } from "./pdfArtifactInspector";
 
 const PT=72/25.4;
@@ -146,14 +149,27 @@ describe("#1786 actual PDF calibration encoder",()=>{
     }finally{rust.dispose();rmSync(dir,{recursive:true,force:true});}
   });
 
-  it("uses the native licensed local label font for measurement instructions when available",async()=>{
+  const calibrationPayload = async (rust: RustEvaluationProcess) => {
+    const source = await readBundledPrintCalibrationSource(join(process.cwd(), "vscode-extension"));
+    let requests = 0;
+    const payload = await evaluatePrintCalibrationPlan(source, async input => {
+      requests++;
+      return await rust.request(input) as EvaluationPayload;
+    });
+    expect(requests).toBe(1);
+    return payload;
+  };
+
+  it("#3297 uses the native licensed local label font for the bundled calibration pattern",async()=>{
     const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
     if(typeof binary!=="string"||!isAbsolute(binary))throw Error("Missing immutable Rust stdio binary");
-    const rust=new RustEvaluationProcess(binary,{localLabelPresentation:true}),dir=mkdtempSync(join(tmpdir(),"nui-1786-sheet-native-"));
+    const rust=new RustEvaluationProcess(binary,{localLabelPresentation:true}),dir=mkdtempSync(join(tmpdir(),"nui-3297-sheet-native-"));
     const path=join(dir,"sheet.pdf");
     try{
       try{
-        expect(await rust.exportOutput({path,payload:{kind:"printCalibrationSheet"}})).toEqual({exported:true});
+        const payload=await calibrationPayload(rust);
+        expect(payload.labelFont).toBeDefined();
+        expect(await rust.exportOutput({path,payload})).toEqual({exported:true});
       }catch(error){
         expect(String(error)).toContain("No installed, licensed Japanese fixed-cell label font is available");
         expect(existsSync(path)).toBe(false);
@@ -164,32 +180,98 @@ describe("#1786 actual PDF calibration encoder",()=>{
       expect([...pdf.objects.values()].some(object=>object.includes("/FontFile2")||object.includes("/FontFile3"))).toBe(true);
       expect(pdf.pages[0]!.ops.filter(op=>op.op==="BT")).toHaveLength(4);
       expect(pdf.pages[0]!.ops.filter(op=>op.op==="ET")).toHaveLength(4);
-      expect(pdf.pages[0]!.ops.filter(op=>op.op==="Tj").length).toBeGreaterThanOrEqual(4);
+      expect(pdf.pages[0]!.ops.filter(op=>op.op==="Tj")).toHaveLength(4);
     }finally{rust.dispose();rmSync(dir,{recursive:true,force:true});}
-  });
+  },30_000);
 
-  it("generates a fresh uncorrected A4 180 mm measurement square and four readable instructions",async()=>{
+  it("#3297 exports the bundled Source through the normal uncorrected A4 PDF plan with four independently measured squares",async()=>{
     const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
     if(typeof binary!=="string"||!isAbsolute(binary))throw Error("Missing immutable Rust stdio binary");
-    const rust=new RustEvaluationProcess(binary),dir=mkdtempSync(join(tmpdir(),"nui-1786-sheet-"));
+    const rust=new RustEvaluationProcess(binary),dir=mkdtempSync(join(tmpdir(),"nui-3297-sheet-"));
     try{
-      const path=join(dir,"sheet.pdf"),payload={kind:"printCalibrationSheet"};
+      const path=join(dir,"sheet.pdf");
+      const payload=await calibrationPayload(rust);
+      expect(payload.pages).toHaveLength(1);
+      expect(payload.paper).toEqual({widthMm:210,heightMm:297});
+      expect(payload.overlapMm).toBe(10);
+      expect(payload.pages[0]!.origin).toEqual({x:-10,y:-10});
+      expect(payload.drawables.filter(d=>d.kind==="text").map(d=>d.text)).toEqual(
+        ["180 x 180 mm","150 x 150 mm","100 x 100 mm","50 x 50 mm"]);
+      expect(payload.drawables.filter(d=>d.kind==="polyline")).toHaveLength(4);
       expect(await rust.exportOutput({path,payload})).toEqual({exported:true});
+      // The old bespoke encoder is no longer a supported output request.
+      const obsolete=join(dir,"obsolete.pdf");
+      await expect(rust.exportOutput({path:obsolete,payload:{kind:"printCalibrationSheet"}}))
+        .rejects.toThrow("Unsupported output payload kind: printCalibrationSheet");
+      expect(existsSync(obsolete)).toBe(false);
       const pdf=parsePdf(readFileSync(path));
       expect(pdf.pages).toHaveLength(1);
       expect(pdf.pages[0]!.box).toEqual([0,0,595.276,841.89]);
-      const observed=observe(pdf.pages[0]!.ops);
+      const ops=pdf.pages[0]!.ops;
+      expect(ops.filter(op=>op.op==="cm")).toEqual([]); // no compensation matrix
+      const observed=observe(ops);
+      expect(observed.paths.filter(path=>path.op==="c")).toEqual([]);
       const lines=observed.paths.filter(path=>["m","l"].includes(path.op));
-      expect(lines).toHaveLength(8);
-      for(let i=0;i<8;i+=2){
-        const [a]=lines[i]!.points,[b]=lines[i+1]!.points;
-        expect(Math.hypot(b![0]!-a![0]!,b![1]!-a![1]!)/PT).toBeCloseTo(180,3);
-        expect(i%4===0?a![1]:a![0]).toBe(i%4===0?b![1]:b![0]);
+      expect(lines).toHaveLength(28);
+      const squares=[180,150,100,50];
+      for(const [index,side] of squares.entries()){
+        const corners=lines.slice(index*5,index*5+5).map(path=>path.points[0]!);
+        expect(lines[index*5]!.op).toBe("m");
+        expect(lines.slice(index*5+1,index*5+5).map(line=>line.op)).toEqual(["l","l","l","l"]);
+        expect(corners[0]).toEqual(corners.at(-1));
+        const minimum=105-side/2,maximum=105+side/2;
+        for(const [i,corner] of corners.slice(0,4).entries()){
+          const next=corners[i+1]!;
+          expect(Math.hypot(next[0]!-corner[0]!,next[1]!-corner[1]!)/PT).toBeCloseTo(side,3);
+          expect(i%2===0?corner[1]:corner[0]).toBe(i%2===0?next[1]:next[0]);
+        }
+        for(const dim of [0,1]) {
+          expect(Math.min(...corners.map(c=>c[dim]!))/PT).toBeCloseTo(minimum,3);
+          expect(Math.max(...corners.map(c=>c[dim]!))/PT).toBeCloseTo(maximum,3);
+        }
       }
-      expect(pdf.pages[0]!.ops.filter(op=>op.op==="TJ")).toHaveLength(4);
-      const forbidden=join(dir,"compensated-sheet.pdf");
-      await expect(rust.exportOutput({path:forbidden,payload,pdfCalibration:{x:1.01,y:0.99}})).rejects.toThrow(/must not be compensated/);
-      expect(existsSync(forbidden)).toBe(false);
+      // The four guides surround all squares. Verify both exact center lines
+      // and positive stroke clearance, rather than merely relying on layout.
+      const guides=lines.slice(20);
+      const outerCorners=lines.slice(0,5).map(line=>line.points[0]!);
+      const widths=ops.filter(op=>op.op==="w").map(op=>Number(op.args[0]));
+      const expectedGuides=[[10,0,10,297],[200,0,200,297],[0,10,210,10],[0,287,210,287]];
+      expectedGuides.forEach((guide,index)=>{
+        const endpoints=[...guides[index*2]!.points[0]!,...guides[index*2+1]!.points[0]!];
+        endpoints.forEach((value,i)=>expect(value/PT).toBeCloseTo(guide[i]!,3));
+        const axis=guide[0]===guide[2]?0:1;
+        const center=endpoints[axis]!;
+        const bounds=outerCorners.map(point=>point[axis]!);
+        const gap=Math.min(Math.abs(center-Math.min(...bounds)),Math.abs(center-Math.max(...bounds)));
+        expect(gap/PT).toBeGreaterThan(4.99);
+        expect((gap-(widths[0]!+widths[widths.length-4+index]!)/2)/PT).toBeGreaterThan(4.7);
+      });
+      // Recover actual fallback text from the PDF's TJ hex strings (not just
+      // a payload string) and place each label clear of adjacent square lines.
+      const labels=ops.filter(op=>op.op==="TJ").map(op=>{
+        const chunks=op.args[0] as Array<number|string>;
+        return chunks.filter((v):v is string=>typeof v==="string").map(v=>{
+          const bytes=Buffer.from(v.slice(1,-1),"hex").swap16();
+          return bytes.toString("utf16le");
+        }).join("");
+      });
+      expect(labels).toEqual(squares.map(side=>`${side} x ${side} mm`));
+      expect(observed.text).toHaveLength(4);
+      const expectedBaselines=[187,172,147,101];
+      observed.text.forEach((matrix,i)=>{
+        expect(matrix[4]/PT).toBeCloseTo(i===3?92.5:90,3);
+        expect(matrix[5]/PT).toBeCloseTo(expectedBaselines[i]!,3);
+      });
+      // 5mm label text fits the gap above its baseline and stays within its
+      // assigned outer/inner frame. The 50mm text stays inside the last square.
+      const topEdges=[195,180,155,130];
+      const innerTopEdges=[180,155,130,80];
+      observed.text.forEach((matrix,i)=>{
+        const baseline=matrix[5]/PT;
+        expect(baseline).toBeGreaterThan(innerTopEdges[i]!);
+        expect(baseline+5).toBeLessThan(topEdges[i]!);
+      });
     }finally{rust.dispose();rmSync(dir,{recursive:true,force:true});}
-  });
+  },30_000);
+
 });

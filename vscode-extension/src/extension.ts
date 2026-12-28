@@ -1,4 +1,5 @@
 import { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
+import { readBundledPrintCalibrationSource } from "./printCalibrationSource";
 import { createCanvasCustomEditorLifecycle, revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
 import {isDirectGeneratedOccurrenceReveal,resolveGeneratedOccurrenceReveal,type GeneratedOccurrenceRevealReceipt} from "../../src/vscode/generatedOccurrenceReveal";
@@ -1751,6 +1752,7 @@ export const activate = (
     revalidateGraphAuthority: revalidateOutputPreviewGraphAuthority,
     exportValidity: outputPreviewExportValidity,
     printCalibrationProfiles: createPrintCalibrationProfiles(context.globalState),
+    readPrintCalibrationSource: () => readBundledPrintCalibrationSource(context.extensionPath),
     sameDocument,
     isOpenDocument,
     visibleEditorFor,
