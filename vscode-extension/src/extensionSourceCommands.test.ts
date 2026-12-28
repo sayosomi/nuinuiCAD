@@ -6230,13 +6230,19 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
   }
 });
 
-it.each(["root","namespace","module-example","multiple","external","stale-selection","forged-source","forged-module-path","stale-menu","stale-graph","source-change","saved-change","cancelled","graph-runtime","retry-menu-lag"] as const)("#3042 registered Canvas to-const conversion: %s",withRegisteredHostProof(async scenario=>{
+it.each(["root","namespace","module-example","multiple","external","stale-selection","forged-source","forged-module-path","stale-menu","stale-graph","source-change","saved-change","cancelled","graph-runtime","retry-menu-lag","generated-conditional-demand"] as const)("#3042 registered Canvas to-const conversion: %s",withRegisteredHostProof(async scenario=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3042-canvas-"));
   const path=join(folder,"pattern.nui");
   const root="nui 1\npoint Other = coordinate(x: 20, y: 30)\n";
   const source=root+(scenario==="namespace"?"namespace Draft {\n point Corner = coordinate(x: 3, y: 4)\n}\n":
     (scenario==="module-example"||scenario==="forged-module-path")?"module Piece(){\n point Corner = coordinate(x: 3, y: 4)\n}\nexample {\n instance A = Piece()\n instance B = Piece()\n}\n":
     scenario==="external"?'import "./lib.nui" as lib\ninstance A = lib::Piece()\n':(scenario==="stale-graph"||scenario==="saved-change"||scenario==="graph-runtime")?'import "./lib.nui" as lib\npoint Corner=coordinate(x:3,y:4)\ninstance A=lib::Piece()\n':
+    scenario==="generated-conditional-demand"?[
+      "point Corner = coordinate(x: 3, y: 4)",
+      "module M(I:number){","point Guide=coordinate(x:I,y:0)","point Poison=coordinate(x:1/0,y:0)","export {Guide,Poison}","}",
+      "for k in range(min:0,max:2,step:1){","const instance A=M(I:k+10)","const N:number=A.Guide#x","const instance B=M(I:N+10)","point P=coordinate(x:k,y:0)",
+      "if(P#x>1){","point Force=from(source:B.Guide)","} else {","point Other=coordinate(x:k,y:-1)","}","}",""
+    ].join("\n"):
     "point Corner = coordinate(x: 3, y: 4)\n");
   const document=documentFor(path,"file://"+path,source);
   document.languageId="nui";
@@ -6248,6 +6254,8 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
   if(typeof binary!=="string")throw Error("Missing native binary");
   const process=new RustEvaluationProcess(binary,{localLabelPresentation:true,scheduleReceipt:needsNativeScheduleReceipt});
+  const generatedWireSpy=scenario==="generated-conditional-demand"?vi.spyOn(process,"requestWithWireReceipt"):undefined;
+  const generatedProofSpy=scenario==="generated-conditional-demand"?vi.spyOn(process,"request"):undefined;
   let context:ReturnType<typeof setup>|undefined;
   try{
     mocks.actualNativeRustProcess=process;
@@ -6307,7 +6315,7 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
     if(scenario==="stale-graph")selectionSnapshot.compiledDocumentRevision=publication.graph.revision-1;
     await handle({type:"canvasObservationPublication",snapshot:selectionSnapshot});
     const admitted=scenario!=="multiple"&&scenario!=="external";
-    const positive=scenario==="root"||scenario==="namespace"||scenario==="module-example"||scenario==="graph-runtime"||scenario==="retry-menu-lag";
+    const positive=scenario==="root"||scenario==="namespace"||scenario==="module-example"||scenario==="graph-runtime"||scenario==="retry-menu-lag"||scenario==="generated-conditional-demand";
     await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasHasGeometryConstConversionTarget")).toBe(admitted));
     if(positive)editor.edit.mockImplementationOnce(async(apply:(builder:TestEditor["editBuilder"])=>void)=>{
       apply(editor.editBuilder);
@@ -6356,7 +6364,7 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
       // captured Canvas, not the retained Source caret, owns the operation.
       mocks.activeTabInput=new mocks.TabInputText(document.uri);mocks.activeTextEditor=editor;
     }
-    if(scenario==="root"||scenario==="source-change"||scenario==="stale-graph"||scenario==="stale-selection"||scenario==="saved-change"||scenario==="cancelled"||scenario==="graph-runtime")
+    if(scenario==="root"||scenario==="source-change"||scenario==="stale-graph"||scenario==="stale-selection"||scenario==="saved-change"||scenario==="cancelled"||scenario==="graph-runtime"||scenario==="generated-conditional-demand")
       await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!();
     else await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!(menu);
     if(positive){
@@ -6367,6 +6375,19 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
       expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
       expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(expect.any(Object),"const Corner: point");
       expect(document.getText()).toBe(source.replace("point Corner","const Corner: point"));
+      if(generatedProofSpy){
+        const payloads=await Promise.all(generatedProofSpy.mock.results.filter(row=>row.type==="return").map(row=>row.value));
+        const wires=await Promise.all(generatedWireSpy!.mock.results.filter(row=>row.type==="return").map(row=>row.value));
+        const branchReceipts=[...payloads,...wires.map(row=>row.payload)].map(row=>row as EvaluationPayload).filter(payload=>payload.conditionEvaluationTraces?.length===3);
+        expect(branchReceipts.length).toBeGreaterThan(0);
+        for(const payload of branchReceipts){
+          expect(payload.errors).toEqual([]);
+          expect(payload.computedGeometry.filter(row=>row.name?.endsWith("Force"))).toEqual([expect.objectContaining({kind:"point",x:22})]);
+          expect(payload.computedGeometry.filter(row=>row.name?.endsWith("Guide")).map(row=>row.kind==="point"&&row.x)).toEqual([12,22]);
+          expect(payload.computedGeometry.filter(row=>row.name?.endsWith("] Other"))).toHaveLength(2);
+          expect(payload.computedGeometry.filter(row=>row.name?.endsWith("Poison"))).toEqual([]);
+        }
+      }
       expect(editor.selection.active).toEqual(caret);
       await vi.waitFor(()=>expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({status:"current",documentVersion:document.version}));
       if(scenario==="root"){
@@ -6387,7 +6408,7 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
       expect(editor.edit).not.toHaveBeenCalled();
       expect(document.getText()).toBe(scenario==="source-change"?source+"// edited during evaluation\n":source);
     }
-    requestSpy?.mockRestore();progressSpy?.mockRestore();
+    requestSpy?.mockRestore();progressSpy?.mockRestore();generatedProofSpy?.mockRestore();generatedWireSpy?.mockRestore();
   }finally{
     process.dispose();mocks.actualNativeRustProcess=undefined;
     for(const subscription of context?.subscriptions??[])subscription.dispose();
