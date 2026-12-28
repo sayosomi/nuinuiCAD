@@ -5094,14 +5094,20 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .iter()
         .filter_map(element_id)
         .collect::<Vec<_>>();
+    let mut selected_geometry_preparations = module_demand_execution
+        .as_ref()
+        .zip(conditional_dependency_graph.as_ref())
+        .map(|(demand, graph)| demand.selected_geometry_preparations(graph))
+        .unwrap_or_default();
     let mut dependency_rank_by_endpoint_id = conditional_dependency_graph
         .as_ref()
         .map(|graph| {
             graph
-                .project(
+                .project_with_selected_preparations(
                     &graph_element_ids,
                     evaluation_limit_index,
                     &conditional_branch_selections,
+                    &selected_geometry_preparations,
                 )
                 .dependency_order
                 .into_iter()
@@ -5466,10 +5472,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     {
         if let Some(graph) = conditional_dependency_graph.as_ref() {
             let rank = graph
-                .project(
+                .project_with_selected_preparations(
                     &graph_element_ids,
                     evaluation_limit_index,
                     &conditional_branch_selections,
+                    &selected_geometry_preparations,
                 )
                 .evaluation_order
                 .iter()
@@ -5632,6 +5639,63 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &conditional_branch_selections,
                 ) {
                     Ok(true) => {
+                        let preparations = demand.selected_geometry_preparations(graph);
+                        if preparations != selected_geometry_preparations {
+                            // A frame can resolve a carry/index after the initial
+                            // graph schedule. Re-rank only its selected eager
+                            // preparation closure, before replaying that owner.
+                            selected_geometry_preparations = preparations;
+                            let projected = graph.project_with_selected_preparations(
+                                &graph_element_ids,
+                                evaluation_limit_index,
+                                &conditional_branch_selections,
+                                &selected_geometry_preparations,
+                            );
+                            state.errors.extend(projected.cycles);
+                            dependency_rank_by_endpoint_id = projected
+                                .dependency_order
+                                .into_iter()
+                                .enumerate()
+                                .map(|(rank, id)| (id, rank))
+                                .collect();
+                            binding_execution_positions = project_binding_execution_positions(
+                                &dependency_rank_by_endpoint_id,
+                                &conditional_branch_selections,
+                            );
+                            binding_prerequisites_by_id = project_binding_prerequisites(
+                                &conditional_branch_selections,
+                                &binding_execution_positions,
+                            );
+                            geometry_value_execution_positions = geometry_value_program
+                                .iter()
+                                .map(|entry| {
+                                    dependency_rank_by_endpoint_id
+                                        .get(&geometry_value_endpoint_id(&entry.occurrence))
+                                        .copied()
+                                        .map(|rank| rank as f64)
+                                        .unwrap_or(entry.execution_position)
+                                })
+                                .collect();
+                            if !linear_mutation_ordering_active && !has_geometry_property_timeline {
+                                let rank = projected
+                                    .evaluation_order
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(rank, id)| {
+                                        element_index_by_id.get(id).map(|index| (*index, rank))
+                                    })
+                                    .collect::<HashMap<usize, usize>>();
+                                pending_indices.sort_by_key(|index| {
+                                    (
+                                        rank.get(index).copied().unwrap_or(usize::MAX),
+                                        original_pending_order
+                                            .get(index)
+                                            .copied()
+                                            .unwrap_or(usize::MAX),
+                                    )
+                                });
+                            }
+                        }
                         if let Some(resolver) = scalar_mutation_resolver.as_mut() {
                             resolver.set_module_demand(
                                 demand.sparse_binding_ids(),
@@ -6129,10 +6193,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 }
             }
             if changed {
-                let projected = graph.project(
+                let projected = graph.project_with_selected_preparations(
                     &graph_element_ids,
                     evaluation_limit_index,
                     &conditional_branch_selections,
+                    &selected_geometry_preparations,
                 );
                 state.errors.extend(projected.cycles);
                 dependency_rank_by_endpoint_id = projected
