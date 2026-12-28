@@ -7,7 +7,7 @@ import { rootStageSlotForPick } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
-  pureConstructionDraftSourceAt, pureConstructionPickTargetRequiresReceipt,
+  sewingPickSpellings, pureConstructionDraftSourceAt, pureConstructionPickTargetRequiresReceipt,
   queryDslReferencePickTarget,
   concreteEdgeOperandOrdinalAtPickTarget,
   occupiedModuleStagePointSlotForTarget,
@@ -35,6 +35,7 @@ import {
 } from "./referencePickProtocol";
 
 export type VscodeReferencePickSourceEditPlan = {
+  sewingChoices?: readonly string[];
   range: { from: number; to: number };
   replacement: string;
   caretNormalizedOffset: number;
@@ -359,6 +360,18 @@ export const planVscodeReferencePickSourceEdit = ({
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
   if ((completedStagePointSlotForTarget(compiled,target)||completedModuleArgumentSourceAt(compiled,target)||
       occupiedConstructionPickSource(compiled,target)?.slotKind==="stageHeader"||pureConstructionPickTargetRequiresReceipt(compiled,target)) && !requiresGraphDraftValidation) return null;
+  if (target.sewing) {
+    if (!requiresGraphDraftValidation || !target.sewing.geometry || references.length !== 1 || numericProperty ||
+        occurrences || !isCanonicalReferencePickReference(references[0])) return null;
+    const key = referencePickAuthoredReferenceKey(references[0]);
+    const allowed = allowedCandidateReferences.find(item=>referencePickAuthoredReferenceKey(item)===key);
+    if (!allowed) return null;
+    const text = referencePickAuthoredText(allowed, undefined, compiled.stagedRootScalarReferenceRoles);
+    const choices = sewingPickSpellings(compiled, target)(text);
+    if (!choices.length) return null;
+    return { range:target.range, replacement:choices[0], caretNormalizedOffset:target.range.from+choices[0].length,
+      preserveWhitespace:true, ...(choices.length>1 ? {sewingChoices:choices} : {}) };
+  }
   if (targetProof.oldText === "<?>" && (!compiled.unassignedReferenceDraft ||
       !compiled.diagnostics.some(item => item.code === "unassigned-geometry-reference" &&
         item.physicalSpan?.sourceRevision === source.sourceRevision &&
