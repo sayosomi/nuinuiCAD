@@ -1,4 +1,4 @@
-import {generatedOrdinalRows} from "./generatedOrdinalRows";
+import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal,PublishedGeneratedModuleOwners,ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
 import { createGeneratedReadAvailability } from "./generatedReadAvailability";
 import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
@@ -406,10 +406,12 @@ export const evaluateElements = (
   // Demand expansion can re-enter an enclosing loop even when its child
   // template is ordinary. A replay must not shift flattened row ordinals.
   const publishedRowIds = moduleDemand && new Set<ElementId>();
+  const publishedModuleOwners = new PublishedGeneratedModuleOwners();
   const publishGeneratedRow = (row: (typeof forGroupGeneratedRows)[number]) => {
     if (publishedRowIds?.has(row.generatedElementId)) return;
     publishedRowIds?.add(row.generatedElementId);
     forGroupGeneratedRows.push(row);
+    publishedModuleOwners.publish(row);
   };
   const moduleParameterOccurrences = new Map<string, ElementId>();
   const parameterRequestsByInstance = new Map<ElementId, NonNullable<EvaluateElementsOptions["moduleParameterOccurrenceRequests"]>[number][]>();
@@ -419,6 +421,7 @@ export const evaluateElements = (
     else parameterRequestsByInstance.set(request.instanceId, [request]);
   }
   const forGroupExpectedOccurrenceCountByTemplateId = new Map<ElementId, number>();
+  const scopedGeneratedExpectedCounts = new ScopedGeneratedExpectedCounts();
 
   // Built whenever a scalarProgram is present, independent of whether any
   // property bindings exist - computedScalarBindings is Task 21's own
@@ -593,6 +596,7 @@ export const evaluateElements = (
     resolveStyleBinding: (bindingId: BindingId) => scalarBindingLookupFor([])(bindingId),
     forGroupGeneratedRows,
     forGroupExpectedOccurrenceCountByTemplateId,
+    scopedGeneratedExpectedCounts,
     generatedInputValues,
     geometryCollectionNodesByValueId
   };
@@ -1658,9 +1662,9 @@ export const evaluateElements = (
             return null;
           }
         } else {
-          const rows = generatedOrdinalRows(target.templateElementId,forGroupGeneratedRows,elementsById,activeForGroupElementIdMap);
-          if(!rows){invalid(target,"evaluation-collection-index-unavailable");return null;}
-          const expectedOccurrenceCount = forGroupExpectedOccurrenceCountByTemplateId.get(target.templateElementId);
+          const roster = generatedOrdinalRoster(target.templateElementId,forGroupGeneratedRows,elementsById,activeForGroupElementIdMap);
+          if(!roster){invalid(target,"evaluation-collection-index-unavailable");return null;}
+          const {rows}=roster;
           const index = target.index
             ? evaluateTypedExpression(target.index, scalarEnvironmentFor(sourceOrder))
             : null;
@@ -1672,7 +1676,7 @@ export const evaluateElements = (
             ? index.value.kind === "number" && Number.isFinite(index.value.value) && Number.isInteger(index.value.value) && index.value.value >= 0
               ? index.value.value
               : null
-            : (expectedOccurrenceCount ?? rows.length) === 1 && rows.length === 1 ? 0 : null;
+            : hasUniqueGeneratedOrdinal(roster,target.templateElementId,forGroupExpectedOccurrenceCountByTemplateId,scopedGeneratedExpectedCounts) ? 0 : null;
           if (ordinal === null || ordinal >= rows.length) {
             invalid(target, target.index ? "evaluation-collection-index-invalid" : "evaluation-collection-index-unavailable");
             return null;
@@ -2961,6 +2965,28 @@ export const evaluateElements = (
     return { localVariableValues, localVariableNames };
   };
 
+  const recordScopedGeneratedLoop=(runtime:CadElement,template:CadElement,frame:ReadonlyMap<ElementId,ElementId>,
+    count:number,path:readonly ForGroupGeneratedOccurrenceStep[],ownedTemplates?:readonly CadElement[])=>{
+    const scope=generatedOrdinalScope(template.id,(owner,id)=>publishedModuleOwners.lookup(owner,id),elementsById,frame);
+    if(scope?.kind!=="generated-module"||frame.get(template.id)!==runtime.id)return;
+    let parentId=template.parentGroupId;
+    let parentLoop:ElementId|undefined;
+    while(parentId&&parentId!==scope.owner){
+      const parent=elementsById.get(parentId);
+      if(!parent)return;
+      if(isForGroupElement(parent)){parentLoop=parent.id;break;}
+      parentId=parent.parentGroupId;
+    }
+    if(!parentLoop&&parentId!==scope.owner)return;
+    const parentRuntime=parentLoop===undefined?undefined:frame.get(parentLoop);
+    const parentSteps=parentLoop===undefined?[]:path.filter(step=>step.templateForGroupId===parentLoop);
+    if(parentLoop!==undefined&&(parentRuntime===undefined||parentSteps.length!==1))return;
+    const parentStep=parentSteps[0];
+    scopedGeneratedExpectedCounts.record(scope.runtimeOwner,template.id,runtime.id,parentLoop,count,
+      (ownedTemplates??forGroupOwnedTemplateElements(elements,template.id)).map(row=>row.id),
+      parentRuntime!==undefined&&parentStep?{runtimeLoop:parentRuntime,ordinal:parentStep.iterationIndex}:undefined);
+  };
+
   const deferredCarryOwners=new Set<ElementId>();
   const failedGeneratedCalls=new Set<ElementId>();
   let nestedCarryReplayRequested=false;
@@ -2981,6 +3007,11 @@ export const evaluateElements = (
     if(moduleDemand)captureReadyModuleInstanceBases();
     const inactiveGroupId = inactiveConditionalGroupId(element);
     if (inactiveGroupId) {
+      // The generic visibility gate also treats an unresolved controller as
+      // inactive. Only a settled opposite branch is a proof of zero children.
+      const branch=conditionalGroupStates.get(inactiveGroupId);
+      if(isForGroupElement(element)&&(branch==="then"||branch==="else"))
+        recordScopedGeneratedLoop(element,sourceElement??element,ancestorElementIdMap,0,ancestorOccurrencePath);
       conditionInactiveElementIds.add(element.id);
       disabledByGroupId.set(element.id, inactiveGroupId);
       if(element.type==="moduleInstance"){
@@ -3412,6 +3443,7 @@ export const evaluateElements = (
         const range = forGroupRangeValues(min, max, step);
         if ("error" in range) {
           forGroupRangeError(element, range.error);
+          recordScopedGeneratedLoop(element,sourceElement??element,ancestorElementIdMap,0,ancestorOccurrencePath);
           return;
         }
         iterationValues = range.values;
@@ -3429,9 +3461,11 @@ export const evaluateElements = (
       }
       const expectedOccurrenceCount = enclosingOccurrenceCount * iterationValues.length;
       forGroupExpectedOccurrenceCountByTemplateId.set(sourceForGroup.id, expectedOccurrenceCount);
-      for (const templateElement of forGroupOwnedTemplateElements(elements, sourceForGroup.id)) {
+      const ownedTemplates=forGroupOwnedTemplateElements(elements, sourceForGroup.id);
+      for (const templateElement of ownedTemplates) {
         forGroupExpectedOccurrenceCountByTemplateId.set(templateElement.id, expectedOccurrenceCount);
       }
+      recordScopedGeneratedLoop(element,sourceForGroup,ancestorElementIdMap,iterationValues.length,ancestorOccurrencePath,ownedTemplates);
 
       // Resolve frame-local guards using the already prepared actual
       // iteration values, not a reconstruction of the loop range. Their
