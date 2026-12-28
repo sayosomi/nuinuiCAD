@@ -126,8 +126,13 @@ compare individually. The default tolerance is 0.2 mm. Use
 `ease: @stretchShorter` for intentional easing. To disambiguate direction,
 write `reverse(Back.top)` in a section list.
 
-The main chamber includes the front piece. Only pieces in that chamber
-can have darts. Each prefilled bag uses two cuts with identical outlines,
+An assembly needs at least one seam declared with `sew`.
+The main chamber includes the front piece. Seams must connect all the
+pieces in a chamber, directly or through other pieces. A dart closes a
+fold in one piece and cannot connect it to another. Only pieces in the
+main chamber can have darts.
+
+Each prefilled bag uses two cuts with identical outlines,
 grain, corresponding sections, travel directions and match stations.
 Use one bend value around the perimeter, excluding the root seam of an
 inserted bag. The seams of an inserted bag default to zero bend. Ordinary

@@ -69,6 +69,7 @@ function compatible(knots: XY[], ease: string, tolerance: number) {
 
 export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values) {
   const { field, where, choice } = v;
+  if (!plan.seams.length) throw Error(where(plan.source) + " には sew で縫い目を1本以上指定してください。");
   const panel = (p: Piece) => panels.get(p)!;
   const path = (m: Member) => panel(m.piece).paths.find((p) => p.section.id === memberId(m))!;
   const mark = (m: Member) => {
@@ -200,6 +201,14 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     if (before === remaining.size) {
       const s = [...remaining][0];
       throw Error(where(s.source, "a") + " の縫い方向が決まりません。接続、合印または reverse を指定してください。");
+    }
+  }
+  // A dart can consume an entire rim without joining the cut to its
+  // chamber. Only seams propagate a direction from the chamber's reference piece.
+  for (const chamber of plan.chambers) {
+    const loose = chamber.parts.find((piece) => !directions.has(piece));
+    if (loose) {
+      throw Error(where(chamber.source, "parts") + " の " + loose.name + " が同じ室の布と縫い合わされていません。");
     }
   }
   const seams = Object.fromEntries(
