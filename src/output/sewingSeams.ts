@@ -1,0 +1,351 @@
+import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
+import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
+
+type Seam = Assembly["seams"][number];
+type Chain = { paths: Path[]; reverse: boolean; piece: Piece; length: number };
+
+function station(chain: Chain, mark: XY) {
+  const hits: number[] = [];
+  let base = 0;
+  for (const { points, section } of chain.paths) {
+    let distance = Infinity,
+      length = 0,
+      best = 0;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1],
+        b = points[i],
+        l = gap(a, b);
+      if (!l) continue;
+      const x = (b[0] - a[0]) / l,
+        y = (b[1] - a[1]) / l;
+      const t = Math.min(l, Math.max(0, (mark[0] - a[0]) * x + (mark[1] - a[1]) * y));
+      const d = gap(mark, [a[0] + x * t, a[1] + y * t]);
+      if (d < distance) {
+        distance = d;
+        best = length + t;
+      }
+      length += l;
+    }
+    if (distance <= 0.001) hits.push(base + section.lengthMm * (chain.reverse ? 1 - best / length : best / length));
+    base += section.lengthMm;
+  }
+  if (!hits.length || Math.max(...hits) - Math.min(...hits) >= eps)
+    throw Error("合印の位置を縫い目上で特定できません。");
+  return hits[0];
+}
+
+function at(chain: Chain, distance: number): XY {
+  for (const { points, section } of chain.paths) {
+    if (distance > section.lengthMm + eps) {
+      distance -= section.lengthMm;
+      continue;
+    }
+    let remaining = chain.reverse ? section.lengthMm - distance : distance;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1],
+        b = points[i],
+        l = gap(a, b);
+      if (l && remaining <= l)
+        return [a[0] + ((b[0] - a[0]) * remaining) / l, a[1] + ((b[1] - a[1]) * remaining) / l];
+      remaining -= l;
+    }
+    return points.at(-1)!;
+  }
+  throw Error("縫い目の範囲外です。");
+}
+
+function compatible(knots: XY[], ease: string, tolerance: number) {
+  const equal = (a: number, b: number) => ease === "stretchShorter" || Math.abs(a - b) <= tolerance + 1e-8;
+  return (
+    equal(...knots.at(-1)!) &&
+    knots.every(([x, y], i) => {
+      if (!i) return true;
+      const dx = x - knots[i - 1][0],
+        dy = y - knots[i - 1][1];
+      return dx > 0 && dy > 0 && equal(dx, dy);
+    })
+  );
+}
+
+export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values) {
+  const { field, where, choice } = v;
+  const panel = (p: Piece) => panels.get(p)!;
+  const path = (m: Member) => panel(m.piece).paths.find((p) => p.section.id === memberId(m))!;
+  const mark = (m: Member) => {
+    const marks = panel(m.piece).marks;
+    const key = marks.has(memberId(m)) ? memberId(m) : id(m.name);
+    const point = marks.get(key);
+    if (!point)
+      throw Error(where(m.piece.panel.declaration, "marks") + " の " + m.name + " は左右を指定してください。");
+    return { key, point };
+  };
+  const bend = (p: Piece) => field(p.fabric.declaration, "bend");
+  const owners = new Map(plan.chambers.flatMap((ch) => ch.parts.map((p) => [p, ch] as const)));
+  const legs = new Set<Path>();
+  const darts = Object.fromEntries(
+    plan.darts.map(({ name, left, right, source }) => {
+      if (owners.get(left.piece)?.fill !== "afterSewing")
+        throw Error(where(source) + " のダーツは主室の布に指定してください。");
+      const { paths } = panel(left.piece);
+      const a = path(left),
+        b = path(right);
+      const next = (p: Path) => paths[(paths.indexOf(p) + 1) % paths.length];
+      const toleranceMm = field(source, "toleranceMm", 0.001);
+      if ((next(a) !== b && next(b) !== a) || Math.abs(a.section.lengthMm - b.section.lengthMm) > toleranceMm + 1e-8)
+        throw Error(where(source) + " のダーツには隣り合う等長の2区間を指定してください。");
+      legs.add(a);
+      legs.add(b);
+      return [
+        id(name),
+        {
+          piece: id(left.piece.name),
+          legs: (next(a) === b ? [a, b] : [b, a]).map((p) => p.section.id),
+          toleranceMm,
+          bend: field(source, "bend", bend(left.piece))
+        }
+      ] as const;
+    })
+  );
+
+  // Closed dart mouths are adjacent in the sewing ring. Subdivision
+  // endpoints are not match marks. Only explicit pairs split the metric.
+  const rings = new Map(plan.pieces.map((p) => [p, panel(p).paths.filter((s) => !legs.has(s))]));
+  const neighbor = new Map<Path, { seam: Seam; other: Piece }>();
+  for (const seam of plan.seams) {
+    for (const m of seam.a) neighbor.set(path(m), { seam, other: seam.b[0].piece });
+    for (const m of seam.b) neighbor.set(path(m), { seam, other: seam.a[0].piece });
+  }
+  function adjacent(chain: Chain, end: boolean) {
+    const ring = rings.get(chain.piece)!;
+    const i = ring.indexOf(end ? chain.paths.at(-1)! : chain.paths[0]);
+    return neighbor.get(ring[(i + (end !== chain.reverse ? 1 : -1) + ring.length) % ring.length]);
+  }
+  function options(side: Member[]): Chain[] {
+    const piece = side[0].piece,
+      paths = side.map(path),
+      ring = rings.get(piece)!;
+    const length = paths.reduce((n, p) => n + p.section.lengthMm, 0);
+    const natural = paths[0].reversed;
+    return [natural, !natural]
+      .filter((reverse) =>
+        paths.every(
+          (p, i) =>
+            (!side[i].reverse || reverse !== p.reversed) &&
+            (!i || ring[(ring.indexOf(paths[i - 1]) + (reverse ? -1 : 1) + ring.length) % ring.length] === p)
+        )
+      )
+      .map((reverse) => ({ paths, piece, length, reverse }));
+  }
+  const samePanel = (a: Piece, b: Piece) =>
+    a.panel.declaration === b.panel.declaration && a.panel.instanceId === b.panel.instanceId;
+  const format = (chain: Chain) => ({
+    piece: id(chain.piece.name),
+    sections: chain.paths.map((p) => ({ id: p.section.id, reverse: chain.reverse }))
+  });
+  const resolved = new Map<Seam, { a: Chain; b: Chain; matchMm: XY[] }>();
+  const directions = new Map<Piece, number>();
+  for (const ch of plan.chambers) directions.set(ch.parts.includes(plan.front) ? plan.front : ch.parts[0], 1);
+  const remaining = new Set(plan.seams);
+  while (remaining.size) {
+    const before = remaining.size;
+    for (const s of remaining) {
+      const tolerance = field(s.source, "toleranceMm", 0.2);
+      const ease = choice(s.source, "ease", ["none", "stretchShorter"], "none");
+      const left = s.a[0].piece,
+        right = s.b[0].piece;
+      const l = directions.get(left),
+        r = directions.get(right);
+      if (!l && !r) continue;
+      const issue = (message: string) => Error(where(s.source, "a") + " " + message);
+      const ac = options(s.a),
+        bc = options(s.b);
+      if (!ac.length || !bc.length) throw issue("区間がつながりません。順序と reverse を確認してください。");
+      const candidates = [];
+      for (const a of ac)
+        for (const b of bc) {
+          const sign = a.reverse === b.reverse ? -1 : 1;
+          if (l && r && l * sign !== r) continue;
+          if (
+            samePanel(left, right) &&
+            s.a.length === s.b.length &&
+            s.a.every((m, i) => memberId(m) === memberId(s.b[i])) &&
+            a.reverse !== b.reverse
+          )
+            continue;
+          let matchMm: XY[];
+          try {
+            matchMm = s.matches.map(([u, w]) => [station(a, mark(u).point), station(b, mark(w).point)]);
+          } catch (e) {
+            throw issue(String(e));
+          }
+          if (!compatible([[0, 0], ...matchMm, [a.length, b.length]], ease, tolerance)) continue;
+          // At a shared endpoint, adjoining sections can belong to the same
+          // seam, or meet the same third piece at a three-way junction.
+          const linked = [false, true].some((end) => {
+            const u = adjacent(a, end),
+              w = adjacent(b, end);
+            return u && w && u.seam !== s && w.seam !== s && (u.seam === w.seam || u.other === w.other);
+          });
+          candidates.push({ a, b, matchMm, sign, linked });
+        }
+      if (!candidates.length) throw issue("全長、合印間の長さ、または縫い方向が一致しません。");
+      const feasible = candidates.some((c) => c.linked) ? candidates.filter((c) => c.linked) : candidates;
+      if (feasible.some((c) => c.sign !== feasible[0].sign)) continue;
+      const selected = feasible[0];
+      resolved.set(s, selected);
+      if (l) directions.set(right, l * selected.sign);
+      else directions.set(left, r! * selected.sign);
+      remaining.delete(s);
+    }
+    if (before === remaining.size) {
+      const s = [...remaining][0];
+      throw Error(where(s.source, "a") + " の縫い方向が決まりません。接続、合印または reverse を指定してください。");
+    }
+  }
+  const seams = Object.fromEntries(
+    plan.seams.map((s) => {
+      const { a, b, matchMm } = resolved.get(s)!;
+      return [
+        id(s.name),
+        {
+          a: format(a),
+          b: format(b),
+          matchMm,
+          toleranceMm: field(s.source, "toleranceMm", 0.2),
+          bend: field(s.source, "bend", s.bend === "0" ? 0 : bend(a.piece)),
+          ease: choice(s.source, "ease", ["none", "stretchShorter"], "none")
+        }
+      ] as const;
+    })
+  );
+
+  // The importer builds both shells from a single prefilled rim. Corresponding
+  // sections, travel directions and every match station must coincide.
+  for (const chamber of plan.chambers) {
+    if (chamber.fill === "afterSewing") continue;
+    const [first, second] = chamber.parts;
+    const perimeter = new Set<number>();
+    for (const p of panel(first).paths) {
+      const link = neighbor.get(p);
+      if (!link || link.other !== second)
+        throw Error(where(chamber.source) + " の先詰めする袋は表裏を縫い合わせてください。");
+      const seam = seams[id(link.seam.name)];
+      if (
+        seam.matchMm.some(([x, y]) => Math.abs(x - y) >= eps) ||
+        seam.a.sections.length !== seam.b.sections.length ||
+        seam.a.sections.some((a, i) => a.id !== seam.b.sections[i].id || a.reverse !== seam.b.sections[i].reverse)
+      )
+        throw Error(where(link.seam.source) + " の先詰めには表裏の区間・向き・合印を揃えてください。");
+      if (!plan.inserts.some((m) => m.root === link.seam)) perimeter.add(seam.bend);
+    }
+    if (perimeter.size !== 1)
+      throw Error(where(chamber.source) + " の先詰めする袋の外周の bend を統一してください。");
+  }
+  const intervals = new Map<Seam, XY[]>();
+  const inserts = Object.fromEntries(
+    plan.inserts.map(({ source, name, root, into, center, reverseRoot }) => {
+      const { a: host, matchMm } = resolved.get(into)!;
+      const base = "piece" in root ? options([root])[0] : resolved.get(root)!.a;
+      const invalid = (reason: string) => Error(where(source, "root") + " " + reason);
+      if (
+        base.paths.length !== 1 ||
+        base.paths[0].section.segments.length !== 1 ||
+        base.paths[0].section.segments[0].kind !== "line"
+      )
+        throw invalid("根元には直線を1本指定してください。");
+      const widthMm =
+        !attr(source, "width") || attr(source, "width") === "@rootLength" ? undefined : field(source, "width");
+      let centerId: string | undefined;
+      let rangeMm: XY;
+      if (center) {
+        const m = mark(center);
+        centerId = m.key;
+        let pos: number;
+        try {
+          pos = station(host, m.point);
+        } catch (e) {
+          throw invalid(String(e));
+        }
+        const half = (widthMm ?? base.length) / 2;
+        // Only center-based interval ends snap to the nearest side-a knot
+        // in the 0.1 importer. Explicit ranges are already final distances.
+        const knots = [0, ...matchMm.map(([x]) => x), host.length];
+        const snapped = (x: number) => {
+          const near = knots.reduce((a, b) => (Math.abs(b - x) < Math.abs(a - x) ? b : a));
+          return Math.abs(near - x) < eps ? near : x;
+        };
+        rangeMm = [snapped(pos - half), snapped(pos + half)];
+      } else {
+        const pair = list(source, "rangeMm").map((x) => v.number(source, x, "rangeMm"));
+        if (pair.length !== 2) throw invalid("rangeMm には2つの距離を指定してください。");
+        rangeMm = [pair[0], pair[1]];
+      }
+      const [lo, hi] = rangeMm;
+      const used = intervals.get(into) ?? [];
+      if (!(0 <= lo && lo < hi && hi <= host.length) || used.some(([x, y]) => lo < y && hi > x))
+        throw invalid("取付区間が縫い目の範囲外、または別の取付区間と重なります。");
+      const insetMm = field(source, "insetMm", 0);
+      const ease = choice(source, "ease", ["none", "stretchShorter"], "stretchShorter");
+      const length = insetRootLength(panel(base.piece), base.paths[0], insetMm);
+      if (length <= eps) throw invalid("根元が消えるか分割されます。insetMm と pitchMm を確認してください。");
+      if (ease === "none" && Math.abs(hi - lo - length) >= 0.001)
+        throw invalid("根元の長さと取付区間の幅が一致しません。");
+      used.push(rangeMm);
+      intervals.set(into, used);
+      const u = at(host, lo),
+        w = at(host, hi),
+        p = at(base, 0),
+        q = at(base, base.length);
+      const dot = (w[0] - u[0]) * (q[0] - p[0]) + (w[1] - u[1]) * (q[1] - p[1]);
+      if (Math.abs(dot) < 1e-10 && !("piece" in root && root.reverse) && !reverseRoot)
+        throw invalid("根元の向きが取付区間と直交しています。");
+      const rootRef =
+        "piece" in root
+          ? {
+              piece: id(root.piece.name),
+              section: memberId(root),
+              reverse: root.reverse ? base.reverse : base.reverse !== dot < 0
+            }
+          : { seam: id(root.name), reverse: !!reverseRoot || dot < 0 };
+      return [
+        id(name),
+        {
+          root: rootRef,
+          into: id(into.name),
+          ...(centerId ? { center: centerId, widthMm } : { rangeMm }),
+          insetMm,
+          ease
+        }
+      ] as const;
+    })
+  );
+  const free = plan.free.map((m) => ({ piece: id(m.piece.name), section: memberId(m) }));
+  const site = (m: Member) => ({ piece: id(m.piece.name), xyMm: mark(m).point });
+  const attachments = Object.fromEntries(
+    plan.attachments.map(({ source, name, part, to }) => {
+      if (owners.get(part.piece)?.parts[0] !== part.piece)
+        throw Error(where(source, "part") + " の取付元は先詰めの室の先頭の布を指定してください。");
+      const target = site(to);
+      if (!insidePanel(panel(to.piece), target.xyMm))
+        throw Error(where(source, "to") + " の取付先は主室の布の内側に置いてください。");
+      const from = site(part);
+      if (!panel(part.piece).paths.some((p) => p.ends.some((q) => gap(q, from.xyMm) < eps)))
+        throw Error(where(source, "part") + " の取付点は区間の端点に置いてください。");
+      return [
+        id(name),
+        {
+          from,
+          to: target,
+          join: choice(source, "join", ["surfacePoint"]),
+          side: choice(source, "side", ["outside"]),
+          direction: choice(source, "direction", ["up", "down", "left", "right"]),
+          rootAngleDeg: field(source, "rootAngleDeg"),
+          bendLengthMm: field(source, "bendLengthMm"),
+          endAngleDeg: field(source, "endAngleDeg"),
+          bendProfile: choice(source, "bendProfile", ["circular"])
+        }
+      ] as const;
+    })
+  );
+  return { darts, seams, inserts, free, attachments };
+}

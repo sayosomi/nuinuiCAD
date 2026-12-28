@@ -1,0 +1,386 @@
+import { afterAll, beforeAll, expect, inject, it } from "vitest";
+import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { planSewingJson } from "./sewingJson";
+
+let rust: ReturnType<typeof createRustStdioParityClient>;
+beforeAll(() => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string") throw Error("Missing native evaluator");
+  rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+});
+afterAll(() => rust?.dispose());
+
+const pouch = `nui 1
+const Radius:number = 20
+const Pressure:number = 2 * 75
+fabric Knit(weftDeg:0, weftStiffness:40, warpStiffness:56, shearStiffness:25, bend:0.00003, densityKgM2:0.3, roughness:0.7)
+panel Bag(outline:[base:Base, top:Rim])
+line Base=segment(start:(-Radius,0),end:(Radius,0))
+arc Rim=arc(center:(0,0),radius:Radius,start:0,end:180)
+assembly Test(fabric:Knit, front:Face) {
+  piece Face(panel:Bag)
+  piece Back(panel:Bag)
+  sew Bottom(a:[Face.base],b:[Back.base],bend:0)
+  sew RimSeam(a:[Face.top],b:[Back.top])
+  color Ink(targets:[Face],linearRGB:(0.2,0.3,0.4))
+  chamber Body(parts:[Face,Back],pressurePa:Pressure)
+}`;
+
+async function plan(text: string) {
+  const doc = compileFreshCanonicalText(text).currentCompiled;
+  if (!isLastGoodDslDocument(doc)) throw Error(JSON.stringify(doc.diagnostics));
+  const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+  const payload = await rust.evaluate(doc.document.elements, options);
+  return planSewingJson(doc, evaluationPayloadToResult(payload));
+}
+
+it("exports the same section identities on both cuts, preserving arc geometry and explicit zero bend", async () => {
+  const json = await plan(pouch);
+  expect(json).toMatchObject({
+    format: "nuinuiCAD.sewing", version: "0.1", name: "Test", front: "Face",
+    units: { length: "mm", angle: "deg", pressure: "Pa", yAxis: "up" },
+    simulation: { profile: "newton-style3d-1", pitchMm: 4 },
+    fabrics: { Knit: { weftStiffness: 40, warpStiffness: 56, roughness: 0.7 } },
+    seams: {
+      Bottom: { bend: 0 },
+      RimSeam: {
+        a: { piece: "Face", sections: [{ id: "top", reverse: false }] },
+        b: { piece: "Back", sections: [{ id: "top", reverse: false }] },
+        bend: 0.00003, toleranceMm: 0.2, ease: "none", matchMm: []
+      }
+    },
+    chambers: { Body: { pieces: ["Face", "Back"], pressurePa: 150, fill: "afterSewing" } }
+  });
+  expect(json.pieces.Face.linearRGB).toEqual([0.2, 0.3, 0.4]);
+  expect(json.pieces.Back.linearRGB).toEqual([1, 1, 1]);
+  expect(json.pieces.Face.outline).toEqual([
+    { id: "base", start: [-20, 0], lengthMm: 40, segments: [{ kind: "line", to: [20, 0] }] },
+    { id: "top", start: [20, 0], lengthMm: expect.closeTo(20 * Math.PI, 8),
+      segments: [{ kind: "arc", center: [0, 0], sweepDeg: 180 }] }
+  ]);
+  expect(json.pieces.Back.outline).toEqual(json.pieces.Face.outline);
+  expect(JSON.stringify(await plan(pouch))).toBe(JSON.stringify(json));
+});
+
+it("follows edited constants, pitch and reverse without changing IDs", async () => {
+  const json = await plan(pouch.replace("= 20", "= 30").replace("2 * 75", "3 * 80")
+    .replace("front:Face", "front:Face, pitchMm:3").replace("[Back.top]", "[reverse(Back.top)]"));
+  expect(json.pieces.Face.outline[1].lengthMm).toBeCloseTo(30 * Math.PI, 8);
+  expect(json.chambers.Body.pressurePa).toBe(240);
+  expect(json.simulation.pitchMm).toBe(3);
+  expect(json.seams.RimSeam.a.sections).toEqual([{ id: "top", reverse: true }]);
+  expect(json.seams.RimSeam.b.sections).toEqual(json.seams.RimSeam.a.sections);
+});
+
+it("encodes names without conflating a Japanese name with its ASCII escape", async () => {
+  const json = await plan(pouch.replaceAll("Face", "表").replaceAll("Back", "_u_8868"));
+  const names = Object.keys(json.pieces);
+  expect(names).toHaveLength(2);
+  expect(names.every(name => /^[A-Za-z_][A-Za-z0-9._-]*$/.test(name))).toBe(true);
+  expect(json.front).toBe(json.seams.Bottom.a.piece);
+  expect(json.chambers.Body.pieces).toEqual(names);
+});
+
+it.each([
+  ["end:180", "end:175", /始点/],
+  ["top:Rim", "top:Missing", /Missing/],
+  ["2 * 75", "0", /pressurePa/],
+  ["0.2,0.3", "1.2,0.3", /linearRGB/],
+  ["roughness:0.7", "roughness:2", /roughness/],
+  ["front:Face", "front:Face, pitchMm:0.09", /pitchMm/],
+  ["bend:0)", "bend:-1)", /bend/],
+  ["color Ink", "texture Art(target:Face,source:Base,layers:[all color])\n  color Ink", /模様/]
+] as const)("refuses to serialize invalid or unsupported %s", async (before, after, message) => {
+  await expect(plan(pouch.replace(before, after))).rejects.toThrow(message);
+});
+
+it("keeps a clockwise semicircle and a qualified namespace reference", async () => {
+  const text = pouch.replace("top:Rim", "top:Guide::Rim")
+    .replace("arc Rim=arc(center:(0,0),radius:Radius,start:0,end:180)",
+      "namespace Guide {\n  arc Rim=arc(center:(0,0),radius:Radius,start:0,end:180,direction:@clockwise)\n}");
+  const json = await plan(text);
+  expect(json.pieces.Face.outline[1].segments).toEqual([{ kind: "arc", center: [0, 0], sweepDeg: -180 }]);
+});
+
+it("rejects a degenerate two-line outline and an undersampled pouch", async () => {
+  await expect(plan(pouch.replace("arc Rim=arc(center:(0,0),radius:Radius,start:0,end:180)",
+    "line Rim=segment(start:(Radius,0),end:(-Radius,0))"))).rejects.toThrow(/凸形状/);
+  await expect(plan(pouch.replace("front:Face", "front:Face,pitchMm:100"))).rejects.toThrow(/分割数/);
+});
+
+it("uses the transformation prefix selected at the panel, even after a later move", async () => {
+  const move = "move [Base,Rim](from:(0,0),scale:2)\n";
+  const before = await plan(pouch + "\n" + move);
+  expect(before.pieces.Face.outline[0].lengthMm).toBe(40);
+  const between = await plan(pouch.replace("panel Bag", move + "panel Bag") + "\n" + move);
+  expect(between.pieces.Face.outline[0].lengthMm).toBe(80);
+  expect(between.pieces.Face.outline[1].lengthMm).toBeCloseTo(40 * Math.PI, 8);
+});
+
+it("rejects a sampled semicircle with only collinear vertices", async () => {
+  const small = pouch.replace("= 20", "= 1").replace("base:Base", "base:Base, rest:Rest")
+    .replace("end:(Radius,0)", "end:(0,0))\nline Rest=segment(start:(0,0),end:(Radius,0)")
+    .replace("  sew Bottom", "  sew Mid(a:[Face.rest],b:[Back.rest])\n  sew Bottom");
+  await expect(plan(small)).rejects.toThrow(/pitchMm/);
+});
+
+it.each([-135, -45])("uses only extrema on the clockwise arc starting at %i degrees", async start => {
+  const arc = pouch.replace("= 20", "= 1000").replace("front:Face", "front:Face,pitchMm:1")
+    .replace("(-Radius,0),end:(Radius,0)", "Rim#end,end:Rim#start")
+    .replace("start:0,end:180", `start:${start},end:${start - 10},direction:@clockwise`);
+  const json = await plan(arc);
+  expect(json.pieces.Face.outline[1].lengthMm).toBeCloseTo(1000 * Math.PI / 18, 8);
+});
+
+it("identifies the physical line of an invalid pressure in a multiline chamber", async () => {
+  const text = pouch.replace("pressurePa:Pressure", "\n    pressurePa:0");
+  const line = text.slice(0, text.indexOf("pressurePa")).split("\n").length;
+  await expect(plan(text)).rejects.toThrow(line + " 行目 Body の pressurePa");
+});
+
+it.each(["Missing", "Base"])("locates a bad pressure reference to %s at the operand", async value => {
+  const text = pouch.replace("pressurePa:Pressure", "\n    pressurePa:" + value);
+  const line = text.slice(0, text.indexOf("pressurePa")).split("\n").length;
+  await expect(plan(text)).rejects.toThrow(line + " 行目 Body");
+});
+it("reports the source of a failed Rust calculation", async () => {
+  await expect(plan(pouch.replace("2 * 75", "1 / 0"))).rejects.toThrow(/3 行目 Pressure/);
+  await expect(plan(pouch.replace("= 20", "= -1"))).rejects.toThrow(/7 行目 Rim/);
+});
+
+it("reports mismatched section identities at the seam instead of guessing an orientation", async () => {
+  const text = pouch.replace("[Back.base]", "[Back.top]").replace("Face.top],b:[Back.top]", "Face.top],b:[Back.base]");
+  await expect(plan(text)).rejects.toThrow("11 行目 Bottom");
+});
+
+// Each mouth is 6 mm wide. The two 5 mm legs disappear from the
+// sewing ring, leaving the same 30 mm at different split stations.
+const cut = (name: string, x: number) => `
+line ${name}A = segment(start:(0,0),end:(${x},0))
+line ${name}In = segment(start:(${x},0),end:(${x+3},-4))
+line ${name}Out = segment(start:(${x+3},-4),end:(${x+6},0))
+line ${name}B = segment(start:(${x+6},0),end:(36,0))
+line ${name}C = segment(start:(36,0),end:(36,-20))
+line ${name}D = segment(start:(36,-20),end:(0,-20))
+line ${name}E = segment(start:(0,-20),end:(0,0))
+point ${name}Mark = coordinate(x:${x},y:0)
+panel ${name}Cut(outline:[A:${name}A,L:${name}In,R:${name}Out,B:${name}B,C:${name}C,D:${name}D,E:${name}E], marks:[notch:${name}Mark])`;
+const knit = pouch.split("\n").find(line => line.startsWith("fabric "))!;
+const dartBag = `nui 1
+${knit}
+${cut("One",10)}
+${cut("Two",12)}
+assembly Toy(fabric:Knit,front:Front) {
+  piece Front(panel:OneCut)
+  piece Back(panel:TwoCut)
+  dart First(left:Front.L,right:Front.R)
+  dart Second(left:Back.L,right:Back.R)
+  sew Top(a:[Front.A,Front.B],b:[Back.A,Back.B])
+  sew Bottom(a:[Front.C,Front.D,Front.E],b:[Back.C,Back.D,Back.E])
+  chamber Body(parts:[Front,Back],pressurePa:140)
+}`;
+
+it("closes darts before comparing accumulated lengths and only matches authored notches", async () => {
+  const plain = await plan(dartBag);
+  expect(plain.seams.Top.matchMm).toEqual([]);
+  expect(plain.darts.First).toMatchObject({piece:"Front",legs:["L","R"],toleranceMm:0.001});
+  const marked = dartBag.replace("sew Top(", "sew Top(match:[(Front.notch,Back.notch)],");
+  await expect(plan(marked)).rejects.toThrow(/Top.*長さ/);
+  const eased = await plan(marked.replace("sew Top(","sew Top(ease:@stretchShorter,"));
+  expect(eased.seams.Top).toMatchObject({ease:"stretchShorter",matchMm:[[10,12]]});
+  expect(eased.pieces).toEqual(plain.pieces);
+});
+
+const symmetrical = `nui 1
+${knit}
+point Top=coordinate(x:0,y:20)
+point Low=coordinate(x:0,y:0)
+point Mark=coordinate(x:-10,y:15)
+line Upper=segment(start:Top,end:(-20,10))
+line Lower=segment(start:(-20,10),end:Low)
+line Center=segment(start:Low,end:Top)
+panel FrontCut(symmetry:[Top,Low],outline:[A:Upper,B:Lower],marks:[slot:Mark])
+panel BackCut(outline:[A:Upper,B:Lower,C:Center])
+module Tab() {
+  line Base=segment(start:(0,0),end:(8,0))
+  arc Rim=arc(center:(4,0),radius:4,start:0,end:180)
+  panel Shape(outline:[base:Base,rim:Rim])
+  export { shape:Shape }
+}
+instance flap=Tab()
+assembly Toy(fabric:Knit,front:Face) {
+  piece Face(panel:FrontCut)
+  bothSides {
+    piece Head(panel:BackCut)
+    piece One(panel:flap.shape)
+    piece Two(panel:flap.shape)
+    sew Edge(a:[Face.A,Face.B],b:[Head.A,Head.B])
+    sew Root(a:[One.base],b:[Two.base])
+    sew Around(a:[One.rim],b:[Two.rim])
+    insert Joint(root:Root,into:Edge,center:Face.slot)
+  }
+  sew Spine(a:[Head.L.C],b:[Head.R.C])
+  chamber Body(parts:[Face,Head],pressurePa:165)
+  chamber Left(parts:[One.L,Two.L],pressurePa:65)
+  chamber Right(parts:[One.R,Two.R],pressurePa:85)
+}`;
+it("exports one symmetric front, two backs and independent paired inserts with center marks",async () => {
+  const json = await plan(symmetrical);
+  expect(Object.keys(json.pieces)).toHaveLength(7);
+  expect(json.pieces.Face.marks).toEqual({"slot.L":[-10,15],"slot.R":[10,15]});
+  expect(json.pieces["One.R"].outline[1].segments).toEqual([{kind:"arc",center:[-4,0],sweepDeg:-180}]);
+  expect(json.seams.Spine.a.piece).toBe("Head.L");
+  expect(json.seams["Around.L"].bend).toBe(0);
+  expect(json.inserts["Joint.R"]).toMatchObject({center:"slot.R",insetMm:0,ease:"stretchShorter"});
+  expect(json.inserts["Joint.R"]).not.toHaveProperty("rangeMm");
+  expect(json.chambers.Right).toMatchObject({fill:"beforeInsert",pressurePa:85});
+  const changed = await plan(symmetrical.replace("pressurePa:65","pressurePa:70").replace("center:Face.slot","center:Face.slot,insetMm:1,width:7"));
+  const directed = await plan(symmetrical.replace("root:Root","root:reverse(Root)"));
+  expect(directed.inserts["Joint.R"].root.reverse).toBe(true);
+  expect(changed.chambers.Left.pressurePa).toBe(70);
+  expect(changed.chambers.Right).toEqual(json.chambers.Right);
+  expect(changed.inserts["Joint.L"]).toMatchObject({center:"slot.L",widthMm:7,insetMm:1});
+  await expect(plan(symmetrical.replace("x:-10,y:15","x:-10,y:16"))).rejects.toThrow(/合印/);
+  await expect(plan(symmetrical.replace("x:-10,y:15","x:0,y:20"))).rejects.toThrow(/範囲外/);
+});
+
+it("retains the side of a symmetric section when sewing opposite halves of identical panels", async () => {
+  const source =
+    symmetrical.split("  bothSides")[0] +
+    `  piece Back(panel:FrontCut)
+  sew First(a:[Face.L.A,Face.L.B],b:[Back.R.A,Back.R.B])
+  sew Last(a:[Face.R.A,Face.R.B],b:[Back.L.A,Back.L.B])
+  chamber Main(parts:[Face,Back],pressurePa:90)
+}`;
+  const { seams } = await plan(source);
+  expect(seams.First.a.sections).toEqual([
+    { id: "A.L", reverse: false },
+    { id: "B.L", reverse: false }
+  ]);
+  expect(seams.First.b.sections).toEqual([
+    { id: "A.R", reverse: true },
+    { id: "B.R", reverse: true }
+  ]);
+});
+
+it("checks the physical root left by inset and requires a matching interval without easing", async () => {
+  const joint = (args: string) => plan(symmetrical.replace("center:Face.slot", "center:Face.slot," + args));
+  await expect(joint("width:7,ease:@none")).rejects.toThrow(/Joint.*根元/);
+  await expect(joint("insetMm:5")).rejects.toThrow(/Joint.*根元/);
+  await expect(joint("insetMm:2,ease:@none")).rejects.toThrow(/Joint.*根元/);
+  // The chord at height 2 of a radius 4 circle is 2 sqrt(12).
+  const clipped = await joint("insetMm:2,width:6.92820323,ease:@none");
+  expect(clipped.inserts["Joint.R"]).toMatchObject({ widthMm: expect.closeTo(2 * Math.sqrt(12), 7) });
+});
+
+it("rejects mismatched stations on bag layers even if the root seam allows easing", async () => {
+  const source = symmetrical
+    .replace(
+      "  panel Shape(outline:[base:Base,rim:Rim])",
+      `  point A=coordinate(x:2,y:0)
+  point B=coordinate(x:6,y:0)
+  panel Shape(outline:[base:Base,rim:Rim],marks:[p:A,q:B])`
+    )
+    .replace("sew Root(", "sew Root(match:[(One.p,Two.q)],ease:@stretchShorter,");
+  await expect(plan(source)).rejects.toThrow(/Root.*先詰め/);
+});
+
+it("rejects a dart in a single unfilled insert", async () => {
+  const source = pouch.replace("assembly Test", cut("Tab", 10) + "\nassembly Test").replace(
+    "  chamber Body",
+    `  piece Flap(panel:TabCut)
+  dart Wrong(left:Flap.L,right:Flap.R)
+  insert Pin(root:Flap.D,into:Bottom,rangeMm:[2,38])
+  free [Flap.A,Flap.B,Flap.C,Flap.E]
+  chamber Body`
+  );
+  await expect(plan(source)).rejects.toThrow(/Wrong.*ダーツ/);
+});
+
+const accessory = pouch
+  .replace(
+    "panel Bag(outline:[base:Base, top:Rim])",
+    `point Mount=coordinate(x:0,y:10)
+point Root=coordinate(x:20,y:0)
+panel Bag(outline:[base:Base, top:Rim],marks:[spot:Mount,tip:Root])`
+  )
+  .replace(
+    "  chamber Body",
+    `  piece One(panel:Bag)
+  piece Two(panel:Bag)
+  sew Flat(a:[One.base],b:[Two.base])
+  sew Round(a:[One.top],b:[Two.top])
+  chamber Extra(parts:[One,Two],pressurePa:240)
+  attach Pin(part:One.tip,to:Back.spot,join:@surfacePoint,side:@outside,direction:@down,rootAngleDeg:36,bendLengthMm:19,endAngleDeg:0,bendProfile:@circular)
+  chamber Body`
+  );
+it("requires matching filled layers, one perimeter bend and a strictly interior host anchor", async () => {
+  expect((await plan(accessory)).attachments.Pin.to.xyMm).toEqual([0, 10]);
+  await expect(plan(accessory.replace("x:0,y:10", "x:0,y:21"))).rejects.toThrow(/Pin.*内側/);
+  await expect(plan(accessory.replace("x:0,y:10", "x:0,y:0"))).rejects.toThrow(/Pin.*内側/);
+  await expect(plan(accessory.replace("One.tip", "Two.tip"))).rejects.toThrow(/Pin.*先頭/);
+  await expect(plan(accessory.replace("sew Round(", "sew Round(bend:0,"))).rejects.toThrow(/Extra.*bend/);
+  const shifted = accessory
+    .replace("assembly Test", knit.replace("Knit", "Bias").replace("weftDeg:0", "weftDeg:45") + "\nassembly Test")
+    .replace("piece Two(", "piece Two(fabric:Bias,");
+  await expect(plan(shifted)).rejects.toThrow(/Extra.*布目/);
+});
+
+it("requires one connected free rim above the inset at the simulation pitch", async () => {
+  const deep = symmetrical.replace("center:Face.slot", "center:Face.slot,insetMm:3.6");
+  // Three intervals reach only 4 sin(60°); four reach the full height of 4.
+  const pitched = (pitch: number) => plan(deep.replace("front:Face", "front:Face,pitchMm:" + pitch));
+  await expect(pitched(5)).rejects.toThrow(/Joint.*根元.*pitchMm/);
+  expect((await pitched(4)).inserts["Joint.L"].insetMm).toBe(3.6);
+});
+
+it("uses receiver match snapping only on centered inserts when checking occupied intervals", async () => {
+  const model = pouch
+    .replace("panel Bag(outline:[base:Base, top:Rim])", `point Pair = coordinate(x:-16.000005,y:0)
+point At = coordinate(x:-12,y:0)
+panel Bag(outline:[base:Base,top:Rim],marks:[pair:Pair,at:At])
+line Flat = segment(start:(0,0),end:(8,0))
+arc Hat = arc(center:(4,0),radius:4,start:0,end:180)
+panel Tab(outline:[bottom:Flat,rim:Hat])`)
+    .replace("sew Bottom(", "sew Bottom(match:[(Face.pair,Back.pair)],")
+    .replace("  chamber Body", `  piece One(panel:Tab)
+  piece Two(panel:Tab)
+  insert Left(root:One.bottom,into:Bottom,rangeMm:[0,4])
+  insert Right(root:Two.bottom,into:Bottom,center:Face.at)
+  free [One.rim,Two.rim]
+  chamber Body`);
+  await expect(plan(model)).rejects.toThrow(/Right.*重なります/);
+  expect((await plan(model.replace("center:Face.at","rangeMm:[4,12]"))).inserts.Right).toMatchObject({rangeMm:[4,12]});
+  expect((await plan(model.replace("-16.000005","-16.00002"))).inserts.Right).toMatchObject({center:"at"});
+});
+
+const exportedOperand = (published: string, outline: string, mark?: string, laterMove = false) =>
+  pouch.replace("panel Bag(outline:[base:Base, top:Rim])", `module Part() {
+  line PrivateBase = segment(start:(-20,0),end:(20,0))
+  export { Public: ${published} }
+${laterMove ? "  move [PrivateBase](from:(0,0),scale:2)\n" : ""}}
+instance part = Part()
+panel Bag(outline:[base:${outline}, top:Rim]${mark ? ", marks:[tip:" + mark + "]" : ""})`);
+
+it("only exposes the selected endpoint at the Module export stage", async () => {
+  const tip = "PrivateBase#start";
+  await expect(plan(exportedOperand(tip, "part.Public"))).rejects.toThrow(/Bag の輪郭.*線を指定/);
+  await expect(plan(exportedOperand(tip, "part.PrivateBase"))).rejects.toThrow(/part.PrivateBase/);
+  await expect(plan(exportedOperand(tip, "Base", "part.Public#end"))).rejects.toThrow(/part.Public#end/);
+});
+
+it("projects a public point as a mark, preserving the stage before a later move", async () => {
+  const frozen = await plan(exportedOperand("PrivateBase#start", "Base", "part.Public", true));
+  expect(frozen.pieces.Face.marks).toEqual({ tip: [-20, 0] });
+  const end = await plan(exportedOperand("PrivateBase#end", "Base", "part.Public"));
+  expect(end.pieces.Face.marks).toEqual({ tip: [20, 0] });
+});
+
+it("keeps the whole line and both endpoints available when the Module exports the line", async () => {
+  const published = await plan(exportedOperand("PrivateBase", "part.Public", "part.Public#end"));
+  expect(published.pieces.Face.outline).toEqual((await plan(pouch)).pieces.Face.outline);
+  expect(published.pieces.Face.marks).toEqual({ tip: [20, 0] });
+});
