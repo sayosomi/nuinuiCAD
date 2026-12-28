@@ -41,7 +41,22 @@ export function planSewingJson(
   const panels = new Map<Piece, Panel>();
   const images: Record<string, ReturnType<typeof sewingTexture>["image"]> = Object.create(null);
   const materials = new Map<string, Piece["fabric"]>();
-  const clothId = (p: Piece) => id(p.fabric.declaration.name);
+  // Use resolved identity to unify re-exports. Never put document paths
+  // or host-generated statement IDs in the file. Sort aliases so changing
+  // piece order cannot rename a shared material.
+  const identity = (p: Piece) => JSON.stringify([p.fabric.documentId, p.fabric.statementId]);
+  const ids = new Map<string, string>();
+  for (const p of plan.pieces) {
+    const key = identity(p);
+    const ref = attr(p.source, "fabric") ?? attr(plan.source, "fabric")!;
+    const name = ref
+      .split("::")
+      .filter(Boolean)
+      .map((part) => id(part.trim()))
+      .join(".");
+    if (!ids.has(key) || name < ids.get(key)!) ids.set(key, name);
+  }
+  const clothId = (p: Piece) => ids.get(identity(p))!;
   let segments = 0;
   const pieces = Object.fromEntries(
     plan.pieces.map((p) => {
@@ -113,7 +128,7 @@ export function planSewingJson(
       if (parts.some((p) => fabrics[clothId(p)].densityKgM2 !== fabrics[a.fabric].densityKgM2))
         throw Error(where(source) + " では同じ面密度の生地を指定してください。");
       if (
-        fill === "beforeInsert" &&
+        fill !== "afterSewing" &&
         (parts.length !== 2 || a.weftDeg !== b.weftDeg || JSON.stringify(a.outline) !== JSON.stringify(b.outline))
       )
         throw Error(where(source) + " の先詰めには輪郭と布目が同じ2枚を指定してください。");

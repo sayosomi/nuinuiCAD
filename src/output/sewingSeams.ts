@@ -1,4 +1,4 @@
-import { eps, gap, type Panel, type Path, type XY } from "./sewingOutline";
+import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
 import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
 
 type Seam = Assembly["seams"][number];
@@ -80,9 +80,12 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     return { key, point };
   };
   const bend = (p: Piece) => field(p.fabric.declaration, "bend");
+  const owners = new Map(plan.chambers.flatMap((ch) => ch.parts.map((p) => [p, ch] as const)));
   const legs = new Set<Path>();
   const darts = Object.fromEntries(
     plan.darts.map(({ name, left, right, source }) => {
+      if (owners.get(left.piece)?.fill !== "afterSewing")
+        throw Error(where(source) + " のダーツは主室の布に指定してください。");
       const { paths } = panel(left.piece);
       const a = path(left),
         b = path(right);
@@ -162,7 +165,12 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         for (const b of bc) {
           const sign = a.reverse === b.reverse ? -1 : 1;
           if (l && r && l * sign !== r) continue;
-          if (samePanel(left, right) && s.a.every((m, i) => m.name === s.b[i]?.name) && a.reverse !== b.reverse)
+          if (
+            samePanel(left, right) &&
+            s.a.length === s.b.length &&
+            s.a.every((m, i) => memberId(m) === memberId(s.b[i])) &&
+            a.reverse !== b.reverse
+          )
             continue;
           let matchMm: XY[];
           try {
@@ -211,6 +219,28 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     })
   );
 
+  // The importer builds both shells from a single prefilled rim. Corresponding
+  // sections, travel directions and every match station must coincide.
+  for (const chamber of plan.chambers) {
+    if (chamber.fill === "afterSewing") continue;
+    const [first, second] = chamber.parts;
+    const perimeter = new Set<number>();
+    for (const p of panel(first).paths) {
+      const link = neighbor.get(p);
+      if (!link || link.other !== second)
+        throw Error(where(chamber.source) + " の先詰めする袋は表裏を縫い合わせてください。");
+      const seam = seams[id(link.seam.name)];
+      if (
+        seam.matchMm.some(([x, y]) => Math.abs(x - y) >= eps) ||
+        seam.a.sections.length !== seam.b.sections.length ||
+        seam.a.sections.some((a, i) => a.id !== seam.b.sections[i].id || a.reverse !== seam.b.sections[i].reverse)
+      )
+        throw Error(where(link.seam.source) + " の先詰めには表裏の区間・向き・合印を揃えてください。");
+      if (!plan.inserts.some((m) => m.root === link.seam)) perimeter.add(seam.bend);
+    }
+    if (perimeter.size !== 1)
+      throw Error(where(chamber.source) + " の先詰めする袋の外周の bend を統一してください。");
+  }
   const intervals = new Map<Seam, XY[]>();
   const inserts = Object.fromEntries(
     plan.inserts.map(({ source, name, root, into, center, reverseRoot }) => {
@@ -223,18 +253,6 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         base.paths[0].section.segments[0].kind !== "line"
       )
         throw invalid("根元には直線を1本指定してください。");
-      if (!("piece" in root)) {
-        const perimeter = new Set(
-          panel(base.piece)
-            .paths.filter((p) => p !== base.paths[0])
-            .map((p) => {
-              const seam = neighbor.get(p)?.seam;
-              if (!seam) throw invalid("先詰めする袋の外周はすべて表裏を縫い合わせてください。");
-              return seams[id(seam.name)].bend;
-            })
-        );
-        if (perimeter.size !== 1) throw invalid("先詰めする袋の外周の bend を統一してください。");
-      }
       const widthMm =
         !attr(source, "width") || attr(source, "width") === "@rootLength" ? undefined : field(source, "width");
       let centerId: string | undefined;
@@ -259,6 +277,12 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       const used = intervals.get(into) ?? [];
       if (!(0 <= lo && lo < hi && hi <= host.length) || used.some(([x, y]) => lo < y && hi > x))
         throw invalid("取付区間が縫い目の範囲外、または別の取付区間と重なります。");
+      const insetMm = field(source, "insetMm", 0);
+      const ease = choice(source, "ease", ["none", "stretchShorter"], "stretchShorter");
+      const length = insetRootLength(panel(base.piece), base.paths[0], insetMm);
+      if (length <= eps) throw invalid("insetMm により根元が消えるか分割されます。");
+      if (ease === "none" && Math.abs(hi - lo - length) >= 0.001)
+        throw invalid("根元の長さと取付区間の幅が一致しません。");
       used.push(rangeMm);
       intervals.set(into, used);
       const u = at(host, lo),
@@ -282,8 +306,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
           root: rootRef,
           into: id(into.name),
           ...(centerId ? { center: centerId, widthMm } : { rangeMm }),
-          insetMm: field(source, "insetMm", 0),
-          ease: choice(source, "ease", ["none", "stretchShorter"], "stretchShorter")
+          insetMm,
+          ease
         }
       ] as const;
     })
@@ -292,6 +316,11 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const site = (m: Member) => ({ piece: id(m.piece.name), xyMm: mark(m).point });
   const attachments = Object.fromEntries(
     plan.attachments.map(({ source, name, part, to }) => {
+      if (owners.get(part.piece)?.parts[0] !== part.piece)
+        throw Error(where(source, "part") + " の取付元は先詰めの室の先頭の布を指定してください。");
+      const target = site(to);
+      if (!insidePanel(panel(to.piece), target.xyMm))
+        throw Error(where(source, "to") + " の取付先は主室の布の内側に置いてください。");
       const from = site(part);
       if (!panel(part.piece).paths.some((p) => p.ends.some((q) => gap(q, from.xyMm) < eps)))
         throw Error(where(source, "part") + " の取付点は区間の端点に置いてください。");
@@ -299,7 +328,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         id(name),
         {
           from,
-          to: site(to),
+          to: target,
           join: choice(source, "join", ["surfacePoint"]),
           side: choice(source, "side", ["outside"]),
           direction: choice(source, "direction", ["up", "down", "left", "right"]),

@@ -111,22 +111,31 @@ compare individually. The default tolerance is 0.2 mm. Use
 `ease: @stretchShorter` for intentional easing. To disambiguate direction,
 write `reverse(Back.top)` in a section list.
 
-The main chamber includes the front piece. A separate inserted bag uses
-two matching cuts with a straight root, matching grain and one bend value
-around the rest of the perimeter. Its seams default to zero bend. Ordinary
+The main chamber includes the front piece. Only pieces in that chamber
+can have darts. Each prefilled bag uses two cuts with identical outlines,
+grain, corresponding sections, travel directions and match stations.
+Use one bend value around the perimeter, excluding the root seam of an
+inserted bag. The seams of an inserted bag default to zero bend. Ordinary
 seams inherit fabric bend. Use `bend` to override either default. For
 `insert Mount(root: BaseSeam, into: Top, center: Front.middle)` the
 center belongs to side a of Top. The root length supplies the width.
 Set `width` in millimeters to override it. The extra hidden depth
 `insetMm` defaults to zero. Use `root: reverse(BaseSeam)` for a reversed
-root. The default insert ease is `@stretchShorter`. Attach a closed
-external bag at a segment endpoint with `join: @surfacePoint` and
-`side: @outside`. The angle and bend length control its direction at the
+root. The insert needs a straight root. Its parallel inset must leave a
+single connected root. The default insert ease is `@stretchShorter`.
+With `ease: @none`, the interval must match the length after the inset
+to within 0.001 mm. To attach a closed external bag, pick a segment
+endpoint on its first piece and a point strictly inside a main chamber
+piece. Use `join: @surfacePoint` and `side: @outside`.
+The angle and bend length control its direction at the
 attachment. All chambers require a positive `pressurePa`.
 
 For example, `texture Art(target: Face, source: Drawing, layers: [all color])`
 takes visible paths and fills on layers named color in the specified
-geometry set or instance. The artwork uses drawing order by default.
+geometry set or instance. Select whole sources, layers and paths without
+occurrence indices. Artwork uses drawing order even when the layers are
+listed in separate texture declarations. Each selection must leave some
+visible ink inside the unsewn panel.
 Use `order: [art::base, art::detail]` to put named root paths on top in
 that order. Each piece can carry artwork on one side, `@outside` by
 default or `@inside`. Its PNG and mapping use the flat, unsewn panel

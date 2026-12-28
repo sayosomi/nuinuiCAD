@@ -99,15 +99,27 @@ async function exportCurrent(host: Host) {
     doc.version === version &&
     host.activeEditor()?.document === doc &&
     normalizedSourceFor(doc.getText()) === source;
-  async function check() {
+  function requireCurrent() {
+    if (!unchanged()) throw Error(t("stale"));
+    if (!graph) return;
+    const latest = host.graphHost()?.diagnosticsStateFor(doc!);
     if (
-      !unchanged() ||
-      (graph && (graphHost !== host.graphHost() || !(await graphHost?.isSavedGraphSnapshotCurrent(doc!, graph))))
+      graphHost !== host.graphHost() ||
+      latest?.status !== "current" ||
+      latest.owner !== "multi-document" ||
+      latest.snapshot !== graph
     )
       throw Error(t("stale"));
+  }
+  async function check() {
+    requireCurrent();
     const bytes = await readFile(doc!.fileName);
-    if (normalizedSourceFor(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) !== source || !unchanged())
+    if (
+      normalizedSourceFor(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) !== source ||
+      (graph && !(await graphHost?.isSavedGraphSnapshotCurrent(doc!, graph)))
+    )
       throw Error(t("stale"));
+    requireCurrent();
   }
 
   const plans = compiled.sewingAssemblies ?? [];
@@ -136,6 +148,7 @@ async function exportCurrent(host: Host) {
   await check();
   const extension = "sewing.json";
   const path = defaultOutputExportPath({ outputName: name, documentPath: doc.fileName, extension });
+  requireCurrent();
   const selected = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.file(path),
     filters: { "nuinuiCAD Sewing JSON": ["json"] },
@@ -158,6 +171,7 @@ async function exportCurrent(host: Host) {
     const temp = join(staging, "result");
     await writeFile(temp, data, { flag: "wx" });
     await check();
+    requireCurrent();
     await rename(temp, target);
   } finally {
     await rm(staging, { recursive: true, force: true });

@@ -246,3 +246,85 @@ it("exports one symmetric front, two backs and independent paired inserts with c
   await expect(plan(symmetrical.replace("x:-10,y:15","x:-10,y:16"))).rejects.toThrow(/合印/);
   await expect(plan(symmetrical.replace("x:-10,y:15","x:0,y:20"))).rejects.toThrow(/範囲外/);
 });
+
+it("retains the side of a symmetric section when sewing opposite halves of identical panels", async () => {
+  const source =
+    symmetrical.split("  bothSides")[0] +
+    `  piece Back(panel:FrontCut)
+  sew First(a:[Face.L.A,Face.L.B],b:[Back.R.A,Back.R.B])
+  sew Last(a:[Face.R.A,Face.R.B],b:[Back.L.A,Back.L.B])
+  chamber Main(parts:[Face,Back],pressurePa:90)
+}`;
+  const { seams } = await plan(source);
+  expect(seams.First.a.sections).toEqual([
+    { id: "A.L", reverse: false },
+    { id: "B.L", reverse: false }
+  ]);
+  expect(seams.First.b.sections).toEqual([
+    { id: "A.R", reverse: true },
+    { id: "B.R", reverse: true }
+  ]);
+});
+
+it("checks the physical root left by inset and requires a matching interval without easing", async () => {
+  const joint = (args: string) => plan(symmetrical.replace("center:Face.slot", "center:Face.slot," + args));
+  await expect(joint("width:7,ease:@none")).rejects.toThrow(/Joint.*根元/);
+  await expect(joint("insetMm:5")).rejects.toThrow(/Joint.*根元/);
+  await expect(joint("insetMm:2,ease:@none")).rejects.toThrow(/Joint.*根元/);
+  // The chord at height 2 of a radius 4 circle is 2 sqrt(12).
+  const clipped = await joint("insetMm:2,width:6.92820323,ease:@none");
+  expect(clipped.inserts["Joint.R"]).toMatchObject({ widthMm: expect.closeTo(2 * Math.sqrt(12), 7) });
+});
+
+it("rejects mismatched stations on bag layers even if the root seam allows easing", async () => {
+  const source = symmetrical
+    .replace(
+      "  panel Shape(outline:[base:Base,rim:Rim])",
+      `  point A=coordinate(x:2,y:0)
+  point B=coordinate(x:6,y:0)
+  panel Shape(outline:[base:Base,rim:Rim],marks:[p:A,q:B])`
+    )
+    .replace("sew Root(", "sew Root(match:[(One.p,Two.q)],ease:@stretchShorter,");
+  await expect(plan(source)).rejects.toThrow(/Root.*先詰め/);
+});
+
+it("rejects a dart in a single unfilled insert", async () => {
+  const source = pouch.replace("assembly Test", cut("Tab", 10) + "\nassembly Test").replace(
+    "  chamber Body",
+    `  piece Flap(panel:TabCut)
+  dart Wrong(left:Flap.L,right:Flap.R)
+  insert Pin(root:Flap.D,into:Bottom,rangeMm:[2,38])
+  free [Flap.A,Flap.B,Flap.C,Flap.E]
+  chamber Body`
+  );
+  await expect(plan(source)).rejects.toThrow(/Wrong.*ダーツ/);
+});
+
+const accessory = pouch
+  .replace(
+    "panel Bag(outline:[base:Base, top:Rim])",
+    `point Mount=coordinate(x:0,y:10)
+point Root=coordinate(x:20,y:0)
+panel Bag(outline:[base:Base, top:Rim],marks:[spot:Mount,tip:Root])`
+  )
+  .replace(
+    "  chamber Body",
+    `  piece One(panel:Bag)
+  piece Two(panel:Bag)
+  sew Flat(a:[One.base],b:[Two.base])
+  sew Round(a:[One.top],b:[Two.top])
+  chamber Extra(parts:[One,Two],pressurePa:240)
+  attach Pin(part:One.tip,to:Back.spot,join:@surfacePoint,side:@outside,direction:@down,rootAngleDeg:36,bendLengthMm:19,endAngleDeg:0,bendProfile:@circular)
+  chamber Body`
+  );
+it("requires matching filled layers, one perimeter bend and a strictly interior host anchor", async () => {
+  expect((await plan(accessory)).attachments.Pin.to.xyMm).toEqual([0, 10]);
+  await expect(plan(accessory.replace("x:0,y:10", "x:0,y:21"))).rejects.toThrow(/Pin.*内側/);
+  await expect(plan(accessory.replace("x:0,y:10", "x:0,y:0"))).rejects.toThrow(/Pin.*内側/);
+  await expect(plan(accessory.replace("One.tip", "Two.tip"))).rejects.toThrow(/Pin.*先頭/);
+  await expect(plan(accessory.replace("sew Round(", "sew Round(bend:0,"))).rejects.toThrow(/Extra.*bend/);
+  const shifted = accessory
+    .replace("assembly Test", knit.replace("Knit", "Bias").replace("weftDeg:0", "weftDeg:45") + "\nassembly Test")
+    .replace("piece Two(", "piece Two(fabric:Bias,");
+  await expect(plan(shifted)).rejects.toThrow(/Extra.*布目/);
+});

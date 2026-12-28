@@ -207,3 +207,56 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number) {
   if (isSelfIntersectingClosedContour({ closed: true, segments })) throw Error("輪郭が自己交差しています。");
   return { paths, marks, bounds: { xmin, xmax, ymin, ymax } };
 }
+
+/** Boundary points cannot anchor an external attachment. Use the same
+ * sampled rim as the receiver, including the implicit closing edge. */
+export function insidePanel({ paths }: Panel, [x, y]: XY) {
+  let inside = false;
+  let [u, v] = paths.at(-1)!.points.at(-1)!;
+  for (const path of paths)
+    for (const [a, b] of path.points) {
+      const dx = a - u,
+        dy = b - v;
+      const length = Math.hypot(dx, dy);
+      if (length > 0) {
+        const t = Math.max(0, Math.min(1, ((x - u) * dx + (y - v) * dy) / (length * length)));
+        if (Math.hypot(x - u - t * dx, y - v - t * dy) < 1e-9) return false;
+        if (v > y !== b > y && x < u + (dx * (y - v)) / dy) inside = !inside;
+      }
+      u = a;
+      v = b;
+    }
+  return inside;
+}
+
+/** Intersect a parallel cut with the free rim in traversal order. A valid
+ * inset leaves one continuous run and two endpoints on the new root. */
+export function insetRootLength({ paths }: Panel, root: Path, inset: number) {
+  const { lengthMm } = root.section;
+  if (!inset) return lengthMm;
+  const [a, b] = root.points;
+  const dx = (b[0] - a[0]) / lengthMm,
+    dy = (b[1] - a[1]) / lengthMm;
+  const j = paths.indexOf(root);
+  const free = [...paths.slice(j + 1), ...paths.slice(0, j)].flatMap((p) => p.points.slice(0, -1));
+  free.push(a);
+  let low = 0,
+    high = 0;
+  const heights = free.map(([x, y]) => {
+    const h = dx * (y - a[1]) - dy * (x - a[0]);
+    low = Math.min(low, h);
+    high = Math.max(high, h);
+    return h;
+  });
+  const sign = -low > high ? -1 : 1;
+  const hits: XY[] = [];
+  for (let i = 1; i < free.length; i++) {
+    const prev = sign * heights[i - 1] - inset,
+      next = sign * heights[i] - inset;
+    if (prev > 0 === next > 0) continue;
+    const t = prev / (prev - next);
+    const [x, y] = free[i - 1];
+    hits.push([x + t * (free[i][0] - x), y + t * (free[i][1] - y)]);
+  }
+  return hits.length === 2 ? gap(hits[0], hits[1]) : 0;
+}

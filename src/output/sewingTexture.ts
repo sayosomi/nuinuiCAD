@@ -4,9 +4,10 @@ import {
   resolveSourceOutputLayerPath
 } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { authoredDrawingOrderById, compareAuthoredDrawingOrder } from "../geometry/authoredDrawingOrder";
 import type { EvaluationResult } from "../geometry/evaluationTypes";
 import { artworkDrawables, type OutputDrawable, type OutputPathSegment } from "./outputCore";
-import type { Panel } from "./sewingOutline";
+import { gap, type Panel } from "./sewingOutline";
 import { attr, id, list, type Assembly } from "./sewingSource";
 
 export type RenderPng = (svg: string) => string;
@@ -58,17 +59,44 @@ function pathSvg(d: OutputDrawable) {
   );
 }
 
+// Clip to the finished panel, not just its expanded UV rectangle. Preserve
+// analytic arcs and cubics so transparent margins do not count as artwork.
+function clipOutline(paths: Panel["paths"]) {
+  const data = ["M " + paths[0].section.start.join(" ")];
+  for (const { section, ends } of paths) {
+    let start = section.start;
+    for (const [i, segment] of section.segments.entries()) {
+      const end = ends[i];
+      if (segment.kind === "arc") {
+        const r = gap(start, segment.center);
+        data.push(
+          ["A", r, r, 0, Number(Math.abs(segment.sweepDeg) > 180), Number(segment.sweepDeg > 0), ...end].join(" ")
+        );
+      } else if (segment.kind === "cubic") {
+        data.push(["C", ...segment.c1, ...segment.c2, ...end].join(" "));
+      } else data.push("L " + end.join(" "));
+      start = end;
+    }
+  }
+  return data.join(" ") + " Z";
+}
+
 export function sewingTexture(
   doc: LastGoodDslDocument,
   result: EvaluationResult,
   rows: Assembly["textures"],
-  { bounds }: Panel,
+  { bounds, paths: rim }: Panel,
   render?: RenderPng
 ) {
-  const paths = rows.flatMap(({ source, index, target }) => {
+  const ranks = new Map<string, number>();
+  const layersBySource = rows.map(({ source, index, target }) => {
     const ref = parseDslSourceReference(attr(source, "source") ?? "");
     const found =
-      ref.kind === "valid" && !ref.reference.property && !ref.reference.postfix?.length && doc.sourceLexicalNamespace
+      ref.kind === "valid" &&
+      !ref.reference.occurrenceRange &&
+      !ref.reference.property &&
+      !ref.reference.postfix?.length &&
+      doc.sourceLexicalNamespace
         ? resolveSourceLexicalPath(doc.sourceLexicalNamespace, index, ref.reference.path)
         : undefined;
     if (found?.kind !== "resolved") throw Error("模様の source を解決できません。");
@@ -85,6 +113,7 @@ export function sewingTexture(
       const name = parseDslSourceReference(entry);
       const layer =
         name.kind === "valid" &&
+        !name.reference.occurrenceRange &&
         !name.reference.property &&
         !name.reference.postfix?.length &&
         doc.sourceLexicalNamespace
@@ -94,39 +123,54 @@ export function sewingTexture(
       if (layer?.kind !== "resolved") throw Error("模様のレイヤー " + entry + " を解決できません。");
       layers.add(layer.declaration.statementId);
     }
-    const items = artworkDrawables(
-      doc,
-      result,
-      found.declaration,
-      (l) => names.has(l.layerName) || (layers.has(l.layerIdentity) && !l.ownerInstancePath?.length),
-      target.side === "R"
-    );
+    const selects: Parameters<typeof artworkDrawables>[3] = (l) =>
+      names.has(l.layerName) || (layers.has(l.layerIdentity) && !l.ownerInstancePath?.length);
+    const items = artworkDrawables(doc, result, found.declaration, selects, target.side === "R");
     const order = list(source, "order");
     if (order.length) {
-      const ranks = new Map(
-        order.map((name, i) => {
-          const item = parseDslSourceReference(name);
-          const decl =
-            item.kind === "valid" &&
-            !item.reference.postfix?.length &&
-            !item.reference.property &&
-            doc.sourceLexicalNamespace
-              ? resolveSourceLexicalPath(doc.sourceLexicalNamespace, index, item.reference.path)
-              : undefined;
-          const key =
-            decl?.kind === "resolved" &&
-            doc.statementMap.elementIdByStatementIndex.get(decl.declaration.statementIndex);
-          if (!key || !items.some((x) => x.elementId === key)) throw Error("模様の描画順の対象外です " + name);
-          return [key, i];
-        })
-      );
-      if (ranks.size !== order.length) throw Error("模様の描画順が重複しています。");
-      items.sort((a, b) => (ranks.get(a.elementId) ?? -1) - (ranks.get(b.elementId) ?? -1));
+      for (const name of order) {
+        const item = parseDslSourceReference(name);
+        const decl =
+          item.kind === "valid" &&
+          !item.reference.postfix?.length &&
+          !item.reference.occurrenceRange &&
+          !item.reference.property &&
+          doc.sourceLexicalNamespace
+            ? resolveSourceLexicalPath(doc.sourceLexicalNamespace, index, item.reference.path)
+            : undefined;
+        const key =
+          decl?.kind === "resolved" &&
+          doc.statementMap.elementIdByStatementIndex.get(decl.declaration.statementIndex);
+        if (!key || !items.some((x) => x.elementId === key)) throw Error("模様の描画順の対象外です " + name);
+        if (ranks.has(key)) throw Error("模様の描画順が重複しています。");
+        ranks.set(key, ranks.size);
+      }
     }
-    const data = items.map(pathSvg).filter(Boolean);
-    if (!data.length) throw Error("模様の対象が空です。source と layers を確認してください。");
-    return data;
+    if (!items.some(pathSvg)) throw Error("模様の対象が空です。source と layers を確認してください。");
+    return { owner: found.declaration, selects, items };
   });
+  // A texture declaration filters the source. It does not make the entire
+  // layer paint over all earlier declarations. Merge selectors before drawing.
+  const owners = new Set(layersBySource.map((l) => l.owner));
+  const combined = [...owners].flatMap((owner) => {
+    const group = layersBySource.filter((l) => l.owner === owner);
+    return group.length === 1
+      ? group[0].items
+      : artworkDrawables(
+          doc,
+          result,
+          owner,
+          (layer) => group.some((l) => l.selects(layer)),
+          rows[0].target.side === "R"
+        );
+  });
+  if (owners.size > 1) {
+    const order = authoredDrawingOrderById(doc.document.elements, result.forGroupGeneratedRows ?? []);
+    combined.sort((a, b) =>
+      compareAuthoredDrawingOrder(order.get(a.elementId) ?? [Infinity], order.get(b.elementId) ?? [Infinity])
+    );
+  }
+  if (ranks.size) combined.sort((a, b) => (ranks.get(a.elementId) ?? -1) - (ranks.get(b.elementId) ?? -1));
   const { xmin, xmax, ymin, ymax } = bounds;
   const x = xmin - 1,
     y = ymin - 1,
@@ -135,18 +179,21 @@ export function sewingTexture(
   const density = Math.min(24, 4096 / Math.max(w, h));
   const width = Math.min(4096, Math.ceil(w * density)),
     height = Math.min(4096, Math.ceil(h * density));
-  const svg =
+  const svg = (items: OutputDrawable[]) =>
     '<svg xmlns="http://www.w3.org/2000/svg" width="' +
     width +
     '" height="' +
     height +
     '" preserveAspectRatio="none" viewBox="' +
     [x, -(y + h), w, h].join(" ") +
-    '"><g transform="scale(1,-1)" ' +
+    '"><defs><clipPath id="panel"><path d="' +
+    clipOutline(rim) +
+    '"/></clipPath></defs><g transform="scale(1,-1)" clip-path="url(#panel)" ' +
     'stroke-linecap="round" stroke-linejoin="round">' +
-    paths.join("") +
+    items.map(pathSvg).join("") +
     "</g></svg>";
   if (!render) throw Error("模様の PNG 出力には画像処理が必要です。");
+  if (rows.length > 1) for (const row of layersBySource) render(svg(row.items));
   const image = id(rows[0].name);
   const texture: Texture = {
     image,
@@ -155,5 +202,5 @@ export function sewingTexture(
     uMm: [w, 0],
     vMm: [0, h]
   };
-  return { texture, image: { mimeType: "image/png", colorSpace: "sRGB", dataBase64: render(svg) } };
+  return { texture, image: { mimeType: "image/png", colorSpace: "sRGB", dataBase64: render(svg(combined)) } };
 }
