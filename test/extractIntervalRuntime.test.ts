@@ -1,13 +1,20 @@
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { buildTypedDependencyGraph, geometryValueOccurrenceKey, type GeometryValueProgramEntry, type GeometryValueProgramPoint, type GeometryValueProgramTarget } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateWithRustOptions, fixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const parity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
+const parity = process.env.VITE_RUN_RUST_PARITY === "1";
+const parityFixtureBinary = (): string => {
+  const binary = inject("rustFixtureParityBinaryPath");
+  if (typeof binary !== "string" || !isAbsolute(binary)) {
+    throw new Error("extractIntervalRuntime parity requires the provided absolute rustFixtureParityBinaryPath");
+  }
+  return binary;
+};
 const targetFor = (entry: GeometryValueProgramEntry, geometryType: "point" | "path"): GeometryValueProgramTarget => ({
   kind: "geometryValue", occurrence: entry.occurrence, statementId: entry.sourceStatementId, statementIndex: entry.sourceStatementIndex, geometryType
 });
@@ -55,7 +62,7 @@ const evaluateProgram = (fixture: ReturnType<typeof fixtureFromSource>, program:
   expect(graph.cycles).toEqual([]);
   const options = { ...initial, geometryValueProgram: program, typedDependencyGraph: graph, evaluationOrder: graph.evaluationOrder, transformationDependencyPlans: graph.transformationPlans };
   const payload = evaluateElementsReferencePayload(fixture.elements, options);
-  if (parity) expect(normalizeParityPayload(evaluateWithRustOptions(repoRoot, fixture.elements, options))).toEqual(normalizeParityPayload(payload));
+  if (parity) expect(normalizeParityPayload(evaluateWithRustOptions(repoRoot, fixture.elements, options, { prebuiltBinaryPath: parityFixtureBinary() }))).toEqual(normalizeParityPayload(payload));
   const result = evaluationPayloadToResult(payload);
   const named = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
   return { fixture, program, graph, payload, result, named, options };
@@ -105,7 +112,7 @@ point Concave = from(source: PureConcave)`);
       const program = [...first.program.slice(0, 3), { ...entry, construction: { ...entry.construction, left, right } }];
       const options = { ...first.options, geometryValueProgram: program };
       const payload = evaluateElementsReferencePayload(first.fixture.elements, options);
-      if (parity) expect(normalizeParityPayload(evaluateWithRustOptions(repoRoot, first.fixture.elements, options))).toEqual(normalizeParityPayload(payload));
+      if (parity) expect(normalizeParityPayload(evaluateWithRustOptions(repoRoot, first.fixture.elements, options, { prebuiltBinaryPath: parityFixtureBinary() }))).toEqual(normalizeParityPayload(payload));
       return evaluationPayloadToResult(payload);
     };
     const whole = replace("end", "start");
