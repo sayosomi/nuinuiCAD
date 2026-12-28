@@ -70,7 +70,8 @@ export const generatedOrdinalRoster=(
 };
 
 type ParentLoopFrame = { runtimeLoop:ElementId; ordinal:number };
-type LoopReceipt = { count:number; parentFrame?:ParentLoopFrame };
+type LoopReceipt = { count:number | "failed"; parentFrame?:ParentLoopFrame };
+export type ScopedCountReceipt = {kind:"pending"} | {kind:"failed"} | {kind:"complete"; count:number};
 type LoopCardinality = {
   parent?:ElementId;
   invocations:Map<ElementId,LoopReceipt>;
@@ -88,7 +89,7 @@ export class ScopedGeneratedExpectedCounts {
   }>();
 
   record(scope:ElementId,templateLoop:ElementId,runtimeLoop:ElementId,parent:ElementId|undefined,
-    count:number,ownedTemplates:readonly ElementId[],parentFrame?:ParentLoopFrame):void {
+    count:number | "failed",ownedTemplates:readonly ElementId[],parentFrame?:ParentLoopFrame):void {
     const state=this.scopes.get(scope)??{loops:new Map(),templateOwners:new Map()};
     this.scopes.set(scope,state);
     const loop=state.loops.get(templateLoop)??{parent,invocations:new Map(),conflicted:false};
@@ -98,38 +99,56 @@ export class ScopedGeneratedExpectedCounts {
       (prior!==undefined&&(prior.count!==count||prior.parentFrame?.runtimeLoop!==parentFrame?.runtimeLoop||
         prior.parentFrame?.ordinal!==parentFrame?.ordinal)))loop.conflicted=true;
     loop.invocations.set(runtimeLoop,{count,parentFrame});
-    for(const id of ownedTemplates)state.templateOwners.set(id,templateLoop);
+    for(const id of ownedTemplates){
+      const owner=state.templateOwners.get(id);
+      if(owner!==undefined&&owner!==templateLoop){
+        loop.conflicted=true;
+        const previous=state.loops.get(owner);
+        if(previous)previous.conflicted=true;
+      }else state.templateOwners.set(id,templateLoop);
+    }
   }
 
-  expected(scope:ElementId,template:ElementId):number|undefined {
+  hasOwner(scope:ElementId,template:ElementId):boolean{return this.scopes.get(scope)?.templateOwners.has(template)===true;}
+
+  receipt(scope:ElementId,template:ElementId):ScopedCountReceipt {
     const state=this.scopes.get(scope);
     const owner=state?.templateOwners.get(template);
-    if(!state||owner===undefined)return undefined;
+    if(!state||owner===undefined)return {kind:"pending"};
     const seen=new Set<ElementId>();
-    const total=(id:ElementId):number|undefined=>{
-      if(seen.has(id))return undefined;
+    const total=(id:ElementId):ScopedCountReceipt=>{
+      if(seen.has(id))return {kind:"failed"};
       seen.add(id);
       const loop=state.loops.get(id);
-      if(!loop||loop.conflicted)return undefined;
-      const expectedInvocations=loop.parent===undefined?1:total(loop.parent);
-      if(expectedInvocations===undefined||loop.invocations.size!==expectedInvocations)return undefined;
+      if(!loop)return {kind:"pending"};
+      if(loop.conflicted)return {kind:"failed"};
+      const parent=loop.parent===undefined?{kind:"complete",count:1} as const:total(loop.parent);
+      if(parent.kind!=="complete")return parent;
+      if(loop.invocations.size>parent.count)return {kind:"failed"};
       let result=0;
       const covered=new Map<ElementId,Set<number>>();
       for(const receipt of loop.invocations.values()){
         if(loop.parent!==undefined){
           const frame=receipt.parentFrame;
           const parentReceipt=frame&&state.loops.get(loop.parent)?.invocations.get(frame.runtimeLoop);
-          if(!frame||!parentReceipt||frame.ordinal<0||frame.ordinal>=parentReceipt.count)return undefined;
+          if(!frame||!parentReceipt||!Number.isSafeInteger(frame.ordinal)||frame.ordinal<0||parentReceipt.count==="failed"||frame.ordinal>=parentReceipt.count)return {kind:"failed"};
           const ordinals=covered.get(frame.runtimeLoop)??new Set<number>();
-          if(ordinals.has(frame.ordinal))return undefined;
+          if(ordinals.has(frame.ordinal))return {kind:"failed"};
           ordinals.add(frame.ordinal);
           covered.set(frame.runtimeLoop,ordinals);
         }
+        if(receipt.count==="failed")return {kind:"failed"};
         result+=receipt.count;
+        if(!Number.isSafeInteger(receipt.count)||receipt.count<0||!Number.isSafeInteger(result))return {kind:"failed"};
       }
-      return result;
+      return loop.invocations.size===parent.count?{kind:"complete",count:result}:{kind:"pending"};
     };
     return total(owner);
+  }
+
+  expected(scope:ElementId,template:ElementId):number|undefined {
+    const receipt=this.receipt(scope,template);
+    return receipt.kind==="complete"?receipt.count:undefined;
   }
 }
 
@@ -144,3 +163,57 @@ export const hasUniqueGeneratedOrdinal=(
     :globalCounts?.get(template)??roster.rows.length;
   return count===1&&roster.rows.length===1;
 };
+
+/** A pending read retains the actual earlier occurrence, not a guessed
+ * ordinal. Its consumer's original scheduling frame owns the continuation. */
+export type ScopedOrdinalWait = { scope:ElementId; template:ElementId; producer:ElementId };
+export const pendingScopedOrdinal=(
+  roster:NonNullable<ReturnType<typeof generatedOrdinalRoster>>, template:ElementId,
+  counts:ScopedGeneratedExpectedCounts, hasProducer:(id:ElementId)=>boolean
+):ScopedOrdinalWait|undefined=>{
+  if(roster.scope.kind!=="generated-module"||roster.rows.length!==1||
+    !counts.hasOwner(roster.scope.runtimeOwner,template)||counts.receipt(roster.scope.runtimeOwner,template).kind!=="pending")return undefined;
+  const producer=roster.rows[0]!.generatedElementId;
+  if(!hasProducer(producer))return undefined;
+  return {scope:roster.scope.runtimeOwner,template,producer};
+};
+
+type RetainedEvent={wait:ScopedOrdinalWait;waits?:readonly ScopedOrdinalWait[];dependencies?:readonly string[];run:(receipt:ScopedCountReceipt,quiescent?:boolean)=>void};
+/** Admission and retirement are scheduler-owned, keyed by exact consumer.
+ * Only actual count/dependency receipts wake a pending event; quiescence fails the rest. */
+export class RetainedScopedOrdinalEvents {
+  private readonly events=new Map<string,RetainedEvent>();
+  private readonly byScope=new Map<ElementId,Set<string>>();
+  private readonly dependents=new Map<string,Set<string>>();
+  hasPending():boolean{return this.events.size>0;}
+  event(consumer:string):RetainedEvent|undefined{return this.events.get(consumer);}
+  retain(consumer:string,event:RetainedEvent):void{
+    if(this.events.has(consumer))throw Error("Duplicate retained generated consumer");
+    this.events.set(consumer,event);
+    for(const wait of event.waits??[event.wait]){
+      const list=this.byScope.get(wait.scope)??new Set<string>();list.add(consumer);this.byScope.set(wait.scope,list);
+    }
+    for(const dependency of event.dependencies??[]){
+      const list=this.dependents.get(dependency)??new Set<string>();list.add(consumer);this.dependents.set(dependency,list);
+    }
+  }
+  settle(scope:ElementId,counts:ScopedGeneratedExpectedCounts):void{
+    const ready=[...(this.byScope.get(scope)??[])];
+    for(let cursor=0;cursor<ready.length;cursor++){
+      const key=ready[cursor]!,event=this.events.get(key);
+      if(!event||(event.dependencies??[]).some(id=>this.events.has(id)))continue;
+      const waits=event.waits??[event.wait],receipts=waits.map(wait=>counts.receipt(wait.scope,wait.template));
+      if(receipts.some(receipt=>receipt.kind==="pending"))continue;
+      this.events.delete(key);
+      for(const wait of waits)this.byScope.get(wait.scope)?.delete(key);
+      for(const dependency of event.dependencies??[])this.dependents.get(dependency)?.delete(key);
+      event.run(receipts.find(receipt=>receipt.kind==="failed"||receipt.kind==="complete"&&receipt.count!==1)??{kind:"complete",count:1});
+      ready.push(...(this.dependents.get(key)??[]));this.dependents.delete(key);
+    }
+  }
+  failRemaining():void{
+    const events=[...this.events.values()];
+    this.events.clear();this.byScope.clear();this.dependents.clear();
+    for(const event of events)event.run({kind:"failed"},true);
+  }
+}

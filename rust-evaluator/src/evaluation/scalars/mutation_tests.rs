@@ -56,6 +56,7 @@ fn evaluation_state() -> EvaluationState {
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+        scoped_generated_expected_counts: Default::default(),
         schedule_journal: None,
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),
@@ -1848,4 +1849,83 @@ fn ordered_inspection_requires_executed_selected_version_and_captures_early_only
             "textual cursor cannot capture an early-executed version twice"
         );
     }
+}
+
+#[test]
+fn retained_ordered_frame_captures_real_controls_and_collection_snapshots_without_future_fallback()
+{
+    use super::RetainedOrderedFrameSelection;
+    use crate::evaluation::scalars::for_group_execution_core::ForGroupExecutionPlan;
+    use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecutionRunOutcome};
+    let program = binding_versions(vec![]);
+    let mut resolver = ScalarMutationResolver::new(&program);
+    resolver
+        .conditional_results
+        .insert("selected".into(), Some("then".into()));
+    resolver.conditional_results.insert("bad".into(), None);
+    resolver.collection_carry_snapshots.insert(
+        "items".into(),
+        CollectionCarrySnapshot {
+            value_id: "first".into(),
+            local_bindings: HashMap::new(),
+            collection_carry_snapshots: None,
+            error: None,
+        },
+    );
+    let mut environment = ForGroupExecutionEnvironment::<ScalarEvaluation>::new(HashMap::new());
+    let mut retained = Vec::new();
+    let plan = ForGroupExecutionPlan {
+        loop_scope_id: "owner".into(),
+        iteration_binding_id: "i".into(),
+        iteration_values: vec![0.0, 1.0],
+        iteration_value_overrides: vec![],
+        generated_statements: vec!["body"],
+    };
+    environment
+        .run(&plan, |env, context| {
+            retained.push(resolver.retain_ordered_frame(
+                env,
+                RetainedOrderedFrameSelection {
+                    required_bindings: &HashSet::from(["i".into()]),
+                    pending_bindings: &HashSet::from(["N".into()]),
+                    required_controls: &HashSet::from([
+                        "selected".into(),
+                        "bad".into(),
+                        "waiting".into(),
+                    ]),
+                    pending_controls: &HashSet::from(["waiting".into()]),
+                    collection_carries: &HashSet::from(["items".into()]),
+                },
+            )?);
+            if context.iteration_index == 0 {
+                resolver
+                    .conditional_results
+                    .insert("selected".into(), Some("else".into()));
+                resolver
+                    .conditional_results
+                    .insert("notCaptured".into(), Some("then".into()));
+                resolver
+                    .collection_carry_snapshots
+                    .get_mut("items")
+                    .unwrap()
+                    .value_id = "second".into();
+            }
+            Ok(ForGroupExecutionRunOutcome::Completed)
+        })
+        .unwrap();
+    assert!(retained[0].environment.is_retained());
+    assert_eq!(retained[0].control("selected"), Some(&Some("then".into())));
+    assert_eq!(retained[0].control("bad"), Some(&None));
+    assert_eq!(retained[0].control("notCaptured"), None);
+    assert_eq!(retained[0].control("waiting"), None);
+    assert!(retained[0]
+        .settle_control("waiting", Some("then".into()))
+        .is_ok());
+    assert!(retained[0]
+        .settle_control("waiting", Some("else".into()))
+        .is_err());
+    assert_eq!(retained[1].control("waiting"), None);
+    assert_eq!(retained[1].control("selected"), Some(&Some("else".into())));
+    assert_eq!(retained[0].collection_snapshots["items"].value_id, "first");
+    assert_eq!(retained[1].collection_snapshots["items"].value_id, "second");
 }

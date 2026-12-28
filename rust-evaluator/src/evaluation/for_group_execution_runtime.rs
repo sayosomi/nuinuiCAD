@@ -300,6 +300,20 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     ),
                 )
             });
+        if let Some(runtime) = element_id(instance_for_group) {
+            super::generated_ordinal_rows::record_scoped_generated_loop(
+                state,
+                &template_for_group_id,
+                &runtime,
+                ancestor_element_id_map,
+                ancestor_occurrence_path,
+                super::generated_ordinal_rows::ScopedCountReceipt::Complete(
+                    prepared_iterations.iteration_values.len(),
+                ),
+                super::generated_ordinal_rows::ScopedLoopCountReason::Prepared,
+                || owned_template_ids_vec.iter().cloned(),
+            );
+        }
         record_for_group_expected_occurrences(
             self.original_elements,
             &template_for_group_id,
@@ -495,6 +509,45 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         );
                     }
                 }
+                resolver.release_retained_ordered_events(
+                    state,
+                    |resolver, environment, cell, ids, state| {
+                        let template = cell.template_id.clone();
+                        let generated = [(cell.generated, template.clone())];
+                        self.run_generated_statement::<false, false>(
+                            resolver,
+                            environment,
+                            &template,
+                            None,
+                            false,
+                            &generated,
+                            &[],
+                            cell.instance_is_visible,
+                            cell.loop_id.as_deref(),
+                            &cell.ancestor_iteration_variables,
+                            ids,
+                            &cell.current_iteration_variable,
+                            &cell.occurrence_path,
+                            cell.text_iteration_binding_id.as_deref(),
+                            state,
+                        )?;
+                        let loop_resolver = resolver.for_group_binding_resolver(environment);
+                        execute_transformation_recipes_through(
+                            self.transformation_recipes,
+                            self.numeric_entries_by_element_id,
+                            Some(&loop_resolver),
+                            &ElementCompletionFacts {
+                                completed: &HashSet::new(),
+                                failed: &HashSet::new(),
+                            },
+                            state,
+                            Some(ids),
+                            self.conditional_group_states,
+                            self.module_demand,
+                        );
+                        Ok(())
+                    },
+                )?;
                 let loop_resolver = resolver.for_group_binding_resolver(environment);
                 execute_transformation_recipes_through(
                     self.transformation_recipes,
@@ -581,6 +634,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 .module_demand
                 .map_or(true, |demand| demand.register_row(&row))
             {
+                state
+                    .scoped_generated_expected_counts
+                    .publish(&row, state.for_group_generated_rows.len());
                 state.for_group_generated_rows.push(row);
             }
         }
@@ -600,6 +656,32 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
+        if state
+            .scoped_generated_expected_counts
+            .has_pending_consumer(&generated_id)
+        {
+            return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
+        if state.scoped_generated_expected_counts.has_pending_waits()
+            && resolver.retain_ordered_generated_cell(
+                scalars::RetainedGeneratedCell {
+                    generated: generated_element.clone(),
+                    template_id: template_id.clone(),
+                    instance_is_visible,
+                    loop_id: loop_id.map(str::to_owned),
+                    ancestor_iteration_variables: ancestor_iteration_variables.to_vec(),
+                    current_iteration_variable: current_iteration_variable.clone(),
+                    occurrence_path: current_occurrence_path.to_vec(),
+                    text_iteration_binding_id: text_iteration_binding_id.map(str::to_owned),
+                },
+                self.dependency_graph,
+                self.branch_selections,
+                environment,
+                state,
+            )?
+        {
+            return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
         let _consumer = state.actual_reads.enter("element", &generated_id);
         let _selected_geometry_consumer = state
             .generated_occurrence_input_inspection
@@ -689,6 +771,25 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         if let Some(condition_group_id) =
             inactive_conditional_group_id(&generated_element, state, self.conditional_group_states)
         {
+            if element_type(&generated_element) == Some("forGroup")
+                && self
+                    .conditional_group_states
+                    .get(&condition_group_id)
+                    .copied()
+                    .flatten()
+                    .is_some()
+            {
+                super::generated_ordinal_rows::record_scoped_generated_loop(
+                    state,
+                    &template_id,
+                    &generated_id,
+                    ancestor_element_id_map,
+                    current_occurrence_path,
+                    super::generated_ordinal_rows::ScopedCountReceipt::Complete(0),
+                    super::generated_ordinal_rows::ScopedLoopCountReason::Inactive,
+                    || for_group_owned_template_ids(self.original_elements, &template_id),
+                );
+            }
             self.condition_inactive_ids.insert(generated_id.clone());
             state
                 .group_states
@@ -781,6 +882,18 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 Ok(materialized) => generated_element = materialized,
                 Err(errors) => {
                     state.errors.extend(errors);
+                    if element_type(&generated_element) == Some("forGroup") {
+                        super::generated_ordinal_rows::record_scoped_generated_loop(
+                            state,
+                            &template_id,
+                            &generated_id,
+                            ancestor_element_id_map,
+                            current_occurrence_path,
+                            super::generated_ordinal_rows::ScopedCountReceipt::Failed,
+                            super::generated_ordinal_rows::ScopedLoopCountReason::Failed,
+                            || for_group_owned_template_ids(self.original_elements, &template_id),
+                        );
+                    }
                     return Ok(ForGroupExecutionRunOutcome::Completed);
                 }
             }
@@ -814,6 +927,22 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         let local_variables = iteration_local_variables(&iteration_variables);
 
+        if !self.entries_by_element_id.contains_key(&template_id)
+            && !self.text_templates_by_element_id.contains_key(&template_id)
+            && super::generated_ordinal_rows::retain_pending_source_leaf(
+                state,
+                &generated_element,
+                &template_id,
+                resolver
+                    .source_order_for_element(&template_id)
+                    .map(|order| order as f64),
+                ancestor_element_id_map,
+                current_occurrence_path,
+                &local_variables,
+            )
+        {
+            return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
         if let Err(error) = materialize_geometry_input_targets_for_runtime(
             state,
             &mut generated_element,
@@ -871,15 +1000,30 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             let nested_source_order = resolver
                 .source_order_for_element(&template_id)
                 .map(|source_order| source_order as f64);
-            let Some(nested_prepared_iterations) = prepare_for_group_iterations(
+            let nested_prepared_iterations = match prepare_for_group_iterations(
                 &generated_element,
                 &local_variables,
                 Some(&loop_binding_resolver),
                 nested_source_order,
                 range_read,
                 state,
-            ) else {
-                return Ok(ForGroupExecutionRunOutcome::Completed);
+            ) {
+                Ok(prepared) => prepared,
+                Err(receipt) => {
+                    super::generated_ordinal_rows::record_scoped_generated_loop(
+                        state,
+                        &template_id,
+                        &generated_id,
+                        ancestor_element_id_map,
+                        current_occurrence_path,
+                        receipt,
+                        super::generated_ordinal_rows::ScopedLoopCountReason::preparation_error(
+                            receipt,
+                        ),
+                        || for_group_owned_template_ids(self.original_elements, &template_id),
+                    );
+                    return Ok(ForGroupExecutionRunOutcome::Completed);
+                }
             };
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(current_iteration_variable.clone());

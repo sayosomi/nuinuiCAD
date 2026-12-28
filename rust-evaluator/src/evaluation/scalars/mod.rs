@@ -87,7 +87,9 @@ pub(crate) use expression_evaluator::{
     ExpressionObserver, ScalarEvaluationEnvironment,
 };
 pub(crate) use expression_payload::validate_typed_expression_payload;
-pub(crate) use expression_shape_payload::decode_geometry_target_payload;
+pub(crate) use expression_shape_payload::{
+    decode_geometry_target_payload, ordinary_drawable_call_stages,
+};
 pub(crate) use for_group_execution_core::{
     ForGroupExecutionEnvironment, ForGroupExecutionError, ForGroupExecutionRunOutcome,
     ForGroupIterationContext, LoopRead,
@@ -98,7 +100,7 @@ pub(crate) use geometry_builtin_runtime::{
 pub(crate) use mutation::capture_selected_geometry_collection_target;
 pub(crate) use mutation::{
     DependencyBindingSchedule, ForGroupExecutionStatement, GeometryValueReleaseContext,
-    ScalarMutationResolver,
+    RetainedGeneratedCell, ScalarMutationResolver,
 };
 pub(crate) use mutation_payload::{
     validate_binding_versions_payload, ValidatedBindingVersion, ValidatedBindingVersionKind,

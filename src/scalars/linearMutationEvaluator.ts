@@ -51,6 +51,50 @@ export type LinearMutationEvaluation = {
   historyByVersionId: ReadonlyMap<BindingVersionId, BindingVersionRuntimeHistory>;
 };
 
+export type RetainedOrderedFrameSelection={
+  requiredBindings:ReadonlySet<BindingId>;
+  pendingBindings:ReadonlySet<BindingId>;
+  requiredControls:ReadonlySet<string>;
+  pendingControls:ReadonlySet<string>;
+  collectionCarries:ReadonlySet<string>;
+};
+export type RetainedOrderedFrameContext={
+  frame:ForGroupExecutionFrame<ScalarEvaluation>;
+  control:(owner:string)=>"then"|"else"|null|undefined;
+  settleControl:(owner:string,branch:"then"|"else"|null)=>void;
+  collectionSnapshots:ReadonlyMap<string,ScalarProgramCollectionSnapshot>;
+};
+
+/** Snapshot only the compiler-selected ordered facts. Absent controls remain
+ * explicitly pending or unavailable; collection values do not fall through
+ * to another frame. Local slots/controls are admitted once. */
+export const captureRetainedOrderedFrame=(
+  frame:ForGroupExecutionFrame<ScalarEvaluation>,selection:RetainedOrderedFrameSelection,
+  conditionalResult:(owner:string)=>"then"|"else"|null|undefined,
+  collectionSnapshots:ReadonlyMap<string,ScalarProgramCollectionSnapshot>
+):RetainedOrderedFrameContext=>{
+  const values=new Map<string,"then"|"else"|null>(),pending=new Set(selection.pendingControls);
+  for(const owner of pending)if(conditionalResult(owner)!==undefined)throw Error("Retained control already settled");
+  for(const owner of selection.requiredControls){
+    if(pending.has(owner))continue;
+    const value=conditionalResult(owner);
+    if(value===undefined)throw Error("Missing retained control");
+    values.set(owner,value);
+  }
+  const selectedCollections=new Map<string,ScalarProgramCollectionSnapshot>();
+  for(const id of selection.collectionCarries){
+    const value=collectionSnapshots.get(id);
+    if(!value)throw Error("Missing retained collection carry");
+    selectedCollections.set(id,value);
+  }
+  return {frame:frame.retain(selection.requiredBindings,selection.pendingBindings),
+    control:owner=>values.get(owner),
+    settleControl:(owner,branch)=>{
+      if(!pending.delete(owner))throw Error("Unadmitted retained control");
+      values.set(owner,branch);
+    },collectionSnapshots:selectedCollections};
+};
+
 export type IncrementalLinearMutationEvaluator = {
   setModuleDemand: (sparseBindingIds:ReadonlySet<BindingId>,demandedBindingIds:ReadonlySet<BindingId>)=>void;
   advanceTo: (
@@ -62,6 +106,9 @@ export type IncrementalLinearMutationEvaluator = {
   ) => void;
   /** Records Task 25's already-evaluated result exactly once for this owner. */
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
+  retainOrderedFrame: (frame:ForGroupExecutionFrame<ScalarEvaluation>,selection:RetainedOrderedFrameSelection)=>RetainedOrderedFrameContext;
+  hasCollectionCarrySnapshot:(id:string)=>boolean;
+  withRetainedOrderedFrame:<T>(context:RetainedOrderedFrameContext,run:()=>T)=>T;
   resolveCurrent: (bindingId: BindingId) => ScalarEvaluation;
   peekCurrent:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveCollectionValueId: (collectionValueId: string, sourceOrder: number) => string | undefined;
@@ -91,6 +138,11 @@ export type ForGroupExecutionExecutionPlan = {
   onDemandedBinding?: (binding: BindingId, failed: boolean) => void;
   ordinaryFrameDemand?:(evaluate:(expression:TypedScalarExpression, sourceOrder?:number)=>ScalarEvaluation)=>ReadonlySet<string>|undefined;
   ordinaryFrameBindingRequiresDemand?:(binding:BindingId)=>boolean;
+  /** The document's actual frame dependency frontier may admit a version
+   * before its ordinary execution. Resume uses the original retained frame. */
+  retainVersion?:(version:BindingVersion,frame:ForGroupExecutionFrame<ScalarEvaluation>,
+    resume:(context:RetainedOrderedFrameContext)=>ScalarEvaluation|undefined)=>boolean;
+
   frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
     endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
@@ -127,6 +179,7 @@ export type ForGroupExecutionExecutionPlan = {
   ) => ForGroupExecutionRunOutcome | void;
 };
 export type ForGroupExecutionExecutionContext = {
+  frame?:ForGroupExecutionFrame<ScalarEvaluation>;
   iterationIndex: number;
   iterationValue: number;
 };
@@ -254,7 +307,14 @@ export const createIncrementalLinearMutationEvaluator = (
     }
   };
   let activeLoopEnvironment: ReturnType<typeof createForGroupExecutionEnvironment<ScalarEvaluation>> | undefined;
+  let activeRetainedContext:RetainedOrderedFrameContext|undefined;
+  const withRetainedOrderedFrame=<T>(context:RetainedOrderedFrameContext,run:()=>T):T=>{
+    const previous=activeRetainedContext,collections=activeCollectionCarrySnapshots;
+    activeRetainedContext=context;activeCollectionCarrySnapshots=context.collectionSnapshots;
+    try{return run();}finally{activeRetainedContext=previous;activeCollectionCarrySnapshots=collections;}
+  };
   const conditionalResultFor = (ownerStatementId: string) => {
+    if(activeRetainedContext)return activeRetainedContext.control(ownerStatementId);
     for (let index = loopConditionalResults.length - 1; index >= 0; index -= 1) {
       const result = loopConditionalResults[index].get(ownerStatementId);
       if (result !== undefined) return result;
@@ -263,11 +323,12 @@ export const createIncrementalLinearMutationEvaluator = (
   };
 
   const resolveCurrent = (bindingId: BindingId): ScalarEvaluation => {
-    const loopValue = activeLoopEnvironment?.read(bindingId);
+    const loopValue = activeRetainedContext?activeRetainedContext.frame.read(bindingId):activeLoopEnvironment?.read(bindingId);
     if (typeof loopValue === "number") {
       return { status: "ok", type: { kind: "number" }, value: { kind: "number", value: loopValue } };
     }
     if (loopValue) return loopValue;
+    if(activeRetainedContext)return unavailable(bindingId);
     const current = currentByBindingId.get(bindingId);
     return current ?? unavailable(bindingId);
   };
@@ -490,12 +551,18 @@ export const createIncrementalLinearMutationEvaluator = (
       } : {})
     });
 
+  let loopExecutionSequence=0;
+  const latestLoopVersionSequence=new Map<BindingVersionId,number>();
+  const retainVersionHistory=(version:BindingVersion,sequence:number,history:BindingVersionRuntimeHistory)=>{
+    if(sequence<(latestLoopVersionSequence.get(version.id)??-1))return;
+    latestLoopVersionSequence.set(version.id,sequence);historyByVersionId.set(version.id,history);
+  };
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>,
-    inspectionDeclaration?: ForGroupExecutionExecutionPlan["inspectionDeclaration"]
+    inspectionDeclaration?: ForGroupExecutionExecutionPlan["inspectionDeclaration"],sequence=loopExecutionSequence++
   ) => {
     const control = activeControl(version, true);
     if (control !== "active") {
-      historyByVersionId.set(version.id, {
+      retainVersionHistory(version,sequence,{
         versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
         status: control === "inactive" ? "inactive-control" : "skipped-control"
       });
@@ -516,7 +583,7 @@ export const createIncrementalLinearMutationEvaluator = (
       frame.declareLocal(version.bindingId, evaluation);
       inspectionDeclaration?.onDeclared(frame, evaluation);
     } else frame.commit(version.bindingId, evaluation);
-    historyByVersionId.set(version.id, {
+    retainVersionHistory(version,sequence,{
       versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
       status: evaluation.status === "error" ? "poisoned" : "executed", evaluation
     });
@@ -567,6 +634,7 @@ export const createIncrementalLinearMutationEvaluator = (
   };
 
   const registerConditionalResult = (ownerStatementId: string, branch: "then" | "else" | null): void => {
+    if(activeRetainedContext){activeRetainedContext.settleControl(ownerStatementId,branch);return;}
     const loopResults = loopConditionalResults.at(-1);
     if (loopResults) {
       if (loopResults.has(ownerStatementId)) {
@@ -662,6 +730,7 @@ export const createIncrementalLinearMutationEvaluator = (
       ? new Map(loopVersions.map(version => [version.bindingId, version]))
       : undefined;
     const executed = new Set<BindingVersionId>();
+    const retainedVersions=new Set<BindingVersionId>();
     type DeferredFrameEvent =
       | {kind:"binding";version:BindingVersion}
       | {kind:"element";statement:ForGroupExecutionStatement};
@@ -675,10 +744,19 @@ export const createIncrementalLinearMutationEvaluator = (
         ? ordinaryDemand.has(`binding:${version.bindingId}`)
         : moduleBindingIsDemanded(version.bindingId);
       if (!demanded) return;
+      if(retainedVersions.has(version.id))return;
       if (!loopBindingVersions || !executed.has(version.id)) {
-        if (loopBindingVersions) executed.add(version.id);
         const selected = plan.inspectionDeclaration;
-        executeLoopVersion(version, frame, selected?.versionId === version.id ? selected : undefined);
+        const sequence=loopExecutionSequence++;
+        if(plan.retainVersion?.(version,frame,context=>withRetainedOrderedFrame(context,()=>{
+          executeLoopVersion(version,context.frame,undefined,sequence);
+          const value=context.frame.read(version.bindingId);
+          return typeof value==="number"?{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:value;
+        }))){
+          retainedVersions.add(version.id);return;
+        }
+        if (loopBindingVersions) executed.add(version.id);
+        executeLoopVersion(version, frame, selected?.versionId === version.id ? selected : undefined,sequence);
       }
     };
     // Resolve the compiler's guards using this iteration's bindings. A
@@ -879,6 +957,7 @@ export const createIncrementalLinearMutationEvaluator = (
           plan.onIterationStart?.(context.iterationIndex);
           versionIndex = 0;
           executed.clear();
+          retainedVersions.clear();
           iterationConditionalResults.clear();
           deferred=[];
         }
@@ -901,7 +980,7 @@ export const createIncrementalLinearMutationEvaluator = (
           }else{
             if(recordActualFrameReceipt(_frame,event.statement.sourceOrder,endpoint))return "stopped";
             prepareFrameInputs(endpoint,event.statement.sourceOrder,_frame);
-            if(executeStatement(event.statement,context)==="stopped")return "stopped";
+            if(executeStatement(event.statement,{...context,frame:_frame})==="stopped")return "stopped";
             ordinaryDemand=plan.ordinaryFrameDemand?.(evaluateInFrame(_frame,context.statement.sourceOrder));
             index=0;
           }
@@ -920,7 +999,7 @@ export const createIncrementalLinearMutationEvaluator = (
         }else if (context.statement.templateElementId && (ordinaryDemand || !frameDemands ||
             frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
           prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
-        return executeStatement(context.statement, context);
+        return executeStatement(context.statement, {...context,frame:_frame});
       });
       if (!outerEnvironment && !(outcome==="stopped"&&plan.frameReceipt)) {
         for (const [bindingId, value] of environment.finalValues()) currentByBindingId.set(bindingId, value);
@@ -936,6 +1015,9 @@ export const createIncrementalLinearMutationEvaluator = (
     setModuleDemand,
     advanceTo,
     registerConditionalResult,
+    hasCollectionCarrySnapshot:(id:string)=>activeCollectionCarrySnapshots.has(id),
+    retainOrderedFrame:(frame,selection)=>captureRetainedOrderedFrame(frame,selection,conditionalResultFor,activeCollectionCarrySnapshots),
+    withRetainedOrderedFrame,
     resolveCurrent,
     peekCurrent:id=>currentByBindingId.get(id),
     resolveCollectionValueId: (collectionValueId, sourceOrder) =>

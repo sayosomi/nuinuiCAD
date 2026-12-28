@@ -1168,6 +1168,14 @@ fn evaluate_document_with_schedule_capture(
         code: "conditional-dependency-graph-invalid".to_owned(),
         message,
     })?;
+    if let Some(graph) = conditional_dependency_graph.as_ref() {
+        graph
+            .validate_ordered_generated_occurrence_reads(&input)
+            .map_err(|message| EvaluationCommandError {
+                code: "conditional-dependency-graph-invalid".into(),
+                message,
+            })?;
+    }
     if let Some(scope) = conditional_dependency_graph
         .as_ref()
         .and_then(|graph| graph.module_demand())
@@ -1914,6 +1922,23 @@ fn evaluate_element_by_type_with_numeric_observer(
                 mutation_element_id: capture_id.clone(),
                 target_element_ids: mutation_target_ids,
             });
+    }
+    if let Some(journal) = state.schedule_journal.as_mut() {
+        use schedule_journal::GeneratedElementOutcome;
+        let observed = if state.errors.len() > error_count_before_element_evaluation {
+            Some((GeneratedElementOutcome::Failed, None))
+        } else if state.computed_geometry.contains_key(&id) {
+            Some((GeneratedElementOutcome::Computed, None))
+        } else if element_type(&element) == Some("conditionalGroup") {
+            conditional_group_states
+                .get(&id)
+                .map(|branch| (GeneratedElementOutcome::Condition, *branch))
+        } else {
+            None
+        };
+        if let Some((outcome, branch)) = observed {
+            journal.generated_element_outcome(&id, condition_context.lookup_id, outcome, branch);
+        }
     }
     if !state.pre_mutation_geometry.contains_key(&capture_id) {
         if let Some(geometry) = state.computed_geometry.get(&capture_id) {
@@ -3544,6 +3569,11 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             .and_then(|payload| payload.get("conditionalDependencyGraph")),
     )
     .expect("evaluation test input conditional_dependency_graph must be valid");
+    if let Some(graph) = conditional_dependency_graph.as_ref() {
+        graph
+            .validate_ordered_generated_occurrence_reads(&input)
+            .expect("ordered generated occurrence read payload must be valid");
+    }
     let module_parameter_occurrence_targets = decode_module_parameter_occurrence_targets(&input)
         .expect("evaluation test input module parameter occurrences must be valid");
     evaluate_document_input_with_scalar_program(
@@ -4350,6 +4380,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+        scoped_generated_expected_counts: Default::default(),
         computed_geometry_order: Vec::new(),
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),
@@ -6677,7 +6708,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         if element_type(&element) == Some("forGroup") {
             state.generated_read_availability.retire_group(&id);
             let _unproved_frame = state.generated_read_availability.suspend();
-            let Some(prepared_iterations) = prepare_for_group_iterations(
+            let Ok(prepared_iterations) = prepare_for_group_iterations(
                 &element,
                 &local_variables,
                 active_scalar_binding_resolver,
@@ -7306,6 +7337,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             Some(&id),
         );
         run_ready_transformation_recipes!();
+    }
+    generated_ordinal_rows::fail_remaining_retained_sources(&mut state);
+    if let Some(resolver) = scalar_mutation_resolver.as_mut() {
+        resolver.fail_remaining_retained_ordered_events(&mut state);
     }
     run_ready_transformation_recipes!();
     let computed_geometry_values_before_terminal_release = state

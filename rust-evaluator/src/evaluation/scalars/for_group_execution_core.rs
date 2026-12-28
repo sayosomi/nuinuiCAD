@@ -4,7 +4,7 @@
 //! callback. This module owns only frame lifetime and in-place outer carry;
 //! it deliberately has no IPC, geometry, or evaluator dependency.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForGroupExecutionPlan<Statement, Value> {
@@ -39,6 +39,8 @@ pub(crate) enum ForGroupExecutionError {
     NoActiveFrame,
     ReadOnlyIterationBinding(String),
     DuplicateLocalBinding(String),
+    MissingRetainedBinding(String),
+    InvalidRetainedOperation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,7 @@ struct ActiveFrame<T> {
 pub(crate) struct ForGroupExecutionEnvironment<T> {
     outer_slots: HashMap<String, T>,
     frames: Vec<ActiveFrame<T>>,
+    retained_pending: Option<HashSet<String>>,
 }
 
 impl<T: Clone> ForGroupExecutionEnvironment<T> {
@@ -71,7 +74,69 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         Self {
             outer_slots: initial_slots,
             frames: Vec::new(),
+            retained_pending: None,
         }
+    }
+
+    /// Capture only compiler-selected slots plus the actual binder identities
+    /// of the active frame chain. The detached owner can finish its selected
+    /// local declarations, but cannot enter another loop or mutate carries.
+    pub(crate) fn retain_frame(
+        &self,
+        required: &HashSet<String>,
+        pending: &HashSet<String>,
+    ) -> Result<Self, ForGroupExecutionError> {
+        if self.frames.is_empty() || self.retained_pending.is_some() {
+            return Err(ForGroupExecutionError::InvalidRetainedOperation);
+        }
+        for id in pending {
+            if self.read(id).is_some() {
+                return Err(ForGroupExecutionError::DuplicateLocalBinding(id.clone()));
+            }
+        }
+        for id in required {
+            if !pending.contains(id) && self.read(id).is_none() {
+                return Err(ForGroupExecutionError::MissingRetainedBinding(id.clone()));
+            }
+        }
+        let outer_slots = self
+            .outer_slots
+            .iter()
+            .filter(|(id, _)| required.contains(*id))
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect();
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| ActiveFrame {
+                loop_scope_id: frame.loop_scope_id.clone(),
+                iteration_binding_id: frame.iteration_binding_id.clone(),
+                iteration_index: frame.iteration_index,
+                iteration_value: frame.iteration_value,
+                iteration_value_override: frame.iteration_value_override.clone(),
+                readonly_record_fields: frame
+                    .readonly_record_fields
+                    .iter()
+                    .filter(|(id, _)| required.contains(*id))
+                    .map(|(id, value)| (id.clone(), value.clone()))
+                    .collect(),
+                locals: frame
+                    .locals
+                    .iter()
+                    .filter(|(id, _)| required.contains(*id))
+                    .map(|(id, value)| (id.clone(), value.clone()))
+                    .collect(),
+            })
+            .collect();
+        Ok(Self {
+            outer_slots,
+            frames,
+            retained_pending: Some(pending.clone()),
+        })
+    }
+
+    pub(crate) fn is_retained(&self) -> bool {
+        self.retained_pending.is_some()
     }
 
     pub(crate) fn selected_frame_contexts(&self) -> Vec<(&str, &str, usize)> {
@@ -180,6 +245,9 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         &mut self,
         fields: HashMap<String, T>,
     ) -> Result<(), ForGroupExecutionError> {
+        if self.is_retained() {
+            return Err(ForGroupExecutionError::InvalidRetainedOperation);
+        }
         if self.frames.is_empty() {
             return Err(ForGroupExecutionError::NoActiveFrame);
         }
@@ -214,6 +282,13 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
                 binding_id.to_owned(),
             ));
         }
+        if self
+            .retained_pending
+            .as_mut()
+            .is_some_and(|pending| !pending.remove(binding_id))
+        {
+            return Err(ForGroupExecutionError::InvalidRetainedOperation);
+        }
         frame.locals.insert(binding_id.to_owned(), value);
         Ok(())
     }
@@ -223,6 +298,9 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         binding_id: &str,
         value: T,
     ) -> Result<(), ForGroupExecutionError> {
+        if self.is_retained() {
+            return Err(ForGroupExecutionError::InvalidRetainedOperation);
+        }
         if self.is_readonly_record_field(binding_id) {
             return Err(ForGroupExecutionError::ReadOnlyIterationBinding(
                 binding_id.to_owned(),
@@ -237,6 +315,9 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         binding_id: &str,
         value: T,
     ) -> Result<(), ForGroupExecutionError> {
+        if self.is_retained() {
+            return Err(ForGroupExecutionError::InvalidRetainedOperation);
+        }
         let Some(frame) = self.frames.last() else {
             return Err(ForGroupExecutionError::NoActiveFrame);
         };
@@ -264,6 +345,9 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
             ForGroupIterationContext<'_, Statement>,
         ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>,
     {
+        if self.is_retained() {
+            return Err(ForGroupExecutionError::InvalidRetainedOperation);
+        }
         for (iteration_index, iteration_value) in plan.iteration_values.iter().copied().enumerate()
         {
             self.frames.push(ActiveFrame {
