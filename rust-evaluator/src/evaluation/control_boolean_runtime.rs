@@ -9,6 +9,50 @@ use super::scalars::{
 };
 use super::types::EvaluationState;
 
+/// A generated condition can execute again when its containing demand
+/// frame re-enters. The current wire publication still has exactly one
+/// receipt per runtime element, while the scheduler can distinguish a
+/// freshly executed condition from a retained receipt of an earlier pass.
+#[derive(Default)]
+pub(crate) struct ConditionReceipts {
+    rows: Vec<Value>,
+    by_element: HashMap<String, (usize, usize, Option<&'static str>)>,
+    revision: usize,
+}
+
+impl ConditionReceipts {
+    pub(crate) fn revision(&self) -> usize {
+        self.revision
+    }
+
+    pub(crate) fn record(&mut self, id: &str, branch: Option<&'static str>, trace: Value) {
+        self.revision += 1;
+        let row = serde_json::json!({"elementId": id, "trace": trace});
+        if let Some(entry) = self.by_element.get_mut(id) {
+            self.rows[entry.0] = row;
+            entry.1 = self.revision;
+            entry.2 = branch;
+        } else {
+            self.by_element
+                .insert(id.to_owned(), (self.rows.len(), self.revision, branch));
+            self.rows.push(row);
+        }
+    }
+
+    // Some(None) is the actual error/inactive receipt; None is not reached
+    // since this scheduler observation begun.
+    pub(crate) fn branch_since(&self, id: &str, revision: usize) -> Option<Option<&'static str>> {
+        self.by_element
+            .get(id)
+            .filter(|entry| entry.1 > revision)
+            .map(|entry| entry.2)
+    }
+
+    pub(crate) fn into_publication(self) -> Vec<Value> {
+        self.rows
+    }
+}
+
 fn active_branch_for_condition_evaluation(evaluation: &ScalarEvaluation) -> Option<&'static str> {
     match evaluation {
         ScalarEvaluation::Ok {

@@ -410,42 +410,57 @@ impl<'a> GenericForGroupRuntime<'a> {
             } else {
                 None
             };
-            let ordinary_frame =
-                if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
-                    let mutation_frame = mutation_resolver.as_ref().map(|resolver| {
-                        IterationScalarBindingResolver::from_exact_iteration_bindings(
-                            resolver,
-                            &child_ancestor_iteration_variables,
-                            &child_ancestor_iteration_binding_ids,
-                            &child_ancestor_iteration_value_overrides,
-                        )
-                        .with_geometry_element_ids(Some(&child_ancestor_element_id_map))
-                    });
-                    let resolver = mutation_frame
-                        .as_ref()
-                        .map(|frame| frame as &dyn ScalarDocumentBindingResolver)
-                        .or(active_resolver);
-                    demand.ordinary_frame(
-                        &template_for_group_id,
-                        &owned_template_ids,
-                        graph,
-                        self.branch_selections,
-                        state,
-                        resolver,
-                        self.condition_by_element_id,
-                        |id| {
-                            mutation_resolver
-                                .as_ref()
-                                .and_then(|resolver| resolver.source_order_for_element(id))
-                                .or_else(|| self.source_statement_indices.get(id).copied())
-                        },
-                        Some(&child_ancestor_element_id_map),
-                    )
-                } else {
-                    None
+            let mut selections = HashMap::new();
+            let mut ordinary_frame_dirty = true;
+            let mut ordinary_frame = None;
+            // Pending cells stay in the source-ordered frame until an
+            // actual condition receipt releases them. Retired cells are taken
+            // exactly once, without cloning the ordinary geometry payload.
+            let mut pending: Vec<_> = generated.into_iter().map(Some).collect();
+            let mut cursor = 0;
+            while cursor < pending.len() {
+                let index = cursor;
+                cursor += 1;
+                let Some((generated_element, template_id)) = pending[index].as_ref() else {
+                    continue;
                 };
-            for (generated_element, template_id) in generated {
-                if !owned_template_ids.contains(&template_id) {
+                if ordinary_frame_dirty {
+                    ordinary_frame = if let (Some(demand), Some(graph)) =
+                        (self.module_demand, self.dependency_graph)
+                    {
+                        let mutation_frame = mutation_resolver.as_ref().map(|resolver| {
+                            IterationScalarBindingResolver::from_exact_iteration_bindings(
+                                resolver,
+                                &child_ancestor_iteration_variables,
+                                &child_ancestor_iteration_binding_ids,
+                                &child_ancestor_iteration_value_overrides,
+                            )
+                            .with_geometry_element_ids(Some(&child_ancestor_element_id_map))
+                        });
+                        let resolver = mutation_frame
+                            .as_ref()
+                            .map(|frame| frame as &dyn ScalarDocumentBindingResolver)
+                            .or(active_resolver);
+                        demand.ordinary_frame(
+                            &template_for_group_id,
+                            &owned_template_ids,
+                            graph,
+                            self.branch_selections,
+                            state,
+                            resolver,
+                            |id| selections.get(id).copied(),
+                            (
+                                loop_id.as_deref().unwrap_or(&template_for_group_id),
+                                iteration_index,
+                            ),
+                        )
+                    } else {
+                        None
+                    };
+                    ordinary_frame_dirty = false;
+                }
+                if !owned_template_ids.contains(template_id) {
+                    pending[index] = None;
                     continue;
                 }
                 if let Some(demand) = self.module_demand {
@@ -453,20 +468,21 @@ impl<'a> GenericForGroupRuntime<'a> {
                         ordinary_frame.as_ref(),
                         &template_for_group_id,
                         &template_for_group_id,
-                        &template_id,
+                        template_id,
                         iteration_index,
                         &occurrence_path,
                         &state.for_group_generated_rows,
                     ) {
                         continue;
                     }
-                    if let Some(id) = element_id(&generated_element)
+                    if let Some(id) = element_id(generated_element)
                         .filter(|id| state.computed_geometry.contains_key(id))
                     {
                         if let Some(request) = state.generated_occurrence_input_inspection.as_ref()
                         {
                             request.confirm_retained_geometry_consumer(&id, &occurrence_path);
                         }
+                        pending[index] = None;
                         continue;
                     }
                 }
@@ -485,7 +501,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         .or(active_resolver);
                     if frame.is_some_and(|frame| {
                         demand.nested_frame_receipts(
-                            &template_id,
+                            template_id,
                             &occurrence_path,
                             graph,
                             self.branch_selections,
@@ -497,7 +513,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                         break;
                     }
                 }
+                let (generated_element, template_id) =
+                    pending[index].take().expect("admitted pending frame cell");
                 let error_start = state.errors.len();
+                let trace_start = state.condition_evaluation_traces.revision();
                 let control_owner = matches!(
                     element_type(&generated_element),
                     Some("group" | "conditionalGroup" | "forGroup")
@@ -519,6 +538,16 @@ impl<'a> GenericForGroupRuntime<'a> {
                     state,
                 );
                 if let Some((Some(generated_id), template_id)) = control_owner {
+                    if let Some(branch) = state
+                        .condition_evaluation_traces
+                        .branch_since(&generated_id, trace_start)
+                    {
+                        selections.insert(template_id.clone(), branch);
+                        ordinary_frame_dirty = true;
+                        if ordinary_frame.is_some() {
+                            cursor = 0;
+                        }
+                    }
                     super::errors::attribute_generated_control_errors(
                         &mut state.errors[error_start..],
                         &generated_id,
@@ -682,35 +711,20 @@ impl<'a> GenericForGroupRuntime<'a> {
         let drawable_scope = !self
             .module_demand
             .is_some_and(|demand| demand.is_sparse_template(&template_id));
-        if let (Some(admissions), Some(loop_id)) = (
-            self.visibility_admissions.as_mut(),
-            loop_id.filter(|_| drawable_scope),
-        ) {
-            admissions.push(GeneratedVisibilityAdmission {
-                id: generated_id.clone(),
-                loop_id: loop_id.to_owned(),
-                template_id: template_id.clone(),
-            });
-        }
-        if drawable_scope
-            && instance_is_visible
-            && self.effective_visible_element_ids.contains(&template_id)
-        {
-            self.effective_visible_element_ids
-                .push(generated_id.clone());
-        }
-        if let Some(index) = self
-            .module_demand
-            .filter(|demand| demand.is_sparse_template(&template_id))
-            .and_then(|_| state.elements_by_id.get(&generated_id).copied())
-        {
-            state.elements[index] = generated_element.clone();
-        } else {
-            state
-                .elements_by_id
-                .insert(generated_id.clone(), state.elements.len());
-            state.elements.push(generated_element.clone());
-        }
+        admit_generated_runtime_element(
+            state,
+            &generated_element,
+            GeneratedRuntimeAdmission {
+                id: &generated_id,
+                template_id: &template_id,
+                loop_id,
+                instance_is_visible,
+                drawable_scope,
+                may_replay: self.module_demand.is_some(),
+            },
+            self.effective_visible_element_ids,
+            self.visibility_admissions.as_deref_mut(),
+        );
         if let Some(condition_group_id) =
             inactive_conditional_group_id(&generated_element, state, self.conditional_group_states)
         {
