@@ -70,8 +70,9 @@ resolve the selected value only when invoked.
 
 Use [sewing declarations](dsl/en/output.md#sewing-declarations) to name
 finished outlines and marks, refer to shared fabrics, and describe the
-pieces, seams and chambers of an assembly. The current compiler checks
-source relationships. Sewing JSON export is still in development.
+pieces, seams and chambers of an assembly. In VS Code, use completion,
+Go to Definition, Find All References and Rename Symbol on sewing names.
+Save the source and its imports before running **Export Sewing JSON**.
 
 ## Print Layout
 

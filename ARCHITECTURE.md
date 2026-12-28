@@ -224,6 +224,13 @@ Definition, References, Rename, Completion, source stepping, and related languag
 features reuse these compiler-resolved identities instead of introducing
 host-specific parsers or resolvers.
 
+For sewing declarations, `sewingLanguage.ts` projects the lexical bindings
+and authored panel member slots into the same semantic occurrence index.
+Each section or mark belongs to its panel declaration across cuts, sides
+and Module instances. Public slots and fields use the saved graph's
+document identity. `sewingCompletion.ts` uses the active operand and these
+bindings without evaluating geometry or invoking the exporter.
+
 When a legal lexical rename would capture a reference, the shared Source
 rename planner may qualify either an edited or otherwise unchanged reader
 using the existing lexical path resolver. Its candidate proof preserves the
