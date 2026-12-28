@@ -871,6 +871,44 @@ it("#2924 formatting preserves multiline hole evaluation and the following names
   expect(formatted).toMatch(/^point Outside/m);
 });
 
+it.each(["document","range"] as const)("#2559 formats an authored endpoint-measurement continuation as one logical statement (%s)",mode=>{
+  const source=["nui 1","namespace G {",
+    "  line L = segment(start:(0,0),end:(10,0))","  line M = segment(start:(0,0),end:(0,10))",
+    "  const Turn: number =","    angle(L#start, L#end)","     - angle(M#start, M#end) // retain",
+    "  point Result = coordinate(x: Turn, y: 0)","}"].join("\n");
+  const range={from:source.indexOf("  const Turn:"),to:source.indexOf("\n  point Result")};
+  const observe=(text:string)=>{
+    const parsed=parseDslSnapshot({normalizedSource:text,sourceRevision:1});
+    expect(parsed.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    const turn=parsed.statements.find(s=>s.kind==="typedDeclaration"&&s.name==="Turn");
+    if(!turn||turn.kind!=="typedDeclaration")throw Error("missing Turn");
+    const physical=text.slice(turn.documentRange.from,turn.documentRange.to);
+    expect(physical).toContain("angle(L#start, L#end)");
+    expect(physical).toContain("- angle(M#start, M#end)");
+    expect(physical).not.toContain("point Result");
+    expect(turn.initializer.replace(/\s/g,"")).toBe("angle(L#start,L#end)-angle(M#start,M#end)");
+    const snapshot=compileFreshCanonicalText(text);
+    expect(snapshot.status).toBe("valid");
+    const compiled=snapshot.doc;
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("invalid formatted document");
+    const result=evaluateElementsReference(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
+    expect(result.errors).toEqual([]);
+    const point=[...result.computedGeometry.values()].find(g=>g.kind==="point"&&g.name==="Result");
+    expect(point).toMatchObject({kind:"point",x:-90,y:0});
+  };
+  observe(source);
+  const formatted=applyEdits(source,format(source,defaultOptions,mode==="range"?range:undefined));
+  observe(formatted);
+  expect(formatted).toContain("\n    - angle(M#start, M#end) // retain");
+  expect(formatted).not.toContain("\n  - angle");
+  if(mode==="range")expect(formatted.slice(formatted.indexOf("\n  point Result"))).toBe(source.slice(range.to));
+  const fragmentStart=source.indexOf("     - angle");
+  expect(format(source,defaultOptions,{from:fragmentStart,to:range.to})).toEqual([]);
+  const nextRange={from:formatted.indexOf("  const Turn:"),to:formatted.indexOf("\n  point Result")};
+  expect(format(formatted,defaultOptions,mode==="range"?nextRange:undefined)).toEqual([]);
+});
+
 it("#2163 preserves the authored selected-occurrence loop member and its selector through formatting",()=>{
  const source=["nui 1","for i in range(min:0,max:1,step:1) {","point Mark=coordinate(x:i,y:0)","}","const Index:number=1","const Read:number=Mark[Index].loop.i"].join("\n");
  const formatted=formatText(source);
@@ -878,4 +916,42 @@ it("#2163 preserves the authored selected-occurrence loop member and its selecto
  expect(formatted).toContain("Mark[Index].loop.i");
  expect(format(formatted)).toEqual([]);
  expect(compileFreshCanonicalText(formatted,true,true).diagnostics).toEqual([]);
+});
+
+it("#2559 keeps endpoint continuation and sewing declarations independent in the same document",()=>{
+  const lines=["nui 1",
+    "line Base=segment(start:(-20,0),end:(20,0))",
+    "arc Rim=arc(center:(0,0),radius:20,start:0,end:180)",
+    "point Slot=coordinate(x:0,y:20)",
+    "line Axis=segment(start:(0,0),end:(0,10))",
+    "const Turn:number =","  angle(Base#start, Base#end)","   - angle(Axis#start, Axis#end)",
+    "panel P(outline:[base:Base,rim:Rim],marks:[slot:Slot])",
+    "point Result=coordinate(x:Turn,y:0)"];
+  const source=lines.join("\n");
+  const initial=compileFreshCanonicalText(source);
+  expect(initial.status).toBe("valid");
+  const logicalRange={from:source.indexOf("const Turn"),to:source.indexOf("\npanel P")};
+  const rangeFormatted=applyEdits(source,format(source,defaultOptions,logicalRange));
+  expect(rangeFormatted).toContain("\n  - angle(Axis#start, Axis#end)");
+  expect(rangeFormatted.slice(rangeFormatted.indexOf("\npanel P"))).toBe(source.slice(logicalRange.to));
+  const full=formatText(source);
+  expect(full).toContain("\n  - angle(Axis#start, Axis#end)");
+  expect(full).toContain("outline: [base: Base, rim: Rim],");
+  expect(full).toContain("marks: [slot: Slot],");
+  expect(format(full)).toEqual([]);
+  for(const text of [rangeFormatted,full]){
+    const compiled=compileCanonicalText(initial,text);
+    expect(compiled.status).toBe("valid");
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled.doc))throw Error("invalid mixed formatted document");
+    const result=evaluateElementsReference(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:compiled.doc.document.evaluationLimitIndex}));
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].find(row=>row.name==="Result")).toMatchObject({kind:"point",x:-90,y:0});
+  }
+  const broken="panel P(outline:[base:Base,rim:],marks:[slot:Slot])";
+  const invalid=source.replace(lines[8]!,broken);
+  const invalidFull=formatText(invalid);
+  expect(invalidFull).toContain(broken);
+  expect(invalidFull).toContain("\n  - angle(Axis#start, Axis#end)");
+  expect(format(invalidFull)).toEqual([]);
 });
