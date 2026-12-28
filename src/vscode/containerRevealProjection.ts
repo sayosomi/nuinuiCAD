@@ -1,11 +1,13 @@
 import {
-  containerMembershipDeclarationFor, createContainerDeclarationTemplatesLookup,generatedInstanceRevealDeclarationIds,
+  containerMembershipDeclarationFor, createContainerDeclarationTemplatesLookup,
   type CompiledDslDocument, type ContainerMembershipDeclaration,
   type ContainerTemplateMembershipContext, type ContainerTemplateMembershipSelection,
   type DslCanvasRevealContainerDeclarationTarget, type DrawableSourceMember, type SourceOwner, type ModuleOrigin
 } from "@nuinuicad/nui-language";
 import type { DuplicateSnapshotRuntimeSourceOwner } from "../commands/commandTypes";
 import type { VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
+import {prepareBelongingRangeTemplateInventory,type BelongingRangeTemplateInventory,type BelongingRangeStructuralScope} from "../model/belongingRangeSelection";
+import type {DrawableTemplateOwner} from "@nuinuicad/nui-language";
 
 /** Graph-owned membership is read-only Source navigation data. Unlike the
  * ordinary selection projection, its declaration has no Canvas ElementId.
@@ -56,6 +58,7 @@ const membershipFor = (cached: MembershipSelectionCache, declaration: ContainerM
 type CanonicalMembershipContext = {
   instancePath: readonly string[];
   frameOwnerTemplateId?: string;
+  scopeControlTemplateIds?: readonly string[]|null;
   members: readonly { templateElementId: string; source: DrawableSourceMember }[];
 };
 export type ContainerRevealMembershipAuthority = {
@@ -63,7 +66,10 @@ export type ContainerRevealMembershipAuthority = {
   graphRevision: number;
   rootSourceRevision: number;
   templateRanks: readonly (readonly [string, number])[];
-  declarations: readonly { declaration: ContainerMembershipDeclaration; contexts: readonly CanonicalMembershipContext[] }[];
+  declarations: readonly { declaration: ContainerMembershipDeclaration; name?:string; qualifiedName?:string; contexts: readonly CanonicalMembershipContext[] }[];
+  /** The same exact published membership now serves Canvas reverse lookup.
+   * No Source text or extra drawable owner IDs cross the bridge. */
+  structuralScopesByTemplateId?:readonly (readonly [string,readonly BelongingRangeStructuralScope[]|null])[];
 };
 
 export const containerRevealMembershipAuthorityFor = (
@@ -72,31 +78,25 @@ export const containerRevealMembershipAuthorityFor = (
   const documentId = compiled.moduleRuntimeContext?.rootDocumentId;
   if (!documentId || documentId !== rootDocumentId ||
       compiled.spans.sourceMap.sourceRevision !== rootSourceRevision) return undefined;
-  const generatedInstances=generatedInstanceRevealDeclarationIds(compiled);
-  const declarations = compiled.sourceLexicalNamespace?.allDeclarations.filter(row =>
-    row.kind === "geometrySet" || row.kind === "namespace" ||
-      row.kind==="moduleInstance"&&generatedInstances.has(row.statementId)) ?? [];
-  if (!declarations.length) return undefined;
   const cached = membershipCacheFor(compiled);
   if (cached.published?.rootDocumentId === rootDocumentId && cached.published.graphRevision === graphRevision &&
       cached.published.rootSourceRevision === rootSourceRevision) return cached.published;
   let ranks: ReadonlyMap<string, number> | undefined;
   const plans: ContainerRevealMembershipAuthority["declarations"][number][] = [];
-  for (const declaration of declarations) {
-    if (declaration.kind !== "geometrySet" && declaration.kind !== "namespace" && declaration.kind !== "moduleInstance") continue;
-    const selection = membershipFor(cached, { kind: declaration.kind, statementId: declaration.statementId,
-      statementIndex: declaration.statementIndex, documentId });
-    if (selection.status !== "ready") continue;
+  const templates=prepareBelongingRangeTemplateInventory(compiled,declaration=>membershipFor(cached,declaration));
+  if(!templates)return undefined;
+  for (const {selection,name,qualifiedName,scopeControlsByContext} of templates.entries) {
     const rank = selection.contexts[0]?.selection.templateRanks;
     if (selection.contexts.some(context => context.selection.templateRanks !== rank) || (rank && ranks && rank !== ranks)) return undefined;
     ranks ??= rank;
-    plans.push({ declaration: selection.declaration, contexts: selection.contexts.map(context => ({
+    plans.push({ declaration: selection.declaration,name,qualifiedName,contexts: selection.contexts.map((context,index) => ({
       instancePath: context.instancePath, ...(context.frameOwnerTemplateId ? { frameOwnerTemplateId: context.frameOwnerTemplateId } : {}),
+      scopeControlTemplateIds:scopeControlsByContext[index]??null,
       members: context.selection.members.map(({templateElementId,source})=>({templateElementId,source}))
     })) });
   }
   cached.published = { rootDocumentId, graphRevision, rootSourceRevision,
-    templateRanks: ranks ? [...ranks] : [], declarations: plans };
+    templateRanks: ranks ? [...ranks] : [], declarations: plans,structuralScopesByTemplateId:[...templates.structuralScopesByTemplateId] };
   return cached.published;
 };
 
@@ -179,7 +179,8 @@ const memberSourceKey = (source: DrawableSourceMember) => [
   source.atom.kind,source.atom.statementId,source.atom.statementIndex,
   source.atom.kind==="publicMember"?source.atom.memberName:null,
   "via" in source ? source.via.map(step=>[step.groupStatementId,step.selectorIndex]) :
-    source.kind==="namespace"?["namespace",source.namespaceStatementId]:["instance",source.instanceStatementId]
+    source.kind==="namespace"?["namespace",source.namespaceStatementId]:
+    source.kind==="operation"?["operation",source.operationStatementId]:["instance",source.instanceStatementId]
 ];
 const sameDeclaration=(left:ContainerMembershipDeclaration,right:ContainerMembershipDeclaration)=>
   left.kind===right.kind&&left.statementId===right.statementId&&left.statementIndex===right.statementIndex&&left.documentId===right.documentId;
@@ -272,4 +273,86 @@ export const decodeContainerReveal = (
     contexts.push({ ...context, selection: { ...context.selection, templateRanks: ranks } });
   }
   return { status: "ready", declaration, contexts };
+};
+
+/** Restore the already compiler-proven graph publication for Canvas reverse
+ * membership. This is not the Source Reveal request decoder and does not
+ * accept a selected range's claims; every member and structural owner comes
+ * from the current graph authority. */
+export const decodeBelongingRangeTemplates=(current:VscodeMultiDocumentCanvasRuntimePresentation):
+  BelongingRangeTemplateInventory<DrawableTemplateOwner>|null=>{
+  const authority=current.containerRevealMembership,ownership=current.sourceOwnership,materialization=current.revealMaterialization;
+  if(!authority||!ownership||!materialization||!authority.structuralScopesByTemplateId||current.evaluationOnly||current.unassignedReferenceDraft||
+      authority.rootDocumentId!==current.rootDocumentId||authority.graphRevision!==current.graphRevision||authority.rootSourceRevision!==current.rootSourceRevision||
+      ownership.rootDocumentId!==current.rootDocumentId||ownership.graphRevision!==current.graphRevision||ownership.rootSourceRevision!==current.rootSourceRevision)return null;
+  const byId=new Map(current.elements.map(element=>[element.id,element]));
+  if(byId.size!==current.elements.length)return null;
+  const sourceOwners=new Map<string,DuplicateSnapshotRuntimeSourceOwner>();
+  for(const owner of ownership.owners){
+    if(sourceOwners.has(owner.runtimeElementId)||!wireOwner(owner))return null;
+    sourceOwners.set(owner.runtimeElementId,owner);
+  }
+  const ranks=new Map<string,number>(),rankValues=new Set<number>();
+  for(const [id,rank] of authority.templateRanks){
+    if(!nonEmptyString(id)||!Number.isSafeInteger(rank)||rank<0||ranks.has(id)||rankValues.has(rank))return null;
+    ranks.set(id,rank);rankValues.add(rank);
+  }
+  const documents=new Set([current.rootDocumentId,...ownership.dependencySourceIdentities.map(row=>row.documentId)]);
+  const declarations=new Map<string,ContainerMembershipDeclaration>();
+  const key=(d:ContainerMembershipDeclaration)=>JSON.stringify([d.documentId,d.kind,d.statementId,d.statementIndex]);
+  const entries:BelongingRangeTemplateInventory<DrawableTemplateOwner>["entries"][number][]=[];
+  for(const plan of authority.declarations){
+    const d=plan.declaration;
+    if(!d||!d.documentId||!documents.has(d.documentId)||!nonEmptyString(d.statementId)||!Number.isSafeInteger(d.statementIndex)||d.statementIndex<0||
+       !["namespace","geometrySet","moduleInstance","extract","transformCopy"].includes(d.kind)||!nonEmptyString(plan.name)||!nonEmptyString(plan.qualifiedName)||
+       declarations.has(key(d)))return null;
+    declarations.set(key(d),d);
+    const contexts:ContainerTemplateMembershipContext<DrawableTemplateOwner>[]=[],controls:(readonly string[]|null)[]=[];
+    const seenPaths=new Set<string>();
+    for(const context of plan.contexts){
+      if(!wirePath(context.instancePath)||seenPaths.has(JSON.stringify(context.instancePath)))return null;
+      seenPaths.add(JSON.stringify(context.instancePath));
+      if(context.frameOwnerTemplateId!==undefined){
+        const owner=sourceOwners.get(context.frameOwnerTemplateId),origin=materialization.originByRuntimeElementId.get(context.frameOwnerTemplateId);
+        if(byId.get(context.frameOwnerTemplateId)?.type!=="moduleInstance"||owner?.kind!=="moduleInstance"||origin?.kind!=="moduleInstance"||
+           !samePath(d.kind==="moduleInstance"?(origin.runtimeInstancePath??origin.instancePath).slice(0,-1):origin.runtimeInstancePath??origin.instancePath,context.instancePath)||
+           owner.sourceStatementId!==origin.sourceStatementId||owner.sourceStatementIndex!==origin.sourceStatementIndex||
+           d.kind==="moduleInstance"&&(owner.sourceDocumentId!==d.documentId||owner.sourceStatementId!==d.statementId||owner.sourceStatementIndex!==d.statementIndex))return null;
+      }else if(context.instancePath.length||d.kind==="moduleInstance")return null;
+      const members:ContainerTemplateMembershipContext<DrawableTemplateOwner>["selection"]["members"][number][]=[];
+      const seen=new Set<string>();
+      for(const member of context.members){
+        const owner=sourceOwners.get(member.templateElementId),source=member.source,atom=source?.atom;
+        if(!byId.has(member.templateElementId)||!owner||!ranks.has(member.templateElementId)||
+          seen.has(member.templateElementId)||!wireObject(source)||!wireObject(atom)||!nonEmptyString(atom.statementId)||
+          !Number.isSafeInteger(atom.statementIndex)||atom.statementIndex<0||
+          !["drawable","moduleInstance","publicMember"].includes(atom.kind)||
+          atom.kind==="publicMember"&&!nonEmptyString(atom.memberName))return null;
+        if(d.kind==="geometrySet"){
+          if(!("via" in source)||!Array.isArray(source.via)||source.via[0]?.groupStatementId!==d.statementId||
+            !source.via.every(step=>step&&nonEmptyString(step.groupStatementId)&&Number.isSafeInteger(step.selectorIndex)&&step.selectorIndex>=0))return null;
+        }else if("via" in source||(
+          d.kind==="namespace"?source.kind!=="namespace"||source.namespaceStatementId!==d.statementId:
+          d.kind==="moduleInstance"?source.kind!=="instance"||source.instanceStatementId!==d.statementId:
+          source.kind!=="operation"||source.operationStatementId!==d.statementId))return null;
+        if(atom.kind==="drawable"&&(owner.sourceStatementId!==atom.statementId||owner.sourceStatementIndex!==atom.statementIndex))return null;
+        seen.add(member.templateElementId);
+        members.push({...member,owner:{runtimeElementId:member.templateElementId}});
+      }
+      const scope=context.scopeControlTemplateIds;
+      if(scope!==null&&(!Array.isArray(scope)||new Set(scope).size!==scope.length||scope.some(id=>byId.get(id)?.type!=="forGroup"||!sourceOwners.has(id))))return null;
+      controls.push(scope??null);
+      contexts.push({instancePath:context.instancePath,frameOwnerTemplateId:context.frameOwnerTemplateId,selection:{status:"ready",members,templateRanks:ranks}});
+    }
+    entries.push({name:plan.name,qualifiedName:plan.qualifiedName,selection:{status:"ready",declaration:d,contexts},scopeControlsByContext:controls});
+  }
+  const structuralScopesByTemplateId=new Map<string,readonly BelongingRangeStructuralScope[]|null>();
+  for(const [id,scopes] of authority.structuralScopesByTemplateId){
+    if(!byId.has(id)||!sourceOwners.has(id)||structuralScopesByTemplateId.has(id)||scopes!==null&&!Array.isArray(scopes))return null;
+    if(scopes?.some(scope=>!scope?.declaration||!declarations.has(key(scope.declaration))||
+      scope.declaration.kind==="geometrySet"||scope.frameOwnerTemplateId!==undefined&&
+      (byId.get(scope.frameOwnerTemplateId)?.type!=="moduleInstance"||!sourceOwners.has(scope.frameOwnerTemplateId))))return null;
+    structuralScopesByTemplateId.set(id,scopes);
+  }
+  return {entries,structuralScopesByTemplateId};
 };
