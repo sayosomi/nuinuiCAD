@@ -36,13 +36,48 @@ describe("#3201 legal forward geometry collection selections",()=>{
       const two=scope==="module"||scope==="saved";
       for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(elements,opts)],["Rust",await rust.evaluate(elements,opts)]] as const){
         if(index==="I+2"||index==="I+0.5"){
-          expect.soft(payload.errors.length).toBeGreaterThan(0);
-          expect.soft(payload.errors.every(error=>error.message.includes("evaluation-collection-index-invalid"))).toBe(true);
-          expect.soft(payload.computedGeometry.some(g=>g.name==="Result")).toBe(false);
+          expect.soft(payload.errors.length,engine).toBeGreaterThan(0);
+          expect.soft(payload.errors.every(error=>error.message.includes("evaluation-collection-index-invalid")),engine).toBe(true);
+          expect.soft(payload.computedGeometry.some(g=>g.name==="Result"),engine).toBe(false);
         }else{
-          expect.soft(payload.errors).toEqual([]);
-          expect.soft(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name==="Result"?[[g.x,g.y]]:[])).toEqual(two?[[23,41],[123,41]]:[[23,41]]);
+          expect.soft(payload.errors,engine).toEqual([]);
+          expect.soft(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name==="Result"?[[g.x,g.y]]:[]),engine).toEqual(two?[[23,41],[123,41]]:[[23,41]]);
         }
       }
     });
+  for(const scope of ["root","example","module"] as const) for(const selected of [false,true]) for(const forward of [false,true]) it(`${scope} selected branch only / poison=${selected} / forward=${forward}`,async()=>{
+    const declarations=[
+      `const Flag:boolean=${!selected}`,
+      "const C:point[]=if(Flag){[(23+N,41)]}else{[(1/0,47)]}",
+      "const I:number=0"
+    ];
+    const consumer="point Result=from(source:C[I])";
+    const body=forward?[consumer,...declarations]:[...declarations,consumer];
+    const raw=(scope==="root"?["nui 1","const N:number=0",...body]:scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]:["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");
+    const f=fixtureFromSource(raw,true,true),opts=optionsFor(f);
+    for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(f.elements,opts)],["Rust",await rust.evaluate(f.elements,opts)]] as const){
+      const points=payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name==="Result"?[[g.x,g.y]]:[]);
+      if(!selected){
+        expect.soft(payload.errors,engine).toEqual([]);
+        expect.soft(payload.geometryValueErrors??[],engine).toEqual([]);
+        expect.soft(points,engine).toEqual(scope==="module"?[[23,41],[123,41]]:[[23,41]]);
+      }else{
+        expect.soft(payload.errors.length+(payload.geometryValueErrors?.length??0),engine).toBeGreaterThan(0);
+        expect.soft(points,engine).toEqual([]);
+      }
+    }
+  });
+  for(const scope of ["root","example","module"] as const) it(`${scope} existing immutable selected geometry alias`,async()=>{
+    const declarations=["const A:point=coordinate(x:23+N,y:41)","const B:point=coordinate(x:31+N,y:47)","const C:point[]=[A,B]","const I:number=1"];
+    const consumer=["const Selected:point=from(source:C[I])","point Result=from(source:Selected)"];
+    const body=[...declarations,...consumer];
+    const raw=(scope==="root"?["nui 1","const N:number=0",...body]:scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]:["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");
+    const f=fixtureFromSource(raw,true,true),opts=optionsFor(f);
+    for(const [engine,payload] of [["TS",evaluateElementsReferencePayload(f.elements,opts)],["Rust",await rust.evaluate(f.elements,opts)]] as const){
+      expect.soft(payload.errors,engine).toEqual([]);
+      expect.soft(payload.geometryValueErrors??[],engine).toEqual([]);
+      expect.soft(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name==="Result"?[[g.x,g.y]]:[]),engine).toEqual(scope==="module"?[[31,47],[131,47]]:[[31,47]]);
+    }
+  });
+
 });
