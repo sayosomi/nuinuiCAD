@@ -255,7 +255,7 @@ impl ScalarMutationResolver<'_> {
 
     fn admit_retained_ordered_event(
         &mut self,
-        frontier: RetainedOrderedFrontier,
+        mut frontier: RetainedOrderedFrontier,
         key: String,
         payload: RetainedOrderedPayload,
         endpoint: crate::evaluation::schedule_journal::RetainedEndpoint,
@@ -269,6 +269,65 @@ impl ScalarMutationResolver<'_> {
         {
             return Ok(());
         }
+        let plans = self
+            .retained_admission_path
+            .iter()
+            .filter_map(|step| {
+                self.program
+                    .for_group_owners_by_element_id
+                    .get(&step.template_for_group_id)
+            })
+            .filter_map(|owner| {
+                self.program
+                    .immutable_for_groups
+                    .get(&owner.owner_statement_id)
+            })
+            .collect::<Vec<_>>();
+        let collection_carries = plans
+            .iter()
+            .flat_map(|plan| &plan.collection_carries)
+            .filter(|carry| {
+                self.collection_carry_snapshots
+                    .contains_key(&carry.collection_value_id)
+            })
+            .map(|carry| carry.collection_value_id.clone())
+            .collect::<HashSet<_>>();
+        let geometry_carries = plans
+            .iter()
+            .flat_map(|plan| &plan.geometry_carries)
+            .map(|carry| {
+                let occurrence = GeometryValueOccurrence {
+                    source_statement_id: carry.binding_id.clone(),
+                    instance_path: vec![],
+                    mapped_member_index: None,
+                    runtime_generation: None,
+                };
+                let value = state.computed_geometry_values.get(&occurrence).cloned();
+                (occurrence, value)
+            })
+            .collect();
+        let geometry_collections = plans
+            .iter()
+            .flat_map(|plan| &plan.geometry_collection_carries)
+            .map(|carry| {
+                (
+                    carry.collection_value_id.clone(),
+                    state
+                        .geometry_collection_nodes
+                        .get(&carry.collection_value_id)
+                        .cloned(),
+                )
+            })
+            .collect();
+        if !collection_carries.is_empty() || !self.active_whole_record_iteration_aliases.is_empty()
+        {
+            frontier.required_bindings.extend(
+                environment
+                    .visible_bindings()
+                    .into_keys()
+                    .filter(|id| !frontier.pending_bindings.contains(id)),
+            );
+        }
         let context = self.retain_ordered_frame(
             environment,
             RetainedOrderedFrameSelection {
@@ -276,7 +335,7 @@ impl ScalarMutationResolver<'_> {
                 pending_bindings: &frontier.pending_bindings,
                 required_controls: &frontier.required_controls,
                 pending_controls: &frontier.pending_controls,
-                collection_carries: &HashSet::new(),
+                collection_carries: &collection_carries,
             },
         )?;
         let proof = frontier.waits.iter().find_map(|wait| {
@@ -295,9 +354,44 @@ impl ScalarMutationResolver<'_> {
                     &wait.producer,
                     proof,
                     {
-                        let mut entries = frontier.guard_selections.iter().map(|(controller, (branch, evaluation))| crate::evaluation::schedule_journal::RetainedGuardProof { controller_id: controller.clone(), branch: branch.clone(), evaluation: crate::evaluation::scalars::scalar_evaluation_json(evaluation) }).collect::<Vec<_>>();
-                        entries.sort_by(|a,b| a.controller_id.cmp(&b.controller_id));
+                        let mut entries = frontier
+                            .guard_selections
+                            .iter()
+                            .map(|(controller, (branch, evaluation))| {
+                                crate::evaluation::schedule_journal::RetainedGuardProof {
+                                    controller_id: controller.clone(),
+                                    branch: branch.clone(),
+                                    evaluation: crate::evaluation::scalars::scalar_evaluation_json(
+                                        evaluation,
+                                    ),
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        entries.sort_by(|a, b| a.controller_id.cmp(&b.controller_id));
                         entries
+                    },
+                    {
+                        let mut seen = HashSet::from([(wait.scope.clone(), wait.template.clone())]);
+                        frontier
+                            .waits
+                            .iter()
+                            .filter_map(|other| {
+                                if !seen.insert((other.scope.clone(), other.template.clone())) {
+                                    return None;
+                                }
+                                let proof = state
+                                    .scoped_generated_expected_counts
+                                    .pending_receipt(&other.scope, &other.template)?;
+                                Some((
+                                    crate::evaluation::schedule_journal::RetainedWaitProof {
+                                        scope: other.scope.clone(),
+                                        target_template: other.template.clone(),
+                                        producer: other.producer.clone(),
+                                    },
+                                    proof,
+                                ))
+                            })
+                            .collect()
                     },
                 )
             })
@@ -313,6 +407,19 @@ impl ScalarMutationResolver<'_> {
             control_receipts: frontier.control_receipts,
             context,
             geometry_ids: self.active_frame_geometry_ids.clone(),
+            geometry_binders: state
+                .geometry_value_binders
+                .iter()
+                .map(|(id, target)| {
+                    clone_geometry_input_target(target)
+                        .map(|target| (id.clone(), target))
+                        .ok_or_else(|| ForGroupExecutionError::MissingRetainedBinding(id.clone()))
+                })
+                .collect::<Result<_, _>>()?,
+            none_binders: state.explicit_none_geometry_binders.clone(),
+            record_aliases: self.active_whole_record_iteration_aliases.clone(),
+            geometry_carries,
+            geometry_collections,
             payload,
             journal_token,
         });
@@ -327,8 +434,10 @@ impl ScalarMutationResolver<'_> {
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
     ) -> Result<(), ForGroupExecutionError> {
+        let sequence = self.loop_execution_sequence;
+        self.loop_execution_sequence += 1;
         if !state.scoped_generated_expected_counts.has_pending_waits() {
-            return self.execute_for_group_version(index, environment, state);
+            return self.execute_for_group_version(index, environment, state, sequence);
         }
         let version = &self.program.versions[index];
         let binding = version.binding_id.clone();
@@ -366,14 +475,14 @@ impl ScalarMutationResolver<'_> {
             return self.admit_retained_ordered_event(
                 frontier,
                 key,
-                RetainedOrderedPayload::Version(index),
+                RetainedOrderedPayload::Version { index, sequence },
                 endpoint,
                 version.source_order,
                 environment,
                 state,
             );
         }
-        self.execute_for_group_version(index, environment, state)
+        self.execute_for_group_version(index, environment, state, sequence)
     }
 
     pub(crate) fn retain_ordered_generated_cell(
@@ -441,7 +550,7 @@ impl ScalarMutationResolver<'_> {
                 .scoped_generated_expected_counts
                 .remove_ordered_waits(&event.key);
             match event.payload {
-                RetainedOrderedPayload::Version(index) => {
+                RetainedOrderedPayload::Version { index, .. } => {
                     let version = &self.program.versions[index];
                     self.retained_binding_values.insert(
                         event.key,
@@ -522,20 +631,34 @@ impl ScalarMutationResolver<'_> {
                         self.retained_control_values.get(runtime).cloned().flatten(),
                     )?;
                 }
-                let proof = event.waits.iter().find_map(|wait| {
+                let proof = event.journal_token.as_ref().and_then(|token| {
                     state
                         .scoped_generated_expected_counts
-                        .terminal_receipt(&wait.scope, &wait.template)
+                        .terminal_receipt(&token.scope, &token.target_template)
                 });
+                let additional = event
+                    .journal_token
+                    .as_ref()
+                    .map(|token| {
+                        token
+                            .additional_waits
+                            .iter()
+                            .filter_map(|wait| {
+                                state
+                                    .scoped_generated_expected_counts
+                                    .terminal_receipt(&wait.scope, &wait.target_template)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
                 let journal_active = event
                     .journal_token
                     .as_ref()
                     .zip(proof.as_ref())
                     .is_some_and(|(token, proof)| {
-                        state
-                            .schedule_journal
-                            .as_mut()
-                            .is_some_and(|journal| journal.begin_retained_event(token, proof))
+                        state.schedule_journal.as_mut().is_some_and(|journal| {
+                            journal.begin_retained_event(token, proof, &additional)
+                        })
                     });
                 let saved_ids = std::mem::replace(
                     &mut self.active_frame_geometry_ids,
@@ -550,10 +673,43 @@ impl ScalarMutationResolver<'_> {
                     &mut self.collection_carry_snapshots,
                     event.context.collection_snapshots,
                 );
+                let saved_binders =
+                    std::mem::replace(&mut state.geometry_value_binders, event.geometry_binders);
+                let saved_none = std::mem::replace(
+                    &mut state.explicit_none_geometry_binders,
+                    event.none_binders,
+                );
+                let saved_records = std::mem::replace(
+                    &mut self.active_whole_record_iteration_aliases,
+                    event.record_aliases,
+                );
+                let mut saved_geometry_carries = HashMap::new();
+                for (id, value) in event.geometry_carries {
+                    let previous = if let Some(value) = value {
+                        state.computed_geometry_values.insert(id.clone(), value)
+                    } else {
+                        state.computed_geometry_values.remove(&id)
+                    };
+                    saved_geometry_carries.insert(id, previous);
+                }
+                let mut saved_geometry_collections = HashMap::new();
+                for (id, value) in event.geometry_collections {
+                    let previous = if let Some(value) = value {
+                        state.geometry_collection_nodes.insert(id.clone(), value)
+                    } else {
+                        state.geometry_collection_nodes.remove(&id)
+                    };
+                    saved_geometry_collections.insert(id, previous);
+                }
                 self.retained_context_active = true;
                 let outcome = match event.payload {
-                    RetainedOrderedPayload::Version(index) => self
-                        .execute_for_group_version(index, &mut event.context.environment, state)
+                    RetainedOrderedPayload::Version { index, sequence } => self
+                        .execute_for_group_version(
+                            index,
+                            &mut event.context.environment,
+                            state,
+                            sequence,
+                        )
                         .map(|_| {
                             let binding = &self.program.versions[index].binding_id;
                             let value = event
@@ -588,6 +744,23 @@ impl ScalarMutationResolver<'_> {
                         })
                     }
                 };
+                for (id, value) in saved_geometry_carries {
+                    if let Some(value) = value {
+                        state.computed_geometry_values.insert(id, value);
+                    } else {
+                        state.computed_geometry_values.remove(&id);
+                    }
+                }
+                for (id, value) in saved_geometry_collections {
+                    if let Some(value) = value {
+                        state.geometry_collection_nodes.insert(id, value);
+                    } else {
+                        state.geometry_collection_nodes.remove(&id);
+                    }
+                }
+                state.geometry_value_binders = saved_binders;
+                state.explicit_none_geometry_binders = saved_none;
+                self.active_whole_record_iteration_aliases = saved_records;
                 self.retained_context_active = false;
                 self.active_frame_geometry_ids = saved_ids;
                 self.conditional_results = saved_controls;
@@ -2455,6 +2628,7 @@ impl ScalarMutationResolver<'_> {
         version_index: usize,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
+        sequence: usize,
     ) -> Result<(), ForGroupExecutionError> {
         let version = &self.program.versions[version_index];
         if !self.for_group_control_active(version) {
@@ -2462,7 +2636,7 @@ impl ScalarMutationResolver<'_> {
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.binding_version(entry.clone());
             }
-            self.record_history(entry);
+            self.record_history(entry, sequence);
             return Ok(());
         }
         let _consumer = state.actual_reads.local(&version.binding_id);
@@ -2526,7 +2700,7 @@ impl ScalarMutationResolver<'_> {
         if let Some(journal) = state.schedule_journal.as_mut() {
             journal.binding_version(entry.clone());
         }
-        self.record_history(entry);
+        self.record_history(entry, sequence);
         Ok(())
     }
 

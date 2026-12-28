@@ -3054,7 +3054,7 @@ export const evaluateElements = (
         pendingControls.add(owner);controlReceipts.set(owner,runtime);
       }else if(conditionalGroupStates.has(runtime))requiredControls.add(owner);
     };
-    const guardSelections=new Map<string,string>();
+    const guardSelections=new Map<string,{branch:string;evaluation:ScalarEvaluation}>();
     const frameLookup=(binding:BindingId):ScalarEvaluation=>{
       const actual=frame.read(binding);
       if(typeof actual==="number")return {status:"ok",type:{kind:"number"},value:{kind:"number",value:actual}};
@@ -3067,15 +3067,16 @@ export const evaluateElements = (
       for(const guard of edge.activation.guards){
         if(guard.staticSelection==="selected")continue;
         if(guard.staticSelection==="unselected")return false;
-        let branch=guardSelections.get(guard.controllerId);
-        if(!branch&&guard.controllerExpression&&guard.controllerKind!=="geometry-value-coalesce"){
+        let selection=guardSelections.get(guard.controllerId);
+        if(!selection&&guard.controllerExpression&&guard.controllerKind!=="geometry-value-coalesce"){
           const evaluation=evaluateOccurrenceIndexForEvaluation(guard.controllerExpression,sourceOrder,id=>locals.get(id)??frameLookup(id));
-          branch=typedDependencyScalarControllerBranch(evaluation,[guard.branch]);
-          if(branch)guardSelections.set(guard.controllerId,branch);
-          if(branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
-            locals.set(guard.controllerBinderId,{status:"ok",type:evaluation.type.valueType,value:evaluation.value} as ScalarEvaluation);
+          const branch=typedDependencyScalarControllerBranch(evaluation,[guard.branch]);
+          if(branch){selection={branch,evaluation};guardSelections.set(guard.controllerId,selection);}
         }
-        if(branch!==guard.branch)return false;
+        if(selection?.branch!==guard.branch)return false;
+        const evaluation=selection.evaluation;
+        if(selection.branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
+          locals.set(guard.controllerBinderId,{status:"ok",type:evaluation.type.valueType,value:evaluation.value} as ScalarEvaluation);
       }
       return true;
     };
@@ -3112,8 +3113,49 @@ export const evaluateElements = (
     if(!dependencies.size||!waits.size)return undefined;
     if(pendingOutput)pendingBindings.add(pendingOutput);
     if(ownController&&knownConditionalMutationOwnerIds.has(ownController))pendingControls.add(ownController);
+    const collectionCarries=new Set<string>();
+    for(const step of path){
+      const owner=options.forGroupMutationOwnerByElementId?.get(step.templateForGroupId)?.ownerStatementId??step.templateForGroupId;
+      for(const carry of options.bindingVersions?.immutableForGroups?.get(owner)?.collectionCarries??[])
+        if(linearMutationResolver.hasCollectionCarrySnapshot(carry.collectionValueId))collectionCarries.add(carry.collectionValueId);
+    }
+    // The canonical lazy collection snapshot may reference the actual lexical
+    // frame independently of the scalar graph (carry collection reads have no
+    // ordinary binding edge). Capture its existing immutable slots, never
+    // force or evaluate a potential member during admission.
+    if(collectionCarries.size||activeIterationRecordValues.size)for(const id of frame.visibleBindings().keys())if(!pendingBindings.has(id))requiredBindings.add(id);
     return {waits:[...waits.values()],dependencies:[...dependencies],bindingReceipts,controlReceipts,
-      selection:{requiredBindings,pendingBindings,requiredControls,pendingControls,collectionCarries:new Set()}};
+      selection:{requiredBindings,pendingBindings,requiredControls,pendingControls,collectionCarries}};
+  };
+  const captureRetainedLexicalGeometry=(path:readonly ForGroupGeneratedOccurrenceStep[])=>{
+    const carryIds=new Set<string>(),collectionIds=new Set<string>();
+    for(const step of path){
+      const owner=options.forGroupMutationOwnerByElementId?.get(step.templateForGroupId)?.ownerStatementId??step.templateForGroupId;
+      const plan=options.bindingVersions?.immutableForGroups?.get(owner);
+      for(const carry of plan?.geometryCarries??[])carryIds.add(carry.bindingId);
+      for(const carry of plan?.geometryCollectionCarries??[])collectionIds.add(carry.collectionValueId);
+    }
+    return {geometry:new Map(activeGeometryMembersByBinderId),none:new Set(explicitNoneGeometryBinders),records:new Map(activeIterationRecordValues),
+      carryIds,collectionIds,carries:new Map([...carryIds].map(id=>[id,geometryCarryValues.get(id)])),
+      collections:new Map([...collectionIds].map(id=>[id,geometryCollectionNodesByValueId.get(id)]))};
+  };
+  const withRetainedLexicalGeometry=<T>(snapshot:ReturnType<typeof captureRetainedLexicalGeometry>,run:()=>T):T=>{
+    const previousGeometry=new Map(activeGeometryMembersByBinderId),previousNone=new Set(explicitNoneGeometryBinders),previousRecords=new Map(activeIterationRecordValues);
+    const previousCarries=new Map([...snapshot.carryIds].map(id=>[id,geometryCarryValues.get(id)]));
+    const previousCollections=new Map([...snapshot.collectionIds].map(id=>[id,geometryCollectionNodesByValueId.get(id)]));
+    const install=<V>(map:Map<string,V>,values:ReadonlyMap<string,V|undefined>)=>{
+      for(const [id,value] of values)if(value===undefined)map.delete(id);else map.set(id,value);
+    };
+    const lexical=(geometry:typeof previousGeometry,none:typeof previousNone,records:typeof previousRecords)=>{
+      activeGeometryMembersByBinderId.clear();explicitNoneGeometryBinders.clear();activeIterationRecordValues.clear();
+      for(const [id,member] of geometry)activeGeometryMembersByBinderId.set(id,member);
+      for(const id of none)explicitNoneGeometryBinders.add(id);
+      for(const [id,record] of records)activeIterationRecordValues.set(id,record);
+    };
+    lexical(snapshot.geometry,snapshot.none,snapshot.records);install(geometryCarryValues,snapshot.carries);install(geometryCollectionNodesByValueId,snapshot.collections);
+    try{return run();}finally{
+      lexical(previousGeometry,previousNone,previousRecords);install(geometryCarryValues,previousCarries);install(geometryCollectionNodesByValueId,previousCollections);
+    }
   };
   const retainedInputs=(context:RetainedOrderedFrameContext,frontier:RetainedFrontier)=>{
     for(const [binding,key] of frontier.bindingReceipts)context.frame.declareLocal(binding,retainedVersionValues.get(key)??unavailableScalarBinding());
@@ -4451,13 +4493,14 @@ export const evaluateElements = (
             const frontier=retainedFrontier(`binding:${version.bindingId}`,ids,path,liveFrame,version.sourceOrder,controllers,version.bindingId);
             if(!frontier)return false;
             const context=linearMutationResolver.retainOrderedFrame(liveFrame,frontier.selection);
+            const lexicalGeometry=captureRetainedLexicalGeometry(path);
             const key=retainedBindingKey(version.bindingId,path);
             retainedScopedOrdinalEvents.retain(key,{wait:frontier.waits[0]!,waits:frontier.waits,dependencies:frontier.dependencies,run:(_receipt,quiescent)=>{
               if(quiescent){retainedVersionValues.set(key,unavailableScalarBinding());return;}
               const previous=activeForGroupElementIdMap;activeForGroupElementIdMap=ids;
               try{
                 retainedInputs(context,frontier);
-                const value=resume(context);
+                const value=withRetainedLexicalGeometry(lexicalGeometry,()=>resume(context));
                 if(value)retainedVersionValues.set(key,value);
               }finally{activeForGroupElementIdMap=previous;}
             }});
@@ -4698,6 +4741,7 @@ export const evaluateElements = (
             const frontier=retainedFrontier(`element:${templateElement.id}`,childAncestorElementIdMap,childAncestorOccurrencePath,context.frame,statement.sourceOrder,[],undefined,ownController);
             if(frontier){
               const retained=linearMutationResolver.retainOrderedFrame(context.frame,frontier.selection);
+              const lexicalGeometry=captureRetainedLexicalGeometry(childAncestorOccurrencePath);
               const variables=childAncestorIterationVariables,ids=childAncestorElementIdMap,path=childAncestorOccurrencePath;
               const ordinal=context.iterationIndex,member=geometryMemberAt(ordinal),none=geometryMemberIsExplicitNone(ordinal);
               pendingScopedOrdinalConsumers.add(generatedElement.id);
@@ -4710,11 +4754,11 @@ export const evaluateElements = (
                   }
                   retainedInputs(retained,frontier);
                   const previous=resumingRetainedGeneratedEvent;resumingRetainedGeneratedEvent=true;
-                  try{linearMutationResolver.withRetainedOrderedFrame(retained,()=>withGeometryBinder(iterationBindingId,member,()=>{
+                  try{linearMutationResolver.withRetainedOrderedFrame(retained,()=>withRetainedLexicalGeometry(lexicalGeometry,()=>withGeometryBinder(iterationBindingId,member,()=>{
                     const errorStart=errors.length;
                     evaluateRuntimeElement(generatedElement,templateElement,variables,ids,path);
                     attributeGeneratedControlErrors(errorStart,generatedElement,templateElement.id);
-                  },none));}finally{resumingRetainedGeneratedEvent=previous;}
+                  },none)));}finally{resumingRetainedGeneratedEvent=previous;}
                 }});
               return "completed";
             }

@@ -53,13 +53,13 @@ const retainedFixture=()=>{
   const outerPath=(ordinal:number)=>[...rootPath,{templateForGroupId:"O",iterationIndex:ordinal}];
   const module="M@R:0",outer="O@R:0",inner="L@O@R:0:0",producer="P@L@O@R:0:0:0";
   const rootCount={kind:"scopedLoopCount",proof:{scope:module,scopeTemplate:"M",templateLoop:"O",runtimeLoop:outer,
-    parentTemplateLoop:null,parentRuntimeLoop:null,parentOrdinal:null,count:2,reason:"prepared",ownedTemplates:["L"],occurrencePath:rootPath}};
+    parentTemplateLoop:null,parentRuntimeLoop:null,parentOrdinal:null,count:2,reason:"prepared",ownedTemplates:["L","C"],occurrencePath:rootPath}};
   const childCount={kind:"scopedLoopCount",proof:{scope:module,scopeTemplate:"M",templateLoop:"L",runtimeLoop:inner,
     parentTemplateLoop:"O",parentRuntimeLoop:outer,parentOrdinal:0,count:1,reason:"prepared",ownedTemplates:["P"],occurrencePath:outerPath(0)}};
   const settledCount={kind:"scopedLoopCount",proof:{...childCount.proof,runtimeLoop:"L@O@R:0:1",parentOrdinal:1,count:0,reason:"inactive",occurrencePath:outerPath(1)}};
-  const admission={kind:"retainedEventAdmit",guardSelections:[],tokenId:0,invocationId:6,ordinal:0,sourceOrder:4,
+  const admission={kind:"retainedEventAdmit",guardSelections:[],additionalWaits:[],tokenId:0,invocationId:6,ordinal:0,sourceOrder:4,
     endpoint:{kind:"bindingVersion",versionId:"v",bindingId:"N"},scope:module,targetTemplate:"P",producer};
-  const begin={kind:"retainedEventBegin",tokenId:0,receipt:{scope:module,template:"P",count:1}};
+  const begin={kind:"retainedEventBegin",tokenId:0,receipt:{scope:module,template:"P",count:1},additionalReceipts:[]};
   const end={kind:"retainedEventEnd",tokenId:0,completed:true};
   const events:Record<string,unknown>[]=[
     {kind:"loopEnter",invocationId:0,templateForGroupId:"R",runtimeForGroupId:"R",ancestorOccurrencePath:[],iterationBindingId:"i",...one},
@@ -88,7 +88,7 @@ const retainedFixture=()=>{
     {kind:"loopExit",invocationId:0,completed:true},
   ];
   const input={
-    elements:[{id:"R",type:"forGroup"},{id:"M",type:"moduleInstance",parentGroupId:"R"},{id:"O",type:"forGroup",parentGroupId:"M"},{id:"L",type:"forGroup",parentGroupId:"O"},{id:"P",type:"freePoint",parentGroupId:"L"}],
+    elements:[{id:"R",type:"forGroup"},{id:"M",type:"moduleInstance",parentGroupId:"R"},{id:"O",type:"forGroup",parentGroupId:"M"},{id:"C",type:"conditionalGroup",parentGroupId:"O"},{id:"L",type:"forGroup",parentGroupId:"C",conditionalBranch:"then"},{id:"P",type:"freePoint",parentGroupId:"L"}],
     bindingVersions:{
       versions:[{versionId:"v",statementId:"statement",bindingId:"N",sourceOrder:4,kind:"declare",declaredType:{kind:"number"},
         control:{ownerChain:[{kind:"forGroup",ownerStatementId:"Lowner"}]}}],
@@ -99,7 +99,7 @@ const retainedFixture=()=>{
       {kind:"read",from:{kind:"binding",id:"N"},to:{kind:"element",id:"P",name:"P",statementIndex:3},span:null,requiredness:"required"}
     ]}}
   } as unknown as EvaluateDocumentInput;
-  const native={computedGeometry:new Map(),errors:[],warnings:[],conditionInactiveElementIds:new Set(["L@O@R:0:1"])} as EvaluationResult;
+  const native={computedGeometry:new Map(),errors:[],warnings:[],conditionInactiveElementIds:new Set(["L@O@R:0:1"]),conditionEvaluationTraces:new Map([["C@O@R:0:1",{finalEvaluation:{status:"ok",type:{kind:"boolean"},value:{kind:"boolean",value:false}}}]])} as unknown as EvaluationResult;
   return {wire:{...complete,events},input,native,admission,begin,end,version,inner,outer,rootCount,childCount,settledCount,producer};
 };
 
@@ -170,4 +170,5 @@ it("#3287 cannot accept forged inactive zero without exact native condition outc
   if(!parsed)return;
   expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionInactiveElementIds:new Set()})).toBeUndefined();
   expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionInactiveElementIds:new Set(["L@O@R:0:0"])})).toBeUndefined();
+  expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionEvaluationTraces:new Map()})).toBeUndefined();
 });

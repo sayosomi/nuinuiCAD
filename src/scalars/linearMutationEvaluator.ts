@@ -1014,6 +1014,7 @@ export const createIncrementalLinearMutationEvaluator = (
     setModuleDemand,
     advanceTo,
     registerConditionalResult,
+    hasCollectionCarrySnapshot:(id:string)=>activeCollectionCarrySnapshots.has(id),
     retainOrderedFrame:(frame,selection)=>captureRetainedOrderedFrame(frame,selection,conditionalResultFor,activeCollectionCarrySnapshots),
     withRetainedOrderedFrame,
     resolveCurrent,

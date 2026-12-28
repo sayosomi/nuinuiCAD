@@ -74,6 +74,7 @@ pub(crate) struct RetainedOrderedFrameContext {
     pub(crate) collection_snapshots: HashMap<String, CollectionCarrySnapshot>,
 }
 impl RetainedOrderedFrameContext {
+    #[cfg(test)]
     pub(crate) fn control(&self, owner: &str) -> Option<&Option<String>> {
         self.controls.get(owner)
     }
@@ -103,7 +104,7 @@ pub(crate) struct RetainedGeneratedCell {
     pub(crate) text_iteration_binding_id: Option<String>,
 }
 enum RetainedOrderedPayload {
-    Version(usize),
+    Version { index: usize, sequence: usize },
     Element(RetainedGeneratedCell),
 }
 struct RetainedOrderedEvent {
@@ -114,6 +115,12 @@ struct RetainedOrderedEvent {
     control_receipts: HashMap<String, String>,
     context: RetainedOrderedFrameContext,
     geometry_ids: HashMap<String, String>,
+    geometry_binders: HashMap<String, crate::evaluation::types::GeometryInputTarget>,
+    none_binders: HashSet<String>,
+    record_aliases: HashMap<String, String>,
+    geometry_carries: HashMap<crate::evaluation::types::GeometryValueOccurrence, Option<Value>>,
+    geometry_collections:
+        HashMap<String, Option<Arc<crate::evaluation::types::GeometryInputCollectionNode>>>,
     payload: RetainedOrderedPayload,
     journal_token: Option<crate::evaluation::schedule_journal::RetainedEventToken>,
 }
@@ -156,6 +163,8 @@ pub(crate) struct ScalarMutationResolver<'a> {
     retained_control_values: HashMap<String, Option<String>>,
     retained_draining: bool,
     last_retained_release_revision: usize,
+    loop_execution_sequence: usize,
+    latest_loop_version_sequence: HashMap<String, usize>,
     retained_context_active: bool,
 }
 
@@ -221,6 +230,8 @@ impl<'a> ScalarMutationResolver<'a> {
             retained_control_values: HashMap::new(),
             retained_draining: false,
             last_retained_release_revision: 0,
+            loop_execution_sequence: 0,
+            latest_loop_version_sequence: HashMap::new(),
             retained_context_active: false,
         }
     }
@@ -1065,11 +1076,20 @@ impl<'a> ScalarMutationResolver<'a> {
     pub(crate) fn history(&self) -> Vec<Value> {
         self.history.clone()
     }
-    pub(super) fn record_history(&mut self, entry: Value) {
+    pub(super) fn record_history(&mut self, entry: Value, sequence: usize) {
         let Some(version_id) = entry.get("versionId").and_then(Value::as_str) else {
             self.history.push(entry);
             return;
         };
+        if self
+            .latest_loop_version_sequence
+            .get(version_id)
+            .is_some_and(|previous| *previous > sequence)
+        {
+            return;
+        }
+        self.latest_loop_version_sequence
+            .insert(version_id.to_owned(), sequence);
         if let Some(index) = self.history.iter().position(|current| {
             current.get("versionId").and_then(Value::as_str) == Some(version_id)
         }) {

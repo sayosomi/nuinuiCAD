@@ -79,13 +79,13 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
         const owner=invocations.get(event.invocationId);
         if(owner===undefined||retainedTokens.has(event.tokenId))return undefined;
         retainedTokens.set(event.tokenId,{owner,ordinal:event.ordinal,endpoint:event.endpoint});
-        push([owner,event.ordinal,"retained",event.endpoint],{kind:event.kind,sourceOrder:event.sourceOrder,scope:event.scope,targetTemplate:event.targetTemplate,producer:event.producer,guardSelections:event.guardSelections});
+        push([owner,event.ordinal,"retained",event.endpoint],{kind:event.kind,sourceOrder:event.sourceOrder,scope:event.scope,targetTemplate:event.targetTemplate,producer:event.producer,guardSelections:event.guardSelections,additionalWaits:event.additionalWaits});
         continue;
       }
       if(event.kind==="retainedEventBegin"||event.kind==="retainedEventEnd"){
         const token=retainedTokens.get(event.tokenId);
         if(!token)return undefined;
-        push([token.owner,token.ordinal,"retained",token.endpoint],event.kind==="retainedEventBegin"?{kind:event.kind,receipt:event.receipt}:{kind:event.kind,completed:event.completed});
+        push([token.owner,token.ordinal,"retained",token.endpoint],event.kind==="retainedEventBegin"?{kind:event.kind,receipt:event.receipt,additionalReceipts:event.additionalReceipts}:{kind:event.kind,completed:event.completed});
         if(event.kind==="retainedEventEnd")retainedTokens.delete(event.tokenId);
         continue;
       }

@@ -96,6 +96,14 @@ pub(crate) struct RetainedGuardProof {
     pub evaluation: Value,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RetainedWaitProof {
+    pub scope: String,
+    pub target_template: String,
+    pub producer: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RetainedEventToken {
     token_id: usize,
@@ -103,10 +111,11 @@ pub(crate) struct RetainedEventToken {
     ordinal: usize,
     endpoint: RetainedEndpoint,
     source_order: usize,
-    scope: String,
-    target_template: String,
+    pub(crate) scope: String,
+    pub(crate) target_template: String,
     producer: String,
     guard_selections: Vec<RetainedGuardProof>,
+    pub(crate) additional_waits: Vec<RetainedWaitProof>,
 }
 
 #[derive(Debug, Serialize)]
@@ -181,10 +190,12 @@ enum ScheduleEvent {
         target_template: String,
         producer: String,
         guard_selections: Vec<RetainedGuardProof>,
+        additional_waits: Vec<RetainedWaitProof>,
     },
     RetainedEventBegin {
         token_id: usize,
         receipt: TerminalScopedCountReceipt,
+        additional_receipts: Vec<TerminalScopedCountReceipt>,
     },
     RetainedEventEnd {
         token_id: usize,
@@ -841,6 +852,7 @@ impl ScheduleJournal {
         producer: &str,
         pending_receipt: &PendingScopedCountReceipt,
         guard_selections: Vec<RetainedGuardProof>,
+        additional_waits: Vec<(RetainedWaitProof, PendingScopedCountReceipt)>,
     ) -> Option<RetainedEventToken> {
         if self.status != ReceiptStatus::Complete {
             return None;
@@ -859,6 +871,20 @@ impl ScheduleJournal {
             self.status = ReceiptStatus::Incomplete;
             return None;
         }
+        let mut identities =
+            std::collections::HashSet::from([(scope.to_owned(), target_template.to_owned())]);
+        if additional_waits.iter().any(|(wait, proof)| {
+            !proof.matches(&wait.scope, &wait.target_template)
+                || !self.computed_producers.contains(&wait.producer)
+                || !identities.insert((wait.scope.clone(), wait.target_template.clone()))
+        }) {
+            self.status = ReceiptStatus::Incomplete;
+            return None;
+        }
+        let additional_waits = additional_waits
+            .into_iter()
+            .map(|(wait, _)| wait)
+            .collect::<Vec<_>>();
         let (Some(invocation_id), Some(ordinal)) = self.frame_context() else {
             self.status = ReceiptStatus::Incomplete;
             return None;
@@ -880,6 +906,7 @@ impl ScheduleJournal {
             target_template: target_template.into(),
             producer: producer.into(),
             guard_selections: guard_selections.clone(),
+            additional_waits: additional_waits.clone(),
         };
         self.next_retained_token += 1;
         self.push_event(ScheduleEvent::RetainedEventAdmit {
@@ -892,6 +919,7 @@ impl ScheduleJournal {
             target_template: target_template.into(),
             producer: producer.into(),
             guard_selections,
+            additional_waits,
         });
         if self.status != ReceiptStatus::Complete {
             return None;
@@ -907,6 +935,7 @@ impl ScheduleJournal {
         &mut self,
         token: &RetainedEventToken,
         receipt: &TerminalScopedCountReceipt,
+        additional_receipts: &[TerminalScopedCountReceipt],
     ) -> bool {
         if self.status != ReceiptStatus::Complete {
             return false;
@@ -914,6 +943,11 @@ impl ScheduleJournal {
         if self.active_retained.is_some()
             || self.retained_events.get(&token.token_id) != Some(token)
             || !receipt.matches(&token.scope, &token.target_template)
+            || additional_receipts.len() != token.additional_waits.len()
+            || additional_receipts
+                .iter()
+                .zip(&token.additional_waits)
+                .any(|(receipt, wait)| !receipt.matches(&wait.scope, &wait.target_template))
         {
             self.status = ReceiptStatus::Incomplete;
             return false;
@@ -922,11 +956,20 @@ impl ScheduleJournal {
         self.push_event(ScheduleEvent::RetainedEventBegin {
             token_id: token.token_id,
             receipt: receipt.clone(),
+            additional_receipts: additional_receipts.to_vec(),
         });
         if self.status != ReceiptStatus::Complete {
             return false;
         }
-        self.active_retained = Some((token.clone(), None, receipt.count()));
+        let count = if additional_receipts
+            .iter()
+            .all(|receipt| receipt.count() == Some(1))
+        {
+            receipt.count()
+        } else {
+            None
+        };
+        self.active_retained = Some((token.clone(), None, count));
         true
     }
 
@@ -1452,6 +1495,7 @@ mod tests {
                 producer,
                 &super::super::generated_ordinal_rows::pending_test_receipt(scope, "P"),
                 vec![],
+                vec![],
             )
             .unwrap();
         journal.end_iteration(true);
@@ -1486,7 +1530,7 @@ mod tests {
     fn retained_event_journals_original_closed_frame_after_actual_terminal_receipt() {
         let (mut journal, token, root, outer) = retained_fixture();
         let receipt = super::super::generated_ordinal_rows::terminal_test_receipt("M@R:0", "P", 1);
-        assert!(journal.begin_retained_event(&token, &receipt));
+        assert!(journal.begin_retained_event(&token, &receipt, &[]));
         journal.binding_version(retained_version());
         journal.end_retained_event(&token, true);
         journal.end_iteration(true);
@@ -1533,9 +1577,9 @@ mod tests {
                 1,
             );
             if invalid == "foreign" {
-                assert!(!journal.begin_retained_event(&token, &receipt));
+                assert!(!journal.begin_retained_event(&token, &receipt, &[]));
             } else {
-                assert!(journal.begin_retained_event(&token, &receipt));
+                assert!(journal.begin_retained_event(&token, &receipt, &[]));
                 if invalid == "wrong-version" {
                     let mut version = retained_version();
                     version["versionId"] = json!("foreign");
@@ -1546,7 +1590,7 @@ mod tests {
                     journal.binding_version(retained_version());
                     if invalid == "duplicate" {
                         journal.end_retained_event(&token, true);
-                        assert!(!journal.begin_retained_event(&token, &receipt));
+                        assert!(!journal.begin_retained_event(&token, &receipt, &[]));
                     }
                 }
             }

@@ -571,6 +571,7 @@ pub(crate) fn retain_pending_source_leaf(
                 &producer,
                 proof,
                 vec![],
+                vec![],
             )
         })
     });
@@ -657,7 +658,7 @@ fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: 
                 state
                     .schedule_journal
                     .as_mut()
-                    .is_some_and(|journal| journal.begin_retained_event(token, proof))
+                    .is_some_and(|journal| journal.begin_retained_event(token, proof, &[]))
             });
         let _reads = state.actual_reads.enter("element", &id);
         let error_start = state.errors.len();

@@ -77,6 +77,8 @@ it.each([
   {name:"direct dependent",statement:"point Follow=from(source:Probe)",points:[[101,4],[201,4]]},
   {name:"prepared offset in original frame",statement:"point Follow=offset(from:Probe,dx:j,dy:X)",points:[[102,5],[202,6]]},
   {name:"ordered scalar",statement:"const N:number=Probe#x+j\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
+  {name:"multiple scoped prerequisite waits",statement:"point Anchor2=coordinate(x:X*1000+j,y:5)\npoint Probe2=from(source:Anchor2)\nconst N:number=Probe#x+Probe2#x+j\npoint Follow=coordinate(x:N,y:X)",points:[[1103,1],[2203,2]]},
+  {name:"match-some nested guard and multiple reads",statement:"const Opt:number?=j\nconst N:number=match Opt {none=>0 some Item=>if(Item>0){Probe#x+j+Item}else{7}}\npoint Follow=coordinate(x:N,y:X)",points:[[103,1],[203,2]]},
   {name:"ordered scalar chain",statement:"const N:number=Probe#x+j\nconst K:number=N*2\npoint Follow=coordinate(x:K,y:X)",points:[[204,1],[404,2]]},
   {name:"retired conditional controller",statement:"if(Probe#x>150){\npoint Follow=coordinate(x:j,y:X)\n}",points:[[1,2]]},
   {name:"selected scalar guard",statement:"const N:number=if(j>0){Probe#x+j}else{0}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
@@ -124,4 +126,70 @@ it("retirement uses the exact original frame, one actual release and no expansio
     }:e)};
     expect(ledger(forged)).toBeUndefined();
   }finally{process.dispose();}
+});
+
+it("rejects dropping one actual pending producer from a multi-input retained event",async ()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+    "point Anchor2=coordinate(x:X*1000+j,y:5)","point Probe2=from(source:Anchor2)",
+    "const N:number=Probe#x+Probe2#x+j","point Follow=coordinate(x:N,y:X)");
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{});
+    const journal=wire.scheduleReceipt;
+    const decoded=inspectRuntimePublication(wire.payload);
+    if(!journal||decoded.status!=="decoded")throw Error("Missing actual native receipt");
+    const ledger=(proof:typeof journal)=>nativeFrameLedger(prepared.input,proof,compiled.bindingVersions,undefined,decoded.result);
+    expect(ledger(journal)).toBeDefined();
+    const token=journal.events.find(e=>e.kind==="retainedEventAdmit"&&e.endpoint.kind==="bindingVersion"&&e.additionalWaits.length===1);
+    if(!token||token.kind!=="retainedEventAdmit")throw Error("Missing two actual wait authorities");
+    const forged={...journal,events:journal.events.map(e=>e.kind==="retainedEventAdmit"&&e.tokenId===token.tokenId?{...e,additionalWaits:[]}:
+      e.kind==="retainedEventBegin"&&e.tokenId===token.tokenId?{...e,additionalReceipts:[]}:e)};
+    expect(ledger(forged)).toBeUndefined();
+  }finally{process.dispose();}
+});
+
+it.each(["scalar","scalar collection","geometry binder","Record binder"] as const)("retains the actual %s frame",async kind=>{
+  const header=kind==="Record binder"?["record Row(v:number)"]:[];
+  const mod=["module M(X:number){",
+    ...(kind==="geometry binder"?["const Base:point=coordinate(x:X+3,y:0)"]:[]),
+    ...(kind==="scalar collection"?["const Nums:number[]=[X,9]"]:[]),
+    ...(kind==="Record binder"?["const Rows:Row[]=[Row(v:1),Row(v:2)]","for n in Rows{"]:["for n in range(min:1,max:2,step:1){"]),
+    kind==="geometry binder"?"const Items:point[]=if(n==1){[Base]}else{[]}":
+      kind==="Record binder"?"const Items:number[]=if(n.v==1){[1]}else{[]}":"const Items:number[]=if(n==1){[1]}else{[]}",
+    kind==="scalar"?"for j in Items carry total:number=10{":kind==="scalar collection"?"for j in Items carry xs:number[]=Nums{":"for j in Items{",
+    kind==="geometry binder"?"point Anchor=coordinate(x:X*100+j#x,y:4)":"point Anchor=coordinate(x:X*100+j,y:4)",
+    "point Probe=from(source:Anchor)",
+    `const N:number=Probe#x+${kind==="scalar"?"total":kind==="scalar collection"?"xs[0]":kind==="geometry binder"?"j#x":"n.v"}`,
+    "point Follow=coordinate(x:N,y:X)",
+    ...(kind==="scalar"?["next total=total+1"]:kind==="scalar collection"?["next xs=xs"]:[]),"}","}","}"];
+  const expected=kind==="scalar"?[[111,1],[211,2]]:kind==="scalar collection"?[[102,1],[203,2]]:
+    kind==="geometry binder"?[[108,1],[210,2]]:[[102,1],[202,2]];
+  for(const out of await evaluate([...header,...mod,...caller()])){
+    expect(out.errors).toEqual([]);
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual(expected);
+  }
+});
+
+it.each(["point","array"] as const)("geometry carry %s is read from the original frame and current committed carry is restored",async kind=>{
+  const array=kind==="array";
+  const root=["const Base:point=coordinate(x:3,y:0)","const Other:point=coordinate(x:1000,y:0)",
+    ...(array?["const Seeds:point[]=[Base]","const New:point[]=[Other]"]:[]),
+    array?"module M(X:number,Seeds:point[],New:point[]){":"module M(X:number,Base:point,Other:point){",
+    "for n in range(min:1,max:2,step:1){","const Items:number[]=if(n==1){[1]}else{[]}",
+    array?"for j in Items carry cur:point[]=Seeds{":"for j in Items carry cur:point=Base{",
+    "point Anchor=coordinate(x:X*100+j,y:4)","point Probe=from(source:Anchor)",
+    array?"const N:number=Probe#x+cur[0]#x":"const N:number=Probe#x+cur#x","point Follow=coordinate(x:N,y:X)",
+    array?"next cur=New":"next cur=Other","}",
+    array?"point Final=coordinate(x:cur[0]#x,y:X*100+n)":"point Final=coordinate(x:cur#x,y:X*100+n)",
+    "}","}","for i in range(min:1,max:2,step:1){",
+    array?"instance A=M(X:i,Seeds:Seeds,New:New)":"instance A=M(X:i,Base:Base,Other:Other)","}"];
+  for(const out of await evaluate(root)){
+    expect(out.errors).toEqual([]);
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow")||p.name?.endsWith("Final")).map(p=>p.kind==="point"?[p.x,p.y]:null))
+      .toEqual([[1000,101],[104,1],[3,102],[1000,201],[204,2],[3,202]]);
+  }
 });

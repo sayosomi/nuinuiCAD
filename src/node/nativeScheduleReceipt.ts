@@ -33,8 +33,9 @@ type GeneratedElementOutcome={kind:"generatedElementOutcome";invocationId:number
 type RetainedEndpoint={kind:"bindingVersion";versionId:string;bindingId:string} |
   {kind:"element";templateElementId:string;runtimeElementId:string};
 type RetainedEventAdmit={kind:"retainedEventAdmit";tokenId:number;invocationId:number;ordinal:number;
-  endpoint:RetainedEndpoint;sourceOrder:number;scope:string;targetTemplate:string;producer:string;guardSelections:{controllerId:string;branch:string;evaluation:ScalarEvaluation}[]};
-type RetainedEventBegin={kind:"retainedEventBegin";tokenId:number;receipt:{scope:string;template:string;count:number|null}};
+  endpoint:RetainedEndpoint;sourceOrder:number;scope:string;targetTemplate:string;producer:string;guardSelections:{controllerId:string;branch:string;evaluation:ScalarEvaluation}[];additionalWaits:{scope:string;targetTemplate:string;producer:string}[]};
+type TerminalCount={scope:string;template:string;count:number|null};
+type RetainedEventBegin={kind:"retainedEventBegin";tokenId:number;receipt:TerminalCount;additionalReceipts:TerminalCount[]};
 type RetainedEventEnd={kind:"retainedEventEnd";tokenId:number;completed:boolean};
 type ScalarCarrySeed={kind:"scalarCarrySeed";invocationId:number;ownerStatementId:string;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
 type ScalarCarryCommit={kind:"scalarCarryCommit";invocationId:number;ordinal:number;ownerStatementId:string;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
@@ -211,14 +212,22 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
     if(row.kind==="retainedEventAdmit"){
       const endpoint=record(row.endpoint);
       if(activeRetained||!open||open.active===undefined||row.invocationId!==open.enter.invocationId||row.ordinal!==open.active||
-        !keys(row,["kind","tokenId","invocationId","ordinal","endpoint","sourceOrder","scope","targetTemplate","producer","guardSelections"])||
+        !keys(row,["kind","tokenId","invocationId","ordinal","endpoint","sourceOrder","scope","targetTemplate","producer","guardSelections","additionalWaits"])||
         row.tokenId!==nextToken||!index(row.sourceOrder)||!id(row.scope)||!generatedRows.has(row.scope)||!id(row.targetTemplate)||!id(row.producer)||!generatedRows.has(row.producer)||!computedProducers.has(row.producer)||!endpoint)return undefined;
       const guardIds=new Set<string>();
       if(!Array.isArray(row.guardSelections)||row.guardSelections.some(value=>{const g=record(value);if(!g||!keys(g,["controllerId","branch","evaluation"])||!id(g.controllerId)||guardIds.has(g.controllerId)||!id(g.branch)||!scalarEvaluation(g.evaluation)||typedDependencyScalarControllerBranch(parseScalarEvaluationJson(g.evaluation),[g.branch])!==g.branch)return true;guardIds.add(g.controllerId);return false;}))return undefined;
-      const producer=publishedRows.get(row.producer),scope=publishedRows.get(row.scope);
-      if(!producer||producer.template!==row.targetTemplate||!scope||
-        !scope.framePath.every((step,index)=>step.templateForGroupId===producer.framePath[index]?.templateForGroupId&&step.iterationIndex===producer.framePath[index]?.iterationIndex)||
-        !scopedCounts.hasOwner(row.scope,row.targetTemplate)||scopedCounts.receipt(row.scope,row.targetTemplate).kind!=="pending")return undefined;
+      const waits=new Set<string>();
+      const validWait=(wait:Record<string,unknown>)=>{
+        if(!id(wait.scope)||!id(wait.targetTemplate)||!id(wait.producer)||!computedProducers.has(wait.producer))return false;
+        const producer=publishedRows.get(wait.producer),scope=publishedRows.get(wait.scope),key=JSON.stringify([wait.scope,wait.targetTemplate]);
+        if(waits.has(key)||!producer||producer.template!==wait.targetTemplate||!scope||
+          !scope.framePath.every((step,index)=>step.templateForGroupId===producer.framePath[index]?.templateForGroupId&&step.iterationIndex===producer.framePath[index]?.iterationIndex)||
+          !scopedCounts.hasOwner(wait.scope,wait.targetTemplate)||scopedCounts.receipt(wait.scope,wait.targetTemplate).kind!=="pending")return false;
+        waits.add(key);return true;
+      };
+      if(!validWait(row)||!Array.isArray(row.additionalWaits)||row.additionalWaits.some(value=>{
+        const wait=record(value);return !wait||!keys(wait,["scope","targetTemplate","producer"])||!validWait(wait);
+      }))return undefined;
       let endpointKey:string;
       if(endpoint.kind==="bindingVersion"){
         if(!keys(endpoint,["kind","versionId","bindingId"])||!id(endpoint.versionId)||!id(endpoint.bindingId)||open.versions.has(endpoint.versionId))return undefined;
@@ -236,13 +245,18 @@ export const parseNativeScheduleReceipt=(value:unknown,sparseCarryOwners:Readonl
     if(row.kind==="retainedEventBegin"){
       const receipt=record(row.receipt);
       const existing=index(row.tokenId)?retained.get(row.tokenId):undefined;
-      if(activeRetained||!existing||!keys(row,["kind","tokenId","receipt"])||!receipt||!keys(receipt,["scope","template","count"])||
-        receipt.scope!==existing.admit.scope||receipt.template!==existing.admit.targetTemplate||
-        (receipt.count!==null&&!index(receipt.count)))return undefined;
-      const terminal=scopedCounts.receipt(existing.admit.scope,existing.admit.targetTemplate);
-      if(terminal.kind==="pending"||(terminal.kind==="failed"?receipt.count!==null:receipt.count!==terminal.count))return undefined;
+      if(activeRetained||!existing||!keys(row,["kind","tokenId","receipt","additionalReceipts"])||
+        !Array.isArray(row.additionalReceipts)||row.additionalReceipts.length!==existing.admit.additionalWaits.length)return undefined;
+      const validTerminal=(value:unknown,wait:{scope:string;targetTemplate:string})=>{
+        const proof=record(value);
+        if(!proof||!keys(proof,["scope","template","count"])||proof.scope!==wait.scope||proof.template!==wait.targetTemplate||
+          (proof.count!==null&&!index(proof.count)))return false;
+        const terminal=scopedCounts.receipt(wait.scope,wait.targetTemplate);
+        return terminal.kind!=="pending"&&(terminal.kind==="failed"?proof.count===null:proof.count===terminal.count);
+      };
+      if(!receipt||!validTerminal(receipt,existing.admit)||row.additionalReceipts.some((proof,index)=>!validTerminal(proof,existing.admit.additionalWaits[index])))return undefined;
       retained.delete(existing.admit.tokenId);
-      activeRetained=existing;activeRetained.count=receipt.count as number|null;continue;
+      activeRetained=existing;activeRetained.count=row.additionalReceipts.every(proof=>record(proof)?.count===1)?receipt.count as number|null:null;continue;
     }
     if(row.kind==="retainedEventEnd"){
       if(!activeRetained||row.tokenId!==activeRetained.admit.tokenId||!keys(row,["kind","tokenId","completed"])||typeof row.completed!=="boolean"||

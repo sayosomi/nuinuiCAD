@@ -101,6 +101,7 @@ export type LinearScalarBindingResolver = {
     dependencyScheduledPrerequisiteVersionIdsByVersionId?: ReadonlyMap<BindingVersionId, readonly BindingVersionId[]>
   ) => void;
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
+  hasCollectionCarrySnapshot:IncrementalLinearMutationEvaluator["hasCollectionCarrySnapshot"];
   retainOrderedFrame:IncrementalLinearMutationEvaluator["retainOrderedFrame"];
   withRetainedOrderedFrame:IncrementalLinearMutationEvaluator["withRetainedOrderedFrame"];
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
@@ -1156,6 +1157,7 @@ export const createDocumentLinearScalarBindingResolver = (
       dependencyScheduledPrerequisiteVersionIdsByVersionId
     ),
     registerConditionalResult: evaluator.registerConditionalResult,
+    hasCollectionCarrySnapshot:evaluator.hasCollectionCarrySnapshot,
     retainOrderedFrame:evaluator.retainOrderedFrame,
     withRetainedOrderedFrame:evaluator.withRetainedOrderedFrame,
     resolveBinding: evaluator.resolveCurrent,
