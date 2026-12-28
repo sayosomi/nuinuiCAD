@@ -1789,9 +1789,10 @@ fn target_geometry(
         );
         state.read_geometry_value(occurrence).cloned()
     } else {
+        let element_id = resolver.capture_drawable_element_id(&target.statement_id);
         super::selected_transformation_geometry(
             state,
-            &target.statement_id,
+            element_id.as_ref(),
             target.stage_path.as_deref(),
         )
         .cloned()
