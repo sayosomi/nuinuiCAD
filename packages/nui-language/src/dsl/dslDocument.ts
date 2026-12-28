@@ -6770,6 +6770,23 @@ const compileDslDocumentCore = (
   const immutableExecutionOwnerFor = (ownerStatementIndex: number, ownerStatementId: string) => {
     const scopeId = `for:${ownerStatementId}`;
     const scope = sourceLexicalNamespace?.scopeIndex.scopes.get(scopeId);
+    const fallbackExitStatementIndex = scope?.exitStatementIndex ?? ownerStatementIndex;
+    // Root/Example carries use the same compiled event clock as their
+    // generated body and declaration versions, including when the shared
+    // Module scalar compilation supplies that clock. Inline Record member
+    // versions are not independent authored statements; a midpoint between
+    // nearby authored scalar declarations is not proof of loop entry.
+    const entry = sourceOrderByStatementIndex?.get(ownerStatementIndex);
+    const exit = sourceOrderByStatementIndex?.get(fallbackExitStatementIndex);
+    if (scope?.openingStatementIndex === ownerStatementIndex && entry !== undefined &&
+        exit !== undefined && Number.isInteger(entry) && Number.isInteger(exit) && entry <= exit) {
+      return {
+        scopeId,
+        exitSourceOrder: exit,
+        entrySourceOrder: entry,
+        iterationBindingId: `binding:iteration:${ownerStatementId}`
+      } as const;
+    }
     const statementIndexForVersion = (bindingId: string): number | undefined => {
       const stableId = bindingId.startsWith("binding:") ? bindingId.slice("binding:".length) : undefined;
       if (!stableId) return undefined;
@@ -6790,7 +6807,6 @@ const compileDslDocumentCore = (
         entry.statementIndex !== undefined && entry.statementIndex > ownerStatementIndex
       )
       .sort((left, right) => left.statementIndex - right.statementIndex)[0]?.version;
-    const fallbackExitStatementIndex = scope?.exitStatementIndex ?? ownerStatementIndex;
     const fallbackExitSourceOrder = moduleScalarCompilation?.scalarExecutionPositionByStatementIndex?.get(fallbackExitStatementIndex) ?? fallbackExitStatementIndex;
     if (rootScalarExecutionOrder) {
       return {
