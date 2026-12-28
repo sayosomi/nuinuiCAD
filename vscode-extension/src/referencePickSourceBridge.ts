@@ -1,3 +1,4 @@
+import { nativeShowQuickPick } from "./nativeQuickInput";
 import type {TemporaryExtractGraphEvidence} from "../../src/vscode/referencePickExtractProjectionProof";
 import type { TerminalGeometryHoleParserEvidence } from "../../src/vscode/referencePickTerminalGeometryHole";
 import * as vscode from "vscode";
@@ -350,6 +351,14 @@ export const createVscodeReferencePickSourceBridge = ({
       return reject("candidate-or-target");
     }
 
+    if (plan.sewingChoices) {
+      const selected = await nativeShowQuickPick(plan.sewingChoices);
+      if (!live()) return interrupted();
+      if (!fresh()) return reject("source-changed", "stale");
+      if (!selected) { finish(); return "canceled"; }
+      if (!plan.sewingChoices.includes(selected)) return reject("candidate-or-target");
+      plan.replacement = selected;
+    }
     if (preserveUnchangedSource && source.normalizedSource.slice(plan.range.from, plan.range.to) === plan.replacement) {
       finish();
       return "canceled";

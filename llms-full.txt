@@ -3641,6 +3641,35 @@ The two pieces enclose one chamber at 180 Pa. The material and pressure
 values are examples. Change `Radius` or `Pressure` and export again to
 try a different size or pressure.
 
+### Picking sewing references
+
+In VS Code, select `<?>` or place the caret on the value to change. Invoke
+**Pick from Canvas** (Alt+Enter, Option+Return on macOS).
+For example, you can start with this unfinished panel and fill each
+reference separately.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+panel Pocket(
+  outline: [bottom: <?>, top: <?>],
+  marks: [middle: <?>],
+)
+```
+
+Pick a path for an outline section, or a point or path endpoint for a mark
+or symmetry axis. When picking a section of a seam, pick the underlying
+line. If both cuts use that line, choose the intended cut, for example
+`Front.top` or `Back.top`. The same applies to matching marks. Picking
+inside `reverse(<?>)` keeps the reversal. Each invocation edits one
+item, including in a match pair. Escape cancels the choice.
+
+For named slots the command presents a searchable list. This includes
+panels exported by a Module, pieces, seams, fabrics, layers, numeric
+constants and choices such as `@stretchShorter`. A Module can expose
+a panel without exposing its internal lines. In that case choose the
+published panel member by name. Enter a number directly if you do not
+want to refer to a constant. Complete all required fields before export.
+
 ### Exporting from VS Code
 
 Save the source and its dependencies. With the `.nui` file active in a
