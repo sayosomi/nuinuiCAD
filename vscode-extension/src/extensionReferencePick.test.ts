@@ -8485,14 +8485,12 @@ it("#3242 paints independently complete Module geometry in ordinary Canvas befor
       Object.assign(canvas, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
       const idle = rig.pickListenerCount();
       await rig.acknowledge();
-      await act(async () => { await rig.run(); });
-      const start = await vi.waitFor(() => {
-        const message = received.findLast(m => m.type === "referencePickStartRequest");
-        expect(message).toMatchObject({ graphSnapshot: { terminalFrame: { recoveryKind: "temporary-extract" } } });
-        return message;
+      await act(async () => {
+        const start = await rig.runAndWaitForPickStart({ requireGraphSnapshot: true });
+        expect(start).toMatchObject({ graphSnapshot: { terminalFrame: { recoveryKind: "temporary-extract" } } });
+        if (!start.graphSnapshot) throw Error("Missing exact private Pick recovery");
+        expect(start.graphSnapshot.result.candidateReferences.some(r => r.base.startsWith("E::") || r.base === "Dependent")).toBe(false);
       });
-      if (start?.type !== "referencePickStartRequest" || !start.graphSnapshot) throw Error("Missing exact private Pick recovery");
-      expect(start.graphSnapshot.result.candidateReferences.some(r => r.base.startsWith("E::") || r.base === "Dependent")).toBe(false);
       const point = await vi.waitFor(() => {
         const overlay = mounted.container.querySelector("[data-reference-pick-visuals]");
         expect(overlay).toBeTruthy();
