@@ -143,6 +143,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3123GeometryMatch.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3126MeasurementMatchIndex.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3131ModuleCarryCollectionIteration.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3310GeometryCarrySourceAuthority.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2585ModuleLocalOptionalRecordRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2518RootOptionalRecordRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1412LineAngleInteractionRust.integration.test.ts"),
