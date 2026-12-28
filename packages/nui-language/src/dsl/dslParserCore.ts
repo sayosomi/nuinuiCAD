@@ -1813,6 +1813,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
     const authored = /^export\s*\{/.test(logical.logicalText)
       ? logicalTextWithPhysicalNewlines(sourceMap.source, logical) : logical.logicalText;
+    const diagnosticStart = diagnostics.length;
     const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
     if(logical.templateHoleLineBreaks?.length){
       const text=parsed.statement?.kind==="element"&&parsed.statement.construction==="label"
@@ -1935,8 +1936,10 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
         statements.push(...extractMemberStatements(statement, declarationIndex).map(member => decorateStatement(member, logical, sourceMap)));
       }
     }
+    diagnostics.push(...parsed.diagnostics);
     if (parsed.statement?.kind === "sewing") {
-      for (const item of parsed.diagnostics) {
+      for (let i = diagnosticStart; i < diagnostics.length; i++) {
+        const item = diagnostics[i];
         const segment = item.physicalSpan?.segments[0];
         if (!segment) continue;
         sewingProjection ??= createNuiDiagnosticSourceProjection(sourceMap.source);
@@ -1947,7 +1950,6 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
         }
       }
     }
-    diagnostics.push(...parsed.diagnostics);
   }
   // Treat direct declarations as ordinary lexical siblings of the table.
   // Confirm physical scope first, so a dirty or duplicate table cannot

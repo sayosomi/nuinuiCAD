@@ -98,6 +98,18 @@ describe("#3325 sewing source", () => {
     expect(compileFreshCanonicalText(source).status).toBe("valid");
   });
 
+  it.each(["color + (2)", "color * (2)", "color +abs(2)"])("keeps an operator before parentheses in %s", expression => {
+    const source = `nui 1\nconst color:number=1\nconst Answer:number=\n  ${expression}`;
+    expect(compileFreshCanonicalText(source).status).toBe("valid");
+  });
+
+  it("reports the physical location of a reserved panel member", () => {
+    const source = "nui 1\npanel Cut(\n   outline:[base:Segment],\n   marks:[module:End]\n)";
+    expect(parseDsl(source).diagnostics).toContainEqual(expect.objectContaining({
+      code: "reserved-module-identifier", line: 4, column: 11,
+    }));
+  });
+
   it("rejects putting separate left and right bags in one chamber even with identical fill timing", () => {
     const merged = bag.replace("chamber Tip(parts:[One,Two], pressurePa:65)", "")
       .replace("  chamber Main", "  chamber Tip(parts:[One,Two], pressurePa:65)\n  chamber Main");
