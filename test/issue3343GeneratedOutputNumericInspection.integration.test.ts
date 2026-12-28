@@ -167,3 +167,51 @@ it("rejects an incompatible typed sidecar without re-resolving another authored 
   }
   expect(current.expression).toBe("A[1]#x");
 });
+
+it("uses the actual ordered template execution position, not its authored statement ordinal",async()=>{
+  const rust=nativeClient();
+  try{
+    const lines=fixture("A[k]#x + 1",undefined,undefined,["for t in range(min:0,max:1,step:1){",
+      "point Mark=coordinate(x:99,y:t)","}","const k:number=Mark[1].loop.t"]);
+    const doc=compile(lines),line=lines.findIndex(x=>x.startsWith("layout L")),root=selected(doc,lines,"+",line),property=selected(doc,lines,"x",line,lines[line]!.indexOf("#"));
+    const node=property.authored.node;
+    if(node.kind!=="geometryProperty"||!node.forGroupOccurrenceTemplateElementId)throw Error("missing exact generated property");
+    const id=node.forGroupOccurrenceTemplateElementId,authoredOrder=doc.statementMap.byElementId.get(id)!.statementIndex;
+    const positions=doc.scalarExecutionPositionByRuntimeElementId!;
+    expect(doc.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    expect(positions.get(id)).toBe(node.targetSourceOrder);
+    expect(authoredOrder).not.toBe(node.targetSourceOrder);
+    for(const evaluation of await engines(doc,rust)){
+      expect(evaluation.errors).toEqual([]);
+      expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation}).placements[0]?.scale).toBe(8);
+      expect(readDslScalarInspectionRows(doc,root,output.evaluateOutputNumericInspection(doc,root,evaluation))?.[0]?.value).toEqual({kind:"number",value:8});
+      const result=output.evaluateOutputNumericInspection(doc,property,evaluation);
+      if(result?.status!=="ok")throw Error("missing actual ordered index");
+      expect(result.nodes[1]).toMatchObject({path:[{role:"index"}],value:{kind:"number",value:1}});
+      expect(readDslScalarInspectionRows(doc,property,result)).toEqual([{expression:"A[k]#x",value:{kind:"number",value:7}}]);
+    }
+    const caret=locate(lines,"x",line,lines[line]!.indexOf("#"));
+    const entry=[...doc.numericBindings!.entries()].find(([,binding])=>binding.parameterKey==="scale")!;
+    const typed=entry[1].typedExpression;
+    if(typed?.kind!=="binary")throw Error("expected output binary");
+    const numericBindings=new Map(doc.numericBindings);
+    numericBindings.set(entry[0],{...entry[1],typedExpression:{...typed,left:{...node,targetSourceOrder:authoredOrder}}});
+    const missing=new Map(positions);missing.delete(id);
+    const conflicting=new Map(positions);conflicting.set(id,authoredOrder);
+    for(const forged of [
+      {...doc,numericBindings},
+      {...doc,scalarExecutionPositionByRuntimeElementId:missing},
+      {...doc,scalarExecutionPositionByRuntimeElementId:conflicting},
+      {...doc,scalarExecutionPositionByRuntimeElementId:undefined},
+      {...doc,scalarExecutionPositionByRuntimeElementId:undefined,numericBindings}
+    ])expect(queryDslOutputNumericEvaluationResult(forged,caret)).toBeNull();
+    // A separately unsupported directly embedded loop-member operand is
+    // not a proven ordinary scalar reference; do not widen its admission.
+    const direct=fixture("A[Mark[1].loop.t]#x + 1",undefined,undefined,["for t in range(min:0,max:1,step:1){",
+      "point Mark=coordinate(x:99,y:t)","}"]);
+    const directDoc=compile(direct),directLine=direct.findIndex(text=>text.startsWith("layout L"));
+    for(const token of ["x","+"])expect(queryDslOutputNumericEvaluationResult(directDoc,locate(direct,token,directLine,direct[directLine]!.indexOf("#")))).toBeNull();
+    for(const evaluation of await engines(directDoc,rust))
+      expect(()=>output.buildOutputPlan({compiledDocument:directDoc,output:directDoc.document.svgOutputs[0]!,evaluation})).toThrow(output.OutputPlanError);
+  }finally{await rust.dispose();}
+});
