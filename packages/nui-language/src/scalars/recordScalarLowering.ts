@@ -16,7 +16,6 @@ import type {
   RecordValueSemantic
 } from "../dsl/recordSemanticAnalysis";
 import {
-  resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
 } from "../dsl/sourceLexicalNamespaceIndex";
@@ -176,6 +175,19 @@ export type RecordScalarLoweringPlan = {
   /** Values that are semantically present but cannot be lowered by this leaf. */
   unresolvedValueStatementIds: readonly RecordValueIdentity[];
 };
+
+/** Exact field backing already proved by the Record scalar planner, including
+ * its identity-proven external aliases. No receiver spelling or consumer scope
+ * participates in this lookup. */
+export type RecordScalarFieldBindings = Pick<RecordScalarLoweringPlan,
+  "fieldBindingIdsByValueStatementId" | "fieldBindingIdsByAccessPathByValueStatementId">;
+
+export const recordScalarFieldBindingIdFor = (
+  bindings: RecordScalarFieldBindings | undefined,
+  valueStatementId: RecordValueIdentity,
+  fieldPath: readonly RecordFieldIdentity[]
+): BindingId | undefined => bindings?.fieldBindingIdsByAccessPathByValueStatementId.get(valueStatementId)?.get(recordFieldPathKey(fieldPath))
+  ?? (fieldPath.length === 1 ? bindings?.fieldBindingIdsByValueStatementId.get(valueStatementId)?.get(fieldPath[0]!.fieldIndex) : undefined);
 
 /** Compiler-owned scalar backing for a whole-record alias resolved outside the
  * source-only record namespace. The caller proves the nominal type and
@@ -570,17 +582,19 @@ export const scalarRecordFieldPaths = (
 
 const localRecordAliasTarget = (
   analysis: RecordSemanticAnalysis,
-  sourceNamespace: SourceLexicalNamespaceIndex,
   value: RecordValueSemantic
 ): RecordValueSemantic | undefined => {
-  if (!value.reference || value.reference.targetTypeIdentity !== value.typeIdentity) return undefined;
-  const path = parseDslReferenceToken(value.reference.name);
-  const lookup = path.absolute
-    ? resolveSourceLexicalPath(sourceNamespace, value.statementIndex, path)
-    : resolveSourceLexicalDeclaration(sourceNamespace, value.statementIndex, value.reference.name);
-  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "recordValue") return undefined;
-  const target = analysis.valuesByStatementIndex.get(lookup.declaration.statementIndex);
-  return target?.typeIdentity === value.typeIdentity ? target : undefined;
+  const reference = value.reference;
+  if (!reference?.targetValueStatementId || !value.typeIdentity ||
+      reference.targetTypeIdentity !== value.typeIdentity) return undefined;
+  const target = analysis.valuesByStatementId.get(reference.targetValueStatementId);
+  const sourceType = dslRequiredValueTypeOf(value.declaredValueType);
+  const targetType = dslRequiredValueTypeOf(target?.declaredValueType);
+  return target?.typeIdentity === value.typeIdentity &&
+    isDslRecordValueType(sourceType) && sourceType.identity === value.typeIdentity &&
+    isDslRecordValueType(targetType) && targetType.identity === target.typeIdentity &&
+    (!isDslOptionalValueType(target.declaredValueType) || isDslOptionalValueType(value.declaredValueType))
+    ? target : undefined;
 };
 
 /** Internal field view for the proven ordinary direct-number iteration route. */
@@ -605,7 +619,7 @@ export const canonicalDirectRecordArrayMember = (
       !member.reference || member.constructor || member.inlineCollectionMember) return undefined;
   const path = parseDslReferenceToken(member.reference.name);
   if (path.absolute || path.segments.length !== 1) return undefined;
-  const target = localRecordAliasTarget(analysis, sourceNamespace, member);
+  const target = localRecordAliasTarget(analysis, member);
   return target?.constructor && target.declaredValueType?.kind === "record" &&
     !target.inlineCollectionMember && !target.reference ? target : undefined;
 };
@@ -629,7 +643,12 @@ export const planRecordScalarLowering = ({
   const deferredFieldProjections: DeferredRecordFieldProjection[] = [];
   const fieldBindingIdsByValueStatementId = new Map<RecordValueIdentity, ReadonlyMap<number, BindingId>>();
   const fieldBindingIdsByAccessPathByValueStatementId = new Map<RecordValueIdentity, ReadonlyMap<string, BindingId>>();
-  const unresolvedValueStatementIds: RecordValueIdentity[] = [];
+  const unresolvedValueStatementIds = new Set<RecordValueIdentity>();
+
+  const mandatoryAliasTargets = new Map((analysis.recordAliasDependencies ?? [])
+    .map(edge => [edge.from, edge.to]));
+  const pendingAliasesByTarget = new Map<RecordValueIdentity, RecordValueIdentity[]>();
+  const pendingAliasIds = new Set<RecordValueIdentity>();
 
   const values = [...analysis.valuesByStatementId.values()]
     .filter(includeValue)
@@ -738,7 +757,7 @@ export const planRecordScalarLowering = ({
     if (inlineCollection && !seedOrderByStatement.has(value.statementIndex)) seedOrderByStatement.set(value.statementIndex, 1);
     const scopeId = sourceNamespace.scopeIndex.scopeOfStatement.get(value.statementIndex);
     if (!scopeId || !value.typeIdentity) {
-      unresolvedValueStatementIds.push(value.statementId);
+      unresolvedValueStatementIds.add(value.statementId);
       continue;
     }
 
@@ -770,7 +789,7 @@ export const planRecordScalarLowering = ({
     if (selectedRecordExpression && !value.constructor) {
       const definition = analysis.definitionsByStatementId.get(value.typeIdentity);
       if (!definition) {
-        unresolvedValueStatementIds.push(value.statementId);
+        unresolvedValueStatementIds.add(value.statementId);
         continue;
       }
       const fieldBindings = new Map<number, BindingId>();
@@ -853,7 +872,7 @@ export const planRecordScalarLowering = ({
       }
       if (complete) fieldBindingIdsByValueStatementId.set(value.statementId, fieldBindings);
       if (complete) fieldBindingIdsByAccessPathByValueStatementId.set(value.statementId, pathBindings);
-      else unresolvedValueStatementIds.push(value.statementId);
+      else unresolvedValueStatementIds.add(value.statementId);
       continue;
     }
 
@@ -950,17 +969,21 @@ export const planRecordScalarLowering = ({
         fieldBindingIdsByValueStatementId.set(value.statementId, fieldBindings);
         fieldBindingIdsByAccessPathByValueStatementId.set(value.statementId, pathBindings);
       } else {
-        unresolvedValueStatementIds.push(value.statementId);
+        unresolvedValueStatementIds.add(value.statementId);
       }
       continue;
     }
 
-    const target = localRecordAliasTarget(analysis, sourceNamespace, value);
-    const targetBindings = target && fieldBindingIdsByValueStatementId.get(target.statementId);
-    if (target && targetBindings) {
-      fieldBindingIdsByValueStatementId.set(value.statementId, targetBindings);
-      const targetPathBindings = fieldBindingIdsByAccessPathByValueStatementId.get(target.statementId);
-      if (targetPathBindings) fieldBindingIdsByAccessPathByValueStatementId.set(value.statementId, targetPathBindings);
+    if (value.reference?.targetValueStatementId) {
+      const target = localRecordAliasTarget(analysis, value);
+      if (!target || mandatoryAliasTargets.get(value.statementId) !== target.statementId) {
+        unresolvedValueStatementIds.add(value.statementId);
+        continue;
+      }
+      const aliases = pendingAliasesByTarget.get(target.statementId) ?? [];
+      aliases.push(value.statementId);
+      pendingAliasesByTarget.set(target.statementId, aliases);
+      pendingAliasIds.add(value.statementId);
       continue;
     }
 
@@ -976,8 +999,25 @@ export const planRecordScalarLowering = ({
       continue;
     }
 
-    unresolvedValueStatementIds.push(value.statementId);
+    unresolvedValueStatementIds.add(value.statementId);
   }
+
+  // Project existing field maps through mandatory alias identities. Only
+  // concrete backing maps seed the worklist: unbacked chains and SCC cycles
+  // remain unresolved, and no aliases acquire producer slots of their own.
+  const backed = [...fieldBindingIdsByValueStatementId.keys()];
+  for (let cursor = 0; cursor < backed.length; cursor++) {
+    const target = backed[cursor]!;
+    const fieldBindings = fieldBindingIdsByValueStatementId.get(target)!;
+    const pathBindings = fieldBindingIdsByAccessPathByValueStatementId.get(target);
+    for (const alias of pendingAliasesByTarget.get(target) ?? []) {
+      if (!pendingAliasIds.delete(alias)) continue;
+      fieldBindingIdsByValueStatementId.set(alias, fieldBindings);
+      if (pathBindings) fieldBindingIdsByAccessPathByValueStatementId.set(alias, pathBindings);
+      backed.push(alias);
+    }
+  }
+  for (const alias of pendingAliasIds) unresolvedValueStatementIds.add(alias);
 
   return {
     bindingSeeds,
@@ -986,7 +1026,7 @@ export const planRecordScalarLowering = ({
     deferredFieldProjections,
     fieldBindingIdsByValueStatementId,
     fieldBindingIdsByAccessPathByValueStatementId,
-    unresolvedValueStatementIds
+    unresolvedValueStatementIds: values.filter(value => unresolvedValueStatementIds.has(value.statementId)).map(value => value.statementId)
   };
 };
 
@@ -1079,8 +1119,7 @@ export const recordScalarSourceBindingResolverFor = ({
       statementId: value.statementId
     };
   }
-  const bindingId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(value.statementId)?.get(recordFieldPathKey(member.fieldPath))
-    ?? (member.fieldPath.length === 1 ? plan.fieldBindingIdsByValueStatementId.get(value.statementId)?.get(member.field.fieldIndex) : undefined);
+  const bindingId = recordScalarFieldBindingIdFor(plan, value.statementId, member.fieldPath);
   return bindingId
     ? { kind: "resolved", bindingId, declarationKind: "recordValue" }
     : {
@@ -1229,8 +1268,7 @@ export const resolveRecordScalarProperties = ({
       return;
     }
 
-    const bindingId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(value.statementId)?.get(recordFieldPathKey(member.fieldPath))
-      ?? (member.fieldPath.length === 1 ? plan.fieldBindingIdsByValueStatementId.get(value.statementId)?.get(member.field.fieldIndex) : undefined);
+    const bindingId = recordScalarFieldBindingIdFor(plan, value.statementId, member.fieldPath);
     if (!bindingId) {
       claimInvalid(node, {
         code: "record-field-unavailable",
