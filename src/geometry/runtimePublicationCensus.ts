@@ -70,7 +70,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const owner=demand?.bindingOwner(id);
     return owner!==undefined&&generatedInstance(owner)||demand?.frameBindingRequiresDemand(id)===true;
   };
-  const ledger=scheduleReceipt&&nativeCustody?nativeFrameLedger(input,scheduleReceipt,compiled.bindingVersions,generatedBinding):undefined;
+  const ledger=scheduleReceipt&&nativeCustody?nativeFrameLedger(input,scheduleReceipt,compiled.bindingVersions,generatedBinding,native):undefined;
   if(scheduleReceipt&&(!ledger||!options.calculationOnlyModuleIds?.size&&scheduleReceipt.events.some(event=>event.kind==="moduleDemand")))return {status:"ambiguous-compiler-publication"};
   const unsupported=(input.evaluationLimitIndex??input.elements.length)!==input.elements.length||
      input.propertyBindings?.some(entry=>["activity","enabled","visible"].includes(entry.parameterKey))||

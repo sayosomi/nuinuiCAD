@@ -228,3 +228,52 @@ fn readonly_record_fields_are_visible_to_nested_frames_but_retire_on_error() {
         HashMap::from([("carry".to_owned(), 1)])
     );
 }
+
+#[test]
+fn retained_frame_reads_exact_original_slots_and_can_only_declare_admitted_locals() {
+    use std::collections::{HashMap, HashSet};
+    let mut environment = ForGroupExecutionEnvironment::new(HashMap::from([
+        ("carry".into(), 7),
+        ("unneeded".into(), 99),
+    ]));
+    let plan = ForGroupExecutionPlan {
+        loop_scope_id: "loop".into(),
+        iteration_binding_id: "i".into(),
+        iteration_values: vec![1.0, 2.0],
+        iteration_value_overrides: vec![],
+        generated_statements: vec!["body"],
+    };
+    let mut retained = Vec::new();
+    environment
+        .run(&plan, |environment, context| {
+            environment.declare_local("local", context.iteration_value as i32 * 10)?;
+            retained.push(environment.retain_frame(
+                &HashSet::from(["local".into(), "carry".into()]),
+                &HashSet::from(["deferred".into()]),
+            )?);
+            if context.iteration_index == 1 {
+                assert_eq!(retained[0].read("i"), Some(LoopRead::Iteration(1.0)));
+                assert_eq!(retained[0].read("local"), Some(LoopRead::Slot(10)));
+                assert_eq!(retained[0].read("carry"), Some(LoopRead::Slot(7)));
+                assert_eq!(retained[0].read("unneeded"), None);
+                assert_eq!(retained[0].read("deferred"), None);
+                retained[0].declare_local("deferred", 42)?;
+                assert_eq!(retained[0].read("deferred"), Some(LoopRead::Slot(42)));
+                assert!(retained[0].declare_local("deferred", 43).is_err());
+                assert!(retained[0].commit("carry", 99).is_err());
+                assert!(retained[0].seed("carry", 99).is_err());
+                assert!(retained[0]
+                    .run(&plan, |_, _| Ok(ForGroupExecutionRunOutcome::Completed))
+                    .is_err());
+                assert_eq!(retained[1].read("deferred"), None);
+                assert_eq!(environment.read("deferred"), None);
+            }
+            environment.commit("carry", context.iteration_value as i32 + 10)?;
+            Ok(ForGroupExecutionRunOutcome::Completed)
+        })
+        .unwrap();
+    assert_eq!(environment.final_values().get("carry"), Some(&12));
+    assert!(environment
+        .retain_frame(&HashSet::new(), &HashSet::new())
+        .is_err());
+}

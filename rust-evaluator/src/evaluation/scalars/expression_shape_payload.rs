@@ -385,24 +385,42 @@ pub(crate) fn decode_geometry_target_payload(
         return Ok(None);
     }
     let object = as_object(json, "geometry reference target")?;
-    reject_unexpected_fields(
-        object,
-        &[
-            "kind",
-            "statementId",
-            "statementIndex",
-            "geometryType",
-            "pointKey",
-            "stagePath",
-            "occurrence",
-            "binderId",
-            "bindingId",
-            "templateElementId",
-            "targetSourceOrder",
-            "index",
-        ],
-        "geometry reference target",
-    )?;
+    // This is the single wire authority for all resolved geometry targets.
+    // A target's declared variant must agree with the identities consumed by
+    // the runtime (binder, immutable occurrence, generated template, drawable).
+    // The omitted discriminator is the original ordinary drawable format.
+    let kind = match object.get("kind") {
+        None => "drawable",
+        Some(value) => value.as_str().ok_or_else(|| {
+            issue(
+                Code::InvalidFieldType,
+                "geometry reference target kind must be a string",
+            )
+        })?,
+    };
+    let extra_fields: &[&str] = match kind {
+        "drawable" => &[],
+        "geometryValue" => &["occurrence"],
+        "geometryValueForBinder" => &["binderId"],
+        "geometryCarry" => &["bindingId"],
+        "forGroupOccurrence" => &["templateElementId", "targetSourceOrder", "index"],
+        _ => {
+            return Err(issue(
+                Code::UnknownKind,
+                format!("unknown geometry reference target kind {kind:?}"),
+            ))
+        }
+    };
+    let mut fields = vec![
+        "kind",
+        "statementId",
+        "statementIndex",
+        "geometryType",
+        "pointKey",
+        "stagePath",
+    ];
+    fields.extend_from_slice(extra_fields);
+    reject_unexpected_fields(object, &fields, "geometry reference target")?;
     let geometry_value_occurrence = match object.get("occurrence") {
         None | Some(Value::Null) => None,
         Some(value) => {
@@ -473,10 +491,12 @@ pub(crate) fn decode_geometry_target_payload(
             })
         }
     };
-    let kind = object
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("drawable");
+    if kind == "geometryValue" && geometry_value_occurrence.is_none() {
+        return Err(issue(
+            Code::InvalidFieldType,
+            "geometryValue target requires an occurrence",
+        ));
+    }
     let geometry_value_binder_id = match kind {
         "drawable" => None,
         "geometryValue" => None,
@@ -1430,6 +1450,66 @@ pub(crate) fn validate_call_argument_shapes(
         }
     }
     Ok(())
+}
+
+/// Project ordinary stages from the same validated target identities consumed
+/// by runtime geometry resolution. No raw tag excludes a target from the proof
+/// census: all geometry arguments pass the canonical decoder, and only an
+/// actual drawable identity (no binder, immutable occurrence or generated
+/// template identities) contributes the ordinary stage.
+pub(crate) fn ordinary_drawable_call_stages(
+    json: &Value,
+) -> Result<Vec<(String, Vec<String>)>, ScalarPayloadIssue> {
+    if json
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|args| {
+            args.iter()
+                .all(|arg| arg.get("kind").and_then(Value::as_str) == Some("scalar"))
+        })
+    {
+        return Ok(Vec::new());
+    }
+    let call = validate_call_shape(as_object(json, "call node")?)?;
+    let arguments = call
+        .args
+        .iter()
+        .map(decode_call_argument_shape)
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_call_argument_shapes(call.target, &arguments, call.r#type.as_ref())?;
+    if call.r#type.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(arguments
+        .into_iter()
+        .filter_map(|argument| {
+            let target = match argument {
+                CallArgumentShape::GeometryReference {
+                    target: Some(target),
+                    ..
+                }
+                | CallArgumentShape::GeometryEndpoint {
+                    target: Some(target),
+                    ..
+                } => target,
+                _ => return None,
+            };
+            // The canonical decoder makes these identities mutually exclusive and
+            // requires the identity belonging to each non-drawable variant.
+            if target.geometry_value_occurrence.is_some()
+                || target.geometry_value_binder_id.is_some()
+                || target.for_group_template_element_id.is_some()
+                || target.for_group_target_source_order.is_some()
+                || target.for_group_index.is_some()
+            {
+                return None;
+            }
+            Some((
+                target.statement_id,
+                target.stage_path.unwrap_or_else(|| vec!["final".into()]),
+            ))
+        })
+        .collect())
 }
 
 /// A `call` node's own fields, validated - `args` are borrowed references to

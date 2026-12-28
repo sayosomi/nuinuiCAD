@@ -21,7 +21,7 @@ import {
   type ForGroupExecutionExecutionContext,
   type ForGroupExecutionExecutionPlan,
   type ForGroupExecutionStatement,
-  type LinearMutationEvaluation
+  type LinearMutationEvaluation,type IncrementalLinearMutationEvaluator
 } from "../scalars/linearMutationEvaluator";
 import type { ForGroupExecutionRunOutcome } from "@nuinuicad/nui-language";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramStatement } from "@nuinuicad/nui-language";
@@ -101,6 +101,9 @@ export type LinearScalarBindingResolver = {
     dependencyScheduledPrerequisiteVersionIdsByVersionId?: ReadonlyMap<BindingVersionId, readonly BindingVersionId[]>
   ) => void;
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
+  hasCollectionCarrySnapshot:IncrementalLinearMutationEvaluator["hasCollectionCarrySnapshot"];
+  retainOrderedFrame:IncrementalLinearMutationEvaluator["retainOrderedFrame"];
+  withRetainedOrderedFrame:IncrementalLinearMutationEvaluator["withRetainedOrderedFrame"];
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
   peekBinding?:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveGeometryCollectionEndpoint?: ScalarBindingResolver["resolveGeometryCollectionEndpoint"];
@@ -1154,6 +1157,9 @@ export const createDocumentLinearScalarBindingResolver = (
       dependencyScheduledPrerequisiteVersionIdsByVersionId
     ),
     registerConditionalResult: evaluator.registerConditionalResult,
+    hasCollectionCarrySnapshot:evaluator.hasCollectionCarrySnapshot,
+    retainOrderedFrame:evaluator.retainOrderedFrame,
+    withRetainedOrderedFrame:evaluator.withRetainedOrderedFrame,
     resolveBinding: evaluator.resolveCurrent,
     peekBinding:evaluator.peekCurrent,
     resolveGeometryCollectionEndpoint,

@@ -72,6 +72,806 @@ struct CarryCommitContext<'a> {
 }
 
 impl ScalarMutationResolver<'_> {
+    fn retained_binding_key(
+        &self,
+        binding: &str,
+        path: &[ForGroupGeneratedOccurrenceStep],
+    ) -> String {
+        let template = self
+            .program
+            .versions
+            .iter()
+            .find(|version| version.binding_id == binding)
+            .and_then(|version| version.control["ownerChain"].as_array())
+            .and_then(|chain| {
+                chain
+                    .iter()
+                    .rev()
+                    .find(|owner| owner["kind"].as_str() == Some("forGroup"))
+            })
+            .and_then(|owner| owner["ownerStatementId"].as_str())
+            .and_then(|owner| {
+                self.program
+                    .for_group_owners_by_element_id
+                    .iter()
+                    .find(|(_, row)| row.owner_statement_id == owner)
+                    .map(|(template, _)| template)
+            });
+        let depth = template
+            .and_then(|template| {
+                path.iter()
+                    .position(|step| &step.template_for_group_id == template)
+            })
+            .map(|index| index + 1)
+            .unwrap_or(path.len());
+        serde_json::to_string(&("binding", binding, &path[..depth]))
+            .expect("retained binding identity")
+    }
+
+    #[allow(clippy::too_many_arguments)] // Admission reads the original frame and its complete selected dependency context.
+    fn retained_frontier(
+        &self,
+        graph: &ConditionalDependencyGraph,
+        branches: &HashMap<String, String>,
+        endpoint: &str,
+        source_order: usize,
+        environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+        controls: &[String],
+        output: Option<&str>,
+        own_controller: Option<&str>,
+    ) -> Option<RetainedOrderedFrontier> {
+        if self.retained_admission_path.is_empty()
+            || self.retained_context_active
+            || !state.scoped_generated_expected_counts.has_pending_waits()
+        {
+            return None;
+        }
+        let mut frontier = RetainedOrderedFrontier {
+            waits: Vec::new(),
+            dependencies: HashSet::new(),
+            required_bindings: HashSet::new(),
+            pending_bindings: HashSet::new(),
+            required_controls: HashSet::new(),
+            pending_controls: HashSet::new(),
+            binding_receipts: HashMap::new(),
+            control_receipts: HashMap::new(),
+            guard_selections: HashMap::new(),
+        };
+        let add_pending =
+            |frontier: &mut RetainedOrderedFrontier, key: String, state: &EvaluationState| {
+                let waits = state.scoped_generated_expected_counts.pending_waits(&key);
+                if waits.is_empty() {
+                    return false;
+                }
+                frontier.dependencies.insert(key);
+                for wait in waits {
+                    if !frontier.waits.contains(&wait) {
+                        frontier.waits.push(wait);
+                    }
+                }
+                true
+            };
+        let add_binding =
+            |frontier: &mut RetainedOrderedFrontier, binding: &str, state: &EvaluationState| {
+                let key = self.retained_binding_key(binding, &self.retained_admission_path);
+                if add_pending(frontier, key.clone(), state) {
+                    frontier.pending_bindings.insert(binding.into());
+                    frontier.binding_receipts.insert(binding.into(), key);
+                } else if environment.read(binding).is_some() {
+                    frontier.required_bindings.insert(binding.into());
+                }
+            };
+        let add_control =
+            |frontier: &mut RetainedOrderedFrontier, owner: &str, state: &EvaluationState| {
+                let template = self
+                    .program
+                    .conditional_owners_by_element_id
+                    .iter()
+                    .find(|(_, value)| value.as_str() == owner)
+                    .map(|(template, _)| template);
+                let Some(runtime) =
+                    template.and_then(|template| self.active_frame_geometry_ids.get(template))
+                else {
+                    return;
+                };
+                if add_pending(frontier, format!("element:{runtime}"), state) {
+                    frontier.pending_controls.insert(owner.into());
+                    frontier
+                        .control_receipts
+                        .insert(owner.into(), runtime.clone());
+                } else if self.conditional_result(owner).is_some() {
+                    frontier.required_controls.insert(owner.into());
+                }
+            };
+        let mut pending = vec![endpoint.to_owned()];
+        let mut seen = HashSet::new();
+        while let Some(endpoint) = pending.pop() {
+            if !seen.insert(endpoint.clone()) {
+                continue;
+            }
+            for read in graph.ordered_reads(&endpoint) {
+                if read.target_source_order >= source_order as f64 {
+                    continue;
+                }
+                let resolver = ForGroupExecutionBindingResolver {
+                    resolver: self,
+                    environment,
+                };
+                let Ok(rows) = crate::evaluation::generated_ordinal_rows::generated_ordinal_rows(
+                    state,
+                    &resolver,
+                    &read.template_element_id,
+                ) else {
+                    continue;
+                };
+                if !rows.iter().any(|row| {
+                    state
+                        .scoped_generated_expected_counts
+                        .ordered_wait_pending(&format!("element:{}", row.generated_element_id))
+                }) {
+                    continue;
+                }
+                let selected = ConditionalDependencyGraph::evaluate_ordered_read_index(
+                    read,
+                    |expr, locals| {
+                        let _selected = self.suspend_geometry_demand_for_selected_read();
+                        let lookup = ForGroupExecutionEvaluationEnvironment {
+                            resolver: self,
+                            environment,
+                            state,
+                            source_order,
+                            locals: Some(locals),
+                        };
+                        super::super::expression_evaluator::evaluate_typed_expression(expr, &lookup)
+                    },
+                );
+                let Some((ordinal, guards)) = selected else {
+                    continue;
+                };
+                let Some(row) = rows.get(ordinal) else {
+                    continue;
+                };
+                if add_pending(
+                    &mut frontier,
+                    format!("element:{}", row.generated_element_id),
+                    state,
+                ) {
+                    for (controller, branch, evaluation) in guards {
+                        frontier
+                            .guard_selections
+                            .insert(controller, (branch, evaluation));
+                    }
+                }
+            }
+            for (kind, id, selected, guards) in graph.retained_direct_inputs(
+                &endpoint,
+                branches,
+                |kind, id| match kind {
+                    "binding" => state.scoped_generated_expected_counts.ordered_wait_pending(
+                        &self.retained_binding_key(id, &self.retained_admission_path),
+                    ),
+                    "version" => self
+                        .program
+                        .versions
+                        .iter()
+                        .find(|version| version.version_id == id)
+                        .is_some_and(|version| {
+                            state.scoped_generated_expected_counts.ordered_wait_pending(
+                                &self.retained_binding_key(
+                                    &version.binding_id,
+                                    &self.retained_admission_path,
+                                ),
+                            )
+                        }),
+                    "element" | "geometry-stage" => self
+                        .active_frame_geometry_ids
+                        .get(id)
+                        .is_some_and(|runtime| {
+                            state
+                                .scoped_generated_expected_counts
+                                .ordered_wait_pending(&format!("element:{runtime}"))
+                        }),
+                    "geometry-value" => true,
+                    _ => false,
+                },
+                |expr, locals| {
+                    // Canonical selected-read guard suppresses all materialization
+                    // requests, including nested collection/property resolution.
+                    let _selected = self.suspend_geometry_demand_for_selected_read();
+                    let lookup = ForGroupExecutionEvaluationEnvironment {
+                        resolver: self,
+                        environment,
+                        state,
+                        source_order,
+                        locals: Some(locals),
+                    };
+                    super::super::expression_evaluator::evaluate_typed_expression(expr, &lookup)
+                },
+            ) {
+                if !selected {
+                    if kind == "binding" && environment.read(&id).is_some() {
+                        frontier.required_bindings.insert(id);
+                    }
+                    continue;
+                }
+                for (controller, branch, evaluation) in guards {
+                    frontier
+                        .guard_selections
+                        .insert(controller, (branch, evaluation));
+                }
+                match kind.as_str() {
+                    "binding" => add_binding(&mut frontier, &id, state),
+                    "version" => {
+                        if let Some(version) = self
+                            .program
+                            .versions
+                            .iter()
+                            .find(|version| version.version_id == id)
+                        {
+                            add_binding(&mut frontier, &version.binding_id, state)
+                        }
+                    }
+                    "element" | "geometry-stage" => {
+                        if let Some(runtime) = self.active_frame_geometry_ids.get(&id) {
+                            add_pending(&mut frontier, format!("element:{runtime}"), state);
+                        }
+                        if let Some(owner) = self.program.conditional_owners_by_element_id.get(&id)
+                        {
+                            add_control(&mut frontier, owner, state);
+                        }
+                    }
+                    "geometry-value" => pending.push(format!("geometry-value:{id}")),
+                    _ => {}
+                }
+            }
+        }
+        for owner in controls {
+            add_control(&mut frontier, owner, state);
+        }
+        if frontier.waits.is_empty() {
+            return None;
+        }
+        if let Some(output) = output {
+            frontier.pending_bindings.insert(output.into());
+        }
+        if let Some(controller) = own_controller {
+            frontier.pending_controls.insert(controller.into());
+        }
+        Some(frontier)
+    }
+
+    #[allow(clippy::too_many_arguments)] // Retire the original event with its scheduler-owned identity and snapshot.
+    fn admit_retained_ordered_event(
+        &mut self,
+        mut frontier: RetainedOrderedFrontier,
+        key: String,
+        payload: RetainedOrderedPayload,
+        endpoint: crate::evaluation::schedule_journal::RetainedEndpoint,
+        source_order: usize,
+        environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+    ) -> Result<(), ForGroupExecutionError> {
+        if state
+            .scoped_generated_expected_counts
+            .ordered_wait_pending(&key)
+        {
+            return Ok(());
+        }
+        let plans = self
+            .retained_admission_path
+            .iter()
+            .filter_map(|step| {
+                self.program
+                    .for_group_owners_by_element_id
+                    .get(&step.template_for_group_id)
+            })
+            .filter_map(|owner| {
+                self.program
+                    .immutable_for_groups
+                    .get(&owner.owner_statement_id)
+            })
+            .collect::<Vec<_>>();
+        let collection_carries = plans
+            .iter()
+            .flat_map(|plan| &plan.collection_carries)
+            .filter(|carry| {
+                self.collection_carry_snapshots
+                    .contains_key(&carry.collection_value_id)
+            })
+            .map(|carry| carry.collection_value_id.clone())
+            .collect::<HashSet<_>>();
+        let geometry_carries = plans
+            .iter()
+            .flat_map(|plan| &plan.geometry_carries)
+            .map(|carry| {
+                let occurrence = GeometryValueOccurrence {
+                    source_statement_id: carry.binding_id.clone(),
+                    instance_path: vec![],
+                    mapped_member_index: None,
+                    runtime_generation: None,
+                };
+                let value = state.computed_geometry_values.get(&occurrence).cloned();
+                (occurrence, value)
+            })
+            .collect();
+        let geometry_collections = plans
+            .iter()
+            .flat_map(|plan| &plan.geometry_collection_carries)
+            .map(|carry| {
+                (
+                    carry.collection_value_id.clone(),
+                    state
+                        .geometry_collection_nodes
+                        .get(&carry.collection_value_id)
+                        .cloned(),
+                )
+            })
+            .collect();
+        if !collection_carries.is_empty() || !self.active_whole_record_iteration_aliases.is_empty()
+        {
+            frontier.required_bindings.extend(
+                environment
+                    .visible_bindings()
+                    .into_keys()
+                    .filter(|id| !frontier.pending_bindings.contains(id)),
+            );
+        }
+        let context = self.retain_ordered_frame(
+            environment,
+            RetainedOrderedFrameSelection {
+                required_bindings: &frontier.required_bindings,
+                pending_bindings: &frontier.pending_bindings,
+                required_controls: &frontier.required_controls,
+                pending_controls: &frontier.pending_controls,
+                collection_carries: &collection_carries,
+            },
+        )?;
+        let proof = frontier.waits.iter().find_map(|wait| {
+            state
+                .scoped_generated_expected_counts
+                .pending_receipt(&wait.scope, &wait.template)
+                .map(|proof| (wait, proof))
+        });
+        let journal_token = state.schedule_journal.as_mut().and_then(|journal| {
+            proof.as_ref().and_then(|(wait, proof)| {
+                journal.retain_event(
+                    endpoint,
+                    source_order,
+                    &wait.scope,
+                    &wait.template,
+                    &wait.producer,
+                    proof,
+                    {
+                        let mut entries = frontier
+                            .guard_selections
+                            .iter()
+                            .map(|(controller, (branch, evaluation))| {
+                                crate::evaluation::schedule_journal::RetainedGuardProof {
+                                    controller_id: controller.clone(),
+                                    branch: branch.clone(),
+                                    evaluation: crate::evaluation::scalars::scalar_evaluation_json(
+                                        evaluation,
+                                    ),
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        entries.sort_by(|a, b| a.controller_id.cmp(&b.controller_id));
+                        entries
+                    },
+                    {
+                        let mut seen = HashSet::from([(wait.scope.clone(), wait.template.clone())]);
+                        frontier
+                            .waits
+                            .iter()
+                            .filter_map(|other| {
+                                if !seen.insert((other.scope.clone(), other.template.clone())) {
+                                    return None;
+                                }
+                                let proof = state
+                                    .scoped_generated_expected_counts
+                                    .pending_receipt(&other.scope, &other.template)?;
+                                Some((
+                                    crate::evaluation::schedule_journal::RetainedWaitProof {
+                                        scope: other.scope.clone(),
+                                        target_template: other.template.clone(),
+                                        producer: other.producer.clone(),
+                                    },
+                                    proof,
+                                ))
+                            })
+                            .collect()
+                    },
+                )
+            })
+        });
+        state
+            .scoped_generated_expected_counts
+            .register_ordered_waits(key.clone(), frontier.waits.clone());
+        self.retained_ordered_events.push(RetainedOrderedEvent {
+            key,
+            waits: frontier.waits,
+            dependencies: frontier.dependencies.into_iter().collect(),
+            binding_receipts: frontier.binding_receipts,
+            control_receipts: frontier.control_receipts,
+            context,
+            geometry_ids: self.active_frame_geometry_ids.clone(),
+            geometry_binders: state
+                .geometry_value_binders
+                .iter()
+                .map(|(id, target)| {
+                    clone_geometry_input_target(target)
+                        .map(|target| (id.clone(), target))
+                        .ok_or_else(|| ForGroupExecutionError::MissingRetainedBinding(id.clone()))
+                })
+                .collect::<Result<_, _>>()?,
+            none_binders: state.explicit_none_geometry_binders.clone(),
+            record_aliases: self.active_whole_record_iteration_aliases.clone(),
+            geometry_carries,
+            geometry_collections,
+            payload,
+            journal_token,
+        });
+        Ok(())
+    }
+
+    fn execute_or_retain_for_group_version(
+        &mut self,
+        index: usize,
+        graph: Option<&ConditionalDependencyGraph>,
+        branches: &HashMap<String, String>,
+        environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+    ) -> Result<(), ForGroupExecutionError> {
+        let sequence = self.loop_execution_sequence;
+        self.loop_execution_sequence += 1;
+        if !state.scoped_generated_expected_counts.has_pending_waits() {
+            return self.execute_for_group_version(index, environment, state, sequence);
+        }
+        let version = &self.program.versions[index];
+        let binding = version.binding_id.clone();
+        let key = self.retained_binding_key(&binding, &self.retained_admission_path);
+        if state
+            .scoped_generated_expected_counts
+            .ordered_wait_pending(&key)
+        {
+            return Ok(());
+        }
+        let controls = version.control["ownerChain"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|owner| owner["kind"].as_str() == Some("conditionalBranch"))
+            .filter_map(|owner| owner["ownerStatementId"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        if let Some(frontier) = graph.and_then(|graph| {
+            self.retained_frontier(
+                graph,
+                branches,
+                &format!("binding:{binding}"),
+                version.source_order,
+                environment,
+                state,
+                &controls,
+                Some(&binding),
+                None,
+            )
+        }) {
+            let endpoint = crate::evaluation::schedule_journal::RetainedEndpoint::BindingVersion {
+                version_id: version.version_id.clone(),
+                binding_id: binding,
+            };
+            return self.admit_retained_ordered_event(
+                frontier,
+                key,
+                RetainedOrderedPayload::Version { index, sequence },
+                endpoint,
+                version.source_order,
+                environment,
+                state,
+            );
+        }
+        self.execute_for_group_version(index, environment, state, sequence)
+    }
+
+    pub(crate) fn retain_ordered_generated_cell(
+        &mut self,
+        cell: RetainedGeneratedCell,
+        graph: Option<&ConditionalDependencyGraph>,
+        branches: &HashMap<String, String>,
+        environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+    ) -> Result<bool, ForGroupExecutionError> {
+        let Some(id) = crate::evaluation::types::element_id(&cell.generated) else {
+            return Ok(false);
+        };
+        let key = format!("element:{id}");
+        if state
+            .scoped_generated_expected_counts
+            .ordered_wait_pending(&key)
+        {
+            return Ok(true);
+        }
+        let template = cell.template_id.clone();
+        let controller = self
+            .program
+            .conditional_owners_by_element_id
+            .get(&template)
+            .cloned();
+        let source_order = self
+            .source_order_for_element(&template)
+            .ok_or(ForGroupExecutionError::InvalidRetainedOperation)?;
+        let Some(frontier) = graph.and_then(|graph| {
+            self.retained_frontier(
+                graph,
+                branches,
+                &format!("element:{template}"),
+                source_order,
+                environment,
+                state,
+                &[],
+                None,
+                controller.as_deref(),
+            )
+        }) else {
+            return Ok(false);
+        };
+        self.admit_retained_ordered_event(
+            frontier,
+            key,
+            RetainedOrderedPayload::Element(cell),
+            crate::evaluation::schedule_journal::RetainedEndpoint::Element {
+                template_element_id: template,
+                runtime_element_id: id,
+            },
+            source_order,
+            environment,
+            state,
+        )?;
+        Ok(true)
+    }
+
+    /// Bounded quiescence never evaluates an unresolved future value. Each
+    /// actual retained consumer gets its own terminal unavailable result.
+    pub(crate) fn fail_remaining_retained_ordered_events(&mut self, state: &mut EvaluationState) {
+        for event in std::mem::take(&mut self.retained_ordered_events) {
+            state
+                .scoped_generated_expected_counts
+                .remove_ordered_waits(&event.key);
+            match event.payload {
+                RetainedOrderedPayload::Version { index, .. } => {
+                    let version = &self.program.versions[index];
+                    self.retained_binding_values.insert(
+                        event.key,
+                        ScalarEvaluation::Error {
+                            r#type: version.declared_type.clone(),
+                            issue_code: "evaluation-collection-index-unavailable".into(),
+                            binding_id: Some(version.binding_id.clone()),
+                            context: None,
+                        },
+                    );
+                }
+                RetainedOrderedPayload::Element(cell) => {
+                    state.errors.push(crate::evaluation::geometry_error(&cell.generated,
+                        format!("{} の geometry collection index を評価できません。(evaluation-collection-index-unavailable)",crate::evaluation::types::element_name(&cell.generated))));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn release_retained_ordered_events<F>(
+        &mut self,
+        state: &mut EvaluationState,
+        mut run_element: F,
+    ) -> Result<(), ForGroupExecutionError>
+    where
+        F: FnMut(
+            &mut Self,
+            &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
+            RetainedGeneratedCell,
+            &HashMap<String, String>,
+            &mut EvaluationState,
+        ) -> Result<(), ForGroupExecutionError>,
+    {
+        use crate::evaluation::generated_ordinal_rows::ScopedCountReceipt;
+        let revision = state.scoped_generated_expected_counts.ordered_revision();
+        if self.retained_draining
+            || self.retained_ordered_events.is_empty()
+            || self.last_retained_release_revision == revision
+        {
+            return Ok(());
+        }
+        self.retained_draining = true;
+        let result = (|| {
+            let mut cursor = 0;
+            while cursor < self.retained_ordered_events.len() {
+                let event = &self.retained_ordered_events[cursor];
+                if event.dependencies.iter().any(|key| {
+                    state
+                        .scoped_generated_expected_counts
+                        .ordered_wait_pending(key)
+                }) || event.waits.iter().any(|wait| {
+                    state
+                        .scoped_generated_expected_counts
+                        .receipt(&wait.scope, &wait.template)
+                        == ScopedCountReceipt::Pending
+                }) {
+                    cursor += 1;
+                    continue;
+                }
+                let mut event = self.retained_ordered_events.remove(cursor);
+                state
+                    .scoped_generated_expected_counts
+                    .remove_ordered_waits(&event.key);
+                for (binding, key) in &event.binding_receipts {
+                    let value = self.retained_binding_values.get(key).cloned().unwrap_or(
+                        ScalarEvaluation::Error {
+                            r#type: ScalarType::Number,
+                            issue_code: "evaluation-binding-unavailable".into(),
+                            binding_id: Some(binding.clone()),
+                            context: None,
+                        },
+                    );
+                    event.context.environment.declare_local(binding, value)?;
+                }
+                for (owner, runtime) in &event.control_receipts {
+                    event.context.settle_control(
+                        owner,
+                        self.retained_control_values.get(runtime).cloned().flatten(),
+                    )?;
+                }
+                let proof = event.journal_token.as_ref().and_then(|token| {
+                    state
+                        .scoped_generated_expected_counts
+                        .terminal_receipt(&token.scope, &token.target_template)
+                });
+                let additional = event
+                    .journal_token
+                    .as_ref()
+                    .map(|token| {
+                        token
+                            .additional_waits
+                            .iter()
+                            .filter_map(|wait| {
+                                state
+                                    .scoped_generated_expected_counts
+                                    .terminal_receipt(&wait.scope, &wait.target_template)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let journal_active = event
+                    .journal_token
+                    .as_ref()
+                    .zip(proof.as_ref())
+                    .is_some_and(|(token, proof)| {
+                        state.schedule_journal.as_mut().is_some_and(|journal| {
+                            journal.begin_retained_event(token, proof, &additional)
+                        })
+                    });
+                let saved_ids = std::mem::replace(
+                    &mut self.active_frame_geometry_ids,
+                    event.geometry_ids.clone(),
+                );
+                let saved_controls = std::mem::take(&mut self.conditional_results);
+                let saved_loop = std::mem::replace(
+                    &mut self.loop_conditional_results,
+                    vec![event.context.controls],
+                );
+                let saved_collections = std::mem::replace(
+                    &mut self.collection_carry_snapshots,
+                    event.context.collection_snapshots,
+                );
+                let saved_binders =
+                    std::mem::replace(&mut state.geometry_value_binders, event.geometry_binders);
+                let saved_none = std::mem::replace(
+                    &mut state.explicit_none_geometry_binders,
+                    event.none_binders,
+                );
+                let saved_records = std::mem::replace(
+                    &mut self.active_whole_record_iteration_aliases,
+                    event.record_aliases,
+                );
+                let mut saved_geometry_carries = HashMap::new();
+                for (id, value) in event.geometry_carries {
+                    let previous = if let Some(value) = value {
+                        state.computed_geometry_values.insert(id.clone(), value)
+                    } else {
+                        state.computed_geometry_values.remove(&id)
+                    };
+                    saved_geometry_carries.insert(id, previous);
+                }
+                let mut saved_geometry_collections = HashMap::new();
+                for (id, value) in event.geometry_collections {
+                    let previous = if let Some(value) = value {
+                        state.geometry_collection_nodes.insert(id.clone(), value)
+                    } else {
+                        state.geometry_collection_nodes.remove(&id)
+                    };
+                    saved_geometry_collections.insert(id, previous);
+                }
+                self.retained_context_active = true;
+                let outcome = match event.payload {
+                    RetainedOrderedPayload::Version { index, sequence } => self
+                        .execute_for_group_version(
+                            index,
+                            &mut event.context.environment,
+                            state,
+                            sequence,
+                        )
+                        .map(|_| {
+                            let binding = &self.program.versions[index].binding_id;
+                            let value = event
+                                .context
+                                .environment
+                                .read(binding)
+                                .map(scalar_evaluation_for_loop_read);
+                            let completed = !matches!(value, Some(ScalarEvaluation::Error { .. }));
+                            if let Some(value) = value {
+                                self.retained_binding_values
+                                    .insert(event.key.clone(), value);
+                            }
+                            completed
+                        }),
+                    RetainedOrderedPayload::Element(cell) => {
+                        let id = crate::evaluation::types::element_id(&cell.generated)
+                            .unwrap_or_default();
+                        let template = cell.template_id.clone();
+                        let error_start = state.errors.len();
+                        run_element(self,&mut event.context.environment,cell,&event.geometry_ids,state).map(|_|{
+                            let control=self.program.conditional_owners_by_element_id.get(&template).and_then(|owner|self.conditional_result(owner)).cloned();
+                            if let Some(result)=control.as_ref(){self.retained_control_values.insert(id.clone(),result.clone());}
+                            let inactive=state.group_states.get(&id).is_some_and(|group|group.disabled_by_group_id.is_some());
+                            let completed=state.errors.len()==error_start&&(state.computed_geometry.contains_key(&id)||control.is_some_and(|value|value.is_some())||inactive);
+                            if journal_active{
+                                if let Some(journal)=state.schedule_journal.as_mut(){
+                                    if inactive{journal.generated_element_outcome(&id,&template,crate::evaluation::schedule_journal::GeneratedElementOutcome::Inactive,None);}
+                                    else if state.errors.len()>error_start{journal.generated_element_outcome_if_unobserved(&id,&template,crate::evaluation::schedule_journal::GeneratedElementOutcome::Failed,None);}
+                                }
+                            }
+                            completed
+                        })
+                    }
+                };
+                for (id, value) in saved_geometry_carries {
+                    if let Some(value) = value {
+                        state.computed_geometry_values.insert(id, value);
+                    } else {
+                        state.computed_geometry_values.remove(&id);
+                    }
+                }
+                for (id, value) in saved_geometry_collections {
+                    if let Some(value) = value {
+                        state.geometry_collection_nodes.insert(id, value);
+                    } else {
+                        state.geometry_collection_nodes.remove(&id);
+                    }
+                }
+                state.geometry_value_binders = saved_binders;
+                state.explicit_none_geometry_binders = saved_none;
+                self.active_whole_record_iteration_aliases = saved_records;
+                self.retained_context_active = false;
+                self.active_frame_geometry_ids = saved_ids;
+                self.conditional_results = saved_controls;
+                self.loop_conditional_results = saved_loop;
+                self.collection_carry_snapshots = saved_collections;
+                let completed = outcome?;
+                if journal_active {
+                    if let Some(journal) = state.schedule_journal.as_mut() {
+                        journal
+                            .end_retained_event(event.journal_token.as_ref().unwrap(), completed);
+                    }
+                }
+                cursor = 0;
+            }
+            Ok(())
+        })();
+        self.retained_draining = false;
+        self.last_retained_release_revision =
+            state.scoped_generated_expected_counts.ordered_revision();
+        result
+    }
+
     pub(crate) fn for_group_binding_resolver<'resolver, 'environment>(
         &'resolver self,
         environment: &'environment ForGroupExecutionEnvironment<ScalarEvaluation>,
@@ -1102,7 +1902,13 @@ impl ScalarMutationResolver<'_> {
             }
             for index in ordered {
                 if executed.insert(index) {
-                    self.execute_for_group_version(index, environment, state)?;
+                    self.execute_or_retain_for_group_version(
+                        index,
+                        Some(graph),
+                        branch_selections,
+                        environment,
+                        state,
+                    )?;
                 }
             }
             if blocked.is_empty()
@@ -1258,6 +2064,7 @@ impl ScalarMutationResolver<'_> {
         } else {
             None
         };
+        let saved_retained_path = std::mem::take(&mut self.retained_admission_path);
         let saved_geometry_ids = std::mem::replace(
             &mut self.active_frame_geometry_ids,
             ancestor_geometry_ids.clone(),
@@ -1276,6 +2083,7 @@ impl ScalarMutationResolver<'_> {
             },
         ) {
             self.active_frame_geometry_ids = saved_geometry_ids;
+            self.retained_admission_path = saved_retained_path;
             return Err(error);
         }
         self.push_loop_conditional_results();
@@ -1345,6 +2153,13 @@ impl ScalarMutationResolver<'_> {
                     request.register_local_frame(&environment.selected_frame_contexts());
                 }
                 self.active_frame_geometry_ids = ancestor_geometry_ids.clone();
+                self.retained_admission_path = ancestor_occurrence_path.to_vec();
+                self.retained_admission_path
+                    .push(ForGroupGeneratedOccurrenceStep {
+                        template_for_group_id: element_id.into(),
+                        iteration_index: context.iteration_index,
+                    });
+
                 if let Some((group, owned)) = generated_owner {
                     self.active_frame_geometry_ids
                         .extend(owned.iter().map(|template| {
@@ -1524,7 +2339,13 @@ impl ScalarMutationResolver<'_> {
                 match event {
                     DeferredFrameEvent::Binding(index) => {
                         if executed.insert(index) {
-                            self.execute_for_group_version(index, environment, state)?;
+                            self.execute_or_retain_for_group_version(
+                                index,
+                                dependency_graph,
+                                branch_selections,
+                                environment,
+                                state,
+                            )?;
                         }
                     }
                     DeferredFrameEvent::Element(statement) => {
@@ -1654,7 +2475,13 @@ impl ScalarMutationResolver<'_> {
                         return Ok(ForGroupExecutionRunOutcome::Stopped);
                     }
                 }
-                self.execute_for_group_version(version_index_in_program, environment, state)?;
+                self.execute_or_retain_for_group_version(
+                    version_index_in_program,
+                    dependency_graph,
+                    branch_selections,
+                    environment,
+                    state,
+                )?;
             }
             if let (
                 Some(demand),
@@ -1834,6 +2661,7 @@ impl ScalarMutationResolver<'_> {
         }
         self.pop_loop_conditional_results();
         self.active_frame_geometry_ids = saved_geometry_ids;
+        self.retained_admission_path = saved_retained_path;
         if GRAPH_CARRY {
             if let (Some(_), Some(witness)) = (graph_carry, self.graph_carry_inspection.as_mut()) {
                 witness.retired = matches!(&outcome, Ok(ForGroupExecutionRunOutcome::Completed))
@@ -1889,6 +2717,7 @@ impl ScalarMutationResolver<'_> {
         version_index: usize,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
+        sequence: usize,
     ) -> Result<(), ForGroupExecutionError> {
         let version = &self.program.versions[version_index];
         if !self.for_group_control_active(version) {
@@ -1896,7 +2725,7 @@ impl ScalarMutationResolver<'_> {
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.binding_version(entry.clone());
             }
-            self.record_history(entry);
+            self.record_history(entry, sequence);
             return Ok(());
         }
         let _consumer = state.actual_reads.local(&version.binding_id);
@@ -1960,7 +2789,7 @@ impl ScalarMutationResolver<'_> {
         if let Some(journal) = state.schedule_journal.as_mut() {
             journal.binding_version(entry.clone());
         }
-        self.record_history(entry);
+        self.record_history(entry, sequence);
         Ok(())
     }
 
@@ -2313,8 +3142,8 @@ fn capture_geometry_collection_target(
     } = target
     {
         let captured_id = resolver
-            .current_geometry_element_id(element_id)
-            .unwrap_or_else(|| element_id.clone());
+            .capture_drawable_element_id(element_id)
+            .into_owned();
         return Some(GeometryInputTarget::Drawable {
             element_id: captured_id,
             geometry_type: geometry_type.clone(),
@@ -3017,7 +3846,18 @@ impl ScalarDocumentBindingResolver for ForGroupExecutionBindingResolver<'_, '_, 
         self.environment
             .read(binding_id)
             .map(scalar_evaluation_for_loop_read)
-            .unwrap_or_else(|| self.resolver.resolve(binding_id, state))
+            .unwrap_or_else(|| {
+                if self.environment.is_retained() {
+                    ScalarEvaluation::Error {
+                        r#type: ScalarType::Number,
+                        issue_code: "evaluation-binding-unavailable".into(),
+                        binding_id: Some(binding_id.into()),
+                        context: None,
+                    }
+                } else {
+                    self.resolver.resolve(binding_id, state)
+                }
+            })
     }
 
     fn resolve_collection_index(
@@ -3163,7 +4003,18 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
                     .get(binding_id)
                     .cloned()
             })
-            .unwrap_or_else(|| self.resolver.resolve(binding_id, self.state))
+            .unwrap_or_else(|| {
+                if self.environment.is_retained() {
+                    ScalarEvaluation::Error {
+                        r#type: ScalarType::Number,
+                        issue_code: "evaluation-binding-unavailable".into(),
+                        binding_id: Some(binding_id.into()),
+                        context: None,
+                    }
+                } else {
+                    self.resolver.resolve(binding_id, self.state)
+                }
+            })
     }
 
     fn lookup_optional_member_in_frame(
