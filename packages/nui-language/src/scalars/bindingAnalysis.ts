@@ -14,6 +14,7 @@
 import type { DslSpan } from "../dsl/dslTypes";
 import type { BindingCatalog, BindingId } from "./bindingCatalog";
 import type { BindingResolution } from "./bindingResolution";
+import { findDirectedDependencyComponents } from "../document/dependencyComponents";
 import { buildBindingProgramEligibility } from "./bindingProgramEligibility";
 
 export type InitializerReference = {
@@ -205,98 +206,9 @@ export const buildInitializerGraph = (
   return { nodeIds: catalog.bindings.map((binding) => binding.id), edgesByFromBindingId };
 };
 
-type TarjanFrame = { nodeId: BindingId; edgeIndex: number };
-
-/**
- * Iterative Tarjan (explicit stack, no recursion - see plan section on 1000
- * node scale). Returns raw (non-canonical) component indices plus which
- * bindings have a direct self-loop edge, so the caller can classify 1-node
- * SCCs as cycles only when a self-loop is actually present (the classic
- * Tarjan singleton-SCC pitfall).
- */
-const runIterativeTarjan = (
-  graph: InitializerGraph
-): { componentIndexOf: Map<BindingId, number>; componentCount: number; selfLoopBindingIds: Set<BindingId> } => {
-  const indices = new Map<BindingId, number>();
-  const lowlinks = new Map<BindingId, number>();
-  const onStack = new Set<BindingId>();
-  const sccStack: BindingId[] = [];
-  const componentIndexOf = new Map<BindingId, number>();
-  const selfLoopBindingIds = new Set<BindingId>();
-  let nextIndex = 0;
-  let componentCount = 0;
-
-  for (const startId of graph.nodeIds) {
-    if (indices.has(startId)) continue;
-    const workStack: TarjanFrame[] = [{ nodeId: startId, edgeIndex: 0 }];
-    indices.set(startId, nextIndex);
-    lowlinks.set(startId, nextIndex);
-    nextIndex += 1;
-    sccStack.push(startId);
-    onStack.add(startId);
-
-    while (workStack.length > 0) {
-      const frame = workStack[workStack.length - 1];
-      const edges = graph.edgesByFromBindingId.get(frame.nodeId) ?? [];
-      if (frame.edgeIndex < edges.length) {
-        const edge = edges[frame.edgeIndex];
-        frame.edgeIndex += 1;
-        const targetId = edge.toBindingId;
-        if (targetId === frame.nodeId) selfLoopBindingIds.add(frame.nodeId);
-        if (!indices.has(targetId)) {
-          indices.set(targetId, nextIndex);
-          lowlinks.set(targetId, nextIndex);
-          nextIndex += 1;
-          sccStack.push(targetId);
-          onStack.add(targetId);
-          workStack.push({ nodeId: targetId, edgeIndex: 0 });
-        } else if (onStack.has(targetId)) {
-          lowlinks.set(frame.nodeId, Math.min(lowlinks.get(frame.nodeId)!, indices.get(targetId)!));
-        }
-      } else {
-        workStack.pop();
-        const parentFrame = workStack[workStack.length - 1];
-        if (parentFrame) {
-          lowlinks.set(parentFrame.nodeId, Math.min(lowlinks.get(parentFrame.nodeId)!, lowlinks.get(frame.nodeId)!));
-        }
-        if (lowlinks.get(frame.nodeId) === indices.get(frame.nodeId)) {
-          const currentComponentIndex = componentCount;
-          componentCount += 1;
-          while (true) {
-            const memberId = sccStack.pop()!;
-            onStack.delete(memberId);
-            componentIndexOf.set(memberId, currentComponentIndex);
-            if (memberId === frame.nodeId) break;
-          }
-        }
-      }
-    }
-  }
-
-  return { componentIndexOf, componentCount, selfLoopBindingIds };
-};
-
-export const findStronglyConnectedComponents = (graph: InitializerGraph): readonly StronglyConnectedComponent[] => {
-  const { componentIndexOf, selfLoopBindingIds } = runIterativeTarjan(graph);
-  // Canonicalize purely by first-encounter while scanning nodeIds in their
-  // already-canonical bindingRank order - no sort, single pass.
-  const canonicalIndexOfRaw = new Map<number, number>();
-  const membersByCanonicalIndex: BindingId[][] = [];
-  for (const bindingId of graph.nodeIds) {
-    const rawIndex = componentIndexOf.get(bindingId)!;
-    let canonicalIndex = canonicalIndexOfRaw.get(rawIndex);
-    if (canonicalIndex === undefined) {
-      canonicalIndex = membersByCanonicalIndex.length;
-      canonicalIndexOfRaw.set(rawIndex, canonicalIndex);
-      membersByCanonicalIndex.push([]);
-    }
-    membersByCanonicalIndex[canonicalIndex].push(bindingId);
-  }
-  return membersByCanonicalIndex.map((bindingIds) => ({
-    bindingIds,
-    isCycle: bindingIds.length > 1 || (bindingIds.length === 1 && selfLoopBindingIds.has(bindingIds[0]))
-  }));
-};
+export const findStronglyConnectedComponents = (graph: InitializerGraph): readonly StronglyConnectedComponent[] =>
+  findDirectedDependencyComponents(graph.nodeIds, id => (graph.edgesByFromBindingId.get(id) ?? []).map(edge => edge.toBindingId))
+    .map(component => ({ bindingIds: component.ids, isCycle: component.isCycle }));
 
 type MutableIssueBuckets = {
   duplicateDeclaration?: BindingIssue;

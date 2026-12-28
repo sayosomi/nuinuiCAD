@@ -23,7 +23,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, projectAuthoredLoopMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectDeferredBuiltinLoopOperands, projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, projectAuthoredLoopMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -56,6 +56,7 @@ import {
 import {
   planRecordScalarLowering,
   resolveComputedRecordSelf,
+  resolveComputedRecordSelfGuarded,
   recordScalarBindingIdForPath,
   recordComputedReceiverKeyFor,
   scalarRecordFieldPaths,
@@ -64,7 +65,7 @@ import {
   recordScalarSourceBindingResolverFor,
   recordDefaultKeyFor,
   type ForeignRecordDefaultSlot,
-  type DeferredRecordDefaultProjection,
+  type DeferredRecordFieldProjection,
   type ExternalRecordScalarAlias,
   type RecordScalarControlFlowProjection
 } from "./recordScalarLowering";
@@ -78,7 +79,7 @@ export type TypedDeclarationAnalysis = {
   staticNameReferencesByStatementIndex?: ReadonlyMap<number, readonly StaticNameReference[]>;
   scalarSourceName?: ReturnType<typeof createScalarSourceNameLookup>;
   foreignRecordDefaultSlots?: readonly ForeignRecordDefaultSlot[];
-  deferredRecordDefaultProjections?: readonly DeferredRecordDefaultProjection[];
+  deferredRecordFieldProjections?: readonly DeferredRecordFieldProjection[];
   /** Typechecked definition-site expressions; never ordinary program slots. */
   recordDefaults?: ReadonlyMap<BindingId, {
     initializer: TypedScalarExpression;
@@ -922,10 +923,10 @@ export const analyzeTypedDeclarations = ({
   const recordDefaultBindingIds = new Set<BindingId>();
   const computedValidationBindingIds = new Set<BindingId>();
   const foreignRecordDefaultSlots = recordPlan?.foreignDefaultSlots ?? [];
-  const deferredRecordDefaultProjections = recordPlan?.deferredDefaultProjections ?? [];
-  const runtimeUnavailableBindings = foreignRecordDefaultSlots.length || deferredRecordDefaultProjections.length
+  const deferredRecordFieldProjections = recordPlan?.deferredFieldProjections ?? [];
+  const runtimeUnavailableBindings = foreignRecordDefaultSlots.length || deferredRecordFieldProjections.length
     ? new Set([...(nonProgramBindingIds ?? []), ...foreignRecordDefaultSlots.map(slot => slot.bindingId),
-      ...deferredRecordDefaultProjections.map(slot => slot.bindingId)])
+      ...deferredRecordFieldProjections.map(slot => slot.bindingId)])
     : nonProgramBindingIds;
   for (const definition of recordAnalysis?.definitionsByStatementIndex.values() ?? []) {
     for (const field of definition.fields) {
@@ -1018,7 +1019,8 @@ export const analyzeTypedDeclarations = ({
           collectionIndexResolutionSpanStarts,
           skipPropertySpanStarts: geometryPropertySpanStarts,
           additionalPropertyResolver: node => (receiver ? resolveComputedRecordSelf(receiver, node, recordAnalysis, recordPlan) : null)
-            ?? additionalRecordPropertyResolver?.({ statementIndex, node }) ?? null
+            ?? additionalRecordPropertyResolver?.({ statementIndex, node }) ?? null,
+          ...(receiver?{additionalOptionalMemberResolver:node=>resolveComputedRecordSelfGuarded(receiver,node,recordAnalysis,recordPlan)}:{})
         });
       }
     : undefined;
@@ -1148,6 +1150,7 @@ export const analyzeTypedDeclarations = ({
     binding.kind === "typed" && scalarExpressionTypeOfDslValueType(binding.declaredType) !== null;
 
   const parsedByBindingId = new Map<BindingId, ParsedInitializer>();
+  const loopMemberReferencesByBindingId=new Map<BindingId,ReturnType<typeof loopMemberReferencesForAst>>();
   const staticNameReferencesByStatementIndex = new Map<number, StaticNameReference[]>();
   const diagnostics: DslDiagnostic[] = [];
   for (const binding of catalog.bindings) {
@@ -1172,9 +1175,12 @@ export const analyzeTypedDeclarations = ({
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument" || additional.sourceAuthoredExpression === "scalarCarry"
         ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      const statementIndex = sourceStatementIndexFor(binding);
+      const loopMemberReferences=loopMemberReferencesForAst(parsed.value.ast,access=>
+        sourceNamespace?resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,statementIndex,access):null);
+      loopMemberReferencesByBindingId.set(binding.id,loopMemberReferences);
       if (((!additional || additional.sourceAuthoredExpression) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
-        const statementIndex = sourceStatementIndexFor(binding);
-        const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
+        const ast = projectAuthoredInitializerAccesses(projectDeferredBuiltinLoopOperands(parsed.value.ast,loopMemberReferences), members, ordinary,
           !additional ? authoredPublicCollections?.(statementIndex) : undefined,
           stagedRootScalarReferenceRoles ? node => {
             // Root carry and iteration members have lexical binding proofs
@@ -1537,8 +1543,7 @@ export const analyzeTypedDeclarations = ({
       ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
       ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
     ]);
-    const loopMemberReferences=loopMemberReferencesForAst(prepared?.ast??parsed.ast,access=>
-      sourceNamespace?resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,sourceStatementIndexFor(binding),access):null);
+    const loopMemberReferences=loopMemberReferencesByBindingId.get(binding.id)??new Map();
     for(const start of loopMemberReferences.keys())ownedPropertySpanStarts.add(start);
     const ownerContainerId = adapter.containerIndex.ownerContainerIdByStatementIndex.get(sourceStatementIndexFor(binding));
     const expectedInitializerType = additional && Object.hasOwn(additional, "expectedType")
@@ -1639,7 +1644,7 @@ export const analyzeTypedDeclarations = ({
       ...(staticNameReferencesByStatementIndex.size ? { staticNameReferencesByStatementIndex } : {}),
       ...(scalarSourceName ? { scalarSourceName } : {}),
       ...(foreignRecordDefaultSlots.length ? { foreignRecordDefaultSlots } : {}),
-      ...(deferredRecordDefaultProjections.length ? { deferredRecordDefaultProjections } : {}),
+      ...(deferredRecordFieldProjections.length ? { deferredRecordFieldProjections } : {}),
       ...(recordDefaults.size ? { recordDefaults } : {})
     },
     diagnostics

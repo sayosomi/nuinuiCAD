@@ -168,6 +168,8 @@ export type ModuleGeometryPropertyRuntimeTarget =
   | { kind: "forGroupOccurrence"; templateElementId: ElementId; property: string; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; indexPath?: readonly string[]; templateOwnerPath?: readonly string[]; loweredIndex?: { expression: TypedScalarExpression; references: InitializerReference[] }; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "value"; occurrence: GeometryValueOccurrence; property: string; pointKey?: string; targetSourceOrder?: number; stagePath?: readonly string[] }
   | { kind: "binder"; binderId: string; property: string; pointKey?: string; targetSourceOrder?: number; stagePath?: readonly string[] }
+  | { kind: "collectionIndex"; source: GeometryInputTargetSource; property: string;
+      selection?: Extract<import("../scalars/typedExpressionAst").ScalarExpressionResolvedGeometryTarget,{kind:"geometryCollectionIndex"}>; pointKey?:string; targetSourceOrder?:number }
   | { kind: "expression"; expression: ModuleScalarExpressionSemantic };
 
 export const pathKey = (path: readonly string[]) => encodeIdentityTuple(["instance", ...path]);
@@ -468,7 +470,12 @@ export const propertyForAlias = (
       ...(alias.stagePath ? { stagePath: alias.stagePath } : {})
     };
   }
-  if (alias.kind === "collectionIndex") return undefined;
+  if (alias.kind === "collectionIndex") {
+    const endpoint=/^(start|end)Point\.([xy])$/.exec(property);
+    return {kind:"collectionIndex",source:{kind:"collectionIndex",target:alias.target,members:alias.members,
+      ...(alias.value?{value:alias.value}:{})},property:endpoint?endpoint[2]!:property,
+      ...(endpoint?{pointKey:endpoint[1]}:{})};
+  }
   if (alias.kind === "forGroupOccurrence") {
     return {
       kind: "forGroupOccurrence",
@@ -550,117 +557,181 @@ export const recordFieldValueSourceFor = (
   let fieldOccurrencePath = currentPath;
   let fieldRecordTarget = recordTarget;
   const mapBinders = new Map<string, { target: Extract<ModuleRecordSourceTarget, { kind: "recordCollectionIndex" }>; path: readonly string[] }>();
-  const recordValueExpressionForTarget = (recordTarget: ModuleRecordSourceTarget): ModuleRecordValueSemantic["valueExpression"] | null => {
-    if (recordTarget.kind === "recordValue") {
-      for (let index = fieldContextPath.length; index >= 0; index -= 1) {
-        const context = contextsByPath.get(pathKey(fieldContextPath.slice(0, index)));
-        const local = context?.definition.recordValues.find((value) => value.value.statementId === recordTarget.statementId);
-        if (local) {
-          fieldContextPath = context!.path;
-          fieldOccurrencePath = context!.path;
-          fieldRecordTarget = recordTarget;
-          return local.valueExpression ?? (local.target ? recordValueExpressionForTarget(local.target) : null);
+  // Record field programs are keyed by the declaration's own semantic target.
+  // A caller's earlier bare target is sufficient to locate a lexical value,
+  // but never replaces the document-qualified producer identity.
+  type RecordValueTarget=Extract<ModuleRecordSourceTarget,{kind:"recordValue"}>;
+  const ownerTarget=(requested:RecordValueTarget,value:ModuleRecordValueSemantic):RecordValueTarget|null=>{
+    if(value.value.statementId!==requested.statementId||value.value.typeIdentity!==requested.typeIdentity)return null;
+    const canonical=value.target?.kind==="recordValue"&&value.target.statementId===requested.statementId
+      ?value.target:undefined;
+    const identity=canonical?.identity??value.identity;
+    if(requested.identity&&(!identity||requested.identity.documentId!==identity.documentId||
+      requested.identity.localIdentity!==identity.localIdentity))return null;
+    return canonical??(identity?{...requested,identity}:requested);
+  };
+  const recordValueExpressionForTarget = (initialTarget: ModuleRecordSourceTarget): ModuleRecordValueSemantic["valueExpression"] | null => {
+    const visited = new Set<string>();
+    let nextTarget = initialTarget;
+    ownerWalk: while (true) {
+      const recordTarget = nextTarget;
+      // Generated loop Record values resolve from the actual binder snapshot,
+      // not by walking a static Module/Record owner chain.
+      if (recordTarget.kind === "loopMemberRecord") return null;
+      const ownerIdentity = recordTarget.kind === "recordValue"
+        ? [recordTarget.statementId, recordTarget.identity?.documentId ?? "", recordTarget.identity?.localIdentity ?? ""]
+        : recordTarget.kind === "recordCollectionIndex"
+          ? [recordTarget.collectionValueId, recordTarget.index.ast.kind === "numberLiteral" ? String(recordTarget.index.ast.value) : "dynamic"]
+          : recordTarget.kind === "recordValueForBinder" ? [recordTarget.binderId]
+          : recordTarget.kind === "recordParameter" ? [recordTarget.definitionStatementId, recordTarget.definitionIdentity?.documentId ?? "", String(recordTarget.parameterIndex)]
+          : [recordTarget.instanceStatementId, recordTarget.instanceIdentity?.documentId ?? "", recordTarget.exportedStatementId, recordTarget.exportedIdentity?.documentId ?? ""];
+      const key = encodeIdentityTuple([pathKey(fieldContextPath), recordTarget.kind, recordTarget.typeIdentity, ...ownerIdentity]);
+      if (visited.has(key)) return null;
+      visited.add(key);
+      if (recordTarget.kind === "recordValue") {
+        for (let index = fieldContextPath.length; index >= 0; index -= 1) {
+          const context = contextsByPath.get(pathKey(fieldContextPath.slice(0, index)));
+          const local=context?.definition.recordValues.find(value=>ownerTarget(recordTarget,value)!==null);
+          const canonical=local&&ownerTarget(recordTarget,local);
+          if(local&&canonical){
+            fieldContextPath=context!.path;
+            fieldOccurrencePath=context!.path;
+            fieldRecordTarget=canonical;
+            if (local.valueExpression) return local.valueExpression;
+            if (!local.target) return null;
+            nextTarget = local.target;
+            continue ownerWalk;
+          }
         }
+        fieldContextPath = [];
+        fieldOccurrencePath = [];
+        const rootValue = rootRecordValuesByStatementId.get(recordTarget.statementId);
+        const canonical=rootValue&&ownerTarget(recordTarget,rootValue);
+        if(!rootValue||!canonical)return null;
+        fieldRecordTarget=canonical;
+        if (rootValue.valueExpression) return rootValue.valueExpression;
+        if (!rootValue.target) return null;
+        nextTarget = rootValue.target;
+        continue;
       }
-      fieldContextPath = [];
-      fieldOccurrencePath = [];
-      const rootValue = rootRecordValuesByStatementId.get(recordTarget.statementId);
-      fieldRecordTarget = recordTarget;
-      return rootValue?.valueExpression ?? (rootValue?.target && rootValue.target !== recordTarget
-        ? recordValueExpressionForTarget(rootValue.target)
-        : null);
-    }
-    if (recordTarget.kind === "recordCollectionIndex") {
-      fieldRecordTarget = recordTarget;
-      const index = recordTarget.index.ast.kind === "numberLiteral" ? recordTarget.index.ast.value : null;
-      const member = index !== null && Number.isInteger(index) && index >= 0 ? recordTarget.members?.[index] : undefined;
-      if (member) return recordValueExpressionForTarget(member);
-      if (index === null || !Number.isInteger(index) || index < 0) return null;
-      const collection = recordCollectionLookup?.(recordTarget.collectionValueId, fieldContextPath);
-      if (!collection?.value) return null;
-      fieldContextPath = collection.path;
-      fieldOccurrencePath = collection.path;
-      if (collection.value.kind === "alias") return recordValueExpressionForTarget({ ...recordTarget, members: undefined, collectionValueId: collection.value.targetValueId });
-      if (collection.value.kind === "literal") {
-        const selected = collection.value.members[index]?.target;
-        return selected?.kind === "recordValue" ? recordValueExpressionForTarget({ ...selected, typeIdentity: recordTarget.typeIdentity }) : null;
-      }
-      if (collection.value.kind === "map" && collection.mappedBody) {
-        mapBinders.set(collection.value.binderId, { path: collection.path, target: {
-          ...recordTarget, members: undefined, collectionValueId: collection.value.sourceValueId,
-          typeIdentity: collection.mappedBody.sourceTypeIdentity
-        } });
+      if (recordTarget.kind === "recordCollectionIndex") {
         fieldRecordTarget = recordTarget;
-        return collection.mappedBody.expression;
+        const index = recordTarget.index.ast.kind === "numberLiteral" ? recordTarget.index.ast.value : null;
+        const member = index !== null && Number.isInteger(index) && index >= 0 ? recordTarget.members?.[index] : undefined;
+        if (member) { nextTarget = member; continue; }
+        if (index === null || !Number.isInteger(index) || index < 0) return null;
+        const collection = recordCollectionLookup?.(recordTarget.collectionValueId, fieldContextPath);
+        if (!collection?.value) return null;
+        fieldContextPath = collection.path;
+        fieldOccurrencePath = collection.path;
+        if (collection.value.kind === "alias") {
+          nextTarget = { ...recordTarget, members: undefined, collectionValueId: collection.value.targetValueId };
+          continue;
+        }
+        if (collection.value.kind === "literal") {
+          const selected = collection.value.members[index]?.target;
+          if (selected?.kind !== "recordValue") return null;
+          nextTarget = { ...selected, typeIdentity: recordTarget.typeIdentity };
+          continue;
+        }
+        if (collection.value.kind === "map" && collection.mappedBody) {
+          mapBinders.set(collection.value.binderId, { path: collection.path, target: {
+            ...recordTarget, members: undefined, collectionValueId: collection.value.sourceValueId,
+            typeIdentity: collection.mappedBody.sourceTypeIdentity
+          } });
+          fieldRecordTarget = recordTarget;
+          return collection.mappedBody.expression;
+        }
+        return null;
+      }
+      if (recordTarget.kind === "recordValueForBinder") {
+        const bound = mapBinders.get(recordTarget.binderId);
+        if (!bound) return null;
+        fieldContextPath = bound.path;
+        nextTarget = bound.target;
+        continue;
+      }
+      if (recordTarget.kind === "deferredModuleRecordExport") {
+        const child = [...contextsByPath.values()].find(context =>
+          context.path.length === fieldContextPath.length + 1 &&
+          fieldContextPath.every((part, index) => context.path[index] === part) &&
+          context.instanceStatementId === recordTarget.instanceStatementId &&
+          (!recordTarget.instanceIdentity || context.instanceDocumentId === recordTarget.instanceIdentity.documentId)
+        );
+        const exported = child?.definition.exports.find((candidate) =>
+          candidate.kind === "record" && candidate.name === recordTarget.exportName && candidate.exportedStatementId === recordTarget.exportedStatementId
+        );
+        if (exported?.kind !== "record") return null;
+        fieldContextPath = child!.path;
+        nextTarget = exported.backingTarget;
+        continue;
+      }
+      if (recordTarget.kind === "recordParameter") {
+        const context = [...contextsByPath.values()].find((candidate) =>
+          candidate.definition.statementId === recordTarget.definitionStatementId &&
+          candidate.path.length <= fieldContextPath.length &&
+          candidate.path.every((part, index) => fieldContextPath[index] === part)
+        );
+        const binding = context?.instance.parameterBindings.find((candidate) => candidate.parameterIndex === recordTarget.parameterIndex);
+        if (binding?.value?.kind !== "record") return null;
+        // Inline arguments resolve their inputs in the caller, while the
+        // constructed field value belongs to this parameter's occurrence.
+        fieldRecordTarget = recordTarget;
+        fieldOccurrencePath = context!.path;
+        fieldContextPath = context!.path.slice(0, -1);
+        return binding.value.reference.constructor
+          ? { kind: "constructor", span: binding.value.reference.span, constructor: binding.value.reference.constructor }
+          : binding.value.reference.target
+            ? { kind: "reference", span: binding.value.reference.span, reference: binding.value.reference }
+            : null;
       }
       return null;
     }
-    if (recordTarget.kind === "recordValueForBinder") {
-      const bound = mapBinders.get(recordTarget.binderId);
-      if (!bound) return null;
-      fieldContextPath = bound.path;
-      return recordValueExpressionForTarget(bound.target);
-    }
-    if (recordTarget.kind === "deferredModuleRecordExport") {
-      const child = [...contextsByPath.values()].find(context =>
-        context.path.length === fieldContextPath.length + 1 &&
-        fieldContextPath.every((part, index) => context.path[index] === part) &&
-        context.instanceStatementId === recordTarget.instanceStatementId &&
-        (!recordTarget.instanceIdentity || context.instanceDocumentId === recordTarget.instanceIdentity.documentId)
-      );
-      const exported = child?.definition.exports.find((candidate) =>
-        candidate.kind === "record" && candidate.name === recordTarget.exportName && candidate.exportedStatementId === recordTarget.exportedStatementId
-      );
-      if (exported?.kind !== "record") return null;
-      fieldContextPath = child!.path;
-      return recordValueExpressionForTarget(exported.backingTarget);
-    }
-    if (recordTarget.kind === "recordParameter") {
-      const context = [...contextsByPath.values()].find((candidate) =>
-        candidate.definition.statementId === recordTarget.definitionStatementId &&
-        candidate.path.length <= fieldContextPath.length &&
-        candidate.path.every((part, index) => fieldContextPath[index] === part)
-      );
-      const binding = context?.instance.parameterBindings.find((candidate) => candidate.parameterIndex === recordTarget.parameterIndex);
-      if (binding?.value?.kind !== "record") return null;
-      // Inline arguments resolve their inputs in the caller, while the
-      // constructed field value belongs to this parameter's occurrence.
-      fieldRecordTarget = recordTarget;
-      fieldOccurrencePath = context!.path;
-      fieldContextPath = context!.path.slice(0, -1);
-      return binding.value.reference.constructor
-        ? { kind: "constructor", span: binding.value.reference.span, constructor: binding.value.reference.constructor }
-        : binding.value.reference.target
-          ? { kind: "reference", span: binding.value.reference.span, reference: binding.value.reference }
-          : null;
-    }
-    return null;
   };
   const fieldExpressionFor = (
-    expression: ModuleRecordValueSemantic["valueExpression"] | ModuleRecordFieldValueExpressionSemantic | null,
-    path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[],
-    seen: ReadonlySet<object> = new Set()
+    initialExpression: ModuleRecordValueSemantic["valueExpression"] | ModuleRecordFieldValueExpressionSemantic | null,
+    initialPath: readonly RecordFieldIdentity[]
   ): ModuleRecordFieldValueExpressionSemantic | null => {
-    if (!expression || path.length === 0) return null;
-    if (seen.has(expression)) return null;
-    const nextSeen = new Set([...seen, expression]);
-    if (expression.kind === "constructor") {
-      const field = expression.constructor.fields.find((candidate) => candidate.field.fieldIndex === path[0]!.fieldIndex);
-      if (!field?.valueExpression) return null;
-      if (path.length === 1) return field.valueExpression;
-      return field.valueExpression.kind === "record"
-        ? fieldExpressionFor(field.valueExpression.expression, path.slice(1), nextSeen)
-        : null;
-    }
-    if (expression.kind === "reference" || expression.kind === "collectionIndex") {
-      const nextTarget = expression.reference.target;
-      return nextTarget
-        ? fieldExpressionFor(recordValueExpressionForTarget(nextTarget), path, nextSeen)
-        : null;
+    const seen = new Set<object>();
+    let expression = initialExpression;
+    let path = initialPath;
+    while (expression && path.length) {
+      if (seen.has(expression)) return null;
+      seen.add(expression);
+      if (expression.kind === "constructor") {
+        const field = expression.constructor.fields.find(candidate => candidate.field.fieldIndex === path[0]!.fieldIndex);
+        if (!field?.valueExpression) return null;
+        if (path.length === 1) return field.valueExpression;
+        if (field.valueExpression.kind !== "record") return null;
+        expression = field.valueExpression.expression;
+        path = path.slice(1);
+        continue;
+      }
+      if (expression.kind === "reference" || expression.kind === "collectionIndex") {
+        const target = expression.reference.target;
+        expression = target ? recordValueExpressionForTarget(target) : null;
+        continue;
+      }
+      return null;
     }
     return null;
   };
-  const recordValueExpression = recordValueExpressionForTarget(recordTarget);
+  // Whole-record aliases have no independent geometry producer. Resolve the
+  // owner and selected value expression together before inspecting a field.
+  // In particular a control-result alias must not retain its original
+  // reference expression while the occurrence has already moved to its owner.
+  let recordValueExpression = recordValueExpressionForTarget(recordTarget);
+  const seenOwners = new Set<object>();
+  while (recordValueExpression?.kind === "reference" &&
+    !recordValueExpression.reference.fieldProjection &&
+    recordValueExpression.reference.target) {
+    if (seenOwners.has(recordValueExpression)) {
+      recordValueExpression = null;
+      break;
+    }
+    seenOwners.add(recordValueExpression);
+    recordValueExpression = recordValueExpressionForTarget(recordValueExpression.reference.target);
+  }
   const expression = fieldExpressionFor(recordValueExpression, fieldPath);
   return { expression, recordValueExpression, fieldContextPath, fieldOccurrencePath, fieldRecordTarget, mapBinders };
 };
@@ -1039,7 +1110,7 @@ export const sourceAliasForTarget = (
     let fieldContextPath = resolvedPath;
     const fieldGeometryType=dslRequiredValueTypeOf(target.valueType);
     if (!isDslGeometryValueType(fieldGeometryType)) return undefined;
-    if (!expression && (recordValueExpression?.kind === "if" || recordValueExpression?.kind === "match" || recordValueExpression?.kind === "none")) {
+    if (!expression && (recordValueExpression?.kind === "if" || recordValueExpression?.kind === "match" || recordValueExpression?.kind === "coalesce" || recordValueExpression?.kind === "none")) {
       return lowerAliasWithPointKey({ kind: "value",
         occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, target.fieldPath ?? [target.field], fieldOccurrencePath),
         geometryType: fieldGeometryType.kind === "point" ? "point" : "line", interfaceType: fieldGeometryType.kind

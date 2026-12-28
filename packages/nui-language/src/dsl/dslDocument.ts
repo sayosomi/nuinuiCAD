@@ -4731,7 +4731,7 @@ const compileDslDocumentCore = (
   const structuredDraftOwnerLines = new Set(parsed.statements.flatMap(statement =>
     statement.kind === "element" && statement.attrs.some(attr => attr.omitStructuredReferenceMarkersInBinding) ? [statement.line] : []
   ));
-  const hasDeferredRecordDefaults = Boolean(documentScalarAnalysis?.foreignRecordDefaultSlots?.length || documentScalarAnalysis?.deferredRecordDefaultProjections?.length);
+  const hasDeferredRecordFields = Boolean(documentScalarAnalysis?.foreignRecordDefaultSlots?.length || documentScalarAnalysis?.deferredRecordFieldProjections?.length);
   const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
     .some(definition => definition.computedFields?.length);
   const hasInlineGeometryOperands = Boolean(sourceSemanticCompilation?.geometryValues.some(isInlineGeometryOperand));
@@ -4765,7 +4765,7 @@ const compileDslDocumentCore = (
         statement.attrs.some(attr => attr.key === "condition" && hasGeometryBuiltinCall(attr.value, true)) ? [statementIndex] : [])
     : []);
   const hasRootGeometryCondition = rootGeometryConditionStatements.size > 0;
-  const moduleSemanticCompilation = hasRootGeometryCondition || hasDeferredGeometryMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const moduleSemanticCompilation = hasRootGeometryCondition || hasDeferredGeometryMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordFields || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -5452,7 +5452,12 @@ const compileDslDocumentCore = (
               type: property.type
             };
           }
-          return null;
+          return property.authoredRecordGeometry&&isDslGeometryValueType(target.valueType)
+            ? {kind:"pendingAuthoredModuleProperty" as const,property:target.property,type:property.type,targetSourceOrder:target.record.statementIndex}
+            : null;
+        }
+        if(target.kind==="recordField"&&target.property&&target.record.kind==="recordCollectionIndex"&&property.authoredRecordGeometry&&isDslGeometryValueType(target.valueType)){
+          return {kind:"pendingAuthoredModuleProperty" as const,property:target.property,type:property.type,targetSourceOrder:target.record.targetSourceOrder};
         }
         if (target.kind === "collectionValueLength" || target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength") {
           return {
@@ -6053,7 +6058,7 @@ const compileDslDocumentCore = (
                     : record.kind === "deferredModuleRecordExport"
                       ? record.instanceStatementIndex
                       : -1,
-              geometryType: isDslGeometryValueType(unwrapped.target.valueType)
+              geometryType: occurrence.endpointKey ? "path" : pointKey && expectedGeometryType === "point" ? "point" : isDslGeometryValueType(unwrapped.target.valueType)
                 ? unwrapped.target.valueType.kind
                 : expectedGeometryType,
               ...(pointKey ? { pointKey } : {})
@@ -6283,7 +6288,7 @@ const compileDslDocumentCore = (
         const initializer=documentScalarAnalysis?.typedInitializerByBindingId.get(row.bindingId);
         return row.sourceAuthoredExpression==="scalarCarry"&&initializer?[[row.bindingId,initializer] as const]:[];
       })),
-      ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
+      ...((hasDeferredRecordFields || hasComputedRecordMembers) && documentScalarAnalysis
         ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
       geometryCarryOperandValues: locallyAnalyzedSourceSemanticCompilation?.geometryCarryOperandValues,
       collectionCarryInputs: moduleCollectionCarryInputs,

@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
+import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import { beforeEach, describe, expect, inject, it, vi } from "vitest";
 import * as nuiLanguage from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -645,4 +648,110 @@ describe("#2198 native catalogue and Canvas handoff", () => {
         expect(mocks.selectionListeners).toEqual([]);
       } finally { feature.dispose(); }
     });
+});
+
+it.each(["const-to-const","const-to-drawable","drawable-to-const"] as const)(
+  "#2527 registered name-only immutable geometry replacement %s (real Rust)",async mode=>{
+  const source=[
+    "nui 1",
+    mode==="drawable-to-const"?"point A = coordinate(x: 1, y: 0)":"const A: point = coordinate(x: 1, y: 0)",
+    mode==="const-to-drawable"?"point B = coordinate(x: 21, y: 0)":"const B: point = coordinate(x: 21, y: 0)",
+    "namespace G {","  const A: point = coordinate(x: 40, y: 0)",
+    "  point Shadow = from(source: A)","  point Qualified = from(source: ::A)","}",
+    "const Alias: point = A","point Use = offset(from: A, dx: 1, dy: 0)",
+    "point N = coordinate(x: A#x, y: 0)","point ViaAlias = offset(from: Alias, dx: 2, dy: 0)"
+  ].join("\n");
+  const fixture=createEditor(source,source.indexOf("from: A, dx:")+6);
+  mocks.activeTextEditor=fixture.editor;
+  const session=createLanguageAnalysisSession(source,{stagedRootScalarReferenceRoles:true});
+  const chooseCanvasCandidate=vi.fn();
+  const feature=registerVscodeGeometryReferenceRetargetFeature({
+    languageAnalysisSessionFor:()=>session,chooseCanvasCandidate
+  });
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const observe=async (text:string)=>{
+      const compiled=createLanguageAnalysisSession(text,{stagedRootScalarReferenceRoles:true}).runtimeEvaluationSnapshot()?.compiled;
+      if(!compiled?.document)throw Error("No compiled source");
+      expect(compiled.diagnostics).toEqual([]);
+      const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(prepared.rustEligible).toBe(true);
+      const result=await rust.evaluateInput(prepared.input);
+      expect(result.errors).toEqual([]);
+      return ["Shadow","Qualified","Use","N","ViaAlias"].map(name=>{
+        const point=result.computedGeometry.find(row=>row.kind==="point"&&row.name===name);
+        if(point?.kind!=="point")throw Error("No point "+name);
+        return [point.x,point.y];
+      });
+    };
+    expect(await observe(source)).toEqual([[40,0],[1,0],[2,0],[1,0],[3,0]]);
+    mocks.showQuickPick.mockImplementation(async items=>items.find((item:{label:string})=>item.label==="B"));
+    await mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)!();
+    expect(fixture.editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+    expect(fixture.editor.replaceCalls).toHaveLength(4);
+    expect(chooseCanvasCandidate).not.toHaveBeenCalled();
+    const expected=source.replace("source: ::A","source: B").replace("Alias: point = A","Alias: point = B")
+      .replace("from: A, dx:","from: B, dx:").replace("A#x","B#x");
+    expect(fixture.source()).toBe(expected);
+    expect(await observe(fixture.source())).toEqual([[40,0],[21,0],[22,0],[21,0],[23,0]]);
+    // The native edit is fenced as a single Undo transaction. The inverse
+    // document change restores the original current-source evaluation.
+    fixture.bumpSource(source);
+    expect(await observe(fixture.source())).toEqual([[40,0],[1,0],[2,0],[1,0],[3,0]]);
+  }finally{feature.dispose();await rust.dispose();}
+});
+
+it.each(["line","path","arc","endpoint"] as const)("#2527 registered const %s attribute and alias replacement (real Rust)",async mode=>{
+  const source=mode==="arc"?[
+    "nui 1","const A: path = arc(center: (7,8), radius: 4, start: 0, end: 90, direction: @counterclockwise)",
+    "const B: path = arc(center: (20,8), radius: 5, start: 0, end: 90, direction: @counterclockwise)",
+    "const Broad: path = B","const Other: path = segment(start: (0,0), end: (5,0))",
+    "const CenterAlias: point = A#center","point First = offset(from: CenterAlias, dx: 1, dy: 0)","point Second = coordinate(x: A#radius, y: 0)"
+  ].join("\n"):mode==="endpoint"?[
+    "nui 1","const A: line = segment(start: (0,0), end: (10,0))",
+    "const B: line = segment(start: (20,0), end: (30,0))",
+    "const End: point = A#end","point First = from(source: A#end)","point Second = offset(from: End, dx: 2, dy: 0)"
+  ].join("\n"):[
+    "nui 1",`const A: ${mode} = segment(start: (0,0), end: (10,0))`,
+    "const B: line = segment(start: (20,0), end: (30,0))","const Other: path = segment(start: (40,0), end: (50,0))",
+    `const Alias: ${mode} = A`,"point First = from(source: A#end)","point Second = offset(from: Alias#end, dx: 2, dy: 0)"
+  ].join("\n");
+  const caret=source.indexOf(mode==="arc"?"A#center":"A#end");
+  const fixture=createEditor(source,caret);
+  mocks.activeTextEditor=fixture.editor;
+  const session=createLanguageAnalysisSession(source,{stagedRootScalarReferenceRoles:true});
+  const chooseCanvasCandidate=vi.fn();
+  const feature=registerVscodeGeometryReferenceRetargetFeature({languageAnalysisSessionFor:()=>session,chooseCanvasCandidate});
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const observe=async(text:string)=>{
+      const compiled=createLanguageAnalysisSession(text,{stagedRootScalarReferenceRoles:true}).runtimeEvaluationSnapshot()?.compiled;
+      if(!compiled?.document)throw Error("No compiled source");
+      expect(compiled.diagnostics).toEqual([]);
+      const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(prepared.rustEligible).toBe(true);
+      const result=await rust.evaluateInput(prepared.input);
+      expect(result.errors).toEqual([]);
+      return ["First","Second"].map(name=>{
+        const point=result.computedGeometry.find(row=>row.kind==="point"&&row.name===name);
+        if(point?.kind!=="point")throw Error("Missing "+name);
+        return [point.x,point.y];
+      });
+    };
+    expect(await observe(source)).toEqual(mode==="arc"?[[8,8],[4,0]]:[[10,0],[12,0]]);
+    mocks.showQuickPick.mockImplementation(async items=>{
+      if(mode==="arc"||mode==="line")expect(items.some((item:{label:string})=>item.label==="Other")).toBe(false);
+      expect(items.some((item:{entryType:string})=>item.entryType==="canvas")).toBe(false);
+      return items.find((item:{label:string})=>item.label==="B");
+    });
+    await mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)!();
+    expect(fixture.editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+    expect(fixture.editor.replaceCalls).toHaveLength(2);
+    expect(chooseCanvasCandidate).not.toHaveBeenCalled();
+    const expected=mode==="arc"?source.replace("A#center","B#center").replace("A#radius","B#radius")
+      :mode==="endpoint"?source.replaceAll("A#end","B#end")
+      :source.replace(`Alias: ${mode} = A`,`Alias: ${mode} = B`).replace("A#end","B#end");
+    expect(fixture.source()).toBe(expected);
+    expect(await observe(fixture.source())).toEqual(mode==="arc"?[[21,8],[5,0]]:[[30,0],[32,0]]);
+  }finally{feature.dispose();await rust.dispose();}
 });

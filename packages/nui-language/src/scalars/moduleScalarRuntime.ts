@@ -43,7 +43,7 @@ import {
 } from "../dsl/moduleGeometryInterfaces";
 import { materializedLoopMemberTarget, moduleOwnerIdFor, type ModuleMaterialization } from "../dsl/moduleMaterialization";
 import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation, ModuleParameterOccurrenceRequest, OptionalGeometryIterationSource } from "../dsl/moduleGeometryRuntime";
-import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget, type GeneratedOccurrenceAuthoredInputSite } from "../dsl/moduleGeometryRuntimeLowering";
+import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type GeometryInputTargetSource, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget, type GeneratedOccurrenceAuthoredInputSite } from "../dsl/moduleGeometryRuntimeLowering";
 import type {
   GeometryValueProgram,
   GeometryValueProgramEntry,
@@ -98,7 +98,7 @@ import {
 } from "./numericBindingCompiler";
 import { numericSourceForModuleSite, numericSourceForModuleValue } from "./moduleNumericRuntime";
 import type { ScalarValueSource } from "./propertyBindingCompiler";
-import { isScalarTypeAssignable } from "./scalarAssignability";
+import { isScalarTypeAssignable, scalarExpressionTypesEqual } from "./scalarAssignability";
 import type { ReconciledCadContainerInput } from "./containerIndex";
 import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
 import type { ModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
@@ -130,7 +130,7 @@ import { immutableCarryCollectionValueId } from "./immutableCarryIdentity";
 import { scanScalarSourceLiteral } from "./literalScanner";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { optionalMatchBinderId, optionalMatchProjectionBinderId, isOptionalMatchBinderId } from "./optionalMatchBinder";
-import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn } from "./typedDependencyGraph";
+import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn, recordMapGuardFieldProjections } from "./typedDependencyGraph";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import { sourceDeclaredValueTypeForDeclaration, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "../dsl/moduleLexicalResolution";
@@ -145,6 +145,16 @@ const optionalCollectionMatchBinderType = (
   const type = scrutinee.type?.kind === "optional" ? scalarTypeOfDslValueType(scrutinee.type.valueType) : null;
   return type ? { kind: "scalar", type } : null;
 };
+
+// Project the presence of the original optional collection/Record. This
+// must not substitute the presence of a selected field or member.
+const recordCollectionPresenceExpression = (
+  valueId: string, span: DslSpan = { start: 0, end: 0 }
+): TypedScalarExpression => ({
+  kind: "optionalMember", span, receiverSpan: span, operatorSpan: span, memberSpan: span, member: "length",
+  type: { kind: "optional", valueType: { kind: "number" } },
+  target: { kind: "collectionLength", collectionValueId: valueId, collectionLength: null, targetSourceOrder: -1 }
+});
 
 const collectionMatchArm = (
   label: string,
@@ -399,7 +409,14 @@ const remapTypedExpressionBindingIds = (
     case "valueMatch": return {
       ...expression,
       scrutinee: remap(expression.scrutinee),
-      arms: expression.arms.map((arm) => ({ ...arm, expression: remap(arm.expression) }))
+      arms: expression.arms.map(arm => ({
+        ...arm,
+        // The typechecker owns the lexical match binder. It is local only
+        // to this arm, not a foreign/document/receiver binding to remap.
+        expression: arm.binderId
+          ? remapTypedExpressionBindingIds(arm.expression, new Map([...bindingIdByLocalId, [arm.binderId, arm.binderId]]))
+          : remap(arm.expression)
+      }))
     };
     case "collectionIndex": return { ...expression, index: remap(expression.index), ...(expression.collectionSelection ? { collectionSelection: mapCollectionSelection(expression.collectionSelection, remap) } : {}) };
     case "call": return {
@@ -1207,6 +1224,7 @@ const lowerScalarPropertyAst = (
         const property = scalarPropertyAt(node.span.start);
         if (!property) return node.occurrenceIndex ? { ...node, occurrenceIndex: visit(node.occurrenceIndex) } : node;
         const target = property.target;
+        if(target?.kind==="recordField"&&target.property&&isDslGeometryValueType(target.valueType))return node;
         // Whole-record field reads use the existing scalar collection-index
         // transport. This lets a non-optional record produced by `??` expose
         // its scalar fields without widening ScalarExpressionType with a
@@ -1406,6 +1424,7 @@ const typecheckGeometryTargetFor = (
         statementIndex: target.record.statementIndex,
         geometryType: occurrence.endpointKey
           ? "path"
+          : pointKey && geometryType === "point" ? "point"
           : isDslGeometryValueType(target.valueType)
           ? target.valueType.kind
           : geometryType,
@@ -1429,6 +1448,7 @@ const typecheckGeometryTargetFor = (
         statementIndex: target.record.targetSourceOrder,
         geometryType: occurrence.endpointKey
           ? "path"
+          : pointKey && geometryType === "point" ? "point"
           : isDslGeometryValueType(target.valueType)
           ? target.valueType.kind
           : geometryType,
@@ -1627,6 +1647,11 @@ export const lowerExpression = (
     type: ScalarExpressionType
   ): ScalarExpressionResolvedGeometryProperty | null => {
     if (runtimeTarget.kind === "expression") return null;
+    if(runtimeTarget.kind==="collectionIndex")return runtimeTarget.selection?{
+      kind:"geometryCollectionIndex",target:runtimeTarget.selection,
+      targetSourceOrder:runtimeTarget.selection.targetSourceOrder,declaredMemberGeometryType:runtimeTarget.source.target.elementInterfaceType,
+      property:runtimeTarget.property,...(runtimeTarget.pointKey?{pointKey:runtimeTarget.pointKey}:{}),type
+    }:null;
     if (runtimeTarget.kind === "carry") {
       return {
         kind: "geometryCarry",
@@ -1709,6 +1734,7 @@ export const lowerExpression = (
     receiverType: import("../dsl/dslValueTypes").DslValueType | null
   ): ScalarExpressionResolvedGeometryTarget | null => {
     if (runtimeTarget.kind === "expression") return null;
+    if(runtimeTarget.kind==="collectionIndex")return runtimeTarget.selection??null;
     const unwrappedReceiverType = receiverType?.kind === "optional" ? receiverType.valueType : receiverType;
     const geometryType = isDslGeometryValueType(unwrappedReceiverType) ? unwrappedReceiverType.kind : "line";
     if (runtimeTarget.kind === "forGroupOccurrence") {
@@ -1923,6 +1949,12 @@ export const lowerExpression = (
       continue;
     }
     const runtimeTarget = geometryPropertyForTarget?.(property.target);
+    if(runtimeTarget?.kind==="collectionIndex"&&runtimeTarget.selection){
+      geometryPropertyReferences.set(property.span.start,{kind:"geometryCollectionIndex",target:runtimeTarget.selection,
+        targetSourceOrder:runtimeTarget.selection.targetSourceOrder,declaredMemberGeometryType:runtimeTarget.source.target.elementInterfaceType,
+        property:runtimeTarget.property,...(runtimeTarget.pointKey?{pointKey:runtimeTarget.pointKey}:{}),type:property.type});
+      continue;
+    }
     if (runtimeTarget?.kind === "runtime") {
       geometryPropertyReferences.set(property.span.start, {
         elementId: runtimeTarget.elementId,
@@ -3305,15 +3337,23 @@ export const compileModuleScalarRuntime = ({
   };
   const registerComputedConstructorSlots = (
     context: InstanceContext, analysis: RecordSemanticAnalysis | null | undefined,
-    definition: RecordDefinitionSemantic, fieldBindingsByPath: ReadonlyMap<string, { id: BindingId }>
+    definition: RecordDefinitionSemantic, fields: readonly import("../dsl/moduleSemanticTypes").ModuleRecordConstructorFieldSemantic[],
+    fieldBindingsByPath: ReadonlyMap<string, { id: BindingId }>
   ) => {
     if (!analysis) return;
     for (const { field, path } of scalarFieldPathsFor(definition, [], analysis)) {
       const owner = computedDefinitionForField(analysis, field);
       const bindingId = fieldBindingsByPath.get(recordFieldPathKey(path))?.id;
       if (!owner || !bindingId) continue;
-      const symbolicReceiverId = recordComputedReceiverKeyFor(owner.statementId);
       const prefix = path.slice(0, -1);
+      // An inline constructor owns its computed initializer. A nested
+      // reference/none owns a projection from its existing Record instead;
+      // registering a second template would duplicate the scalar producer.
+      if (prefix.length) {
+        const parent = constructorFieldAtPath(fields, prefix)?.valueExpression;
+        if (parent?.kind !== "record" || parent.expression?.kind !== "constructor") continue;
+      }
+      const symbolicReceiverId = recordComputedReceiverKeyFor(owner.statementId);
       const receiverBindings = new Map(scalarRecordFieldPaths(analysis, owner).flatMap(({ path: memberPath }) => {
         const id = fieldBindingsByPath.get(recordFieldPathKey([...prefix, ...memberPath]))?.id;
         return id ? [[recordScalarBindingIdForPath(symbolicReceiverId, memberPath), id] as const] : [];
@@ -3423,7 +3463,7 @@ export const compileModuleScalarRuntime = ({
           allBindingInfos.push(info);
         }
       }
-      if (parameterBinding.value.reference.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, fieldBindingsByPath);
+      if (parameterBinding.value.reference.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, parameterBinding.value.reference.constructor.fields, fieldBindingsByPath);
       if (fieldBindings.size > 0) recordParameters.set(parameter.parameterIndex, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordParameterFieldBindingsByPath.set(parameter.parameterIndex, fieldBindingsByPath);
     }
@@ -3536,7 +3576,7 @@ export const compileModuleScalarRuntime = ({
           }
         }
       }
-      if (recordValue.value.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, fieldBindingsByPath);
+      if (recordValue.value.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, recordValue.fields, fieldBindingsByPath);
       if (fieldBindings.size > 0) recordValues.set(recordValue.value.statementId, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordValueFieldBindingsByPath.set(recordValue.value.statementId, fieldBindingsByPath);
     }
@@ -4357,7 +4397,7 @@ export const compileModuleScalarRuntime = ({
           return recordFieldCollectionValueIdFor(
             collectionValueIdFor(identity.collectionValueId, context),
             identity.fieldPath[identity.fieldPath.length - 1]!,
-            identity.fieldPath
+            identity.fieldPath, identity.pointKey
           );
         }
       } catch {
@@ -4832,11 +4872,7 @@ export const compileModuleScalarRuntime = ({
           const leftId=`${id}:left`,rightId=`${id}:right`;
           project(node.left,leftId,`${sourceId}:left`,captures,aliases);
           project(node.right,rightId,`${sourceId}:right`,captures,aliases);
-          const span={start:0,end:0};
-          // Choose by presence of the original Record collection, not by
-          // absence of the projected field/ordinal (which may be out of range).
-          const scrutinee:TypedScalarExpression={kind:"optionalMember",span,receiverSpan:span,operatorSpan:span,memberSpan:span,member:"length",
-            type:{kind:"optional",valueType:{kind:"number"}},target:{kind:"collectionLength",collectionValueId:`${sourceId}:left`,collectionLength:null,targetSourceOrder:-1}};
+          const scrutinee = recordCollectionPresenceExpression(`${sourceId}:left`);
           moduleCollectionValues.push({valueId:id,kind:"match",scrutinee,arms:[{label:"none",valueId:rightId},{label:"some",valueId:leftId,binderId:moduleCollectionBinderIdFor([id],"presence"),binderType:{kind:"number"}}],sourceOrder});
           return;
         }
@@ -4863,10 +4899,11 @@ export const compileModuleScalarRuntime = ({
       target: Extract<ModuleRecordSourceTarget, { kind: "recordCollectionIndex" }>,
       context: InstanceContext | null,
       sourceOrder: number,
-      fieldProjection?: { valueId: string; fieldPath: readonly RecordFieldIdentity[]; analysis: GeometryArraySemanticAnalysis; capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> }
+      fieldProjection?: { valueId: string; fieldPath: readonly RecordFieldIdentity[]; analysis: GeometryArraySemanticAnalysis; capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> },
+      selectionOwner?: string
     ): void => {
       const valueId = fieldProjection?.valueId ?? indexedRecordValueCollectionIdFor(
-        collectionValueIdFor(target.collectionValueId, context), target.index.ast, target.directOptionalRead?.statementId
+        collectionValueIdFor(target.collectionValueId, context), target.index.ast, selectionOwner ?? target.directOptionalRead?.statementId
       );
       if (!fieldProjection) {
         if (registeredRecordValueIds.has(valueId)) return;
@@ -4874,6 +4911,43 @@ export const compileModuleScalarRuntime = ({
       }
       const index = lowerCollectionScalar(target.index, context ?? undefined, fieldProjection?.capturedMatchBinderIds);
       const span = target.index.ast.span;
+
+      const appendCanonicalNominalSelection = (
+        id: string, sourceId: string, current: InstanceContext | null, producerOrder: number
+      ): boolean => {
+        const analysis=(current?sourceNamespaceForContext(current):sourceNamespace)?.recordSemanticAnalysis;
+        const typeIdentity=target.typeIdentity;
+        const definition=analysis?.definitionsByStatementId.get(typeIdentity);
+        if (!definition || !analysis || index.type?.kind!=="number") return false;
+        const seedId=`${id}:selection-seed`;
+        const fields=scalarFieldPathsFor(definition,[],analysis).map(({field,path:fieldPath,type})=>{
+          const fieldValueId=recordFieldCollectionValueIdFor(sourceId,field,fieldPath);
+          if(!registeredRecordFieldProjectionIds.has(fieldValueId)){
+            registeredRecordFieldProjectionIds.add(fieldValueId);
+            moduleCollectionValues.push({kind:"recordField",valueId:fieldValueId,sourceValueId:sourceId,
+              field:{...field,type,...(fieldPath.length>1?{fieldPath}:{})},sourceOrder:producerOrder});
+          }
+          const body:TypedScalarExpression={kind:"collectionIndex",span,nameSpan:target.nameSpan,name:target.source,
+            collectionValueId:fieldValueId,collectionLength:target.collectionLength,targetSourceOrder:producerOrder,index,type};
+          return {...field,type,body,...(fieldPath.length>1?{fieldPath}:{})};
+        });
+        moduleCollectionValues.push({kind:"literal",valueId:seedId,members:[{kind:"record",typeIdentity,fields:[]}]},
+          {kind:"recordMap",valueId:id,sourceValueId:seedId,sourceTypeIdentity:typeIdentity,resultTypeIdentity:typeIdentity,
+            binderId:`${id}:selection-binder`,binderFields:[],fields,sourceOrder});
+        return true;
+      };
+      // A guarded field read selects from the actual, nonoptional nominal
+      // collection. Rebuilding its match arms would give the selected
+      // member a new binder ID while the member still reads its original
+      // producer's captured binder. Project all fields through that producer.
+      const sourceType="valueType" in target.collectionTarget ? target.collectionTarget.valueType : null;
+      if (!fieldProjection && (selectionOwner || target.directOptionalRead) &&
+          sourceType?.kind==="array" && !isDslOptionalValueType(sourceType.elementType)) {
+        const producerOrder=target.targetSourceOrder<0 ? 0 : context
+          ? executionOrderForValue(context.path,target.targetSourceOrder)
+          : executionPositionForValue([],target.targetSourceOrder);
+        if (appendCanonicalNominalSelection(valueId,collectionValueIdFor(target.collectionValueId,context),context,producerOrder)) return;
+      }
       const appendSource = (sourceId: string, id: string, current: InstanceContext | null, seen: ReadonlySet<string>,
         captures: ReadonlyMap<BindingId,BindingId>, aliases: ReadonlyMap<string,string>): void => {
         const key = `${pathKey(current?.path ?? [])}:${sourceId}`;
@@ -4903,7 +4977,7 @@ export const compileModuleScalarRuntime = ({
           const scrutinee=fieldProjection
             ? remapTypedExpressionCollectionValueIds(optionalCollectionMatchPresenceProjection(lowered),valueId=>collectionValueIdFor(valueId,current))
             : optionalCollectionMatchPresenceProjection(lowered);
-          const projectedBinder=(binder:string)=>moduleCollectionBinderIdFor(fieldProjection ? [...(current?.path??[]),id] : current?.path??[],binder);
+          const projectedBinder=(binder:string)=>moduleCollectionBinderIdFor(fieldProjection || selectionOwner || target.directOptionalRead ? [...(current?.path??[]),id] : current?.path??[],binder);
           const arms = value.arms.map(arm => {
             const armId = `${id}:arm:${arm.label}`;
             const binder=optionalMatchProjectionBinderId(value.span,arm);
@@ -4921,10 +4995,14 @@ export const compileModuleScalarRuntime = ({
           appendValue(value.left,leftValueId,current,`${sourceId}:left`,seen,captures,aliases);
           appendValue(value.right,rightValueId,current,`${sourceId}:right`,seen,captures,aliases);
           if(fieldProjection){
-            const controlSpan={start:0,end:0};
-            const scrutinee:TypedScalarExpression={kind:"optionalMember",span:controlSpan,receiverSpan:controlSpan,operatorSpan:controlSpan,memberSpan:controlSpan,member:"length",type:{kind:"optional",valueType:{kind:"number"}},target:{kind:"collectionLength",collectionValueId:`${sourceId}:left`,collectionLength:null,targetSourceOrder:-1}};
+            const scrutinee = recordCollectionPresenceExpression(`${sourceId}:left`);
             moduleCollectionValues.push({valueId:id,kind:"match",scrutinee,arms:[{label:"none",valueId:rightValueId},{label:"some",valueId:leftValueId,binderId:moduleCollectionBinderIdFor([id],"presence"),binderType:{kind:"number"}}],sourceOrder});
           }else moduleCollectionValues.push({ valueId: id, kind: "coalesce", leftValueId, rightValueId, sourceOrder });
+          return;
+        }
+        if (!fieldProjection && value.kind === "map" && value.resultElementType.kind === "record") {
+          const producerOrder=current?executionOrderForValue(current.path,value.sourceOrder):executionPositionForValue([],value.sourceOrder);
+          appendCanonicalNominalSelection(id,sourceId,current,producerOrder);
           return;
         }
         const mappedBody = fieldProjection && value.kind === "map"
@@ -5222,9 +5300,30 @@ export const compileModuleScalarRuntime = ({
             moduleCollectionValues.push({ valueId, kind: "alias", targetValueId: selectedId });
             return;
           }
+          const member = recordMemberForValueTarget(target, typeIdentity, context);
+          // Existing typed, initialized scalar slots are the authoritative
+          // selected member. Only project a lazy singleton when those slots
+          // cannot supply the nominal member's scalar leaves.
+          if (member?.kind === "record" && member.fields.every(field =>
+              bindingsById.has(field.bindingId) && (field.type.kind !== "optional" || initializers.get(field.bindingId)?.type != null))) {
+            moduleCollectionValues.push({valueId,kind:"literal",members:[member]});
+            return;
+          }
+          // A runtime-selected literal Record owns the same checked singleton
+          // as a direct optional read. Its nested optional field cannot be
+          // recovered from synthetic scalar slots with no initializer.
+          const collectionSource=source?.kind === "recordCollectionIndex" ? recordCollectionSourceFor(source.collectionValueId,context) : null;
+          if (source?.kind === "recordCollectionIndex" && collectionSource &&
+              (collectionSource.value.kind==="map" || index===null &&
+               ["literal","alias","if","match","coalesce"].includes(collectionSource.value.kind))) {
+            const singletonId=indexedRecordValueCollectionIdFor(collectionValueIdFor(source.collectionValueId,context),
+              source.index.ast,target.statementId);
+            appendIndexedRecordSelection(source,context,executionPositionForValue(context?.path??[],target.statementIndex),undefined,target.statementId);
+            moduleCollectionValues.push({valueId,kind:"alias",targetValueId:singletonId});
+            return;
+          }
           // Selected scalar fields already own lazy declarations. Retain those
           // producers rather than creating a second map over the same fields.
-          const member = recordMemberForValueTarget(target, typeIdentity, context);
           if (member?.kind === "record" && member.fields.every(field => bindingsById.has(field.bindingId))) {
             moduleCollectionValues.push({ valueId, kind: "literal", members: [member] });
             return;
@@ -5678,7 +5777,7 @@ export const compileModuleScalarRuntime = ({
       try {
         const encoded = JSON.parse(reference.collectionValueId.slice("record-field-collection:".length)) as unknown;
         const identity = recordFieldCollectionIdentityFor(encoded);
-        if (!identity) return;
+        if (!identity || identity.pointKey) return;
         const sourceValueId = collectionValueIdFor(identity.collectionValueId, context);
         const field = identity.fieldPath[identity.fieldPath.length - 1]!;
         const valueId = recordFieldCollectionValueIdFor(sourceValueId, field, identity.fieldPath);
@@ -5703,6 +5802,21 @@ export const compileModuleScalarRuntime = ({
         // malformed value defensively at this runtime boundary.
       }
     }
+    // Nested constructor operands need their collection-field projections
+    // registered from the same resolved Record expression that initializes
+    // each scalar leaf. The direct scalar field list does not include an
+    // indexed whole Record used as a constructor argument.
+    const appendNestedRecordFieldProjections=(value:ModuleRecordValueSemantic,context:InstanceContext|null)=>{
+      if(value.valueExpression?.kind!=="constructor")return;
+      const analysis=(context?sourceNamespaceForContext(context):sourceNamespace)?.recordSemanticAnalysis;
+      const definition=analysis?.definitionsByStatementId.get(value.value.typeIdentity??"");
+      if(!definition)return;
+      for(const {field,path,type} of scalarFieldPathsFor(definition,[],analysis)){
+        if(path.length<2)continue;
+        const expression=moduleRecordFieldExpressionFor(value.valueExpression,{identity:field,name:"",type,fieldPath:path});
+        appendRecordFieldProjection(expression,context);
+      }
+    };
     const appendOptionalMemberProjection = (
       expression: ModuleScalarExpressionSemantic | null,
       context: InstanceContext | null
@@ -6341,6 +6455,7 @@ export const compileModuleScalarRuntime = ({
       }
     }
     for (const recordValue of context.definition.recordValues) {
+      appendNestedRecordFieldProjections(recordValue,context);
       for (const field of recordValue.fieldExpressions) {
         appendRecordFieldProjection(field.expression, context);
         appendOptionalMemberProjection(field.expression, context);
@@ -6593,6 +6708,7 @@ export const compileModuleScalarRuntime = ({
       }
     }
     for (const recordValue of moduleSemanticAnalysis.rootRecordValuesByStatementId.values()) {
+      appendNestedRecordFieldProjections(recordValue,null);
       for (const field of recordValue.fieldExpressions) {
         appendRecordFieldProjection(field.expression, null);
         appendOptionalMemberProjection(field.expression, null);
@@ -7178,6 +7294,50 @@ export const compileModuleScalarRuntime = ({
     const loweredIndex=lowerOccurrenceIndex(target.index,target.indexPath,target.targetSourceOrder);
     return loweredIndex ? {loweredIndex} : undefined;
   }
+  const propertyCollectionViews=new Map<string,RuntimeGeometryCollectionNode>();
+  const indexedGeometrySelectionForContext=(source:GeometryInputTargetSource, context:InstanceContext|null,
+    geometryType:ModuleGeometryInterfaceType,projectionPointKey?:string):Extract<ScalarExpressionResolvedGeometryTarget,{kind:"geometryCollectionIndex"}>|undefined=>{
+    const target=source.target;
+    const sourceOrder=target.targetSourceOrder;
+    const index=lowerExpression(target.index,
+      candidate=>context?resolvedBindingForContext(candidate,context):rootBindingForTarget(candidate,sourceOrder),
+      bindingsById,
+      candidate=>context?resolvedGeometryPropertyForContext(candidate,context):rootGeometryPropertyFor(candidate),
+      candidate=>context?collectionLengthForTargetContext(candidate,context):rootCollectionLengthFor(candidate),
+      candidate=>context?resolvedGeometryBuiltinForContext(candidate,context):resolvedGeometryBuiltinForRoot(candidate),
+      valueId=>collectionValueIdFor(valueId,context),
+      order=>order>=0?executionPositionForValue(context?.path??[],order):order,
+      candidate=>recordParameterCollectionForTargetContext(candidate,context)
+    ).expression;
+    if(index.type?.kind!=="number")return undefined;
+    const scopedValueId=collectionValueIdFor(target.collectionValueId,context);
+    let collectionValueId=scopedValueId;
+    if (projectionPointKey) {
+      if (!scopedValueId.startsWith("record-field-collection:") ||
+          projectionPointKey !== "start" && projectionPointKey !== "end" && projectionPointKey !== "center") return undefined;
+      const identity=recordFieldCollectionIdentityFor(JSON.parse(scopedValueId.slice("record-field-collection:".length)));
+      if (!identity || identity.pointKey) return undefined;
+      collectionValueId=recordFieldCollectionValueIdFor(identity.collectionValueId,identity.fieldPath.at(-1)!,identity.fieldPath,projectionPointKey);
+    }
+    // The collection leaf must carry resolved members, never another
+    // unresolved index. Do not filter members and change the ordinal.
+    const node: RuntimeGeometryCollectionNode | undefined = source.value ??
+      (source.members.every((member): member is Exclude<GeometryAlias, {kind:"collectionIndex"}> =>
+        member.kind !== "collectionIndex") ? {kind:"leaf", aliases:source.members} : undefined);
+    if (!node) return undefined;
+    const previous=propertyCollectionViews.get(collectionValueId);
+    if(previous&&JSON.stringify(previous)!==JSON.stringify(node))return undefined;
+    propertyCollectionViews.set(collectionValueId,node);
+    const order=sourceOrder>=0?executionPositionForValue(context?.path??[],sourceOrder):sourceOrder;
+    return {kind:"geometryCollectionIndex",
+      statementId:collectionValueId,statementIndex:order,geometryType,
+      collectionValueId,collectionLength:target.collectionLength,targetSourceOrder:order,index,
+      ...(target.stagePath?{stagePath:target.stagePath}:{})};
+  };
+  const indexedPropertyForContext=(lowered:Extract<ModuleGeometryPropertyRuntimeTarget,{kind:"collectionIndex"}>,context:InstanceContext|null):ModuleGeometryPropertyRuntimeTarget|undefined=>{
+    const selection=indexedGeometrySelectionForContext(lowered.source,context,lowered.source.target.elementInterfaceType==="point"?"point":"path");
+    return selection?{...lowered,targetSourceOrder:selection.targetSourceOrder,selection}:undefined;
+  };
   const resolvedGeometryPropertyForContext = (
     target: ModuleGeometryPropertySourceTarget,
     context: InstanceContext,
@@ -7198,6 +7358,7 @@ export const compileModuleScalarRuntime = ({
       const lowered = moduleGeometryRuntime.resolvePropertyTarget(target, context.path, new Map(elements.map((element) => [element.id, element])));
       if (!lowered) return undefined;
       if (lowered.kind === "expression") return lowered;
+      if(lowered.kind==="collectionIndex")return indexedPropertyForContext(lowered,context);
       if (lowered.kind === "value") {
         const recordSourceOrder = target.kind === "recordField"
           ? recordFieldSourceOrderForContext(target, context.path)
@@ -7503,6 +7664,7 @@ export const compileModuleScalarRuntime = ({
       if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, moduleGeometryEndpointOwnerFor(occurrence, context));
       return undefined;
     }
+    if (lowered.kind === "collectionIndex") return indexedGeometrySelectionForContext(lowered.source,context,occurrence.endpointKey ? "path" : occurrence.expectedGeometryType,lowered.projectionPointKey);
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -7584,6 +7746,7 @@ export const compileModuleScalarRuntime = ({
       if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
       return undefined;
     }
+    if (lowered.kind === "collectionIndex") return indexedGeometrySelectionForContext(lowered.source,null,occurrence.endpointKey ? "path" : occurrence.expectedGeometryType,lowered.projectionPointKey);
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -7696,6 +7859,7 @@ export const compileModuleScalarRuntime = ({
     return foreign ? foreign() : documentScalarSourceName?.(bindingId);
   });
   const moduleInitializers = new Map<BindingId, TypedScalarExpression>();
+  const selectedRecordFieldProjections = new Map<string, Extract<ScalarProgramCollection, { kind: "recordField" }>>();
   const moduleCarryNextExpressions = new Map<BindingId, TypedScalarExpression>();
   const moduleReferences: InitializerReference[] = [];
   const rootSuppliedScalarInitializers: {
@@ -7752,7 +7916,7 @@ export const compileModuleScalarRuntime = ({
         if (bindingId) lowerForContext(value.expression, context, bindingId);
       } else if (value?.kind === "record" && value.expression?.kind === "constructor") {
         lowerRecordConstructorFields(value.expression.constructor.fields, fieldPath, bindingForPath, context);
-      } else if (value?.kind === "record" && (value.expression?.kind === "reference" || value.expression?.kind === "none")) {
+      } else if (value?.kind === "record" && (value.expression?.kind === "reference" || value.expression?.kind === "collectionIndex" || value.expression?.kind === "none")) {
         const type = dslRequiredValueTypeOf(field.expectedType);
         const analysis = sourceNamespaceForContext(context)?.recordSemanticAnalysis;
         const definition = type?.kind === "record" ? analysis?.definitionsByStatementId.get(type.identity ?? "") : null;
@@ -7820,7 +7984,27 @@ export const compileModuleScalarRuntime = ({
         for (const field of recordValue.fieldExpressions) {
           const fieldPath = field.fieldPath ?? [field.field];
           const info = context.recordValueFieldBindingsByPath.get(recordValue.value.statementId)?.get(recordFieldPathKey(fieldPath));
-          if (info?.id && field.expression) lowerForContext(field.expression, context, info.id);
+          if (info?.id && field.expression) {
+            lowerForContext(field.expression, context, info.id);
+          } else if (info?.id && (recordValue.valueExpression.kind === "if" || recordValue.valueExpression.kind === "match")) {
+            const analysis = sourceNamespaceForContext(context)?.recordSemanticAnalysis;
+            const definition = analysis?.definitionsByStatementId.get(recordValue.value.typeIdentity ?? "");
+            const leaf = definition && scalarFieldPathsFor(definition, [], analysis).find(row => recordFieldPathKey(row.path) === recordFieldPathKey(fieldPath));
+            if (!leaf || !computedDefinitionForField(analysis, leaf.field)) continue;
+            // Computed constructor fields do not have an authored argument
+            // expression. Their initializer is the field of the existing
+            // selected lazy Record producer, not a second template execution.
+            const sourceValueId = recordValueCollectionIdFor(context.path, recordValue.value.statementId);
+            const valueId = recordFieldCollectionValueIdFor(sourceValueId, leaf.field, fieldPath);
+            const type = leaf.type;
+            selectedRecordFieldProjections.set(valueId, { valueId, kind: "recordField", sourceValueId,
+              field: { ...leaf.field, type, ...(fieldPath.length > 1 ? { fieldPath } : {}) },
+              sourceOrder: Math.max(0, Math.floor(executionPositionForValue(context.path, recordValue.value.statementIndex))) });
+            const span = recordValue.valueExpression.span;
+            moduleInitializers.set(info.id, { kind: "collectionIndex", span, nameSpan: span, name: recordValue.value.name,
+              collectionValueId: valueId, collectionLength: 1, targetSourceOrder: -1,
+              index: { kind: "numberLiteral", span, value: 0, type: { kind: "number" } }, type });
+          }
         }
       }
     }
@@ -8184,6 +8368,7 @@ export const compileModuleScalarRuntime = ({
       new Map(elements.map((element) => [element.id, element]))
     );
     if (!lowered || lowered.kind === "expression") return lowered;
+    if(lowered.kind==="collectionIndex")return indexedPropertyForContext(lowered,null);
     if (lowered.kind === "value") {
       const recordSourceOrder = target.kind === "recordField"
         ? recordFieldSourceOrderForContext(target, [])
@@ -8301,6 +8486,10 @@ export const compileModuleScalarRuntime = ({
                 : undefined;
               const fieldPath = target.fieldPath ?? [target.field];
               const pathKey = recordFieldPathKey(fieldPath);
+              const leafIdentity = fieldPath.at(-1);
+              if (leafIdentity?.recordStatementId !== target.field.recordStatementId || leafIdentity.fieldIndex !== target.field.fieldIndex) return undefined;
+              const pathBinding = rootRecordPlan?.fieldBindingIdsByAccessPathByValueStatementId.get(record.statementId)?.get(pathKey);
+              if (pathBinding) return pathBinding;
               // A nested leaf's ordinal is local to its own Record. Resolve
               // the full nominal access path before asking the existing
               // catalog for the frame-local alias binding.
@@ -8509,6 +8698,16 @@ export const compileModuleScalarRuntime = ({
   }
 
   const moduleCollectionValues = buildModuleCollectionValues();
+  const existingCollectionIds = new Set(moduleCollectionValues.map(value => value.valueId));
+  const appendFieldProjection = (projection: Extract<ScalarProgramCollection, { kind: "recordField" }>) => {
+    if (existingCollectionIds.has(projection.valueId)) return;
+    existingCollectionIds.add(projection.valueId);
+    moduleCollectionValues.push(projection);
+  };
+  for (const projection of selectedRecordFieldProjections.values()) appendFieldProjection(projection);
+  for (const value of moduleCollectionValues) if (value.kind === "recordMap") {
+    for (const projection of recordMapGuardFieldProjections(value)) appendFieldProjection(projection);
+  }
 
   const lazyGeometryValuePrograms = new Map<string, GeometryValueProgramNode>();
   const authoredMapSourceIds=new Map<string,string>();
@@ -8869,7 +9068,7 @@ export const compileModuleScalarRuntime = ({
     return undefined;
   };
 
-  for (const slot of documentRecordDefaultAnalysis?.deferredRecordDefaultProjections ?? []) {
+  for (const slot of documentRecordDefaultAnalysis?.deferredRecordFieldProjections ?? []) {
     const source = moduleSemanticAnalysis.rootRecordValuesByStatementId.get(slot.recordValueStatementId)?.valueExpression;
     const identity = slot.fieldPath.at(-1);
     const semantic = source && identity ? moduleRecordFieldExpressionFor(source, {
@@ -8878,9 +9077,9 @@ export const compileModuleScalarRuntime = ({
     if (!semantic) {
       unresolvedForeignRecordDefaults.add(slot.bindingId);
       recordDefaultDiagnostics.push({
-        severity: "error", code: "record-default-definition-unavailable",
+        severity: "error", code: slot.selectedOperand?"record-field-projection-unavailable":"record-default-definition-unavailable",
         line: statements[slot.statementIndex]?.line ?? 1, column: 1,
-        message: "record field default を含む値のフィールドを取得できません。"
+        message: slot.selectedOperand?"選択したRecordのフィールドを取得できません。":"record field default を含む値のフィールドを取得できません。"
       });
       continue;
     }
@@ -9198,6 +9397,10 @@ export const compileModuleScalarRuntime = ({
       }
       return undefined;
     }
+    if (lowered.kind === "collectionIndex") {
+      const selected = geometryValueProgramTargetForInput({...lowered.source,currentPath:path}, context, executionPosition, "point", captures);
+      return selected ? {kind:"target",target:selected} : undefined;
+    }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -9296,6 +9499,10 @@ export const compileModuleScalarRuntime = ({
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(target, path, declaredInterfaceType);
     if (!lowered) return undefined;
+    if (lowered.kind === "collectionIndex") {
+      const selected = geometryValueProgramTargetForInput({...lowered.source,currentPath:path}, context, executionPosition, declaredInterfaceType, captures);
+      return selected ? {kind:"target",target:selected} : undefined;
+    }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -9544,6 +9751,11 @@ export const compileModuleScalarRuntime = ({
         }
       }
     }
+    const hasWholeRecordCoalesce = (expression: ModuleRecordValueExpressionSemantic | null): boolean => !!expression &&
+      (expression.kind === "coalesce" ||
+        (expression.kind === "if" && (hasWholeRecordCoalesce(expression.thenBranch) || hasWholeRecordCoalesce(expression.elseBranch))) ||
+        (expression.kind === "match" && expression.arms.some(arm => hasWholeRecordCoalesce(arm.expression))));
+    const needsRecordControl = hasWholeRecordCoalesce(selectedExpression);
     for (const { field, path: fieldPath, valueType } of recordFieldPathsFor(recordDefinition, recordAnalysis)) {
       // An optional record field uses the same canonical occurrence/program
       // as an ordinary geometry field. Keep an explicit none producer instead
@@ -9551,8 +9763,8 @@ export const compileModuleScalarRuntime = ({
       const requiredType = dslRequiredValueTypeOf(valueType);
       if (!isDslGeometryValueType(requiredType)) continue;
       const fieldValue = recordFieldValueExpressionAt(selectedExpression, fieldPath, requiredType.kind);
-      if (fieldValue?.kind !== "geometry" || !fieldValue.expression ||
-          (fieldValue.expression.kind === "reference" && !isDslOptionalValueType(valueType))) continue;
+      if (!needsRecordControl && (fieldValue?.kind !== "geometry" || !fieldValue.expression ||
+          (fieldValue.expression.kind === "reference" && !isDslOptionalValueType(valueType)))) continue;
       const occurrence = geometryValueOccurrenceForRecordField(selectedTarget, fieldPath, path);
       const virtualValue: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic = {
         statementId: occurrence.sourceStatementId,
@@ -9564,11 +9776,52 @@ export const compileModuleScalarRuntime = ({
         exported: false,
         initializer: null,
         construction: null,
-        valueExpression: fieldValue.expression,
+        valueExpression: fieldValue?.kind === "geometry" ? fieldValue.expression : null,
         backingTarget: null
       };
       const executionPosition = runtimeEventPositionForValue(executionPath ?? path, statementIndex);
-      const construction = lowerGeometryValueExpression(virtualValue, fieldValue.expression, context, executionPosition);
+      const project = (expression: ModuleRecordValueExpressionSemantic, recordId: string, captures: ReadonlyMap<BindingId, BindingId> = new Map()): GeometryValueProgramNode | undefined => {
+        // Do not invent a separate value-selection path for nested control.
+        // The already-lowered Record collection is the authority for branch
+        // identity and presence, including the outer if or match.
+        const control = hasWholeRecordCoalesce(expression)
+          ? moduleCollectionValues.find(value => value.valueId === recordId)
+          : undefined;
+        if (expression.kind === "coalesce") {
+          if (control?.kind !== "coalesce" || !expression.left || !expression.right) return undefined;
+          const leftId = control.leftValueId;
+          const left = project(expression.left, leftId, captures);
+          const right = project(expression.right, control.rightValueId, captures);
+          if (!left || !right) return undefined;
+          const scrutinee = recordCollectionPresenceExpression(leftId, expression.span);
+          return { kind: "match", scrutinee, arms: [
+            { label: "some", expression: left },
+            { label: "none", expression: right }
+          ] };
+        }
+        if (control?.kind === "if" && expression.kind === "if") {
+          const thenBranch = expression.thenBranch ? project(expression.thenBranch, control.thenValueId, captures) : { kind: "none" as const };
+          const elseBranch = expression.elseBranch ? project(expression.elseBranch, control.elseValueId, captures) : { kind: "none" as const };
+          return thenBranch && elseBranch ? { kind: "if", condition: control.condition, thenBranch, elseBranch } : undefined;
+        }
+        if (control?.kind === "match" && expression.kind === "match") {
+          const arms = expression.arms.flatMap(arm => {
+            const selected = control.arms.find(candidate => candidate.label === arm.label);
+            const binder = arm.label === "some" && arm.binder
+              ? optionalMatchBinderId(expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
+              : undefined;
+            const armCaptures = binder && selected?.binderId ? new Map([...captures, [binder, selected.binderId]]) : captures;
+            const projection = arm.expression && selected ? project(arm.expression, selected.valueId, armCaptures) : undefined;
+            return projection ? [{ label: arm.label, ...(selected?.binderId ? { binderId: selected.binderId } : {}), expression: projection }] : [];
+          });
+          return arms.length === expression.arms.length ? { kind: "match", scrutinee: control.scrutinee, arms } : undefined;
+        }
+        const field = recordFieldValueExpressionAt(expression, fieldPath, requiredType.kind);
+        return field?.kind === "geometry" && field.expression
+          ? lowerGeometryValueExpression(virtualValue, field.expression, context, executionPosition, captures)
+          : undefined;
+      };
+      const construction = project(selectedExpression, recordValueCollectionIdFor(path, statementId));
       if (!construction) continue;
       if (geometryValueProgramEntries.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(occurrence))) continue;
       if (lazy) lazyGeometryValuePrograms.set(geometryValueOccurrenceKey(occurrence), construction);
@@ -10128,6 +10381,10 @@ export const compileModuleScalarRuntime = ({
   const geometryValueProgram: GeometryValueProgram = geometryValueProgramEntries;
 
   const geometryCollectionNodesByValueId = new Map<string, GeometryInputCollectionNode>();
+  for(const [valueId,source] of propertyCollectionViews){
+    const node=lowerCollectionNode(source);
+    if(node)geometryCollectionNodesByValueId.set(valueId,node);
+  }
   const registerGeometryCollectionNode = (
     valueId: string,
     currentPath: readonly string[],
@@ -10309,15 +10566,34 @@ export const compileModuleScalarRuntime = ({
     }
     return value;
   });
+  // Root scalar collection compilation can publish a nominal roster before
+  // the shared Record runtime has resolved nested fields. The latter owns
+  // that complete member shape. Retain ordinary scalar collections, but
+  // replace a partial nominal roster only when the exact ordinal identities
+  // and every already-published field agree.
+  const canonicalNominalCollections = new Map(moduleCollectionValues.map(value=>[value.valueId,value] as const));
+  const completeDocumentCollectionValues=documentCollectionValues.map(value=>{
+    const canonical=canonicalNominalCollections.get(value.valueId);
+    if(value.kind!=="literal"||canonical?.kind!=="literal"||
+        value.members.length!==canonical.members.length) return value;
+    const sameNominalMembers=value.members.every((member,index)=>{
+      const complete=canonical.members[index];
+      return member.kind==="record"&&complete?.kind==="record"&&member.typeIdentity===complete.typeIdentity&&
+        member.fields.every(field=>complete.fields.some(candidate=>candidate.bindingId===field.bindingId&&
+          recordFieldPathKey(candidate.fieldPath??[candidate])===recordFieldPathKey(field.fieldPath??[field])&&
+          scalarExpressionTypesEqual(candidate.type,field.type)));
+    });
+    return sameNominalMembers?canonical:value;
+  });
   const scalarProgram = lowerScalarProgram({
     bindingAnalysis: combinedAnalysis,
     typedInitializerByBindingId: initializers,
     positionMap: documentBindingAnalysis?.catalog ? { sourceOrderByElementIndex: [] } : { sourceOrderByElementIndex: [] },
     sourceOrderByBindingId,
     collectionValues: [
-      ...documentCollectionValues,
+      ...completeDocumentCollectionValues,
       ...moduleCollectionValues.filter((value) =>
-        !documentCollectionValues.some((documentValue) => documentValue.valueId === value.valueId)
+        !completeDocumentCollectionValues.some((documentValue) => documentValue.valueId === value.valueId)
       ),
       ...foreignCollectionValues
     ].map(value=>value.kind==="alias"&&geometryMapProjectionIds.has(value.valueId)?{...value,geometryMapCardinality:true as const}:value)

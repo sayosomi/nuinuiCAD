@@ -58,7 +58,11 @@ describe.each(["TS","Rust"] as const)("#1947 %s single carry actual phase",engin
           evaluateElementsReferencePayload(elements,{...options,localLoopInspectionSelector:selector}));
         const {localLoopInspectionResult,...unchanged}=selected;
         expect(unchanged).toEqual(normal);
-        if(cell.values===null)expect(localLoopInspectionResult).toBeUndefined();
+        if(cell.values===null){
+          if(phase==="seed"&&cell.name==="multiple")expect(localLoopInspectionResult).toMatchObject({status:"complete",failed:false,unreached:false,rows:[],
+            seedInvocation:{terminal:"completed",iterationCount:2,value:{kind:"number",value:12}}});
+          else expect(localLoopInspectionResult).toBeUndefined();
+        }
         else{
           const expected=cell.values[i];
           expect(parseLocalLoopInspectionResult(localLoopInspectionResult)).toEqual(localLoopInspectionResult);
@@ -147,4 +151,81 @@ describe.each(["TS","Rust"] as const)("#1947 %s single carry actual phase",engin
       expect(parseLocalLoopInspectionResult({...result,status:"truncated"})).toBeUndefined();
     }finally{await rust?.dispose();}
   });
+});
+
+describe.each(["TS","Rust"] as const)("#1947 %s seed invocation only",engine=>{
+  it.each([
+    {name:"range",source:"range(min:4,max:8,step:2)",prefix:[],count:3,expected:13,final:34},
+    {name:"multi direct numbers",source:"Items",prefix:["const Items:number[]=[7,23,71]"],count:3,expected:13,final:34},
+    {name:"empty direct numbers",source:"Items",prefix:["const Items:number[]=[]"],count:0,expected:13,final:13},
+    {name:"singleton numbers excluded",source:"Items",prefix:["const Items:number[]=[7]"],count:1,expected:null,final:20},
+    {name:"empty poison seed",source:"Items",prefix:["const Items:number[]=[]"],seed:"8/0",count:0,expected:null,final:null},
+    {name:"poison next independent",source:"range(min:4,max:8,step:2)",prefix:[],next:"total/0",count:3,expected:13,final:null},
+    {name:"poison seed subsequent recovery",source:"range(min:4,max:8,step:2)",prefix:[],seed:"8/0",next:"7+5",count:3,expected:null,final:12},
+    {name:"invalid descending",source:"range(min:8,max:4,step:2)",prefix:[],count:null,expected:null,final:null},
+    {name:"invalid zero step",source:"range(min:4,max:8,step:0)",prefix:[],count:null,expected:null,final:null},
+    {name:"poison member",source:"Items",prefix:["const Bad:number=1/0","const Items:number[]=[7,Bad,71]"],count:null,expected:null,final:null}
+  ])("$name",async cell=>{
+    const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:null;
+    if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable native binary");
+    const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+    try{
+      const header=1+cell.prefix.length,seed=cell.seed??"8+5",next=cell.next??"total+7";
+      const lines=["nui 1",...cell.prefix,`for i in ${cell.source} carry total:number=${seed} {`,
+        "const Local:number=total*3",`next total=${next}`,"point Mark=coordinate(x:total,y:Local)","}","point Out=coordinate(x:total,y:0)"];
+      const {doc,elements,options,prepared}=compile(lines);
+      const normal=await(rust?rust.evaluateInput(prepared.input):evaluateElementsReferencePayload(elements,options));
+      expect(normal).not.toHaveProperty("localLoopInspectionResult");
+      if(cell.final!==null)expect(normal.computedGeometry.find(row=>row.kind==="point"&&row.name==="Out")).toMatchObject({x:cell.final,y:0});
+      const query=queryDslLocalRangeInspectionSite(doc,{line:header,character:lines[header]!.lastIndexOf(seed.includes("/")?"/":"+")})!;
+      expect(query?.carryPhase?.kind).toBe("seed");
+      const selector=localLoopInspectionSelectorFor(query);
+      if(cell.prefix.length)expect(selector.collection?.valueType).toBe("number");
+      expect(parseLocalLoopInspectionSelector(selector)).toEqual(selector);
+      const evaluate=async(address:LocalLoopInspectionSelector,limit?:number)=>rust
+        ? rust.evaluateInput({...prepared.input,evaluationLimitIndex:limit,inspectionSelector:{mode:"localRange",selector:address}})
+        : evaluateElementsReferencePayload(elements,{...options,evaluationLimitIndex:limit,localLoopInspectionSelector:address});
+      const {localLoopInspectionResult:result,...unchanged}=await evaluate(selector);
+      expect(unchanged).toEqual(normal);
+      if(cell.expected!==null){
+        expect(result).toMatchObject({selector,status:"complete",failed:false,unreached:false,nodeCount:1,rows:[],
+          seedInvocation:{terminal:"completed",iterationCount:cell.count,value:{kind:"number",value:cell.expected}}});
+        expect(parseLocalLoopInspectionResult(result)).toEqual(result);
+        for(const bad of [
+          {...result,failed:true},{...result,status:"truncated"},{...result,nodeCount:0},
+          {...result,seedInvocation:{...result!.seedInvocation,iterationCount:1}},
+          {...result,seedInvocation:{...result!.seedInvocation,terminal:"committed"}},
+          {...result,seedInvocation:{...result!.seedInvocation,ordinal:0}},
+          {...result,seedInvocation:{...result!.seedInvocation,value:{kind:"number",value:Infinity}}},
+          {...result,rows:[{route:"ordered",terminal:"committed",ordinal:0,binder:0,nodes:2,value:{kind:"number",value:13}}]}
+        ])expect(parseLocalLoopInspectionResult(bad)).toBeUndefined();
+      }else expect(result?.seedInvocation).toBeUndefined();
+      for(const [line,op] of [[header+1,"*"],[header+2,next.includes("/")?"/":"+"]] as const){
+        const local=queryDslLocalRangeInspectionSite(doc,{line,character:lines[line]!.indexOf(op)});
+        if(cell.prefix.length)expect(local).toBeNull();
+        else if(local){const output=await evaluate(localLoopInspectionSelectorFor(local));expect(output.localLoopInspectionResult).toBeUndefined();}
+      }
+      for(const bad of [
+        {...selector,carryPhase:{...selector.carryPhase!,carryBindingId:"wrong"}},
+        {...selector,selected:{...selector.selected,sourceOrder:9999}},
+        ...(selector.collection?[{...selector,collection:{...selector.collection,valueId:"wrong"}}]:[])
+      ] as LocalLoopInspectionSelector[]){
+        const output=await evaluate(bad);expect(output.localLoopInspectionResult?.seedInvocation).toBeUndefined();
+      }
+      expect((await evaluate(selector,0)).localLoopInspectionResult?.seedInvocation).toBeUndefined();
+    }finally{await rust?.dispose();}
+  });
+});
+
+it("#1947 source keeps alias/other typed collection and multiple carry outside the seed-only slice",()=>{
+  for(const [prefix,source,carries]of [
+    [["const Items:number[]=[7,23,71]","const Alias:number[]=Items"],"Alias","total:number=8+5"],
+    [["const Items:boolean[]=[true,false]"],"Items","total:number=8+5"],
+    [[],"range(min:0,max:2,step:1)","total:number=8+5 carry other:number=1+2"]
+  ] as const){
+    const header=1+prefix.length,lines=["nui 1",...prefix,`for i in ${source} carry ${carries} {`,
+      "next total=total+7",...(carries.includes("other")?["next other=other+1"]:[]),"}","point Out=coordinate(x:total,y:0)"];
+    const {doc}=compile(lines);
+    expect(queryDslLocalRangeInspectionSite(doc,{line:header,character:lines[header]!.indexOf("+")})).toBeNull();
+  }
 });

@@ -31,7 +31,7 @@ import type {
   TypedScalarExpression
 } from "./typedExpressionAst";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramRecordField } from "./scalarProgram";
-import { isDirectIndexedRecordReadId } from "./recordScalarLowering";
+import { isDirectIndexedRecordReadId, recordFieldCollectionValueIdFor } from "./recordScalarLowering";
 import { collidingChildRootStage, type TransformationOperation, type TransformationRecipe, type TransformationTargetSelector } from "../dsl/transformationRecipes";
 import { moduleOwnerIdFor } from "../dsl/moduleMaterialization";
 import type { ModuleMaterialization } from "../dsl/moduleMaterialization";
@@ -420,7 +420,7 @@ const scopeActivationToSource = (
     }
   : undefined;
 
-type CollectionExpressionProjection = (expression: TypedScalarExpression, activation?: TypedDependencyActivation) => void;
+type CollectionExpressionProjection = (expression: TypedScalarExpression, activation?: TypedDependencyActivation, carrier?: "record-map") => void;
 type ScalarCollectionRead = {valueId:string;index?:TypedScalarExpression;field?:ScalarProgramRecordField};
 type CollectionReadProjection=(read:ScalarCollectionRead,activation?:TypedDependencyActivation)=>void;
 
@@ -456,6 +456,11 @@ const referencesInSelectedCollections = (
   rootCollectionRead?:ScalarCollectionRead,retainedLogical=false
 ): readonly TypedDependencyReferenceNode[] => {
   const result: TypedDependencyReferenceNode[] = [];
+  // A Record map binder is a read of the corresponding source field, not
+  // an independent scalar binding in the caller's graph.
+  const recordMapFieldReads = new Map<BindingId, {
+    sourceValueId: string; index: TypedScalarExpression; field: ScalarProgramRecordField; seen: ReadonlySet<string>;
+  }>();
   const visit = (
     node: TypedScalarExpression,
     lazy = false,
@@ -463,7 +468,10 @@ const referencesInSelectedCollections = (
     localBindingIds: ReadonlySet<BindingId> = new Set()
   ): void => {
     if (node.kind === "reference") {
-      if (node.bindingId === null || !localBindingIds.has(node.bindingId)) {
+      const projected = node.bindingId ? recordMapFieldReads.get(node.bindingId) : undefined;
+      if (projected) {
+        visitCollection(projected.sourceValueId, projected.index, lazy, activation, localBindingIds, projected.seen, projected.field);
+      } else if (node.bindingId === null || !localBindingIds.has(node.bindingId)) {
         result.push({ ...node, ...((lazy || activation?.guards.length) ? { lazy: true } : {}), ...(activation ? { activation } : {}) });
       }
     }
@@ -585,11 +593,12 @@ const referencesInSelectedCollections = (
     }
     else if (value.kind === "recordField") follow(value.sourceValueId, activation, { ...value.field, bindingId: "" });
     else if (value.kind === "if") {
-      projectCollectionExpression?.(value.condition, activation);
+      projectCollectionExpression?.(value.condition, activation, field ? "record-map" : undefined);
       visit(value.condition, lazy, activation, locals);
       follow(value.thenValueId, guard("then", value.condition));
       follow(value.elseValueId, guard("else", value.condition));
     } else if (value.kind === "match") {
+      if (field) projectCollectionExpression?.(value.scrutinee, activation, "record-map");
       visit(value.scrutinee, lazy, activation, locals);
       for (const arm of value.arms) {
         const armLocals = arm.binderId ? new Set([...locals, arm.binderId]) : locals;
@@ -621,6 +630,37 @@ const referencesInSelectedCollections = (
         projectCollectionExpression?.(body, activation);
       }
       visit(body, lazy, activation, locals);
+    } else if (value.kind === "recordMap" && index && field) {
+      const selected = value.fields.find(candidate => candidate.recordStatementId === field.recordStatementId &&
+        candidate.fieldIndex === field.fieldIndex &&
+        JSON.stringify(candidate.fieldPath) === JSON.stringify(field.fieldPath));
+      if (!selected) return;
+      const previous = new Map(value.binderFields.map(binder => [binder.bindingId, recordMapFieldReads.get(binder.bindingId)]));
+      const fieldLocals = new Set([...locals, ...value.binderFields.map(binder => binder.bindingId)]);
+      for (const binder of value.binderFields) recordMapFieldReads.set(binder.bindingId,
+        { sourceValueId: value.sourceValueId, index, field: binder, seen: nextSeen });
+      try {
+        // Local Record fields appearing in an activation controller must
+        // refer to the same selected source occurrence when that controller
+        // runs outside the map frame. The compiler publishes only the
+        // projections needed by such guards.
+        let body = selected.body;
+        for (const binder of value.binderFields) {
+          const projectionId = recordFieldCollectionValueIdFor(value.sourceValueId, binder, binder.fieldPath);
+          if (collections.get(projectionId)?.kind !== "recordField") continue;
+          body = replaceScalarBindingReference(body, binder.bindingId, {
+            kind: "collectionIndex", span: index.span, nameSpan: index.span, name: projectionId,
+            collectionValueId: projectionId, collectionLength: null, targetSourceOrder: -1, index, type: binder.type
+          });
+        }
+        projectCollectionExpression?.(body, activation, "record-map");
+        visit(body, lazy, activation, fieldLocals);
+      } finally {
+        for (const [id, reader] of previous) {
+          if (reader) recordMapFieldReads.set(id, reader);
+          else recordMapFieldReads.delete(id);
+        }
+      }
     } else if (value.kind === "literal" && index) {
       value.members.forEach((member, ordinal) => {
         if (index.kind === "numberLiteral" && index.value !== ordinal) return;
@@ -771,6 +811,9 @@ export const geometryPropertiesIn = (
     });
   };
   visit(expression);
+  if (options?.collections && !options.authoredOnly) referencesInSelectedCollections(expression, options.collections, false, (member, activation, carrier) => {
+    if (carrier === "record-map") visit(member, Boolean(activation?.guards.length), activation);
+  });
   return result;
 };
 
@@ -1258,7 +1301,7 @@ type GeometryReferenceRead = {
 
 // Keep the resolved operand identity and the selected scalar-expression path
 // together. Geometry prerequisites obey the same lazy activation as scalar reads.
-const geometryReferenceReadsIn = (expression: TypedScalarExpression,retainedLogical=false,
+const geometryReferenceReadsIn = (expression: TypedScalarExpression, retainedLogical=false, collections?: ReadonlyMap<string, ScalarProgramCollection>,
   loopMemberRead?:(node:Extract<TypedScalarExpression,{kind:"loopMember"}>|Extract<ScalarExpressionResolvedGeometryTarget,{kind:"loopMemberGeometry"}>,guards:readonly TypedDependencyActivationGuard[])=>void
 ): GeometryReferenceRead[] => {
   const result: GeometryReferenceRead[] = [];
@@ -1327,8 +1370,37 @@ const geometryReferenceReadsIn = (expression: TypedScalarExpression,retainedLogi
     }
   };
   visit(expression);
+  if (collections) referencesInSelectedCollections(expression, collections, false, (member, activation, carrier) => {
+    if (carrier === "record-map") visit(member, activation?.guards ?? []);
+  });
   return result;
 };
+
+/** Materialize only the canonical field reads that a Record-map activation
+ * controller needs outside its local binder frame. Field bodies remain lazy
+ * and ordinary member reads continue through the same map binder. */
+export const recordMapGuardFieldProjections = (
+  map: Extract<ScalarProgramCollection, {kind:"recordMap"}>
+): readonly Extract<ScalarProgramCollection, {kind:"recordField"}>[] => {
+  if (!map.binderFields.length) return [];
+  const guardBindings = new Set<BindingId>();
+  const record = (guards: readonly TypedDependencyActivationGuard[] = []) => {
+    for (const guard of guards) if (guard.controllerExpression) {
+      for (const reference of referencesIn(guard.controllerExpression)) if (reference.bindingId) guardBindings.add(reference.bindingId);
+    }
+  };
+  for (const field of map.fields) {
+    for (const reference of referencesIn(field.body)) record(reference.activation?.guards);
+    for (const reference of geometryPropertiesIn(field.body)) record(reference.activation?.guards);
+    for (const reference of geometryReferenceReadsIn(field.body)) record(reference.guards);
+  }
+  return map.binderFields.filter(binder => guardBindings.has(binder.bindingId)).map(binder => ({
+    kind: "recordField", valueId: recordFieldCollectionValueIdFor(map.sourceValueId, binder, binder.fieldPath),
+    sourceValueId: map.sourceValueId, field: { recordStatementId: binder.recordStatementId, fieldIndex: binder.fieldIndex,
+      type: binder.type, ...(binder.fieldPath ? { fieldPath: binder.fieldPath } : {}) }, sourceOrder: map.sourceOrder
+  }));
+};
+
 
 /** Root recipe plans currently schedule concrete, eager geometry stages. A
  * guarded or non-drawable measurement cannot use that binding path. */
@@ -1801,7 +1873,7 @@ export const buildTypedDependencyGraph = ({
     const result:LogicalProjection={
       bindings:new Map(referencesIn(expression,new Map(),false,true).map(reference=>[scalarReadIdentity(reference),reference.activation??{guards:[]} ])),
       properties:new Map(geometryPropertiesIn(expression,{retainedLogical:true}).map(reference=>[generatedPropertyIdentity(reference),reference.activation??{guards:[]} ])),
-      geometryReads:geometryReferenceReadsIn(expression,true)
+      geometryReads:geometryReferenceReadsIn(expression,true,scalarCollectionsById)
     };
     logicalProjectionCache.set(expression,result);return result;
   };
@@ -2098,10 +2170,10 @@ export const buildTypedDependencyGraph = ({
   const addTypedScalarGeometryDependenciesForElement = (elementId: ElementId, parameterKey: string, expression: TypedScalarExpression | undefined) => {
     if (!expression) return;
     const dependencyIds = typedScalarGeometryDependencyIdsByElementId.get(elementId) ?? new Set<ElementId>();
-    for (const reference of geometryPropertiesIn(expression)) {
+    for (const reference of geometryPropertiesIn(expression, { collections: scalarCollectionsById })) {
       if (reference.elementId) dependencyIds.add(reference.elementId);
     }
-    for (const { target } of geometryReferenceReadsIn(expression)) {
+    for (const { target } of geometryReferenceReadsIn(expression,false,scalarCollectionsById)) {
       if (target?.kind === undefined || target?.kind === "drawable") {
         if (target) dependencyIds.add(target.statementId);
       } else if (target.kind === "forGroupOccurrence") dependencyIds.add(target.templateElementId);
@@ -2365,7 +2437,7 @@ export const buildTypedDependencyGraph = ({
       };
       registerLogicalActivation(edge,key,(typed?logical?.bindings.get(scalarReadIdentity(typed)):undefined)??edge.activation??{guards:[]});add(edge,key);
     }
-    if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression)) {
+    if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression, { collections: scalarCollectionsById })) {
       if (reference.geometryCarryBindingId && reference.elementName) geometryCarryPropertyReads.push({
         elementId, parameterKey: source.parameterKey, start: reference.span.start, end: reference.span.end,
         bindingId: reference.geometryCarryBindingId, elementName: reference.elementName, property: reference.property,
@@ -2584,19 +2656,37 @@ export const buildTypedDependencyGraph = ({
       for (const carry of plan.geometryCollectionCarries ?? []) geometryCollectionOwnerByValueId.set(carry.collectionValueId, endpoint);
     }
   }
+  // Every carry consumer uses the same frame boundary. A direct scalar
+  // controller in a collection is no different from a scalar declaration:
+  // outside the owner it waits for completion, inside it reads the incoming
+  // snapshot without adding an edge back to the running loop.
+  const carryReadEscapesOwner = (
+    from: TypedDependencyEndpoint, owner: TypedDependencyEndpoint, ownerStatementId: string
+  ): boolean => {
+    const fromBindingId=from.kind==="binding"?from.id:from.kind==="version"?from.bindingId:undefined;
+    const localBindingRead=fromBindingId!==undefined&&(bindingVersions?.versionIdsByBindingId.get(fromBindingId)??[]).some(id=>
+      bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control=>control.kind==="forGroup"&&control.ownerStatementId===ownerStatementId));
+    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>
+      geometryValueOccurrenceKey(entry.occurrence)===from.id&&(entry.lazy||entry.frameOwnerIds?.includes(ownerStatementId)));
+    let current=from.kind==="element"?from.id:
+      from.kind==="style-property"||from.kind==="geometry-stage"||from.kind==="transformation-recipe"?from.ownerId:undefined;
+    while(current&&current!==owner.id)current=elementsById.get(current)?.parentGroupId;
+    return !moduleCarryDemandOnly&&!temporalCarryDemand&&!localBindingRead&&!localValueRead&&current!==owner.id;
+  };
+  const addScalarCarryReadiness = (
+    from: TypedDependencyEndpoint, bindingId: BindingId, span: DslSpan | null,
+    guards: readonly TypedDependencyActivationGuard[], lazy: boolean | undefined, namespace?: string
+  ) => {
+    const owner=scalarCarryOwnerByBindingId.get(bindingId);
+    if(!owner||!carryReadEscapesOwner(from,owner.endpoint,owner.ownerStatementId))return;
+    add({kind:"initializer",from,to:owner.endpoint,span,
+      requiredness:guards.length||lazy?"conditional":"required",
+      ...(guards.length?{activation:{guards}}:{})},namespace);
+  };
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
-    const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
-    const versions = (bindingVersions?.versionIdsByBindingId.get(statement.bindingId) ?? [])
-      .flatMap(id => bindingVersions?.versionsById.get(id) ?? []);
-    for (const reference of referencesIn(statement.declaration.initializer, scalarCollectionsById)) {
-      const owner = reference.bindingId ? scalarCarryOwnerByBindingId.get(reference.bindingId) : undefined;
-      if (!owner || versions.some(version => version.control.ownerChain.some(control =>
-        control.kind === "forGroup" && control.ownerStatementId === owner.ownerStatementId))) continue;
-      // Escaped reads require the completed loop; body reads use its incoming
-      // snapshot and must not acquire a dependency back to their own owner.
-      add({ kind: "initializer", from, to: owner.endpoint, span: reference.span,
-        requiredness: reference.lazy ? "conditional" : "required",
-        ...(reference.activation ? { activation: reference.activation } : {}) });
+    const from=bindingEndpoint(bindingAnalysis,statement.bindingId);
+    for(const reference of referencesIn(statement.declaration.initializer,scalarCollectionsById)){
+      if(reference.bindingId)addScalarCarryReadiness(from,reference.bindingId,reference.span,reference.activation?.guards??[],reference.lazy);
     }
   }
   const addGeometryCollectionOwnerDependency = (from: TypedDependencyEndpoint, valueId: string, guards: readonly TypedDependencyActivationGuard[], namespace?: string) => {
@@ -2757,14 +2847,7 @@ export const buildTypedDependencyGraph = ({
     // An escaped collection read cannot run merely because its index is
     // known: the selected runtime carry must have completed. Body-local
     // reads instead observe the incoming frame and must not introduce a cycle.
-    const localBindingRead=from.kind==="binding"&&(bindingVersions?.versionIdsByBindingId.get(from.id)??[]).some(id=>bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control=>control.kind==="forGroup"&&control.ownerStatementId===slot.ownerStatementId));
-    // A lazy geometry value is evaluated on demand in its consumer's frame;
-    // it is not an eager scheduling owner. Pulling its captured carry back
-    // to the completed loop would create a false dependency cycle.
-    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&(entry.lazy||entry.frameOwnerIds?.includes(slot.ownerStatementId)));
-    let current=from.kind==="element"?from.id:from.kind==="style-property"||from.kind==="geometry-stage"?from.ownerId:undefined;
-    while(current&&current!==owner.id)current=elementsById.get(current)?.parentGroupId;
-    const escaped=!moduleCarryDemandOnly&&!temporalCarryDemand&&!localBindingRead&&!localValueRead&&current!==owner.id;
+    const escaped=carryReadEscapesOwner(from,owner,slot.ownerStatementId);
     const addReadiness=()=>{if(escaped)add({kind:"geometry",from,to:owner,span:index?.span??null,requiredness:guards.length?"conditional":"required",...(guards.length?{activation:{guards}}:{})},namespace);};
     const common={kind:"initializer" as const,from,span:index?.span??null,requiredness:guards.length?"conditional" as const:"required" as const,
       ...(guards.length?{activation:{guards}}:{}),moduleCarryDemandOnly:true as const};
@@ -2835,6 +2918,7 @@ export const buildTypedDependencyGraph = ({
       addScalarCollectionRead(from,read,[...guards,...(activation?.guards??[])],occurrenceNamespace))) {
       if (!reference.bindingId || ignoredBindingIds.has(reference.bindingId) || !bindingAnalysis?.catalog.bindingsById.has(reference.bindingId)) continue;
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
+      addScalarCarryReadiness(from,reference.bindingId,reference.span,mergedGuards,reference.lazy,occurrenceNamespace);
       const edge:TypedDependencyEdge={
         kind: bindingEdgeKind,
         from,
@@ -2846,7 +2930,7 @@ export const buildTypedDependencyGraph = ({
       };
       if(orderedDirectAuthority)registerLogicalActivation(edge,occurrenceNamespace,logical?.bindings.get(scalarReadIdentity(reference))??edge.activation??{guards:[]});add(edge,occurrenceNamespace);
     }
-    for (const reference of geometryPropertiesIn(expression)) {
+    for (const reference of geometryPropertiesIn(expression, { collections: scalarCollectionsById })) {
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
       const requiredness = mergedGuards.length || reference.lazy ? "conditional" : "required";
       if (reference.elementId) {
@@ -2894,7 +2978,7 @@ export const buildTypedDependencyGraph = ({
       }
       if (reference.forGroupOccurrenceIndex) addScalarProgramDependencies(from, reference.forGroupOccurrenceIndex, mergedGuards, occurrenceNamespace, ignoredBindingIds);
     }
-    geometryReferenceReadsIn(expression,false,(node,readGuards)=>addLoopMemberDemand(from,node,[...guards,...readGuards],occurrenceNamespace))
+    geometryReferenceReadsIn(expression,false,scalarCollectionsById,(node,readGuards)=>addLoopMemberDemand(from,node,[...guards,...readGuards],occurrenceNamespace))
       .forEach(({target,guards:argumentGuards},index)=>{
       if(target)addResolvedGeometryTargetDependency(from,target,[...guards,...argumentGuards],occurrenceNamespace,ignoredBindingIds,
         orderedDirectAuthority,logical?{guards:logical.geometryReads[index]?.guards??argumentGuards}:undefined);
@@ -3245,7 +3329,7 @@ export const buildTypedDependencyGraph = ({
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     const logical=retainedLogicalSource(from)?logicalProjection(statement.declaration.initializer):undefined;
-    geometryReferenceReadsIn(statement.declaration.initializer,false,(node,guards)=>addLoopMemberDemand(from,node,guards)).forEach(({target,guards},index)=>{
+    geometryReferenceReadsIn(statement.declaration.initializer,false,scalarCollectionsById,(node,guards)=>addLoopMemberDemand(from,node,guards)).forEach(({target,guards},index)=>{
       if(target)addResolvedGeometryTargetDependency(from,target,guards,undefined,new Set(),true,logical?{guards:logical.geometryReads[index]?.guards??guards}:undefined);
     });
   }
@@ -3255,7 +3339,7 @@ export const buildTypedDependencyGraph = ({
     if (!source.typedExpression) continue;
     const from = elementEndpoint(elementsById, elementId, elementStatementIndex.get(elementId) ?? 0);
     const logical=retainedLogicalSource(from)?logicalProjection(source.typedExpression):undefined;
-    geometryReferenceReadsIn(source.typedExpression,false,(node,guards)=>addLoopMemberDemand(from,node,guards,namespace)).forEach(({target,guards},index)=>{
+    geometryReferenceReadsIn(source.typedExpression,false,scalarCollectionsById,(node,guards)=>addLoopMemberDemand(from,node,guards,namespace)).forEach(({target,guards},index)=>{
       if(target)addResolvedGeometryTargetDependency(from,target,guards,namespace,new Set(),true,logical?{guards:logical.geometryReads[index]?.guards??guards}:undefined);
     });
     const owner = elementsById.get(elementId);
