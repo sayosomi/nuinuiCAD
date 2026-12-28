@@ -206,15 +206,24 @@ const indexReaderForProperty = (reference: TypedScalarGeometryPropertyReferenceN
     : evaluate;
 };
 
+/** Request-local observer for the output property's actual generated row.
+ * It cannot select or substitute a row, and normal evaluation has no observer. */
+export type SelectedGeneratedPropertyRead = {
+  rosterRow:(row:import("./evaluationTypes").ForGroupGeneratedRow,ordinal:number|undefined)=>boolean;
+  selected:(row:import("./evaluationTypes").ForGroupGeneratedRow,ordinal:number)=>boolean;
+  published:(row:import("./evaluationTypes").ForGroupGeneratedRow,computed:ComputedGeometry,value:number)=>boolean;
+};
+
 const selectGeneratedOccurrenceRow = (
   geometry: DocumentGeometryRuntime,
   templateElementId: ElementId,
   index: TypedScalarExpression | null,
   sourceOrder: number,
   resolveIndex?: OccurrenceIndexResolver,
-  read?:{targetSourceOrder:number;stagePath?:readonly string[]}
+  read?:{targetSourceOrder:number;stagePath?:readonly string[]},
+  observe?:SelectedGeneratedPropertyRead
 ): { row?: import("./evaluationTypes").ForGroupGeneratedRow; error?: Extract<ScalarEvaluation, { status: "error" }> } => {
-  const roster = generatedOrdinalRoster(templateElementId,geometry.forGroupGeneratedRows??[],geometry.elementsById,geometry.currentFrameElementIds?.());
+  const roster = generatedOrdinalRoster(templateElementId,geometry.forGroupGeneratedRows??[],geometry.elementsById,geometry.currentFrameElementIds?.(),observe?.rosterRow);
   const error = (issueCode: Extract<ScalarEvaluation, { status: "error" }>["issueCode"]) =>
     ({ status: "error" as const, type: { kind: "number" as const }, issueCode });
   if(!roster)return {error:error("evaluation-collection-index-unavailable")};
@@ -227,6 +236,7 @@ const selectGeneratedOccurrenceRow = (
     return row&&(!requiresDependencyProof||geometry.generatedReadAvailability?.allowsRow(templateElementId,read?.stagePath,row,ordinal))?row:undefined;
   };
   if (!index) {
+    if(observe)return {error:error("evaluation-collection-index-unavailable")};
     return { row: hasUniqueGeneratedOrdinal(roster,templateElementId,geometry.forGroupExpectedOccurrenceCountByTemplateId,geometry.scopedGeneratedExpectedCounts) ? accept(0) : undefined };
   }
   if (!resolveIndex) return { error: error("evaluation-collection-index-unavailable") };
@@ -237,7 +247,9 @@ const selectGeneratedOccurrenceRow = (
   if (!Number.isFinite(ordinal) || !Number.isInteger(ordinal) || ordinal < 0 || !rows[ordinal]) {
     return { error: error("evaluation-collection-index-invalid") };
   }
-  return { row: accept(ordinal) };
+  const accepted=accept(ordinal);
+  if(observe&&(!accepted||!observe.selected(accepted,ordinal)))return {error:error("evaluation-collection-index-unavailable")};
+  return { row: accepted };
 };
 
 export const generatedOccurrenceRowFor = (...args: Parameters<typeof selectGeneratedOccurrenceRow>) =>
@@ -340,7 +352,8 @@ export const resolveDocumentGeometryProperty = (
     index: number,
     sourceOrder: number
   ) => GeometryCollectionEndpointLookupResult,
-  mode:"ordered-read"|"verified-publication"="ordered-read"
+  mode:"ordered-read"|"verified-publication"="ordered-read",
+  observeGenerated?:SelectedGeneratedPropertyRead
  ): ScalarEvaluation => {
   currentFrameElementIds ??= geometry.currentFrameElementIds?.();
   if(reference.elementId&&currentFrameElementIds?.has(reference.elementId))reference={...reference,elementId:currentFrameElementIds.get(reference.elementId)!};
@@ -480,9 +493,9 @@ export const resolveDocumentGeometryProperty = (
       reference.forGroupOccurrenceIndex ?? null,
       sourceOrder,
       resolveOccurrenceIndex,
-      mode==="verified-publication"||reference.targetSourceOrder===null?undefined:{targetSourceOrder:reference.targetSourceOrder,stagePath:reference.stagePath}
+      mode==="verified-publication"||reference.targetSourceOrder===null?undefined:{targetSourceOrder:reference.targetSourceOrder,stagePath:reference.stagePath}, observeGenerated
     );
-    if (!row) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+    if (!row || observeGenerated&&currentId!==undefined) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     geometry.actualReads?.read(`element:${row.generatedElementId}`);
     const computed = geometrySnapshotFor(geometry, row.generatedElementId, reference.stagePath);
     if (!computed) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
@@ -493,7 +506,7 @@ export const resolveDocumentGeometryProperty = (
       const value = point && (reference.property === "x" || reference.property === "y")
         ? point[reference.property]
         : computedReferencePathValue(computed, reference.property);
-      return typeof value === "number"
+      return typeof value === "number" && (!observeGenerated || "templateElementId" in row && Number.isFinite(value) && observeGenerated.published(row,computed,value))
         ? { status: "ok", type: reference.type, value: { kind: "number", value } }
         : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     }
