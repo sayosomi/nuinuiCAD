@@ -126,6 +126,20 @@ it.each([
   await expect(plan(pouch.replace(before, after))).rejects.toThrow(message);
 });
 
+it("exports artwork on the instance-local layer selected by Pick", async () => {
+  const text = pouch.replace("assembly Test", `module Picture() {
+  layer LocalInk
+  line Stroke in LocalInk = segment(start: (0,1), end: (8,1))
+}
+instance Drawing = Picture()
+assembly Test`).replace("  color Ink", "  texture Art(target:Face,source:Drawing,layers:[all LocalInk])\n  color Ink");
+  const { doc, evaluation } = await evaluate(text);
+  let svg = "";
+  const json = planSewingJson(doc, evaluation, undefined, (value) => { svg = value; return "image"; });
+  expect(svg).toContain("M 0 1 L 8 1");
+  expect(json.pieces.Face.texture?.image).toBe("Art");
+});
+
 it("keeps a clockwise semicircle and a qualified namespace reference", async () => {
   const text = pouch.replace("top:Rim", "top:Guide::Rim")
     .replace("arc Rim=arc(center:(0,0),radius:Radius,start:0,end:180)",
