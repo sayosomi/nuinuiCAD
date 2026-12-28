@@ -11,33 +11,67 @@ in the visible Output Preview; you do not need to focus the panel first.
 
 ## Sewing declarations
 
-The compiler can check which pieces belong together before generating
-geometry. The sewing JSON command, length checks, pressure evaluation and
-texture rendering are still in development.
-
-Here is a small pouch. Both sides use the same panel. The rim direction
-is recorded separately from the order in which the outline was drawn.
+A panel names sections of a finished outline. A piece is one cut of
+the panel. This pouch uses two cuts of the same panel. Both ends of each
+seam correspond by section identity.
 
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
 fabric Cloth(
   weftDeg: 0, weftStiffness: 50, warpStiffness: 60, shearStiffness: 25,
-  bend: 0.00003, densityKgM2: 0.3, roughness: 0.8,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.86,
 )
-line Base = segment(start: (0, 0), end: (20, 0))
-arc Rim = arc(center: (10, 0), radius: 10, start: 0, end: 180)
+const Radius: number = 36
+const Pressure: number = 180
+line Base = segment(start: (-Radius, 0), end: (Radius, 0))
+arc Rim = arc(center: (0, 0), radius: Radius, start: 0, end: 180)
 panel Pocket(outline: [bottom: Base, top: Rim])
 assembly Pouch(fabric: Cloth, front: Front) {
   piece Front(panel: Pocket)
   piece Back(panel: Pocket)
+  color Sea(targets: [Front], linearRGB: (0.055, 0.52, 0.45))
+  color Sand(targets: [Back], linearRGB: (0.96, 0.68, 0.31))
   sew Bottom(a: [Front.bottom], b: [Back.bottom])
   sew Top(a: [Front.top], b: [Back.top])
-  chamber Body(parts: [Front, Back], pressurePa: 120)
+  chamber Body(parts: [Front, Back], pressurePa: Pressure)
 }
 ```
 
-The material and pressure numbers are illustrative. To share a material,
+The straight seam is 72 mm long and the curved seam is 36π mm long.
+The two pieces enclose one chamber at 180 Pa. The material and pressure
+values are examples. Change `Radius` or `Pressure` and export again to
+try a different size or pressure.
+
+### Exporting this pouch from a development checkout
+
+Save the example as `pouch.nui`. With the project dependencies installed,
+run these commands at the repository root. Use a new destination filename
+for each export.
+
+```sh
+cargo build --manifest-path rust-evaluator/Cargo.toml --bin evaluation_stdio
+node --import tsx scripts/output/exportSewing.ts pouch.nui pouch.sewing.json
+```
+
+Open `pouch.sewing.json` with the nuinuiCAD Blender importer for format
+0.1. The JSON contains the finished outline, both colors, fabric, seams
+and pressure. The default mesh pitch is 4 mm.
+
+The development script accepts one assembly in a saved file without
+imports or example blocks. Use two pieces of one fabric and one root panel,
+one chamber and one seam per matching section. List connected lines and
+circular arcs in order around a convex outline. Numeric sewing fields take
+literals or numeric constants. Put calculations in the constant declaration.
+An optional `reverse(...)` on one section sets the matching traversal on
+the other cut. The default color is white.
+
+### Further declarations
+
+The compiler checks the following relationships. Exporting them and
+exporting directly from VS Code are still in development.
+
+To share a material,
 move the declaration into another `.nui` file with its own `nui 1` header,
 write `export fabric Cloth(...)` there, import the file with
 `import "./fabrics.nui" as cloth` and select `fabric: cloth::Cloth`.
