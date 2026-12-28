@@ -4133,6 +4133,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 request,
                 binding_versions.is_some(),
             )?;
+            if inspection.carry_phase_owner().is_some_and(|owner| {
+                input
+                    .elements
+                    .iter()
+                    .filter(|element| element.get("id").and_then(Value::as_str) == Some(owner))
+                    .take(2)
+                    .count()
+                    != 1
+            }) {
+                return None;
+            }
             let Some((loop_id, instance_id)) = inspection.module_target() else {
                 return input.module_materialization.is_none().then_some(inspection);
             };

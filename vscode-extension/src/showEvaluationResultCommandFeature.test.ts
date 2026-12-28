@@ -5841,6 +5841,46 @@ describe("#1948 registered Source output numeric inspection",()=>{
   });
 });
 
+describe.each(["TS","Rust"] as const)("#1947 %s registered Source carry phase",engine=>{
+  it.each([false,true])("displays exact full phase and copies only value (next poisoned=%s)",async poisoned=>{
+    const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:null;
+    if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable native");
+    const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+    const lines=["nui 1","for i in range(min:0,max:0,step:1) carry total:number=10+2 {","const local:number=total*2",
+      "point Mark=coordinate(x:total,y:local)",`next total=${poisoned?"total/0":"total+5"}`,"}","const result:number=total"];
+    try{
+      const {fixture,run,pickers,request}=setup(lines.join("\n"),"en",true);
+      if(rust)request.mockImplementation(input=>rust.evaluateInput(input));
+      for(const [line,token,value,expression,kind]of [
+        [1,"+","12","10+2","seed"],[2,"*","24","total*2","local"],
+        [4,poisoned?"/":"+",poisoned?null:"17",poisoned?"total/0":"total+5","next"]
+      ] as const){
+        fixture.editor.selection.active={line,character:lines[line]!.indexOf(token)};
+        const prior=request.mock.calls.length;
+        await run();
+        expect(request).toHaveBeenCalledTimes(prior+1);
+        expect(request.mock.calls[prior]?.[0].inspectionSelector).toMatchObject({mode:"localRange",selector:{carryPhase:{kind}}});
+        const picker=pickers.at(-1)!;
+        if(value===null)expect(picker.items).toMatchObject([{label:"Close"}]);
+        else{
+          expect(picker.items).toEqual([{label:value,description:"= "+expression,copy:value}]);
+          picker.select(0);picker.accept();
+          expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+        }
+      }
+      const before=request.mock.calls.length;
+      fixture.editor.selection.active={line:4,character:lines[4]!.indexOf("total")};
+      await run();
+      expect(request).toHaveBeenCalledTimes(before);
+      expect(mocks.clipboard).toHaveBeenCalledTimes(poisoned?2:3);
+      fixture.editor.selection.active={line:1,character:lines[1]!.indexOf("+")};
+      await run();
+      const stale=pickers.at(-1)!;stale.select(0);fixture.doc.version+=1;stale.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(poisoned?2:3);
+    }finally{await rust?.dispose();}
+  });
+});
+
 describe("#3343 registered Source generated output numeric inspection",()=>{
   const lines=["nui 1","const k:number=0","for i in range(min:0,max:1,step:1) {",
     "point A=coordinate(x:2+5*i,y:i)","}","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}",

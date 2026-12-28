@@ -9,7 +9,7 @@ import {
   generatedLegacyRangeTerminalSelector, generatedLegacyRowForPayload, type GeneratedLegacyRangeInspection, type GeneratedLegacyRangeRow, type GeneratedLegacyRangeSelector
 } from "./generatedLegacyRangeInspection";
 import type { MaterializedLegacyArithmeticOperator } from "./numericSelectedLegacySplice";
-import { parseModuleLoopInspectionBatchSelector, sameLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
+import { parseLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, sameLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
 import { moduleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import { createModuleLoopInspectionBatchCapture } from "../scalars/localLoopInspectionBatch";
 import type { ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
@@ -1064,7 +1064,14 @@ export const evaluateElements = (
     }
     pendingGenerated = undefined;
   };
-  const localLoopRequest = options.localLoopInspectionSelector ??
+  const requestedLocalLoop=options.localLoopInspectionSelector;
+  const carryPhaseExcluded=requestedLocalLoop?.carryPhase&&(
+    !parseLocalLoopInspectionSelector(requestedLocalLoop)||!!inspectionSelector||
+    options.evaluationLimitIndex!==undefined||!!options.moduleMaterialization?.instanceBaseGeometrySnapshots.length||
+    !!options.moduleParameterOccurrenceRequests?.length||
+    elements.length!==elementsById.size&&elements.filter(element=>element.id===requestedLocalLoop.ownerElementId).length!==1
+  );
+  const localLoopRequest = (carryPhaseExcluded?undefined:requestedLocalLoop) ??
     (admittedGenerated ? generatedLegacyRangeTerminalSelector(admittedGenerated) : undefined);
   const requestedBatch = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
     options.moduleMaterialization && instanceSnapshots.length <= 256
@@ -4445,6 +4452,24 @@ export const evaluateElements = (
         (localConst.kind === "const-expression" ||
           (localConst.targetPath.length === 0 && localConst.targetSpan.start === localConst.rootSpan.start &&
             localConst.targetSpan.end === localConst.rootSpan.end));
+      const carryPhase=requestedLoop?.carryPhase;
+      const selectedCarry=carryPhase&&immutableForGroupPlan?.carries.length===1?immutableForGroupPlan.carries[0]:undefined;
+      const carryExecution=immutableForGroupPlan?.executionOwner;
+      const phaseRoot=carryPhase?.kind==="seed"?selectedCarry?.initializer:carryPhase?.kind==="next"?selectedCarry?.nextExpression:selectedVersion?.initializer;
+      const provenCarryPhase=carryPhase&&localConst?.kind==="const-expression"&&localConst.valueType==="number"&&
+        !localConst.lexical&&!localConst.targetPath.length&&
+        !moduleInstanceId&&!requestedAncestors&&!requestedLoop?.collection&&!ancestorOccurrencePath.length&&!sourceForGroup.parentGroupId&&
+        !forGroupElement.iterationSource&&iterationValues.length===1&&linearMutationEnabled&&
+        immutableForGroupPlan?.ownerStatementId===sourceForGroup.id&&carryExecution?.scopeId===requestedLoop.scopeId&&
+        carryExecution.iterationBindingId===iterationBindingId&&carryExecution.entrySourceOrder!==undefined&&
+        !immutableForGroupPlan.geometryCarries?.length&&!immutableForGroupPlan.collectionCarries?.length&&!immutableForGroupPlan.geometryCollectionCarries?.length&&
+        selectedCarry?.declaredType.kind==="number"&&selectedCarry.bindingId===carryPhase.carryBindingId&&
+        selectedCarry.nextBindingId===carryPhase.nextBindingId&&selectedCarry.nextSourceOrder===carryPhase.nextSourceOrder&&
+        phaseRoot?.type?.kind==="number"&&phaseRoot.span.start===localConst.rootSpan.start&&phaseRoot.span.end===localConst.rootSpan.end&&
+        localConst.targetSpan.start===phaseRoot.span.start&&localConst.targetSpan.end===phaseRoot.span.end&&
+        (carryPhase.kind==="seed"?localConst.bindingId===selectedCarry.bindingId&&localConst.statementId===sourceForGroup.id&&localConst.sourceOrder===carryExecution.entrySourceOrder
+          :carryPhase.kind==="next"?localConst.bindingId===selectedCarry.nextBindingId&&localConst.statementId===selectedCarry.nextBindingId&&localConst.sourceOrder===selectedCarry.nextSourceOrder
+          :provenConst&&localConst.sourceOrder>carryExecution.entrySourceOrder&&localConst.sourceOrder<carryExecution.exitSourceOrder);
       const ancestorDepth = requestedAncestors?.indexOf(sourceForGroup.id) ?? -1;
       const depth = ancestorDepth >= 0 ? ancestorDepth
         : sourceForGroup.id === requestedLoop?.ownerElementId ? requestedAncestors?.length ?? -1 : -1;
@@ -4495,7 +4520,9 @@ export const evaluateElements = (
         projectedField.fieldPath[0]?.fieldIndex === recordFieldWitness.fieldIndex &&
         (iterationRecordFieldOverrides !== undefined || iterationValues.length === 0) &&
         orderedRecordInspectionRootMatches(selectedVersion?.initializer ?? undefined, recordFieldWitness.bindingId);
-      const observeLocalRange = requestedLoop && (localSelection?.kind === "binder" || !!conditionRequest || provenConst) &&
+      const observeLocalRange = requestedLoop && (carryPhase ? provenCarryPhase :
+        (localSelection?.kind === "binder" || !!conditionRequest || provenConst)&&
+        !(immutableForGroupPlan?.carries.length&&!moduleInstanceId&&!requestedAncestors)) &&
         requestedLoop.ownerElementId === sourceForGroup.id &&
         requestedLoop.ownerStatementId === (moduleInspectionOwner?.ownerStatementId ?? sourceForGroup.id) &&
         (moduleInstanceId ? !!moduleInspectionOwner &&
@@ -4708,6 +4735,7 @@ export const evaluateElements = (
         } : startIteration;
         let observedExit = -1;
         let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
+        let observedCarry: ScalarEvaluation | undefined;
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
@@ -4805,10 +4833,17 @@ export const evaluateElements = (
           ...(readOptionalRecordFields ? { readIterationRecordFields: readOptionalRecordFields } : {}),
           statements,
           ...(localLoopCapture ? {
+            ...(provenCarryPhase&&carryPhase.kind!=="local"?{
+              inspectionCarryPhase:{kind:carryPhase.kind,bindingId:carryPhase.carryBindingId,nextBindingId:carryPhase.nextBindingId,
+                onCommitted:(value:ScalarEvaluation)=>{
+                  if(observedCarry!==undefined){localLoopCapture.finish("aborted");return;}
+                  observedCarry=value;
+                }}
+            }:{}),
             ...(localLoopCapture && provenConst && selectedVersion ? {
               inspectionDeclaration: {
                 versionId: selectedVersion.id,
-                ...(localConst?.kind === "const-expression" ? {
+                ...(localConst?.kind === "const-expression" && !carryPhase ? {
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
                     const root = selectedVersion.initializer;
@@ -4881,6 +4916,19 @@ export const evaluateElements = (
               }
               if (observeLocalRange && conditionRequest) {
                 retireCondition(localLoopCapture, context.iterationIndex, position, witness, member);
+                return;
+              }
+              if(provenCarryPhase&&carryPhase){
+                const observed=carryPhase.kind==="local"&&observedDeclaration?.iteration===context.iterationIndex?observedDeclaration.value:observedCarry;
+                if(context.iterationIndex!==0||carryPhase.kind==="local"&&frame.read(localConst!.bindingId)!==observed||
+                    carryPhase.kind==="next"&&frame.read(carryPhase.carryBindingId)!==observed) {
+                  localLoopCapture.finish("aborted");return;
+                }
+                if(!observed)localLoopCapture.retire(0,position,witness,{kind:"unreached"});
+                else if(observed.status!=="ok")localLoopCapture.retire(0,position,witness,{kind:"failed"});
+                else if(observed.type.kind==="number"&&observed.value.kind==="number"&&Number.isFinite(observed.value.value))
+                  localLoopCapture.retire(0,position,witness,{kind:"success",value:observed.value,nodes:1});
+                else localLoopCapture.finish("aborted");
                 return;
               }
               if (!provenConst || !localConst) {

@@ -14,7 +14,14 @@ const MAX_ROWS: usize = 1_000;
 const MAX_NODES: usize = 20_000;
 
 pub(super) fn requested_const_binding(request: &Value) -> Option<&str> {
-    if request["mode"] != "localRange" {
+    if request["mode"] != "localRange"
+        || matches!(
+            request
+                .pointer("/selector/carryPhase/kind")
+                .and_then(Value::as_str),
+            Some("seed" | "next")
+        )
+    {
         return None;
     }
     let selected = request.pointer("/selector/selected")?;
@@ -159,11 +166,16 @@ pub(crate) struct LocalConstAddress {
 }
 
 impl LocalConstAddress {
-    fn parse(selection: &Value, ordered: bool, module: bool) -> Option<Self> {
+    fn parse(
+        selection: &Value,
+        ordered: bool,
+        module: bool,
+        full_carry_phase: bool,
+    ) -> Option<Self> {
         let m = selection.as_object()?;
         let statement = m.get("statementId")?.as_str()?;
         let binding = m.get("bindingId")?.as_str()?;
-        let expression = m.get("kind")?.as_str()? == "const-expression";
+        let expression = m.get("kind")?.as_str()? == "const-expression" && !full_carry_phase;
         let path = m.get("targetPath")?.as_array()?;
         if m.len() != 8 + usize::from(m.contains_key("lexical"))
             || path.len() >= MAX_NODES
@@ -171,7 +183,7 @@ impl LocalConstAddress {
             || statement.len() > MAX_BYTES
             || binding.is_empty()
             || binding.len() > MAX_BYTES
-            || (!module && binding.strip_prefix("binding:") != Some(statement))
+            || (!module && !full_carry_phase && binding.strip_prefix("binding:") != Some(statement))
             || (module && m.contains_key("lexical"))
             || (!expression && (!path.is_empty() || m.get("rootSpan")? != m.get("targetSpan")?))
         {
@@ -595,6 +607,72 @@ impl InspectionLimits {
     };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarCarryInspectionPhase {
+    Seed,
+    Local,
+    Next,
+}
+
+struct ScalarCarryInspectionAddress {
+    phase: ScalarCarryInspectionPhase,
+    binding_id: String,
+    next_binding_id: String,
+    next_source_order: usize,
+}
+impl ScalarCarryInspectionAddress {
+    fn parse(value: &Value, selected: &Value, owner: &str) -> Option<Self> {
+        let fields = value.as_object()?;
+        if fields.len() != 4
+            || selected["kind"] != "const-expression"
+            || selected["valueType"] != "number"
+            || selected.get("lexical").is_some()
+            || !selected.get("targetPath")?.as_array()?.is_empty()
+            || selected["rootSpan"] != selected["targetSpan"]
+        {
+            return None;
+        }
+        let phase = match fields.get("kind")?.as_str()? {
+            "seed" => ScalarCarryInspectionPhase::Seed,
+            "local" => ScalarCarryInspectionPhase::Local,
+            "next" => ScalarCarryInspectionPhase::Next,
+            _ => return None,
+        };
+        let binding_id = fields.get("carryBindingId")?.as_str()?;
+        let next_binding_id = fields.get("nextBindingId")?.as_str()?;
+        let next_source_order = usize::try_from(fields.get("nextSourceOrder")?.as_u64()?).ok()?;
+        if binding_id.is_empty()
+            || binding_id.len() > MAX_BYTES
+            || next_binding_id.is_empty()
+            || next_binding_id.len() > MAX_BYTES
+            || binding_id == next_binding_id
+        {
+            return None;
+        }
+        let selected_binding = selected.get("bindingId")?.as_str()?;
+        let statement = selected.get("statementId")?.as_str()?;
+        let valid = match phase {
+            ScalarCarryInspectionPhase::Seed => {
+                selected_binding == binding_id && statement == owner
+            }
+            ScalarCarryInspectionPhase::Next => {
+                selected_binding == next_binding_id
+                    && statement == next_binding_id
+                    && selected.get("sourceOrder")?.as_u64()? == next_source_order as u64
+            }
+            ScalarCarryInspectionPhase::Local => {
+                selected_binding.strip_prefix("binding:") == Some(statement)
+            }
+        };
+        valid.then(|| Self {
+            phase,
+            binding_id: binding_id.into(),
+            next_binding_id: next_binding_id.into(),
+            next_source_order,
+        })
+    }
+}
+
 pub(crate) struct LocalLoopInspection {
     selector: Value,
     pub(super) generated_legacy:
@@ -611,6 +689,9 @@ pub(crate) struct LocalLoopInspection {
     condition_observed: Option<Observed>,
     condition_runtime_owner: Option<String>,
     ordered_const_proven: bool,
+    carry_phase: Option<ScalarCarryInspectionAddress>,
+    carry_phase_proven: bool,
+    observed_carry: Option<ScalarEvaluation>,
     ordered_probe: Option<LocalProbe>,
     remaining_nodes: usize,
     reach_identity: std::cell::Cell<Option<(usize, usize)>>,
@@ -664,6 +745,7 @@ impl LocalLoopInspection {
                 != 6 + usize::from(fields.contains_key("collection"))
                     + usize::from(fields.contains_key("ancestor"))
                     + usize::from(module_instance.is_some())
+                    + usize::from(fields.contains_key("carryPhase"))
             || fields.get("requiresExecutionOrdering")?.as_bool()? != ordered_document
         {
             return None;
@@ -735,6 +817,20 @@ impl LocalLoopInspection {
             None
         };
         let selection = fields.get("selected")?;
+        let carry_phase = if let Some(phase) = fields.get("carryPhase") {
+            if !ordered_document
+                || module_instance.is_some()
+                || fields.contains_key("ancestor")
+                || collection.is_some()
+            {
+                return None;
+            }
+            Some(ScalarCarryInspectionAddress::parse(
+                phase, selection, owner,
+            )?)
+        } else {
+            None
+        };
         let mut address = match selection.get("kind")?.as_str()? {
             "binder"
                 if module_instance.is_some()
@@ -749,6 +845,7 @@ impl LocalLoopInspection {
                 selection,
                 ordered_document,
                 module_instance.is_some(),
+                carry_phase.is_some(),
             )?),
             _ => return None,
         };
@@ -872,6 +969,9 @@ impl LocalLoopInspection {
             condition_observed: None,
             condition_runtime_owner: None,
             ordered_const_proven: false,
+            carry_phase,
+            carry_phase_proven: false,
+            observed_carry: None,
             ordered_probe: None,
             remaining_nodes: limits.nodes,
             reach_identity: std::cell::Cell::new(None),
@@ -937,6 +1037,7 @@ impl LocalLoopInspection {
             || !self.source_matches(template, count, source_evidence, parent_depth.is_none())
             || (route == Route::Ordered && !self.ordered_document)
             || (self.record_field.is_some() && route != Route::Ordered)
+            || (self.carry_phase.is_some() && (route != Route::Ordered || count != 1))
         {
             self.invalidate();
             return Observation::None;
@@ -1419,8 +1520,110 @@ impl LocalLoopInspection {
         }
     }
 
+    /// The phase selector is a proof over the one canonical immutable plan;
+    /// neither an equal-valued binding nor a future commit can substitute.
+    pub(crate) fn prove_carry_phase(
+        &mut self,
+        owner: &str,
+        plan: Option<&super::scalars::ValidatedImmutableForGroupPlan>,
+        entry_order: usize,
+        exit_order: usize,
+    ) {
+        if owner != self.owner
+            || !self
+                .invocation
+                .is_some_and(|(route, _)| route == Route::Ordered)
+        {
+            return;
+        }
+        let Some(phase) = self.carry_phase.as_ref() else {
+            if plan.is_some_and(|plan| !plan.carries.is_empty())
+                && self.module_instance.is_none()
+                && self.ancestor.is_none()
+            {
+                self.invalidate();
+            }
+            return;
+        };
+        let Some(plan) = plan else {
+            return self.invalidate();
+        };
+        let [carry] = plan.carries.as_slice() else {
+            return self.invalidate();
+        };
+        let Some(address) = self.address.as_ref() else {
+            return self.invalidate();
+        };
+        let valid = plan.owner_statement_id == owner
+            && plan.geometry_carries.is_empty()
+            && plan.collection_carries.is_empty()
+            && plan.geometry_collection_carries.is_empty()
+            && carry.declared_type == ScalarType::Number
+            && carry.binding_id == phase.binding_id
+            && carry.next_binding_id == phase.next_binding_id
+            && carry.next_source_order == phase.next_source_order
+            && entry_order < phase.next_source_order
+            && phase.next_source_order < exit_order
+            && match phase.phase {
+                ScalarCarryInspectionPhase::Seed => {
+                    address.selector.binding_id == carry.binding_id
+                        && address.statement_id == owner
+                        && address.matches(entry_order, &carry.declared_type, &carry.initializer)
+                }
+                ScalarCarryInspectionPhase::Next => {
+                    address.selector.binding_id == carry.next_binding_id
+                        && address.statement_id == carry.next_binding_id
+                        && address.matches(
+                            carry.next_source_order,
+                            &carry.declared_type,
+                            &carry.next_expression,
+                        )
+                }
+                ScalarCarryInspectionPhase::Local => {
+                    // next is evaluated at the owning Exit, regardless of
+                    // its authored position relative to direct locals.
+                    entry_order < address.selector.source_order
+                        && address.selector.source_order < exit_order
+                }
+            };
+        if !valid {
+            return self.invalidate();
+        }
+        self.carry_phase_proven = true;
+    }
+
+    pub(crate) fn wants_carry_observation(
+        &self,
+        owner: &str,
+        binding: &str,
+        phase: ScalarCarryInspectionPhase,
+    ) -> bool {
+        self.valid
+            && self.carry_phase_proven
+            && owner == self.owner
+            && self
+                .carry_phase
+                .as_ref()
+                .is_some_and(|address| address.phase == phase && address.binding_id == binding)
+    }
+
+    pub(crate) fn observe_carry_commit(&mut self, value: Option<ScalarEvaluation>) {
+        if value.is_none() || self.observed_carry.is_some() {
+            self.invalidate();
+        } else {
+            self.observed_carry = value;
+        }
+    }
+
+    pub(super) fn carry_phase_owner(&self) -> Option<&str> {
+        self.carry_phase.as_ref().map(|_| self.owner.as_str())
+    }
+
     pub(crate) fn ordered_const_address(&self, owner: &str) -> Option<&LocalConstAddress> {
         (owner == self.owner
+            && self.carry_phase.as_ref().map_or(true, |phase| {
+                phase.phase == ScalarCarryInspectionPhase::Local
+            })
             && self
                 .invocation
                 .is_some_and(|(route, _)| route == Route::Ordered))
@@ -1563,7 +1766,22 @@ impl LocalLoopInspection {
                 );
             }
         };
-        let outcome = if self.condition.is_some() {
+        let outcome = if let Some(phase) = &self.carry_phase {
+            if !self.carry_phase_proven || context.iteration_index != 0 {
+                return self.invalidate();
+            }
+            let Some(address) = self.address.as_ref() else {
+                return self.invalidate();
+            };
+            if phase.phase == ScalarCarryInspectionPhase::Local {
+                if !self.ordered_const_proven {
+                    return self.invalidate();
+                }
+                address.observe(read_local(&address.selector.binding_id), remaining)
+            } else {
+                address.observe(self.observed_carry.take().as_ref(), remaining)
+            }
+        } else if self.condition.is_some() {
             self.condition_observed
                 .take()
                 .unwrap_or(Observed::Unreached)

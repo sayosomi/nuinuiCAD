@@ -162,6 +162,13 @@ export type ForGroupExecutionExecutionPlan = {
     captureForFrame?: (frame: ForGroupExecutionFrame<ScalarEvaluation>) => ScalarInspectionCapture | undefined;
     onDeclared: (frame: ForGroupExecutionFrame<ScalarEvaluation>, evaluation: ScalarEvaluation) => void;
   };
+  /** Selected full scalar carry root, observed only at the real seed/next slot publication. */
+  inspectionCarryPhase?: {
+    kind: "seed" | "next";
+    bindingId: BindingId;
+    nextBindingId: BindingId;
+    onCommitted: (value: ScalarEvaluation) => void;
+  };
   /** Inspection-only observation of the actual completed frame, after commits. */
   onInspectionCommitted?: (
     frame: ForGroupExecutionFrame<ScalarEvaluation>,
@@ -710,7 +717,11 @@ export const createIncrementalLinearMutationEvaluator = (
           lookupBinding
         });
         const evaluation = reads ? reads.carry(carry.bindingId, seeds!, evaluate) : evaluate();
-        environment.seed(carry.bindingId, resultForDeclaredType(evaluation, carry.declaredType));
+        const published=resultForDeclaredType(evaluation,carry.declaredType);
+        environment.seed(carry.bindingId,published);
+        const selected=plan.inspectionCarryPhase;
+        if(selected?.kind==="seed"&&selected.bindingId===carry.bindingId&&selected.nextBindingId===carry.nextBindingId&&
+            environment.read(carry.bindingId)===published)selected.onCommitted(published);
       }
       for (const carry of immutableCarryPlan.collectionCarries ?? []) {
         if(plan.allowsCarrySeed?.(carry.bindingId)===false){collectionCarrySnapshots.delete(carry.collectionValueId);continue;}
@@ -923,7 +934,14 @@ export const createIncrementalLinearMutationEvaluator = (
               const evaluation = reads ? reads.carry(carry.bindingId, commits!, evaluate) : evaluate();
               nextValues.set(carry.bindingId, resultForDeclaredType(evaluation, carry.declaredType));
             }
-            for (const [bindingId, value] of nextValues) frame.commit(bindingId, value);
+            for (const [bindingId, value] of nextValues) {
+              frame.commit(bindingId,value);
+              const selected=plan.inspectionCarryPhase;
+              if(selected?.kind==="next"&&selected.bindingId===bindingId&&frame.read(bindingId)===value){
+                const carry=immutableCarryPlan.carries.find(entry=>entry.bindingId===bindingId);
+                if(carry?.nextBindingId===selected.nextBindingId)selected.onCommitted(value);
+              }
+            }
             const collectionNextSnapshots = (immutableCarryPlan.collectionCarries ?? []).filter(carry=>plan.allowsCarryNext?.(context.iterationIndex,carry.bindingId)!==false).map((carry) => {
               const evaluate = () => {
                 const snapshot = materializeCollectionSnapshot(carry.nextValueId, collectionSnapshot, incomingBindings);

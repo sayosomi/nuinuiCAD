@@ -7,7 +7,7 @@ const nodeLimit = 20_000;
 const byteLimit = 1_048_576;
 type PrimitiveValue = Extract<ScalarValue, { kind: "number" | "boolean" | "string" }>;
 type MemberType = NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"];
-export type LocalLoopInspectionSelector = Omit<DslLocalRangeInspectionSite, "token" | "expression" | "sourceRevision">;
+export type LocalLoopInspectionSelector = Omit<DslLocalRangeInspectionSite, "token" | "expression" | "sourceRevision" | "carrySourceStatementId">;
 export const localLoopInspectionSelectorFor = (site: DslLocalRangeInspectionSite): LocalLoopInspectionSelector => ({
   ownerStatementId: site.ownerStatementId,
   ownerElementId: site.ownerElementId,
@@ -17,6 +17,7 @@ export const localLoopInspectionSelectorFor = (site: DslLocalRangeInspectionSite
   ...(site.moduleInstanceId ? { moduleInstanceId: site.moduleInstanceId } : {}),
   ...(site.collection ? { collection: site.collection } : {}),
   ...(site.ancestor ? { ancestor: site.ancestor } : {}),
+  ...(site.carryPhase ? { carryPhase: site.carryPhase } : {}),
   selected: site.selected
 });
 type Route = "generic" | "ordered";
@@ -142,7 +143,8 @@ export const createLocalLoopInspectionCapture = (
       !natural(limits.nodes) || limits.nodes > nodeLimit ||
       !natural(limits.bytes) || limits.bytes > byteLimit) return undefined;
   const ordinalOffset = prepared.ordinalOffset ?? 0;
-  if (!natural(ordinalOffset) || (ordinalOffset !== 0 && !selector.ancestor) ||
+  if (selector.carryPhase && (prepared.route !== "ordered" || prepared.iterationCount !== 1 || ordinalOffset !== 0) ||
+      !natural(ordinalOffset) || (ordinalOffset !== 0 && !selector.ancestor) ||
       (prepared.iterationCount !== undefined && !natural(ordinalOffset + prepared.iterationCount)) ||
       (selector.moduleInstanceId && prepared.route !== "ordered") ||
       (prepared.iterationCount !== undefined && !natural(prepared.iterationCount)) ||

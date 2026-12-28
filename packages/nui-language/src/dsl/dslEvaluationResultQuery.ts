@@ -3295,6 +3295,10 @@ export type DslLocalRangeInspectionSite = {
   sourceRevision: number;
   token: { from: number; to: number };
   expression: string;
+  /** Initial #1947 proof: one required scalar carry in one root range. */
+  carryPhase?: { kind: "seed" | "local" | "next"; carryBindingId: string; nextBindingId: string; nextSourceOrder: number };
+  /** Physical Source identity; the next phase's runtime address is its synthetic binding slot. */
+  carrySourceStatementId?: string;
   selected: { kind: "binder"; sourceOrder?: number } | (ScalarInspectionAddress & {
     kind: "condition"; elementId: string; valueType: Primitive;
   }) | (ScalarInspectionAddress & {
@@ -3617,6 +3621,93 @@ export const queryDslSavedModuleRangeConstInstances = (
   return authored ? orderedModuleRangeConstInstances(compiled, authored) : null;
 };
 
+/** Only the authored full selected phase; runtime proves one actual frame. */
+const querySingleCarryPhase = (compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
+  headerIndex: number): DslLocalRangeInspectionSite | null => {
+  const {statements,statementMap,bindingAnalysis,bindingVersions}=compiled;
+  const header=statements[headerIndex],statement=statements[site.start];
+  if(!statementMap||!bindingAnalysis||!bindingVersions?.requiresExecutionOrdering||
+      compiled.document?.evaluationLimitIndex!==undefined||compiled.moduleMaterialization?.instanceBaseGeometrySnapshots.length||
+      header?.kind!=="element"||header.type!=="forGroup"||header.category!=="for"||!header.opensBlock||header.enclosing||
+      header.forSource!==undefined||header.forCarries?.length!==1||header.forCarries[0]?.valueType?.kind!=="number"||
+      !statement||site.start!==headerIndex&&(statement.enclosing?.statementIndex!==headerIndex||statement.enclosing.branch!=="then")) return null;
+  const ownerId=statementMap.statementIdByStatementIndex?.get(headerIndex);
+  const element=compiled.sourceElementsByStatementIndex.get(headerIndex);
+  if(!ownerId||element?.type!=="forGroup"||element.id!==ownerId||element.parentGroupId!=null||element.iterationSource!==undefined||
+      statementMap.statementIndexByStatementId?.get(ownerId)!==headerIndex||
+      statementMap.elementIdByStatementIndex.get(headerIndex)!==ownerId||statementMap.byElementId.get(ownerId)?.statementIndex!==headerIndex) return null;
+  const plan=bindingVersions.immutableForGroups?.get(ownerId),execution=plan?.executionOwner;
+  const scopeId=`for:${ownerId}`,iterationBindingId=`binding:iteration:${ownerId}`;
+  const catalog=bindingAnalysis.catalog,scope=catalog.scopeIndex.scopes.get(scopeId);
+  if(!plan||plan.ownerStatementId!==ownerId||plan.carries.length!==1||plan.geometryCarries?.length||
+      plan.collectionCarries?.length||plan.geometryCollectionCarries?.length||!execution||
+      execution.scopeId!==scopeId||execution.iterationBindingId!==iterationBindingId||execution.entrySourceOrder===undefined||
+      scope?.kind!=="forGroup"||scope.parentId!==catalog.scopeIndex.rootScopeId||scope.openingStatementIndex!==headerIndex||
+      scope.exitStatementIndex===undefined||site.start>=scope.exitStatementIndex) return null;
+  const carry=plan.carries[0]!,clause=header.forCarries[0]!;
+  if(carry.declaredType.kind!=="number"||!carry.nextBindingId||
+      carry.nextSourceOrder<=execution.entrySourceOrder||carry.nextSourceOrder>=execution.exitSourceOrder) return null;
+  const carryBinding=catalog.bindingsById.get(carry.bindingId),nextBinding=catalog.bindingsById.get(carry.nextBindingId);
+  if(carryBinding?.statementIndex!==headerIndex||carryBinding.name!==clause.name||
+      carryBinding.effectiveScopeId!==scopeId||carryBinding.declaredType?.kind!=="number"||
+      !carryBinding.nameSpan||!sameSpan(carryBinding.nameSpan,clause.nameSpan)||
+      nextBinding?.kind!=="typed"||nextBinding.resolutionMode!=="preResolvedOnly"||
+      nextBinding.effectiveScopeId!==scopeId||nextBinding.declaredType?.kind!=="number") return null;
+  const nextIndex=nextBinding.statementIndex,next=statements[nextIndex];
+  if(nextIndex<=headerIndex||nextIndex>=scope.exitStatementIndex||next?.kind!=="next"||
+      next.name!==clause.name||next.enclosing?.statementIndex!==headerIndex||next.enclosing.branch!=="then"||
+      !nextBinding.nameSpan||!next.nameSpan||!sameSpan(nextBinding.nameSpan,next.nameSpan))return null;
+  // The synthetic next binding is the compiler's actual direct next; reject
+  // duplicate/foreign next syntax rather than guessing which commit it owns.
+  let nextCount=0;
+  for(let i=headerIndex+1;i<scope.exitStatementIndex;i++){
+    const candidate=statements[i];
+    if(candidate?.kind==="next"&&candidate.enclosing?.statementIndex===headerIndex)nextCount++;
+  }
+  const nextStatementId=statementMap.statementIdByStatementIndex?.get(nextIndex);
+  const nextInfo=statementMap.statements[nextIndex];
+  if(nextCount!==1||!nextStatementId||statementMap.statementIndexByStatementId?.get(nextStatementId)!==nextIndex||
+      nextInfo?.sourceRevision!==site.map.sourceRevision||statementMap.statementRangeById.get(nextStatementId)!==nextInfo)return null;
+
+  let kind:"seed"|"local"|"next",bindingId:string,sourceOrder:number,root:TypedScalarExpression|undefined,span:DslSpan|undefined;
+  const statementId=statementMap.statementIdByStatementIndex?.get(site.start);
+  if(!statementId||statementMap.statementIndexByStatementId?.get(statementId)!==site.start||
+      statement.sourceRevision!==site.map.sourceRevision||
+      statementMap.statements[site.start]?.sourceRevision!==site.map.sourceRevision||
+      statementMap.statementRangeById.get(statementId)!==statementMap.statements[site.start]||
+      compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)!==site.logical)return null;
+  if(site.start===headerIndex){
+    kind="seed";bindingId=carry.bindingId;sourceOrder=execution.entrySourceOrder;root=carry.initializer;span=clause.initializerSpan;
+  } else if(site.start===nextIndex){
+    kind="next";bindingId=carry.nextBindingId;sourceOrder=carry.nextSourceOrder;root=carry.nextExpression;span=next.expressionSpan;
+  } else if(statement.kind==="typedDeclaration"&&statement.bindingKind==="const"&&statement.valueType?.kind==="number"){
+    const version=bindingVersions.versionsById.get(statementId),decl=catalog.bindingsById.get(bindingIdForStableStatementId(statementId));
+    const owner=version?.control.ownerChain[0];
+    if(!version||version.kind!=="declare"||version.scopeId!==scopeId||version.control.ownerChain.length!==1||
+        owner?.kind!=="forGroup"||owner.ownerStatementId!==ownerId||owner.scopeId!==scopeId||
+        version.declaredType.kind!=="number"||version.initialState.kind==="poisoned"||
+        !decl||decl.id!==version.bindingId||decl.statementIndex!==site.start||decl.effectiveScopeId!==scopeId||
+        decl.declaredType?.kind!=="number"||decl.mutability!=="const"||
+        version.sourceOrder<=execution.entrySourceOrder||version.sourceOrder>=execution.exitSourceOrder)return null;
+    kind="local";bindingId=version.bindingId;sourceOrder=version.sourceOrder;root=version.initializer??undefined;span=statement.payloadSpans.initializer;
+  } else return null;
+  if(!root||!span||root.type?.kind!=="number"||!sameSpan(root.span,span))return null;
+  const selected=selectionForInitializer(compiled,site.logical.logicalText,span,root,site.local);
+  if(!selected||selected.node!==root||selected.path.length)return null;
+  const physical=physicalSpanForLogicalRange(site.map,site.logical,selected.tokenSpan);
+  const token=physical?.segments.length===1?physical.segments[0]:undefined;
+  if(!token||classifyDslCaretHit(token,site.offset,site.map.source.length)==="none")return null;
+  return {ownerStatementId:ownerId,ownerElementId:ownerId,scopeId,iterationBindingId,requiresExecutionOrdering:true,
+    sourceRevision:site.map.sourceRevision,token,expression:site.logical.logicalText.slice(root.span.start,root.span.end),
+    carryPhase:{kind,carryBindingId:carry.bindingId,nextBindingId:carry.nextBindingId,nextSourceOrder:carry.nextSourceOrder},
+    carrySourceStatementId:statementId,
+    // For this phase-only address the next runtime identity is its actual
+    // synthetic binding, not a nonexistent declaration version. Source above
+    // separately proved the true physical next statement and RHS.
+    selected:{kind:"const-expression",bindingId,statementId:kind==="next"?carry.nextBindingId:statementId,
+      sourceOrder,valueType:"number",rootSpan:root.span,targetSpan:root.span,targetPath:[]}};
+};
+
 /** A root numeric range or compiler-resolved primitive collection, plus its
  * direct required scalar consts. Execution route is proved by the evaluator. */
 export const queryDslLocalRangeInspectionSite = (
@@ -3669,8 +3760,10 @@ export const queryDslLocalRangeInspectionSite = (
   }
   if (headerIndex === undefined) return null;
   const header = statements[headerIndex];
+  if (header?.kind === "element" && header.type === "forGroup" && header.forCarries?.length)
+    return querySingleCarryPhase(compiled,site,headerIndex);
   if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
-      !header.opensBlock || header.forCarries?.length) return null;
+      !header.opensBlock) return null;
   const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
   const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
   const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
