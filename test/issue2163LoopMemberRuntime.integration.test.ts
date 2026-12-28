@@ -207,3 +207,32 @@ it("#2163 empty collection, failed binder and dynamic out-of-bounds are distinct
     expect(get("NoRows")).toMatchObject({status:"error",issueCode:"evaluation-collection-index-invalid"});
   }
 });
+
+it("#2163/#3187 typed geometry measurement keeps the exact selected loop owner before nominal projection",async()=>{
+  await verifyMatrix(bodyDocument([
+    "const Items:point[]=[(3,4),(6,8)]","for item in Items {",...marker,"}",
+    "point Origin=coordinate(x:0,y:0)",
+    "const Read:number=distance(Mark[1].loop.item,Origin)",
+    "const Other:number=distance(Mark[0].loop.item,Origin)",
+    "const One:point[]=[(3,4)]","for item in One {","point Single=coordinate(x:1,y:0)","}",
+    "const Bare:number=distance(Single.loop.item,Origin)",
+    "point Direct=coordinate(x:distance(Mark[1].loop.item,Origin),y:1)",
+    "if (distance(Mark[0].loop.item,Origin)==5){","point Gated=coordinate(x:5,y:2)","}",
+    'text Label=label(text:"${distance(Mark[1].loop.item,Origin)}",anchor:none,size:3)'
+  ]),{Read:10,Other:5,Bare:5},[["Direct",10,1],["Gated",5,2]],[["Label","10"]]);
+});
+it("#2163/#3187 selected line endpoint reaches the exact builtin endpoint role",async()=>{
+  await verifyMatrix(bodyDocument([
+    "line A=segment(start:(3,4),end:(9,4))","line B=segment(start:(6,8),end:(6,18))",
+    "const Items:line[]=[A,B]","for item in Items {",...marker,"}",
+    "point Origin=coordinate(x:0,y:0)",
+    "const Read:number=distance(Mark[1].loop.item#start,Origin)",
+    "const Other:number=lineAngle(Mark[0].loop.item#start,Mark[0].loop.item#end)"
+  ]),{Read:10,Other:0});
+});
+for(const operand of ["Mark[0].loop.missing","Mark[0].loop.item#start"] as const)
+it(`#2163/#3187 rejects unproved binder geometry operand ${operand}`,()=>{
+  const c=bodyDocument(["const Items:point[]=[(3,4)]","for item in Items {",...marker,"}",
+    "point Origin=coordinate(x:0,y:0)",`const Read:number=distance(${operand},Origin)`]);
+  expect(c.diagnostics.some(d=>d.severity==="error")).toBe(true);
+});

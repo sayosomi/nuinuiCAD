@@ -23,7 +23,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, projectAuthoredLoopMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectDeferredBuiltinLoopOperands, projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, projectAuthoredLoopMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -1148,6 +1148,7 @@ export const analyzeTypedDeclarations = ({
     binding.kind === "typed" && scalarExpressionTypeOfDslValueType(binding.declaredType) !== null;
 
   const parsedByBindingId = new Map<BindingId, ParsedInitializer>();
+  const loopMemberReferencesByBindingId=new Map<BindingId,ReturnType<typeof loopMemberReferencesForAst>>();
   const staticNameReferencesByStatementIndex = new Map<number, StaticNameReference[]>();
   const diagnostics: DslDiagnostic[] = [];
   for (const binding of catalog.bindings) {
@@ -1172,9 +1173,12 @@ export const analyzeTypedDeclarations = ({
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument" || additional.sourceAuthoredExpression === "scalarCarry"
         ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      const statementIndex = sourceStatementIndexFor(binding);
+      const loopMemberReferences=loopMemberReferencesForAst(parsed.value.ast,access=>
+        sourceNamespace?resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,statementIndex,access):null);
+      loopMemberReferencesByBindingId.set(binding.id,loopMemberReferences);
       if (((!additional || additional.sourceAuthoredExpression) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
-        const statementIndex = sourceStatementIndexFor(binding);
-        const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
+        const ast = projectAuthoredInitializerAccesses(projectDeferredBuiltinLoopOperands(parsed.value.ast,loopMemberReferences), members, ordinary,
           !additional ? authoredPublicCollections?.(statementIndex) : undefined,
           stagedRootScalarReferenceRoles ? node => {
             // Root carry and iteration members have lexical binding proofs
@@ -1537,8 +1541,7 @@ export const analyzeTypedDeclarations = ({
       ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
       ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
     ]);
-    const loopMemberReferences=loopMemberReferencesForAst(prepared?.ast??parsed.ast,access=>
-      sourceNamespace?resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,sourceStatementIndexFor(binding),access):null);
+    const loopMemberReferences=loopMemberReferencesByBindingId.get(binding.id)??new Map();
     for(const start of loopMemberReferences.keys())ownedPropertySpanStarts.add(start);
     const ownerContainerId = adapter.containerIndex.ownerContainerIdByStatementIndex.get(sourceStatementIndexFor(binding));
     const expectedInitializerType = additional && Object.hasOwn(additional, "expectedType")

@@ -126,7 +126,9 @@ export const completedModuleScalarArgumentPickSource=(compiled:CompiledDslDocume
   const bindings=calls.map(path=>({path,bindingId:moduleParameterScalarBindingIdFor(path,definitionId.localIdentity,String(slot.binding.parameterIndex))}));
   const siblingBindings=calls.flatMap(path=>definition.parameters.filter(parameter=>parameter.parameterIndex!==slot.binding.parameterIndex&&
     scalarTypeOfDslValueType(parameter.valueType)!==null).map(parameter=>moduleParameterScalarBindingIdFor(path,definitionId.localIdentity,String(parameter.parameterIndex))));
-  const measurementTargets=new Map<string,NonNullable<ReturnType<NonNullable<CompiledDslDocument["moduleGeometryRuntime"]>["resolveBuiltinTarget"]>>>();
+  // The completed-Pick receipt proves concrete drawable/value ownership,
+  // not arbitrary selected collection expressions.
+  const measurementTargets=new Map<string,Extract<NonNullable<ReturnType<NonNullable<CompiledDslDocument["moduleGeometryRuntime"]>["resolveBuiltinTarget"]>>,{kind:"drawable"|"geometryValue"}>>();
   if(slot.measurement){
     const runtime=compiled.moduleGeometryRuntime;if(!runtime)return null;
     for(const {path,bindingId} of bindings){

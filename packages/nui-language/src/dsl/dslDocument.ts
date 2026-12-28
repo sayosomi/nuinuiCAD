@@ -5447,7 +5447,12 @@ const compileDslDocumentCore = (
               type: property.type
             };
           }
-          return null;
+          return property.authoredRecordGeometry&&isDslGeometryValueType(target.valueType)
+            ? {kind:"pendingAuthoredModuleProperty" as const,property:target.property,type:property.type,targetSourceOrder:target.record.statementIndex}
+            : null;
+        }
+        if(target.kind==="recordField"&&target.property&&target.record.kind==="recordCollectionIndex"&&property.authoredRecordGeometry&&isDslGeometryValueType(target.valueType)){
+          return {kind:"pendingAuthoredModuleProperty" as const,property:target.property,type:property.type,targetSourceOrder:target.record.targetSourceOrder};
         }
         if (target.kind === "collectionValueLength" || target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength") {
           return {
@@ -6048,7 +6053,7 @@ const compileDslDocumentCore = (
                     : record.kind === "deferredModuleRecordExport"
                       ? record.instanceStatementIndex
                       : -1,
-              geometryType: isDslGeometryValueType(unwrapped.target.valueType)
+              geometryType: occurrence.endpointKey ? "path" : pointKey && expectedGeometryType === "point" ? "point" : isDslGeometryValueType(unwrapped.target.valueType)
                 ? unwrapped.target.valueType.kind
                 : expectedGeometryType,
               ...(pointKey ? { pointKey } : {})

@@ -43,7 +43,7 @@ import {
 } from "../dsl/moduleGeometryInterfaces";
 import { materializedLoopMemberTarget, moduleOwnerIdFor, type ModuleMaterialization } from "../dsl/moduleMaterialization";
 import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation, ModuleParameterOccurrenceRequest, OptionalGeometryIterationSource } from "../dsl/moduleGeometryRuntime";
-import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget, type GeneratedOccurrenceAuthoredInputSite } from "../dsl/moduleGeometryRuntimeLowering";
+import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type GeometryInputTargetSource, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget, type GeneratedOccurrenceAuthoredInputSite } from "../dsl/moduleGeometryRuntimeLowering";
 import type {
   GeometryValueProgram,
   GeometryValueProgramEntry,
@@ -1207,6 +1207,7 @@ const lowerScalarPropertyAst = (
         const property = scalarPropertyAt(node.span.start);
         if (!property) return node.occurrenceIndex ? { ...node, occurrenceIndex: visit(node.occurrenceIndex) } : node;
         const target = property.target;
+        if(target?.kind==="recordField"&&target.property&&isDslGeometryValueType(target.valueType))return node;
         // Whole-record field reads use the existing scalar collection-index
         // transport. This lets a non-optional record produced by `??` expose
         // its scalar fields without widening ScalarExpressionType with a
@@ -1406,6 +1407,7 @@ const typecheckGeometryTargetFor = (
         statementIndex: target.record.statementIndex,
         geometryType: occurrence.endpointKey
           ? "path"
+          : pointKey && geometryType === "point" ? "point"
           : isDslGeometryValueType(target.valueType)
           ? target.valueType.kind
           : geometryType,
@@ -1429,6 +1431,7 @@ const typecheckGeometryTargetFor = (
         statementIndex: target.record.targetSourceOrder,
         geometryType: occurrence.endpointKey
           ? "path"
+          : pointKey && geometryType === "point" ? "point"
           : isDslGeometryValueType(target.valueType)
           ? target.valueType.kind
           : geometryType,
@@ -1627,6 +1630,11 @@ export const lowerExpression = (
     type: ScalarExpressionType
   ): ScalarExpressionResolvedGeometryProperty | null => {
     if (runtimeTarget.kind === "expression") return null;
+    if(runtimeTarget.kind==="collectionIndex")return runtimeTarget.selection?{
+      kind:"geometryCollectionIndex",target:runtimeTarget.selection,
+      targetSourceOrder:runtimeTarget.selection.targetSourceOrder,declaredMemberGeometryType:runtimeTarget.source.target.elementInterfaceType,
+      property:runtimeTarget.property,...(runtimeTarget.pointKey?{pointKey:runtimeTarget.pointKey}:{}),type
+    }:null;
     if (runtimeTarget.kind === "carry") {
       return {
         kind: "geometryCarry",
@@ -1709,6 +1717,7 @@ export const lowerExpression = (
     receiverType: import("../dsl/dslValueTypes").DslValueType | null
   ): ScalarExpressionResolvedGeometryTarget | null => {
     if (runtimeTarget.kind === "expression") return null;
+    if(runtimeTarget.kind==="collectionIndex")return runtimeTarget.selection??null;
     const unwrappedReceiverType = receiverType?.kind === "optional" ? receiverType.valueType : receiverType;
     const geometryType = isDslGeometryValueType(unwrappedReceiverType) ? unwrappedReceiverType.kind : "line";
     if (runtimeTarget.kind === "forGroupOccurrence") {
@@ -1923,6 +1932,12 @@ export const lowerExpression = (
       continue;
     }
     const runtimeTarget = geometryPropertyForTarget?.(property.target);
+    if(runtimeTarget?.kind==="collectionIndex"&&runtimeTarget.selection){
+      geometryPropertyReferences.set(property.span.start,{kind:"geometryCollectionIndex",target:runtimeTarget.selection,
+        targetSourceOrder:runtimeTarget.selection.targetSourceOrder,declaredMemberGeometryType:runtimeTarget.source.target.elementInterfaceType,
+        property:runtimeTarget.property,...(runtimeTarget.pointKey?{pointKey:runtimeTarget.pointKey}:{}),type:property.type});
+      continue;
+    }
     if (runtimeTarget?.kind === "runtime") {
       geometryPropertyReferences.set(property.span.start, {
         elementId: runtimeTarget.elementId,
@@ -4357,7 +4372,7 @@ export const compileModuleScalarRuntime = ({
           return recordFieldCollectionValueIdFor(
             collectionValueIdFor(identity.collectionValueId, context),
             identity.fieldPath[identity.fieldPath.length - 1]!,
-            identity.fieldPath
+            identity.fieldPath, identity.pointKey
           );
         }
       } catch {
@@ -5678,7 +5693,7 @@ export const compileModuleScalarRuntime = ({
       try {
         const encoded = JSON.parse(reference.collectionValueId.slice("record-field-collection:".length)) as unknown;
         const identity = recordFieldCollectionIdentityFor(encoded);
-        if (!identity) return;
+        if (!identity || identity.pointKey) return;
         const sourceValueId = collectionValueIdFor(identity.collectionValueId, context);
         const field = identity.fieldPath[identity.fieldPath.length - 1]!;
         const valueId = recordFieldCollectionValueIdFor(sourceValueId, field, identity.fieldPath);
@@ -7178,6 +7193,50 @@ export const compileModuleScalarRuntime = ({
     const loweredIndex=lowerOccurrenceIndex(target.index,target.indexPath,target.targetSourceOrder);
     return loweredIndex ? {loweredIndex} : undefined;
   }
+  const propertyCollectionViews=new Map<string,RuntimeGeometryCollectionNode>();
+  const indexedGeometrySelectionForContext=(source:GeometryInputTargetSource, context:InstanceContext|null,
+    geometryType:ModuleGeometryInterfaceType,projectionPointKey?:string):Extract<ScalarExpressionResolvedGeometryTarget,{kind:"geometryCollectionIndex"}>|undefined=>{
+    const target=source.target;
+    const sourceOrder=target.targetSourceOrder;
+    const index=lowerExpression(target.index,
+      candidate=>context?resolvedBindingForContext(candidate,context):rootBindingForTarget(candidate,sourceOrder),
+      bindingsById,
+      candidate=>context?resolvedGeometryPropertyForContext(candidate,context):rootGeometryPropertyFor(candidate),
+      candidate=>context?collectionLengthForTargetContext(candidate,context):rootCollectionLengthFor(candidate),
+      candidate=>context?resolvedGeometryBuiltinForContext(candidate,context):resolvedGeometryBuiltinForRoot(candidate),
+      valueId=>collectionValueIdFor(valueId,context),
+      order=>order>=0?executionPositionForValue(context?.path??[],order):order,
+      candidate=>recordParameterCollectionForTargetContext(candidate,context)
+    ).expression;
+    if(index.type?.kind!=="number")return undefined;
+    const scopedValueId=collectionValueIdFor(target.collectionValueId,context);
+    let collectionValueId=scopedValueId;
+    if (projectionPointKey) {
+      if (!scopedValueId.startsWith("record-field-collection:") ||
+          projectionPointKey !== "start" && projectionPointKey !== "end" && projectionPointKey !== "center") return undefined;
+      const identity=recordFieldCollectionIdentityFor(JSON.parse(scopedValueId.slice("record-field-collection:".length)));
+      if (!identity || identity.pointKey) return undefined;
+      collectionValueId=recordFieldCollectionValueIdFor(identity.collectionValueId,identity.fieldPath.at(-1)!,identity.fieldPath,projectionPointKey);
+    }
+    // The collection leaf must carry resolved members, never another
+    // unresolved index. Do not filter members and change the ordinal.
+    const node: RuntimeGeometryCollectionNode | undefined = source.value ??
+      (source.members.every((member): member is Exclude<GeometryAlias, {kind:"collectionIndex"}> =>
+        member.kind !== "collectionIndex") ? {kind:"leaf", aliases:source.members} : undefined);
+    if (!node) return undefined;
+    const previous=propertyCollectionViews.get(collectionValueId);
+    if(previous&&JSON.stringify(previous)!==JSON.stringify(node))return undefined;
+    propertyCollectionViews.set(collectionValueId,node);
+    const order=sourceOrder>=0?executionPositionForValue(context?.path??[],sourceOrder):sourceOrder;
+    return {kind:"geometryCollectionIndex",
+      statementId:collectionValueId,statementIndex:order,geometryType,
+      collectionValueId,collectionLength:target.collectionLength,targetSourceOrder:order,index,
+      ...(target.stagePath?{stagePath:target.stagePath}:{})};
+  };
+  const indexedPropertyForContext=(lowered:Extract<ModuleGeometryPropertyRuntimeTarget,{kind:"collectionIndex"}>,context:InstanceContext|null):ModuleGeometryPropertyRuntimeTarget|undefined=>{
+    const selection=indexedGeometrySelectionForContext(lowered.source,context,lowered.source.target.elementInterfaceType==="point"?"point":"path");
+    return selection?{...lowered,targetSourceOrder:selection.targetSourceOrder,selection}:undefined;
+  };
   const resolvedGeometryPropertyForContext = (
     target: ModuleGeometryPropertySourceTarget,
     context: InstanceContext,
@@ -7198,6 +7257,7 @@ export const compileModuleScalarRuntime = ({
       const lowered = moduleGeometryRuntime.resolvePropertyTarget(target, context.path, new Map(elements.map((element) => [element.id, element])));
       if (!lowered) return undefined;
       if (lowered.kind === "expression") return lowered;
+      if(lowered.kind==="collectionIndex")return indexedPropertyForContext(lowered,context);
       if (lowered.kind === "value") {
         const recordSourceOrder = target.kind === "recordField"
           ? recordFieldSourceOrderForContext(target, context.path)
@@ -7503,6 +7563,7 @@ export const compileModuleScalarRuntime = ({
       if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, moduleGeometryEndpointOwnerFor(occurrence, context));
       return undefined;
     }
+    if (lowered.kind === "collectionIndex") return indexedGeometrySelectionForContext(lowered.source,context,occurrence.endpointKey ? "path" : occurrence.expectedGeometryType,lowered.projectionPointKey);
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -7584,6 +7645,7 @@ export const compileModuleScalarRuntime = ({
       if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
       return undefined;
     }
+    if (lowered.kind === "collectionIndex") return indexedGeometrySelectionForContext(lowered.source,null,occurrence.endpointKey ? "path" : occurrence.expectedGeometryType,lowered.projectionPointKey);
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -8184,6 +8246,7 @@ export const compileModuleScalarRuntime = ({
       new Map(elements.map((element) => [element.id, element]))
     );
     if (!lowered || lowered.kind === "expression") return lowered;
+    if(lowered.kind==="collectionIndex")return indexedPropertyForContext(lowered,null);
     if (lowered.kind === "value") {
       const recordSourceOrder = target.kind === "recordField"
         ? recordFieldSourceOrderForContext(target, [])
@@ -9198,6 +9261,10 @@ export const compileModuleScalarRuntime = ({
       }
       return undefined;
     }
+    if (lowered.kind === "collectionIndex") {
+      const selected = geometryValueProgramTargetForInput({...lowered.source,currentPath:path}, context, executionPosition, "point", captures);
+      return selected ? {kind:"target",target:selected} : undefined;
+    }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -9296,6 +9363,10 @@ export const compileModuleScalarRuntime = ({
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(target, path, declaredInterfaceType);
     if (!lowered) return undefined;
+    if (lowered.kind === "collectionIndex") {
+      const selected = geometryValueProgramTargetForInput({...lowered.source,currentPath:path}, context, executionPosition, declaredInterfaceType, captures);
+      return selected ? {kind:"target",target:selected} : undefined;
+    }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -10128,6 +10199,10 @@ export const compileModuleScalarRuntime = ({
   const geometryValueProgram: GeometryValueProgram = geometryValueProgramEntries;
 
   const geometryCollectionNodesByValueId = new Map<string, GeometryInputCollectionNode>();
+  for(const [valueId,source] of propertyCollectionViews){
+    const node=lowerCollectionNode(source);
+    if(node)geometryCollectionNodesByValueId.set(valueId,node);
+  }
   const registerGeometryCollectionNode = (
     valueId: string,
     currentPath: readonly string[],

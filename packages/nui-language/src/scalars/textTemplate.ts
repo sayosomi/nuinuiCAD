@@ -45,7 +45,7 @@ import {
   unresolvedReferenceMessage
 } from "./typedDeclarationAnalysis";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
-import { projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode, type ScalarStringLiteralNode } from "./expressionAst";
+import { projectDeferredBuiltinLoopOperands, projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode, type ScalarStringLiteralNode } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./literalScanner";
@@ -132,6 +132,7 @@ type OccurrenceDiagnostic = {
 type ParsedHole = {
   readonly raw: TextTemplateRawHoleSegment;
   readonly ast: ReturnType<typeof parseScalarExpression>["ast"];
+  readonly loopMemberReferences: ReturnType<typeof loopMemberReferencesForAst>;
   readonly parseDiagnostic?: ReturnType<typeof parseScalarExpression>["diagnostics"][number];
   readonly references: ReturnType<typeof collectReferences>;
   readonly authoredGeometryBuiltin?: boolean;
@@ -268,22 +269,24 @@ export const analyzeTextTemplate = (
       const authoredGeometryBuiltin = !!authoredGeometry?.builtinContext &&
         hasGeometryBuiltinCall(source.slice(raw.contentSpan.start, raw.contentSpan.end), true);
       const rootTypedValue = !authoredGeometryBuiltin ? authoredGeometry?.rootTypedValue : undefined;
-      const ast = parsed.ast && (rootTypedValue || authoredGeometry?.projectStaticName)
-        ? projectAuthoredInitializerAccesses(parsed.ast, undefined, undefined, undefined,
+      const loopMemberReferences=parsed.ast?loopMemberReferencesForAst(parsed.ast,access=>authoredGeometry?.resolveLoopMember?.(access)??null):new Map();
+      const projectedAst=parsed.ast?projectDeferredBuiltinLoopOperands(parsed.ast,loopMemberReferences):parsed.ast;
+      const ast = projectedAst && (rootTypedValue || authoredGeometry?.projectStaticName)
+        ? projectAuthoredInitializerAccesses(projectedAst, undefined, undefined, undefined,
           node => rootTypedValue?.property({ node })?.kind === "collection", true,
           (call, localBinders) => {
             const projected = authoredGeometry?.projectStaticName?.(call, localBinders) ?? null;
             if (projected?.staticNameReference) staticNameReferences.push(projected.staticNameReference);
             return projected;
           })
-        : parsed.ast;
+        : projectedAst;
       const collectionIndexResolutions = ast && rootTypedValue
         ? collectionIndexResolutionsFor(ast, statementIndex, rootTypedValue.index, undefined, new Map())
         : undefined;
       const references = (ast ? authoredGeometry
         ? collectScalarExpressionReferences(ast, { authoredReceiversAreBoundSeparately: true })
         : collectReferences(ast) : []).filter(reference => !collectionIndexResolutions?.has(reference.span.start));
-      return { raw, ast, parseDiagnostic: parsed.diagnostics[0], references, authoredGeometryBuiltin, collectionIndexResolutions };
+      return { raw, ast, loopMemberReferences, parseDiagnostic: parsed.diagnostics[0], references, authoredGeometryBuiltin, collectionIndexResolutions };
     });
 
   const requestKey = (holeIndex: number, referenceIndex: number) => `${holeIndex}:${referenceIndex}`;
@@ -443,7 +446,7 @@ export const analyzeTextTemplate = (
     const builtinOperandStarts = builtinResolution ? new Set([
       ...builtinResolution.geometryPropertyTargets.keys(), ...builtinResolution.geometryEndpointTargets.keys()
     ]) : undefined;
-    const loopMemberReferences=loopMemberReferencesForAst(ast,access=>authoredGeometry?.resolveLoopMember?.(access)??null);
+    const loopMemberReferences=hole.loopMemberReferences;
     const geometryResolution = resolveGeometryPropertyMetadata(ast, elements, sourceOrderByElementId, {
       currentElement,
       currentSourceOrder: statementIndex,

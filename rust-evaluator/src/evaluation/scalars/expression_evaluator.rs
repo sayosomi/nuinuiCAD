@@ -1132,9 +1132,19 @@ impl<'a> ExpressionEvaluation<'a> {
                             {
                                 Ok(target) => {
                                     let value = super::geometry_builtin_runtime::geometry_builtin_runtime_target_value(&target);
-                                    let property_value =
-                                        point_key.and_then(|key| value.get(key)).unwrap_or(&value);
-                                    let number = crate::evaluation::numeric_expression::computed_reference_value(property_value, property);
+                                    // A selected structural endpoint does not carry a
+                                    // drawable point's kind/id. Resolve the canonical
+                                    // geometry property on the complete selected value.
+                                    // Never fall back from a missing endpoint to the
+                                    // receiver itself.
+                                    let number = match (point_key, property) {
+                                        (Some(key @ ("start" | "end" | "center")), axis @ ("x" | "y")) => {
+                                            let canonical = format!("{key}Point.{axis}");
+                                            crate::evaluation::numeric_expression::computed_reference_value(&value, &canonical)
+                                        }
+                                        (None, _) => crate::evaluation::numeric_expression::computed_reference_value(&value, property),
+                                        _ => None,
+                                    };
                                     number
                                         .map(|number| ScalarEvaluation::Ok {
                                             r#type: r#type.clone(),

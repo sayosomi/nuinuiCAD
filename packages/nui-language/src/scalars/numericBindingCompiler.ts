@@ -45,7 +45,7 @@ import { typecheckScalarExpression } from "./expressionTypecheck";
 import { authoredGeometryIterationPropertyResolver, resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 import { eagerRecipeMeasurementDependencies } from "./typedDependencyGraph";
 import { createElementNameContext } from "../model/elementNames";
-import { scalarExpressionChildren, type ScalarExpressionAst } from "./expressionAst";
+import { projectDeferredBuiltinLoopOperands, scalarExpressionChildren, type ScalarExpressionAst } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedReference, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationOperation, TransformationRecipe, TransformationStageSelection } from "../dsl/transformationRecipes";
 import { prepareRecordScalarExpressionFromCatalog, type RecordScalarPropertyIssue } from "./recordScalarLowering";
@@ -132,6 +132,7 @@ type Candidate = {
   references: readonly CandidateReference[];
   /** Shared with the later typed-expression path so each candidate is parsed once. */
   scalarParseResult: ReturnType<typeof parseScalarExpression>;
+  loopMemberReferences: ReturnType<typeof loopMemberReferencesForAst>;
   /** Absent for layout/output/place occurrences. */
   elementId?: ElementId;
   transformationIdentity?: { recipeId: string; parameterPath: string };
@@ -374,9 +375,11 @@ export const compileNumericBindings = ({
   ) => {
     if (value === undefined || (!isNumericExpression(value) && !localArgumentSources) || !valueSpan) return;
     const source = logicalText.slice(valueSpan.start, valueSpan.end);
-    const scalarParseResult = localArgumentSources
+    const parsed = localArgumentSources
       ? parseCallLocalArgumentExpression(source, undefined, stagedRootScalarReferenceRoles)
       : parseScalarExpression(source, { start: 0, end: source.length }, { rolePostfix: stagedRootScalarReferenceRoles });
+    const loopMemberReferences=parsed.ast?loopMemberReferencesForAst(parsed.ast,access=>resolveLoopMember?.(statementIndex,access)??null):new Map();
+    const scalarParseResult=parsed.ast?{...parsed,ast:projectDeferredBuiltinLoopOperands(parsed.ast,loopMemberReferences)}:parsed;
     const refs = referencesIn(scalarParseResult.ast, source, valueSpan);
     candidates.push({
       key,
@@ -388,6 +391,7 @@ export const compileNumericBindings = ({
       valueSpan,
       references: refs,
       scalarParseResult,
+      loopMemberReferences,
       elementId,
       transformationIdentity,
       localArgumentSources,
@@ -771,7 +775,7 @@ export const compileNumericBindings = ({
           )));
           continue;
         }
-        const loopMemberReferences=loopMemberReferencesForAst(prepared.ast,access=>resolveLoopMember?.(candidate.statementIndex,access)??null);
+        const loopMemberReferences=candidate.loopMemberReferences;
         const geometryPropertyResolution = resolveGeometryPropertyMetadata(
           prepared.ast,
           elements,

@@ -27,7 +27,7 @@ import { collectScalarExpressionReferences } from "./expressionReferenceCollecto
 import { isScalarTypeAssignable } from "./scalarAssignability";
 import { dslRequiredValueTypeOf, isDslOptionalValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import type { ScalarType } from "./types";
-import type { ScalarExpressionAst, ScalarStringLiteralNode } from "./expressionAst";
+import { projectDeferredBuiltinLoopOperands, type ScalarExpressionAst, type ScalarStringLiteralNode } from "./expressionAst";
 import { projectAuthoredInitializerAccesses } from "./typedDeclarationAnalysis";
 import type { ScalarExpressionResolvedGeometryProperty, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
@@ -124,6 +124,7 @@ type Candidate = {
   expectedType: ScalarType;
   span: DslSpan;
   ast: NonNullable<ReturnType<typeof parseScalarExpression>["ast"]>;
+  loopMemberReferences: ReturnType<typeof loopMemberReferencesForAst>;
   references: readonly { name: string; span: DslSpan }[];
   staticNameReferences?: readonly NonNullable<ScalarStringLiteralNode["staticNameReference"]>[];
 };
@@ -263,8 +264,8 @@ export const compilePropertyBindings = ({
       // legacy scalar members retain their existing parse and resolution.
       const loopCandidate = !authoredGeometry && resolveLoopMember
         ? parseScalarExpression(source, span, {rolePostfix:true}) : undefined;
-      const hasLoopMember = !!loopCandidate?.ast &&
-        loopMemberReferencesForAst(loopCandidate.ast,access=>resolveLoopMember?.(statementIndex,access)??null).size>0;
+      const authoredLoopMembers=loopCandidate?.ast?loopMemberReferencesForAst(loopCandidate.ast,access=>resolveLoopMember?.(statementIndex,access)??null):undefined;
+      const hasLoopMember = !!authoredLoopMembers?.size;
       const parsed = hasLoopMember ? loopCandidate! : parseScalarExpression(source, span, { rolePostfix: authoredGeometry });
       if (!parsed.ast) {
         const parseDiagnostic = parsed.diagnostics[0];
@@ -277,12 +278,14 @@ export const compilePropertyBindings = ({
         ?? bindingAnalysis.catalog.scopeIndex.rootScopeId;
       const staticNameReferences: NonNullable<ScalarStringLiteralNode["staticNameReference"]>[] = [];
       const projectStaticName = labelText ? projectStaticNameForStatement?.(statementIndex) : undefined;
-      const ast = projectStaticName ? projectAuthoredInitializerAccesses(parsed.ast, undefined, undefined, undefined, undefined, true,
+      const loopMemberReferences=hasLoopMember?authoredLoopMembers!:loopMemberReferencesForAst(parsed.ast,access=>resolveLoopMember?.(statementIndex,access)??null);
+      const projectedAst=projectDeferredBuiltinLoopOperands(parsed.ast,loopMemberReferences);
+      const ast = projectStaticName ? projectAuthoredInitializerAccesses(projectedAst, undefined, undefined, undefined, undefined, true,
         (call, localBinders) => {
           const projected = projectStaticName(call, localBinders);
           if (projected?.staticNameReference) staticNameReferences.push(projected.staticNameReference);
           return projected;
-        }) : parsed.ast;
+        }) : projectedAst;
       const references = collectPropertyReferences(ast, authoredGeometry||hasLoopMember);
       candidates.push({
         key,
@@ -292,6 +295,7 @@ export const compilePropertyBindings = ({
         expectedType,
         span,
         ast,
+        loopMemberReferences,
         references,
         ...(staticNameReferences.length ? { staticNameReferences } : {})
       });
@@ -362,7 +366,7 @@ export const compilePropertyBindings = ({
     const element = elementIdByStatementIndex.get(candidate.statementIndex)
       ? elementsById.get(elementIdByStatementIndex.get(candidate.statementIndex)!)
       : undefined;
-    const loopMemberReferences=loopMemberReferencesForAst(prepared.ast,access=>resolveLoopMember?.(candidate.statementIndex,access)??null);
+    const loopMemberReferences=candidate.loopMemberReferences;
     const geometryResolution = resolveGeometryPropertyMetadata(
       prepared.ast,
       elements,
