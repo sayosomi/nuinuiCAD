@@ -22,7 +22,7 @@ const body = (kind: Member, mode: Mode) => [
   `next total=total+${mode === "body" ? "1" : mode === "copy" ? "V" : "j.v"}`,
   "}", "point Final=coordinate(x:total,y:0)"
 ];
-const source = (scope: Scope, body: readonly string[]) => ["nui 1", "record R(v:number)", ...(
+const source = (scope: Scope, body: readonly string[], twoFields = false) => ["nui 1", twoFields ? "record R(v:number,w:number)" : "record R(v:number)", ...(
   scope === "root" ? ["const N:number=0", ...body] :
   scope === "example" ? ["example {", "const N:number=0", ...body, "}"] :
   scope === "saved" ? ["export module T(N:number){", ...body, "}"] :
@@ -39,8 +39,8 @@ describe("#3320 ordered Record member readiness", () => {
     rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   });
   afterAll(() => rust?.dispose());
-  const evaluate = async (scope: Scope, statements: readonly string[]) => {
-    const text = source(scope, statements);
+  const evaluate = async (scope: Scope, statements: readonly string[], twoFields = false) => {
+    const text = source(scope, statements, twoFields);
     let elements: ReturnType<typeof fixtureFromSource>["elements"], opts: ReturnType<typeof optionsFor>;
     if (scope === "saved") {
       const caller = ["nui 1", 'import "./lib.nui" as lib', "instance One=lib::T(N:0)", "instance Two=lib::T(N:100)"].join("\n");
@@ -85,6 +85,35 @@ describe("#3320 ordered Record member readiness", () => {
         expect(out.errors).toEqual([]);
         expect(points(out, "Follow")).toEqual([[3, 0], [7, 3]]);
         expect(points(out, "Final")).toEqual([[10, 0]]);
+      }
+    });
+    it(`${scope} prepares each selected field before entry and preserves lazy alternatives`, async () => {
+      for (const out of await evaluate(scope, [
+        "const Items:R[]=[R(v:if(N==0){3}else{1/0},w:100),R(v:7,w:200)]",
+        "for j in Items carry total:number=0 {",
+        "point Follow=coordinate(x:j.v,y:total+j.w)",
+        "next total=total+j.v", "}", "point Final=coordinate(x:total,y:0)"
+      ], true)) {
+        expect(out.errors).toEqual([]);
+        expect(points(out, "Follow")).toEqual([[3, 100], [7, 203]]);
+        expect(points(out, "Final")).toEqual([[10, 0]]);
+      }
+    });
+    it(`${scope} each sequential loop uses its own entry after escaped carry`, async () => {
+      for (const out of await evaluate(scope, [
+        "const Items:R[]=[R(v:3+N,w:100),R(v:7+N,w:200)]",
+        "for j in Items carry first:number=0 {",
+        "point Follow=coordinate(x:j.v,y:first)", "next first=first+j.v", "}",
+        "const Mid:number=first",
+        "const Next:R[]=[R(v:Mid+1,w:1000),R(v:Mid+2,w:2000)]",
+        "for j in Next carry second:number=0 {",
+        "point Later=coordinate(x:j.v,y:second+j.w)", "next second=second+j.v", "}",
+        "point Final=coordinate(x:first,y:second)"
+      ], true)) {
+        expect(out.errors).toEqual([]);
+        expect(points(out, "Follow")).toEqual([[3, 0], [7, 3]]);
+        expect(points(out, "Later")).toEqual([[11, 1000], [12, 2011]]);
+        expect(points(out, "Final")).toEqual([[10, 23]]);
       }
     });
     it(`${scope} empty Record source preserves the seed`, async () => {
