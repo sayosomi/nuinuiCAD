@@ -71,6 +71,7 @@ import { issue1664CoordinatePointCreationCases } from "./testSupport/issue1664Co
 
 const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
+  immutableGeometryReveal: null as import("./canvasTemporaryRevealGeometry").TemporaryRevealPresentation | null,
   postLayerDeclarationDefinition: null as ((selection: import("../model/canvasLayerPresentation").CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number) => void) | null,
   postLayerBindingDefinition: null as ((bindingId: string, sourceRevision: number, graphRevision?: number, witness?: import("./canvasLayerVisibilityProtocol").VscodeCanvasLocalLayerBindingWitness) => void) | null,
   currentLayerViewFrame: null as import("./surfaceFeedbackProtocol").VscodeCanvasFrameIdentity | null,
@@ -202,6 +203,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
   };
   type TestCanvasProps = {
     evaluation: EvaluationResult;
+    immutableGeometryReveal?: import("./canvasTemporaryRevealGeometry").TemporaryRevealPresentation | null;
     imageResources?: VscodeCanvasImageResources;
     canvasFocusRef: RefObject<HTMLDivElement | null>;
     onCanvasLayerViewFrameEligible: NonNullable<typeof drawingCanvasProps.onCanvasLayerViewFrameEligible>;
@@ -233,6 +235,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
   };
   const MockCanvas = React.forwardRef<TestCanvasHandle, TestCanvasProps>(({
     imageResources,
+    immutableGeometryReveal,
     canvasFocusRef,
     postLayerViewUpdate,
     onCanvasLayerViewFrameEligible,
@@ -272,6 +275,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
       receiveCanvasReferenceCopy: drawingCanvasProps.receiveCanvasReferenceCopy
     }), []);
     drawingCanvasProps.imageResources = imageResources ?? {};
+    drawingCanvasProps.immutableGeometryReveal = immutableGeometryReveal ?? null;
     drawingCanvasProps.onCanvasLayerViewFrameEligible = onCanvasLayerViewFrameEligible;
     drawingCanvasProps.postLayerViewUpdate = postLayerViewUpdate;
     drawingCanvasProps.postLayerBindingDefinition = postLayerBindingDefinition;
@@ -659,6 +663,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     evaluationStateControl.isCurrent = true;
     drawingCanvasProps.evaluation = { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult;
     drawingCanvasProps.presentedEvaluation = { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult;
+    drawingCanvasProps.immutableGeometryReveal = null;
     drawingCanvasProps.postCanvasCommit = null;
     drawingCanvasProps.postCanonicalSourceText = null;
     drawingCanvasProps.currentReferencePickAuthorityFor = null;
@@ -3295,7 +3300,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
-  it.each([false, true])("#1799 selects the graph semantic reference, with existing hidden-target fallback (hidden=%s)", async hidden => {
+  it.each([false, true])("#1799/#3295 reveals the exact graph semantic reference, with a temporary overlay only when hidden (hidden=%s)", async hidden => {
     const source = importedRevealRootSource +
       `\n${hidden ? "layer HiddenLayer\n" : ""}point A${hidden ? " in HiddenLayer" : ""} = coordinate(x: 13, y: 25)\npoint B = offset(from: A, dx: 20, dy: 0)`;
     const referenceText = "A, dx";
@@ -3317,6 +3322,9 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(drawingCanvasProps.evaluation.computedGeometry.get(b.id)).toMatchObject({ kind: "point", x: 33, y: 25 });
     const api = { postMessage: vi.fn() };
     render(<VSCodeAppForTest api={api} />);
+    vi.spyOn(screen.getByTestId("canvas"), "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, toJSON: () => ({})
+    });
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", { data: {
         type: "replaceTextDocument", sourceText: source, documentVersion: importedRevealDocumentVersion,
@@ -3333,6 +3341,8 @@ describe("VSCodeApp Canvas history coordinator", () => {
       });
       const row = layerPresentation.layers.find(layer=>layer.name==="HiddenLayer")!;
       expect(row).toBeDefined();
+      expect(layerPresentation.layerIdByElementId.get(a.id)).toBe(row.id);
+      expect(layerPresentation.layerIdByElementId.get(b.id)).not.toBe(row.id);
       // The renderer in this test is mocked; model its acknowledged view choice.
       act(()=>useCadUiStore.setState({canvasLayerViewOverrides:new Map([[row.id,{rowId:row.id,sourceVisible:true,visible:false}]])}));
     }
@@ -3357,11 +3367,42 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(api.postMessage).toHaveBeenCalledWith({
       type: "canvasNavigationResult", requestId: 17992, status: "failed", reason: "source-mismatch"
     });
+    expect(drawingCanvasProps.immutableGeometryReveal).toBeNull();
+    if (hidden) {
+      // Keep a separate current visible selection, not the statement owner B:
+      // a fallback to B (or a hidden-ID selection) would change this receipt.
+      const prior = elements.find(element => element.name === "Outline")!;
+      expect(prior).toBeDefined();
+      const eligible = new Set([prior.id, b.id]);
+      act(() => {
+        useCadUiStore.getState().setCanvasSelectionEligibility(elements, eligible);
+        expect(replaceCanvasSelection([prior.id], prior.id, true, "requested", eligible, elements)).toBe(true);
+      });
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([prior.id]);
+    }
+    act(() => useCadUiStore.getState().setCanvasViewport({ panX: 0, panY: 0, zoom: 1 }));
+    const priorSelection = useCadUiStore.getState();
+    const priorHistory = useCadDocumentStore.getState();
     await send({ ...request, requestId: 17993 });
-    expect(useCadUiStore.getState().selectedElementIds).toEqual([hidden ? b.id : a.id]);
+    const selected = useCadUiStore.getState();
+    if (hidden) {
+      expect(selected.selectionSubject).toBe(priorSelection.selectionSubject);
+      expect(selected.selectedElementId).toBe(priorSelection.selectedElementId);
+      expect(selected.selectedElementIds).toEqual(priorSelection.selectedElementIds);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(priorHistory.selectionPast);
+      expect(useCadDocumentStore.getState().selectionFuture).toBe(priorHistory.selectionFuture);
+      expect(selected.canvasLayerViewOverrides).toBe(priorSelection.canvasLayerViewOverrides);
+      expect(drawingCanvasProps.immutableGeometryReveal).toEqual({
+        kind: "cohort", shapes: [{kind: "point", point: {x: 13, y: 25}, displayName: "A"}]
+      });
+    } else {
+      expect(selected.selectedElementIds).toEqual([a.id]);
+      expect(drawingCanvasProps.immutableGeometryReveal).toBeNull();
+    }
+    expect(selected.canvasViewport).toEqual({ panX: -13, panY: 25, zoom: 1 });
     expect(api.postMessage).toHaveBeenCalledWith({
       type: "canvasNavigationResult", requestId: 17993, status: "resolved",
-      degradations: hidden ? [{ kind: "owner-fallback", cause: "hidden", referenceText: "A" }] : []
+      degradations: []
     });
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
