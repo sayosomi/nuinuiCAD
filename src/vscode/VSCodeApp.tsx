@@ -1893,7 +1893,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     belongingRangeCache.current=null;
     const ui=useCadUiStore.getState();
     if(ui.selectionSubject.kind==="range")ui.clearElementSelection();
-    setBelongingRangeAvailabilityEpoch(epoch=>epoch+1);
+    queueMicrotask(()=>setBelongingRangeAvailabilityEpoch(epoch=>epoch+1));
   },[]);
   useLayoutEffect(()=>useCadUiStore.subscribe((next,previous)=>{
     if(next.showCanvasPoints!==previous.showCanvasPoints||next.hiddenCanvasLayerIds!==previous.hiddenCanvasLayerIds||

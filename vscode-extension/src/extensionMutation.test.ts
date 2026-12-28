@@ -11327,6 +11327,12 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
     });
     expect(rangeOverlay.querySelector("text")?.textContent).toBe("Outer");
     expect(rangeOverlay.getAttribute("data-belonging-range-kind")).toBe("namespace");
+    const belongingContext=mounted!.container.querySelector("[data-vscode-context]")!;
+    await act(async()=>fireEvent.contextMenu(belongingContext,{button:2,clientX:490,clientY:390}));
+    expect(JSON.parse(belongingContext.getAttribute("data-vscode-context")!)).toMatchObject({
+      "nuinuiCAD.canvasHasRangeSelection":true,"nuinuiCAD.canvasHasSelection":false,
+      "nuinuiCAD.canvasCanSelectBelongingRange":false
+    });
     expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBeforeRange);
     const rectBefore=Number(rangeOverlay.querySelector("rect")!.getAttribute("x"));
     await act(async()=>useCadUiStore.getState().setCanvasViewport({...viewportBeforeRange,panX:viewportBeforeRange.panX+15}));
@@ -11356,6 +11362,11 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
     const generated=[...evaluation.computedGeometry.values()].find(g=>g.kind==="line"&&g.start.x===500)!;
     await act(async()=>{expect(selectGeneratedCanvasOccurrence(generated.elementId)).toBe(true);});
     await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasCanSelectBelongingRange")).toBe(true));
+    await act(async()=>fireEvent.contextMenu(belongingContext,{button:2,clientX:490,clientY:390}));
+    expect(JSON.parse(belongingContext.getAttribute("data-vscode-context")!)).toMatchObject({
+      "nuinuiCAD.canvasHasRangeSelection":false,"nuinuiCAD.canvasHasSelection":false,
+      "nuinuiCAD.canvasCanSelectBelongingRange":true
+    });
     const beforeSingle=mocks.showQuickPick.mock.calls.length;
     await act(async()=>{commandHandlerFor("nuinuiCAD.selectParentGroup")!();await Promise.all([...pending]);});
     await vi.waitFor(()=>expect(useCadUiStore.getState().selectionSubject).toMatchObject({kind:"range",subject:{name:"Repeated",visibleMemberIds:[generated.elementId]}}));
