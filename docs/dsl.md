@@ -240,8 +240,9 @@ sequence. The singular `const` syntax accepts only `source`; use a drawable
 The VS Code extension provides the standard **Format Document** and **Format
 Selection** operations for `.nui` files. The formatter follows the editor's
 indentation settings, preserves source tokens and declaration order, and uses
-the canonical multiline form for safe multi-argument calls. Save-time formatting
-follows VS Code's `editor.formatOnSave` setting. See the [English syntax
+the canonical multiline form for safe multi-argument calls. Sewing declarations
+also get consistent spacing in section lists, paired marks and color tuples.
+Save-time formatting follows VS Code's `editor.formatOnSave` setting. See the [English syntax
 reference](dsl/en/syntax.md#source-order-and-formatting) for details.
 
 ## Drawing styles

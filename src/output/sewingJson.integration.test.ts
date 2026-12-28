@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, inject, it } from "vitest";
+import { queryDslFormatting } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
@@ -317,6 +318,26 @@ panel Bag(outline:[base:Base, top:Rim],marks:[spot:Mount,tip:Root])`
   attach Pin(part:One.tip,to:Back.spot,join:@surfacePoint,side:@outside,direction:@down,rootAngleDeg:36,bendLengthMm:19,endAngleDeg:0,bendProfile:@circular)
   chamber Body`
   );
+function formatSewingSource(source: string) {
+  const options = { insertSpaces: true, tabSize: 2 };
+  const edits = queryDslFormatting({ normalizedSource: source, options });
+  const formatted = edits.reduceRight((text, { range, newText }) =>
+    text.slice(0, range.from) + newText + text.slice(range.to), source);
+  expect(queryDslFormatting({ normalizedSource: formatted, options })).toEqual([]);
+  return formatted;
+}
+
+it.each([
+  ["arc and color", pouch, "linearRGB: (0.2, 0.3, 0.4)"],
+  ["darts and easing", dartBag.replace("sew Top(", "sew Top(match:[(Front.notch,Back.notch)],ease:@stretchShorter,"), "match: [(Front.notch, Back.notch)]"],
+  ["mirrored inserts", symmetrical, "marks: [slot: Mark]"],
+  ["surface attachment", accessory, "marks: [spot: Mount, tip: Root]"],
+])("preserves the complete sewing JSON after formatting %s", async (_, source, formattedFragment) => {
+  const formatted = formatSewingSource(source);
+  expect(formatted).toContain(formattedFragment);
+  expect(JSON.stringify(await plan(formatted))).toBe(JSON.stringify(await plan(source)));
+});
+
 it("requires matching filled layers, one perimeter bend and a strictly interior host anchor", async () => {
   expect((await plan(accessory)).attachments.Pin.to.xyMm).toEqual([0, 10]);
   await expect(plan(accessory.replace("x:0,y:10", "x:0,y:21"))).rejects.toThrow(/Pin.*内側/);
@@ -335,6 +356,46 @@ it("requires one connected free rim above the inset at the simulation pitch", as
   const pitched = (pitch: number) => plan(deep.replace("front:Face", "front:Face,pitchMm:" + pitch));
   await expect(pitched(5)).rejects.toThrow(/Joint.*根元.*pitchMm/);
   expect((await pitched(4)).inserts["Joint.L"].insetMm).toBe(3.6);
+});
+
+it("keeps an 8 mm insert centered by arc length after formatting, moving the mark or adding inset", async () => {
+  // Flank the tab with two known intervals. A 0.001 mm intrusion from
+  // either side must fail, while the same clearance must succeed.
+  const quarter = (degrees: number, inset: number, left: number, right: number) => {
+    const angle = degrees * Math.PI / 180;
+    const center = 20 * angle;
+    return formatSewingSource(`nui 1
+${knit}
+line Bottom=segment(start:(0,0),end:(20,0))
+arc Curve=arc(center:(0,0),radius:20,start:0,end:90)
+line Side=segment(start:(0,20),end:(0,0))
+point Slot=coordinate(x:${20 * Math.cos(angle)},y:${20 * Math.sin(angle)})
+panel 1枚目(outline:[base:Bottom,rim:Curve,left:Side],marks:[slot:Slot])
+line Root=segment(start:(0,0),end:(8,0))
+arc Tip=arc(center:(4,0),radius:4,start:0,end:180)
+panel Tab(outline:[foot:Root,top:Tip])
+assembly Pouch(fabric:Knit,front:Front){
+piece Front(panel:1枚目)
+piece Back(panel:1枚目)
+piece A(panel:Tab)
+piece B(panel:Tab)
+piece C(panel:Tab)
+sew Sides(a:[Front.left,Front.base],b:[Back.left,Back.base])
+sew Rim(a:[Front.rim],b:[Back.rim])
+insert Loop(root:B.foot,into:Rim,center:Front.slot,insetMm:${inset})
+insert Before(root:A.foot,into:Rim,rangeMm:[0,${center - 4 - left}])
+insert After(root:C.foot,into:Rim,rangeMm:[${center + 4 + right},25])
+free[A.top,B.top,C.top]
+chamber Body(parts:[Front,Back],pressurePa:150)
+}`);
+  };
+  for (const [degrees, inset] of [[45, 0], [45, 1], [30, 0]] as const) {
+    const json = await plan(quarter(degrees, inset, 0.001, 0.001));
+    expect(json.inserts.Loop).toMatchObject({ center: "slot", insetMm: inset });
+    expect(json.inserts.Loop).not.toHaveProperty("rangeMm");
+    await expect(plan(quarter(degrees, inset, -0.001, 0.001))).rejects.toThrow(/Before.*重なります/);
+    await expect(plan(quarter(degrees, inset, 0.001, -0.001))).rejects.toThrow(/After.*重なります/);
+  }
 });
 
 it("uses receiver match snapping only on centered inserts when checking occupied intervals", async () => {
