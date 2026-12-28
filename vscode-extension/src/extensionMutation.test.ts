@@ -11250,6 +11250,42 @@ it("#3302 S2 registered Source container authority, shortcut admission and graph
       await vi.waitFor(()=>expect(toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
         .toMatchObject({status:"failed",reason:"no-revealable-runtime-target"}));
       expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      if (!request.containerProjection) throw Error("Missing authentic member wire");
+      // The genuine current JSON above succeeds. Malformed nested provenance
+      // on the same member must instead return null, never throw in the
+      // decoder or navigate using a partially present source location.
+      const malformedMember = (edit: (member: Record<string,unknown>)=>void) => {
+        const wire=JSON.parse(JSON.stringify(request.containerProjection));
+        edit(wire.contexts[0].selection.members[0]);
+        return wire as NonNullable<typeof request.containerProjection>;
+      };
+      const malformedOwner = (edit: (owner: Record<string,unknown>)=>void) =>
+        malformedMember(member=>edit(member.owner as Record<string,unknown>));
+      const malformedOrigin = (edit: (origin: Record<string,unknown>)=>void) =>
+        malformedOwner(owner=>edit(owner.origin as Record<string,unknown>));
+      const malformed = [
+        malformedOwner(owner=>{owner.sourceLocation={};}),
+        malformedOwner(owner=>{owner.sourceLocation={source:owner.source,range:null};}),
+        malformedOwner(owner=>{owner.statement={range:{}};}),
+        malformedOwner(owner=>{owner.sourceIdentity=false;})
+      ];
+      if(name==="Outer")malformed.push(malformedMember(member=>{
+        (member.source as Record<string,unknown>).via=null;
+      }));
+      if(name==="Inside")malformed.push(
+        malformedOrigin(origin=>{origin.sourceLocation={};}),
+        malformedOrigin(origin=>{origin.sourceLocation={source:origin.source,range:null};}),
+        malformedOrigin(origin=>{origin.runtimeInstancePath=null;}),
+        malformedOrigin(origin=>{origin.instancePath={};})
+      );
+      for(const wire of malformed)expect(decodeContainerReveal(request.sourceTarget,wire,authority)).toBeNull();
+      const beforeMalformed=toHost.length;
+      await act(async()=>window.dispatchEvent(new MessageEvent("message",{data:{
+        ...request,containerProjection:malformed[0]
+      }})));
+      await vi.waitFor(()=>expect(toHost.slice(beforeMalformed).find(m=>m.type==="canvasNavigationResult"&&m.requestId===request.requestId))
+        .toMatchObject({status:"failed",reason:"source-mismatch"}));
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
       if (name === "All") {
         // Inject delayed/incorrect transport copies at the same actual
         // Webview receiver, not a second membership resolver.

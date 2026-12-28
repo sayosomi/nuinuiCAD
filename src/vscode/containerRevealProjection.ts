@@ -126,6 +126,39 @@ const sourceIdentityKey = (source: SourceOwner["source"] | DuplicateSnapshotRunt
   source ? [source.kind,source.documentId,source.kind==="root-current"?source.sourceRevision:source.savedSourceFingerprint] : null;
 const qualifiedIdentityKey = (identity: SourceOwner["sourceIdentity"] | DuplicateSnapshotRuntimeSourceOwner["sourceIdentity"] | null) =>
   identity ? [identity.documentId,identity.localIdentity] : null;
+// Request rows cross a JSON boundary. Validate the nested optional provenance
+// before key comparison; malformed presence must not masquerade as absence.
+const wireObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const wireSourceIdentity = (value: unknown) => wireObject(value) &&
+  nonEmptyString(value.documentId) && (value.kind === "root-current"
+    ? Number.isSafeInteger(value.sourceRevision)
+    : value.kind === "dependency-saved" && nonEmptyString(value.savedSourceFingerprint));
+const wireQualifiedIdentity = (value: unknown) => wireObject(value) &&
+  nonEmptyString(value.documentId) && nonEmptyString(value.localIdentity);
+const wireLocation = (value: unknown) => wireObject(value) &&
+  wireSourceIdentity(value.source) && wireObject(value.range) &&
+  Number.isSafeInteger(value.range.from) && Number.isSafeInteger(value.range.to);
+const wireOptional = (value: unknown, valid: (value: unknown) => boolean) =>
+  value === undefined || valid(value);
+const wirePath = (value: unknown) => Array.isArray(value) && value.every(nonEmptyString);
+const wireProvenance = (value: Record<string, unknown>) =>
+  wireOptional(value.sourceDocumentId, nonEmptyString) &&
+  wireOptional(value.sourceIdentity, wireQualifiedIdentity) &&
+  wireOptional(value.source, wireSourceIdentity) &&
+  wireOptional(value.sourceLocation, wireLocation);
+const wireOrigin = (value: unknown) => wireObject(value) &&
+  wireProvenance(value) && wirePath(value.instancePath) &&
+  wireOptional(value.runtimeInstancePath, wirePath) &&
+  wireOptional(value.moduleDefinitionDocumentId, nonEmptyString) &&
+  wireOptional(value.moduleDefinitionIdentity, wireQualifiedIdentity) &&
+  wireOptional(value.callerModuleDefinitionDocumentId, value => value === null || nonEmptyString(value)) &&
+  wireOptional(value.callerModuleDefinitionIdentity, value => value === null || wireQualifiedIdentity(value));
+const wireOwner = (value: unknown) => wireObject(value) && wireProvenance(value) &&
+  wireObject(value.statement) && wireObject(value.statement.range) &&
+  Number.isSafeInteger(value.statement.statementIndex) && Number.isSafeInteger(value.statement.sourceRevision) &&
+  Number.isSafeInteger(value.statement.range.startLine) && Number.isSafeInteger(value.statement.range.endLine) &&
+  wireOptional(value.origin, wireOrigin);
 const ownerKey = (owner: SourceOwner | DuplicateSnapshotRuntimeSourceOwner) => [
   owner.runtimeElementId, owner.kind, owner.sourceStatementId, owner.sourceStatementIndex,
   owner.statement.statementIndex, owner.statement.sourceRevision, owner.statement.range.startLine, owner.statement.range.endLine,
@@ -212,7 +245,7 @@ export const decodeContainerReveal = (
       const owner=currentOwners.get(member?.templateElementId);
       if (!member || !nonEmptyString(member.templateElementId) || members.has(member.templateElementId) ||
           !ranks.has(member.templateElementId) || member.owner?.runtimeElementId !== member.templateElementId ||
-          !member.owner.statement?.range || !member.source || !member.source.atom || !nonEmptyString(member.source.atom.statementId) ||
+          !wireOwner(member.owner) || !wireObject(member.source) || !wireObject(member.source.atom) || !nonEmptyString(member.source.atom.statementId) ||
           !Number.isSafeInteger(member.source.atom.statementIndex) || member.source.atom.statementIndex < 0 ||
           !["drawable", "moduleInstance", "publicMember"].includes(member.source.atom.kind) ||
           member.source.atom.kind === "publicMember" && !nonEmptyString(member.source.atom.memberName) ||
@@ -221,7 +254,7 @@ export const decodeContainerReveal = (
               member.source.via[0]?.groupStatementId !== expected.statementId ||
               !member.source.via.every((step: { groupStatementId: string; selectorIndex: number }) =>
                 step && nonEmptyString(step.groupStatementId) && Number.isSafeInteger(step.selectorIndex) && step.selectorIndex >= 0)
-            : !("kind" in member.source) || member.source.kind !== "namespace" ||
+            : "via" in member.source || !("kind" in member.source) || member.source.kind !== "namespace" ||
               member.source.namespaceStatementId !== expected.statementId)) return null;
       if(!owner || member.templateElementId!==canonicalMember.templateElementId ||
         JSON.stringify(memberSourceKey(member.source))!==JSON.stringify(memberSourceKey(canonicalMember.source))||
