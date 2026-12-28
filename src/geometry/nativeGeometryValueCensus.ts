@@ -53,7 +53,12 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
   const captures=nativeGeometryCollectionCaptures(input,receipt,ledger,environment);
   if(captures.status!=="matched")return captures;
   for(const [key,target] of captures.demanded){
-    if(program.has(key))continue;
+    const existing=program.get(key);
+    if(existing){
+      if(!equalFinite(existing.occurrence,target.occurrence)||existing.declaredInterfaceType!==target.declaredInterfaceType||
+        !equalFinite(existing.construction,target.program))return {status:"mismatch" as const};
+      continue;
+    }
     program.set(key,{sourceStatementId:target.occurrence.sourceStatementId,sourceStatementIndex:-1,
       declaredInterfaceType:target.declaredInterfaceType,occurrence:target.occurrence,executionPosition:target.executionPosition,
       construction:target.program,lazy:true});
@@ -65,6 +70,15 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
       construction:target.construction,lazy:true});
   }
   const completeDemand=new Set([...demanded,...captures.demanded.keys()]);
+  const mappedPredecessors=new Map<GeometryKey,GeometryKey>();
+  for(const [key,target] of captures.demanded){
+    if(target.source.kind!=="geometryValue"||target.source.occurrence.mappedMemberIndex===undefined)continue;
+    const predecessor=geometryValueOccurrenceKey(target.source.occurrence);
+    if(key===predecessor||!program.has(predecessor))return {status:"unsupported" as const};
+    mappedPredecessors.set(key,predecessor);
+    completeDemand.add(predecessor);
+  }
+
   // Iteration preparation materializes compiler-mapped members before the
   // loop entry. The independently matched member roster is a demand even
   // if the loop body only commits it to a carry, with no drawable reader.
@@ -102,11 +116,16 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     ownerByBinder.get(invocation.enter.iterationBindingId)??invocation.enter.templateForGroupId;
   const inactive=(occurrence:GeometryValueOccurrence)=>inactiveInstancePaths.some(path=>path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
   const frameKey=(invocationId:number,ordinal:number,key:GeometryKey)=>JSON.stringify([invocationId,ordinal,key]);
-  for(const event of receipt.events){
+  for(const [epoch,event] of receipt.events.entries()){
     if(event.kind!=="geometryValue"&&event.kind!=="geometryControl")continue;
     const key=geometryValueOccurrenceKey(event.occurrence),entry=program.get(key);
     if(!entry)return {status:"unsupported" as const}; // runtime-only map generation has a separate source/capture proof
     if(!equalFinite(entry.occurrence,event.occurrence))return {status:"mismatch" as const};
+    const captureEpoch=captures.demandedCaptureEpochs.get(key);
+    if(captureEpoch!==undefined&&captureEpoch>=epoch)return {status:"mismatch" as const};
+    const predecessor=mappedPredecessors.get(key);
+    if(predecessor&&!(event.kind==="geometryValue"&&event.phase==="retired")&&
+      (!evaluated.has(predecessor)||!values.has(predecessor)))return {status:"mismatch" as const};
     const controlKey=JSON.stringify([event.invocationId,event.ordinal,key]);
     if(event.kind==="geometryControl"){
       const controls=pendingControls.get(controlKey)??new Map<string,string>();

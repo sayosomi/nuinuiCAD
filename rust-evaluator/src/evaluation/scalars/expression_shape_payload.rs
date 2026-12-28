@@ -656,6 +656,14 @@ fn decode_geometry_collection_endpoint_target(
     json: &Value,
     expected_geometry_type: GeometryInterfaceType,
 ) -> Result<GeometryCollectionArgumentShape<'_>, ScalarPayloadIssue> {
+    decode_geometry_collection_member_shape(json, expected_geometry_type, false)
+}
+
+fn decode_geometry_collection_member_shape(
+    json: &Value,
+    expected_geometry_type: GeometryInterfaceType,
+    carry_point_member: bool,
+) -> Result<GeometryCollectionArgumentShape<'_>, ScalarPayloadIssue> {
     let object = as_object(json, "geometry collection endpoint target")?;
     reject_unexpected_fields(
         object,
@@ -716,7 +724,7 @@ fn decode_geometry_collection_endpoint_target(
             "geometry collection endpoint geometryType must be path",
         ));
     }
-    if object.get("pointKey").is_some_and(|value| !value.is_null()) {
+    if !carry_point_member && object.get("pointKey").is_some_and(|value| !value.is_null()) {
         return Err(issue(
             Code::InvalidFieldType,
             "geometry collection endpoint target cannot select a pointKey",
@@ -777,6 +785,59 @@ fn decode_geometry_collection_endpoint_target(
         target_source_order,
         stage_path,
         index,
+    })
+}
+
+/// A scalar point carry may select a point member or an explicit path
+/// endpoint. This does not authorize pointKey on the builtin wrapper.
+pub(crate) fn decode_geometry_carry_collection_target(
+    json: &Value,
+) -> Result<crate::evaluation::types::GeometryInputTarget, ScalarPayloadIssue> {
+    use crate::evaluation::types::{CollectionPointKey, GeometryInputTarget};
+    let object = as_object(json, "geometry carry collection target")?;
+    let geometry_type = decode_geometry_interface_type(
+        require_field(object, "geometryType", "geometry carry collection target")?,
+        "geometry carry collection target geometryType",
+    )?;
+    let point_key = match (geometry_type, object.get("pointKey")) {
+        (GeometryInterfaceType::Point, None) => None,
+        (GeometryInterfaceType::Line | GeometryInterfaceType::Path, Some(key))
+            if key.as_str() == Some("start") =>
+        {
+            Some(CollectionPointKey::Start)
+        }
+        (GeometryInterfaceType::Line | GeometryInterfaceType::Path, Some(key))
+            if key.as_str() == Some("end") =>
+        {
+            Some(CollectionPointKey::End)
+        }
+        _ => {
+            return Err(issue(
+                Code::InvalidFieldType,
+                "invalid point carry collection selector",
+            ))
+        }
+    };
+    let shape = decode_geometry_collection_member_shape(json, geometry_type, true)?;
+    if object.contains_key("stagePath")
+        || object.get("statementId").and_then(Value::as_str)
+            != Some(shape.collection_value_id.as_str())
+        || object.get("statementIndex").and_then(Value::as_f64) != Some(shape.target_source_order)
+    {
+        return Err(issue(
+            Code::InvalidFieldType,
+            "invalid point carry collection owner/order",
+        ));
+    }
+    let index = super::expression_payload::validate_typed_expression_payload(shape.index)?;
+    Ok(GeometryInputTarget::CollectionIndex {
+        point_key,
+        collection_value_id: shape.collection_value_id,
+        collection_length: shape.collection_length,
+        target_source_order: shape.target_source_order,
+        index: Box::new(index),
+        members: Vec::new(),
+        value: None,
     })
 }
 

@@ -223,6 +223,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
         values: HashMap<&'a str, &'a ValidatedScalarProgramCollectionValue>,
         leaves: HashMap<&'a str, &'a [GeometryInputTarget]>,
         field_views: HashMap<&'a str, &'a GeometryInputCollectionNode>,
+        geometry_collection_ids: HashSet<&'a str>,
     }
     impl<'a> std::ops::Deref for Projection<'a> {
         type Target = HashMap<&'a str, &'a ValidatedScalarProgramCollectionValue>;
@@ -391,6 +392,24 @@ pub(crate) fn validate_geometry_collection_match_authority(
     ) -> Result<(), EvaluationCommandError> {
         match plan {
             ValidatedImmutableGeometryCarryTargetPlan::Target(_) => {}
+            ValidatedImmutableGeometryCarryTargetPlan::CollectionIndex(target) => {
+                let GeometryInputTarget::CollectionIndex {
+                    collection_value_id,
+                    ..
+                } = target
+                else {
+                    return Err(invalid("invalid geometry carry collection target"));
+                };
+                if !projection
+                    .geometry_collection_ids
+                    .contains(collection_value_id.as_str())
+                {
+                    return Err(invalid(
+                        "geometry carry collection target has no canonical collection owner",
+                    ));
+                }
+                visit_target(target, projection)?
+            }
             ValidatedImmutableGeometryCarryTargetPlan::Construction { construction, .. } => {
                 visit_program(construction, projection)?
             }
@@ -835,7 +854,16 @@ pub(crate) fn validate_geometry_collection_match_authority(
         }
         Ok(())
     }
+    let mut geometry_collection_ids: HashSet<_> = nodes.keys().map(String::as_str).collect();
+    if let Some(versions) = versions {
+        geometry_collection_ids.extend(versions.immutable_for_groups.values().flat_map(|plan| {
+            plan.geometry_collection_carries
+                .iter()
+                .map(|carry| carry.collection_value_id.as_str())
+        }));
+    }
     let projection = Projection {
+        geometry_collection_ids,
         values: scalar_collections
             .iter()
             .map(|collection| (collection.value_id.as_str(), &collection.value))
@@ -929,6 +957,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
                 }
             }
             for carry in &plan.geometry_carries {
+                visit_carry(&carry.initializer, &projection)?;
                 visit_carry(&carry.next, &projection)?;
             }
         }
