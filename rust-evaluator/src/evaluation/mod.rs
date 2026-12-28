@@ -218,7 +218,7 @@ use property_binding_runtime::{
 use scalars::inspection::{
     bounded_published_value, drawable_provenance, DrawableNumericInspectionSelector,
     DrawablePropertyInspectionSelector, InspectionFrame, InspectionMode, InspectionSelector,
-    TransformationNumericInspectionSelector,
+    TextRawNumericInspectionSelector, TransformationNumericInspectionSelector,
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
@@ -3973,6 +3973,23 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .inspection_selector
         .as_ref()
         .and_then(DrawablePropertyInspectionSelector::parse);
+    let text_raw_selector = input
+        .inspection_selector
+        .as_ref()
+        .and_then(TextRawNumericInspectionSelector::parse);
+    let unique_raw_text = text_raw_selector.as_ref().is_some_and(|selector| {
+        input
+            .elements
+            .iter()
+            .filter(|element| {
+                element.get("id").and_then(Value::as_str) == Some(selector.element_id.as_str())
+            })
+            .take(2)
+            .count()
+            == 1
+    });
+    let mut text_raw_attempts = 0u8;
+    let mut inspected_raw_text = None;
     let mut property_attempts = 0u8;
     let mut inspected_property = None;
     let duplicate_property_owner = drawable_property_selector.as_ref().is_some_and(|selector| {
@@ -6635,6 +6652,27 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             effective_enabled_order.push(id.clone());
         }
 
+        let selected_text_raw = text_raw_selector.as_ref().filter(|selector| {
+            unique_raw_text
+                && selector.element_id == id
+                && element_type(&element) == Some("text")
+                && !element
+                    .get("parentGroupId")
+                    .is_some_and(|parent| !parent.is_null())
+                && drawable_provenance(&state)(&selector.element_id)
+                && selector.mode
+                    == if scalar_mutation_resolver.is_some() {
+                        InspectionMode::Ordered
+                    } else {
+                        InspectionMode::Ordinary
+                    }
+        });
+        if selected_text_raw.is_some() {
+            text_raw_attempts = text_raw_attempts.saturating_add(1).min(2);
+        }
+        let mut text_raw_observation = None;
+        let raw_text_was_published =
+            selected_text_raw.is_some() && state.computed_geometry.contains_key(&id);
         let selected_property = drawable_property_selector.as_ref().filter(|selector| {
             !duplicate_property_owner
                 && selector.element_id == id
@@ -7401,6 +7439,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 by_element_id: &text_templates_by_element_id,
                                 scalar_binding_resolver: active_scalar_binding_resolver,
                                 iteration_number: None,
+                                raw_observer: None,
                             },
                             &mut state,
                         )
@@ -7447,6 +7486,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         by_element_id: &text_templates_by_element_id,
                         scalar_binding_resolver: active_scalar_binding_resolver,
                         iteration_number: None,
+                        raw_observer: selected_text_raw
+                            .filter(|_| text_raw_attempts == 1)
+                            .map(|selector| (selector, &mut text_raw_observation)),
                     },
                     (
                         &mut state,
@@ -7471,6 +7513,20 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             // use the existing terminal macro above.
             state.computed_geometry.remove(&id);
             state.mirror_copy_previews.remove(&id);
+        }
+        if selected_text_raw.is_some()
+            && !raw_text_was_published
+            && state.errors.len() == error_count_before_element_evaluation
+        {
+            if let Some((root, observation)) = text_raw_observation {
+                if let Some(geometry) = state
+                    .computed_geometry
+                    .get(&id)
+                    .filter(|geometry| geometry.get("kind").and_then(Value::as_str) == Some("text"))
+                {
+                    inspected_raw_text = Some((geometry.clone(), root, observation));
+                }
+            }
         }
         if property_error_count == Some(state.errors.len())
             && !property_was_published
@@ -8141,7 +8197,15 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         });
     }
 
-    let mut inspection_result = if let Some(selector) = drawable_property_selector.as_ref() {
+    let mut inspection_result = if let Some(selector) = text_raw_selector.as_ref() {
+        inspected_raw_text
+            .filter(|(geometry, _, _)| {
+                text_raw_attempts == 1
+                    && state.computed_geometry.get(&selector.element_id) == Some(geometry)
+            })
+            .and_then(|(_, root, observation)| selector.result(root, &observation))
+            .or_else(|| selector.unavailable())
+    } else if let Some(selector) = drawable_property_selector.as_ref() {
         inspected_property
             .filter(|_| property_attempts == 1)
             .and_then(|(value, frame)| selector.result(&value, frame.as_ref()))

@@ -29,6 +29,7 @@ export type ElementEvaluationContext = {
   consumedGeometryInputs?: Map<ElementId, ConsumedGeometryInputReceipt>;
   /** Only a selected declarative invocation observes the atomic kernel write. */
   observeTransformationCommit?: (element: CadElement) => void;
+  observeRawTextNumeric?: import("./textTemplateRuntime").RawTextNumericObservation;
   observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
   /** Exact materialized expression interval for one attempted legacy coordinate. */
   observeLegacyPointCoordinate?: {

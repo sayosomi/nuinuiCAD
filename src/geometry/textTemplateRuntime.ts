@@ -19,13 +19,13 @@
 import type { CadElement, CadElementType, ComputedGeometry, ElementId } from "../types/geometry";
 import type { BindingId } from "@nuinuicad/nui-language";
 import { propertyBindingOccurrenceKey, type ScalarValueSource } from "@nuinuicad/nui-language";
-import type { TextTemplateAst } from "@nuinuicad/nui-language";
+import type { TextRawNumericInspectionSelector, NumericArithmeticReduction, TextTemplateAst } from "@nuinuicad/nui-language";
 import { evaluateTextTemplate, type EvaluateNumericExpressionHole } from "../scalars/textTemplateEvaluator";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "@nuinuicad/nui-language";
 import type { NumericExpressionError } from "@nuinuicad/nui-language";
-import { evaluateNumericValue, normalizeNumericExpressionInput, textNumber } from "./numericExpressions";
+import { evaluateNumericValue, evaluateSelectedNumericValue, normalizeNumericExpressionInput, textNumber } from "./numericExpressions";
 import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
 import type { ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
 import type { TextTemplateCollectionLookups } from "./elementEvaluatorTypes";
@@ -134,7 +134,12 @@ export const buildTextPropertyBindingRuntimeEntries = (
   return entries;
 };
 
+export type RawTextNumericObservation = {
+  selector: TextRawNumericInspectionSelector;
+  record: (reduction: NumericArithmeticReduction, root: number) => void;
+};
 export type TextTemplateElementContext = {
+  observeRawNumeric?: RawTextNumericObservation;
   computedGeometry: Map<ElementId, ComputedGeometry>;
   elementsById: Map<ElementId, CadElement>;
   localVariables?: Map<string, number>;
@@ -163,21 +168,30 @@ export const evaluateElementTextTemplate = (
   context: TextTemplateElementContext,
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation
 ): TextTemplateRuntimeResult => {
-  const evaluateNumericExpressionHole: EvaluateNumericExpressionHole = (raw) => {
+  const evaluateNumericExpressionHole: EvaluateNumericExpressionHole = (raw, ordinal) => {
     const normalizedExpression = normalizeNumericExpressionInput(
       raw,
       context.elements ?? Array.from(context.elementsById.values()),
       context.currentElement
     );
-    const result = evaluateNumericValue({
-      value: { kind: "expression", expression: normalizedExpression },
+    const args = {
+      value: { kind: "expression" as const, expression: normalizedExpression },
       computedGeometry: context.computedGeometry,
       elementsById: context.elementsById,
       localVariables: context.localVariables,
       localVariableNames: context.localVariableNames,
       currentElement: context.currentElement,
       elements: context.elements
-    });
+    };
+    const observation = context.observeRawNumeric;
+    // Select the existing parser for this one actual raw segment. If the
+    // normalizer did more than trim, normal evaluation continues unobserved.
+    const selected = observation?.selector.ordinal === ordinal && observation.selector.raw === raw &&
+      normalizedExpression === raw.trim() && normalizedExpression.length === observation.selector.rootSpan.end;
+    const result = selected ? evaluateSelectedNumericValue(args, observation.selector.targetSpan) : evaluateNumericValue(args);
+    if (selected && "arithmeticReduction" in result && result.arithmeticReduction && result.value !== undefined && Number.isFinite(result.value)) {
+      observation.record(result.arithmeticReduction as NumericArithmeticReduction, result.value);
+    }
     if (result.error) {
       return { ok: false, message: result.error.message, dependencyId: result.error.dependencyId, dependencyName: result.error.dependencyName };
     }

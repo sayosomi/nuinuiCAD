@@ -1256,6 +1256,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 by_element_id: self.text_templates_by_element_id,
                 scalar_binding_resolver: Some(&loop_binding_resolver),
                 iteration_number,
+                raw_observer: None,
             },
             (state, None, legacy_observer),
         );

@@ -57,6 +57,7 @@ export const evaluateTextElement = (
     ? evaluateElementTextTemplate(
         context.textTemplate,
         {
+          ...(context.observeRawTextNumeric ? { observeRawNumeric: context.observeRawTextNumeric } : {}),
           computedGeometry: context.computedGeometry,
           elementsById: context.elementsById,
           localVariables: context.localVariables.localVariableValues,

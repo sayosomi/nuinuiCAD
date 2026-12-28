@@ -110,6 +110,140 @@ impl From<ScalarSpan> for Span {
     }
 }
 
+/// The first raw text slice uses the existing selected arithmetic parser. The
+/// physical content span/revision is checked by Source; the engine verifies
+/// exact compiled raw segment, ordinal and trimmed parser interval.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TextRawNumericInspectionSelector {
+    owner_kind: String,
+    pub(crate) mode: InspectionMode,
+    pub(crate) element_id: String,
+    parameter_key: String,
+    pub(crate) ordinal: usize,
+    pub(crate) raw: String,
+    source_revision: u64,
+    content_span: Span,
+    root_span: Span,
+    target_span: Span,
+    target_path: Vec<Role>,
+}
+
+impl TextRawNumericInspectionSelector {
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        let fields = input.as_object()?;
+        if fields.len() != 11
+            || fields.get("ownerKind")?.as_str()? != "textRawNumeric"
+            || fields.get("parameterKey")?.as_str()? != "text"
+            || !fields.get("targetPath")?.as_array()?.is_empty()
+        {
+            return None;
+        }
+        let raw = fields.get("raw")?.as_str()?;
+        let element = fields.get("elementId")?.as_str()?;
+        if raw
+            .len()
+            .checked_mul(6)?
+            .checked_add(element.len().checked_mul(6)?)?
+            > MAX_BYTES
+            || element.is_empty()
+        {
+            return None;
+        }
+        let numeric = raw.replace("sqrt", "").replace("pi", "");
+        if !numeric.chars().all(|ch| {
+            ch.is_ascii_digit()
+                || (ch.is_whitespace() && ch != '\u{0085}')
+                || matches!(ch, '.' | '(' | ')' | ',' | '+' | '-' | '*' | '/')
+        }) {
+            return None;
+        }
+        let selector = Self::deserialize(input).ok()?;
+        let normalized = raw.trim();
+        if selector.ordinal >= MAX_NODES
+            || selector.source_revision > MAX_SAFE_INTEGER
+            || selector.content_span.end as u64 > MAX_SAFE_INTEGER
+            || selector
+                .content_span
+                .end
+                .checked_sub(selector.content_span.start)?
+                != raw.encode_utf16().count()
+            || selector.root_span.start != 0
+            || selector.root_span.end != normalized.encode_utf16().count()
+            || !selector.root_span.contains(selector.target_span)
+            || selector.target_span.end != selector.target_span.start + 1
+            || !matches!(
+                normalized.as_bytes().get(
+                    super::super::numeric_binding_runtime::utf16_byte_offset(
+                        normalized,
+                        selector.target_span.start
+                    )?
+                )?,
+                b'+' | b'-' | b'*' | b'/'
+            )
+            || serde_json::to_vec(&selector).ok()?.len() > MAX_BYTES
+        {
+            return None;
+        }
+        Some(selector)
+    }
+    pub(crate) fn parser_selection(
+        &self,
+        ordinal: usize,
+        raw: &str,
+        normalized: &str,
+    ) -> Option<super::super::numeric_expression::LegacyNumericSelection> {
+        (ordinal == self.ordinal
+            && raw == self.raw
+            && normalized == raw.trim()
+            && normalized.encode_utf16().count() == self.root_span.end)
+            .then_some(())?;
+        let start = super::super::numeric_binding_runtime::utf16_byte_offset(
+            normalized,
+            self.target_span.start,
+        )?;
+        let end = super::super::numeric_binding_runtime::utf16_byte_offset(
+            normalized,
+            self.target_span.end,
+        )?;
+        Some(super::super::numeric_expression::LegacyNumericSelection::Operator(start..end))
+    }
+    pub(crate) fn result(
+        &self,
+        root: f64,
+        observation: &super::super::numeric_expression::LegacyNumericObservation,
+    ) -> Option<Value> {
+        let span = Span {
+            start: self
+                .raw
+                .trim()
+                .get(..observation.consumed.start)?
+                .encode_utf16()
+                .count(),
+            end: self
+                .raw
+                .trim()
+                .get(..observation.consumed.end)?
+                .encode_utf16()
+                .count(),
+        };
+        if !root.is_finite()
+            || !observation.value.is_finite()
+            || !self.root_span.contains(span)
+            || !span.contains(self.target_span)
+        {
+            return None;
+        }
+        let value = json!({"selector":self,"status":"ok","ownerRoot":{"kind":"number","value":root},
+            "nodes":[{"path":[],"span":span,"value":{"kind":"number","value":observation.value}}]});
+        (serde_json::to_vec(&value).ok()?.len() <= MAX_BYTES).then_some(value)
+    }
+    pub(crate) fn unavailable(&self) -> Option<Value> {
+        let value = json!({"selector":self,"status":"unavailable","reason":"not-provable"});
+        (serde_json::to_vec(&value).ok()?.len() <= MAX_BYTES).then_some(value)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct InspectionSelector {
