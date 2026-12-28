@@ -1198,6 +1198,65 @@ mod tests {
     }
 
     #[test]
+    fn drawable_carry_seed_rejects_disabled_or_missing_current_identity_even_with_live_sibling() {
+        use super::super::geometry_value_runtime::EmptyBindingResolver;
+        use super::super::scalar_expression_runtime::resolve_for_group_geometry_carry_target;
+        use crate::evaluation::scalars::{
+            GeometryBuiltinRuntimeError, GeometryInterfaceType,
+            ScalarExpressionResolvedGeometryTarget,
+        };
+
+        let sibling = "template@outer:0";
+        let disabled = "template@outer:1";
+        let mut state = state_for(
+            json!({"id":sibling,"name":"Base","type":"freePoint","activity":"visible","enabled":true,"visible":true}),
+        );
+        state.elements_by_id.insert(disabled.into(), 1);
+        state.elements.push(json!({"id":disabled,"name":"Base","type":"freePoint","activity":"disabled","enabled":false,"visible":true}));
+        for id in [sibling, disabled] {
+            state.computed_geometry.insert(
+                id.into(),
+                json!({"kind":"point","elementId":id,"name":"Base","x":7,"y":0}),
+            );
+        }
+        let target = ScalarExpressionResolvedGeometryTarget {
+            statement_id: "template".into(),
+            statement_index: 1.0,
+            geometry_type: GeometryInterfaceType::Point,
+            point_key: None,
+            stage_path: None,
+            geometry_value_occurrence: None,
+            geometry_value_binder_id: None,
+            for_group_template_element_id: None,
+            for_group_target_source_order: None,
+            for_group_index: None,
+        };
+        let base = EmptyBindingResolver::default();
+        for (id, is_disabled) in [(disabled, true), ("template@outer:2", false)] {
+            let ids = HashMap::from([("template".into(), id.into())]);
+            let frame = super::IterationScalarBindingResolver::from_exact_iteration_bindings(
+                &base,
+                &[],
+                &[],
+                &[],
+            )
+            .with_geometry_element_ids(Some(&ids));
+            let result = resolve_for_group_geometry_carry_target(&state, &frame, 2.0, &target);
+            if is_disabled {
+                assert!(matches!(
+                    result,
+                    Err(GeometryBuiltinRuntimeError::Disabled(_))
+                ));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(GeometryBuiltinRuntimeError::Unavailable)
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn prepares_exact_optional_geometry_members_without_losing_absence_or_ordinals() {
         use super::super::line_geometry_input::decode_geometry_collection_nodes;
         use super::{

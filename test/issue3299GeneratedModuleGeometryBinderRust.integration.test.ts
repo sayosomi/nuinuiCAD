@@ -160,9 +160,15 @@ it.each([
   expect(failedPaths(native)).toEqual(failedPaths(ts));
 });
 
-it("source compiler preserves undefined cyclic geometry rejection",()=>{
+it("source compiler preserves undefined cross-loop geometry rejection",()=>{
   const text=source(["point Base=coordinate(x:Follow#x,y:0)","const Items:point[]=[Base]","for j in Items{","point Follow=coordinate(x:j#x,y:X)","}"]);
   expect(()=>fixtureFromSource(text,true,true)).toThrow(/module-geometry-property-reference/);
+});
+it.each([
+  {name:"self",statements:["point Base=coordinate(x:Base#x,y:0)","const Items:point[]=[Base]"]},
+  {name:"two drawables",statements:["point Base=coordinate(x:Other#x,y:0)","point Other=coordinate(x:Base#x,y:0)","const Items:point[]=[Base,Other]"]}
+])("$name dependency cycle is still rejected",({statements})=>{
+  expect(()=>fixtureFromSource(source([...statements,"for j in Items{","point Follow=coordinate(x:j#x,y:X)","}"]),true,true)).toThrow(/dependency-cycle/);
 });
 
 it.each(["binder","carry","zero"] as const)("native $name receipt captures the exact current frame owner",async role=>{
