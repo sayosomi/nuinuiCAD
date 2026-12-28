@@ -22,6 +22,7 @@ export const statementBaseFields = {
 } satisfies Fields<DslStatementBase>;
 
 export const statementVariantFields = {
+  sewing:{operation:"schema",exported:"metadata",exportSpan:"metadata",members:"panel-member sewing-argument"},
   moduleExportBlock:{entries:"exportEntryField"},
   example:{}, namespace:{}, geometrySet:{selectors:"member-reference namespace-wildcard"},
   geometrySetApply:{target:"target",attributes:"layer-reference style-reference"},

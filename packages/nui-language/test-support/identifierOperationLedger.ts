@@ -95,6 +95,8 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
     }
     return proven;
   }
+  if (row.id === "lexical.sewing" || row.id.startsWith("statement.sewing."))
+    return allOperations("external-gap", "Sewing declarations and their operands still need editor occurrence binding under #3325.", "sewing-identifier-gap");
   if (row.id === "argument.transformation.move.mirrorX" || row.id === "argument.mutation.move.mirrorX")
     return allOperations("external-gap", "The move recipe currently loses a scalar reflection input before Source analysis (#2949).", "move-reflection-owner-gap");
   if (retiredRoles.has(row.id))

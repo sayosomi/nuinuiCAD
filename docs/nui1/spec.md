@@ -2110,7 +2110,9 @@ accessible declaration.
 
 Module members are private unless listed in the Module’s optional, single
 top-level export block. An ordinary entry maps a public identifier to an
-existing named drawable or eligible named const within that Module. It can
+existing named drawable, eligible named const or direct `panel` within that
+Module. The panel slot makes only its named sections and marks available to
+sewing through that instance. An ordinary entry can
 also map a public name to a required single input of that Module: a geometry
 input (`point`, `line`, or `path`) or a primitive input (`number`,
 `boolean`, or `string`), a nominal Record with only ordinary number fields,
@@ -2651,6 +2653,58 @@ the explicit local font family, without embedding font data. PDF retains
 searchable/selectable text with the actual used-glyph subset, precise
 CID-to-glyph mapping and source Unicode mapping, including composed and
 decomposed cluster spellings. No font is distributed with the application.
+
+## Sewing declarations and assembly membership
+
+A root `fabric Name(...)` declares material parameters `weftDeg`,
+`weftStiffness`, `warpStiffness`, `shearStiffness`, `bend`, `densityKgM2`
+and `roughness`. All seven are required. The file form `export fabric` uses
+the saved public API and the ordinary qualified import path.
+
+A `panel Name(outline: [name: path, ...])` belongs at the root or directly
+inside a Module. Optional `marks: [name: point, ...]` and outline sections
+share a single set of unique member names. Optional `symmetry: [start, end]`
+specifies a half outline along the axis between two points. It gives each
+section a left and right occurrence on one piece. Without symmetry the
+outline is already complete. A Module can publish a panel by shorthand or
+alias. The binding retains the declaring document, declaration identity and
+the particular instance. Publication grants no access to private geometry.
+
+A root `assembly Name(fabric: material, front: piece) { ... }` introduces a
+lexical scope. A `piece Name(panel: pattern)` selects one panel binding and
+inherits the assembly's fabric unless it supplies its own. The assembly
+admits `piece`, `sew`, `dart`, `insert`, `attach`, `free`, `chamber`, `color`
+and `texture`. A direct `bothSides { ... }` repeats those statements for L
+and R in that scope. It cannot nest. All references use declaration identity
+independently of declaration order.
+
+- A repeated piece creates two pieces. Inside a repetition, an unqualified
+  reference to a repeated declaration uses the current side. An outside
+  reference selects `Name.L` or `Name.R`. An outside list of `parts` or
+  `targets` can use `Name` for both. A symmetric nonrepeated piece retains
+  one identity, and its half-outline members select a side at the use site.
+- Each `sew` accepts nonempty section lists `a` and `b` with one piece per
+  list. An explicit `reverse(section)` records traversal direction.
+  `match` pairs name marks on the corresponding pieces, in a then b order.
+  A `dart` consumes two sections on the same piece. Every section belongs
+  exactly once to a seam, a dart, a single-layer insert root or `free [...]`.
+- An `insert` joins a single-layer root or a bag's root seam to a body
+  seam. Its center mark belongs to the a side. An explicit `rangeMm`
+  excludes both `center` and `width`. An `attach` relates two point marks.
+- `chamber` requires `parts` and `pressurePa`. Each pressurized piece
+  belongs to one chamber. A flat insert is unpressurized. The front piece
+  identifies the main chamber (`@afterSewing`), a root seam identifies an
+  inserted bag (`@beforeInsert`) and an attached piece identifies an
+  external bag (`@beforeAttach`). An explicit `fill` must agree. Inserted
+  bag seams default to zero bend. An explicit bend takes precedence.
+- A `color` selects `targets` and `linearRGB`. A `texture` selects one
+  `target`, a `source` and `layers`. Its side defaults to `@outside`.
+  `@inside` is also legal. Multiple textures on a piece must agree on side.
+
+These declarations contribute no CAD drawables or print placements.
+The source binding phase retains expressions and geometry operands for
+evaluation. Successful binding alone does not establish geometric closure,
+length compatibility, or export readiness.
 
 ## Print layout source model
 

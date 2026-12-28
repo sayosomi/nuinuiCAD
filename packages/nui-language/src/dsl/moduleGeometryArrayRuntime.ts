@@ -80,7 +80,8 @@ export type ModuleGeometryArrayRuntimeCompilation = {
     token: string,
     statementIndex: number,
     currentPath: readonly string[],
-    target?: ModuleGeometryReferenceSemantic["target"]
+    target?: ModuleGeometryReferenceSemantic["target"],
+    asInputTarget?: boolean
   ) => PointAnchor | RuntimeGeometryInputTarget | null;
   resolveGeometryCollectionIndexLineForValue: (
     target: Extract<ModuleGeometryReferenceSemantic["target"], { kind: "collectionIndex" }>,
@@ -1406,7 +1407,8 @@ export const buildModuleGeometryArrayRuntime = ({
     resolved: RuntimeArrayValue | null,
     expectedGeometryKind: "point" | "line",
     currentPath: readonly string[],
-    preserveMappedMemberSelection = false
+    preserveMappedMemberSelection = false,
+    asInputTarget = false
   ): PointAnchor | RuntimeGeometryInputTarget | null => {
     if (!target || !resolved) return null;
     if (resolved.collection) {
@@ -1438,7 +1440,7 @@ export const buildModuleGeometryArrayRuntime = ({
         } satisfies GeometryInputTargetSource;
       }
       if (member) {
-        return member.kind === "mappedValue"
+        return member.kind === "mappedValue" || asInputTarget
           ? geometryInputTargetForAlias(member)
           : expectedGeometryKind === "point"
             ? pointAnchorForAlias(member) ?? null
@@ -1521,13 +1523,13 @@ export const buildModuleGeometryArrayRuntime = ({
     return null;
   };
 
-  const resolvePointReferenceAt = (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometryReferenceSemantic["target"]): PointAnchor | RuntimeGeometryInputTarget | null => {
+  const resolvePointReferenceAt = (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometryReferenceSemantic["target"], asInputTarget = false): PointAnchor | RuntimeGeometryInputTarget | null => {
     if (target?.kind === "collectionIndex") {
       if (target.carrySource) return deferredCarryIndexFor(target, statementIndex, currentPath, "point");
       const value = parseGeometryArrayDeferredModuleExportId(target.collectionValueId)
         ? lowerValueById(target.collectionValueId, currentPath, new Set())
         : resolveWholeReference(target.source, statementIndex, currentPath, new Set()).value;
-      const indexed = indexedTargetFor(target, value, "point", currentPath);
+      const indexed = indexedTargetFor(target, value, "point", currentPath, false, asInputTarget);
       if (!indexed) return null;
       return "target" in indexed || "mode" in indexed || "kind" in indexed ? indexed : null;
     }

@@ -906,6 +906,10 @@ export const resolveDocumentGeometryTarget = (
   resolveOccurrenceIndex?: OccurrenceIndexResolver,
   mode:"ordered-read"|"immutable-carry-snapshot"|"verified-publication"="ordered-read"
 ): GeometryBuiltinTargetLookupResult | undefined => {
+  // Collection readers require the selected-member owner (the typed
+  // builtin wrapper or the current immutable carry frame). Its value ID
+  // is not a drawable identity and cannot enter the generic fallback.
+  if (target.kind === "geometryCollectionIndex") return undefined;
   if (target.kind === "geometryCarry") {
     geometry.actualReads?.read(`binding:${target.bindingId}`);
     const carried = geometry.geometryCarryValues?.get(target.bindingId);

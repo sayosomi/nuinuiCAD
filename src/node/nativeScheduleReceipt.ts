@@ -115,7 +115,12 @@ const memberValue=(value:unknown,depth=0):boolean=>{
   return oneOf(row.kind,["ordinal","explicitNone","unavailable","unsupportedTarget"])&&keys(row,["kind"]);
 };
 const targetReceipt=(value:unknown)=>{
-  const t=record(value);return !!t&&keys(t,["statementId","geometryType","pointKey","stagePath","occurrence","binderId","binderTarget"])&&
+  const t=record(value);
+  if(t?.kind==="collectionIndex")return keys(t,["kind","collectionValueId","index","member"])&&
+    id(t.collectionValueId)&&index(t.index)&&memberValue(t.member)&&
+    (record(t.member)?.kind==="coordinate"||
+      oneOf(record(t.member)?.kind,["drawable","geometryValue"])&&record(t.member)?.geometryType==="point");
+  return !!t&&keys(t,["statementId","geometryType","pointKey","stagePath","occurrence","binderId","binderTarget"])&&
     id(t.statementId)&&interfaceType(t.geometryType)&&(t.pointKey===null||id(t.pointKey))&&(t.stagePath===null||path(t.stagePath))&&
     (t.occurrence===null||occurrence(t.occurrence))&&(t.binderId===null||id(t.binderId))&&(t.binderTarget===null||memberValue(t.binderTarget));
 };

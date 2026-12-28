@@ -37,6 +37,7 @@ export type SourceLexicalDeclarationKind =
   | "forGroup"
   | "carry"
   | "typedDeclaration"
+  | "sewing"
   | "layout"
   | "print"
   | "svg";
@@ -348,6 +349,7 @@ const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKin
   if (statement.kind === "typedDeclaration") {
     return nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(statement.valueType)) ? "recordValue" : "typedDeclaration";
   }
+  if (statement.kind === "sewing") return statement.name ? "sewing" : null;
   if (statement.kind === "layout") return "layout";
   if (statement.kind === "print") return "print";
   if (statement.kind === "svg") return "svg";
@@ -517,6 +519,7 @@ export const buildSourceLexicalNamespaceIndex = (
         const conflicting = prior.find(
           (candidate) => sourceNamespaceForKind(candidate.kind) === sourceNamespaceForKind(declaration.kind) && (
             candidate.kind !== declaration.kind ||
+            candidate.kind === "sewing" ||
             (candidate.kind === "import" && declaration.kind === "import") ||
             isModuleKind(candidate.kind) ||
             isModuleKind(declaration.kind) ||

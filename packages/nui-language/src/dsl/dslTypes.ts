@@ -1,3 +1,4 @@
+import type { SewingOperation } from "./dslSewingSyntax";
 import type { GeneratedDeclarationKind } from "./dslExtractDeclarationSchema";
 import type { DocumentId, DocumentQualifiedSourceLocation } from "../document/multiDocumentPrimitives";
 import type {
@@ -364,6 +365,13 @@ export type DslStatement =
   | (DslStatementBase & { kind: "geometrySet"; selectors: DslGeometrySetSelector[] })
   | (DslStatementBase & { kind: "geometrySetApply"; target: DslGeometrySetSelector; attributes: { role:"layer"|"style"; selector:DslGeometrySetSelector }[] })
   | (DslStatementBase & { kind: "layerDeclaration"; configuration?: DslLayerConfiguration })
+  | (DslStatementBase & {
+      kind: "sewing";
+      operation: SewingOperation;
+      exported: boolean;
+      exportSpan: DslSpan | null;
+      members: { group: "outline" | "marks"; name: string; nameSpan: DslSpan; value: string; valueSpan: DslSpan }[];
+    })
   | (DslStatementBase & { kind: "layout" })
   | (DslStatementBase & { kind: "print" })
   | (DslStatementBase & { kind: "svg" })

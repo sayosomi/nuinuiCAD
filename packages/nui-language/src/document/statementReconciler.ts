@@ -44,6 +44,7 @@ export const isIdentityStatement = (statement: DslStatement) =>
   statement.kind === "example" ||
   statement.kind === "moduleInstance" ||
   statement.kind === "recordDefinition" ||
+  statement.kind === "sewing" ||
   statement.kind === "layout" ||
   statement.kind === "print" ||
   statement.kind === "svg" ||
@@ -83,6 +84,7 @@ export type ReconcileOptions = {
       | "example"
       | "moduleInstance"
       | "recordDefinition"
+      | "sewing"
       | "layout"
       | "print"
       | "svg"
@@ -242,6 +244,7 @@ export const reconcileStatements = (
     statement.kind === "example" ||
     statement.kind === "moduleInstance" ||
     statement.kind === "recordDefinition" ||
+    statement.kind === "sewing" ||
     statement.kind === "layout" ||
     statement.kind === "print" ||
     statement.kind === "svg" ||
@@ -250,7 +253,7 @@ export const reconcileStatements = (
     statement.kind === "modifierDefinition" ||
     statement.kind === "import" ||
     statement.kind === "fileReExport" || statement.kind === "moduleExportBlock"
-      ? statement.kind === "transformation" ? `transformation:${statement.construction}` : statement.kind
+      ? statement.kind === "sewing" ? `sewing:${statement.operation}` : statement.kind === "transformation" ? `transformation:${statement.construction}` : statement.kind
       : statementTypeOf(statement);
 
   // 残余(未対応のidentity-bearing文index)。
@@ -660,6 +663,7 @@ export const reconcileStatements = (
       statement.kind === "example" ||
       statement.kind === "moduleInstance" ||
       statement.kind === "recordDefinition" ||
+      statement.kind === "sewing" ||
       statement.kind === "layout" ||
       statement.kind === "print" ||
       statement.kind === "svg" ||

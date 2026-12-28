@@ -179,7 +179,8 @@ export const registryLedger = [
   ["generated.transformCopy.scale", "number"], ["generated.transformCopy.angleDeg", "number"],
   ["generated.transformCopy.mirrorX", "boolean"], ["generated.transformCopy.parts", "source"],
   ["generated.transformCopy.enabled", "boolean"], ["generated.transformCopy.visible", "boolean"],
-  ...["nui", "for", "place", "layer", "extract", "transformCopy", "layout", "print", "svg", "if", "const", "carry", "next",
+  ...["panel", "fabric", "assembly", "bothSides", "piece", "sew", "dart", "insert", "free", "chamber", "attach", "color", "texture",
+    "nui", "for", "place", "layer", "extract", "transformCopy", "layout", "print", "svg", "if", "const", "carry", "next",
     "reverse", "edge", "extend", "move", "mirrorMove", "point", "line", "path", "curve", "arc", "text", "image", "group", "namespace", "apply",
     "example", "module", "record", "style", "instance", "import", "export"].map(word => ["keyword." + word, "keyword"] as const)
 ] as const;
@@ -203,6 +204,9 @@ export const structuredLedger = [
   ["statement.layerDeclaration.configured-layer", "configured-layer"],
   ["statement.layerDeclaration.public-layer", "public-layer"],
   ["statement.layerDeclaration.visibility", "visibility"],
+  ["statement.sewing.name", "name"],
+  ["statement.sewing.panel-member", "panel-member"],
+  ["statement.sewing.sewing-argument", "sewing-argument"],
   ["statement.layout.name", "name"],
   ["statement.layout.placement", "placement"],
   ["statement.print.name", "name"],
@@ -351,6 +355,7 @@ export const structuredLedger = [
   ["lexical.forGroup", "forGroup"],
   ["lexical.carry", "carry"],
   ["lexical.typedDeclaration", "typedDeclaration"],
+  ["lexical.sewing", "sewing"],
   ["lexical.layout", "layout"],
   ["lexical.print", "print"],
   ["lexical.svg", "svg"],

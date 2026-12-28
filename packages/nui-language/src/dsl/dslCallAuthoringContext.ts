@@ -16,6 +16,7 @@ import {
 } from "./logicalStatementSourceMap";
 import { dslModuleCompletionContextAt } from "./dslModuleCompletionContext";
 import {
+  dslStatementKeywordCompletions,
   isUnsafeDslContinuationFragment,
   isUnsafeDslPostDelimiterFragment
 } from "./dslStatementKeywords";
@@ -373,6 +374,13 @@ const strictCallAuthoringContextAt = (
   const {kind,constructionSpec}=classification;
 
   const callEnd = call.close ?? statement.logicalText.length;
+  // An isolated keyword after a blank in an unfinished named-argument
+  // construction is a completion boundary, even when the same identifier
+  // would be a valid scalar in an expression.
+  if (kind === "construction" && isBareStatementKeyword(statement.logicalText.slice(call.open + 1, callEnd))) {
+    const start = logicalOffsetToPhysical(map, statement, call.open);
+    if (start !== null && /\n[ \t]*\n/.test(snapshot.normalizedSource.slice(start, position))) return null;
+  }
   let argumentCommas = strictCallCache.argumentCommas.get(call);
   if (!argumentCommas) {
     argumentCommas = scanDslNesting(statement.logicalText, {
@@ -447,7 +455,10 @@ const strictCallAuthoringContextAt = (
   };
 };
 
-const isUnsafeCurrentFragment = isUnsafeDslContinuationFragment;
+const isBareStatementKeyword = (text: string) =>
+  dslStatementKeywordCompletions.some(keyword => keyword === text.trim());
+const isUnsafeCurrentFragment = (text: string) =>
+  isBareStatementKeyword(text) || isUnsafeDslContinuationFragment(text);
 
 const appendPhysicalSegment = (
   parts: string[],

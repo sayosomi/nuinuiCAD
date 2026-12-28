@@ -1,3 +1,4 @@
+import { sewingKeywords } from "./dslSewingSyntax";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 
 /**
@@ -8,6 +9,7 @@ import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
  * rather than duplicating parser keywords in editor/source-map helpers.
  */
 export const dslStatementKeywords = {
+  ...sewingKeywords,
   version: "nui",
   for: "for",
   place: "place",
@@ -86,6 +88,11 @@ export const isUnsafeDslContinuationFragment = (
 
   if (/(^|[^=!<>])=([^=]|$)/.test(trimmed) && !moduleParameterFragment) return true;
   const leadingKeyword = /^[A-Za-z_][A-Za-z0-9_]*/.exec(trimmed)?.[0];
+  // The new statement words were already legal scalar and argument names.
+  // A bare operand, property or indexed read must still continue the RHS.
+  if (leadingKeyword && Object.hasOwn(sewingKeywords, leadingKeyword)) {
+    return independentTemplateRecoveryHeader(trimmed, () => false);
+  }
   return !moduleParameterFragment &&
     leadingKeyword !== undefined &&
     dslStatementKeywordSpellings.some((keyword) => keyword === leadingKeyword);

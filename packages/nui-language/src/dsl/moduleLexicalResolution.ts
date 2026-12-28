@@ -153,7 +153,8 @@ export const resolveModuleExportEntryTarget = <T, D>(
     if ((!previous && declaration.scopeId !== bodyScopeId) ||
         (i + 1 < path.length ? declaration.kind !== "group" && declaration.kind !== "namespace" :
           terminalLayer ? declaration.kind !== "layer" || declaration.statement.kind !== "layerDeclaration" :
-          !(declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
+          !(declaration.statement.kind === "sewing" && declaration.statement.operation === "panel" ||
+            declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
             (declaration.kind === "typedDeclaration" || declaration.kind === "recordValue") &&
             declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const"))) {
       return { kind: "invalid", segmentIndex: i, reason: "ineligible" };
