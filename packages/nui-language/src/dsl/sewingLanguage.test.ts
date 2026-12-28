@@ -219,3 +219,39 @@ it("offers artwork containers instead of individual lines", () => {
   expect(labels).toContain("item");
   expect(labels).not.toContain("Dup");
 });
+
+it("limits panel paths, endpoints and artwork order to compatible geometry", () => {
+  const text = sample
+    .replace(
+      "panel P(",
+      [
+        'text Label=label(text:"test",anchor:(0,0),size:10)',
+        "point Tip=coordinate(x:0,y:0)",
+        "const Used:line=Dup",
+        "const Route:path=Dup",
+        "group Art = [Dup]",
+        "layer Ink",
+        "panel P("
+      ].join("\n")
+    )
+    .replace("  chamber", "  texture Picture(target:A,source:Art,layers:[Ink],order:[Dup])\n  chamber");
+  expect(snapshot(text).semantic.compiled.diagnostics).toEqual([]);
+  const candidates = (source: string, marked: string) => {
+    const input = text.replace(source, marked);
+    return queryDslCompletion({ ...snapshot(input.replace("|", "")), position: input.indexOf("|") })?.candidates.map(
+      (c) => c.label
+    );
+  };
+  const outline = candidates("rim: Dup", "rim: |");
+  expect(outline).toEqual(expect.arrayContaining(["Dup", "Used", "Route"]));
+  for (const name of ["Label", "Tip"]) expect(outline).not.toContain(name);
+  const marks = candidates("dot:item.lineA#end", "dot:|");
+  expect(marks).toContain("Tip");
+  expect(marks).not.toContain("Label");
+  for (const path of ["Used", "Route", "Dup"])
+    expect(candidates("dot:item.lineA#end", "dot:" + path + "#|")).toEqual(["start", "end"]);
+  for (const other of ["Tip", "Label"]) expect(candidates("dot:item.lineA#end", "dot:" + other + "#|")).toEqual([]);
+  const order = candidates("order:[Dup]", "order:[|]");
+  expect(order).toContain("Dup");
+  for (const name of ["Tip", "Label", "Used", "Route"]) expect(order).not.toContain(name);
+});

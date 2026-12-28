@@ -1847,6 +1847,33 @@ describe("#3325 saved sewing symbols", () => {
       reverseImporters:undefined }).status).toBe("rejected");
   });
 
+  it("retains the saved fabric without a Module when editing geometry and artwork", async () => {
+    const fabric = savedSource("cloth-only", "v1", text.split("\nexport module")[0]!);
+    const input = rootSource("artwork", [
+      "nui 1",'import "./cloth.nui" as kit',
+      "line Edge=segment(start:(0,0),end:(8,0))",
+      "panel Cut(outline:[rim:Edge],marks:[center:Edge#start])",
+      "layer Ink","line Stroke in Ink=segment(start:(0,0),end:(8,0))","group Art = [Stroke]",
+      "assembly Toy(fabric:kit::Cloth,front:A) {","  piece A(panel:Cut)","  piece B(panel:Cut)",
+      "  texture Image(target:A,source:Art,layers:[Ink],order:[Stroke])",
+      "  sew Join(a:[A.rim],b:[B.rim])","  chamber Body(parts:[A,B],pressurePa:100)","}"
+    ].join("\n"));
+    const { compiled } = await buildRoot(input, new Map([[`${input.documentId}|./cloth.nui`,fabric]]),undefined,undefined,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const snapshot = {source:input,semantic:{compiled,sourceRevision:input.sourceRevision}};
+    for (const name of ["Edge","Stroke","Ink","Art"]) {
+      const positions = [...input.normalizedSource.matchAll(new RegExp(name,"g"))].map(m=>m.index!);
+      expect(positions.length).toBeGreaterThan(1);
+      for (const pos of positions) {
+        const r = planDslRenameEditsResult(snapshot,pos,"Renamed");
+        expect(r.status,name).toBe("ok");
+        if (r.status === "ok") expect(r.plan.edits.map(e=>[e.from,e.expectedText,e.newText]))
+          .toEqual(positions.map(from=>[from,name,"Renamed"]));
+      }
+    }
+    expect(planDslRenameEditsResult(snapshot,input.normalizedSource.indexOf("Edge"),"Stroke").status).toBe("rejected");
+  });
+
   it.each([["item.cut","item.","cut"],["A.rim","A.","rim"],["lib::Cloth","lib::","Cloth"]])(
     "completes %s from a current saved dependency", async (site,prefix,label) => {
       const pos = source.normalizedSource.indexOf(site);

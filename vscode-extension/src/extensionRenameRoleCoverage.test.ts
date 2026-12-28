@@ -94,7 +94,22 @@ const sewingRoot=[
   "sew Join(a:[Front.rim],b:[Back.rim],match:[(Front.pin,Back.pin)])",
   "chamber Main(parts:[Front,Back],pressurePa:100)","}"
 ].join("\n");
+const artworkRoot=[
+  "nui 1",'import "./lib.nui" as kit',
+  "line Edge=segment(start:(0,0),end:(8,0))","panel Cut(outline:[rim:Edge],marks:[pin:Edge#start])",
+  "layer Ink","line Stroke in Ink=segment(start:(0,0),end:(8,0))","group Art = [Stroke]",
+  "assembly Toy(fabric:kit::Cloth,front:Front) {","piece Front(panel:Cut)","piece Back(panel:Cut)",
+  "texture Design(target:Front,source:Art,layers:[Ink],order:[Stroke])",
+  "sew Join(a:[Front.rim],b:[Back.rim])","chamber Main(parts:[Front,Back],pressurePa:100)","}"
+].join("\n");
 const manualCases:readonly ManualCase[]=[
+  {id:"sewing-artwork",coreProof:"sewing-source-identities",roles:["statement.sewing.sewing-argument"],
+    root:artworkRoot,lib:sewingLib.split("\nexport module")[0]!,starts:[
+      {file:"root.nui",context:"pin:Edge",token:"Edge",rootAfter:artworkRoot.replaceAll("Edge","RenamedEdge")},
+      {file:"root.nui",context:"source:Art",token:"Art",rootAfter:artworkRoot.replaceAll("Art","RenamedArt")},
+      {file:"root.nui",context:"layers:[Ink",token:"Ink",rootAfter:artworkRoot.replaceAll("Ink","RenamedInk")},
+      {file:"root.nui",context:"order:[Stroke",token:"Stroke",rootAfter:artworkRoot.replaceAll("Stroke","RenamedStroke")}
+    ]},
   {id:"sewing-pieces-and-fields",coreProof:"sewing-source-identities",
     roles:["lexical.sewing","statement.sewing.name","statement.sewing.panel-member","statement.sewing.sewing-argument"],
     root:sewingRoot,lib:sewingLib,starts:[
@@ -181,7 +196,7 @@ const indirect:Record<string,string>={
   "lexical.sewing":"sewing-pieces-and-fields",
   "statement.sewing.name":"sewing-pieces-and-fields",
   "statement.sewing.panel-member":"sewing-pieces-and-fields",
-  "statement.sewing.sewing-argument":"sewing-pieces-and-fields",
+  "statement.sewing.sewing-argument":"sewing-artwork",
   "statement.moduleExportBlock.shorthand":"module-shorthand-explicit",
   "statement.moduleExportBlock.direct-const":"module-direct-const",
   "statement.import.alias":"graph-import-alias",

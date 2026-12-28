@@ -466,12 +466,17 @@ const projectElementSemanticRenameEdits = (
     (source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`,
     sourceText
   );
-  const after = compileDslDocument(candidateSource, {
-    ...sourceInterpretationFor(compiled),
-    assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
-    assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
-  });
+  // A graph can supply fabrics even when it has no Module instances.
+  // Keep those dependencies when a panel or texture reads local geometry.
+  const after = compiled.moduleRuntimeContext
+    ? compileSourceSemanticRenameCandidate(candidateSource, compiled)
+    : compileDslDocument(candidateSource, {
+        ...sourceInterpretationFor(compiled),
+        assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
+        assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
+      });
   if (
+    !after ||
     after.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
     !after.document ||
     !after.statementMap ||
@@ -611,10 +616,9 @@ const projectSourceRenameEdits = (
   ) return { ok: false, rejection: candidateSemanticFailure() };
   // A sewing document can import just fabrics. The graph, stable IDs and
   // occurrences above are still required when neither side has Modules.
-  const sewingOnly = declaration.kind === "sewing" && !compiled.moduleSemanticAnalysis && !after.moduleSemanticAnalysis &&
-    !compiled.statements.some(s => s.kind === "moduleDefinition" || s.kind === "moduleInstance") &&
-    !after.statements.some(s => s.kind === "moduleDefinition" || s.kind === "moduleInstance");
-  if (compiled.moduleRuntimeContext && !sewingOnly) {
+  const withoutModules = (doc: CompiledDslDocument) => !doc.moduleSemanticAnalysis &&
+    !doc.statements.some(s => s.kind === "moduleDefinition" || s.kind === "moduleInstance");
+  if (compiled.moduleRuntimeContext && !(withoutModules(compiled) && withoutModules(after))) {
     if (!compiled.moduleSemanticAnalysis || !after.moduleSemanticAnalysis) {
       return { ok: false, rejection: unavailableRenameRejection() };
     }

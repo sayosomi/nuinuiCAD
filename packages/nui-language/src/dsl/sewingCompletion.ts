@@ -2,6 +2,9 @@ import type { DslCompletionCandidate, DslCompletionQueryResult } from "./dslComp
 import type { CompiledDslDocument } from "./dslDocument";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { sewingArguments, sewingKeywords, type SewingOperation } from "./dslSewingSyntax";
+import type { DslStatement } from "./dslTypes";
+import { isDslGeometryValueType } from "./dslValueTypes";
+import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isAuthoredDslIdentifierChar } from "./dslTokens";
 import { bindSewingSource, sewingCallee } from "./sewingBindings";
 import { acceptsAssemblyTarget, panelForPiece, sewingDocument, sewingLookupIndex, sewingRole } from "./sewingLanguage";
@@ -23,6 +26,11 @@ const choices = new Map<string, string[]>([
   ["bendProfile", ["circular"]],
   ["width", ["rootLength"]]
 ]);
+
+function panelGeometryType(row: DslStatement) {
+  if (row.kind === "typedDeclaration" && isDslGeometryValueType(row.valueType)) return row.valueType.kind;
+  return moduleGeometryInterfaceTypeOfElement(row);
+}
 
 function surrounding(compiled: CompiledDslDocument, position: number) {
   const rows = compiled.statements;
@@ -183,7 +191,11 @@ export function sewingCompletion(
           if (bindSewingSource(doc, site, chain + entry.name, "panel")) add(entry.name, "panel", "property");
       } else
         for (const entry of def?.exports ?? []) {
-          if (entry.kind === "geometry" && (role === "point" || entry.category !== "point"))
+          if (
+            entry.kind === "geometry" &&
+            !entry.sourceSlot?.conditionalPoint &&
+            (role === "point" || entry.interfaceType !== "point")
+          )
             add(entry.name, entry.category ?? "geometry", "property");
         }
       return result();
@@ -219,9 +231,13 @@ export function sewingCompletion(
       if (target.kind !== "moduleInstance") return result();
       const callee = sewingCallee(doc, target.statementId);
       const entry = callee?.definition.exports.find((e) => e.name === member && e.kind === "geometry");
-      if (entry?.kind !== "geometry" || entry.category === "point") return result();
+      if (entry?.kind !== "geometry" || entry.interfaceType === "point" || entry.sourceSlot?.conditionalPoint)
+        return result();
       saved = callee?.foreign ?? false;
-    } else if (target.statement.kind !== "element" || target.statement.category === "point") return result();
+    } else {
+      const type = panelGeometryType(target.statement);
+      if (!type || type === "point") return result();
+    }
     for (const name of ["start", "end"]) add(name, "point", "property");
     return {
       ...result(),
@@ -285,14 +301,11 @@ export function sewingCompletion(
     else if (role === "source" && ["namespace", "moduleInstance", "group", "geometrySet"].includes(d.kind))
       add(d.name, d.kind);
     else if (["geometry", "point", "order"].includes(role)) {
-      if (row.kind === "element" && (role !== "geometry" || row.category !== "point"))
-        add(d.name, row.category, "geometry");
-      if (
-        row.kind === "typedDeclaration" &&
-        ["line", "point", "path"].includes(row.valueType?.kind ?? "") &&
-        (role !== "geometry" || row.valueType?.kind !== "point")
-      )
-        add(d.name, "geometry", "geometry");
+      const type = panelGeometryType(row);
+      // Only rendered elements have a drawing order. A typed geometry
+      // value can supply a path or endpoint but has no stroke of its own.
+      if (type && (role === "point" || type !== "point") && (role !== "order" || row.kind === "element"))
+        add(d.name, row.kind === "element" ? row.category : type, "geometry");
       if (d.kind === "namespace" || (role !== "order" && (d.kind === "moduleInstance" || d.kind === "extract")))
         add(d.name, d.kind, "module");
     }

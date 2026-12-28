@@ -1287,6 +1287,11 @@ describe("VS Code completion with the active Module host", () => {
     host.start();
     try {
       await vi.waitFor(()=>docs.forEach(doc=>expect(latestCurrentGraphFor(doc.uri.toString())?.valid).toBe(true)));
+      if (facade) {
+        const origin = catalog.positionAt(catalog.getText().indexOf("upstream::")+1);
+        expect(await host.provideRenameEdits(asTextDocument(catalog),origin,"stock"))
+          .toMatchObject({handled:true,value:{replacements:[{newText:"stock"},{newText:"stock"}]}});
+      }
       const alias = main.positionAt(main.getText().indexOf("kit::")+1);
       expect(handledValue(await host.provideDefinition(asTextDocument(main),alias))).toMatchObject([{
         targetUri:{fsPath:main.fileName},targetSelectionRange:{start:{line:1}}

@@ -1075,11 +1075,11 @@ const publicMemberRootIsExact = (graph: MultiDocumentImportGraph, compiled: Comp
     compiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision;
 };
 
-// Importing fabrics does not require a Module declaration or instance.
+// A consumer or a file that only re-exports a fabric may have no Module
+// rows. Require the exact saved graph, stable IDs and successful compilation.
 const aliasRootIsExact = (graph: MultiDocumentImportGraph, compiled: CompiledDslDocument) =>
   compiledSourceIsExact(graph.rootSource, compiled) ||
-  (!compiled.moduleSemanticAnalysis && compiled.moduleRuntimeContext?.valid &&
-    compiled.statements.some(s => s.kind === "sewing") && publicMemberRootIsExact(graph, compiled));
+  (!compiled.moduleSemanticAnalysis && compiled.moduleRuntimeContext?.valid && publicMemberRootIsExact(graph, compiled));
 
 const compilePublicMemberCandidate = (graph: MultiDocumentImportGraph): CompiledDslDocument | null => {
   const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
