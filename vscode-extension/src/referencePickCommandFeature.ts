@@ -1,3 +1,4 @@
+import { isEmptyExtractRightBoundary } from "../../src/vscode/referencePickExtractProjectionProof";
 import {isDirectGeneratedOccurrenceReveal} from "../../src/vscode/generatedOccurrenceReveal";
 import {proveGeneratedOccurrenceInputSite} from "@nuinuicad/nui-language";
 import { revealExistingCanvas } from "./canvasCustomEditorLifecycle";
@@ -1376,6 +1377,16 @@ export const registerVscodeReferencePickFeature = ({
     if (!freshTarget) {
       clearActive(false);
       refreshContext(current.editor);
+      return;
+    }
+
+    // The ordinary incomplete-Extract Canvas proves only what may be
+    // drawn. A zero-width right-boundary edit still requires the existing
+    // private completed graph and its exact dependency/candidate receipt.
+    if (recoverExtract && !recoveryGraph && semantic?.compiled &&
+        isEmptyExtractRightBoundary(semantic.compiled, freshTarget)) {
+      clearActive(false);
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
       return;
     }
 

@@ -27,7 +27,7 @@ import { analyzeMultiDocumentModuleSemantics, sourceIdentityOf, type DependencyS
 import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
-import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
+import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
@@ -8443,9 +8443,9 @@ it("#3242 paints independently complete Module geometry in ordinary Canvas befor
       }), { timeout: 10000 });
       const evaluation = await vi.waitFor(() => {
         const reply = received.findLast(m => m.type === "rustEvaluationResponse" &&
-          evaluationPayloadToResult(m.payload).computedGeometry.size > 0);
+          evaluationPayloadToResult(m.payload as EvaluationPayload).computedGeometry.size > 0);
         if (reply?.type !== "rustEvaluationResponse") throw Error("Missing actual ordinary Canvas Rust response");
-        return evaluationPayloadToResult(reply.payload);
+        return evaluationPayloadToResult(reply.payload as EvaluationPayload);
       }, { timeout: 10000 });
       expect(evaluation.errors).toEqual([]);
       const expected = ["Base", "Cut40", "Cut100", "OffLine", "whole", "FromF", "lower"];
@@ -8533,3 +8533,28 @@ it("#3242 paints independently complete Module geometry in ordinary Canvas befor
     }
   }, undefined, undefined, undefined, undefined, { nativeTransition: true });
 }, 30000);
+
+it("#3242 ordinary Extract draft publication never substitutes for an unavailable private edit proof", async () => {
+  const source = [
+    "nui 1", "module Shape() {",
+    "line Base=segment(start:(0,0),end:(200,0))",
+    "point Cut40=coordinate(x:40,y:0)", "point Cut100=coordinate(x:100,y:0)",
+    "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..,])",
+    "move E.upper(from:(0,0),to:(0,10))", "}", "example {", "instance One=Shape()", "}"
+  ].join("\n");
+  const from = source.indexOf("Cut40..,") + "Cut40..".length;
+  await setupNative(source,from,"",async rig=>{
+    const draft=await rig.currentDraftAt(from);
+    expect(draft.compiled.unassignedReferenceDraft?.compiled.document?.elements.map(e=>e.name))
+      .toEqual(["One","Base","Cut40","Cut100","lower"]);
+    const idle=rig.pickListenerCount(), count=mocks.showErrorMessage.mock.calls.length;
+    const privateRecovery=trackMock(vi.spyOn(rig.host,"privateRecoveryReferencePickGraphFor")).mockResolvedValue(null);
+    await rig.run();
+    await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(count));
+    expect(privateRecovery).toHaveBeenCalledTimes(1);
+    expect(rig.replies().some(m=>m.type==="referencePickStartRequest")).toBe(false);
+    expect(rig.pickListenerCount()).toBe(idle);
+    expect(rig.doc.getText()).toBe(source);
+    expect(rig.patches).toEqual([]);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},30000);
