@@ -1119,7 +1119,8 @@ const evaluateTypedOutputNumeric = (
       const templateId = reference.forGroupOccurrenceTemplateElementId;
       if(templateId&&observer){
         const proof=generatedInspection?.proofs.get(reference);
-        if(!proof||!generatedInspection||generatedInspection.observations.has(reference)||proof.loop.type!=="forGroup")return scalarError("generated output property is unavailable");
+        if(!proof||!generatedInspection||generatedInspection.observations.has(reference)||proof.loop.type!=="forGroup"||
+          reference.property!==proof.property||reference.forGroupOccurrencePointKey!==proof.endpoint?.pointKey)return scalarError("generated output property is unavailable");
         const seen=new Set<string>(),owned=new Set<string>();
         let selected:{row:ForGroupGeneratedRow;ordinal:number}|undefined;
         const lookup:SelectedGeneratedPropertyRead={
@@ -1141,11 +1142,12 @@ const evaluateTypedOutputNumeric = (
             selected={row,ordinal};return true;
           },
           published:(row,computed,value)=>{
-            if(!selected||selected.row!==row||computed.elementId!==row.generatedElementId||computed.name!==row.elementName||
+            if(!selected||selected.row!==row||reference.property!==proof.property||reference.forGroupOccurrencePointKey!==proof.endpoint?.pointKey||
+              computed.elementId!==row.generatedElementId||computed.name!==row.elementName||
               evaluation.effectiveEnabledElementIds?.has(row.generatedElementId)===false||
               computed.kind!==proof.computedKind)return false;
             generatedInspection.observations.set(reference,{node:proof.node,index:proof.index,templateId:proof.template.id,
-              loopId:proof.loop.id,generatedId:row.generatedElementId,ordinal:selected.ordinal,value});
+              loopId:proof.loop.id,generatedId:row.generatedElementId,ordinal:selected.ordinal,value,property:reference.property,pointKey:proof.endpoint?.pointKey});
             return true;
           }
         };

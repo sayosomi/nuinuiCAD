@@ -374,11 +374,10 @@ it("#3343 next refuses undefined direction, invalid/poison/empty and unreachable
   }finally{await rust.dispose();}
 });
 
-it("#3343 next does not admit compound endpoint or variable-kind materialized path even if ordinary output succeeds",async()=>{
+it("#3343 does not admit variable-kind materialized path even if ordinary output succeeds",async()=>{
   const rust=nativeClient();
   try{
     for(const [expression,body,prefix,value] of [
-      ["A[1]#start#y + 500","line A=segment(start:(0,i),end:(2+5*i,i))",[],501],
       ["A[1]#length + 500","path A=from(source:X)",["const X:path=polyline(points:[(0,0),(10,0),(10,3)])"],513]
     ] as const){
       const lines=fixture(expression,body,undefined,[...prefix]),doc=compile(lines),line=lines.findIndex(x=>x.startsWith("layout L"));
@@ -418,6 +417,168 @@ it("#3343 next mixed simple families use every existing output numeric slot and 
       const plan=output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation});
       expect(plan.placements[0]).toMatchObject({scale:8,at:{x:8,y:3},angleDeg:270});expect(plan.marginMm).toBe(11);
       expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.printOutputs[0]!,evaluation}).print?.overlapMm).toBe(14);
+    }
+  }finally{await rust.dispose();}
+});
+
+// Independently audited coordinates, rather than values derived from the
+// inspection itself. Every direct path construction has all four selectors.
+const endpointFamilies = [
+  ["segment","line A=segment(start:(1+i,2+i),end:(7+i,10+i))",[],[2,3,8,11]],
+  ["polar","line A=polar(start:(1+i,2+i),angle:0,length:2+5*i)",[],[2,3,9,3]],
+  ["arc","arc A=arc(center:(1+i,2+i),radius:2+5*i,start:0,end:90)",[],[9,3,2,10]],
+  ["through","arc A=through(point1:(0,i),point2:(5,5+i),point3:(10,i),start:0,end:90)",[],[10,1,5,6]],
+  ["corner","arc A=corner(end1:X#end,end2:Y#start,radius:2+i,index:0)",["line X=segment(start:(0,0),end:(20,0))","line Y=segment(start:(20,0),end:(20,20))"],[17,0,20,3]],
+  ["bezier","curve A=bezier(start:(1+i,2+i),end:(7+i,10+i),startAngle:0,startLength:2+5*i,endAngle:180,endLength:3)",[],[2,3,8,11]],
+  ["bezier knot","curve A=bezier(start:(1+i,2+i),end:(20,10+i),startAngle:0,startLength:2,endAngle:180,endLength:3,intermediates:[knot(point:(10,4+i),angle:0,incoming:2+i,outgoing:3+i)])",[],[2,3,20,11]],
+  ["polyline","line A=polyline(points:[(1+i,2+i),(7+i,2+i),(7+i,10+i)],closed:false)",[],[2,3,8,11]],
+  ["join exterior","line A=join(paths:[X,Y],closed:false)",["line X=segment(start:(0,0),end:(10,0))","line Y=segment(start:(10,0),end:(10,3))"],[0,0,10,3]],
+  ["join same occurrence","line X=segment(start:(1+i,2+i),end:(7+i,2+i))\nline Y=segment(start:(7+i,2+i),end:(7+i,10+i))\nline A=join(paths:[X,Y],closed:false)",[],[2,3,8,11]],
+  ["offset","line A=offset(sources:[X],distance:2+i,side:@left,closed:false)",["line X=segment(start:(0,0),end:(10,0))"],[0,3,10,3]]
+] as const;
+
+it.each(endpointFamilies)("#3343 compound %s: terminal axis and root read exact current endpoint",async(_family,body,prefix,expected)=>{
+  const rust=nativeClient();
+  try{
+    for(const [i,suffix] of ["start#x","start#y","end#x","end#y"].entries()){
+      const ref=`A[1]#${suffix}`,lines=fixture(`${ref} + 500`,body,undefined,[...prefix]).flatMap(text=>text.split("\n"));
+      const doc=compile(lines),line=lines.findIndex(text=>text.startsWith("layout L")),text=lines[line]!;
+      const first=text.indexOf("#"),last=text.lastIndexOf("#"),[pointKey,axis]=suffix.split("#");
+      const terminal=selected(doc,lines,axis!,line,last),root=selected(doc,lines,"+",line,last);
+      expect(terminal.token.to-terminal.token.from).toBe(1);
+      expect(terminal.authored.node).toMatchObject({kind:"geometryProperty",forGroupOccurrencePointKey:pointKey,property:axis});
+      for(const character of [text.indexOf("A["),text.indexOf("["),text.indexOf("[")+1,text.indexOf("]"),first,first+1,last])
+        expect(queryDslOutputNumericEvaluationResult(doc,{line,character})).toBeNull();
+      for(const evaluation of await engines(doc,rust)){
+        expect(evaluation.errors).toEqual([]);
+        const map=vi.spyOn(doc.document.elements,"map"),evaluate=vi.spyOn(scalarEvaluator,"evaluateTypedExpression");
+        try{
+          const result=output.evaluateOutputNumericInspection(doc,terminal,evaluation);
+          if(result?.status!=="ok")throw Error("missing selected endpoint");
+          expect(result.nodes[1]).toMatchObject({path:[{role:"index"}],value:{kind:"number",value:1}});
+          const visible=readDslScalarInspectionRows(doc,terminal,result);
+          expect(visible).toEqual([{expression:ref,value:{kind:"number",value:expect.closeTo(expected[i]!,9)}}]);
+          // Exact raw copy, not a rounded or neighboring equal-valued coordinate.
+          expect(visible?.[0]?.value.value).toBe(result.nodes[0]?.value.value);
+          expect(readDslScalarInspectionRows(doc,terminal,{...result})).toBeNull();
+          expect(evaluate).toHaveBeenCalledTimes(2);evaluate.mockClear();
+          expect(readDslScalarInspectionRows(doc,root,output.evaluateOutputNumericInspection(doc,root,evaluation))?.[0]?.value.value).toBeCloseTo(expected[i]!+500,9);
+          expect(evaluate).toHaveBeenCalledTimes(2);expect(map).not.toHaveBeenCalled();
+        }finally{map.mockRestore();evaluate.mockRestore();}
+        expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation}).placements[0]?.scale).toBeCloseTo(expected[i]!+500,9);
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#3343 compound refuses same-value wrong endpoint, axis, actual row and stale proof",async()=>{
+  const rust=nativeClient();
+  try{
+    // All x/y coordinates equal, but neither another endpoint nor row is evidence.
+    const lines=fixture("A[1]#start#x + 500","line A=segment(start:(2,2),end:(2,2))"),doc=compile(lines);
+    const entry=[...doc.numericBindings!.entries()].find(([,binding])=>binding.parameterKey==="scale")!,typed=entry[1].typedExpression!;
+    if(typed.kind!=="binary"||typed.left.kind!=="geometryProperty")throw Error("missing endpoint carrier");
+    const leaf=typed.left,target=selected(doc,lines,"x",8,lines[8]!.lastIndexOf("#")),root=selected(doc,lines,"+",8);
+    for(const patch of [{forGroupOccurrencePointKey:"end"},{property:"y"},{forGroupOccurrencePointKey:undefined},
+      {propertySpan:{start:leaf.propertySpan.end-1,end:leaf.propertySpan.end}},{targetSourceOrder:leaf.targetSourceOrder!+1},
+      {stagePath:["base"]},{forGroupOccurrenceTemplateElementId:"other"}]){
+      const numericBindings=new Map(doc.numericBindings);
+      numericBindings.set(entry[0],{...entry[1],typedExpression:{...typed,left:{...leaf,...patch}}});
+      for(const token of ["x","+"])expect(queryDslOutputNumericEvaluationResult({...doc,numericBindings},locate(lines,token,8,lines[8]!.lastIndexOf("#")))).toBeNull();
+    }
+    for(const evaluation of await engines(doc,rust)){
+      const result=output.evaluateOutputNumericInspection(doc,target,evaluation);
+      expect(readDslScalarInspectionRows(doc,target,result)?.[0]?.value.value).toBe(2);
+      const rows=evaluation.forGroupGeneratedRows!,[a,b]=rows;
+      for(const forged of [[b!,a!],[a!,a!],[a!,{...b!,iterationIndex:0}],[a!,{...b!,occurrencePath:a!.occurrencePath}]])
+        expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,{...evaluation,forGroupGeneratedRows:forged}))).toBeNull();
+      const computedGeometry=new Map(evaluation.computedGeometry);computedGeometry.set(b!.generatedElementId,computedGeometry.get(a!.generatedElementId)!);
+      expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,{...evaluation,computedGeometry}))).toBeNull();
+      const actual=evaluation.computedGeometry.get(b!.generatedElementId)!;
+      if(actual.kind!=="line")throw Error("missing line");
+      computedGeometry.set(b!.generatedElementId,{...actual,start:undefined,x:2,y:2} as never);
+      expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,{...evaluation,computedGeometry}))).toBeNull();
+      expect(output.evaluateOutputNumericInspection(compile(lines),target,evaluation)).toBeUndefined();
+      expect(output.evaluateOutputNumericInspection(doc,target,{...evaluation,evaluationLimitIndex:0})).toBeUndefined();
+      const mutable=leaf as unknown as {forGroupOccurrencePointKey:string;property:string};
+      mutable.forGroupOccurrencePointKey="end";
+      expect(output.evaluateOutputNumericInspection(doc,target,evaluation)).toBeUndefined();
+      expect(readDslScalarInspectionRows(doc,target,result)).toBeNull();
+      expect(output.evaluateOutputNumericInspection(doc,root,evaluation)).toBeUndefined();
+      mutable.forGroupOccurrencePointKey="start";mutable.property="y";
+      expect(output.evaluateOutputNumericInspection(doc,target,evaluation)).toBeUndefined();
+      mutable.property="x";
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#3343 compound preserves qualified/ordered index, whitespace and lazy non-reached endpoint",async()=>{
+  const rust=nativeClient();
+  try{
+    const body=endpointFamilies[0][1],ns=fixture("C::A[k+1]#end#y + 500",body,undefined,["const k:number=0","namespace D {","for j in range(min:0,max:1,step:1){","line A=segment(start:(99,0),end:(100,0))","}","}"]);
+    ns.splice(7,0,"namespace C {");ns.splice(11,0,"}");
+    const ordered=fixture("A[k]#start#x + 500",body,undefined,["for t in range(min:0,max:1,step:1){","point Mark=coordinate(x:99,y:t)","}","const k:number=Mark[1].loop.t"]);
+    for(const [lines,value,ordinal] of [[ns,11,1],[ordered,2,1],[fixture("A[ 1 ]#start#x + 500",body),2,1],[fixture("A[0]#start#x + 500",body),1,0]] as const){
+      const doc=compile(lines),line=lines.findIndex(text=>text.startsWith("layout L")),target=selected(doc,lines,lines[line]!.includes("#end#y")?"y":"x",line,lines[line]!.lastIndexOf("#"));
+      for(const evaluation of await engines(doc,rust)){
+        const result=output.evaluateOutputNumericInspection(doc,target,evaluation);
+        expect(readDslScalarInspectionRows(doc,target,result)?.[0]?.value.value).toBe(value);
+        expect(result?.status==="ok"&&result.nodes[1]?.value.value).toBe(ordinal);
+      }
+    }
+    for(const [expression,member,range,prefix,lazy] of [
+      ["A[2]#end#x + 500",body,undefined,[],false],["A[-1]#end#x + 500",body,undefined,[],false],
+      ["A[0]#end#x + 500",body,"Empty",["const Empty:number[]=[]"],false],
+      ["A[1]#end#x + 500","line A=segment(start:(1/(i-i),2+i),end:(7+i,10+i))",undefined,[],false],
+      ["if(true){3}else{A[2]#end#x + 500}",body,undefined,[],true]] as const){
+      const lines=fixture(expression,member,range,[...prefix]),doc=compile(lines),line=lines.findIndex(text=>text.startsWith("layout L")),target=selected(doc,lines,"x",line,lines[line]!.lastIndexOf("#"));
+      for(const evaluation of await engines(doc,rust)){
+        expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,evaluation))).toBeNull();
+        if(lazy){const root=selected(doc,lines,"if",line);expect(readDslScalarInspectionRows(doc,root,output.evaluateOutputNumericInspection(doc,root,evaluation))?.[0]?.value.value).toBe(3);}
+        else expect(()=>output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation})).toThrow(output.OutputPlanError);
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#3343 compound does not confer authority on other postfix roles or partial source",()=>{
+  const body=endpointFamilies[0][1];
+  for(const [ref,member,range] of [
+    ["A[1]#start",body,undefined],["A[1]#start#z",body,undefined],["A[1]#center#x",body,undefined],
+    ["A[1]#start#x","point A=coordinate(x:1+i,y:2+i)",undefined],["A[1]#startPoint#x",body,undefined],
+    ["A[1]#start.x",body,undefined],["A[1].start#x",body,undefined],["A[1]#end#length",body,undefined],
+    ["A[1]#end#x#y",body,undefined],["A#start#x",body,"range(min:0,max:0,step:1)"]
+  ] as const){
+    const lines=fixture(ref+" + 500",member,range),result=compileFreshCanonicalText(lines.join("\n"));
+    expect(result.status).toBe("fatal");
+    const line=lines.findIndex(text=>text.startsWith("layout L"));
+    expect(queryDslOutputNumericEvaluationResult(result.currentCompiled,locate(lines,"+",line))).toBeNull();
+  }
+  const lines=fixture("A[1] #start #x + 500",body),result=compileFreshCanonicalText(lines.join("\n"));
+  const line=lines.findIndex(text=>text.startsWith("layout L"));
+  expect(queryDslOutputNumericEvaluationResult(result.currentCompiled,locate(lines,"+",line))).toBeNull();
+  expect(queryDslOutputNumericEvaluationResult(result.currentCompiled,locate(lines,"x",line,lines[line]!.lastIndexOf("#")))).toBeNull();
+});
+
+it("#3343 compound uses all existing output numeric slots with exactly one actual root and axis read",async()=>{
+  const rust=nativeClient();
+  try{
+    const ref="A[1]#end#x",lines=fixture(ref+"+1","line A=segment(start:(7,i),end:(7,i+3))");
+    lines[9]=`place G(at:(${ref}+1,${ref}+2),scale:${ref}+1,angle:${ref}-97)`;
+    lines[11]=`svg S(layout:L,layers:[default],margin:${ref}+1)`;
+    lines.push(`print P(layout:L,layers:[default],paper:a4,overlap:${ref}+1)`);
+    const doc=compile(lines);
+    for(const evaluation of await engines(doc,rust)){
+      for(const [line,operator,from,key,value] of [[8,"+",0,"scale",8],[9,"+",0,"at:x",8],[9,"+",lines[9]!.indexOf(","),"at:y",9],
+        [9,"+",lines[9]!.indexOf("scale"),"scale",8],[9,"-",lines[9]!.indexOf("angle"),"angle",-90],[11,"+",0,"margin",8],[12,"+",0,"overlap",8]] as const){
+        const target=selected(doc,lines,operator,line,from),axis=selected(doc,lines,"x",line,lines[line]!.indexOf(ref,from)+ref.length-1);
+        expect(target.selector.parameterKey).toBe(key);expect(axis.selector.parameterKey).toBe(key);
+        expect(readDslScalarInspectionRows(doc,target,output.evaluateOutputNumericInspection(doc,target,evaluation))?.[0]?.value.value).toBe(value);
+        expect(readDslScalarInspectionRows(doc,axis,output.evaluateOutputNumericInspection(doc,axis,evaluation))?.[0]?.value.value).toBe(7);
+      }
+      const plan=output.buildOutputPlan({compiledDocument:doc,output:doc.document.svgOutputs[0]!,evaluation});
+      expect(plan.placements[0]).toMatchObject({scale:8,at:{x:8,y:9},angleDeg:270});expect(plan.marginMm).toBe(8);
+      expect(output.buildOutputPlan({compiledDocument:doc,output:doc.document.printOutputs[0]!,evaluation}).print?.overlapMm).toBe(8);
     }
   }finally{await rust.dispose();}
 });
