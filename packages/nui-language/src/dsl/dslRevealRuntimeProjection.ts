@@ -432,6 +432,7 @@ export const projectDslRevealRuntimeStatementOwner = (
 export const projectDslRevealRuntimeTarget = (
   input: DslRevealRuntimeProjectionInput
 ): DslRevealRuntimeProjection => {
+  if (input.target.kind === "container-declaration") return { candidates: [], ownerCandidates: [] };
   if (input.target.kind === "statement-owner") {
     const projection = projectDslRevealRuntimeStatementOwner(input.compiled, input.target.sourceStatementIndex);
     return { ...projection, ownerCandidates: projection.candidates };

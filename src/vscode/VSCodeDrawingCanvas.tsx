@@ -1,3 +1,6 @@
+import { CanvasContainerFrame } from "../components/CanvasContainerFrame";
+import { containerScreenFrame } from "../components/moduleInstanceSelectionFrame";
+import type { LogicalContainerRevealPresentation } from "./logicalContainerReveal";
 import { resolveRelativePathStation } from "../geometry/relativePathStationInput";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
 import { canvasIdentityOwnerCaptionsFor,canvasIdentityOwnerPathsFromCaptions } from "../model/referencePickPresentationPath";
@@ -156,7 +159,7 @@ export type CanvasDragReleaseHostStatus = {
 };
 
 type VSCodeDrawingCanvasProps = {
-  immutableGeometryReveal?: TemporaryRevealPresentation | null;
+  immutableGeometryReveal?: TemporaryRevealPresentation | LogicalContainerRevealPresentation | null;
   imageResources?: VscodeCanvasImageResources;
   evaluation: EvaluationResult;
   evaluationState?: EvaluationEngineState;
@@ -2798,6 +2801,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const identityOwnerPaths=identityOwnerPresentation?.paths;
     const identityOwnerCaptions=identityOwnerPresentation?.captions;
     const hostAdapter = useMemo<CanvasHostAdapter>(() => ({
+      temporaryInstanceRevealFrameIds:immutableGeometryReveal?.kind==="cohort"&&immutableGeometryReveal.instanceFrames
+        ?new Set(immutableGeometryReveal.instanceFrames.map(frame=>frame.instanceId)):undefined,
       compiledDocument: canvasPresentation.compiledDocument,
       identityOwnerPaths,
       identityOwnerCaptions,
@@ -2938,8 +2943,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         // The native menu can open before VS Code publishes the active tab. Carry
         // only the already presented selection, never the active tab or a copy proof.
         const evaluationRequestRevision = canvasPresentation.renderEvaluationState?.evaluationRequestRevision;
+        const readOnlyPublicSnapshot=currentSelection.selectionSubject.kind==="elements"&&
+          currentSelection.selectedElementIds.length===1&&canvasSelectionContainsReadOnly(currentSelection)&&
+          multiDocumentRuntimePresentation?.nestedPublicSnapshotIds?.has(currentSelection.selectedElementIds[0]!);
         const snapshot = selectionPriorityEligible && currentPresentationIsActionable &&
-          hasCurrentActionableSelection && !containsMirrorPreview && !canvasSelectionContainsReadOnly(currentSelection) &&
+          hasCurrentActionableSelection && !containsMirrorPreview && (!canvasSelectionContainsReadOnly(currentSelection)||readOnlyPublicSnapshot) &&
           evaluationRequestRevision !== undefined && documentVersion !== null &&
           currentSelectionGeneration && hostRootDocumentId && surfaceFeedbackIncarnationId
           ? {
@@ -2948,6 +2956,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
               incarnationId: surfaceFeedbackIncarnationId,
               generation: currentSelectionGeneration(),
               selectionCount:currentSelection.selectedElementIds.length,
+              ...(readOnlyPublicSnapshot?{readOnlyPublic:true as const}:{}),
               compiledDocumentRevision: presentationCompiledDocumentRevision,
               evaluationRequestRevision
             }
@@ -3244,8 +3253,23 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
-          {immutableGeometryReveal ? <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal} size={viewportSize} viewport={canvasViewport} theme={canvasTheme} showPointNames={showCanvasPointNames}
-            showGeometryNames={showCanvasGeometryNames} labelFontFamily={layout.labelFontFamily} labelFontReady={layout.labelFontReady} /> : null}
+          {immutableGeometryReveal && (immutableGeometryReveal.kind!=="logical-container"||immutableGeometryReveal.shapes.length) ?
+            <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal.kind==="logical-container"?{kind:"cohort",shapes:immutableGeometryReveal.shapes}:immutableGeometryReveal}
+              size={viewportSize} viewport={canvasViewport} theme={canvasTheme} showPointNames={showCanvasPointNames}
+              showGeometryNames={showCanvasGeometryNames} labelFontFamily={layout.labelFontFamily} labelFontReady={layout.labelFontReady} /> : null}
+          {immutableGeometryReveal?.kind==="logical-container" ? <svg aria-hidden="true" data-logical-container-reveal="true"
+            style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}>
+            {immutableGeometryReveal.frames.map(frame=><CanvasContainerFrame key={frame.ownerId??frame.statementId}
+              frame={{name:frame.name,...containerScreenFrame(frame.bounds,viewportSize,canvasViewport)}}
+              identity={{kind:"reveal",statementId:frame.statementId,containerKind:frame.containerKind,ownerId:frame.ownerId}} />)}
+          </svg>:null}
+          {immutableGeometryReveal?.kind==="cohort"&&immutableGeometryReveal.instanceFrames?.length ? <svg
+            aria-hidden="true" data-temporary-instance-reveal="true"
+            style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}>
+            {immutableGeometryReveal.instanceFrames.map(frame=><CanvasContainerFrame key={frame.instanceId}
+              frame={{name:frame.name,...containerScreenFrame(frame.bounds,viewportSize,canvasViewport)}}
+              identity={{kind:"temporary-instance",instanceId:frame.instanceId}} />)}
+          </svg>:null}
           {staleCopyStatus ? (
             <div aria-hidden="true" data-stale-reference-copy-indicator="true" style={{
               position: "absolute", inset: 0, pointerEvents: "none",

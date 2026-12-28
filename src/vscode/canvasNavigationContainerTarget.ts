@@ -30,7 +30,7 @@ export const canvasNavigationContainerTarget = ({
   evaluation,
   evaluationIsCurrent,
   moduleMaterialization,
-  canvasLayerPresentation,
+  canvasLayerPresentation,showCanvasPoints,
 }: {
   runtimeElementIds: readonly ElementId[];
   elements: readonly CadElement[];
@@ -38,6 +38,7 @@ export const canvasNavigationContainerTarget = ({
   evaluationIsCurrent: boolean;
   moduleMaterialization?: ModuleMaterialization;
   canvasLayerPresentation?: CanvasLayerPresentation;
+  showCanvasPoints?:boolean;
 }): CanvasNavigationContainerTarget => {
   const elementById = new Map(elements.map((element) => [element.id, element]));
   const moduleInstanceId = runtimeElementIds.find(
@@ -60,7 +61,7 @@ export const canvasNavigationContainerTarget = ({
         elements,
         evaluation,
         moduleMaterialization,
-        canvasLayerPresentation,
+        canvasLayerPresentation,showCanvasPoints,
       })
     : groupCanvasGeometry({
         groupId: containerId,

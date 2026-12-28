@@ -25,7 +25,7 @@ const occurrence = (file: SourceFile, source: string, context: string, token: st
 };
 const sorted = (edits: ExpectedEdit[]) => edits.sort((a,b)=>a.file.localeCompare(b.file)||a.from-b.from);
 const rename = async (texts: Record<SourceFile,string>, starts: readonly ExpectedEdit[], expected: ExpectedEdit[], collision?: string,
-  options?:{requestedName:string;selected:readonly ExpectedEdit[];undoRedo?:boolean}) => {
+  options?:{requestedName:string;selected:readonly ExpectedEdit[];undoRedo?:boolean;undoRedoOwner?:SourceFile}) => {
   const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-3000-f2-ownership-")));
   let context: ReturnType<typeof setup> | undefined;
   const previousFindFiles = Object.getOwnPropertyDescriptor(vscode.workspace,"findFiles");
@@ -83,10 +83,11 @@ const rename = async (texts: Record<SourceFile,string>, starts: readonly Expecte
       }
     }
     if(options?.undoRedo){
-      const root=docs.get("root.nui")!;
+      const owner=options.undoRedoOwner??"root.nui";
+      const root=docs.get(owner)!;
       const native=root as unknown as vscode.TextDocument;
-      const source=texts["root.nui"];
-      const changed=expected.filter(row=>row.file==="root.nui").sort((a,b)=>b.from-a.from).reduce((text,row)=>text.slice(0,row.from)+row.text+text.slice(row.to),source);
+      const source=texts[owner];
+      const changed=expected.filter(row=>row.file===owner).sort((a,b)=>b.from-a.from).reduce((text,row)=>text.slice(0,row.from)+row.text+text.slice(row.to),source);
       const transition=async(text:string,reason?:number)=>{
         root.setSourceText(text);root.version++;emitDocumentChange(root,reason);
         await waitForRegisteredSourceDiagnostics(host,root,text);
@@ -96,6 +97,7 @@ const rename = async (texts: Record<SourceFile,string>, starts: readonly Expecte
       };
       await transition(changed);await transition(source,1);await transition(changed,2);
       expect(root.getText()).toBe(changed);
+      for(const [file,current] of docs)if(file!==owner)expect(current.getText()).toBe(texts[file]);
     }
   } finally {
     context?.subscriptions.forEach(item=>item.dispose());
@@ -1000,4 +1002,19 @@ for(const scope of ["root","example","module","saved"] as const)it.each(["field"
  const edits=role==="field"?[occurrence(owner,source,"record Pack(xs","xs",name),occurrence(owner,source,"Pack(xs:[2","xs",name),occurrence(owner,source,"Pack(xs:[10","xs",name),occurrence(owner,source,"Selected.xs","xs",name)]:
  [occurrence(owner,source,"const Inner:number","Inner",name),occurrence(owner,source,"Inner + 1","Inner",name)];
  await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:name,selected:edits,undoRedo:scope!=="saved"});
+},30000);
+
+for(const scope of ["root","example","module","saved"] as const)it.each(["Initial","Following"] as const)(`#3310 registered geometry carry source ${scope} %s`,async selected=>{
+ const body=["const Initial:point[]=[(N+3,4)]","const Following:point[]=[(N+7,8)]",
+ "for i in range(min:0,max:0,step:1) carry Q:point[]=Initial {","next Q=Following","}",
+ "point Result=from(source:Q[0])"];
+ const lib=scope==="saved"?["nui 1","export module T(N:number){",...body,"}"].join("\n"):library;
+ const root=scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance One=lib::T(N:0)","instance Two=lib::T(N:100)"].join("\n"):
+ ["nui 1",...(scope==="module"?["module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]:scope==="example"?["example {","const N:number=0",...body,"}"]:["const N:number=0",...body])].join("\n");
+ const owner=scope==="saved"?"lib.nui":"root.nui",source=scope==="saved"?lib:root;
+ const edits=[occurrence(owner,source,`const ${selected}:`,selected,"Renamed"),
+ occurrence(owner,source,selected==="Initial"?"=Initial {":"next Q=Following",selected,"Renamed")];
+ const texts={"root.nui":root,"lib.nui":lib};
+ await rename(texts,edits,edits,undefined,{requestedName:"Renamed",selected:edits,undoRedo:true,undoRedoOwner:owner});
+ await evaluate(texts,scope==="module"||scope==="saved"?[{name:"Result",x:7,y:8},{name:"Result",x:107,y:8}]:[{name:"Result",x:7,y:8}],edits);
 },30000);

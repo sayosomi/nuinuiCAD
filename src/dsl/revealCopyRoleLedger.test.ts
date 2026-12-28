@@ -118,7 +118,7 @@ const valueKinds={
   arcLine:"immutable arc",bezierCurve:"immutable curve",joinedPath:"immutable joined path",line:"immutable line",offsetLine:"immutable offset path",
   point:"immutable point",polyline:"immutable polyline"
 } satisfies Record<ComputedGeometryValue["kind"],string>;
-const canvasTargets={semantic:"semantic candidate", "statement-owner":"authored owner fallback"} satisfies Record<DslCanvasRevealSourceTarget["kind"],string>;
+const canvasTargets={semantic:"semantic candidate", "statement-owner":"authored owner fallback", "container-declaration":"exact authored logical container membership"} satisfies Record<DslCanvasRevealSourceTarget["kind"],string>;
 const outputTargets={geometry:"drawable",geometrySet:"selected set",group:"runtime group",layout:"layout",output:"print/svg output",place:"specific place",
   semantic:"semantic candidate"} satisfies Record<DslOutputPreviewRevealSourceTarget["kind"],string>;
 const outputRuntimeTargets={geometry:"exact placed drawable",group:"exact placed container"} satisfies Record<DslOutputPreviewRevealRuntimeTarget["kind"],string>;
@@ -345,12 +345,21 @@ const structuralCases=[
  ["svg S(layout:L",13,{kind:"layout",sourceStatementIndex:5},["authored.statement.svg.layout"]],
  ["svg S(layout:L,layers:[default]",25,{kind:"output",outputKind:"svg",sourceStatementIndex:9},["authored.statement.svg.layers"]]
 ] as const;
-const structuralNegativeLinks=new Set(structuralCases.flatMap(([, , expected,roles])=>roles.flatMap(role=>["canvasReveal","sourceCopy",...(expected?[]:["outputReveal"])].map(operation=>role+"/"+operation))));
+const structuralContainerKind=(token:string)=>token==="namespace G"?"namespace":token==="group Parts"?"geometrySet":null;
+const structuralNegativeLinks=new Set(structuralCases.flatMap(([token, , expected,roles])=>roles.flatMap(role=>[
+  ...(structuralContainerKind(token)?[]:["canvasReveal"]),"sourceCopy",...(expected?[]:["outputReveal"])
+].map(operation=>role+"/"+operation))));
 const proveStructural=()=>{
  const {source,compiled,at}=view(["nui 1","namespace G {","line A=segment(start:(0,0),end:(10,0))","}","group Parts=G::*","layout L {","place Parts(at:(0,0))","}","print P(layout:L,layers:[default],paper:a4,orientation:portrait,overlap:0)","svg S(layout:L,layers:[default],margin:0)"]);
  for(const [token,offset,expected] of structuralCases){
   const position=at(token)+offset;
-  expect(queryDslCanvasRevealSourceTarget({source,compiled,position})).toEqual({status:"failed",reason:"no-target"});
+  const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
+  const containerKind=structuralContainerKind(token);
+  if(containerKind) {
+    expect(canvas).toMatchObject({status:"resolved",target:{kind:"container-declaration",containerKind}});
+    if(canvas.status!=="resolved")throw Error("Missing logical declaration");
+    expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements:compiled.document!.elements})).toEqual({candidates:[],ownerCandidates:[]});
+  } else expect(canvas).toEqual({status:"failed",reason:"no-target"});
   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
   const result=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
   if(!expected)expect(result).toEqual({status:"failed",reason:"no-target"});
@@ -716,7 +725,7 @@ const semanticRoleProofs=[
   ...["collectionValueLength","sourceGeometryProperty","geometryCollectionIndexProperty","geometryValueProperty","recordField"].flatMap(kind=>["canvasReveal","outputReveal"].map(op=>"propertyTarget."+kind+"/"+op)),
   ...operations.map(op=>"condition.immutableValue/"+op),"outputSourceTarget.semantic/outputReveal"],run:proveTypedValues},
  {id:"derived-point-operand",roles:["referenceRole.derivedPoint/canvasReveal","referenceRole.derivedPoint/outputReveal","referenceRole.derivedPoint/sourceCopy"],run:async()=>{for(const saved of [false,true])await proveRevealCopyConstructionRole({form:"point Work=offset(from:L#end,dx:3,dy:2)",key:"from",token:"L#end",saved});}},
- {id:"structural-output",roles:[...new Set([...structuralCases.flatMap(([, , ,roles])=>roles.flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>role+"/"+operation))),...["geometrySet","layout","output","place"].map(kind=>"outputSourceTarget."+kind+"/outputReveal")])],run:proveStructural},
+ {id:"structural-output",roles:[...new Set(["canvasTarget.container-declaration/canvasReveal",...structuralCases.flatMap(([, , ,roles])=>roles.flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>role+"/"+operation))),...["geometrySet","layout","output","place"].map(kind=>"outputSourceTarget."+kind+"/outputReveal")])],run:proveStructural},
  {id:"named-module-label",roles:["authored.statement.moduleInstance.argument-label","authored.moduleArgumentField.label"].flatMap(role=>["canvasReveal","sourceCopy"].map(operation=>role+"/"+operation)),run:async()=>{await proveRevealCopyNamedModuleLabel(false);await proveRevealCopyNamedModuleLabel(true);}},
  {id:"named-builtin-label",roles:["authored.scalar.call.named-label/sourceCopy","authored.namedArgField.name/sourceCopy"],run:async()=>{await proveRevealCopyNamedBuiltinLabel(false);await proveRevealCopyNamedBuiltinLabel(true);}},
  {id:"geometry-property-owner",roles:["authored.scalar.geometryProperty.geometry-owner","authored.scalar.geometryProperty.property","propertyTarget.sourceGeometryProperty","authoredTarget.geometry-property","authored.typed.geometryProperty.geometry-owner","authored.typed.geometryProperty.property"].flatMap(role=>["canvasReveal","outputReveal"].map(operation=>role+"/"+operation)),run:async()=>{await proveRevealCopyGeometryProperty(false);await proveRevealCopyGeometryProperty(true);}}

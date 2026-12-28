@@ -15,7 +15,7 @@ export const resolveCalculationOnlyReveal=async (
  compiled:LastGoodDslDocument,target:DslCanvasRevealSourceTarget,transport:RustEvaluationTransport,isCurrent:()=>boolean,
  verifySaved?:()=>Promise<boolean>
 ):Promise<CalculationOnlyRevealResult>=>{
- if(!compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size)return {status:"ordinary"};
+ if(target.kind==="container-declaration"||!compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size)return {status:"ordinary"};
  const elements=compiled.document.elements;
  const input={compiled,target,moduleGeometryRuntime:compiled.moduleGeometryRuntime,elements};
  const immutable=projectDslRevealImmutableGeometry(input);

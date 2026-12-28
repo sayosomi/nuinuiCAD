@@ -254,6 +254,19 @@ is computed from lexical declarations and exact occurrence provenance. Layer
 projection, attributes and placement consume the resulting identities.
 Container membership alone is not a proof that geometry evaluated or is
 visible, nor that it is included in a formal output.
+The canonical Namespace wildcard atom traversal is also the Namespace's own
+ordered membership, and Group, Namespace and Module instance membership share
+the same template and evaluated-occurrence projection. A source-only logical
+container does not acquire an element ID. A materialized Module-body set can
+be partitioned into its real concrete call occurrences; the runtime occurrence
+model verifies the actual generated owner rows and ancestry. Presentation
+consumers still own Layer, activity, evaluation and selection eligibility.
+Canvas Reveal uses those proved membership frames without installing a logical
+selection. Its frame and Fit share a current drawable/layer-only projection
+with immutable temporary Reveal; normal selected Instances and read-only
+logical or generated containers use the same screen-space frame primitive.
+Mixed hidden/visible Instance frames replace only their selection-frame
+presentation, never their real selection or edit authority.
 
 The single public nui1 grammar uses source-only namespaces without a geometry
 or runtime container identity. The lexical index resolves relative names and

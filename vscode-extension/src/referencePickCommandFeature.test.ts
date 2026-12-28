@@ -941,6 +941,44 @@ namespace Outer {
     }
   });
 
+  it("#3302 local Source container declaration uses local authority without requesting graph availability", async () => {
+    const sourceText = [
+      "nui 1", "namespace Outer {", "  line L=segment(start:(0,0),end:(10,0))",
+      "}", "group Set=Outer::*", "", "group Empty=[]", ""
+    ].join("\n");
+    const editor = createEditorForSource(sourceText, sourceText.indexOf("namespace Outer")+10);
+    const textEditor = editor as unknown as vscode.TextEditor;
+    mocks.activeTextEditor = editor;
+    const languageSession = createLanguageAnalysisSession(sourceText);
+    const graph = vi.fn(async()=>null);
+    mocks.multiDocumentHost={languageSemanticSnapshotFor:graph};
+    const feature=registerVscodeReferencePickFeature({languageAnalysisSessionFor:()=>languageSession,ensureCanvas:()=>null});
+    const context=()=>mocks.executeCommand.mock.calls.filter(([command,key])=>
+      command==="setContext"&&key===VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY).at(-1)?.[2];
+    try {
+      for(const [fragment,offset,kind,name] of [["namespace Outer",10,"namespace","Outer"],["group Set",6,"geometrySet","Set"],
+        ["group Empty",6,"geometrySet","Empty"]] as const){
+        editor.selection=selectionAt(sourceText,sourceText.indexOf(fragment)+offset);
+        for(const listener of mocks.selectionListeners)listener({textEditor:editor});
+        await vi.waitFor(()=>expect(context()).toBe(true));
+        graph.mockClear();
+        expect((await sourceTargetAvailabilityForEditorAsync(textEditor,languageSession)).revealInCanvas).toBe(true);
+        expect(graph).not.toHaveBeenCalled();
+        const local=await revealInCanvasSourceTargetForEditor(textEditor,languageSession);
+        expect(local).toMatchObject({status:"resolved",value:{graphRevision:null,target:{kind:"container-declaration",containerKind:kind,name}}});
+        if(local.status!=="resolved")throw Error("No local read-only authority");
+        expect(local.value.runtimeProjection).toBeUndefined();
+        expect(local.value.containerProjection).toBeUndefined();
+      }
+      editor.selection=selectionAt(sourceText,sourceText.indexOf("\n\ngroup Empty")+1);
+      for(const listener of mocks.selectionListeners)listener({textEditor:editor});
+      await vi.waitFor(()=>expect(context()).toBe(false));
+      expect(await revealInCanvasSourceTargetForEditor(textEditor,languageSession)).toMatchObject({status:"failed",reason:"no-target"});
+    } finally {
+      feature.dispose();
+    }
+  });
+
   it("#2056 receiving Module declaration context uses only the current root-qualified roster", async () => {
     const sourceText = [
       "nui 1", 'import "./library.nui" as lib', "module Local(value: number) {",
