@@ -135,6 +135,16 @@ export const mapCollectionSelection = (
  * && must not perform another name lookup.
  */
 export type ScalarExpressionResolvedGeometryTarget = {
+  readonly kind:"loopMemberGeometry";
+  readonly source:import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget;
+  readonly runtime?:import("../dsl/moduleSemanticTypes").LoopMemberRuntimeTarget;
+  readonly index:TypedScalarExpression|null;
+  readonly statementId:string;
+  readonly statementIndex:number;
+  readonly geometryType:ModuleGeometryInterfaceType;
+  readonly pointKey?:string;
+  readonly stagePath?:never;
+} | {
   readonly kind: "geometryCarry";
   readonly bindingId: BindingId;
   readonly statementId: string;
@@ -453,7 +463,20 @@ export interface TypedScalarValueMatchExpressionNode {
   readonly type: ScalarExpressionType | null;
 }
 
+/** A typed loop-member read retains the authored template/binder authority
+ * and its checked ordinal as a distinct operand. Execution is provided by
+ * the later frame-demand stage, never by a lexical binding fallback. */
+export interface TypedScalarLoopMemberNode {
+  readonly kind: "loopMember";
+  readonly span: ScalarSpan;
+  readonly source: import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget;
+  readonly runtime?: import("../dsl/moduleSemanticTypes").LoopMemberRuntimeTarget;
+  readonly index: TypedScalarExpression | null;
+  readonly type: ScalarExpressionType | null;
+}
+
 export type TypedScalarExpression =
+  | TypedScalarLoopMemberNode
   | TypedScalarNumberLiteralNode
   | TypedScalarStringLiteralNode
   | TypedScalarBooleanLiteralNode
@@ -550,6 +573,8 @@ export interface ScalarExpressionTypecheckContext {
    * parser-owned node span. A null entry is an explicit failed resolution and
    * must remain type-null rather than falling back to number. */
   readonly geometryPropertyReferences?: ReadonlyMap<number, ScalarExpressionResolvedGeometryProperty | null>;
+  readonly loopMemberReferences?: ReadonlyMap<number, import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget>;
+  readonly loopMemberRuntimeFor?: (source:import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget)=>import("../dsl/moduleSemanticTypes").LoopMemberRuntimeTarget|undefined;
   /** Closed frontend metadata for `receiver?.member`. */
   readonly optionalMemberReferences?: ReadonlyMap<number, ScalarExpressionResolvedOptionalMember | null>;
   /** Optional closed-frontend hook for bare choice tokens that are actually

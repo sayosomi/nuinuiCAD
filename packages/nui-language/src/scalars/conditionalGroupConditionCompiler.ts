@@ -1,3 +1,4 @@
+import { loopMemberReferencesForAst } from "../dsl/moduleSemanticAnalysis";
 // Compiles every condition that the shared scalar parser can represent into a
 // typed boolean expression. Syntax outside that parser remains on the
 // migration-era numeric path until the final cleanup task.
@@ -42,6 +43,8 @@ export type CompileConditionalGroupConditionsInput = {
   canonicalFailedStatements?: ReadonlySet<number>;
   authoredGeometryForStatement?: (statementIndex: number) =>
     Pick<NonNullable<Parameters<typeof resolveGeometryPropertyMetadata>[3]>, "resolveAuthoredGeometryReceiver">;
+  resolveLoopMember?: (statementIndex:number,access:import("./expressionAst").AuthoredLoopMemberAccess)=>import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget|null;
+  loopMemberRuntimeFor?: import("./typedExpressionAst").ScalarExpressionTypecheckContext["loopMemberRuntimeFor"];
   additionalGeometryPropertyResolver?: (input: {
     statementIndex: number;
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
@@ -91,6 +94,8 @@ export const compileConditionalGroupConditions = ({
   canonicalFailedStatements,
   authoredGeometryForStatement,
   additionalGeometryPropertyResolver,
+  resolveLoopMember,
+  loopMemberRuntimeFor,
   resolveGeometryStageSelection
 }: CompileConditionalGroupConditionsInput): ConditionalGroupConditionCompilation => {
   const elementsById = new Map(elements.map((element) => [element.id, element]));
@@ -178,6 +183,7 @@ export const compileConditionalGroupConditions = ({
     }
 
     const element = elementsById.get(elementId);
+    const loopMemberReferences=loopMemberReferencesForAst(prepared.ast,access=>resolveLoopMember?.(statementIndex,access)??null);
     const geometryResolution = resolveGeometryPropertyMetadata(
       prepared.ast,
       elements,
@@ -194,6 +200,7 @@ export const compileConditionalGroupConditions = ({
         additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
           ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex, node })
           : undefined,
+        skipPropertySpanStarts:new Set(loopMemberReferences.keys()),
         resolveStageSelection: resolveGeometryStageSelection
       }
     );
@@ -207,7 +214,8 @@ export const compileConditionalGroupConditions = ({
     const checked = typecheckScalarExpression(prepared.ast, {
       expectedType: { kind: "boolean" },
       references: prepared.references,
-      geometryPropertyReferences: geometryResolution.geometryPropertyReferences
+      geometryPropertyReferences: geometryResolution.geometryPropertyReferences,
+      loopMemberReferences, loopMemberRuntimeFor
     });
     if (checked.diagnostics.length > 0) {
       diagnostics.push(...checked.diagnostics.map((diagnostic) =>

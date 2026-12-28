@@ -4,7 +4,7 @@ import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember, SourceLexicalExternalLookup } from "./sourceLexicalNamespaceIndex";
 import { isBareDslIdentifierChar } from "./dslTokens";
-import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredLoopMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { ScalarExpressionType } from "../scalars/types";
 import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForModuleInterface } from "../geometry/numericGeometryProperties";
 import { dslValueTypeWithRecordIdentity, isDslRecordValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
@@ -106,6 +106,7 @@ export type RecordValueReferenceSemantic = {
   span: DslSpan;
   targetTypeIdentity: RecordTypeIdentity | null;
   deferredAuthoredModuleExport?: true;
+  deferredLoopMember?: true;
   iterationStatementId?: string;
   valueType?: DslValueType;
   /** Alias proven non-optional inside its owning some arm. */
@@ -625,6 +626,10 @@ const analyzeRecordValueLeaf = ({
 }): RecordValueLeafAnalysis => {
   const paddedInitializer = `${" ".repeat(initializerSpan.start)}${initializer}`;
   const parsedScalar = parseScalarExpression(paddedInitializer, initializerSpan, { rolePostfix: input.stagedAuthoredEndpoint });
+  if(input.stagedAuthoredEndpoint&&parsedScalar.ast?.kind==="referenceAccess"&&projectAuthoredLoopMember(parsedScalar.ast)){
+    return {constructor:null,collectionIndex:null,reference:{name:initializer.trim(),span:referenceSpan(initializer,initializerSpan),
+      targetTypeIdentity:null,deferredLoopMember:true}};
+  }
   const publicIndex = parsedScalar.ast?.kind === "referenceAccess" ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) : null;
   const publicReceiver = publicIndex?.authoredMember?.receiver;
   const instanceIndex = publicReceiver
@@ -1066,7 +1071,8 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             const left = parseExpression(node.left);
             const right = parseExpression(node.right);
             const resultType = dslCoalesceResultType(left?.valueType ?? (left?.kind === "reference" ? left.reference.valueType : undefined), right?.valueType ?? (right?.kind === "reference" ? right.reference.valueType : undefined));
-            if (!resultType) {
+            const deferredLoop=(left?.kind==="reference"&&left.reference.deferredLoopMember)||(right?.kind==="reference"&&right.reference.deferredLoopMember);
+            if (!resultType&&!deferredLoop) {
               diagnostics.push(diagnostic(statement, node.span, "coalesce-type-mismatch", "?? の record operands は optional な同一 nominal record 型と、その underlying record 型である必要があります。"));
               return null;
             }
@@ -1075,7 +1081,7 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
               span: node.span,
               left,
               right,
-              valueType: resultType
+              ...(resultType?{valueType:resultType}:{})
             };
           }
           if (node.kind === "reference" && recordBinders.has(node.name)) {

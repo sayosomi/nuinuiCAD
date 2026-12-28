@@ -438,6 +438,35 @@ export const buildSourceLexicalNamespaceIndex = (
   const allDeclarations: SourceLexicalDeclaration[] = [];
   const diagnostics: DslDiagnostic[] = [];
 
+  // A generated drawable's `.loop` namespace identifies each enclosing
+  // statement-for binder by authored name. Reject ambiguity at the inner
+  // declaration, including unused binders, without changing ordinary
+  // lexical shadowing or value-producing for expressions.
+  for (const slot of scopeIndex.forGroupIterationSlots.values()) {
+    if (!slot.name || !slot.nameSpan) continue;
+    for (const ancestorId of scopeChain(scopeIndex, slot.scopeId).slice(1)) {
+      if (scopeIndex.scopes.get(ancestorId)?.kind === "module") break;
+      const enclosing = scopeIndex.forGroupIterationSlots.get(ancestorId);
+      if (enclosing?.name !== slot.name || !enclosing.nameSpan) continue;
+      const statement = statements[slot.statementIndex];
+      const outer = statements[enclosing.statementIndex];
+      if (statement?.kind !== "element" || outer?.kind !== "element") break;
+      const span = statement.attrs.find(attr => attr.key === "variable")?.physicalSpan;
+      const outerSpan = outer.attrs.find(attr => attr.key === "variable")?.physicalSpan;
+      diagnostics.push({
+        severity: "error", code: "nested-iteration-binder-duplicate",
+        presentation: { key: "diagnostic.nested-iteration-binder-duplicate", parameters: { name: slot.name } },
+        message: `入れ子の for でループ変数「${slot.name}」を重複して宣言できません。`,
+        line: statement.line, column: slot.nameSpan.start + 1,
+        statementIndex: slot.statementIndex, logicalSpan: slot.nameSpan,
+        sourceRevision: statement.sourceRevision, exactSpanOnly: true,
+        ...(span ? { physicalSpan: span } : {}),
+        ...(outerSpan ? { relatedInformation: [{ message: "外側の for のループ変数", physicalSpan: outerSpan, presentation: { key: "diagnostic.nested-iteration-binder-outer" } }] } : {})
+      });
+      break;
+    }
+  }
+
   statements.forEach((statement, statementIndex) => {
     if (!includeStatement(statement, statementIndex)) return;
     const kind = declarationKindOf(statement);
@@ -1015,7 +1044,15 @@ export const buildSourceLexicalNamespaceIndex = (
           `${moduleParameter.definitionStatementId}:${moduleParameter.parameterIndex}`
         )?.valueType ?? moduleParameter.parameter.valueType
       : null;
-    const valueType = declaredValueType ?? collectionSemantic?.declaredValueType ?? parameterValueType;
+    // The exact collection declaration/parameter owns nominal identity.
+    // Parsed type spelling alone cannot identify a Record leaf across scopes.
+    const recordValueType=lookup.kind==="resolved"
+      ?namespace.recordSemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId)?.declaredValueType
+      :moduleParameter?namespace.recordSemanticAnalysis?.moduleParameters.find(candidate=>
+        candidate.definitionStatementId===moduleParameter.definitionStatementId&&candidate.parameterIndex===moduleParameter.parameterIndex)?.valueType:undefined;
+    const semanticType=collectionSemantic?.declaredValueType;
+    const valueType = isDslArrayValueType(semanticType)&&nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(semanticType.elementType))
+      ?semanticType:recordValueType ?? declaredValueType ?? collectionSemantic?.declaredValueType ?? parameterValueType;
     if (valueType && isDslArrayValueType(valueType)) {
       iterationSlots.set(scopeId, { ...slot, valueType: valueType.elementType });
     } else if (/^range\s*\(/.test(statement.forSource.trim())) {

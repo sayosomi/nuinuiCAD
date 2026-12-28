@@ -32,6 +32,10 @@ part of a qualified path; bare `Mark` is not allowed to silently choose
 occurrence zero when multiple loop occurrences are available. In `extract`
 intervals, use `Guide#start` or `Guide#end` to use another drawable’s endpoint
 as a point boundary. Bare `start` and `end` refer to the extracted source.
+生成図形 `Mark[2].loop.i` で、その個体を生成した実際の反復変数 `i` の
+値を参照できます。番号ではなく元の型を持つ値です。ネストした statement-for の
+変数名は祖先と重複できません。Module 内の参照は定義内に限られ、公開図形や別名
+から反復変数を参照することはできません。
 Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 

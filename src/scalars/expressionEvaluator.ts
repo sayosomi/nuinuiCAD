@@ -31,14 +31,20 @@ import { computedReferencePathValue } from "../geometry/numericExpressionsRuntim
 export type GeometryBuiltinTargetLookupResult =
   | ComputedGeometry
   | ComputedGeometryValue
-  | { kind: "unavailable"; reason: "disabled" | "uncomputed" };
+  | { kind: "unavailable"; reason: "disabled" | "uncomputed" | "explicit-none" };
 
 export type GeometryCollectionEndpointLookupResult =
   | { kind: "resolved"; target: ScalarExpressionResolvedGeometryTarget }
   | { kind: "value"; geometry: ComputedGeometry | ComputedGeometryValue }
   | { kind: "error"; issueCode: Extract<ScalarEvaluation, { status: "error" }>["issueCode"] };
 
+export type ScalarLoopMemberRead=Extract<TypedScalarExpression,{kind:"loopMember"}>;
+export type ScalarLoopMemberResolver=(node:ScalarLoopMemberRead,ordinal:number|null,sourceOrder:number)=>ScalarEvaluation;
+
 export interface ScalarEvaluationEnvironment {
+  /** Actual selected generated frame, not a drawable property or a lexical name. */
+  lookupLoopMember?: (node:ScalarLoopMemberRead,ordinal:number|null)=>ScalarEvaluation;
+
   /**
    * Resolves a runtime value for an already-resolved binding ID. Called at
    * most once per reference node actually reached during evaluation - never
@@ -174,13 +180,13 @@ function* geometryArgument(
     if (selected.kind === "value") geometry = selected.geometry;
     else target = selected.target;
   }
-  if (target.kind === "forGroupOccurrence" && target.index) {
+  if ((target.kind === "forGroupOccurrence"||target.kind==="loopMemberGeometry") && target.index) {
     const selected = yield* resolveLexicalSelector(target.index, environment);
     if ("error" in selected) return selected.error;
     if (selected.index !== target.index) target = { ...target, index:selected.index };
   }
   geometry ??= yield* readBindingDependency(() => environment.lookupGeometryTarget!(target));
-  if (geometry?.kind === "unavailable" && geometry.reason === "uncomputed") return undefined;
+  if (geometry?.kind === "unavailable" && (geometry.reason === "uncomputed" || geometry.reason === "explicit-none")) return undefined;
   if (geometry?.kind === "unavailable" && argument.target?.kind === "geometryCollectionIndex") {
     return { status:"error", type:{kind:"number"}, issueCode:"evaluation-geometry-builtin-disabled", context:{kind:"geometryBuiltinTarget",targetElementId:target.kind === "forGroupOccurrence" ? target.templateElementId : target.statementId, ...(target.pointKey ? {pointKey:target.pointKey} : {})} };
   }
@@ -585,13 +591,13 @@ function* evaluateGeometryBuiltin(
         if (selected.kind === "value") return { status:"error", type, issueCode:"evaluation-geometry-builtin-unavailable" };
         target = selected.target;
       }
-      if (target.kind === "forGroupOccurrence" && target.index) {
+      if ((target.kind === "forGroupOccurrence"||target.kind==="loopMemberGeometry") && target.index) {
         const selected = yield* resolveLexicalSelector(target.index, environment);
         if ("error" in selected) return propagateError(type,selected.error);
         if (selected.index !== target.index) target = { ...target,index:selected.index };
       }
       const geometry = yield* readBindingDependency(() => environment.lookupGeometryTarget?.(target));
-      if (geometry?.kind === "unavailable" && geometry.reason === "uncomputed") {
+      if (geometry?.kind === "unavailable" && (geometry.reason === "uncomputed" || geometry.reason === "explicit-none")) {
         return { status: "error", type, issueCode: "evaluation-geometry-builtin-unavailable" };
       }
       if (geometry?.kind === "unavailable") {
@@ -808,6 +814,23 @@ function* evaluateTypedExpressionNode(
   environment: ScalarEvaluationEnvironment
 ): ScalarEvaluationSteps {
   switch (node.kind) {
+    case "loopMember": {
+      if(!node.type)return staticTypeNullError();
+      const type=node.type;
+      if(!node.runtime||!environment.lookupLoopMember)return {status:"error",type,issueCode:"evaluation-collection-index-unavailable"};
+      let ordinal:number|null=null;
+      if(node.index){
+        const selected=yield* evaluateTypedExpressionSteps(node.index,environment);
+        if(selected.status==="error")return propagateError(type,selected);
+        if(selected.value.kind!=="number"||!Number.isSafeInteger(selected.value.value)||selected.value.value<0)
+          return {status:"error",type,issueCode:"evaluation-collection-index-invalid"};
+        ordinal=selected.value.value;
+      }
+      const value=yield* readBindingDependency(()=>environment.lookupLoopMember!(node,ordinal));
+      if(value.status==="error")return propagateError(type,value);
+      return scalarExpressionTypesEqual(value.type,type)&&scalarValueMatchesType(type,value.value)
+        ?{...value,type}:{status:"error",type,issueCode:"evaluation-runtime-value-type-mismatch"};
+    }
     case "numberLiteral":
       return { status: "ok", type: node.type, value: { kind: "number", value: node.value } };
     case "stringLiteral":

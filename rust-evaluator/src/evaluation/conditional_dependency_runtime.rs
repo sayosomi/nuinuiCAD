@@ -46,7 +46,18 @@ struct RawConditionalDependencyGraph {
     #[serde(default)]
     retained_logical_activations: Vec<RawRetainedLogicalActivation>,
     #[serde(default)]
+    loop_member_demands: Vec<RawLoopMemberDemand>,
+    #[serde(default)]
     conditional_frame_preparations: Vec<ConditionalFramePreparation>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawLoopMemberDemand {
+    target: Value,
+    index: Value,
+    source_endpoint_id: String,
+    activation: Option<RawConditionalDependencyActivation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -207,6 +218,9 @@ struct RawModuleDemandIndexRequirement {
 struct RawModuleGeneratedDemand {
     template_element_id: ElementId,
     stage_path: Vec<String>,
+    loop_member_binder_id: Option<String>,
+    #[serde(default)]
+    singleton_loop_member: bool,
     selector: RawModuleDemandIndex,
     #[serde(default)]
     requirements: Vec<RawModuleDemandIndexRequirement>,
@@ -261,6 +275,8 @@ impl ModuleDemandIndexRequirement {
 struct ModuleGeneratedDemand {
     template_element_id: ElementId,
     stage_path: Vec<String>,
+    loop_member_binder_id: Option<String>,
+    singleton_loop_member: bool,
     selector: Arc<ModuleDemandIndex>,
     requirements: Vec<ModuleDemandIndexRequirement>,
 }
@@ -268,6 +284,8 @@ struct ModuleGeneratedDemand {
 pub(crate) struct SelectedGeneratedOccurrence {
     pub(crate) template_element_id: ElementId,
     pub(crate) stage_path: Vec<String>,
+    pub(crate) loop_member_binder_id: Option<String>,
+    pub(crate) singleton_loop_member: bool,
     pub(crate) ordinal: usize,
     pub(crate) generation_endpoint_id: String,
 }
@@ -407,6 +425,7 @@ pub(crate) struct ConditionalDependencyGraph {
     module_demand: Option<ModuleDemandScope>,
     ordered_generated_occurrence_reads: HashMap<String, Vec<OrderedGeneratedOccurrenceRead>>,
     retained_logical_activations: HashMap<usize, Vec<ConditionalDependencyActivation>>,
+    pub(crate) loop_member_targets: Vec<super::loop_member_runtime::LoopMemberRuntimeTarget>,
     conditional_frame_preparations: Vec<ConditionalFramePreparation>,
 }
 
@@ -631,7 +650,14 @@ pub(crate) fn decode_conditional_dependency_graph(
             if !matches!(&selector.target,ModuleDemandIndexTarget::Generated{template_element_id,stage_path} if template_element_id==&request.template_element_id&&stage_path==&request.stage_path){
                 return Err("invalid generated occurrence demand".to_owned());
             }
+            if request.loop_member_binder_id.as_ref().is_some_and(|id|id.is_empty()) ||
+               request.stage_path.is_empty()!=request.loop_member_binder_id.is_some() ||
+               (request.singleton_loop_member && (request.loop_member_binder_id.is_none() ||
+                   !matches!(&selector.expression,TypedScalarExpression::NumberLiteral{value,..} if *value==0.0))) {
+                return Err("invalid loop-member generated capture demand".to_owned());
+            }
             Ok(ModuleGeneratedDemand{template_element_id:request.template_element_id,stage_path:request.stage_path,selector,
+                loop_member_binder_id:request.loop_member_binder_id,singleton_loop_member:request.singleton_loop_member,
                 requirements:decode_module_demand_requirements(request.requirements,&source,&mut demand_indices)?})
         }).collect::<Result<Vec<_>,String>>()?;
         edges.push(ConditionalDependencyEdge {
@@ -721,6 +747,57 @@ pub(crate) fn decode_conditional_dependency_graph(
         }
     }
     let mut graph = ConditionalDependencyGraph::from_edges(edges);
+    let mut loop_member_targets = HashSet::new();
+    let mut loop_member_census = HashSet::new();
+    for read in raw.loop_member_demands {
+        if read.source_endpoint_id.is_empty() {
+            return Err("missing loop-member demand source endpoint".into());
+        }
+        if !read.index.is_null() {
+            if read
+                .index
+                .get("type")
+                .and_then(|value| value.get("kind"))
+                .and_then(Value::as_str)
+                != Some("number")
+            {
+                return Err("invalid loop-member ordinal".into());
+            }
+            validate_typed_expression_payload(&read.index).map_err(|error| error.message)?;
+        }
+        let target = super::loop_member_runtime::LoopMemberRuntimeTarget::decode(&read.target)?;
+        loop_member_census.insert((
+            read.source_endpoint_id,
+            target.template_element_id.clone(),
+            target.binder_id.clone(),
+            read.index.is_null(),
+        ));
+        let activation = decode_activation(read.activation)?;
+        if !activation.as_ref().is_some_and(|activation| {
+            activation
+                .guards
+                .iter()
+                .any(|guard| guard.static_selection.as_deref() == Some("unselected"))
+        }) {
+            loop_member_targets.insert(target);
+        }
+    }
+    for edge in &graph.edges {
+        for request in &edge.generated_occurrence_demands {
+            if let Some(binder) = &request.loop_member_binder_id {
+                if !loop_member_census.contains(&(
+                    endpoint_key(&edge.from),
+                    request.template_element_id.clone(),
+                    binder.clone(),
+                    request.singleton_loop_member,
+                )) {
+                    return Err("unproved loop-member generated capture demand".into());
+                }
+            }
+        }
+    }
+    graph.loop_member_targets = loop_member_targets.into_iter().collect();
+
     let mut preparation_ids = HashSet::new();
     let no_branches = HashMap::new();
     for candidate in raw.conditional_frame_preparations {
@@ -1920,6 +1997,7 @@ impl ConditionalDependencyGraph {
             module_demand: None,
             ordered_generated_occurrence_reads: HashMap::new(),
             retained_logical_activations: HashMap::new(),
+            loop_member_targets: Vec::new(),
             conditional_frame_preparations: Vec::new(),
         }
     }
@@ -2601,9 +2679,10 @@ impl ConditionalDependencyGraph {
                         request.template_element_id,
                         request.stage_path.join(".")
                     );
-                    if !self
-                        .geometry_prerequisite_index_by_key
-                        .contains_key(&template_stage)
+                    if request.loop_member_binder_id.is_none()
+                        && !self
+                            .geometry_prerequisite_index_by_key
+                            .contains_key(&template_stage)
                     {
                         return Err(format!(
                             "unproved generated template stage: {template_stage}"
@@ -2612,10 +2691,15 @@ impl ConditionalDependencyGraph {
                     generated_occurrences.insert(SelectedGeneratedOccurrence {
                         template_element_id: request.template_element_id.clone(),
                         stage_path: request.stage_path.clone(),
+                        loop_member_binder_id: request.loop_member_binder_id.clone(),
+                        singleton_loop_member: request.singleton_loop_member,
                         ordinal,
                         generation_endpoint_id: endpoint_key(&edge.to),
                     });
-                    if expand_generated && endpoint_ids.insert(template_stage.clone()) {
+                    if expand_generated
+                        && request.loop_member_binder_id.is_none()
+                        && endpoint_ids.insert(template_stage.clone())
+                    {
                         queue.push(template_stage);
                     }
                 }
@@ -5951,6 +6035,7 @@ mod tests {
             explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_match_scalar_bindings: Default::default(),
             geometry_value_binders: HashMap::new(),
+            loop_member_frames: Default::default(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),

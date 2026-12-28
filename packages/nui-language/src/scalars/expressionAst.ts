@@ -103,6 +103,32 @@ export interface ScalarReferenceAccessNode {
   readonly postfix: readonly ScalarReferenceAccessPostfix[];
 }
 
+/** Authored `.loop.<binder>` is a dedicated occurrence-member prefix. The
+ * selector and any following ordinary/geometry accesses are retained as
+ * source AST, never reinterpreted as a geometry property or a stage path. */
+export type AuthoredLoopMemberAccess = {
+  receiver: ScalarReferenceNode;
+  ordinal: ScalarExpressionAst | null;
+  markerSpan: ScalarSpan;
+  binderName: string;
+  binderSpan: ScalarSpan;
+  suffix: readonly ScalarReferenceAccessPostfix[];
+};
+export const projectAuthoredLoopMember = (
+  node: ScalarReferenceAccessNode
+): AuthoredLoopMemberAccess | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const ordinal = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
+  const offset = ordinal ? 1 : 0;
+  const marker = node.postfix[offset];
+  const binder = node.postfix[offset + 1];
+  if (marker?.kind !== "member" || marker.optional || marker.name !== "loop" ||
+      binder?.kind !== "member" || binder.optional) return null;
+  return { receiver: node.receiver, ordinal: ordinal?.index ?? null,
+    markerSpan: marker.nameRange, binderName: binder.name, binderSpan: binder.nameRange,
+    suffix: node.postfix.slice(offset + 2) };
+};
+
 /** Project an ordinary member after its semantic receiver has been checked.
  * The carrier is shared with existing scalar field/collection lowering. */
 export const projectAuthoredOrdinaryMember = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {

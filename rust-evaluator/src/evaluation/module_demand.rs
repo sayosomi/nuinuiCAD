@@ -214,6 +214,7 @@ struct NestedFrameDemand {
     controllers: HashSet<String>,
     ancestors: HashSet<ElementId>,
     endpoints: HashSet<String>,
+    capture_template: Option<ElementId>,
 }
 fn occurrence_path_has_prefix(
     path: &[ForGroupGeneratedOccurrenceStep],
@@ -258,6 +259,7 @@ pub(super) struct ModuleDemandExecution {
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
     frame_demands: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
+    loop_member_capture_frames: HashMap<ElementId, HashMap<usize, HashSet<ElementId>>>,
     frame_module_owners: HashMap<ElementId, ElementId>,
     expanded_frame_demand_owners: Vec<ElementId>,
     frame_selections: HashMap<ElementId, HashMap<usize, HashMap<String, String>>>,
@@ -588,6 +590,7 @@ impl ModuleDemandExecution {
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
             frame_demands: HashMap::new(),
+            loop_member_capture_frames: HashMap::new(),
             frame_module_owners,
             expanded_frame_demand_owners: Vec::new(),
             frame_selections: HashMap::new(),
@@ -767,6 +770,7 @@ impl ModuleDemandExecution {
         self.pending_frame_indices.clear();
         self.frame_controller_ids.clear();
         self.nested_frames.clear();
+        self.loop_member_capture_frames.clear();
         let mut frame_endpoint_ids = HashSet::new();
         let mut final_carry_accesses = self
             .carry_phases_by_access
@@ -787,6 +791,7 @@ impl ModuleDemandExecution {
                         request.stage_path.clone(),
                         request.ordinal,
                         request.generation_endpoint_id.clone(),
+                        request.loop_member_binder_id.clone(),
                     );
                     if !generated_request_keys.insert(key) {
                         continue;
@@ -800,6 +805,7 @@ impl ModuleDemandExecution {
                     let mut next = Some(request.template_element_id.clone());
                     let mut nested = false;
                     let mut ancestor_loops = Vec::new();
+                    let mut ancestor_gates = Vec::new();
                     let mut visited = HashSet::new();
                     while let Some(id) = next {
                         if !visited.insert(id.clone()) {
@@ -813,6 +819,12 @@ impl ModuleDemandExecution {
                             .elements_by_id
                             .get(&id)
                             .and_then(|index| state.elements.get(*index));
+                        if id != request.template_element_id
+                            && element.and_then(|e| e.get("type")).and_then(|v| v.as_str())
+                                == Some("conditionalGroup")
+                        {
+                            ancestor_gates.push(id.clone());
+                        }
                         if id != request.template_element_id
                             && element.and_then(|e| e.get("type")).and_then(|v| v.as_str())
                                 == Some("forGroup")
@@ -832,7 +844,15 @@ impl ModuleDemandExecution {
                     );
                     let facts =
                         self.frame_branch_selections(owner, request.ordinal, branch_selections);
-                    let mut frame_seeds = vec![stage];
+                    let capture = request.loop_member_binder_id.is_some();
+                    let mut frame_seeds = if capture {
+                        ancestor_gates
+                            .iter()
+                            .map(|id| format!("element:{id}"))
+                            .collect()
+                    } else {
+                        vec![stage]
+                    };
                     frame_seeds.extend(ancestor_loops.iter().map(|id| format!("element:{id}")));
                     let frame = graph.project_module_demand(
                         &self.sparse_instance_ids,
@@ -874,6 +894,8 @@ impl ModuleDemandExecution {
                                 controllers: frame.pending_controller_ids,
                                 ancestors: visited,
                                 endpoints: frame.endpoint_ids,
+                                capture_template: capture
+                                    .then(|| request.template_element_id.clone()),
                             });
                         }
                         continue;
@@ -890,6 +912,14 @@ impl ModuleDemandExecution {
                         .entry(request.ordinal)
                         .or_default()
                         .extend(frame.pending_indices.into_values());
+                    if capture {
+                        self.loop_member_capture_frames
+                            .entry(owner.to_owned())
+                            .or_default()
+                            .entry(request.ordinal)
+                            .or_default()
+                            .insert(request.template_element_id.clone());
+                    }
                     self.frame_demands
                         .entry(owner.to_owned())
                         .or_default()
@@ -2278,9 +2308,14 @@ impl ModuleDemandExecution {
             return true;
         }
         if let Some(frames) = self.frame_demands.get(runtime_owner) {
-            return frames
-                .get(&ordinal)
-                .is_some_and(|ids| ids.contains(&format!("element:{template}")));
+            return self
+                .loop_member_capture_frames
+                .get(runtime_owner)
+                .and_then(|orders| orders.get(&ordinal))
+                .is_some_and(|templates| templates.contains(template))
+                || frames
+                    .get(&ordinal)
+                    .is_some_and(|ids| ids.contains(&format!("element:{template}")));
         }
         let endpoint = format!("element:{template}");
         let mut nested_candidate = false;
@@ -2288,7 +2323,10 @@ impl ModuleDemandExecution {
             if request.leaf_owner != owner && request.ancestors.contains(template) {
                 return true;
             }
-            if request.leaf_owner != owner || !request.endpoints.contains(&endpoint) {
+            if request.leaf_owner != owner
+                || (!request.endpoints.contains(&endpoint)
+                    && request.capture_template.as_deref() != Some(template))
+            {
                 continue;
             }
             nested_candidate = true;
@@ -2310,6 +2348,61 @@ impl ModuleDemandExecution {
             return false;
         }
         self.allows_element(template)
+    }
+    pub(super) fn capture_only_generated(
+        &self,
+        owner: &str,
+        runtime_owner: &str,
+        template: &str,
+        ordinal: usize,
+        path: &[ForGroupGeneratedOccurrenceStep],
+        rows: &[ForGroupGeneratedRow],
+    ) -> bool {
+        if !self.is_sparse_template(owner) {
+            return false;
+        }
+        let endpoint = format!("element:{template}");
+        if self
+            .frame_demands
+            .get(runtime_owner)
+            .and_then(|frames| frames.get(&ordinal))
+            .is_some_and(|ids| ids.contains(&endpoint))
+        {
+            return false;
+        }
+        if self
+            .loop_member_capture_frames
+            .get(runtime_owner)
+            .and_then(|frames| frames.get(&ordinal))
+            .is_some_and(|ids| ids.contains(template))
+        {
+            return true;
+        }
+        let mut capture = false;
+        let mut drawable = false;
+        for request in &self.nested_frames {
+            if request.leaf_owner != owner
+                || (request.capture_template.as_deref() != Some(template)
+                    && !request.endpoints.contains(&endpoint))
+            {
+                continue;
+            }
+            let members = rows
+                .iter()
+                .filter(|row| row.template_element_id == request.template);
+            let actual = members
+                .clone()
+                .position(|row| {
+                    row.occurrence_path.len() == path.len()
+                        && occurrence_path_has_prefix(&row.occurrence_path, path)
+                })
+                .unwrap_or_else(|| members.count());
+            if actual == request.ordinal {
+                capture |= request.capture_template.as_deref() == Some(template);
+                drawable |= request.endpoints.contains(&endpoint);
+            }
+        }
+        capture && !drawable
     }
     pub(super) fn allows_element(&self, id: &str) -> bool {
         let endpoint = format!("element:{id}");

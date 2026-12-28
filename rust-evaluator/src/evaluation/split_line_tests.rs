@@ -173,6 +173,7 @@ fn split_consumes_selected_stage_and_publishes_near_side_to_drawable_owner() {
         explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_match_scalar_bindings: Default::default(),
         geometry_value_binders: HashMap::new(),
+        loop_member_frames: Default::default(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),

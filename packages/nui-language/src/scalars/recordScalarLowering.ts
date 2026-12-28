@@ -30,7 +30,7 @@ import type {
   SourceNamespaceBindingResolver
 } from "./bindingCatalog";
 import type { BindingResolution } from "./bindingResolution";
-import { projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
+import { projectAuthoredLoopMember, projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
 import { parseScalarExpression } from "./expressionParser";
 import type { ScalarExpressionResolvedReference } from "./typedExpressionAst";
 import type { ScalarExpressionType } from "./types";
@@ -151,6 +151,7 @@ const recordValueNeedsSemanticProjection = (value: RecordValueExpressionSemantic
   if (!value) return false;
   // An authored public member needs the resolved collection identity, not a synthetic scalar name.
   if (value.kind === "collectionIndex") return value.expression.authoredMember !== undefined;
+  if(value.kind==="reference"&&value.reference.deferredLoopMember)return true;
   if (value.kind === "constructor") return value.constructor.fields.some(field => field.defaultOrigin !== undefined || recordFieldUsesLocalArgument(field));
   if (value.kind === "if") return recordValueNeedsSemanticProjection(value.thenBranch) || recordValueNeedsSemanticProjection(value.elseBranch);
   if (value.kind === "match") return value.arms.some(arm => recordValueNeedsSemanticProjection(arm.expression));
@@ -750,7 +751,9 @@ export const planRecordScalarLowering = ({
       continue;
     }
 
-    if (value.valueExpression && !value.constructor) {
+    const selectedRecordExpression:RecordValueExpressionSemantic|null=value.valueExpression??(value.reference?.deferredLoopMember&&!isDslOptionalValueType(value.declaredValueType)
+      ?{kind:"reference",span:value.reference.span,reference:value.reference}:null);
+    if (selectedRecordExpression && !value.constructor) {
       const definition = analysis.definitionsByStatementId.get(value.typeIdentity);
       if (!definition) {
         unresolvedValueStatementIds.push(value.statementId);
@@ -760,11 +763,11 @@ export const planRecordScalarLowering = ({
       const pathBindings = new Map<string, BindingId>();
       let complete = true;
       let diagnosticOwnerAssigned = false;
-      const needsSemanticProjection = recordValueNeedsSemanticProjection(value.valueExpression);
+      const needsSemanticProjection = recordValueNeedsSemanticProjection(selectedRecordExpression);
       for (const { field, path, type: expectedType } of scalarRecordFieldPaths(analysis, definition)) {
         const bindingId = recordScalarBindingIdForPath(value.statementId, path);
         const member = computedMemberFor(field);
-        const ast = needsSemanticProjection || member ? null : projectRecordFieldExpression(value.valueExpression, field, path);
+        const ast = needsSemanticProjection || member ? null : projectRecordFieldExpression(selectedRecordExpression, field, path);
         if (!ast && !needsSemanticProjection && !member) {
           complete = false;
           continue;
@@ -812,13 +815,13 @@ export const planRecordScalarLowering = ({
           statementIndex: value.statementIndex,
           sourceOrder: field.fieldIndex,
           raw: "",
-          span: value.valueExpression.span,
+          span: selectedRecordExpression.span,
           expectedType,
           ast,
           recordControlFlowProjection: {
             recordValueStatementId: value.statementId,
             diagnosticOwner,
-            shells: recordControlFlowShellsFor(value.valueExpression)
+            shells: recordControlFlowShellsFor(selectedRecordExpression)
           }
         });
       }
@@ -1236,6 +1239,7 @@ export const resolveRecordScalarProperties = ({
       case "referenceAccess": {
         const projected = projectAuthoredConstructionInput(node);
         if (projected) visit(projected);
+        else {const ordinal=projectAuthoredLoopMember(node)?.ordinal;if(ordinal)visit(ordinal);}
         return;
       }
       case "geometryProperty":
@@ -1654,7 +1658,8 @@ export const prepareRecordScalarExpression = ({
       }
       case "referenceAccess": {
         const projected = projectAuthoredConstructionInput(node);
-        return projected ? rewrite(projected, boundNames) : node;
+        if(projected)return rewrite(projected,boundNames);
+        return projectAuthoredLoopMember(node)?{...node,postfix:node.postfix.map(part=>part.kind==="index"?{...part,index:rewrite(part.index,boundNames)}:part)}:node;
       }
       case "geometryProperty": {
         const additional = resolveAdditionalProperty(node);
@@ -1850,6 +1855,17 @@ export const moduleRecordFieldExpressionFor = (
     const reference = expression.reference;
     const sourceFieldPath = [...(reference.fieldProjection?.fields.map(field => field.identity) ?? []), ...fieldPath];
     if (!reference.target) return null;
+    if(reference.target.kind==="loopMemberRecord"){
+      const target=reference.target,source=target.source,access=source.access;
+      const ast:Extract<ScalarExpressionAst,{kind:"referenceAccess"}>={kind:"referenceAccess",span:reference.span,receiver:access.receiver,
+        postfix:[...(access.ordinal?[{kind:"index" as const,range:access.ordinal.span,index:access.ordinal}]:[]),
+          {kind:"member",optional:false,name:"loop",markerRange:access.markerSpan,nameRange:access.markerSpan},
+          {kind:"member",optional:false,name:access.binderName,markerRange:access.binderSpan,nameRange:access.binderSpan},...access.suffix]};
+      return {ast,type:field.type,references:target.index?.references??[],geometryProperties:target.index?.geometryProperties??[],
+        geometryBuiltinArguments:target.index?.geometryBuiltinArguments??[],
+        loopMemberReferences:[{span:reference.span,target:{...source,projectedType:field.type,
+          projectedRecordFieldPath:[...source.fieldOccurrences.map(site=>site.field),...sourceFieldPath]}},...(target.index?.loopMemberReferences??[])]};
+    }
     if (reference.target.kind === "recordCollectionIndex" &&
         (!reference.target.members || reference.target.index.ast.kind !== "numberLiteral")) {
       const collectionValueId = `record-field-collection:${JSON.stringify(

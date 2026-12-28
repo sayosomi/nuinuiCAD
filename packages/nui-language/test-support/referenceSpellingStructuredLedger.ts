@@ -59,6 +59,7 @@ export const structuredSpellingEvidence:readonly RoleEvidence[]=[
   both("scalar.referenceAccess.index scalar.recordFieldCollectionIndex.index","indexed Record operand and index expression","structured:structure.indexed-record-field"),
   both("scalar.geometryProperty.geometry-owner typed.geometryProperty.geometry-owner",
     "geometry property receiver","structured:structure.qualified-values-properties"),
+  noPath("typed.loopMember.geometry-owner typed.loopMember.binder typed.loopMember.index","Typed loop-member receipt is not a separately authored path. The authored receiver and ordinal expression have their own scalar.referenceAccess roles; the binder is a member, not a namespace path."),
   both("scalar.geometryProperty.index typed.geometryProperty.index","generated geometry index in its qualified lexical owner","dslReferenceSpellingGeneratedIndex.test.ts"),
   both("scalar.pointOffset.point scalar.pointOffset.dx scalar.pointOffset.dy","point-offset expression leaves","structured:structure.scalar-control-and-collection"),
   both("statement.modifierProperty.property-expression modifierPropertyField.value","public Style expression receiver","dslReferenceSpellingPalette.test.ts"),

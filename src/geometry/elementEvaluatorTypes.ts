@@ -20,7 +20,7 @@ export type LocalVariableEvaluation = {
 };
 
 export type TextTemplateCollectionLookups = Pick<ScalarEvaluationEnvironment,
-  "lookupGeometryCollectionEndpoint" | "lookupCollectionIndex" | "lookupCollectionLength" |
+  "lookupGeometryCollectionEndpoint" | "lookupLoopMember" | "lookupCollectionIndex" | "lookupCollectionLength" |
   "lookupCollectionLengthEvaluation" | "lookupOptionalMember"
 >;
 

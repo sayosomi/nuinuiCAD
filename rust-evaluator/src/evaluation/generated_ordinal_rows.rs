@@ -103,6 +103,32 @@ pub(crate) fn implicit_geometry_ordinal_count(
     )
 }
 
+/// A loop-member singleton needs an actual cardinality receipt, rather than
+/// the one row that might have been materialized by sparse selection.
+pub(crate) fn loop_member_ordinal_count(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    template: &str,
+    current_rows: usize,
+) -> Result<ScopedCountReceipt, String> {
+    Ok(
+        match scope_owner(state, template, |owner| {
+            resolver.current_geometry_element_id(owner)
+        })? {
+            Some((_, row)) => state
+                .scoped_generated_expected_counts
+                .receipt(&row.generated_element_id, template),
+            None => ScopedCountReceipt::Complete(
+                state
+                    .for_group_expected_occurrence_count_by_template_id
+                    .get(template)
+                    .copied()
+                    .unwrap_or(current_rows),
+            ),
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ScopedLoopCountReason {

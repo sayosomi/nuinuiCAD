@@ -91,6 +91,19 @@ export const expressionReferenceTokenEndingAt = (
       const suffix = reference.postfix;
       const last = suffix.at(-1);
       const first = suffix[0];
+      const loopIndex=first?.kind==="index"?first:undefined;
+      const memberOffset=loopIndex?1:0;
+      const marker=suffix[memberOffset];
+      if(last?.kind==="member"&&!last.optional&&(
+        (loopIndex&&suffix.length===2)||
+        (suffix.length===memberOffset+2&&marker?.kind==="member"&&marker.name==="loop"&&!marker.optional)
+      )){
+        return {kind:"elementProperty",tokenStart,tokenEnd:pos,from:last.nameRange.start,to:last.nameRange.end,
+          sigil:false,elementToken:reference.pathText,elementFrom:reference.pathRange.start,elementTo:reference.pathRange.end,
+          query:last.name,authoredMemberAccess:true,
+          ...(loopIndex?{occurrenceIndex:loopIndex.expression}:{}),
+          ...(suffix.length===memberOffset+2?{authoredGeometryMember:"loop"}:{})};
+      }
       if (last?.kind === "member" && (suffix.length === 1 ||
           (suffix.length === 2 && first?.kind === "member" && first.name && !first.optional))) {
         const member = suffix.length === 2 && first?.kind === "member" ? first.name : undefined;

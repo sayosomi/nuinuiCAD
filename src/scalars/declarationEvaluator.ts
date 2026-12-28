@@ -72,8 +72,9 @@ export type LazyScalarProgramEvaluator = {
   collectionResolver?: ScalarProgramCollectionResolver;
 };
 
+export type LoopMemberRecordResolver=(source:Extract<ScalarProgramCollection,{kind:"loopMemberRecord"}>,ordinal:number|null)=>ScalarProgramCollectionSnapshot|undefined;
 export type ScalarProgramCollectionResolver = {
-  environmentFor: (sourceOrder: number, localBindings?: ReadonlyMap<BindingId, ScalarEvaluation>, collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>) => Pick<ScalarEvaluationEnvironment, "lookupCollectionIndex" | "lookupCollectionLength" | "lookupCollectionLengthEvaluation" | "lookupOptionalMember" | "lookupGeometryCollectionEndpoint">;
+  environmentFor: (sourceOrder: number, localBindings?: ReadonlyMap<BindingId, ScalarEvaluation>, collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>) => Pick<ScalarEvaluationEnvironment, "lookupCollectionIndex" | "lookupCollectionLength" | "lookupCollectionLengthEvaluation" | "lookupOptionalMember" | "lookupGeometryCollectionEndpoint" | "lookupLoopMember">;
   selectMatchCollectionValue: (collectionValueId: string, localBindings?: ReadonlyMap<BindingId, ScalarEvaluation>, collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>) => CollectionMatchSelection | undefined;
   selectRecordIterationSource: (collectionValueId:string,sourceOrder:number,localBindings?:CollectionLocalBindings,collectionCarrySnapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>) => ScalarProgramCollectionSnapshot | undefined;
   recordFieldFor: (
@@ -146,9 +147,11 @@ export const createScalarProgramCollectionResolver = (
     collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>
   ) => ScalarProgramCollectionSnapshot | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
-  reads?: import("./actualReads").ActualReads
+  reads?: import("./actualReads").ActualReads,
+  resolveLoopMember?:import("./expressionEvaluator").ScalarLoopMemberResolver,
+  resolveLoopMemberRecord?:LoopMemberRecordResolver
 ): ScalarProgramCollectionResolver | undefined => {
-  if (!program.collectionValues?.length && !resolveGeometryProperty && !resolveGeometryTarget) return undefined;
+  if (!program.collectionValues?.length && !resolveGeometryProperty && !resolveGeometryTarget && !resolveLoopMember) return undefined;
   const valuesById = new Map((program.collectionValues ?? []).map((value) => [value.valueId, value] as const));
   const contextIds = new WeakMap<object, number>();
   let nextContextId = 1;
@@ -170,11 +173,20 @@ export const createScalarProgramCollectionResolver = (
     localBindings: CollectionLocalBindings,
     collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>
   ): { valueId: string; localBindings: CollectionLocalBindings; collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>; error?: ScalarEvaluationError } => {
-    const snapshot = resolveCollectionSnapshot?.(collectionValueId, sourceOrder, collectionCarrySnapshots);
+    const node=valuesById.get(collectionValueId);
+    let snapshot:ScalarProgramCollectionSnapshot|undefined;
+    if(node?.kind==="loopMemberRecord"){
+      const ordinal=node.index?evaluateTypedExpression(node.index,environmentFor(node.sourceOrder,localBindings,collectionCarrySnapshots)):undefined;
+      if(ordinal?.status==="error")return {valueId:collectionValueId,localBindings,collectionCarrySnapshots,error:ordinal};
+      if(node.index&&(!ordinal||ordinal.status!=="ok"||ordinal.value.kind!=="number"||!Number.isSafeInteger(ordinal.value.value)||ordinal.value.value<0))
+        return {valueId:collectionValueId,localBindings,collectionCarrySnapshots,error:{status:"error",type:{kind:"number"},issueCode:"evaluation-collection-index-invalid"}};
+      snapshot=resolveLoopMemberRecord?.(node,ordinal?.status==="ok"&&ordinal.value.kind==="number"?ordinal.value.value:null);
+      if(!snapshot)return {valueId:collectionValueId,localBindings,collectionCarrySnapshots,error:{status:"error",type:{kind:"number"},issueCode:"evaluation-collection-index-unavailable"}};
+    }else snapshot = resolveCollectionSnapshot?.(collectionValueId, sourceOrder, collectionCarrySnapshots);
     if (!snapshot) return { valueId: collectionValueId, localBindings, collectionCarrySnapshots };
     const merged = new Map(localBindings);
     reads?.collectionContext(collectionValueId, localBindings, merged);
-    if (collectionCarrySnapshots) {
+    if (collectionCarrySnapshots||node?.kind==="loopMemberRecord") {
       // A lazy value captured this older generation together with its scalar
       // closure. When traversal enters that generation, its bindings shadow the
       // enclosing generation's bindings with the same lexical identity.
@@ -284,6 +296,7 @@ export const createScalarProgramCollectionResolver = (
     if (!collection) return undefined;
     const nextSeen = new Set([...seen, key]);
     if (collection.kind === "none") return false;
+    if(collection.kind==="loopMemberRecord")return {status:"error",type:{kind:"number"},issueCode:"evaluation-collection-index-unavailable"};
     if (collection.kind === "literal") return true;
     if (collection.kind === "range") {
       const range = rangeFor(collection, localBindings, collectionCarrySnapshots);
@@ -327,6 +340,7 @@ export const createScalarProgramCollectionResolver = (
     if (!collection) return undefined;
     const nextSeen = new Set([...seen, key]);
     if (collection.kind === "none") return undefined;
+    if(collection.kind==="loopMemberRecord")return {status:"error",type:{kind:"number"},issueCode:"evaluation-collection-index-unavailable"};
     if (collection.kind === "literal") return collection.members.length;
     if (collection.kind === "range") {
       const range = rangeFor(collection, localBindings, collectionCarrySnapshots);
@@ -628,7 +642,7 @@ export const createScalarProgramCollectionResolver = (
         ? { status: "error", type: elementType, issueCode: "evaluation-collection-index-invalid" }
         : { status: "ok", type: elementType, value: { kind: "number", value } };
     }
-    if (collection.kind === "recordMap") {
+    if (collection.kind === "recordMap"||collection.kind==="loopMemberRecord") {
       return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };
     }
     const member = collection.members[index];
@@ -652,6 +666,7 @@ export const createScalarProgramCollectionResolver = (
     const overlay=(bindings:CollectionLocalBindings|undefined)=>bindings?.size?new Map([...localBindings,...bindings]):localBindings;
     return {
       lookupBinding: (bindingId) => localBindings.get(bindingId) ?? resolveBinding(bindingId),
+      ...(resolveLoopMember?{lookupLoopMember:(node,ordinal)=>resolveLoopMember(node,ordinal,sourceOrder)}:{}),
       ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, sourceOrder) } : {}),
       ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {}),
       ...(resolveGeometryCollectionEndpoint
@@ -739,6 +754,8 @@ export const createLazyScalarProgramEvaluator = (
     withGeneratedReadBinding?: <T>(bindingId:BindingId,evaluate:()=>T)=>T;
     statements: ReadonlyMap<BindingId, ScalarProgramStatement>;
     resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
+    resolveLoopMember?:import("./expressionEvaluator").ScalarLoopMemberResolver;
+    resolveLoopMemberRecord?:LoopMemberRecordResolver;
     iteration?: {
       activeIterationBindingIds: ReadonlySet<BindingId>;
       lookupOutsideFrame: (bindingId: BindingId) => ScalarEvaluation;
@@ -851,7 +868,7 @@ export const createLazyScalarProgramEvaluator = (
     resolveGeometryTarget,
     resolveCollectionLength,
     context?.resolveIterationRecord,
-    resolveGeometryCollectionEndpoint
+    resolveGeometryCollectionEndpoint,undefined,context?.resolveLoopMember,context?.resolveLoopMemberRecord
   );
 
   return { resolve,peek:bindingId=>cache.get(bindingId), ...(collectionResolver ? { collectionResolver } : {}) };

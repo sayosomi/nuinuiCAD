@@ -25,6 +25,7 @@ pub(super) fn node_kind(node: &TypedScalarExpression) -> &'static str {
         TypedScalarExpression::ChoiceLiteral { .. } => "choiceLiteral",
         TypedScalarExpression::Reference { .. } => "reference",
         TypedScalarExpression::CollectionIndex { .. } => "collectionIndex",
+        TypedScalarExpression::LoopMember { .. } => "loopMember",
         TypedScalarExpression::GeometryProperty { .. } => "geometryProperty",
         TypedScalarExpression::OptionalMember { .. } => "optionalMember",
         TypedScalarExpression::Unary { .. } => "unary",
@@ -44,6 +45,7 @@ pub(super) fn node_span(node: &TypedScalarExpression) -> (usize, usize) {
         | TypedScalarExpression::NoneLiteral { span, .. }
         | TypedScalarExpression::ChoiceLiteral { span, .. }
         | TypedScalarExpression::Reference { span, .. }
+        | TypedScalarExpression::LoopMember { span, .. }
         | TypedScalarExpression::CollectionIndex { span, .. }
         | TypedScalarExpression::GeometryProperty { span, .. }
         | TypedScalarExpression::OptionalMember { span, .. }
@@ -115,6 +117,11 @@ fn children_for_node(
     node_index_by_identity: &HashMap<usize, usize>,
 ) -> Vec<Value> {
     match node {
+        TypedScalarExpression::LoopMember { index, .. } => index
+            .as_ref()
+            .and_then(|index| reached_child(node_index_by_identity, "index", index, None))
+            .into_iter()
+            .collect(),
         TypedScalarExpression::CollectionIndex {
             index,
             collection_selection,

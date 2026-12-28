@@ -300,6 +300,24 @@ pub(crate) trait ScalarDocumentBindingResolver {
     ) -> Vec<(BindingId, ScalarEvaluation)> {
         Vec::new()
     }
+    fn loop_member_binder_matches(&self, owner: &str, binder: &str) -> bool {
+        binder == format!("binding:iteration:{owner}")
+    }
+    fn capture_loop_member_record(
+        &self,
+        _owner: &str,
+    ) -> Option<super::mutation::CollectionCarrySnapshot> {
+        None
+    }
+    fn resolve_loop_member_record_field(
+        &self,
+        _snapshot: &super::mutation::CollectionCarrySnapshot,
+        _path: &[(String, usize)],
+        r#type: &ScalarType,
+        _state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        super::super::loop_member_runtime::unavailable(r#type)
+    }
     fn resolve_binding(&self, binding_id: &str, state: &EvaluationState) -> ScalarEvaluation;
 
     fn resolve_collection_index(
@@ -880,6 +898,9 @@ impl<'a> ScalarBindingResolver<'a> {
             ));
         };
         match &value.value {
+            ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. } => Err(
+                super::super::loop_member_runtime::unavailable(&ScalarType::Number),
+            ),
             ValidatedScalarProgramCollectionValue::None => Ok(Some(false)),
             ValidatedScalarProgramCollectionValue::Literal(_) => Ok(Some(true)),
             ValidatedScalarProgramCollectionValue::Range {
@@ -1109,6 +1130,9 @@ impl<'a> ScalarBindingResolver<'a> {
                 continue;
             }
             match &value.value {
+                ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. } => {
+                    return super::super::loop_member_runtime::unavailable(&field.r#type)
+                }
                 ValidatedScalarProgramCollectionValue::Alias(target)
                 | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
                     current = target
@@ -1375,6 +1399,9 @@ impl<'a> ScalarBindingResolver<'a> {
                 };
             };
             match &value.value {
+                ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. } => {
+                    return super::super::loop_member_runtime::unavailable(element_type)
+                }
                 ValidatedScalarProgramCollectionValue::None => {
                     return ScalarEvaluation::Error {
                         r#type: element_type.clone(),
@@ -1695,6 +1722,9 @@ impl<'a> ScalarBindingResolver<'a> {
             return Ok(None);
         }
         match &value.value {
+            ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. } => Err(
+                super::super::loop_member_runtime::unavailable(&ScalarType::Number),
+            ),
             ValidatedScalarProgramCollectionValue::None => Ok(None),
             ValidatedScalarProgramCollectionValue::Literal(members) => {
                 Ok(Some(members.len() as f64))
@@ -2136,6 +2166,23 @@ struct ResolvingEnvironment<'a, 'b, 'c, 'p> {
 }
 
 impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
+    fn lookup_loop_member(
+        &self,
+        target: &crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: &crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        ordinal: Option<usize>,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        crate::evaluation::loop_member_runtime::lookup_scalar(
+            self.state,
+            self.resolver,
+            target,
+            projection,
+            ordinal,
+            r#type,
+        )
+    }
+
     fn defer_geometry_materialization(
         &self,
         demand: super::geometry_builtin_runtime::GeometryMaterializationDemand,

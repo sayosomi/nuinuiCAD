@@ -57,7 +57,7 @@ import { analyzeModuleBody } from "./moduleBodySemantic";
 import { formatDslReferencePath,type DslReferencePath,parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
-import { projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredLoopMember, scalarExpressionChildren, projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type AuthoredLoopMemberAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, scalarRecordFieldPaths, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
 import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
@@ -362,6 +362,115 @@ export const indexedForGroupTemplateDeclarationsAt = (
     if(leaf&&sourceNamespace.declarationsByScopeAndName.get(scope)?.get(leaf)?.some(d=>d.kind!=="style"&&d.kind!=="layer"))break;
   }
   return { declarations: [], hiddenExample };
+};
+
+/** Resolve a `.loop` prefix against the same authored completed-template
+ * owner used by indexed geometry reads. A selected member is not a geometry
+ * property and cannot inherit an alias, part, transformed stage or export. */
+export const loopMemberSourceCandidates = (
+  namespace: SourceLexicalNamespaceIndex,
+  statements: readonly DslStatement[],
+  stableStatementIdByIndex: ReadonlyMap<number, StatementIdentity> | undefined,
+  useIndex: number,
+  receiver: string
+): readonly Omit<import("./moduleSemanticTypes").LoopMemberSourceTarget,"access"|"projectedType"|"fieldOccurrences"|"geometryProperty"|"geometryPointKey">[] => {
+  const path = parseDslReferenceToken(receiver);
+  if (path.moduleBody || !path.segments.length) return [];
+  const owner = moduleOwnerIndexOf(statements, useIndex);
+  const lexical = resolveSourceLexicalPath(namespace, useIndex, path);
+  const candidates = lexical.kind === "resolved" ? [lexical.declaration] : lexical.kind === "undefined"
+    ? indexedForGroupTemplateDeclarationsAt(namespace, statements, useIndex, receiver, owner).declarations : [];
+  const candidate = candidates.length === 1 ? candidates[0] : undefined;
+  if (!candidate || candidate.kind !== "geometry" || candidate.statement.kind !== "element" ||
+      !isGeometryDeclarationCategory(candidate.statement.category) ||
+      !isMaterializedForGroupTemplate(statements, candidate.statementIndex) ||
+      moduleOwnerIndexOf(statements, candidate.statementIndex) !== owner ||
+      candidate.statement.extractPart) return [];
+  const candidateExample = enclosingExampleIndex(statements, candidate.statementIndex);
+  if (candidateExample !== undefined && candidateExample !== enclosingExampleIndex(statements, useIndex)) return [];
+  const slots: import("../scalars/lexicalScopeIndex").ForGroupIterationSlot[]=[];
+  for(const id of scopeChain(namespace.scopeIndex,candidate.scopeId)){
+    if(namespace.scopeIndex.scopes.get(id)?.kind==="module")break;
+    const slot=namespace.scopeIndex.forGroupIterationSlots.get(id);
+    if(slot)slots.push(slot);
+  }
+  return slots.flatMap(slot=>{
+    const binderOwnerStatementId=slot.statementId;
+    if(!slot.name||!slot.valueType||!slot.nameSpan||!binderOwnerStatementId||
+       (stableStatementIdByIndex!==undefined&&stableStatementIdByIndex.get(slot.statementIndex)!==binderOwnerStatementId)||
+       slots.filter(other=>other.name===slot.name).length!==1)return [];
+    return [{kind:"loopMember",templateStatementId:candidate.statementId,
+      templateStatementIndex:candidate.statementIndex,moduleDefinitionStatementIndex:owner,
+      binderStatementIndex:slot.statementIndex,binderOwnerStatementId,
+      binderId:`binding:iteration:${binderOwnerStatementId}`,binderName:slot.name,
+      binderDeclarationSpan:slot.nameSpan,valueType:slot.valueType}];
+  });
+};
+
+export const resolveLoopMemberSourceTarget = (
+  namespace:SourceLexicalNamespaceIndex,statements:readonly DslStatement[],
+  stableStatementIdByIndex:ReadonlyMap<number,StatementIdentity>,useIndex:number,
+  access:AuthoredLoopMemberAccess
+):import("./moduleSemanticTypes").LoopMemberSourceTarget|null=>{
+  const candidate=loopMemberSourceCandidates(namespace,statements,stableStatementIdByIndex,useIndex,access.receiver.name)
+    .find(slot=>slot.binderName===access.binderName);
+  if(!candidate)return null;
+  let projectedType:DslValueType=candidate.valueType;
+  const fieldOccurrences:import("./moduleSemanticTypes").LoopMemberSourceTarget["fieldOccurrences"][number][]=[];
+  let geometryProperty:string|undefined;
+  let geometryPointKey:"start"|"end"|undefined;
+  const fields=namespace.recordSemanticAnalysis?.definitionsByStatementId;
+  // Resolve one authored segment at a time, preserving the ordinary/guarded
+  // marker roles. Use the common nominal field owner and geometry catalog.
+  for(let at=0;at<access.suffix.length;at++){
+    const part=access.suffix[at]!;
+    if(part.kind==="index")return null;
+    const optional=isDslOptionalValueType(projectedType);
+    if(optional!==part.optional)return null;
+    const required=dslRequiredValueTypeOf(projectedType);
+    if(part.kind==="member"&&isDslRecordValueType(required)){
+      const definition=required.identity?fields?.get(required.identity):undefined;
+      const member=definition&&resolveRecordMember(definition,id=>fields?.get(id),part.name);
+      if(!member)return null;
+      fieldOccurrences.push({field:member.field.identity,span:part.nameRange});
+      projectedType=optional&&!isDslOptionalValueType(member.valueType)?{kind:"optional",valueType:member.valueType as import("./dslValueTypes").DslOptionalValueType["valueType"]}:member.valueType;
+      continue;
+    }
+    if(part.kind==="geometry"&&isDslGeometryValueType(required)){
+      const rest=access.suffix.slice(at);
+      if(!rest.every(token=>token.kind==="geometry"&&token.optional===optional))return null;
+      const selectors=rest.map(token=>token.kind==="geometry"?token.name:"");
+      if(required.kind!=="point"&&selectors.length===1&&(selectors[0]==="start"||selectors[0]==="end")){
+        geometryPointKey=selectors[0];
+        projectedType=optional?{kind:"optional",valueType:{kind:"point"}}:{kind:"point"};
+        break;
+      }
+      geometryProperty=sourceNumericGeometryPropertyForStaticTarget(numericGeometryStaticTargetForModuleInterface(required.kind),selectors)??undefined;
+      if(!geometryProperty)return null;
+      projectedType=optional?{kind:"optional",valueType:{kind:"number"}}:{kind:"number"};
+      break;
+    }
+    return null;
+  }
+  return {...candidate,access,projectedType,fieldOccurrences,...(geometryProperty?{geometryProperty}:{}),...(geometryPointKey?{geometryPointKey}:{})};
+};
+
+/** Collect the same parser-owned loop member receipts for typed scalar
+ * frontends that already use the shared geometry/property typechecker. */
+export const loopMemberReferencesForAst=(ast:ScalarExpressionAst,resolve:(access:AuthoredLoopMemberAccess)=>import("./moduleSemanticTypes").LoopMemberSourceTarget|null)=>{
+  const references=new Map<number,import("./moduleSemanticTypes").LoopMemberSourceTarget>();
+  const visit=(node:ScalarExpressionAst,boundNames:ReadonlySet<string>)=>{
+    const access=node.kind==="referenceAccess"?projectAuthoredLoopMember(node):null;
+    const path=access?parseDslReferenceToken(access.receiver.name):null;
+    const source=access&&path&&(path.absolute||!boundNames.has(path.segments[0]!))&&resolve(access);
+    if(source)references.set(node.span.start,source);
+    if(node.kind==="valueMatch"){
+      visit(node.scrutinee,boundNames);
+      for(const arm of node.arms)visit(arm.expression,arm.binder?new Set([...boundNames,arm.binder]):boundNames);
+    }else for(const child of scalarExpressionChildren(node))visit(child,boundNames);
+  };
+  visit(ast,new Set());
+  return references;
 };
 
 /** Reuse the compiler's completed-template lookup, but require an exact
@@ -2210,6 +2319,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         statementIndex, name, binderId, dslRequiredValueTypeOf(reference.valueType), run, reference
       ),
       resolveBareReference: bareResolver,
+      resolveLoopMember: access => referenceContext === "ordinary" && !isMappedBinder(access.receiver.name,access.receiver.nameSpan)
+        ? resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,statementIndex,access) : null,
       resolveStaticName: input.stagedRootScalarReferenceRoles ? operand => {
         const base = operand.kind === "referenceAccess" ? operand.receiver : operand;
         if (base.kind !== "reference" || base.localArgumentDotSpan || isMappedBinder(base.name, base.nameSpan)) return null;
@@ -3395,6 +3506,47 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "invalid");
     };
     if (!trimmed) return semantic(null, "undefined");
+    if(input.stagedRootScalarReferenceRoles){
+      const loopSource=logicalSource??(`${" ".repeat(semanticSpan.start)}${trimmed}`);
+      const ast=parseScalarExpression(loopSource,semanticSpan,{rolePostfix:true}).ast;
+      const access=ast?.kind==="referenceAccess"?projectAuthoredLoopMember(ast):null;
+      const receiverPath=access?parseDslReferenceToken(access.receiver.name):null;
+      const shadowed=receiverPath&&!receiverPath.absolute&&(
+        !!geometryMatchBindingForPath(statementIndex,access!.receiver.name)||
+        options.scalarMatchBinders?.some(binding=>binding.name===receiverPath.segments[0])||
+        isRangeGeometryBinderPath(receiverPath)||activeGeometryValueBinder?.name===receiverPath.segments[0]||
+        activeRecordValueBinder?.name===receiverPath.segments[0]);
+      const source=access&&!shadowed&&resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,statementIndex,access);
+      if(source){
+        const required=dslRequiredValueTypeOf(source.projectedType);
+        const optional=isDslOptionalValueType(source.projectedType);
+        const expectedInterface=options.expectedInterfaceType??expected;
+        if(!isDslGeometryValueType(required)||!isModuleGeometryInterfaceAssignable(required.kind,expectedInterface)||
+          (options.requireOptional===true&&!optional)||
+          (optional&&!options.requireOptional&&!isDslOptionalValueType(options.expectedValueType))){
+          addLocal(statementIndex,issue("module-geometry-type-mismatch",semanticSpan,"ループ変数の型が図形の要求型と一致しません。"));
+          return semantic(null,"invalid");
+        }
+        const ordinal=source.access.ordinal;
+        const index=ordinal?analyzeGeometryIndex(loopSource.slice(ordinal.span.start,ordinal.span.end),ordinal.span):null;
+        if(ordinal&&index?.type?.kind!=="number")return semantic(null,"invalid");
+        referenceNameSpan=source.access.receiver.nameSpan;
+        const inlineValueId=!optional&&(statement?.kind==="element"||statement?.kind==="moduleInstance")
+          ?`${statementIdAt(stableStatementIdByIndex,statementIndex)}:inline-loop-member:${semanticSpan.start}:${semanticSpan.end}`:undefined;
+        const target:Extract<ModuleGeometrySourceTarget,{kind:"loopMemberGeometry"}>={kind:"loopMemberGeometry",source,index,geometryKind:required.kind==="point"?"point":"line",
+          interfaceType:required.kind,...(inlineValueId?{inlineValueId}:{})};
+        const reference=semantic(target,"resolved",null,role,source.projectedType);
+        if(inlineValueId&&!inlineGeometryOperandValues.has(inlineValueId)){
+          inlineGeometryOperandValues.set(inlineValueId,{
+            statementId:inlineValueId,statementIndex,name:"(selected loop member)",inlineLoopMemberOperand:true,
+            declaredInterfaceType:required.kind,declaredValueType:source.projectedType,exported:false,initializer:null,construction:null,
+            ownerModuleDefinitionStatementIndex:ownerIndex,ownerModuleDefinitionStatementId:ownerIndex===null?null:statementIdAt(stableStatementIdByIndex,ownerIndex),
+            valueExpression:{kind:"reference",span:semanticSpan,reference,valueType:source.projectedType},backingTarget:null
+          });
+        }
+        return reference;
+      }
+    }
     const localOperand = parseDslAuthoredGeometryOperandReference(trimmed);
     const parsedLocalOperand = parseDslSourceReference(trimmed);
     const localOperandPath = localOperand?.pathText ?? (parsedLocalOperand.kind === "valid" ? parsedLocalOperand.reference.pathText : undefined);
@@ -5605,7 +5757,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if(type)declared={kind:type};
       }
     } else if (node.kind === "referenceAccess" && node.receiver.kind === "reference") {
-      if(scalarBindingFor(node.receiver.name))return null;
+      if(scalarBindingFor(node.receiver.name)||localTypes.has(node.receiver.name))return null;
+      const loopAccess=projectAuthoredLoopMember(node);
+      const loopTarget=loopAccess&&resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,statementIndex,loopAccess);
+      if(loopTarget)return loopTarget.projectedType;
       const operand=parseDslAuthoredGeometryOperandReference(source.slice(node.span.start,node.span.end));
       if(operand?.property==="start"||operand?.property==="end"){
         const endpoint=node.postfix.at(-1);
@@ -5781,7 +5936,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const isAuthoredGeometryReference = (candidate: ScalarExpressionAst): boolean =>
       candidate.kind === "referenceAccess" && Boolean(
         parseDslAuthoredGeometryOperandReference(source.slice(candidate.span.start, candidate.span.end)) ||
-        projectAuthoredCollectionIndex(candidate)
+        projectAuthoredCollectionIndex(candidate)||projectAuthoredLoopMember(candidate)
       );
     switch (node.kind) {
       case "referenceAccess":
@@ -5896,7 +6051,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         // Drawn points have an interface on their resolved source target,
         // rather than a declared value type on the reference itself.
         const authoredPointFallback = left?.kind === "reference" &&
-          left.reference.target?.kind === "geometryValueForBinder" &&
+          (left.reference.target?.kind === "geometryValueForBinder"||left.reference.target?.kind==="loopMemberGeometry") &&
           leftType?.kind === "optional" && leftType.valueType.kind === "point" &&
           right?.kind === "reference" && right.reference.resolution === "resolved" &&
           right.reference.target?.kind === "sourceGeometry" &&
@@ -7419,6 +7574,24 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const parsedScalar = logicalSource
       ? parseScalarExpression(logicalSource, span, recordIndexParserOptions)
       : parseScalarExpression(trimmed, { start: 0, end: trimmed.length }, recordIndexParserOptions);
+    const access=parsedScalar.ast?.kind==="referenceAccess"?projectAuthoredLoopMember(parsedScalar.ast):null;
+    const path=access?parseDslReferenceToken(access.receiver.name):null;
+    const shadowed=path&&!path.absolute&&(localBindings.some(binding=>binding.name===path.segments[0])||
+      !!geometryMatchBindingForPath(statementIndex,access!.receiver.name)||activeRecordValueBinder?.name===path.segments[0]||
+      activeGeometryValueBinder?.name===path.segments[0]);
+    const selected=access&&!shadowed&&resolveLoopMemberSourceTarget(sourceNamespace,statements,stableStatementIdByIndex,statementIndex,access);
+    if(selected){
+      const type=selected.projectedType,required=dslRequiredValueTypeOf(type);
+      if(!isDslRecordValueType(required)||required.identity!==expectedTypeIdentity||
+        isDslOptionalValueType(type)&&!allowOptionalReference)
+        return invalid("invalid","ループ変数の nominal Record 型が要求型と一致しません。");
+      const ordinal=selected.access.ordinal;
+      const index=ordinal?analyzeAuthoredOrdinal(statementIndex,ownerIndex,(logicalSource??trimmed).slice(ordinal.span.start,ordinal.span.end),ordinal.span,{
+        scalarResolver:reference=>resolveIndexedScalar(statementIndex,ownerIndex,localBindings,reference)
+      }):null;
+      if(ordinal&&index?.type?.kind!=="number")return invalid("invalid","ループ個体番号は数値で指定してください。");
+      return {source:raw,span,typeIdentity:required.identity,target:{kind:"loopMemberRecord",source:selected,index,typeIdentity:required.identity},constructor:null,resolution:"resolved",valueType:type};
+    }
     const node = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
       : parsedScalar.ast?.kind === "referenceAccess"
         ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) ?? projectAuthoredCollectionIndex(parsedScalar.ast)
@@ -8095,6 +8268,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (expression.kind === "coalesce") {
       const left = expression.left ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: expression.left, expectedTypeIdentity, allowOptionalReference: true, localBindings }) : null;
       const right = expression.right ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: expression.right, expectedTypeIdentity, localBindings }) : null;
+      if(expression.left?.kind==="reference"&&expression.left.reference.deferredLoopMember||
+         expression.right?.kind==="reference"&&expression.right.reference.deferredLoopMember){
+        const resultType=dslCoalesceResultType(left?.valueType,right?.valueType);
+        if(!left||!right||!resultType){
+          addLocal(statementIndex,issue("coalesce-type-mismatch",expression.span,"?? の Record 型が一致しません。"));
+          return null;
+        }
+        return {kind:"coalesce",span:expression.span,left,right,valueType:resultType};
+      }
       return { kind: "coalesce", span: expression.span, left, right, valueType: expression.valueType };
     }
     if (expression.kind === "if") {
@@ -8580,8 +8762,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const inlineCollection = value.inlineCollectionMember ? sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.inlineCollectionMember.collectionStatementId) : null;
       const lazyInlineRecord = Boolean(value.inlineCollectionMember?.conditional || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType));
       const stagedQualifiedReference = input.stagedRootScalarReferenceRoles && value.reference &&
-        (value.reference.deferredAuthoredModuleExport || parseDslReferenceToken(value.reference.name).segments.length > 1);
-      suppressLocalDiagnostics = !stagedQualifiedReference && !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
+        (value.reference.deferredAuthoredModuleExport || value.reference.deferredLoopMember || parseDslReferenceToken(value.reference.name).segments.length > 1);
+      suppressLocalDiagnostics = !stagedQualifiedReference && !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind==="coalesce"&&(value.valueExpression.left?.kind==="reference"&&value.valueExpression.left.reference.deferredLoopMember||value.valueExpression.right?.kind==="reference"&&value.valueExpression.right.reference.deferredLoopMember)) && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
       suppressScalarRecordFieldDiagnostics = !lazyInlineRecord && hasGeneralizedFields;
       let valueExpression: ModuleRecordValueExpressionSemantic | null = null;
       try {
@@ -8600,9 +8782,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             ? { kind: "constructor", span: initializerSpan, constructor: reference.constructor }
             : null;
         } else if (value.reference) {
-          const reference = recordReferenceSemantic(value.statementIndex, null, value.reference.name, value.reference.span, value.typeIdentity);
+          const reference = recordReferenceSemantic(value.statementIndex, null, value.reference.name, value.reference.span, value.typeIdentity,
+            isDslOptionalValueType(value.declaredValueType));
           valueExpression = reference.target
-            ? { kind: "reference", span: value.reference.span, reference }
+            ? { kind: "reference", span: value.reference.span, reference, valueType:reference.valueType }
             : null;
         }
       } finally {

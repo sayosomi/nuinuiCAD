@@ -3,6 +3,7 @@ import type { CompiledDslDocument } from "./dslDocument";
 import {
   moduleDocumentationForHoverOccurrence,
   queryDslComputedRecordHoverTarget,
+  queryDslIterationBinderHoverTarget,
   queryDslGeometryHoverTarget,
   queryDslLocalArgumentHoverTarget,
   queryDslModuleExportDocumentationHoverTarget,
@@ -153,6 +154,7 @@ export const createDslHoverQueryView = (
     geometryElement: geometryOwnership.geometryElement,
     declarationRange: geometryOwnership.declarationRange,
     transformation: (position: number) => queryDslTransformationHoverTarget({ source, position, semantic, prepared }),
+    iterationBinder: (position: number) => queryDslIterationBinderHoverTarget({ source, position, semantic, prepared }),
     computedRecord: (position: number) => queryDslComputedRecordHoverTarget({ source, position, semantic, prepared }),
     numericInput: (position: number) => queryDslNumericConstructionInputHoverTarget({ source, position, semantic, prepared }),
     localArgument: (position: number) => argumentsAt(position)[0] ?? null,

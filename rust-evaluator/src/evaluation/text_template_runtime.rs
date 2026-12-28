@@ -84,6 +84,23 @@ struct TextTemplateRuntimeContext<'a> {
 }
 
 impl ScalarEvaluationEnvironment for TextTemplateRuntimeContext<'_> {
+    fn lookup_loop_member(
+        &self,
+        target: &crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: &crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        ordinal: Option<usize>,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        self.resolver.map_or_else(
+            || crate::evaluation::loop_member_runtime::unavailable(r#type),
+            |resolver| {
+                crate::evaluation::loop_member_runtime::lookup_scalar(
+                    self.state, resolver, target, projection, ordinal, r#type,
+                )
+            },
+        )
+    }
+
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
         let resolver = self
             .resolver

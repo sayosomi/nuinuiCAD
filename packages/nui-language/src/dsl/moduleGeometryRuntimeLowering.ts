@@ -182,6 +182,8 @@ export const moduleCarryBindingIdFor = (path: readonly string[], bindingId: stri
 
 const recordTargetIdentity = (target: ModuleRecordSourceTarget): readonly string[] => {
   switch (target.kind) {
+    case "loopMemberRecord":
+      return [target.kind,target.source.templateStatementId,target.source.binderOwnerStatementId,String(target.source.access.binderSpan.start)];
     case "recordValue":
       return [target.kind, target.identity?.documentId ?? "", target.statementId];
     case "recordParameter":
@@ -742,6 +744,16 @@ export const sourceAliasForTarget = (
   recordCollectionLookup?: RecordCollectionLookup,
   preserve?:ImmutableAliasPreservation
 ): GeometryAlias | undefined => {
+  // Only an actual inline operand value may supply a direct geometry input;
+  // its program reads the selected frame, not an invented drawable alias.
+  if(target.kind==="loopMemberGeometry"){
+    if(!target.inlineValueId)return undefined;
+    const context=currentPath.length?contextsByPath.get(pathKey(currentPath)):undefined;
+    if(target.source.moduleDefinitionStatementIndex!==(context?.definition.statementIndex??null)||
+      Boolean(currentPath.length)!==Boolean(context))return undefined;
+    return {kind:"value",occurrence:{sourceStatementId:target.inlineValueId,instancePath:[...currentPath]},
+      geometryType:target.geometryKind,interfaceType:target.interfaceType};
+  }
   const carry = !preserve || target.kind==="geometryCarry" ? geometryCarrySourceForTarget(target, currentPath, contextsByPath) : undefined;
   if (carry) return {
     kind: "geometryCarry", bindingId: moduleCarryBindingIdFor(carry.instancePath, carry.bindingId),
@@ -828,6 +840,19 @@ export const sourceAliasForTarget = (
         !!(target.identity&&materialization.rootDocumentId&&target.identity.documentId!==materialization.rootDocumentId)){
         preserve.state.invalid=true;return undefined;
       }
+      return lowerAliasWithPointKey({kind:"value",occurrence:{sourceStatementId:target.statementId,instancePath:owner[0]?.path??[]},
+        geometryType:target.declaredInterfaceType==="point"?"point":"line",interfaceType:target.declaredInterfaceType,
+        ...(target.stagePath?{stagePath:target.stagePath}:{})},target.pointKey);
+    }
+    if(target.backingTarget?.kind==="loopMemberGeometry"){
+      // A selected binder produces an immutable value occurrence. It is
+      // never an alias for the generated owner or the lexical binder itself.
+      const owner=target.ownerModuleDefinitionStatementId?[...contextsByPath.values()].filter(context=>
+        context.definitionStatementId===target.ownerModuleDefinitionStatementId&&
+        (!target.identity||context.definitionDocumentId===target.identity.documentId)&&
+        context.path.length<=currentPath.length&&context.path.every((part,index)=>part===currentPath[index])):[];
+      if(target.ownerModuleDefinitionStatementId?owner.length!==1:
+        !!(target.identity&&materialization.rootDocumentId&&target.identity.documentId!==materialization.rootDocumentId))return undefined;
       return lowerAliasWithPointKey({kind:"value",occurrence:{sourceStatementId:target.statementId,instancePath:owner[0]?.path??[]},
         geometryType:target.declaredInterfaceType==="point"?"point":"line",interfaceType:target.declaredInterfaceType,
         ...(target.stagePath?{stagePath:target.stagePath}:{})},target.pointKey);

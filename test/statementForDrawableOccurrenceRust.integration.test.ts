@@ -1724,14 +1724,14 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       groups: [nested(null, "Mark", [[1, 4], [1, 8]])]
     },
     {
-      name: "root siblings and nested same-name binders restore the outer member",
+      name: "root siblings reuse names and distinct nested binders retain the outer member",
       lines: [
         "const Outer: point[] = [(1, 2)]",
         "const Inner: point[] = [(3, 4), (9, 8)]",
         "for item in Outer {",
         "  point Before = coordinate(x: item#x, y: item#y)",
-        "  for item in Inner {",
-        "    point Inside = coordinate(x: item#x, y: item#y)",
+        "  for inner in Inner {",
+        "    point Inside = coordinate(x: inner#x, y: inner#y)",
         "  }",
         "  point After = coordinate(x: item#x, y: item#y)",
         "}",

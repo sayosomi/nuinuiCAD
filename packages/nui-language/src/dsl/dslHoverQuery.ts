@@ -1,3 +1,4 @@
+import { dslValueTypeName } from "./dslValueTypes";
 import { dslCallAuthoringContextAt } from "./dslCallAuthoringContext";
 import { formatBuiltinFunctionSignatures, getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import type { ModuleDocumentation } from "./moduleDocumentation";
@@ -218,6 +219,29 @@ export const queryDslComputedRecordHoverTarget = ({
     range: { from: occurrence.from, to: occurrence.to },
     markdown: `\`\`\`nui\n${definition.name}.${field.name}: number\n\`\`\`\n\nRead-only computed field.`
   };
+};
+
+/** The selected loop member shares the authored binder identity with its
+ * declaration and lexical uses. The static type comes from the existing
+ * iteration slot, never from a generated drawable or sampled runtime value. */
+export const queryDslIterationBinderHoverTarget = ({
+  source,position,semantic,prepared
+}:DslGeometryHoverQueryInput):DslPlaceMirrorHoverTarget|null=>{
+  if(!semanticIsExact(source,semantic,prepared))return null;
+  const compiled=semantic.compiled;
+  const index=prepared?.occurrenceIndexAt(position)??createDslSemanticOccurrenceIndex(compiled);
+  const occurrence=dslSemanticReferenceOccurrenceAt(compiled,index,position,source.normalizedSource.length);
+  if(!occurrence)return null;
+  const identity=occurrence.identity;
+  const statementIndex=identity.kind==="typed"&&compiled.bindingAnalysis?.catalog.bindingsById.get(identity.bindingId)?.kind==="iteration"
+    ?compiled.bindingAnalysis.catalog.bindingsById.get(identity.bindingId)?.statementIndex
+    :undefined;
+  const moduleId=identity.kind==="module"&&identity.target.kind==="moduleIteration"?identity.target.statementId:undefined;
+  const ids=compiled.statementMap?.statementIdByStatementIndex;
+  const ownerId=statementIndex!==undefined?ids?.get(statementIndex):moduleId;
+  const slot=ownerId===undefined?undefined:compiled.sourceLexicalNamespace?.scopeIndex.forGroupIterationSlots.get(`for:${ownerId}`);
+  if(!slot?.valueType||source.normalizedSource.slice(occurrence.from,occurrence.to)!==slot.name)return null;
+  return {range:{from:occurrence.from,to:occurrence.to},markdown:"```nui\n"+slot.name+": "+dslValueTypeName(slot.valueType)+"\n```\n\nStatement-for iteration binder."};
 };
 
 /** Show the authored argument, without requesting runtime geometry. */

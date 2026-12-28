@@ -85,6 +85,7 @@ export type DslCompletionContext =
       authoredMemberAccess?: true;
       authoredGeometryValueType?: "point" | "line" | "path";
       authoredGeometryValueOptional?: true;
+      authoredRecordTypeName?:string;
       authoredGeometryArray?: GeometryArrayCompletionContext;
       authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
@@ -980,6 +981,16 @@ export const dslCompletionContextAt = (
 
   const recordInitializerContext = recordDeclarationInitializerCompletionContextAt(code, pos);
   if (recordInitializerContext) {
+    if(authoredGeometry&&recordInitializerContext.slot==="whole"){
+      const token=expressionReferenceTokenEndingAt(code,pos,{boundaryStart:recordInitializerContext.initializerFrom,authoredGeometry});
+      if(token?.kind==="elementProperty"&&token.authoredMemberAccess&&!token.optional&&
+        (token.authoredGeometryMember==="loop"||token.occurrenceIndex!==undefined&&!token.authoredGeometryMember)){
+        return {kind:"elementParameter",from:token.from,to:token.to,tokenStart:token.tokenStart,elementToken:token.elementToken,
+          sigil:false,expectedScalarType:null,authoredMemberAccess:true,authoredRecordTypeName:recordInitializerContext.recordTypeName,
+          ...(token.authoredGeometryMember?{authoredGeometryMember:token.authoredGeometryMember}:{}),
+          ...(token.occurrenceIndex!==undefined?{occurrenceIndex:token.occurrenceIndex}:{})};
+      }
+    }
     const member = authoredGeometry && recordInitializerContext.slot==="whole" ? authoredModuleMemberCompletionContextAt(code, recordInitializerContext.initializerFrom, pos) : null;
     if (member) return { ...member, expectedRecordTypeName: recordInitializerContext.recordTypeName };
     return recordInitializerContext;
@@ -1000,11 +1011,13 @@ export const dslCompletionContextAt = (
         authoredGeometry, ...(array ? { boundaryStart: array.from } : {})
       });
       if (reference?.kind === "elementProperty" && reference.authoredMemberAccess &&
-          !reference.authoredGeometryMember && !reference.optional &&
+          (!reference.authoredGeometryMember||reference.authoredGeometryMember==="loop") && !reference.optional &&
           (!array || reference.tokenStart === array.from)) {
         return {
           kind: "elementParameter", from: reference.from, to: reference.to, tokenStart: reference.tokenStart,
           elementToken: reference.elementToken, sigil: false, expectedScalarType: null, authoredMemberAccess: true,
+          ...(reference.authoredGeometryMember?{authoredGeometryMember:reference.authoredGeometryMember}:{}),
+          ...(reference.occurrenceIndex!==undefined?{occurrenceIndex:reference.occurrenceIndex}:{}),
           ...(expected ? { authoredGeometryValueType: expected } : {}),
           ...(array ? { authoredGeometryArray: array } : {})
         };
@@ -1061,11 +1074,13 @@ export const dslCompletionContextAt = (
     if (authoredGeometry) {
       const reference = expressionReferenceTokenEndingAt(code, pos, { boundaryStart: geometryValueContext.from, authoredGeometry });
       if (reference?.kind === "elementProperty" && reference.authoredMemberAccess &&
-          !reference.authoredGeometryMember && !reference.optional && reference.tokenStart === geometryValueContext.from) {
+          (!reference.authoredGeometryMember||reference.authoredGeometryMember==="loop") && !reference.optional && reference.tokenStart === geometryValueContext.from) {
         return {
           kind: "elementParameter", from: reference.from, to: reference.to, tokenStart: reference.tokenStart,
           elementToken: reference.elementToken, sigil: false, expectedScalarType: null,
           authoredMemberAccess: true, authoredGeometryValueType: geometryValueContext.declaredType,
+          ...(reference.authoredGeometryMember?{authoredGeometryMember:reference.authoredGeometryMember}:{}),
+          ...(reference.occurrenceIndex!==undefined?{occurrenceIndex:reference.occurrenceIndex}:{}),
           ...(geometryValueContext.optional ? { authoredGeometryValueOptional: true } : {})
         };
       }

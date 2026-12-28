@@ -54,6 +54,9 @@ const retired=na("Retired Source syntax or metadata; never a new geometry/public
 const sourceProof=(reason:string)=>cells(pending(2,reason+"; then Canvas presentation stage 4"),pending(5,reason+"; reuse Source identity and runtime stages 2–3"),
   pending(6,reason+"; only a legal scoped geometry spelling is copyable"),authoredOnly);
 const authoredClassDisposition={
+  loopMember:cells(na("Selected iteration value does not add a Canvas Reveal operand in #2163."),
+    na("Selected iteration value is not a placement."),
+    na("No new Copy Reference authoring in #2163; #2164 is the follow-up."),authoredOnly),
   geometryOperand:sourceProof("Concrete typed operand, whole or endpoint, resolved including list members and generated provenance"),
   geometryProperty:cells(pending(2,"Geometry owner and exact numeric property site; Reveal uses the proved base geometry"),
     pending(5,"Property site resolves the base geometry, then exact output placement"),na("Numeric geometry-property expression is not a Source geometry reference-copy operand; endpoints are independent geometry roles."),authoredOnly),
@@ -86,7 +89,7 @@ const geometryTargets={
   collectionIndex:"indexed immutable collection",constructionInput:"owned authored construction input",deferredModuleExport:"exact public instance member",
   forGroupOccurrence:"generated iteration occurrence",geometryCarry:"immutable carry generation",geometryValue:"immutable geometry and backing alias",
   geometryValueForBinder:"collection binder",instanceViewMember:"typed instance view",parameter:"geometry parameter",recordFieldValue:"typed Record geometry field",
-  sourceGeometry:"authored drawable"
+  sourceGeometry:"authored drawable",loopMemberGeometry:"typed selected iteration binder value"
 } satisfies Record<ModuleGeometrySourceTarget["kind"],string>;
 const propertyTargets={
   collectionParameterLength:"collection parameter length",collectionValueLength:"collection value length",constructionInputScalarSlot:"construction input scalar slot",
@@ -153,7 +156,12 @@ const semanticDisposition=(reason:string)=>cells(pending(3,reason+"; exact decla
 const runtimeDisposition=(reason:string)=>cells(pending(3,reason+"; exact runtime owner and candidate set"),pending(5,reason+"; prove present placement"),runtimeOnly,
   pending(7,reason+"; selected identity and existing supported copy semantics"));
 const semanticRows=[
-  ...typedRows("geometryTarget",geometryTargets,semanticDisposition),
+  ...typedRows("geometryTarget",geometryTargets,reason=>reason===geometryTargets.loopMemberGeometry
+    ?cells(na("No new Canvas Reveal authority for a captured iteration value in #2163."),
+      na("Loop binder value is not a proved output placement."),
+      na("Canvas/Source geometry reference authoring for loop-member values is outside #2163; #2164 owns follow-up."),
+      sourceRoleNotCanvasInput)
+    :semanticDisposition(reason)),
   ...typedRows("propertyTarget",propertyTargets,reason=>cells(pending(3,reason+"; prove exact base geometry"),pending(5,reason+"; map base to correct placement"),na("Property itself is not Source geometry Copy target."),sourceRoleNotCanvasInput)),
   ...typedRows("referenceRole",referenceRoles,semanticDisposition),
   ...typedRows("authoredTarget",sourceSemanticKinds,reason=>reason===sourceSemanticKinds["geometry-property"]

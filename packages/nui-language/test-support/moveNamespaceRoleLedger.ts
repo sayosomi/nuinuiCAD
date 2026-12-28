@@ -71,7 +71,9 @@ export type MoveReaderRole = InventoryRole & { dispositions: Record<MoveKind,Rec
 const primitiveOrMetadata = (row:InventoryRole) =>
   row.id.startsWith("keyword.") || ["literal","delimiter","version-literal","metadata"].includes(row.shape);
 const directionStatus = (row:InventoryRole,direction:Direction):Disposition =>
-  primitiveOrMetadata(row)
+  ["typed.loopMember.geometry-owner","typed.loopMember.binder","typed.loopMember.index"].includes(row.id)
+    ?na("Typed receipt, not a separately authored namespace move target: the physical scalar.referenceAccess receiver/index and binder declaration/member remain separately classified.")
+    :primitiveOrMetadata(row)
     ? na("No separately resolved identifier at this literal, grammar token, or source metadata; nested expression and physical owner roles remain separately classified.")
     : pending(direction==="outside-to-outside"?4:3,
       direction==="outside-to-outside"
