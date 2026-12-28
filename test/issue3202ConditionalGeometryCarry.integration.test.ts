@@ -1,0 +1,69 @@
+import {afterAll,beforeAll,describe,expect,inject,it} from "vitest";
+import {fixtureFromSource,optionsFor,createRustStdioParityClient} from "./evaluationParitySupport";
+import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
+import {buildRecordImport} from "./issue1439Support";
+import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
+import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
+
+describe("#3202 shared conditional geometry collection carry producer",()=>{
+ let rust:ReturnType<typeof createRustStdioParityClient>;
+ beforeAll(()=>{const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string")throw Error("Missing native binary");rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});});
+ afterAll(()=>rust?.dispose());
+ for(const scope of ["root","example","module","saved"] as const)
+  for(const alias of [false,true])
+   for(const kind of ["if","match","coalesce"] as const)
+    for(const count of [0,1,2])
+    for(const drawable of [true,false])it(`${scope} ${kind} count=${count} alias=${alias} drawable=${drawable}`,async()=>{
+     const point=(name:string,x:number,y:number)=>`${drawable?"point "+name:"const "+name+":point"}=coordinate(x:${x}+N,y:${y})`;
+     const select=kind==="if"?"if(i==0){M}else{L}":kind==="match"?"match side { @left => M @right => L }":"Maybe ?? L";
+     const body=[point("A",23,41),point("B",31,47),"const L:point[]=[A]","const M:point[]=[B]",...(kind==="match"?[`const Sides:choice(left,right)[]=${count===0?"[]":count===1?"[@left]":"[@left,@right]"}`,"for side in Sides carry Q:point[]=L {"]:count===0?["const Indices:number[]=[]","for i in Indices carry Q:point[]=L {"]:[`for i in range(min:0,max:${count-1},step:1) carry Q:point[]=L {`]),
+      "point Incoming=from(source:Q[0])",...(kind==="coalesce"?["const Maybe:point[]?=if(i==0){M}"]:[]),...(alias?[`const Choice:point[]=${select}`]:[]),"next Q="+(alias?"Choice":select),"}","const K:number=0","point Result=from(source:Q[K])"];
+     let elements,opts;
+     if(scope==="saved"){
+      const lib=["nui 1","export module T(N:number){",...body,"}"].join("\n"),root=["nui 1",'import "./lib.nui" as lib',"instance One=lib::T(N:0)","instance Two=lib::T(N:100)"].join("\n");
+      const graph=await buildRecordImport(root,{"lib.nui":lib},undefined,true);expect(graph.errors).toEqual([]);const c=graph.compiled;if(!isLastGoodDslDocument(c))throw Error("Missing saved graph");elements=c.document.elements;opts=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:c.document.evaluationLimitIndex});
+     }else{
+      const raw=(scope==="root"?["nui 1","const N:number=0",...body]:scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]:["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");
+      const f=fixtureFromSource(raw,true,true);elements=f.elements;opts=optionsFor(f);
+     }
+     const two=scope==="module"||scope==="saved",x=count===1?31:23,y=count===1?47:41;
+     for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Result")?[[g.x,g.y]]:[])).toEqual(two?[[x,y],[x+100,y]]:[[x,y]]);
+      const incoming=count===0?[]:count===1?[[23,41]]:[[23,41],[31,47]];
+      expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Incoming")?[[g.x,g.y]]:[])).toEqual(two?[...incoming,...incoming.map(([a,b])=>[a!+100,b])]:incoming);
+     }
+    });
+ for(const scope of ["root","example","module","saved"] as const)for(const index of ["0","1","0.5"])it(`${scope} initializer and negative index ${index}`,async()=>{
+  const body=["const A:point=coordinate(x:23+N,y:41)","const B:point=coordinate(x:31+N,y:47)","const L:point[]=[A]","const M:point[]=[B]","const Indices:number[]=[]","const Initial:point[]=if(N==0){L}else{M}","for i in Indices carry Q:point[]=Initial {","next Q=if(i==0){M}else{L}","}",`const K:number=${index}`,"point Result=from(source:Q[K])"];
+  let elements,opts;
+  if(scope==="saved"){
+   const lib=["nui 1","export module T(N:number){",...body,"}"].join("\n"),root=["nui 1",'import "./lib.nui" as lib',"instance One=lib::T(N:0)","instance Two=lib::T(N:100)"].join("\n");
+   const graph=await buildRecordImport(root,{"lib.nui":lib},undefined,true);expect(graph.errors).toEqual([]);const c=graph.compiled;if(!isLastGoodDslDocument(c))throw Error("Missing saved graph");elements=c.document.elements;opts=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:c.document.evaluationLimitIndex});
+  }else{
+   const raw=(scope==="root"?["nui 1","const N:number=0",...body]:scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]:["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");const f=fixtureFromSource(raw,true,true);elements=f.elements;opts=optionsFor(f);
+  }
+  for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+   const points=payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Result")?[[g.x,g.y]]:[]);
+   if(index==="0"){expect(payload.errors).toEqual([]);expect(points).toEqual(scope==="module"||scope==="saved"?[[23,41],[131,47]]:[[23,41]]);}
+   else{expect(points).toEqual([]);expect(payload.errors.length).toBeGreaterThan(0);}
+  }
+ });
+ for(const scope of ["root","example","module","saved","const"] as const)for(const kind of ["inline-lazy","inline-poison","selected-member","match-binder"] as const)it(`${scope} ${kind} owns exact anonymous coordinate`,async()=>{
+  const body=["const L:point[]=[(3+N,4)]",`for i in range(min:0,max:${kind==="match-binder"?1:0},step:1) carry Q:point[]=L {`,
+   ...(kind==="match-binder"?["const K:number?=if(i==0){9}","next Q=match K {none=>Q some Bound=>[(N+Bound,8)]}"]:[
+    kind==="selected-member"?"next Q=if(i==0){[(7+N,8),(1/0,9)]}else{L}":`next Q=if(i==${kind==="inline-poison"?1:0}){[(7+N,8)]}else{[(1/0,9)]}`]),"}","point Result=from(source:Q[0])"];
+  let elements,opts;
+  if(scope==="saved"){
+   const lib=["nui 1","export module T(N:number){",...body,"}"].join("\n"),root=["nui 1",'import "./lib.nui" as lib',"instance One=lib::T(N:0)","instance Two=lib::T(N:100)"].join("\n");
+   const graph=await buildRecordImport(root,{"lib.nui":lib},undefined,true);expect(graph.errors).toEqual([]);const c=graph.compiled;if(!isLastGoodDslDocument(c))throw Error("Missing saved graph");elements=c.document.elements;opts=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:c.document.evaluationLimitIndex});
+  }else{
+   const raw=(scope==="root"?["nui 1","const N:number=0",...body]:scope==="example"?["nui 1","example {","const N:number=0",...body,"}"]:scope==="const"?["nui 1","module T(N:number){",...body,"export {Result}","}","const instance One=T(N:0)","const instance Two=T(N:100)","point ReadOne=from(source:One.Result)","point ReadTwo=from(source:Two.Result)"]:["nui 1","module T(N:number){",...body,"}","instance One=T(N:0)","instance Two=T(N:100)"]).join("\n");const f=fixtureFromSource(raw,true,true);elements=f.elements;opts=optionsFor(f);
+  }
+  for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+   const points=payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Result")?[[g.x,g.y]]:[]);
+   if(kind==="inline-poison"){expect(points).toEqual([]);expect(payload.errors.length).toBeGreaterThan(0);}
+   else{const x=kind==="match-binder"?9:7;expect(payload.errors).toEqual([]);expect(points).toEqual(scope==="root"||scope==="example"?[[x,8]]:[[x,8],[x+100,8]]);if(scope==="const")expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&/^Read/.test(g.name)?[[g.x,g.y]]:[])).toEqual([[x,8],[x+100,8]]);}
+  }
+ });
+});
