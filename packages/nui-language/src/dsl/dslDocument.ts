@@ -3177,6 +3177,17 @@ const compileDslDocumentCore = (
         : null;
       targetSourceOrder = lookup.declaration.statementIndex;
       collectionValueId = value?.statementId ?? null;
+    } else if (lookup.kind === "resolved" && lookup.declaration.kind === "carry") {
+      // A geometry carry is a runtime collection slot, not a declaration
+      // with a static members node. Resolve its exact authored clause using
+      // the same lexical owner and carry identity as the iteration receipt.
+      const declaration = lookup.declaration;
+      const type = sourceDeclaredValueTypeForDeclaration(declaration, stableStatementIdByIndex?.get(declaration.statementIndex));
+      if (type && isDslArrayValueType(type) && isDslGeometryValueType(type.elementType) &&
+          geometryArrayModuleOwnerIndexOf(parsed.statements, declaration.statementIndex) === null) {
+        return { value: null, targetSourceOrder: declaration.statementIndex,
+          collectionValueId: immutableCarryCollectionValueId(bindingIdForStableStatementId(declaration.statementId)) };
+      }
     } else if (path.segments.length === 2 && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance") {
       const instance = lookup.declaration.statement;
       if (instance.kind !== "moduleInstance") return null;
@@ -7638,6 +7649,8 @@ const compileDslDocumentCore = (
       ...sourceLexicalNamespace.geometryArraySemanticAnalysis.genericValues.map((value) => value.statementId),
       ...sourceLexicalNamespace.geometryArraySemanticAnalysis.values.map((value) => value.statementId)
     ]);
+    const geometryCarryCollectionValueIds = new Set([...immutableForGroups.values()]
+      .flatMap(plan => (plan.geometryCollectionCarries ?? []).map(carry => carry.collectionValueId)));
     const literalCollectionValueIds = new Set((scalarProgram?.collectionValues ?? [])
       .filter((value) => value.kind === "literal").map((value) => value.valueId));
     const readOptionalIterationFields = new Set(optionalRootIterationRecordProjections.size ? [
@@ -7660,10 +7673,15 @@ const compileDslDocumentCore = (
       const valueType = sourceDeclaredValueTypeForDeclaration(declaration,stableStatementIdByIndex.get(declaration.statementIndex));
       if (!valueType || valueType.kind !== "array") return element;
       const valueId = declaration.kind === "carry"
-        ? immutableCarryCollectionValueId(`binding:${declaration.statementId}`)
+        ? immutableCarryCollectionValueId(bindingIdForStableStatementId(declaration.statementId))
         : declaration.statementId;
       const elementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
-      if (!collectionValueIds.has(valueId)) return element;
+      // Root/Example geometry carries use their existing immutable plan,
+      // not a synthetic static collection. Other receipt lanes are unchanged.
+      if (!collectionValueIds.has(valueId) &&
+          !(declaration.kind === "carry" && isDslGeometryValueType(valueType.elementType) &&
+            geometryCarryCollectionValueIds.has(valueId) &&
+            geometryArrayModuleOwnerIndexOf(parsed.statements, declaration.statementIndex) === null)) return element;
       if (declaration.kind === "typedDeclaration" &&
           (valueType.elementType.kind === "point" || valueType.elementType.kind === "line" || valueType.elementType.kind === "path") &&
           parsedSource.reference.occurrenceIndex === null) {
