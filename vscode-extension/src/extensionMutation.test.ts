@@ -10834,7 +10834,11 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
   }
 }, 25000);
 
-it.each([false, true])("#2056 H2 generated-only instance declarations and receiving-instance captions (public Layer: %s)", async publicLayer => {
+it.each([
+  { publicLayer: false, mixed: false },
+  { publicLayer: true, mixed: false },
+  { publicLayer: true, mixed: true }
+])("#2056 H2 generated-only and mixed instance declarations and receiving-instance captions (public Layer: $publicLayer, mixed: $mixed)", async ({ publicLayer, mixed }) => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2056-h2-")));
   const root = join(folder, "02_Module.nui");
   const body = [
@@ -10843,6 +10847,10 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     "  for j in range(min: 0, max: 2, step: 1) {",
     "    line C in Lines = segment(start: (N + j * 20, 0), end: (N + j * 20, 25))",
     "  }",
+    ...(mixed ? [
+      "  layer Fixed",
+      "  line Ordinary in Fixed = segment(start: (N + 60, -10), end: (N + 60, 35))"
+    ] : []),
     `  export { Selected:C[I]${publicLayer ? ", layer Lines" : ""} }`,
     "}"
   ];
@@ -10950,6 +10958,12 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
       g.kind === "line" && g.start.x === x && g.start.y === 0 && g.end.y === 25 &&
       (rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row => row.generatedElementId === id))![0];
     expect([10, 30, 50, 100, 120, 140, 190, 210, 230].map(generated)).toHaveLength(9);
+    if (mixed) {
+      const generatedIds = new Set((rows.payload as EvaluationPayload).forGroupGeneratedRows?.map(row => row.generatedElementId));
+      expect([...ev.computedGeometry.entries()].filter(([id, g]) =>
+        !generatedIds.has(id) && g.kind === "line" && g.start.y === -10 && g.end.y === 35
+      ).map(([, g]) => g.kind === "line" ? g.start.x : null).sort((a, b) => a! - b!)).toEqual([70, 160, 250]);
+    }
     const probe = async (fragment: string, offset: number) => {
       await placeSourceCaret(fragment, offset);
       await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget"), fragment + " @" + offset).toBe(true));
@@ -10967,39 +10981,45 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
         return result;
       });
     };
+    // Independent world bounds, projected using the actual mounted viewport.
+    // The ordinary geometry deliberately extends beyond the generated roster
+    // in both axes; hidden generated lines must not enlarge the mixed frame.
+    const assertFrame = (name: "Left" | "Right" | "External", generatedVisible = true) => vi.waitFor(() => {
+      const frame = mounted!.container.querySelector("[data-module-instance-selection-frame] rect");
+      expect(frame).not.toBeNull();
+      expect(mounted!.container.querySelectorAll("[data-module-instance-selection-frame]")).toHaveLength(1);
+      expect(frame).toHaveAttribute("fill", "none");
+      expect(frame).toHaveAttribute("stroke", "var(--canvas-selection-outline)");
+      expect(frame).toHaveAttribute("stroke-dasharray", "6 4");
+      expect(frame).toHaveAttribute("vector-effect", "non-scaling-stroke");
+      const left = Number(frame!.getAttribute("x")), top = Number(frame!.getAttribute("y"));
+      const width = Number(frame!.getAttribute("width")), height = Number(frame!.getAttribute("height"));
+      const viewport = useCadUiStore.getState().canvasViewport;
+      const base = name === "Left" ? 10 : name === "Right" ? 100 : 190;
+      const p = worldToScreen({
+        x: generatedVisible ? base : base + 60, y: mixed ? 35 : 25
+      }, { width: 500, height: 400 }, viewport);
+      const q = worldToScreen({
+        x: base + (mixed ? 60 : 40), y: mixed ? -10 : 0
+      }, { width: 500, height: 400 }, viewport);
+      expect(left).toBeCloseTo(p.x - 8);
+      expect(top).toBeCloseTo(p.y - 8);
+      expect(left + width).toBeCloseTo(q.x + 8);
+      expect(top + height).toBeCloseTo(q.y + 8);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(left + width).toBeLessThanOrEqual(500);
+      expect(top + height).toBeLessThanOrEqual(400);
+      const label = mounted!.container.querySelector("[data-module-instance-selection-label]");
+      expect(label?.textContent).toBe(name);
+      expect(label?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
+    });
     await act(async () => useCadUiStore.getState().setShowCanvasGeometryNames(false));
     for (const [name, x, ordinal] of [["Left", 30, 1], ["Right", 140, 2], ["External", 190, 0]] as const) {
       for (const caret of [9, 10, 9 + name.length]) {
         expect(await probe("instance " + name, caret)).toMatchObject({ status: "resolved", degradations: [] });
-        await vi.waitFor(() => {
-          const frame = mounted!.container.querySelector("[data-module-instance-selection-frame] rect");
-          expect(frame).not.toBeNull();
-          expect(mounted!.container.querySelectorAll("[data-module-instance-selection-frame]")).toHaveLength(1);
-          expect(frame).toHaveAttribute("fill", "none");
-          expect(frame).toHaveAttribute("stroke", "var(--canvas-selection-outline)");
-          expect(frame).toHaveAttribute("stroke-dasharray", "6 4");
-          expect(frame).toHaveAttribute("vector-effect", "non-scaling-stroke");
-          const left = Number(frame!.getAttribute("x")), top = Number(frame!.getAttribute("y"));
-          const width = Number(frame!.getAttribute("width")), height = Number(frame!.getAttribute("height"));
-          const viewport = useCadUiStore.getState().canvasViewport;
-          const base = name === "Left" ? 10 : name === "Right" ? 100 : 190;
-          const p = worldToScreen({ x: base, y: 25 }, { width: 500, height: 400 }, viewport);
-          const q = worldToScreen({ x: base + 40, y: 0 }, { width: 500, height: 400 }, viewport);
-          expect(left).toBeCloseTo(p.x - 8);
-          expect(top).toBeCloseTo(p.y - 8);
-          expect(left + width).toBeCloseTo(q.x + 8);
-          expect(top + height).toBeCloseTo(q.y + 8);
-          expect(left).toBeGreaterThanOrEqual(0);
-          expect(top).toBeGreaterThanOrEqual(0);
-          expect(left + width).toBeLessThanOrEqual(500);
-          expect(top + height).toBeLessThanOrEqual(400);
-        });
+        await assertFrame(name);
       }
-      await vi.waitFor(() => {
-        const frame = mounted!.container.querySelector("[data-module-instance-selection-label]");
-        expect(frame?.textContent).toBe(name);
-        expect(frame?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
-      });
       expect(await probe(name + ".Selected#length", name.length + 1)).toMatchObject({ status: "resolved", degradations: [] });
       const generatedId = generated(x);
       await vi.waitFor(() => {
@@ -11025,14 +11045,21 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     if (publicLayer) {
       await act(async () => fireEvent.click(layerRows[0]!));
       await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([false, true, true]));
-      expect(await probe("instance Left", 9)).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      if (mixed) {
+        expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
+        await assertFrame("Left", false);
+      } else {
+        expect(await probe("instance Left", 9)).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      }
       expect(await probe("instance Right", 9)).toMatchObject({ status: "resolved", degradations: [] });
+      await assertFrame("Right");
       expect(await probe("line C in Lines", 5)).toMatchObject({ status: "resolved",
         degradations: [{ kind: "partial-targets", omittedCount: 3, causes: ["hidden"] }]
       });
       await act(async () => fireEvent.click(layerRows[0]!));
       await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([true, true, true]));
       expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
+      await assertFrame("Left");
     }
     expect(doc.getText()).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
