@@ -1401,38 +1401,6 @@ export const buildModuleGeometryArrayRuntime = ({
     return value ? collectionNodeForValue(value) : null;
   };
 
-  const endpointCollection = (node: RuntimeGeometryCollectionNode, pointKey: string): RuntimeGeometryCollectionNode | null => {
-    switch (node.kind) {
-      case "leaf": {
-        const aliases = node.aliases.map(alias => aliasWithPointKey(alias, pointKey));
-        return aliases.every((alias): alias is Exclude<GeometryAlias, { kind: "collectionIndex" }> => alias != null && alias.kind !== "collectionIndex")
-          ? { ...node, aliases } : null;
-      }
-      case "none": return node;
-      case "if": {
-        const thenBranch = endpointCollection(node.thenBranch, pointKey);
-        const elseBranch = endpointCollection(node.elseBranch, pointKey);
-        return thenBranch && elseBranch ? { ...node, thenBranch, elseBranch } : null;
-      }
-      case "match": {
-        const arms = node.arms.flatMap(arm => {
-          const value = endpointCollection(arm.value, pointKey);
-          return value ? [{ ...arm, value }] : [];
-        });
-        return arms.length === node.arms.length ? { ...node, arms } : null;
-      }
-      case "coalesce": {
-        const leftBranch = endpointCollection(node.leftBranch, pointKey);
-        const rightBranch = endpointCollection(node.rightBranch, pointKey);
-        return leftBranch && rightBranch ? { ...node, leftBranch, rightBranch } : null;
-      }
-      // These sources are materialized only when evaluated. Do not replace
-      // them with an eager or spelling-based endpoint approximation.
-      case "carryReference":
-      case "geometryValueMap": return null;
-    }
-  };
-
   const indexedTargetFor = (
     target: Extract<ModuleGeometryReferenceSemantic["target"], { kind: "collectionIndex" }> | undefined,
     resolved: RuntimeArrayValue | null,
@@ -1442,8 +1410,7 @@ export const buildModuleGeometryArrayRuntime = ({
   ): PointAnchor | RuntimeGeometryInputTarget | null => {
     if (!target || !resolved) return null;
     if (resolved.collection) {
-      const value = target.pointKey ? endpointCollection(resolved.collection, target.pointKey) : resolved.collection;
-      if (!value) return null;
+      const value = resolved.collection;
       const members = value.kind === "leaf" ? value.aliases : [];
       return {
         kind: "collectionIndex",
@@ -1466,7 +1433,7 @@ export const buildModuleGeometryArrayRuntime = ({
         return {
           kind: "collectionIndex",
           target,
-          members: aliases,
+          members: sourceAliases,
           currentPath
         } satisfies GeometryInputTargetSource;
       }
@@ -1483,7 +1450,7 @@ export const buildModuleGeometryArrayRuntime = ({
       // it or its neighboring list members as unresolved names.
     }
     if (expectedGeometryKind === "line" && aliases.some((alias) => alias.kind === "point")) return null;
-    const members = aliases.flatMap((alias) => {
+    const members = sourceAliases.flatMap((alias) => {
       const lowered = geometryInputTargetForAlias(alias);
       return lowered ? [lowered] : [];
     });
@@ -1491,7 +1458,7 @@ export const buildModuleGeometryArrayRuntime = ({
       ? {
           kind: "collectionIndex",
           target,
-          members: aliases,
+          members: sourceAliases,
           currentPath
         } satisfies GeometryInputTargetSource
       : null;

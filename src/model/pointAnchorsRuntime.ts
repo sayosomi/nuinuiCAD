@@ -17,6 +17,21 @@ export const isPointAnchorInput = (element: CadElement, parameterKey: string) =>
   ].includes(parameterKey) ||
   (parameterKey.startsWith("intermediate:") && parameterKey.endsWith(":point"));
 
+/** Apply the authored selector to the selected member, retaining its exact
+ * identity and stage. Never accept a point or a previously projected member
+ * as a line/path endpoint. */
+export const selectedCollectionPointTarget = (
+  selected:GeometryInputTarget, selector:Extract<GeometryInputTarget,{kind:"collectionIndex"}>
+):GeometryInputTarget|null=>{
+  if(!selector.pointKey)return selected;
+  if(selector.pointKey!=="start"&&selector.pointKey!=="end")return null;
+  if(selected.kind==="capturedUnavailable")return selected;
+  if(selected.kind!=="drawable"&&selected.kind!=="geometryValue"&&selected.kind!=="geometryValueMap"&&
+    selected.kind!=="forGroupOccurrence"&&selected.kind!=="geometryCarry")return null;
+  if(selected.pointKey||selected.geometryType!=="line"&&selected.geometryType!=="path")return null;
+  return {...selected,geometryType:"point",pointKey:selector.pointKey};
+};
+
 export const pointAnchorForGeometryInputTarget = (
   target: GeometryInputTarget,
   allowLinePathEndpoint = false
