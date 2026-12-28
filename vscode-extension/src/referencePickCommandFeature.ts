@@ -1817,9 +1817,14 @@ export const registerVscodeReferencePickFeature = ({
       if (!selected) return;
       selectedTarget = selected.target;
     }
-    // A caret without a semantic target is not a failed editing operation.
-    // Do not open Canvas, change an existing session, or interrupt the user.
-    if (!selectedTarget) return;
+    // A neutral caret is not a failed editing operation. A current authored
+    // field whose target cannot be proved is different: explain refusal
+    // without opening Canvas, changing an existing session, or editing Source.
+    if (!selectedTarget) {
+      if(captured.resolution.kind==="none"&&captured.resolution.reason==="unproved-field")
+        void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.unprovedTarget"));
+      return;
+    }
     const targetProof = referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget);
     if (!targetProof) {
       void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.unprovedTarget"));
