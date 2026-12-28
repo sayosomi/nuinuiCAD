@@ -777,8 +777,15 @@ export const planRecordScalarLowering = ({
       const pathBindings = new Map<string, BindingId>();
       let complete = true;
       let diagnosticOwnerAssigned = false;
-      const needsSemanticProjection = recordValueNeedsSemanticProjection(selectedRecordExpression);
-      for (const { field, path, type: expectedType } of scalarRecordFieldPaths(analysis, definition)) {
+      const fieldPaths = scalarRecordFieldPaths(analysis, definition);
+      // Branch-local nested constructors and whole-Record aliases already
+      // own resolved nominal paths in the Module semantic projection.
+      // Re-parsing a leaf as a top-level scalar would select a sibling
+      // with the same field ordinal, silently changing the value.
+      const needsSemanticProjection = recordValueNeedsSemanticProjection(selectedRecordExpression) ||
+        (selectedRecordExpression.kind === "if" || selectedRecordExpression.kind === "match") &&
+        fieldPaths.some(({ path }) => path.length > 1);
+      for (const { field, path, type: expectedType } of fieldPaths) {
         const bindingId = recordScalarBindingIdForPath(value.statementId, path);
         // A selected or aliased record already owns its computed values.
         // Read its actual field rather than constructing a new self receiver.
