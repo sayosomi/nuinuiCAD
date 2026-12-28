@@ -125,6 +125,26 @@ describe("VS Code native .nui formatting providers", () => {
     expect(edits[0]!.newText).toContain("point selected = coordinate(\n  x: 0,\n  y: 0,\n)");
   });
 
+  it("formats full sewing statements through both registered providers with CRLF and tabs", async () => {
+    const seam = "sew 縁(a:[A.底,A.上],b:[B.底,B.上])";
+    const raw = ["nui 1", "assembly 袋(fabric:布,front:A) {", "piece A(panel:表)", seam, "}"].join("\r\n");
+    const doc = documentFor(raw, { eol: vscode.EndOfLine.CRLF }) as unknown as vscode.TextDocument;
+    const options = { tabSize: 4, insertSpaces: false };
+    const providers = registerNuiFormattingProviders();
+    const whole = vi.mocked(vscode.languages.registerDocumentFormattingEditProvider).mock.calls[0]![1];
+    const range = vi.mocked(vscode.languages.registerDocumentRangeFormattingEditProvider).mock.calls[0]![1];
+    const span = new vscode.Range(new vscode.Position(3, 0), new vscode.Position(3, seam.length));
+    const expected = vscode.TextEdit.replace(span,
+      "\tsew 縁(\r\n\t\ta: [A.底, A.上],\r\n\t\tb: [B.底, B.上],\r\n\t)");
+    const all = await whole.provideDocumentFormattingEdits(doc, options, token);
+    expect(all).toContainEqual(expected);
+    expect(all?.map(edit => edit.newText)).toContain("\tpiece A(panel: 表)");
+    expect(await range.provideDocumentRangeFormattingEdits(doc, span, options, token)).toEqual([expected]);
+    const partial = new vscode.Range(new vscode.Position(3, 1), span.end);
+    expect(await range.provideDocumentRangeFormattingEdits(doc, partial, options, token)).toEqual([]);
+    providers.forEach(provider => provider.dispose());
+  });
+
   it("uses the nui file selector and registers both native providers for disposal", () => {
     expect(nuiFormattingSelector).toEqual({ language: "nui", scheme: "file" });
     const registered = registerNuiFormattingProviders();

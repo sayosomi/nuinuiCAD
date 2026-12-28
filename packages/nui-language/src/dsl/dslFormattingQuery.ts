@@ -6,7 +6,9 @@ import {
   type SourceSnapshot
 } from "./logicalStatementSourceMap";
 import { isUnsafeDslContinuationFragment } from "./dslStatementKeywords";
+import { parseSewingStatement } from "./dslSewingParser";
 import { scanDslSource, type DslCommentSegment, type DslLexedLine } from "./dslTokens";
+import { sewingLayout } from "./sewingFormatting";
 
 export type DslFormattingOptions = {
   tabSize: number;
@@ -27,6 +29,7 @@ export type DslFormattingQueryInput = {
 };
 
 type SourceLine = DslLexedLine & { start: number; end: number };
+type SewingParse = ReturnType<typeof parseSewingStatement>;
 type LocalTextEdit = { from: number; to: number; text: string };
 type DelimiterPair = {
   open: number;
@@ -99,10 +102,15 @@ const commentsInRange = (
     : [];
 }));
 
-const containsBlankLine = (lines: readonly DslLexedLine[], starts: readonly number[], from: number, to: number) =>
-  lines.some((line, lineIndex) =>
-    starts[lineIndex]! >= from && starts[lineIndex]! < to && line.text.trim() === ""
-  );
+// A sewing declaration can wrap around an outline that already contains
+// blank lines. Preserve the list itself and only wrap the outer arguments.
+const containsBlankLine = (
+  lines: readonly DslLexedLine[], pair: DelimiterPair, preserved: readonly DelimiterPair[]
+) => lines.some((line, index) =>
+  index > pair.openLine && index < pair.closeLine && line.text.trim() === "" &&
+  !preserved.some(inner => inner.open > pair.open && inner.close < pair.close &&
+    inner.openLine < index && inner.closeLine > index)
+);
 
 const precedingIdentifierEnd = (code: string, open: number): number | null => {
   let cursor = open - 1;
@@ -132,22 +140,21 @@ const applyLocalEdits = (source: string, edits: readonly LocalTextEdit[]): strin
 const canonicalCallEdits = (
   source: string,
   options: DslFormattingOptions,
-  baseIndent: number
-): LocalTextEdit[] => {
+  baseIndent: number,
+  sewing: SewingParse
+): LocalTextEdit[] | null => {
   const lines = scanDslSource(source).lines;
   const starts = lineStartsFor(source);
   const code = lines.map((line) => line.code).join("\n");
   const pairs = delimiterPairsFor(code, starts);
   const indentUnit = options.insertSpaces ? " ".repeat(Math.max(1, Math.floor(options.tabSize) || 2)) : "\t";
-  const edits: LocalTextEdit[] = [];
+  const layout = sewingLayout(sewing, source, code, pairs);
+  if (!layout) return null;
+  const { edits, callOpen } = layout;
 
   for (const pair of pairs) {
-    if (pair.delimiter !== "(" || precedingIdentifierEnd(code, pair.open) === null) continue;
-    if (containsBlankLine(lines, starts, pair.open + 1, pair.close)) continue;
-    const comments = commentsInRange(lines, starts, pair.open + 1, pair.close);
-    if (comments.some((comment) =>
-      comment.kind === "block" && lineIndexAt(starts, comment.from) !== lineIndexAt(starts, comment.to - 1)
-    )) continue;
+    if (pair.delimiter !== "(" || (pair.open !== callOpen && precedingIdentifierEnd(code, pair.open) === null)) continue;
+    if (containsBlankLine(lines, pair, pair.open === callOpen ? pairs : [])) continue;
 
     const scanned = scanCallArgs(code, { start: pair.open + 1, end: pair.close }, { allowOptionalKeys: true });
     if (scanned.errors.length > 0 || scanned.args.length === 0 || scanned.args.some((arg) => arg.keySpan === null)) continue;
@@ -191,6 +198,10 @@ const canonicalCallEdits = (
         edits.push({ from: comma + 1, to: nextStart, text: `\n${argumentPrefix}` });
       } else {
         const firstGapComment = gapComments[0]!;
+        // A comment-only line after a blank line can terminate a logical
+        // statement. Preserve comments that already end the argument line.
+        if (pair.open === callOpen && lineIndexAt(starts, comma) === lineIndexAt(starts, firstGapComment.from) &&
+          lineIndexAt(starts, comma) < lineIndexAt(starts, nextStart)) continue;
         if (code.slice(comma + 1, firstGapComment.from).trim() !== "") continue;
         edits.push({ from: comma + 1, to: firstGapComment.from, text: `\n${argumentPrefix}` });
       }
@@ -218,7 +229,7 @@ const canonicalCallEdits = (
       } else {
         const firstLineComment = tailComments.find((comment) => comment.kind === "line");
         const lastBlockBeforeLineComment = firstLineComment
-          ? tailComments.filter((comment) => comment.kind === "block" && comment.to < firstLineComment.from).at(-1)
+          ? tailComments.filter((comment) => comment.kind === "block" && comment.to <= firstLineComment.from).at(-1)
           : undefined;
         const commaPosition = firstLineComment
           ? lastBlockBeforeLineComment?.to ?? lastValueEnd
@@ -226,7 +237,7 @@ const canonicalCallEdits = (
         const closingNeedsNewLine = lineIndexAt(starts, tailComments.at(-1)!.to - 1) === pair.closeLine;
         const sameLineComment = firstLineComment !== undefined &&
           lineIndexAt(starts, commaPosition) === lineIndexAt(starts, firstLineComment.from);
-        if (firstLineComment && sameLineComment && code.slice(commaPosition, firstLineComment.from).trim() === "") {
+        if (firstLineComment && sameLineComment && source.slice(commaPosition, firstLineComment.from).trim() === "") {
           edits.push({ from: commaPosition, to: firstLineComment.from, text: ", " });
           if (closingNeedsNewLine) edits.push({ from: pair.close, to: pair.close, text: `\n${closingPrefix}` });
         } else if (commaPosition === pair.close && closingNeedsNewLine) {
@@ -413,16 +424,35 @@ const formatStatementIndentation = (
   return output.join("\n");
 };
 
+// Moving a delimiter can leave a comment on its own line, which may end a
+// logical statement after a blank line. Recheck that boundary on the actual
+// replacement and compare unmasked comments before returning the edit.
+const preservesSewingStatementAndComments = (source: string, replacement: string): boolean => {
+  if (!/\/[/*]|\n[ \t]*\n/.test(source)) return true;
+  const projected = createLogicalStatementSourceMap({ normalizedSource: replacement, sourceRevision: 0 });
+  if (projected.invalidContinuationLines.length || projected.statements.length !== 1) return false;
+  const { range } = projected.statements[0]!;
+  if (range.from !== 0 || range.to !== replacement.length) return false;
+  const before = scanDslSource(source).lines.flatMap(line => line.comments);
+  const after = projected.lexicalLines.flatMap(line => line.comments);
+  return before.length === after.length && before.every((comment, index) =>
+    comment.kind === after[index]!.kind && comment.text === after[index]!.text
+  );
+};
+
 const applyStatementFormatting = (
   source: string,
   statement: LogicalStatement,
   initialBlockDepth: number,
   options: DslFormattingOptions,
-  invalidContinuationLines: ReadonlySet<number>
+  invalidContinuationLines: ReadonlySet<number>,
+  sewing: SewingParse
 ): string | null => {
   const statementText = source.slice(statement.range.from, statement.range.to);
   if (!isSafeStatement(statement, statementText, invalidContinuationLines)) return null;
-  const canonical = applyLocalEdits(statementText, canonicalCallEdits(statementText, options, initialBlockDepth));
+  const edits = canonicalCallEdits(statementText, options, initialBlockDepth, sewing);
+  if (!edits) return null;
+  const canonical = applyLocalEdits(statementText, edits);
   const canonicalLines = scanDslSource(canonical).lines;
   const canonicalCode = canonicalLines.map((line) => line.code).join("\n");
   const canonicalStarts = lineStartsFor(canonical);
@@ -440,7 +470,11 @@ const applyStatementFormatting = (
     }
   }
   const formatted = formatStatementIndentation(canonical, initialBlockDepth, options, continuationLines);
-  return formatted === statementText ? null : formatted;
+  if (formatted === statementText) return null;
+  // Other statements can depend on surrounding context (e.g. a Module
+  // export table). Only re-project standalone sewing declarations here.
+  if (sewing && !preservesSewingStatementAndComments(statementText, formatted)) return null;
+  return formatted;
 };
 
 const isNamedArgumentFragment = (code: string): boolean => {
@@ -500,7 +534,7 @@ const shiftedLogicalStatement = (
 
 /**
  * Returns source-preserving edits for a normalized nui1 document. Only
- * indentation whitespace and safe multi-argument layout separators can change;
+ * whitespace and safe multi-argument layout separators can change;
  * comments, values, identifiers, declarations, and source order remain authored.
  */
 export const queryDslFormatting = ({
@@ -528,7 +562,7 @@ export const queryDslFormatting = ({
     const segmentLines = sourceLinesFor(segmentSource);
     const invalidContinuationLines = new Set(sourceMap.invalidContinuationLines.map((line) => line + lineOffset));
 
-    for (const localStatement of sourceMap.statements) {
+    for (const [index, localStatement] of sourceMap.statements.entries()) {
       const statement = shiftedLogicalStatement(localStatement, sourceOffset, lineOffset);
       const boundary = recoveryBoundaryIn(localStatement, segmentLines);
       if (boundary !== null) {
@@ -542,14 +576,19 @@ export const queryDslFormatting = ({
 
       const from = statement.range.from;
       const to = statement.range.to;
-      if (selectionRange && (from < selectionRange.from || to > selectionRange.to)) continue;
+      // An interior comment belongs to the declaration even when only part of it is selected.
       for (let line = statement.range.startLine; line <= statement.range.endLine; line += 1) coveredLines.add(line - 1);
+      if (selectionRange && (from < selectionRange.from || to > selectionRange.to)) continue;
+      const sewing = parseSewingStatement(statement.logicalText, sourceMap.statements[index + 1]?.structural === "open");
+      // Sewing header offsets require the full line to start outside comments.
+      if (sewing && lines[statement.range.startLine - 1]?.startsInBlockComment) continue;
       const newText = applyStatementFormatting(
         normalizedSource,
         statement,
         blockDepths[statement.range.startLine - 1] ?? 0,
         indentOptions,
-        invalidContinuationLines
+        invalidContinuationLines,
+        sewing
       );
       if (newText !== null) edits.push({ range: { from, to }, newText });
 

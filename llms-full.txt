@@ -384,6 +384,14 @@ left as written while other safe statements can still be formatted. Saving
 formats the document only when VS Code's standard `editor.formatOnSave` setting
 is enabled.
 
+For [sewing declarations](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/output.md#sewing-declarations), a short declaration
+such as `piece Front(panel: Pocket)` stays on one line. The formatter spaces
+section lists such as `outline: [bottom: Base, top: Rim]`, pairs of marks
+such as `match: [(Front.tip, Back.tip)]`, and tuples such as
+`linearRGB: (0.1, 0.5, 0.2)`. It preserves the order and direction of seams,
+including explicit `reverse(...)` calls. Select a complete declaration to
+format just that declaration. A partial selection leaves its comments intact.
+
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
