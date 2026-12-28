@@ -32,7 +32,7 @@ const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
 const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
 const canvasSelectionEnablement = `${canvasWhen} && nuinuiCAD.canvasHasSelection`;
-const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly`;
+const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)`;
 
 const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
@@ -61,7 +61,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.selectInstance", `${canvasWhen} && nuinuiCAD.canvasCanSelectInstance`],
   ["nuinuiCAD.exportCurrentOutput", "nuinuiCAD.outputPreviewExportAvailable"],
   ["nuinuiCAD.duplicateAsSnapshot", duplicateSnapshotEnablement],
-  ["nuinuiCAD.webview.duplicateAsSnapshot", "nuinuiCAD.canvasSnapshotReady"]
+  ["nuinuiCAD.webview.duplicateAsSnapshot", "nuinuiCAD.canvasSnapshotReady || nuinuiCAD.canvasPublicSnapshotReady"]
 ]);
 
 const expectedPaletteScope = new Map<string, string>([
@@ -271,6 +271,30 @@ describe("VS Code contextual Command Palette enablement", () => {
         name: "active Canvas tab with a read-only selection",
         context: { activeWebviewPanelId: undefined, nuinuiCAD: { activeCanvasTab: true, canvasHasSelection: true, canvasSelectionReadOnly: true } },
         visible: true,
+        enabled: false
+      },
+      {
+        name: "active Canvas tab with a proven public read-only selection",
+        context: { activeWebviewPanelId: undefined, nuinuiCAD: { activeCanvasTab: true, canvasHasSelection: true, canvasSelectionReadOnly: true, canvasPublicSnapshotReady: true } },
+        visible: true,
+        enabled: true
+      },
+      {
+        name: "active Canvas tab with a revoked public snapshot proof",
+        context: { activeWebviewPanelId: undefined, nuinuiCAD: { activeCanvasTab: true, canvasHasSelection: true, canvasSelectionReadOnly: true, canvasPublicSnapshotReady: false } },
+        visible: true,
+        enabled: false
+      },
+      {
+        name: "active Canvas tab without selection despite a public snapshot context",
+        context: { activeWebviewPanelId: undefined, nuinuiCAD: { activeCanvasTab: true, canvasHasSelection: false, canvasPublicSnapshotReady: true } },
+        visible: true,
+        enabled: false
+      },
+      {
+        name: "Source tab despite a public snapshot context",
+        context: { editorLangId: "nui", resourceScheme: "file", resourceExtname: ".nui", nuinuiCAD: { activeCanvasTab: false, canvasHasSelection: true, canvasSelectionReadOnly: true, canvasPublicSnapshotReady: true } },
+        visible: false,
         enabled: false
       },
       {
