@@ -1,7 +1,7 @@
 import {
-  createContainerDeclarationTemplatesLookup, sourceOwnerByRuntimeElementId,
+  createContainerDeclarationTemplatesLookup, sourceOwnerByRuntimeElementId, sourcePresentationNamedScopePath,
   type CompiledDslDocument, type ContainerMembershipDeclaration, type ContainerTemplateMembershipSelection, type DrawableTemplateOwner,
-  type SourceLexicalDeclaration, type SourceOwner
+  type SourceLexicalDeclaration, type SourceLexicalNamespaceIndex, type SourceOwner
 } from "@nuinuicad/nui-language";
 import type { DocumentId } from "@nuinuicad/nui-language/workspace";
 import type { CadElement, ElementId, EvaluationResult } from "../types/geometry";
@@ -17,6 +17,8 @@ export type BelongingRangeSubject = Readonly<{
   frameToken:object;
   declaration:ContainerMembershipDeclaration;
   name:string;
+  displayName:string;
+  qualifiedName:string;
   membership:ContainerMembershipFrame<DrawableTemplateOwner>;
   /** Exact enclosing loop path of an iteration-local lexical range. */
   scopeOccurrencePath?:GeneratedCanvasSelection["occurrencePath"];
@@ -39,6 +41,7 @@ type SourceCatalog = {
   statements:Readonly<CompiledDslDocument["statements"]>;
   statementIds:ReadonlyMap<number,string>;
   declarationsByIndex:ReadonlyMap<number,SourceLexicalDeclaration>;
+  namespace:SourceLexicalNamespaceIndex;
 };
 const pathKey=(path:GeneratedCanvasSelection["occurrencePath"])=>JSON.stringify(path.map(step=>[step.templateForGroupId,step.iterationIndex]));
 const declarationKey=(declaration:ContainerMembershipDeclaration)=>JSON.stringify([
@@ -55,6 +58,7 @@ const declarationFor=(catalog:SourceCatalog,row:SourceLexicalDeclaration):Contai
 export type BelongingRangeStructuralScope={declaration:ContainerMembershipDeclaration;frameOwnerTemplateId?:ElementId};
 export type BelongingRangeTemplateEntry<O extends DrawableTemplateOwner=SourceOwner>={
   name:string;
+  qualifiedName:string;
   selection:Extract<ContainerTemplateMembershipSelection<O>,{status:"ready"}>;
   /** Exact lexical loop templates per membership context; null is unproved. */
   scopeControlsByContext:readonly (readonly ElementId[]|null)[];
@@ -78,7 +82,8 @@ export const prepareBelongingRangeTemplateInventory=(
   const elementsById=new Map(elements.map(element=>[element.id,element]));
   if(elementsById.size!==elements.length)return null;
   const catalogs=new Map<DocumentId|undefined,SourceCatalog>();
-  const addCatalog=(documentId:DocumentId|undefined,statements:Readonly<CompiledDslDocument["statements"]>,statementIds:ReadonlyMap<number,string>|undefined,rows:readonly SourceLexicalDeclaration[])=>{
+  const addCatalog=(documentId:DocumentId|undefined,statements:Readonly<CompiledDslDocument["statements"]>,statementIds:ReadonlyMap<number,string>|undefined,namespace:SourceLexicalNamespaceIndex)=>{
+    const rows=namespace.allDeclarations;
     if(!statementIds)return;
     const declarationsByIndex=new Map<number,SourceLexicalDeclaration>();
     // Only actual authored scope/instance declarations are candidates.
@@ -87,12 +92,12 @@ export const prepareBelongingRangeTemplateInventory=(
       if(statements[row.statementIndex]!==row.statement||statementIds.get(row.statementIndex)!==row.statementId||declarationsByIndex.has(row.statementIndex))return;
       declarationsByIndex.set(row.statementIndex,row);
     }
-    catalogs.set(documentId,{documentId,statements,statementIds,declarationsByIndex});
+    catalogs.set(documentId,{documentId,statements,statementIds,declarationsByIndex,namespace});
   };
-  addCatalog(rootId,compiled.statements,compiled.statementMap.statementIdByStatementIndex,compiled.sourceLexicalNamespace.allDeclarations);
+  addCatalog(rootId,compiled.statements,compiled.statementMap.statementIdByStatementIndex,compiled.sourceLexicalNamespace);
   for(const [id,doc] of compiled.moduleRuntimeContext?.documentsById??[]){
     if(id===rootId)continue;
-    addCatalog(id,doc.statements,doc.statementIdByStatementIndex,doc.sourceLexicalNamespace.allDeclarations);
+    addCatalog(id,doc.statements,doc.statementIdByStatementIndex,doc.sourceLexicalNamespace);
   }
   if(!catalogs.has(rootId))return null;
   const controlKey=(documentId:DocumentId|undefined,statementId:string,statementIndex:number,instancePath:readonly string[])=>JSON.stringify([documentId??null,statementId,statementIndex,instancePath]);
@@ -129,7 +134,7 @@ export const prepareBelongingRangeTemplateInventory=(
     const declaration=declarationFor(catalog,row);
     if(!declaration)continue;
     const selection=membershipLookup(declaration);
-    if(selection.status==="ready")entries.push({name:row.name,selection,
+    if(selection.status==="ready")entries.push({name:row.name,qualifiedName:[...(sourcePresentationNamedScopePath(catalog.statements,catalog.namespace,row.statementIndex)?.names??[]),row.name].join("::"),selection,
       scopeControlsByContext:selection.contexts.map(context=>scopeControls(catalog,row,context.instancePath))});
   }
   const provedDeclarations=new Set(entries.map(entry=>declarationKey(entry.selection.declaration)));
@@ -259,7 +264,7 @@ export const createBelongingRangeSelectionIndexFromTemplates=({
   const subjectByKey=new Map<string,BelongingRangeSubject>();
   const byMember=new Map<ElementId,BelongingRangeSubject[]>();
   const concreteInstances=new Map<ElementId,BelongingRangeSubject>();
-  for(const {selection,name,scopeControlsByContext} of templates.entries){
+  for(const {selection,name,qualifiedName,scopeControlsByContext} of templates.entries){
     if(scopeControlsByContext.length!==selection.contexts.length)continue;
     const members=resolveContainerMembershipFrames(selection,elements,evaluation,inventory);
     if(members.status!=="ready")continue;
@@ -275,7 +280,13 @@ export const createBelongingRangeSelectionIndexFromTemplates=({
       // Duplicate subjects are not silently merged. The current inventory
       // cannot prove which concrete owner is selected.
       if(subjectByKey.has(key))return {subjects:[] as readonly BelongingRangeSubject[],resolve:unavailable};
-      const subject:BelongingRangeSubject={key,frameToken,declaration:members.declaration,name,
+      const owner=membership.owner;
+      const ownerName=owner&&inventory.byId.get(owner.templateElementId)?.name;
+      const ownerCaption=ownerName&&owner?.ordinal!==undefined?`${ownerName}[${owner.ordinal}]`:ownerName;
+      const scopePath=scopeOccurrencePath??membership.operationOccurrencePath??[];
+      const scopeName=scopePath.length?`${name}[${scopePath.map(step=>step.iterationIndex).join("][")}]`:name;
+      const displayName=ownerCaption?(members.declaration.kind==="moduleInstance"?ownerCaption:`${ownerCaption} / ${scopeName}`):scopeName;
+      const subject:BelongingRangeSubject={key,frameToken,declaration:members.declaration,name,displayName,qualifiedName,
         membership,...(scopeOccurrencePath?{scopeOccurrencePath}:{}),canonicalMemberIds,visibleMemberIds};
       subjects.push(subject);subjectByKey.set(key,subject);
       if(subject.declaration.kind==="moduleInstance"&&membership.owner){
@@ -386,4 +397,21 @@ export const createBelongingRangeSelectionIndexFromTemplates=({
 export const createBelongingRangeSelectionIndex=({compiled,...frame}:BelongingRangeFrameInput&{compiled:CompiledDslDocument})=>{
   const templates=prepareBelongingRangeTemplateInventory(compiled);
   return templates&&compiled.document?createBelongingRangeSelectionIndexFromTemplates({templates,elements:compiled.document.elements,...frame}):unavailableIndex();
+};
+
+/** Native chooser presentation uses the same concrete subject as the frame,
+ * including an exact Source qualification whenever names coincide. */
+export const belongingRangeChoiceItems=(candidates:readonly BelongingRangeSubject[],japanese:boolean)=>{
+  const counts=new Map<string,number>();
+  for(const subject of candidates)counts.set(subject.displayName,(counts.get(subject.displayName)??0)+1);
+  return candidates.map(subject=>{
+    const kind=({geometrySet:japanese?"グループ":"Group",namespace:japanese?"名前空間":"Namespace",
+      moduleInstance:japanese?"インスタンス":"Instance",extract:"Extract",transformCopy:"TransformCopy"})[subject.declaration.kind];
+    const count=subject.visibleMemberIds.length;
+    const duplicate=(counts.get(subject.displayName)??0)>1;
+    const source=subject.declaration.documentId??(japanese?"現在のSource":"Current Source");
+    const qualification=duplicate?` · ${subject.qualifiedName} · ${source} · ${japanese?"宣言":"declaration"} ${subject.declaration.statementIndex+1}`:"";
+    return {key:subject.key,label:subject.displayName,
+      description:`${kind} · ${japanese?`${count} 図形`:`${count} drawable${count===1?"":"s"}`}${qualification}`};
+  });
 };

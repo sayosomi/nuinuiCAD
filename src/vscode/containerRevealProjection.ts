@@ -66,7 +66,7 @@ export type ContainerRevealMembershipAuthority = {
   graphRevision: number;
   rootSourceRevision: number;
   templateRanks: readonly (readonly [string, number])[];
-  declarations: readonly { declaration: ContainerMembershipDeclaration; name?:string; contexts: readonly CanonicalMembershipContext[] }[];
+  declarations: readonly { declaration: ContainerMembershipDeclaration; name?:string; qualifiedName?:string; contexts: readonly CanonicalMembershipContext[] }[];
   /** The same exact published membership now serves Canvas reverse lookup.
    * No Source text or extra drawable owner IDs cross the bridge. */
   structuralScopesByTemplateId?:readonly (readonly [string,readonly BelongingRangeStructuralScope[]|null])[];
@@ -85,11 +85,11 @@ export const containerRevealMembershipAuthorityFor = (
   const plans: ContainerRevealMembershipAuthority["declarations"][number][] = [];
   const templates=prepareBelongingRangeTemplateInventory(compiled,declaration=>membershipFor(cached,declaration));
   if(!templates)return undefined;
-  for (const {selection,name,scopeControlsByContext} of templates.entries) {
+  for (const {selection,name,qualifiedName,scopeControlsByContext} of templates.entries) {
     const rank = selection.contexts[0]?.selection.templateRanks;
     if (selection.contexts.some(context => context.selection.templateRanks !== rank) || (rank && ranks && rank !== ranks)) return undefined;
     ranks ??= rank;
-    plans.push({ declaration: selection.declaration,name,contexts: selection.contexts.map((context,index) => ({
+    plans.push({ declaration: selection.declaration,name,qualifiedName,contexts: selection.contexts.map((context,index) => ({
       instancePath: context.instancePath, ...(context.frameOwnerTemplateId ? { frameOwnerTemplateId: context.frameOwnerTemplateId } : {}),
       scopeControlTemplateIds:scopeControlsByContext[index]??null,
       members: context.selection.members.map(({templateElementId,source})=>({templateElementId,source}))
@@ -304,7 +304,7 @@ export const decodeBelongingRangeTemplates=(current:VscodeMultiDocumentCanvasRun
   for(const plan of authority.declarations){
     const d=plan.declaration;
     if(!d||!d.documentId||!documents.has(d.documentId)||!nonEmptyString(d.statementId)||!Number.isSafeInteger(d.statementIndex)||d.statementIndex<0||
-       !["namespace","geometrySet","moduleInstance","extract","transformCopy"].includes(d.kind)||!nonEmptyString(plan.name)||
+       !["namespace","geometrySet","moduleInstance","extract","transformCopy"].includes(d.kind)||!nonEmptyString(plan.name)||!nonEmptyString(plan.qualifiedName)||
        declarations.has(key(d)))return null;
     declarations.set(key(d),d);
     const contexts:ContainerTemplateMembershipContext<DrawableTemplateOwner>[]=[],controls:(readonly string[]|null)[]=[];
@@ -344,7 +344,7 @@ export const decodeBelongingRangeTemplates=(current:VscodeMultiDocumentCanvasRun
       controls.push(scope??null);
       contexts.push({instancePath:context.instancePath,frameOwnerTemplateId:context.frameOwnerTemplateId,selection:{status:"ready",members,templateRanks:ranks}});
     }
-    entries.push({name:plan.name,selection:{status:"ready",declaration:d,contexts},scopeControlsByContext:controls});
+    entries.push({name:plan.name,qualifiedName:plan.qualifiedName,selection:{status:"ready",declaration:d,contexts},scopeControlsByContext:controls});
   }
   const structuralScopesByTemplateId=new Map<string,readonly BelongingRangeStructuralScope[]|null>();
   for(const [id,scopes] of authority.structuralScopesByTemplateId){

@@ -1,3 +1,5 @@
+import {belongingRangeFrameBounds} from "./belongingRangeFrame";
+import type {BelongingRangeSubject} from "../model/belongingRangeSelection";
 import { CanvasContainerFrame } from "../components/CanvasContainerFrame";
 import { containerScreenFrame } from "../components/moduleInstanceSelectionFrame";
 import type { LogicalContainerRevealPresentation } from "./logicalContainerReveal";
@@ -221,6 +223,8 @@ type VSCodeDrawingCanvasProps = {
   documentVersion?: number | null;
   currentSelectionGeneration?: () => number;
   canSelectBelongingRange?:()=>boolean;
+  retireBelongingRange?:()=>void;
+  belongingRangeSubjectIsCurrent?:(subject:BelongingRangeSubject,evaluation:object,frameToken:object,layers:object,generatedTokens:object|null)=>boolean;
   emptyCopyDisplay?: CanvasRefusalDisplayIdentity | null;
   retireDefinitionRefusalFocus?: () => void;
   publishEmptyCopyDisplay?: (gate: number, display: CanvasRefusalDisplayIdentity | null, documentVersion: number) => void;
@@ -333,6 +337,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     feedbackGraphIdentity = null,
     currentSelectionGeneration,
     canSelectBelongingRange,
+    belongingRangeSubjectIsCurrent,
+    retireBelongingRange,
     emptyCopyDisplay = null,
     publishEmptyCopyDisplay,
     retireDefinitionRefusalFocus,
@@ -1245,6 +1251,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       });
       return () => { stop(); retire(); };
     }, []);
+    const selectedRange=generatedSelectionSubject.kind==="range"?generatedSelectionSubject.subject:null;
+    const currentRangeFrameToken=generatedIndex?.values().next().value?.frame??ordinaryRangeFrameToken;
+    const rangeIsCurrent=!!selectedRange&&generatedFrameIsCurrent&&belongingRangeSubjectIsCurrent?.(selectedRange,evaluation,
+      currentRangeFrameToken,canvasLayerPresentation,currentGeneratedEligibility)===true;
+    const rangeBounds=useMemo(()=>rangeIsCurrent&&selectedRange?belongingRangeFrameBounds(selectedRange,evaluation):null,
+      [rangeIsCurrent,selectedRange,evaluation]);
     const generatedHighlights = useMemo(() => {
       const members = generatedSelectionSubject.kind === "canvas" ? generatedSelectionSubject.canvasMembers
         : generatedSelectionSubject.kind === "generated" ? [generatedSelectionSubject] : [];
@@ -1464,6 +1476,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     referencePickActiveRef.current = overlayPickSession !== null;
     activeEditPickRequestId.current = referencePickSession?.request.requestId;
     const effectivePickModeActive = Boolean(activePickModeSession || overlayPickSession);
+    useLayoutEffect(()=>{retireBelongingRange?.();},[effectivePickModeActive,retireBelongingRange]);
     const canvasModalMode = canvasModalModeFor({
       pickModeActive: effectivePickModeActive,
       coordinatePointCreationActive
@@ -3258,6 +3271,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
+          {rangeBounds&&selectedRange?<svg aria-hidden="true" data-belonging-range-selection="true"
+            style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}>
+            <CanvasContainerFrame frame={{name:selectedRange.displayName,...containerScreenFrame(rangeBounds,viewportSize,canvasViewport)}}
+              identity={{kind:"range",key:selectedRange.key,containerKind:selectedRange.declaration.kind}}/>
+          </svg>:null}
           {immutableGeometryReveal && (immutableGeometryReveal.kind!=="logical-container"||immutableGeometryReveal.shapes.length) ?
             <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal.kind==="logical-container"?{kind:"cohort",shapes:immutableGeometryReveal.shapes}:immutableGeometryReveal}
               size={viewportSize} viewport={canvasViewport} theme={canvasTheme} showPointNames={showCanvasPointNames}
@@ -3521,6 +3539,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       identityOwnerCaptions,
       generatedHighlight,
       generatedHighlights,
+      selectedRange,
+      rangeBounds,
       currentSelectionGeneration,
       canSelectBelongingRange,
       staleCopyHighlight,

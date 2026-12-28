@@ -5,7 +5,7 @@ import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContex
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
 import {evaluationPayloadToResult} from "../src/geometry/evaluationPayload";
 import {createRustStdioParityClient} from "./evaluationParitySupport";
-import {createBelongingRangeSelectionIndex,type BelongingRangeSubject} from "../src/model/belongingRangeSelection";
+import {belongingRangeChoiceItems,createBelongingRangeSelectionIndex,type BelongingRangeSubject} from "../src/model/belongingRangeSelection";
 import {indexGeneratedCanvasSelection} from "../src/model/generatedCanvasSelection";
 import {projectCanvasLayerPresentation} from "../src/model/canvasLayerPresentation";
 import {selectContainerDeclarationTemplates} from "@nuinuicad/nui-language";
@@ -52,6 +52,23 @@ describe("#3316 canonical belonging-range selection",()=>{
      check({c:compiled,ev,frame,index,templates,id,names,marks});
    }
  };
+ it("distinguishes same-name overlapping group choices in both languages",async()=>{
+   const text=["nui 1","line Shared=segment(start:(0,0),end:(10,0))",
+     "namespace Left {","group Set=[::Shared]","}",
+     "namespace Right {","group Set=[::Shared]","}"].join("\n");
+   await verify(text,({index,id})=>{
+     const result=index.resolve({kind:"drawables",ordinaryIds:[id("Shared")],generated:[]});
+     if(result.status!=="ready")throw Error(result.reason);
+     expect(result.candidates.map(subject=>subject.name)).toEqual(["Set","Set"]);
+     for(const japanese of [false,true]){
+       const items=belongingRangeChoiceItems(result.candidates,japanese);
+       expect(items.map(item=>item.label)).toEqual(["Set","Set"]);
+       expect(new Set(items.map(item=>item.description)).size).toBe(2);
+       expect(items.map(item=>item.description)).toEqual([expect.stringContaining("Left::Set"),expect.stringContaining("Right::Set")]);
+       expect(items.every(item=>item.description.includes(japanese?"1 図形":"1 drawable"))).toBe(true);
+     }
+   });
+ });
  it("nearest lexical ancestry and explicit group overlaps do not invent a tree",async()=>{
    await verify(scopeSource,({index,id,names})=>{
      const select=(...ordinaryIds:string[])=>index.resolve({kind:"drawables",ordinaryIds,generated:[]});
