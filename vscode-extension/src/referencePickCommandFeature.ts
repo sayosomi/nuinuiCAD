@@ -20,6 +20,7 @@ import {
 } from "../../src/vscode/multiDocumentGraphTransport";
 import { prepareRustEvaluation, evaluatePreparedRust, type PreparedRustEvaluation, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import * as vscode from "vscode";
+import { isDeepStrictEqual } from "node:util";
 import {
   isGeneratedRevealDeclaration,
   projectDslRevealRuntimeStatementOwner,
@@ -413,7 +414,7 @@ const currentImportedModuleInstanceFor = (
 
 const graphSemanticSnapshotFor = async (
   document: vscode.TextDocument, normalizedSourceOffset?: number
-): Promise<VscodeMultiDocumentLanguageSemanticSnapshot | null> => {
+): Promise<(VscodeMultiDocumentLanguageSemanticSnapshot & {isCurrentGraph?:()=>boolean}) | null> => {
   const host = activeVscodeMultiDocumentHost();
   if (!host || typeof host.languageSemanticSnapshotFor !== "function") return null;
   const exact = await host.languageSemanticSnapshotFor(document);
@@ -811,6 +812,47 @@ export const revealInCanvasSourceTargetForEditor = async (
         (graphTarget.target.semantic.exactOccurrence || graphTarget.target.semantic.pairedArgumentValue)) {
       const semantic = graphTarget.target.semantic;
       if(semantic.exactOccurrence==="generated-part-declaration"){
+        // A no-import document has a local evaluation authority, not a saved
+        // graph runtime. Its host semantic graph can corroborate the exact part
+        // site, but cannot be used to dispatch a saved-graph navigation.
+        const diagnostics=activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document);
+        if(diagnostics?.status==="current"&&diagnostics.owner==="local"){
+          const localCompiled=state.semantic?.compiled;
+          const graph=graphSemantic.compiled.moduleRuntimeContext?.graph;
+          const rootId=graphSemantic.rootDocumentId;
+          if(localRequiresGraph||!localCompiled||local.status!=="resolved"||
+            local.value.target.kind!=="semantic"||local.value.target.semantic.kind!=="geometry-reference"||
+            local.value.target.semantic.exactOccurrence!==semantic.exactOccurrence||
+            diagnostics.documentVersion!==capturedVersion||!graphSemantic.isCurrentGraph?.()||
+            currentCompiledSemanticSnapshotFor(languageAnalysisSession,state.source)?.compiled!==localCompiled||
+            !graph?.valid||graph.nodes.size!==1||graph.edges.length!==0||graph.dependencyFingerprints.size!==0||
+            graph.rootDocumentId!==rootId||String(canonicalVscodeDocumentId(document.uri))!==rootId||
+            graphSemantic.compiled.statements.some(statement=>statement.kind==="import")||
+            graphSemantic.compiled.moduleMaterialization?.executionStatements.some(({origin})=>
+              origin?.sourceDocumentId!==undefined&&origin.sourceDocumentId!==rootId||
+              origin?.moduleDefinitionDocumentId!==undefined&&origin.moduleDefinitionDocumentId!==rootId))
+            return {status:"failed",reason:"source-mismatch"};
+          const localTarget=local.value.target,localSemantic=localTarget.semantic;
+          const localPart=localSemantic.reference.target,graphPart=semantic.reference.target;
+          if(localPart?.kind!=="sourceGeometry"||graphPart?.kind!=="sourceGeometry"||
+            graphPart.identity?.documentId!==rootId||graphPart.identity.localIdentity!==graphPart.statementId||
+            localPart.identity&&(localPart.identity.documentId!==rootId||localPart.identity.localIdentity!==localPart.statementId))
+            return {status:"failed",reason:"source-mismatch"};
+          const {identity:localIdentity,...localPartSite}=localPart;
+          const {identity:graphIdentity,...graphPartSite}=graphPart;
+          void localIdentity;void graphIdentity;
+          const localSite={...localTarget,semantic:{...localSemantic,reference:{...localSemantic.reference,target:localPartSite}}};
+          const graphSite={...graphTarget.target,semantic:{...semantic,reference:{...semantic.reference,target:graphPartSite}}};
+          if(!isDeepStrictEqual(localSite,graphSite))return {status:"failed",reason:"source-mismatch"};
+          const project=(compiled:CompiledDslDocument,target:VscodeCanvasRevealSourceTarget["target"])=>projectDslRevealRuntimeTarget({
+            compiled,target,moduleGeometryRuntime:compiled.moduleGeometryRuntime,elements:compiled.document?.elements??[]});
+          const localProjection=project(localCompiled,localTarget), graphProjection=project(graphSemantic.compiled,graphTarget.target);
+          if(localProjection.candidates.some(candidate=>candidate===null)||
+            localProjection.ownerCandidates.length||graphProjection.ownerCandidates.length||
+            !isDeepStrictEqual(localProjection.candidates,graphProjection.candidates))
+            return {status:"failed",reason:"source-mismatch"};
+          return local;
+        }
         // Cold Canvas: the same canonical current graph can prove a part before
         // its presentation opens. Dispatch retains graph/source revision and
         // runtime occurrence IDs so the Webview cannot use a different graph.
