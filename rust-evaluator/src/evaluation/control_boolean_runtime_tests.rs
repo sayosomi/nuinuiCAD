@@ -363,3 +363,41 @@ fn a_typed_condition_inside_a_for_group_template_resolves_the_same_branch_on_eve
             .contains(&row.generated_element_id));
     }
 }
+
+#[test]
+fn generated_condition_receipt_revision_distinguishes_replay_from_retained_frame() {
+    use super::control_boolean_runtime::ConditionReceipts;
+    let mut receipts = ConditionReceipts::default();
+    let empty = receipts.revision();
+    receipts.record("if@loop:0", Some("then"), json!({"value": true}));
+    assert_eq!(
+        receipts.branch_since("if@loop:0", empty),
+        Some(Some("then"))
+    );
+    let after_first = receipts.revision();
+    receipts.record("if@loop:1", Some("else"), json!({"value": false}));
+    assert_eq!(receipts.branch_since("if@loop:0", after_first), None);
+    assert_eq!(
+        receipts.branch_since("if@loop:1", after_first),
+        Some(Some("else"))
+    );
+    let replay = receipts.revision();
+    // Even an identical replay is a fresh receipt, whereas an error is a
+    // reached receipt with no branch, not an unobserved/pending condition.
+    receipts.record("if@loop:0", Some("then"), json!({"value": true}));
+    assert_eq!(
+        receipts.branch_since("if@loop:0", replay),
+        Some(Some("then"))
+    );
+    let before_error = receipts.revision();
+    receipts.record("if@loop:0", None, json!({"error": true}));
+    assert_eq!(receipts.branch_since("if@loop:0", before_error), Some(None));
+    assert_eq!(receipts.branch_since("if@loop:1", before_error), None);
+    assert_eq!(
+        receipts.into_publication(),
+        vec![
+            json!({"elementId":"if@loop:0","trace":{"error":true}}),
+            json!({"elementId":"if@loop:1","trace":{"value":false}}),
+        ]
+    );
+}

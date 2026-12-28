@@ -994,6 +994,7 @@ impl ScalarMutationResolver<'_> {
         branch_selections: &HashMap<String, String>,
         loop_bindings: &HashMap<String, usize>,
         ordinary_frame: Option<&HashSet<String>>,
+        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
         ordinary_scope: bool,
         has_inputs: bool,
         executed: &mut HashSet<usize>,
@@ -1050,8 +1051,9 @@ impl ScalarMutationResolver<'_> {
                     Visit::Enter(index) => {
                         let version = &self.program.versions[index];
                         if ordinary_frame.is_some_and(|frame| {
-                            self.module_binding_is_sparse(&version.binding_id)
-                                && !frame.contains(&format!("binding:{}", version.binding_id))
+                            module_demand.is_some_and(|demand| {
+                                demand.frame_binding_requires_demand(&version.binding_id)
+                            }) && !frame.contains(&format!("binding:{}", version.binding_id))
                         }) {
                             continue;
                         }
@@ -1138,7 +1140,6 @@ impl ScalarMutationResolver<'_> {
         ancestor_occurrence_path: &[ForGroupGeneratedOccurrenceStep],
         frame_demands: Option<&HashMap<usize, HashSet<String>>>,
         module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
-        conditions: &HashMap<ElementId, super::super::types::TypedScalarExpression>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -1146,7 +1147,7 @@ impl ScalarMutationResolver<'_> {
             &mut Self,
             &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
             ForGroupIterationContext<'_, ForGroupExecutionStatement>,
-            Option<&HashSet<String>>,
+            Option<&crate::evaluation::module_demand::OrdinaryFrameDemand>,
             &mut EvaluationState,
         ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>,
     {
@@ -1212,6 +1213,13 @@ impl ScalarMutationResolver<'_> {
         let mut executed = HashSet::new();
         let mut version_index = 0usize;
         let mut ordinary_frame = None;
+        let mut selections = HashMap::new();
+        let mut ordinary_frame_dirty = true;
+        enum DeferredFrameEvent {
+            Binding(usize),
+            Element(ForGroupExecutionStatement),
+        }
+        let mut deferred = Vec::<DeferredFrameEvent>::new();
         let mut active_iteration = None;
         let plan = ForGroupExecutionPlan {
             loop_scope_id: owner.scope_id,
@@ -1423,6 +1431,12 @@ impl ScalarMutationResolver<'_> {
                 version_index = 0;
                 executed.clear();
                 self.reset_loop_conditional_results();
+                selections.clear();
+                deferred.clear();
+                ordinary_frame_dirty = true;
+            }
+            let refresh_ordinary_frame = ordinary_frame_dirty;
+            if refresh_ordinary_frame {
                 if let (Some(demand), Some(graph), Some((_, templates))) =
                     (module_demand, dependency_graph, generated_owner)
                 {
@@ -1434,10 +1448,138 @@ impl ScalarMutationResolver<'_> {
                         branch_selections,
                         state,
                         Some(&resolver),
-                        conditions,
-                        |id| self.source_order_for_element(id),
-                        None,
+                        |id| selections.get(id).copied(),
+                        (
+                            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                            context.iteration_index,
+                        ),
                     );
+                }
+                ordinary_frame_dirty = false;
+            }
+            // Revisit only events that were deferred before the actual
+            // condition receipt released their endpoint. This is the same
+            // live frame and source-order clock, not another loop execution.
+            let mut cursor = 0;
+            while refresh_ordinary_frame && cursor < deferred.len() {
+                let endpoint = match &deferred[cursor] {
+                    DeferredFrameEvent::Binding(index) => {
+                        format!("binding:{}", self.program.versions[*index].binding_id)
+                    }
+                    DeferredFrameEvent::Element(ForGroupExecutionStatement::Element {
+                        template_element_id,
+                        ..
+                    }) => format!("element:{template_element_id}"),
+                    DeferredFrameEvent::Element(ForGroupExecutionStatement::Exit { .. }) => {
+                        unreachable!()
+                    }
+                };
+                if !ordinary_frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.endpoint_ids.contains(&endpoint))
+                {
+                    cursor += 1;
+                    continue;
+                }
+                let event = deferred.remove(cursor);
+                let order = match &event {
+                    DeferredFrameEvent::Binding(index) => {
+                        if executed.contains(index) {
+                            continue;
+                        }
+                        self.program.versions[*index].source_order
+                    }
+                    DeferredFrameEvent::Element(statement) => statement.source_order(),
+                };
+                if let (Some(demand), Some(graph)) = (module_demand, dependency_graph) {
+                    let resolver = self.for_group_binding_resolver(environment);
+                    if demand.carry_frame_receipts(
+                        (
+                            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                            context.iteration_index,
+                            Some(&endpoint),
+                        ),
+                        graph,
+                        branch_selections,
+                        &resolver,
+                        state,
+                    ) {
+                        return Ok(ForGroupExecutionRunOutcome::Stopped);
+                    }
+                    self.prepare_frame_input_dependencies(
+                        graph,
+                        branch_selections,
+                        &loop_bindings,
+                        ordinary_frame.as_ref().map(|frame| &frame.endpoint_ids),
+                        module_demand,
+                        ordinary_scope,
+                        has_inputs,
+                        &mut executed,
+                        endpoint,
+                        order,
+                        environment,
+                        state,
+                    )?;
+                }
+                match event {
+                    DeferredFrameEvent::Binding(index) => {
+                        if executed.insert(index) {
+                            self.execute_for_group_version(index, environment, state)?;
+                        }
+                    }
+                    DeferredFrameEvent::Element(statement) => {
+                        let selected = ForGroupIterationContext {
+                            statement: &statement,
+                            ..context.clone()
+                        };
+                        let trace_start = state.condition_evaluation_traces.revision();
+                        let outcome = execute_statement(
+                            self,
+                            environment,
+                            selected,
+                            ordinary_frame.as_ref(),
+                            state,
+                        )?;
+                        if outcome == ForGroupExecutionRunOutcome::Stopped {
+                            return Ok(outcome);
+                        }
+                        if let ForGroupExecutionStatement::Element {
+                            template_element_id,
+                            ..
+                        } = &statement
+                        {
+                            if let Some(branch) = self
+                                .active_frame_geometry_ids
+                                .get(template_element_id)
+                                .and_then(|id| {
+                                    state
+                                        .condition_evaluation_traces
+                                        .branch_since(id, trace_start)
+                                })
+                            {
+                                selections.insert(template_element_id.clone(), branch);
+                                if let (Some(demand), Some(graph), Some((_, templates))) =
+                                    (module_demand, dependency_graph, generated_owner)
+                                {
+                                    let resolver = self.for_group_binding_resolver(environment);
+                                    ordinary_frame = demand.ordinary_frame(
+                                        element_id,
+                                        templates,
+                                        graph,
+                                        branch_selections,
+                                        state,
+                                        Some(&resolver),
+                                        |id| selections.get(id).copied(),
+                                        (
+                                            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                                            context.iteration_index,
+                                        ),
+                                    );
+                                    cursor = 0;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             while version_index < loop_versions.len()
@@ -1446,12 +1588,18 @@ impl ScalarMutationResolver<'_> {
             {
                 let version_index_in_program = loop_versions[version_index];
                 version_index += 1;
+                if ordinary_frame.as_ref().is_some_and(|endpoints| {
+                    let binding = &self.program.versions[version_index_in_program].binding_id;
+                    module_demand
+                        .is_some_and(|demand| demand.frame_binding_requires_demand(binding))
+                        && !endpoints
+                            .endpoint_ids
+                            .contains(&format!("binding:{binding}"))
+                }) {
+                    deferred.push(DeferredFrameEvent::Binding(version_index_in_program));
+                    continue;
+                }
                 if executed.contains(&version_index_in_program)
-                    || ordinary_frame.as_ref().is_some_and(|endpoints| {
-                        let binding = &self.program.versions[version_index_in_program].binding_id;
-                        self.module_binding_is_sparse(binding)
-                            && !endpoints.contains(&format!("binding:{binding}"))
-                    })
                     || ordinary_frame.is_none()
                         && frame_demands.is_some_and(|frames| {
                             !frames
@@ -1475,7 +1623,8 @@ impl ScalarMutationResolver<'_> {
                         graph,
                         branch_selections,
                         &loop_bindings,
-                        ordinary_frame.as_ref(),
+                        ordinary_frame.as_ref().map(|frame| &frame.endpoint_ids),
+                        module_demand,
                         ordinary_scope,
                         has_inputs,
                         &mut executed,
@@ -1542,18 +1691,22 @@ impl ScalarMutationResolver<'_> {
                 context.statement,
             ) {
                 let endpoint = format!("element:{template_element_id}");
-                if ordinary_frame.is_some()
-                    || frame_demands.map_or(true, |frames| {
-                        frames
-                            .get(&context.iteration_index)
-                            .is_some_and(|endpoints| endpoints.contains(&endpoint))
-                    })
-                {
+                if ordinary_frame.as_ref().map_or_else(
+                    || {
+                        frame_demands.map_or(true, |frames| {
+                            frames
+                                .get(&context.iteration_index)
+                                .is_some_and(|endpoints| endpoints.contains(&endpoint))
+                        })
+                    },
+                    |frame| frame.endpoint_ids.contains(&endpoint),
+                ) {
                     self.prepare_frame_input_dependencies(
                         graph,
                         branch_selections,
                         &loop_bindings,
-                        ordinary_frame.as_ref(),
+                        ordinary_frame.as_ref().map(|frame| &frame.endpoint_ids),
+                        module_demand,
                         ordinary_scope,
                         has_inputs,
                         &mut executed,
@@ -1618,9 +1771,42 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
             }
+            if let ForGroupExecutionStatement::Element {
+                template_element_id,
+                ..
+            } = context.statement
+            {
+                if ordinary_frame.as_ref().is_some_and(|frame| {
+                    !frame
+                        .endpoint_ids
+                        .contains(&format!("element:{template_element_id}"))
+                }) {
+                    deferred.push(DeferredFrameEvent::Element(context.statement.clone()));
+                }
+            }
             let at_exit = matches!(context.statement, ForGroupExecutionStatement::Exit { .. });
+            let statement = context.statement;
+            let trace_start = state.condition_evaluation_traces.revision();
             let outcome =
                 execute_statement(self, environment, context, ordinary_frame.as_ref(), state);
+            if let ForGroupExecutionStatement::Element {
+                template_element_id,
+                ..
+            } = statement
+            {
+                if let Some(branch) = self
+                    .active_frame_geometry_ids
+                    .get(template_element_id)
+                    .and_then(|id| {
+                        state
+                            .condition_evaluation_traces
+                            .branch_since(id, trace_start)
+                    })
+                {
+                    selections.insert(template_element_id.clone(), branch);
+                    ordinary_frame_dirty = true;
+                }
+            }
             if at_exit {
                 if let Some(journal) = state.schedule_journal.as_mut() {
                     journal.end_iteration(matches!(

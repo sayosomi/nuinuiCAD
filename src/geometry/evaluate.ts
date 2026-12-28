@@ -350,6 +350,7 @@ export const evaluateElements = (
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   const runtimeElementsById = new Map(elementsById);
   const runtimeElements = [...evaluatedElements];
+  const generatedRuntimeIndexes = moduleDemand && new Map<ElementId,number>();
   let drawingModifierRuntime = effectiveDrawingModifierRuntimeById(
     elements,
     options.drawingModifiers
@@ -2864,10 +2865,11 @@ export const evaluateElements = (
   const pushGeneratedVisibilityState = (
     generatedElement: CadElement,
     templateElement: CadElement,
-    forGroupElement: CadElement
+    forGroupElement: CadElement,
+    firstAdmission:boolean
   ) => {
     const drawableScope=!moduleDemand?.isSparseTemplate(templateElement.id);
-    if (drawableScope&&(orderedVisibleEntries.size || orderedEnabledEntries.size)) {
+    if (firstAdmission&&drawableScope&&(orderedVisibleEntries.size || orderedEnabledEntries.size)) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
@@ -2879,6 +2881,18 @@ export const evaluateElements = (
     if (baseEffectiveEnabledIds.has(templateElement.id)) {
       effectiveEnabledIds.add(generatedElement.id);
     }
+  };
+
+  // Demand replay re-enters the live generated container, but its
+  // exact occurrence remains a single runtime metadata admission.
+  const admitGeneratedRuntimeElement = (generatedElement:CadElement,templateElement:CadElement|undefined,forGroupElement:CadElement) => {
+    const index=generatedRuntimeIndexes?.get(generatedElement.id);
+    if(index===undefined){
+      generatedRuntimeIndexes?.set(generatedElement.id,runtimeElements.length);
+      runtimeElements.push(generatedElement);
+    }else runtimeElements[index]=generatedElement;
+    runtimeElementsById.set(generatedElement.id,generatedElement);
+    if(templateElement)pushGeneratedVisibilityState(generatedElement,templateElement,forGroupElement,index===undefined);
   };
 
   const attributeGeneratedControlErrors = (start: number, element: CadElement, templateId: ElementId) => {
@@ -4255,7 +4269,10 @@ export const evaluateElements = (
           kind: "exit",
           sourceOrder: immutableForGroupPlan?.executionOwner?.exitSourceOrder ?? mutationOwner.exitSourceOrder
         });
-        let frame:ReadonlySet<string>|undefined;
+        let frame:import("./moduleDemandExecution").OrdinaryFrameDemand|undefined;
+        const frameSelections = new Map<ElementId,"then"|"else"|null>();
+        let frameDirty = true;
+        let frameOrdinal=-1;
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -4273,6 +4290,7 @@ export const evaluateElements = (
         const evaluateGeneratedDrawable = collectOrderedGenerated && localLoopCapture && observeGeneratedDrawable
           ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
         const startIteration = (iterationIndex: number) => {
+            frameSelections.clear();frameDirty = true;frameOrdinal=iterationIndex;
             activeForGroupElementIdMap=new Map([...ancestorElementIdMap,...[...ownedTemplateIds].map(templateElementId=>[templateElementId,forGroupGeneratedElementId({forGroupId:element.id,templateElementId,iterationIndex})] as const)]);
             installIterationBindings(iterationIndex);
             if (hasGeometryMembers()) {
@@ -4300,7 +4318,14 @@ export const evaluateElements = (
             actualReads?.linkLocalToCall(binding, call);
             if (failed) failedGeneratedCalls.add(call);
           },
-          ordinaryFrameDemand:evaluate=>frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate),
+          ordinaryFrameBindingRequiresDemand:moduleDemand?.frameBindingRequiresDemand,
+          ordinaryFrameDemand:evaluate=>{
+            if(frameDirty){
+              frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate,id=>frameSelections.get(id),{owner:carryRuntimeOwner,ordinal:frameOrdinal});
+              frameDirty=false;
+            }
+            return frame?.endpointIds;
+          },
           frameDemands: moduleDemand?.isSparseTemplate(sourceForGroup.id)
             ? moduleDemand.frameDemands(carryRuntimeOwner) ?? moduleDemand.nestedFrameDemands(sourceForGroup.id,
               ancestorOccurrencePath, forGroupGeneratedRows, iterationValues.length)
@@ -4522,11 +4547,10 @@ export const evaluateElements = (
           if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
-          if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
-          runtimeElementsById.set(generatedElement.id, generatedElement);
-          pushGeneratedVisibilityState(generatedElement, templateElement, element);
+          admitGeneratedRuntimeElement(generatedElement,templateElement,element);
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
             const errorStart = errors.length;
+            const previousTrace = conditionEvaluationTraces.get(generatedElement.id);
             evaluateGeneratedDrawable(
               generatedElement,
               templateElement,
@@ -4535,6 +4559,10 @@ export const evaluateElements = (
               childAncestorOccurrencePath
             );
             attributeGeneratedControlErrors(errorStart, generatedElement, templateElement.id);
+            if(templateElement.type==="conditionalGroup"&&conditionEvaluationTraces.get(generatedElement.id)!==previousTrace){
+              frameSelections.set(templateElement.id,conditionalGroupStates.get(generatedElement.id)!);
+              frameDirty=true;
+            }
             if(!nestedCarryReplayRequested)evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
           }, geometryMemberIsExplicitNone(context.iterationIndex));
           return nestedCarryReplayRequested?"stopped":"completed";
@@ -4637,21 +4665,28 @@ export const evaluateElements = (
         withIterationRecord(() => {
           installIterationBindings(iterationIndex);
           evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
-            const frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,
-              (expression,consumerSourceOrder)=>evaluateOccurrenceIndexForEvaluation(expression,consumerSourceOrder??sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)));
-            for (const generatedElement of generatedElements) {
+            const selections = new Map<ElementId,"then"|"else"|null>();
+            const projectFrame = ()=>moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,
+              (expression,consumerSourceOrder)=>evaluateOccurrenceIndexForEvaluation(expression,consumerSourceOrder??sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)),
+              id=>selections.get(id),{owner:carryRuntimeOwner,ordinal:iterationIndex});
+            let frame=projectFrame();
+            // Revisit the canonical source-ordered list only after a receipt
+            // extends demand. Already attempted ordinary/sparse elements
+            // remain retired; pending children have not run.
+            const attempted=new Set<ElementId>();
+            for (let cursor=0;cursor<generatedElements.length;cursor++) {
+              const generatedElement=generatedElements[cursor]!;
+              if(attempted.has(generatedElement.id))continue;
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
                 (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame)||computedGeometry.has(generatedElement.id)))) continue;
+              attempted.add(generatedElement.id);
               const templateElement = elementsById.get(templateElementId);
               if(moduleDemand?.nestedFrameReceipts(templateElementId,occurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
                 expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))continue;
-              if(!moduleDemand?.isSparseTemplate(templateElementId)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
-              runtimeElementsById.set(generatedElement.id, generatedElement);
-              if (templateElement) {
-                pushGeneratedVisibilityState(generatedElement, templateElement, element);
-              }
+              admitGeneratedRuntimeElement(generatedElement,templateElement,element);
               const errorStart = errors.length;
+              const previousTrace = conditionEvaluationTraces.get(generatedElement.id);
               evaluateGeneratedDrawable(
                 generatedElement,
                 templateElement,
@@ -4660,6 +4695,11 @@ export const evaluateElements = (
                 occurrencePath
               );
               attributeGeneratedControlErrors(errorStart, generatedElement, templateElementId);
+              if(templateElement?.type==="conditionalGroup"&&conditionEvaluationTraces.get(generatedElement.id)!==previousTrace){
+                selections.set(templateElementId,conditionalGroupStates.get(generatedElement.id)!);
+                frame=projectFrame();
+                if(frame)cursor=-1;
+              }
               if(nestedCarryReplayRequested)break;
               evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
             }
