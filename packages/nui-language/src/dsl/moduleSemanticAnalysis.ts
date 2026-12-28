@@ -3425,6 +3425,41 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
     })
   );
+  /** A typed immutable geometry declaration has an authoritative
+   * identity and declared interface before its initializer is analyzed.
+   * Both reference and property resolution use the same source target.
+   * When the exact backing alias has not yet been registered, retain the
+   * declaration's own immutable occurrence; never memoize an ineligible
+   * public slot just because its body analysis runs later. */
+  const geometryValueSourceForDeclaration = (
+    declaration: SourceLexicalDeclaration,
+    useStatementIndex: number,
+    pointKey?: string
+  ): Extract<ModuleGeometrySourceTarget, { kind: "geometryValue" }> | null => {
+    if (declaration.statement.kind !== "typedDeclaration") return null;
+    const declared = dslRequiredValueTypeOf(declaration.statement.valueType);
+    if (!declared || !isDslGeometryValueType(declared)) return null;
+    const value = geometryValuesByStatementIndex.get(declaration.statementIndex);
+    const declarationOwner = moduleOwnerIndexOf(statements, declaration.statementIndex);
+    const statementId = statementIdAt(stableStatementIdByIndex, declaration.statementIndex);
+    return {
+      kind: "geometryValue",
+      statementId,
+      statementIndex: declaration.statementIndex,
+      declaredInterfaceType: declared.kind,
+      ...(pointKey && value?.directRequiredRecordPathAlias &&
+        sourceModuleBodyGeometryScope(sourceNamespace, useStatementIndex)?.staticUse
+        ? { directRequiredRecordPathAlias: true }
+        : {}),
+      backingTarget: value?.backingTarget ?? null,
+      ownerModuleDefinitionStatementId: value
+        ? value.ownerModuleDefinitionStatementId
+        : declarationOwner === null ? null : statementIdAt(stableStatementIdByIndex, declarationOwner),
+      ownerModuleDefinitionStatementIndex: value ? value.ownerModuleDefinitionStatementIndex : declarationOwner,
+      ...(pointKey ? { pointKey } : {}),
+      ...(input.documentId ? { identity: qualifySemanticIdentity(input.documentId, statementId) } : {})
+    };
+  };
   const resolveGeometry = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -4691,28 +4726,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const actualInterfaceType = actualRequiredValueType && isDslGeometryValueType(actualRequiredValueType)
         ? actualRequiredValueType.kind
         : value?.declaredInterfaceType ?? expected;
-      const targetStatementId = statementIdAt(stableStatementIdByIndex, lookup.declaration.statementIndex);
-      const target: ModuleGeometrySourceTarget = {
-        kind: "geometryValue",
-        statementId: targetStatementId,
-        statementIndex: lookup.declaration.statementIndex,
-        declaredInterfaceType: actualInterfaceType,
-        ...(pointKey && value?.directRequiredRecordPathAlias &&
-          sourceModuleBodyGeometryScope(sourceNamespace, statementIndex)?.staticUse
-          ? { directRequiredRecordPathAlias: true }
-          : {}),
-        backingTarget: value?.backingTarget ?? null,
-        ownerModuleDefinitionStatementId: value
-          ? value.ownerModuleDefinitionStatementId
-          : declarationOwner === null
-            ? null
-            : statementIdAt(stableStatementIdByIndex, declarationOwner),
-        ownerModuleDefinitionStatementIndex: value
-          ? value.ownerModuleDefinitionStatementIndex
-          : declarationOwner,
-        ...(pointKey ? { pointKey } : {}),
-        ...(input.documentId ? { identity: qualifySemanticIdentity(input.documentId, targetStatementId) } : {})
-      };
+      const target = geometryValueSourceForDeclaration(lookup.declaration, statementIndex, pointKey ?? undefined);
+      if (!target) return semantic(null, "invalid", null, derivedRole);
       const expectedValueType = options.expectedValueType ?? { kind: options.expectedInterfaceType ?? (expected === "point" ? "point" : "path") } satisfies DslValueType;
       const optionalSourceRequiresResolution = isDslOptionalValueType(actualValueType) && !isDslOptionalValueType(expectedValueType);
       const compatible = pointKey
@@ -7113,18 +7128,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return { target: null, type: null, resolution: "outerCapture", diagnostic: issue("module-outer-capture", reference.span, `module body から outer geometry「${reference.elementName}」を暗黙 capture できません。`, { relatedSources: declarationRelated, presentation: { key: "diagnostic.module-outer-capture", parameters: { name: reference.elementName } } }) };
       }
       const value = geometryValuesByStatementIndex.get(lookup.declaration.statementIndex);
-      const valueTarget = value
-        ? {
-            kind: "geometryValue" as const,
-            statementId: value.statementId,
-            statementIndex: value.statementIndex,
-            declaredInterfaceType: value.declaredInterfaceType,
-            backingTarget: value.backingTarget,
-            ownerModuleDefinitionStatementId: value.ownerModuleDefinitionStatementId,
-            ownerModuleDefinitionStatementIndex: value.ownerModuleDefinitionStatementIndex,
-            ...(value.identity ? { identity: value.identity } : {})
-          }
-        : null;
+      const valueTarget = geometryValueSourceForDeclaration(lookup.declaration, statementIndex);
       const backingPropertyTarget = valueTarget
         ? geometryPropertyTargetForSourceTarget(valueTarget, resolvedProperty, resolvedPointKey)
         : null;

@@ -1559,3 +1559,140 @@ describe("#3255 public generated geometry property preserves definition-owned in
       }
     });
 });
+
+describe("#3275 early generated export binding uses declared immutable geometry", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !binary) throw Error("Missing native evaluator");
+    rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+  });
+  afterAll(() => rust?.dispose());
+
+  const scenarios = ["local", "saved"].flatMap(origin => [
+    ...["const", "drawing", "alias"].flatMap(guide =>
+      ["unused", "property", "direct", "measurement"].map(consumer => ({ origin, guide, consumer }))),
+    ...["forward", "input", "stage", "qualified"].map(guide => ({ origin, guide, consumer: "property" })),
+    {origin,guide:"poison",consumer:"unused"}, {origin,guide:"poison",consumer:"property"},
+    {origin,guide:"outOfRange",consumer:"property"}, {origin,guide:"fractional",consumer:"property"}
+  ]);
+  it.each(scenarios)("$origin / $guide / $consumer", async ({ origin, guide, consumer }) => {
+      const declaration = guide === "alias"
+        ? ["point Original=coordinate(x:I,y:0)", "const Guide:point=Original"]
+        : guide === "forward" ? ["const Guide:point=Later"]
+        : guide === "stage" ? ["line Original=segment(start:(I,0),end:(I,1))",
+          "const Guide:line=Original", "move Original(from:(0,0),to:(1,0),angleDeg:0)"]
+        : guide === "qualified" ? ["const instance Src=Other(I:I)", "const Guide:point=Src.P"]
+        : [guide === "drawing" ? "point Guide=coordinate(x:I,y:0)"
+          : guide === "poison" ? "const Guide:point=coordinate(x:I/0,y:0)"
+          : guide === "outOfRange" ? "const Guide:point=coordinate(x:I+3,y:0)"
+          : guide === "fractional" ? "const Guide:point=coordinate(x:I+0.5,y:0)"
+          : "const Guide:point=coordinate(x:I,y:0)"];
+      const index = guide === "input" ? "Guide#input#x" : guide === "stage" ? "Guide#start#x" : "Guide#x";
+      const provider = [
+        ...(guide === "qualified" ? ["module Other(I:number){", "point P=coordinate(x:I,y:0)", "export { P }", "}"] : []),
+        "export module Pattern(I:number){", ...declaration,
+        "for n in range(min:0,max:2,step:1){",
+        "line L=segment(start:(n*10,0),end:(n*10,10+n))", "}",
+        `export { Dynamic:L[${index}] }`,
+        ...(guide === "forward" ? ["const Later:point=coordinate(x:I,y:0)"] : []), "}"
+      ];
+      const source = [
+        "nui 1", ...(origin === "saved" ? ['import "./provider.nui" as defs'] : provider),
+        "const Guide:point=coordinate(x:1,y:0)",
+        ...[["A", 0], ["B", 2]].map(([name, i]) => `instance ${name}=${origin === "saved" ? "defs::" : ""}Pattern(I:${i})`),
+        ...(consumer === "unused" ? [] : consumer === "direct"
+          ? ["line First=from(source:A.Dynamic)", "line Second=from(source:B.Dynamic)"]
+          : consumer === "measurement"
+            ? ["point Use=coordinate(x:distance(A.Dynamic#start,A.Dynamic#end),y:distance(B.Dynamic#start,B.Dynamic#end))"]
+            : ["point Use=coordinate(x:A.Dynamic#length,y:B.Dynamic#length)"])
+      ].join("\n");
+      const root = { kind: "root-current" as const, sourceRevision: 1, normalizedSource: source,
+        documentId: documentIdFromHost("file:///3275/main.nui") };
+      const graph = await buildMultiDocumentImportGraph({ root, stagedAuthoredEndpoint:true, declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: { kind: "dependency-saved",
+          documentId: documentIdFromHost("file:///3275/provider.nui"),
+          savedSourceFingerprint: savedSourceFingerprintFromHost("3275-provider"),
+          normalizedSource: ["nui 1", ...provider].join("\n") } }) } });
+      const artifact = graph.nodes.get(root.documentId)!.artifact;
+      const compiled = compileDslDocument(source, { preparsed: artifact.parsed,
+        assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1,
+        stagedRootScalarReferenceRoles: true,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true})) });
+      expect(compiled.diagnostics).toEqual([]);
+      if (!compiled.document) throw Error("Missing compiled source");
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+      const elements = compiled.document.elements;
+      expect(canUseRustEvaluationForElements(elements, options)).toBe(true);
+      const wire = buildRustEvaluationInput(elements, options);
+      for (const payload of [evaluateElementsReferencePayload(elements, options), await rust.evaluateInput(wire)]) {
+        if(consumer!=="unused"&&["poison","outOfRange","fractional"].includes(guide)){
+          expect(payload.errors.length).toBeGreaterThan(0);
+          expect(payload.computedGeometry.some(row=>row.name==="Use")).toBe(false);
+          continue;
+        }
+        expect(payload.errors).toEqual([]);
+        if(consumer==="unused"){
+          expect(payload.geometryValueErrors??[]).toEqual([]);
+          const values=(payload.computedGeometryValues??[]).filter(row=>row.occurrence.instancePath.length>0);
+          // Preserve the actual protected ordinary publication: healthy
+          // immutable Guide is already materialized, but unused poison is
+          // not demanded and the export creates no drawable/copy.
+          const sourceArtifact=(origin==="saved"?graph.nodes.get(documentIdFromHost("file:///3275/provider.nui")):graph.nodes.get(root.documentId))!.artifact;
+          const guideIndex=sourceArtifact.parsed.statements.findIndex(statement=>statement.kind==="typedDeclaration"&&statement.name==="Guide");
+          const guideId=sourceArtifact.statementIdByStatementIndex.get(guideIndex);
+          const instanceIds=artifact.parsed.statements.flatMap((statement,index)=>statement.kind==="moduleInstance"&&["A","B"].includes(statement.name)?[artifact.statementIdByStatementIndex.get(index)]:[]);
+          const expectedValues=guide==="const"||guide==="alias"?[0,2].map((x,index)=>({occurrence:{sourceStatementId:guideId,instancePath:[instanceIds[index]]},value:{kind:"point",x,y:0}})):[];
+          expect(values).toEqual(expectedValues);
+          const ordinary=Array.from({length:2},()=>[...(guide==="drawing"?["Guide"]:guide==="alias"?["Original"]:[]),"[n=0] L","[n=1] L","[n=2] L"]).flat();
+          expect(payload.computedGeometry.map(row=>row.name)).toEqual(ordinary);
+          expect(payload.forGroupGeneratedRows).toHaveLength(6);
+        }
+        if (consumer === "direct") {
+          expect(payload.computedGeometry.find(row => row.name === "First")).toMatchObject(
+            { kind: "line", start: { x: 0, y: 0 }, end: { x: 0, y: 10 } });
+          expect(payload.computedGeometry.find(row => row.name === "Second")).toMatchObject(
+            { kind: "line", start: { x: 20, y: 0 }, end: { x: 20, y: 12 } });
+        } else if (consumer !== "unused") {
+          expect(payload.computedGeometry.find(row => row.name === "Use")).toMatchObject({ kind: "point", x: 10, y: 12 });
+        }
+      }
+    });
+
+  it.each(["local","saved"])("multiple definition-owned export tables preserve same local name %s",async origin=>{
+    const definitions=["module First(I:number){","const Guide:point=coordinate(x:I,y:0)","for n in range(min:0,max:2,step:1){","line L=segment(start:(0,0),end:(0,10+n))","}","export { Dynamic:L[Guide#x] }","}",
+      "module Second(I:number){","const Guide:point=coordinate(x:I+1,y:0)","for n in range(min:0,max:2,step:1){","line L=segment(start:(0,0),end:(0,20+n))","}","export { Dynamic:L[Guide#x] }","}"];
+    const source=["nui 1",...(origin==="saved"?['import "./provider.nui" as defs']:definitions),
+      `instance A=${origin==="saved"?"defs::":""}First(I:0)`,`instance B=${origin==="saved"?"defs::":""}Second(I:1)`,
+      "point Use=coordinate(x:A.Dynamic#length,y:B.Dynamic#length)"].join("\n");
+    const provider=["nui 1",...definitions.map(line=>line.startsWith("module ")?"export "+line:line)].join("\n");
+    const compiled=origin==="saved"?(await buildRecordImport(source,{"provider.nui":provider},undefined,true)).compiled:
+      compileDslDocument(source,{stagedRootScalarReferenceRoles:true});
+    expect(compiled.diagnostics).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing compiled source");
+    const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+    for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.find(row=>row.name==="Use")).toMatchObject({kind:"point",x:10,y:22});
+    }
+  });
+
+  it.each([
+    { declaration: "const Guide:number=1", index: "Guide#x" },
+    { declaration: "const Guide:point=coordinate(x:1,y:0)", index: "Missing#x" },
+    { declaration: "const Guide:point=coordinate(x:1,y:0)", index: "Guide#length" },
+    { declaration: "const Guide:point?=none", index: "Guide#x" },
+    { declaration: "", index: "Outer#x" }
+  ])("rejects invalid early export index $index / $declaration", ({ declaration, index }) => {
+    const source = [
+      "nui 1", "const Outer:point=coordinate(x:1,y:0)", "module Pattern(){",
+      declaration, "for n in range(min:0,max:2,step:1){",
+      "line L=segment(start:(n*10,0),end:(n*10,10+n))", "}",
+      `export { Dynamic:L[${index}] }`, "}", "instance A=Pattern()",
+      "line Use=from(source:A.Dynamic)"
+    ].join("\n");
+    const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+  });
+
+});
