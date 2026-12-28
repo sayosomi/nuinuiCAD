@@ -10863,35 +10863,43 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
   }
 }, 25000);
 
-it.each([false, true])("#2056 H2 generated-only instance declarations and receiving-instance captions (public Layer: %s)", async publicLayer => {
+it.each([
+  { publicLayer: false, mixed: false },
+  { publicLayer: true, mixed: false },
+  { publicLayer: true, mixed: true }
+])("#2056 H2 generated-only and mixed instance declarations and receiving-instance captions (public Layer: $publicLayer, mixed: $mixed)", async ({ publicLayer, mixed }) => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2056-h2-")));
-  const root = join(folder, "root.nui");
+  const root = join(folder, "02_Module.nui");
   const body = [
     "module Piece(N:number,I:number) {",
     "  layer Lines",
     "  for j in range(min: 0, max: 2, step: 1) {",
     "    line C in Lines = segment(start: (N + j * 20, 0), end: (N + j * 20, 25))",
     "  }",
+    ...(mixed ? [
+      "  layer Fixed",
+      "  line Ordinary in Fixed = segment(start: (N + 60, -10), end: (N + 60, 35))"
+    ] : []),
     `  export { Selected:C[I]${publicLayer ? ", layer Lines" : ""} }`,
     "}"
   ];
-  const library = ["nui 1", "export " + body[0], ...body.slice(1)].join("\n");
+  const library = ["nui 1", "export " + body[0], ...body.slice(1), ""].join("\n");
   const source = [
     "nui 1", 'import "./lib.nui" as lib', "", ...body,
     "instance Left = Piece(N:10, I:1)", "instance Right = Piece(N:100, I:2)",
     "instance External = lib::Piece(N:190, I:0)", "",
+    "// 別実体の同名 C を混同しない。参照名から Reveal。",
     "const LeftLength:number = Left.Selected#length",
     "const RightLength:number = Right.Selected#length",
     "const ExternalLength:number = External.Selected#length",
     "point ReadLeft = coordinate(x: LeftLength, y: 45)",
     "point ReadRight = coordinate(x: RightLength + 100, y: 45)",
-    "point ReadExternal = coordinate(x: ExternalLength + 190, y: 45)"
+    "point ReadExternal = coordinate(x: ExternalLength + 190, y: 45)", ""
   ].join("\n");
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const actualNative = new RustEvaluationProcess(binary, { localLabelPresentation: true });
-  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
-  const graph = createVscodeModuleMultiDocumentHost(registry, true);
+  let context: ReturnType<typeof setup> | undefined;
   const previousApi = vscodeWebviewApi();
   vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -10918,12 +10926,29 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
     mocks.actualNativeRustProcess = actualNative;
     copyTestReferenceRoles.staged = true;
-    setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
-      ctx.subscriptions.push(registry);
-      activate(ctx, focus, registry);
-    });
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await waitForRegisteredSourceDiagnostics(host, doc, source);
+    const placeSourceCaret = async (fragment: string, offset: number) => {
+      const at = doc.positionAt(source.indexOf(fragment) + offset);
+      await act(async () => {
+        mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+        editor.selection = { active: at, anchor: at, start: at, end: at };
+        editor.selections = [editor.selection];
+        emitActiveEditorChange(editor);
+        for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, selections: editor.selections });
+      });
+    };
+    for (const name of ["Left", "Right", "External"]) {
+      await placeSourceCaret("instance " + name, 9);
+      await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget"), name + " before Canvas open").toBe(true));
+    }
     panel = openPanelFor(editor);
-    const handle = messageHandlerFor(panel);
+    // The production activation subscribes both Canvas and editable-focus listeners.
+    // Dispatch to every registered listener, as VS Code's Event does.
+    const handle = async (message: VscodeToExtensionMessage) => {
+      for (const [listener] of panel!.webview.onDidReceiveMessage.mock.calls) await listener(message);
+    };
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
@@ -10962,8 +10987,15 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
       g.kind === "line" && g.start.x === x && g.start.y === 0 && g.end.y === 25 &&
       (rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row => row.generatedElementId === id))![0];
     expect([10, 30, 50, 100, 120, 140, 190, 210, 230].map(generated)).toHaveLength(9);
+    if (mixed) {
+      const generatedIds = new Set((rows.payload as EvaluationPayload).forGroupGeneratedRows?.map(row => row.generatedElementId));
+      expect([...ev.computedGeometry.entries()].filter(([id, g]) =>
+        !generatedIds.has(id) && g.kind === "line" && g.start.y === -10 && g.end.y === 35
+      ).map(([, g]) => g.kind === "line" ? g.start.x : null).sort((a, b) => a! - b!)).toEqual([70, 160, 250]);
+    }
     const probe = async (fragment: string, offset: number) => {
-      editor.selection.active = doc.positionAt(source.indexOf(fragment) + offset);
+      await placeSourceCaret(fragment, offset);
+      await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget"), fragment + " @" + offset).toBe(true));
       const start = toView.length;
       await act(async () => { commandHandlerFor("nuinuiCAD.revealInCanvas")!(); await Promise.all([...pending]); });
       const request = await vi.waitFor(() => {
@@ -10978,14 +11010,45 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
         return result;
       });
     };
+    // Independent world bounds, projected using the actual mounted viewport.
+    // The ordinary geometry deliberately extends beyond the generated roster
+    // in both axes; hidden generated lines must not enlarge the mixed frame.
+    const assertFrame = (name: "Left" | "Right" | "External", generatedVisible = true) => vi.waitFor(() => {
+      const frame = mounted!.container.querySelector("[data-module-instance-selection-frame] rect");
+      expect(frame).not.toBeNull();
+      expect(mounted!.container.querySelectorAll("[data-module-instance-selection-frame]")).toHaveLength(1);
+      expect(frame).toHaveAttribute("fill", "none");
+      expect(frame).toHaveAttribute("stroke", "var(--canvas-selection-outline)");
+      expect(frame).toHaveAttribute("stroke-dasharray", "6 4");
+      expect(frame).toHaveAttribute("vector-effect", "non-scaling-stroke");
+      const left = Number(frame!.getAttribute("x")), top = Number(frame!.getAttribute("y"));
+      const width = Number(frame!.getAttribute("width")), height = Number(frame!.getAttribute("height"));
+      const viewport = useCadUiStore.getState().canvasViewport;
+      const base = name === "Left" ? 10 : name === "Right" ? 100 : 190;
+      const p = worldToScreen({
+        x: generatedVisible ? base : base + 60, y: mixed ? 35 : 25
+      }, { width: 500, height: 400 }, viewport);
+      const q = worldToScreen({
+        x: base + (mixed ? 60 : 40), y: mixed ? -10 : 0
+      }, { width: 500, height: 400 }, viewport);
+      expect(left).toBeCloseTo(p.x - 8);
+      expect(top).toBeCloseTo(p.y - 8);
+      expect(left + width).toBeCloseTo(q.x + 8);
+      expect(top + height).toBeCloseTo(q.y + 8);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(left + width).toBeLessThanOrEqual(500);
+      expect(top + height).toBeLessThanOrEqual(400);
+      const label = mounted!.container.querySelector("[data-module-instance-selection-label]");
+      expect(label?.textContent).toBe(name);
+      expect(label?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
+    });
     await act(async () => useCadUiStore.getState().setShowCanvasGeometryNames(false));
     for (const [name, x, ordinal] of [["Left", 30, 1], ["Right", 140, 2], ["External", 190, 0]] as const) {
-      expect(await probe("instance " + name, 9)).toMatchObject({ status: "resolved", degradations: [] });
-      await vi.waitFor(() => {
-        const frame = mounted!.container.querySelector("[data-module-instance-selection-label]");
-        expect(frame?.textContent).toBe(name);
-        expect(frame?.getAttribute("data-module-instance-selection-label")).toBe(useCadUiStore.getState().selectedElementId);
-      });
+      for (const caret of [9, 10, 9 + name.length]) {
+        expect(await probe("instance " + name, caret)).toMatchObject({ status: "resolved", degradations: [] });
+        await assertFrame(name);
+      }
       expect(await probe(name + ".Selected#length", name.length + 1)).toMatchObject({ status: "resolved", degradations: [] });
       const generatedId = generated(x);
       await vi.waitFor(() => {
@@ -11018,20 +11081,36 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
       const beforeNative=normalNativeRequests();
       expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
       expect(overlayCount()).toBe("3");
-      expect(useCadUiStore.getState().selectionSubject).toEqual(priorSelection);
-      expect(useCadDocumentStore.getState().selectionPast).toBe(priorHistory);
+      if (mixed) {
+        // The ordinary child remains normally selected/framed; hidden generated
+        // children use the transient overlay, without expanding edit authority.
+        await assertFrame("Left", false);
+        const currentViewport=useCadUiStore.getState().canvasViewport;
+        for(const x of [10,30,50])for(const y of [0,25]){
+          const screen=worldToScreen({x,y},{width:500,height:400},currentViewport);
+          expect(screen.x).toBeGreaterThanOrEqual(0);expect(screen.x).toBeLessThanOrEqual(500);
+          expect(screen.y).toBeGreaterThanOrEqual(0);expect(screen.y).toBeLessThanOrEqual(400);
+        }
+      } else {
+        expect(useCadUiStore.getState().selectionSubject).toEqual(priorSelection);
+        expect(useCadDocumentStore.getState().selectionPast).toBe(priorHistory);
+      }
       expect(normalNativeRequests()).toBe(beforeNative);
-      // Exact generated ordinal receipt takes precedence over its unrelated
-      // (visible) statement owner without a new ordinary evaluation.
+      // Exact hidden generated ordinal takes precedence over its unrelated
+      // visible statement owner. Keep the current normal selection and history.
+      const beforeOrdinalSelection=useCadUiStore.getState().selectionSubject;
+      const beforeOrdinalHistory=useCadDocumentStore.getState().selectionPast;
       expect(await probe("Left.Selected#length", "Left".length+1)).toMatchObject({status:"resolved",degradations:[]});
       expect(overlayCount()).toBe("1");
-      expect(useCadUiStore.getState().selectionSubject).toEqual(priorSelection);
+      expect(useCadUiStore.getState().selectionSubject).toEqual(beforeOrdinalSelection);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(beforeOrdinalHistory);
       expect(normalNativeRequests()).toBe(beforeNative);
       await act(async()=>useCadUiStore.getState().setShowCanvasGeometryNames(true));
       expect([...mounted!.container.querySelectorAll("[data-immutable-geometry-reveal-name]")].map(el=>el.textContent))
         .toEqual([expect.stringMatching(/^Left › /)]);
       await act(async()=>useCadUiStore.getState().setShowCanvasGeometryNames(false));
       expect(await probe("instance Right", 9)).toMatchObject({ status: "resolved", degradations: [] });
+      await assertFrame("Right");
       expect(overlayCount()).toBeUndefined();
       expect(await probe("line C in Lines", 5)).toMatchObject({ status: "resolved",degradations:[] });
       expect(overlayCount()).toBe("3");
@@ -11039,6 +11118,7 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
       await vi.waitFor(() => expect(layerRows.map(row => row.checked)).toEqual([true, true, true]));
       expect(overlayCount()).toBeUndefined();
       expect(await probe("instance Left", 9)).toMatchObject({ status: "resolved", degradations: [] });
+      await assertFrame("Left");
     }
     // The shared named control is valid for private as well as public Layers.
     await act(async()=>fireEvent.click(namedLayer));
@@ -11047,7 +11127,8 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     const beforeAllHiddenNative=normalNativeRequests();
     expect(await probe("instance Right",9)).toMatchObject({status:"resolved",degradations:[]});
     expect(overlayCount()).toBe("3");
-    expect(useCadUiStore.getState().selectionSubject).toEqual(priorAllHidden);
+    if(mixed)await assertFrame("Right",false);
+    else expect(useCadUiStore.getState().selectionSubject).toEqual(priorAllHidden);
     expect(normalNativeRequests()).toBe(beforeAllHiddenNative);
     await act(async()=>fireEvent.click(namedLayer));
     await vi.waitFor(()=>expect(layerRows.map(row=>row.checked)).toEqual([true,true,true]));
@@ -11066,8 +11147,7 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     bounds.mockRestore();
     actualNative.dispose(); mocks.actualNativeRustProcess = undefined;
     await native.dispose();
-    graph.dispose();
-    registry.dispose();
+    context?.subscriptions.forEach(disposable => disposable.dispose());
     await rm(folder, { recursive: true, force: true });
   }
 }, 25000);

@@ -941,6 +941,70 @@ namespace Outer {
     }
   });
 
+  it("#2056 receiving Module declaration context uses only the current root-qualified roster", async () => {
+    const sourceText = [
+      "nui 1", 'import "./library.nui" as lib', "module Local(value: number) {",
+      "  line Edge = segment(start: (value, 0), end: (value, 20))", "}",
+      "instance Left = Local(value: 10)", "instance External = lib::Panel(value: 90)", "",
+      "point Ordinary = coordinate(x: 0, y: 0)"
+    ].join("\n");
+    const editor = createEditorForSource(sourceText, sourceText.indexOf("instance Left") + 9);
+    const textEditor = editor as unknown as vscode.TextEditor;
+    mocks.activeTextEditor = editor;
+    const session = createLanguageAnalysisSession(sourceText);
+    const library = ["nui 1","export module Panel(value: number) {","  point A = coordinate(x: value, y: 1)",
+      "  point B = coordinate(x: value, y: 2)","  point C = coordinate(x: value, y: 3)",
+      "  point D = coordinate(x: value, y: 4)","  point E = coordinate(x: value, y: 5)","}"].join("\n");
+    const snapshot = await graphSemanticSnapshotFor(editor, session, 9, undefined, library);
+    const { compiled, graph, rootDocumentId, graphRevision } = snapshot;
+    const diag = { status:"current", owner:"multi-document", documentVersion:editor.document.version, rootGeneration:1,
+      snapshot:{documentVersion:editor.document.version,rootGeneration:1,graphRevision,graph,compiled,diagnostics:[]} };
+    const readGraph = vi.fn(async () => snapshot);
+    mocks.multiDocumentHost = { languageSemanticSnapshotFor: readGraph, diagnosticsStateFor: () => diag };
+    const publication = { type:"multiDocumentGraphPublication" as const, status:"current" as const,
+      documentVersion:editor.document.version, hostDocumentUri:rootDocumentId,
+      graph:vscodeMultiDocumentGraphSnapshot(graph,graphRevision),
+      canvasRuntime:projectVscodeMultiDocumentCanvasRuntime({graph,compiled,graphRevision}) };
+    const select = (fragment: string, offset: number) => {
+      editor.selection = selectionAt(sourceText, sourceText.indexOf(fragment) + offset);
+    };
+    const availability = () => sourceTargetAvailabilityForEditorAsync(textEditor,session);
+    const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor:()=>session,ensureCanvas:()=>null });
+    try {
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, publication);
+      for (const name of ["Left", "External"]) {
+        select("instance " + name,9);
+        const index = compiled.statements.findIndex(statement => statement.kind==="moduleInstance" && statement.name===name);
+        const row = compiled.moduleMaterialization?.executionStatements.find(entry =>
+          entry.sourceStatementIndex===index && entry.origin?.kind==="moduleInstance" && entry.origin.sourceDocumentId===rootDocumentId);
+        expect(row).toBeDefined();
+        expect(compiled.statementMap?.elementIdByStatementIndex.get(index)).toBeUndefined();
+        expect((await availability()).revealInCanvas).toBe(true);
+        expect(await revealInCanvasSourceTargetForEditor(textEditor,session)).toMatchObject({
+          status:"resolved",value:{runtimeProjection:{candidates:[row!.runtimeElementId]}}
+        });
+      }
+      select("point Ordinary",6);
+      expect((await availability()).revealInCanvas).toBe(true);
+      select("\n\npoint Ordinary",1);
+      expect((await availability()).revealInCanvas).toBe(false);
+      // With a local receiving instance, an unverified foreign/stale publication
+      // must not grant its same-index instance through the imported document.
+      select("instance Left",9);
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {...publication,hostDocumentUri:"file:///tmp/foreign.nui"});
+      expect((await availability()).revealInCanvas).toBe(false);
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {...publication,documentVersion:editor.document.version+1});
+      expect((await availability()).revealInCanvas).toBe(false);
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, publication);
+      expect((await availability()).revealInCanvas).toBe(true);
+    } finally {
+      feature.dispose();
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri,{
+        type:"multiDocumentGraphPublication",status:"unavailable",documentVersion:null,graph:null
+      });
+    }
+  });
+
   it("publishes Reveal availability from the exact graph semantic snapshot for an imported caller", async () => {
     const moduleSource = [
       "nui 1",
