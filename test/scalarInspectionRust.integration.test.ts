@@ -11489,13 +11489,16 @@ it.each(["renamed","explicitSameName","alias","derived","namespace","example","g
   expect(queryDslMaterializedGeometryOperandEvaluationResult(fixture.compiled!.doc,{line:row,character:lines[row]!.indexOf(`.${member}`)+1})).toBeNull();
 });
 
-describe("#2214 S0 graph source-use proof only", () => {
+describe("#2214 S0/S2 graph source-use proof", () => {
   it.each([false,true])("retains each ordinary point operand's exact owner, not an equal-valued sibling (ordered=%s)", async ordered => {
     const lines=["nui 1",'import "./parts.nui" as lib',
       ...(ordered?["instance Part=lib::Mark()","for i in range(min:0,max:0,step:1) carry count:number=0 {","  next count=count+1","}"]:[]),
       "point P=coordinate(x:4,y:6)","point Twin=coordinate(x:4,y:6)",
       "line Use=segment(start:P,end:Twin)","namespace N {","  point P=coordinate(x:8,y:9)",
-      "  line Nested=segment(start:P,end:Twin)","}","line Qualified=segment(start:N::P,end:P)"];
+      "  line Nested=segment(start:P,end:Twin)","}","line Qualified=segment(start:N::P,end:P)",
+      "namespace Outer {","  namespace N {","    point P=coordinate(x:8,y:9)","    namespace Deep {","      point P=coordinate(x:-3,y:17)","    }","  }",
+      "  line InnerQualified=segment(start:N::P,end:N::Deep::P)","}",
+      "line DeepQualified=segment(start:Outer::N::Deep::P,end:Outer::N::P)"];
     const source=lines.join("\n"),{root,artifact,context,doc}=await compileSavedPointGraph(source);
     const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!;
     expect(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis).toBe(semantic);
@@ -11529,11 +11532,14 @@ describe("#2214 S0 graph source-use proof only", () => {
       return {row,statementIndex,sid,id};
     };
     const P=index("point P="),Twin=index("point Twin="),shadow=index("  point P=");
-    expect(new Set([P.id,Twin.id,shadow.id]).size).toBe(3);
+    const inner=index("    point P="),deep=index("      point P=");
+    expect(new Set([P.id,Twin.id,shadow.id,inner.id,deep.id]).size).toBe(5);
     const cases=[
       [index("line Use="),P,"P","start",4,6],[index("line Use="),Twin,"Twin","end",4,6],
       [index("  line Nested="),shadow,"P","start",8,9],[index("  line Nested="),Twin,"Twin","end",4,6],
-      [index("line Qualified="),shadow,"N::P","start",8,9],[index("line Qualified="),P,"P","end",4,6]
+      [index("line Qualified="),shadow,"N::P","start",8,9],[index("line Qualified="),P,"P","end",4,6],
+      [index("  line InnerQualified="),inner,"N::P","start",8,9],[index("  line InnerQualified="),deep,"N::Deep::P","end",-3,17],
+      [index("line DeepQualified="),deep,"Outer::N::Deep::P","start",-3,17],[index("line DeepQualified="),inner,"Outer::N::P","end",8,9]
     ] as const;
     for(const [consumer,owner,token,endpoint] of cases){
       const sites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey===endpoint+"Point");
@@ -11569,14 +11575,14 @@ describe("#2214 S0 graph source-use proof only", () => {
       }else{
         expect(lowered).toBeUndefined();expect(wire).toBeUndefined();
       }
-      for(const cursor of [...new Set([char-1,char,char+Math.floor(token.length/2),char+token.length,char+token.length+1])]){
+      for(const cursor of Array.from({length:token.length+3},(_,i)=>char+i-1)){
         const caret={line:consumer.row,character:cursor};
         expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
         expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toBeNull();
         expect(queryDslEvaluationResult(doc,caret)).toBeNull();
         expect(queryDslOrdinaryConstructionOperandEvaluationResult(doc,caret)).toBeNull();
         const selected=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret);
-        if(!token.includes("::")&&cursor>=char&&cursor<=char+token.length)
+        if(cursor>=char&&cursor<=char+token.length)
           expect(selected).toEqual({elementId:consumer.id,pointId:owner.id,endpoint,statementIndex:consumer.statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from+cursor-char});
         else expect(selected).toBeNull();
       }
@@ -11597,12 +11603,39 @@ describe("#2214 S0 graph source-use proof only", () => {
           const char=lines[consumer.row]!.indexOf(endpoint+":")+endpoint.length+1,from=lines.slice(0,consumer.row).join("\n").length+1+char;
           const target={elementId:consumer.id,pointId:owner.id,endpoint,statementIndex:consumer.statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from};
           expect(segmentPointOperandEvaluationResultRows(result,target)).toEqual([{field:"coordinates",value:[x,y]},{field:"x",value:x},{field:"y",value:y}]);
-          const otherId=owner.id===P.id?Twin.id:P.id;
+          const otherId=owner.id===shadow.id?inner.id:owner.id===inner.id?shadow.id:owner.id===P.id?Twin.id:P.id;
           expect(segmentPointOperandEvaluationResultRows(result,{...target,pointId:otherId})).toBeNull();
         }
       }
     }finally{await rust.dispose();}
   });
+});
+
+it.each([false,true])("#2214 S2 whole UTF-16 qualified token in graph multiline operand (ordered=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',
+    ...(ordered?["instance Part=lib::Mark()"]:[]),
+    "namespace 𐐀G {","  point 終=coordinate(x:4,y:6)","}","line Use=segment(",
+    "  start:(0,0),","  end: 𐐀G::終   , // keep 𐐀G::終 literal text",")"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  const row=lines.length-2,line=lines[row]!,token="𐐀G::終",char=line.indexOf(token);
+  const offset=lines.slice(0,row).join("\n").length+1+char;
+  const id=doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name==="終"))!;
+  const read=(character:number)=>queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character});
+  for(let i=0;i<=token.length;i++)expect(read(char+i)).toMatchObject({pointId:id,endpoint:"end",token:{from:offset,to:offset+token.length}});
+  for(const i of [3,char-1,char+token.length+1,line.lastIndexOf(token)])expect(read(i)).toBeNull();
+  const target=read(char)!;
+  const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,options)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,options))]){
+      expect(payload.errors).toEqual([]);
+      expect(segmentPointOperandEvaluationResultRows(evaluationPayloadToResult(payload),target)).toEqual([
+        {field:"coordinates",value:[4,6]},{field:"x",value:4},{field:"y",value:6}]);
+    }
+  }finally{await rust.dispose();}
 });
 
 it.each([false,true])("#2214 S0 graph prefix and immutable occurrence proof (ordered=%s)", async ordered=>{
@@ -11884,19 +11917,21 @@ it("#2214 S0 exact graph root and twin dependency point identities survive ident
   }finally{await rust.dispose();}
 });
 
-it.each([false,true])("#2214 S1 graph point operand rejects corrupt ownership and bounded evidence (ordered=%s)",async ordered=>{
+it.each([[false,false],[true,false],[false,true],[true,true]] as const)("#2214 S1/S2 graph point operand rejects corrupt ownership and bounded evidence (ordered=%s, qualified=%s)",async (ordered,qualified)=>{
+  const token=qualified?"Outer::N::Deep::P":"P";
   const lines=["nui 1",'import "./parts.nui" as lib',
     ...(ordered?["instance Part=lib::Mark()","for i in range(min:0,max:0,step:1) carry count:number=0 {","  next count=count+1","}"]:[]),
-    "point P=coordinate(x:4,y:6)","point Twin=coordinate(x:4,y:6)",
-    "line Use=segment(start:P,end:Twin)","line Later=segment(start:P,end:Twin)"];
-  const {root,doc,context}=await compileSavedPointGraph(lines.join("\n"));
+    ...(qualified?["namespace Outer {","  namespace N {","    namespace Deep {","      point P=coordinate(x:4,y:6)","    }","  }","}"]:["point P=coordinate(x:4,y:6)"]),
+    "point Twin=coordinate(x:4,y:6)",
+    `line Use=segment(start:${token},end:Twin)`,`line Later=segment(start:${token},end:Twin)`];
+  const {root,artifact,doc,context}=await compileSavedPointGraph(lines.join("\n"));
   const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!;
   const namespace=doc.sourceLexicalNamespace!,graph=doc.typedDependencyGraph!;
   const index=(name:string)=>doc.statements.findIndex(st=>st.name===name);
   const pi=index("P"),ti=index("Twin"),ci=index("Use"),li=index("Later");
   const pid=map.elementIdByStatementIndex.get(pi)!,tid=map.elementIdByStatementIndex.get(ti)!,cid=map.elementIdByStatementIndex.get(ci)!;
   const csid=map.statementIdByStatementIndex!.get(ci)!,psid=map.statementIdByStatementIndex!.get(pi)!;
-  const crow=lines.findIndex(line=>line.startsWith("line Use")),char=lines[crow]!.indexOf("start:P")+6,caret={line:crow,character:char};
+  const crow=lines.findIndex(line=>line.startsWith("line Use")),char=lines[crow]!.indexOf("start:"+token)+6,caret={line:crow,character:char};
   const query=()=>queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret);
   const selected=query();expect(selected).toMatchObject({elementId:cid,pointId:pid,endpoint:"start"});
   const reject=(candidate:typeof doc)=>expect(queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret)).toBeNull();
@@ -11943,6 +11978,49 @@ it.each([false,true])("#2214 S1 graph point operand rejects corrupt ownership an
     reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(cid,new Map(lowered).set("startPoint",{...startLowered,elementId:tid}))});
     reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(cid,new Map([...lowered].filter(([key])=>key!=="startPoint")))});
   }
+  if(qualified){
+    const scopeIndex=namespace.scopeIndex;
+    for(const name of ["Outer","N","Deep"]){
+      const ni=index(name),nsid=map.statementIdByStatementIndex!.get(ni)!;
+      const scope=scopeIndex.scopeOfStatement.get(ni)!;
+      const bucket=namespace.declarationsByScopeAndName.get(scope)!;
+      const entries=bucket.get(name)!;
+      const entry=entries[0]!;
+      expect(entry).toMatchObject({kind:"namespace",statementId:nsid,statementIndex:ni,name});
+      const changedEntries=(replacement:typeof entries)=>reject({...doc,sourceLexicalNamespace:{...namespace,
+        declarationsByScopeAndName:new Map(namespace.declarationsByScopeAndName).set(scope,new Map(bucket).set(name,replacement))}});
+      changedEntries([{...entry,name:"Wrong"}]);
+      changedEntries([{...entry,statementId:psid}]);
+      changedEntries([{...entry,nameSpan:{start:0,end:1}}]);
+      changedEntries([...entries,entry]);
+      reject({...doc,statementMap:{...map,statementIndexByStatementId:new Map(map.statementIndexByStatementId).set(nsid,pi)}});
+      const assigned=artifact.statementIdByStatementIndex as Map<number,string>;
+      assigned.set(ni,psid);
+      try{expect(query()).toBeNull();}finally{assigned.set(ni,nsid);}
+      const ns=doc.statements[ni]!;
+      const physical=ns.namePhysicalSpan;
+      try{
+        Object.assign(ns,{namePhysicalSpan:doc.statements[pi]!.namePhysicalSpan});
+        expect(query()).toBeNull();
+      }finally{Object.assign(ns,{namePhysicalSpan:physical});}
+      const child=[...scopeIndex.scopes.values()].find(cell=>cell.openingStatementIndex===ni)!;
+      expect(child.kind).toBe("namespace");
+      const info=map.statements[ni]!;
+      const close=info.closeBraceLine!;
+      const endLine=info.range.endLine;
+      try {info.range.endLine=lines.length;expect(query()).toBeNull();}
+      finally {info.range.endLine=endLine;}
+      try {info.closeBraceLine=lines.length;expect(query()).toBeNull();}
+      finally {info.closeBraceLine=close;}
+      reject({...doc,sourceLexicalNamespace:{...namespace,scopeIndex:{...scopeIndex,
+        scopes:new Map(scopeIndex.scopes).set(child.id,{...child,exitStatementIndex:ci})}}});
+      reject({...doc,sourceLexicalNamespace:{...namespace,scopeIndex:{...scopeIndex,
+        scopes:new Map(scopeIndex.scopes).set(child.id,{...child,openingStatementIndex:pi})}}});
+      reject({...doc,sourceLexicalNamespace:{...namespace,scopeIndex:{...scopeIndex,
+        scopes:new Map(scopeIndex.scopes).set(child.id,{...child,parentId:child.id})}}});
+      expect(query()).toEqual(selected);
+    }
+  }
   // The graph-specific route must not enumerate root import buckets, all
   // declarations or unrelated semantic/element maps. Proxy permits keyed reads.
   const noEnumeration=<K,V>(original:ReadonlyMap<K,V>)=>new Proxy(original,{get(target,prop){
@@ -11958,7 +12036,7 @@ it.each([false,true])("#2214 S1 graph point operand rejects corrupt ownership an
   expect(query()).toEqual(selected);
 });
 
-it("#2214 S1 admits only ordinary unqualified graph segment point references",async()=>{
+it("#2214 S1/S2 admits only ordinary relative graph segment point references",async()=>{
   const lines=["nui 1",'import "./parts.nui" as lib',"point P=coordinate(x:4,y:6)",
     "line RootRead=segment(start:P,end:(0,0))",
     "const A:point=coordinate(x:4,y:6)","line ConstRead=segment(start:A,end:(0,0))",
@@ -11966,7 +12044,7 @@ it("#2214 S1 admits only ordinary unqualified graph segment point references",as
     "line Base=segment(start:(0,0),end:(20,0))","line DerivedRead=segment(start:Base#start,end:(0,0))",
     "point OffsetRead=offset(from:P,dx:1,dy:2)",
     "namespace Details {","  point P=coordinate(x:7,y:8)","}",
-    "line QualifiedRead=segment(start:Details::P,end:(0,0))",
+    "line QualifiedRead=segment(start:Details::P,end:(0,0))","line AbsoluteRead=segment(start: ::Details::P,end:(0,0))",
     "example {","  point EP=coordinate(x:4,y:6)","  line ExampleRead=segment(start:EP,end:(0,0))","}",
     "for i in range(min:0,max:0,step:1) {","  point GP=coordinate(x:i,y:6)","  line GeneratedRead=segment(start:GP,end:(0,0))","}",
     "if (true) {","  point CP=coordinate(x:4,y:6)","  line ConditionalRead=segment(start:CP,end:(0,0))","}",
@@ -11979,9 +12057,10 @@ it("#2214 S1 admits only ordinary unqualified graph segment point references",as
     return queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character:char});
   };
   expect(select("line RootRead","P")).toBeTruthy();
+  expect(select("line QualifiedRead","Details::P")).toBeTruthy();
   for(const [prefix,token] of [
     ["line ConstRead","A"],["line MaterializedRead","Mat"],["line DerivedRead","Base#start"],["point OffsetRead","P"],
-    ["line QualifiedRead","Details::P"],["line ExampleRead","EP"],["line GeneratedRead","GP"],["line ConditionalRead","CP"],["line DefinitionRead","MP"],["line ExportRead","I.MP"]
+    ["line AbsoluteRead","::Details::P"],["line ExampleRead","EP"],["line GeneratedRead","GP"],["line ConditionalRead","CP"],["line DefinitionRead","MP"],["line ExportRead","I.MP"]
   ])expect(select(prefix!,token!),prefix).toBeNull();
   const local=fixtureFromSource("nui 1\npoint P=coordinate(x:4,y:6)\nline L=segment(start:P,end:(0,0))",true).compiled!.doc;
   expect(queryDslOrdinaryConstructionOperandEvaluationResult(local,{line:2,character:"line L=segment(start:".length})).toBeTruthy();

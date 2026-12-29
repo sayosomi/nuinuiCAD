@@ -2921,7 +2921,7 @@ type ModuleDrawableSourceDocument = Pick<CompiledDslDocument,"statementMap"|"sou
   spans: Pick<CompiledDslDocument["spans"],"sourceMap"|"logicalStatementByRangeFrom">;
 };
 
-const directModuleDrawableSourceFacts=(compiled:ModuleDrawableSourceDocument,namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
+const exactAuthoredDrawableSourceFacts=(compiled:ModuleDrawableSourceDocument,namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
     map:NonNullable<CompiledDslDocument["statementMap"]>,revision:number,spend:InspectionWorkCharge)=>{
   const exact=(index:number,id:string)=>{
     const statement=compiled.statements[index],info=map.statements[index];
@@ -2933,7 +2933,7 @@ const directModuleDrawableSourceFacts=(compiled:ModuleDrawableSourceDocument,nam
       (info.enclosing===null)===(statement.enclosing===null)&&info.openBraceLine===statement.openBraceLine;
   };
   const root=namespace.scopeIndex.rootScopeId;
-  const declaration=(scope:string,name:string,index:number,id:string,kind:"moduleInstance"|"moduleDefinition"|"geometry")=>{
+  const declaration=(scope:string,name:string,index:number,id:string,kind:"moduleInstance"|"moduleDefinition"|"geometry"|"namespace")=>{
     const cell=namespace.declarationsByScopeAndName.get(scope)?.get(name),statement=compiled.statements[index];
     if(!cell||cell.length>maxInspectionNodes||!spend(cell.length)||!statement?.nameSpan||namespace.scopeIndex.scopeOfStatement.get(index)!==scope)return false;
     const ordinary=sourceDeclarationsInNamespace(cell);
@@ -2949,7 +2949,7 @@ const directModuleDrawableSourceFacts=(compiled:ModuleDrawableSourceDocument,nam
 const proveDirectModuleDrawableExportSource=(compiled:ModuleDrawableSourceDocument,
     namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,map:NonNullable<CompiledDslDocument["statementMap"]>,
     definition:ModuleDefinitionSemantic,exportName:string,revision:number,spend:InspectionWorkCharge,kind:"point"|"line"="point")=>{
-  const {exact,declaration,root}=directModuleDrawableSourceFacts(compiled,namespace,map,revision,spend);
+  const {exact,declaration,root}=exactAuthoredDrawableSourceFacts(compiled,namespace,map,revision,spend);
   if(definition.exports.length>maxInspectionNodes||!spend(definition.exports.length))return null;
   const exports=definition.exports.filter(value=>value.name===exportName),entry=exports[0];
   if(exports.length!==1||entry?.kind!=="geometry"||entry.category!==kind||entry.interfaceType!==kind||entry.backingTarget||
@@ -3200,7 +3200,7 @@ const proveDirectLocalModuleDrawableOperand=(compiled:CompiledDslDocument,owner:
     target.pointKey!==undefined||target.stagePath!==undefined||target.instanceIdentity||target.exportedIdentity||
     !sameSpan(site.span,valueSpan)||!sameSpan(reference.span,valueSpan)||!sameSpan(target.referenceSpan,valueSpan)||
     !reference.nameSpan||!sameSpan(reference.nameSpan,target.instanceSpan))return null;
-  const {exact,declaration,root}=directModuleDrawableSourceFacts(compiled,namespace,map,revision,spend);
+  const {exact,declaration,root}=exactAuthoredDrawableSourceFacts(compiled,namespace,map,revision,spend);
   const instance=semantic.instancesByStatementId.get(target.instanceStatementId),instanceStatement=compiled.statements[target.instanceStatementIndex];
   if(!instance||instance.statementIndex!==target.instanceStatementIndex||instance.statementId!==target.instanceStatementId||instance.name!==target.instanceName||
     instanceStatement?.kind!=="moduleInstance"||instanceStatement.calculationOnly||instanceStatement.name!==target.instanceName||
@@ -3294,7 +3294,7 @@ const proveDirectGraphModuleDrawableOperand=(compiled:CompiledDslDocument,author
     target.pointKey!==undefined||target.stagePath!==undefined||target.instanceIdentity?.documentId!==rootSource.documentId||target.instanceIdentity.localIdentity!==target.instanceStatementId||
     !target.exportedIdentity||!sameSpan(reference.span,valueSpan)||!sameSpan(site.span,valueSpan)||!sameSpan(target.referenceSpan,valueSpan)||
     !reference.nameSpan||!sameSpan(reference.nameSpan,target.instanceSpan))return null;
-  const {exact,declaration,root}=directModuleDrawableSourceFacts(compiled,namespace,map,revision,spend);
+  const {exact,declaration,root}=exactAuthoredDrawableSourceFacts(compiled,namespace,map,revision,spend);
   const instance=semantic.instancesByStatementId.get(target.instanceStatementId),st=compiled.statements[target.instanceStatementIndex];
   if(!instance||instance.statementId!==target.instanceStatementId||instance.statementIndex!==target.instanceStatementIndex||instance.name!==target.instanceName||
     instance.identity?.documentId!==rootSource.documentId||instance.identity.localIdentity!==instance.statementId||
@@ -3318,7 +3318,7 @@ const proveDirectGraphModuleDrawableOperand=(compiled:CompiledDslDocument,author
   const {document,node}=saved,definition=selected.definition;
   const source:ModuleDrawableSourceDocument={...document,spans:{sourceMap:node.artifact.parsed.sourceMap,logicalStatementByRangeFrom:node.artifact.parsed.logicalStatementByRangeFrom}};
   const savedRevision=source.spans.sourceMap.sourceRevision,ns=document.sourceLexicalNamespace,savedMap=document.statementMap;
-  const savedFacts=directModuleDrawableSourceFacts(source,ns,savedMap,savedRevision,spend);
+  const savedFacts=exactAuthoredDrawableSourceFacts(source,ns,savedMap,savedRevision,spend);
   const def=source.statements[definition.statementIndex];
   if(def?.kind!=="moduleDefinition"||def.enclosing!==null||!def.exported||def.name!==definition.name||
     definition.identity?.documentId!==defIdentity.documentId||definition.identity.localIdentity!==defIdentity.localIdentity||
@@ -3975,13 +3975,16 @@ const proveOrdinaryEffectiveDrawableOperand = (
 
 const resolveOrdinaryOperandDeclaration = (
   compiled: CompiledDslDocument, namespace: NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
-  index: number, path: NonNullable<ReturnType<typeof ordinaryOperandPath>>, revision: number, spendWork: (units: number) => boolean
+  index: number, path: NonNullable<ReturnType<typeof ordinaryOperandPath>>, revision: number, spendWork: (units: number) => boolean,
+  graphAuthority?: NonNullable<ReturnType<typeof graphRootSourceAuthority>>
 ) => {
   const { scopeIndex } = namespace;
   const { lookup, segments } = resolveSourceLexicalPathSegments(namespace, index, path, { authoredRolePath: true, spendWork });
   if (lookup.kind !== "resolved" || segments.length !== path.segments.length ||
       segments.at(-1) !== lookup.declaration ||
       (path.absolute && segments[0]!.scopeId !== scopeIndex.rootScopeId)) return null;
+  const graphFacts=graphAuthority&&segments.length>1
+    ?exactAuthoredDrawableSourceFacts(compiled,namespace,graphAuthority.map,revision,spendWork):null;
   for (let part = 0; part < segments.length - 1; part++) {
     if (!spendWork(1)) return null;
     const group = segments[part]!;
@@ -3997,6 +4000,28 @@ const resolveOrdinaryOperandDeclaration = (
         scopeIndex.scopeOfStatement.get(group.statementIndex) !== group.scopeId ||
         member.statement.enclosing?.statementIndex !== group.statementIndex || member.scopeId !== childId ||
         scopeIndex.scopeOfStatement.get(member.statementIndex) !== childId) return null;
+    // Graph-qualified ordinary operands require actual authored namespace
+    // prefixes, not merely a resolved terminal or same-spelled declaration.
+    if(graphAuthority){
+      if(!graphFacts||group.kind!=="namespace"||opener.kind!=="namespace"||
+          group.name!==path.segments[part]||member.statement.enclosing?.branch!=="then"||
+          graphAuthority.artifact.statementIdByStatementIndex.get(group.statementIndex)!==group.statementId||
+          !graphFacts.exact(group.statementIndex,group.statementId)||
+          !graphFacts.declaration(group.scopeId,group.name,group.statementIndex,group.statementId,"namespace")||
+          !exactModuleSourceName(compiled,group.statementIndex,group.name,revision,spendWork)||
+          provenOrdinaryScope(compiled,group.statementIndex,revision,spendWork)!==group.scopeId)return null;
+      // The current map extent and the actual lexical closer must agree. A
+      // forged header range cannot identify a different namespace subtree.
+      const info=graphAuthority.map.statements[group.statementIndex]!;
+      const closer=compiled.statements[child.exitStatementIndex];
+      const closeCode=closer&&compiled.spans.sourceMap.lexicalLines[closer.line-1]?.code;
+      if(closer?.kind!=="blockEnd"||closer.sourceRevision!==revision||
+          closer.enclosing?.statementIndex!==group.statementIndex||closer.enclosing.branch!=="then"||
+          scopeIndex.scopeOfStatement.get(child.exitStatementIndex)!==childId||
+          closer.documentRange.startLine!==closer.line||info.closeBraceLine!==closer.line||
+          info.range.endLine!==closer.line||closeCode===undefined||!spendWork(closeCode.length+1)||
+          closeCode.trim()!=="}")return null;
+    }
   }
   return lookup.declaration.kind === "geometry" ? lookup.declaration : null;
 };
@@ -4124,7 +4149,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     }
   }
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
-  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!path || path.absolute || path.segments.length!==1 || authoredDerived)))) return null;
+  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!path || path.absolute || authoredDerived)))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
@@ -4241,7 +4266,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
       target.category !== "point" || target.geometryKind !== "point" || target.pointKey !== undefined ||
       target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
   const declaration = compiled.statements[target.statementIndex];
-  const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision, spendWork);
+  const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision, spendWork,graphAuthority??undefined);
   if (declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock ||
       lookup?.statement !== declaration || lookup.statementIndex !== target.statementIndex ||
       lookup.statementId !== target.statementId) return null;
@@ -4283,7 +4308,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
 export const queryDslOrdinaryConstructionOperandEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>
   queryDslOrdinaryConstructionOperandInContext(compiled,caret,false);
 
-/** Explicit graph opt-in: only ordinary bare segment point operands, final stage. */
+/** Explicit graph opt-in: ordinary relative segment point operands, final stage, or proven direct Module members. */
 export const queryDslGraphOrdinaryPointOperandEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>{
   const result=queryDslOrdinaryConstructionOperandInContext(compiled,caret,true);
   return result&&!("publicationKind" in result)?result:null;

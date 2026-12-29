@@ -6126,7 +6126,9 @@ it.each([
       "  next count = count + 1", "}"] : []),
     ...(operand ? ["point Ratio = coordinate(x: 25,y:10)", "point Other = coordinate(x:-9,y:12)",
       "line RootRead = segment(start: Ratio,end: Other)", "namespace Details {", "  point Ratio = coordinate(x: 7,y:8)",
-      "  line NestedRead = segment(start: Ratio,end: Other)", "}", "line Qualified = segment(start: Details::Ratio,end: Other)",
+      "  line NestedRead = segment(start: Ratio,end: Other)", "  namespace Deep {", "    point Anchor = coordinate(x:-3,y:17)", "  }",
+      "  line DeepRead = segment(start: (0,0),end: Deep::Anchor)", "}", "line Qualified = segment(start: Details::Ratio,end: Other)",
+      "line QualifiedDeep = segment(start: Details::Deep::Anchor,end: Other)", "line Absolute = segment(start: ::Details::Ratio,end: Other)",
       "point FailedSource = coordinate(x:3,y:1/0)", "line FailedRead = segment(start: FailedSource,end: Other)"] :
       member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
       "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
@@ -6200,7 +6202,10 @@ it.each([
     const cases = operand ? [
       {offset:source.indexOf("start: Ratio")+"start: ".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("end: Other")+"end: ".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
-      {offset:source.lastIndexOf("start: Ratio")+"start: Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
+      {offset:source.lastIndexOf("start: Ratio")+"start: Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("Details::Ratio"),labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("Deep::Anchor")+"Deep::Anchor".length,labels:["(-3, 17)","-3","17"],values:["(-3, 17)","-3","17"],descriptions:pointDescriptions},
+      {offset:source.indexOf("Details::Deep::Anchor")+"Details::Deep:".length,labels:["(-3, 17)","-3","17"],values:["(-3, 17)","-3","17"],descriptions:pointDescriptions}
     ] : member ? [
       { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
         values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
@@ -6236,7 +6241,8 @@ it.each([
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(value);
       }
     }
-    const rootOffset = cases[0]!.offset;
+    const rootCase=cases[operand?3:0]!;
+    const rootOffset = rootCase.offset;
     const count = requests.mock.calls.length;
     const copies = mocks.writeReferenceClipboard.mock.calls.length;
     await writeFile(dependency, library + "// stale before dispatch\n");
@@ -6253,16 +6259,16 @@ it.each([
     expect(requests).toHaveBeenCalledTimes(count + 2);
     await writeFile(dependency, library);
     const stale = await show(rootOffset);
-    expect(stale.items.map(row => row.label)).toEqual(cases[0]!.labels);
+    expect(stale.items.map(row => row.label)).toEqual(rootCase.labels);
     await writeFile(dependency, library + "// stale before accept\n");
     stale.selectedItems = stale.items.slice(0, 1);
     await stale.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     await writeFile(dependency, library);
-    expect((await show(operand ? source.indexOf("Details::Ratio") : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
+    expect((await show(operand ? source.indexOf("::Details::Ratio",source.indexOf("line Absolute")) : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
       nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
       materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
-    // #2214 admits bare ordinary segment source points. The S2 failed
+    // #2214 admits ordinary relative segment source points. The S2 failed
     // source operand now makes one canonical request and still cannot copy;
     // the construction callee remains outside the new lane.
     const failedOperandAdmitted=stage==="S2";
