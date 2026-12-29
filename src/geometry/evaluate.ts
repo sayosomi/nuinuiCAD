@@ -4456,10 +4456,20 @@ export const evaluateElements = (
       const selectedCarry=carryPhase&&immutableForGroupPlan?.carries.length===1?immutableForGroupPlan.carries[0]:undefined;
       const carryExecution=immutableForGroupPlan?.executionOwner;
       const phaseRoot=carryPhase?.kind==="seed"?selectedCarry?.initializer:carryPhase?.kind==="next"?selectedCarry?.nextExpression:selectedVersion?.initializer;
+      const seedInvocation=carryPhase?.kind==="seed"&&iterationValues.length!==1;
+      const seedCollection=seedInvocation&&requestedLoop?.collection?.valueType==="number"
+        ? options.scalarProgram?.collectionValues?.find(value=>value.valueId===requestedLoop.collection?.valueId)
+        : undefined;
+      const seedSource=seedCollection?.kind==="literal"&&
+        seedCollection.members.length===iterationValues.length&&
+        seedCollection.members.every(member=>(member.kind==="literal"||member.kind==="binding")&&member.type.kind==="number")&&
+        iterationValueOverrides?.length===iterationValues.length&&
+        iterationValueOverrides.every(value=>value.status==="ok"&&value.type.kind==="number"&&value.value.kind==="number"&&Number.isFinite(value.value.value));
       const provenCarryPhase=carryPhase&&localConst?.kind==="const-expression"&&localConst.valueType==="number"&&
         !localConst.lexical&&!localConst.targetPath.length&&
-        !moduleInstanceId&&!requestedAncestors&&!requestedLoop?.collection&&!ancestorOccurrencePath.length&&!sourceForGroup.parentGroupId&&
-        !forGroupElement.iterationSource&&iterationValues.length===1&&linearMutationEnabled&&
+        !moduleInstanceId&&!requestedAncestors&&!ancestorOccurrencePath.length&&!sourceForGroup.parentGroupId&&
+        (requestedLoop?.collection?seedInvocation&&seedSource:!forGroupElement.iterationSource)&&
+        (seedInvocation||iterationValues.length===1)&&linearMutationEnabled&&
         immutableForGroupPlan?.ownerStatementId===sourceForGroup.id&&carryExecution?.scopeId===requestedLoop.scopeId&&
         carryExecution.iterationBindingId===iterationBindingId&&carryExecution.entrySourceOrder!==undefined&&
         !immutableForGroupPlan.geometryCarries?.length&&!immutableForGroupPlan.collectionCarries?.length&&!immutableForGroupPlan.geometryCollectionCarries?.length&&
@@ -4838,6 +4848,10 @@ export const evaluateElements = (
                 onCommitted:(value:ScalarEvaluation)=>{
                   if(observedCarry!==undefined){localLoopCapture.finish("aborted");return;}
                   observedCarry=value;
+                  if(seedInvocation){
+                    if("observeSeedInvocation" in localLoopCapture)localLoopCapture.observeSeedInvocation(value);
+                    else localLoopCapture.finish("aborted");
+                  }
                 }}
             }:{}),
             ...(localLoopCapture && provenConst && selectedVersion ? {
@@ -4892,6 +4906,7 @@ export const evaluateElements = (
               }
             } : {}),
             onInspectionCommitted: (frame, context) => {
+              if(seedInvocation)return; // Completed invocation is the terminal, not an occurrence commit.
               const binder = frame.read(iterationBindingId);
               const prepared = recordFieldWitness
                 ? iterationRecordFieldOverrides?.[context.iterationIndex]?.get(recordFieldWitness.bindingId)

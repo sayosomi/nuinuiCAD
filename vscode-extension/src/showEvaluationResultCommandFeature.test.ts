@@ -6092,3 +6092,36 @@ describe("#3343 registered Source static materialized path",()=>{
     }finally{producer.mockRestore();await rust.dispose();}
   });
 });
+
+describe.each(["TS","Rust"] as const)("#1947 %s registered Source seed invocation",engine=>{
+  it.each([
+    {prefix:[],source:"range(min:4,max:8,step:2)",seed:"8+5",next:"total+7",expected:"13"},
+    {prefix:["const Items:number[]=[7,23,71]"],source:"Items",seed:"8+5",next:"total/0",expected:"13"},
+    {prefix:["const Items:number[]=[]"],source:"Items",seed:"8+5",next:"total+7",expected:"13"},
+    {prefix:["const Items:number[]=[]"],source:"Items",seed:"8/0",next:"total+7",expected:null}
+  ])("copies only actual seed: $source / $seed",async cell=>{
+    const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:null;
+    if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable native");
+    const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+    const header=1+cell.prefix.length,lines=["nui 1",...cell.prefix,`for i in ${cell.source} carry total:number=${cell.seed} {`,
+      "const Local:number=total*3",`next total=${cell.next}`,"point Mark=coordinate(x:total,y:Local)","}","point Out=coordinate(x:total,y:0)"];
+    try{
+      const {fixture,run,pickers,request}=setup(lines.join("\n"),"en",true);
+      if(rust)request.mockImplementation(input=>rust.evaluateInput(input));
+      fixture.editor.selection.active={line:header,character:lines[header]!.lastIndexOf(cell.seed.includes("/")?"/":"+")};
+      await run();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({mode:"localRange",selector:{carryPhase:{kind:"seed"}}});
+      const picker=pickers.at(-1)!;
+      if(cell.expected===null)expect(picker.items).toMatchObject([{label:"Close"}]);
+      else{
+        expect(picker.items).toEqual([{label:cell.expected,description:"= "+cell.seed,copy:cell.expected}]);
+        picker.select(0);picker.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(cell.expected);
+        await run();
+        const stale=pickers.at(-1)!;stale.select(0);fixture.doc.version+=1;stale.accept();
+      }
+      expect(mocks.clipboard).toHaveBeenCalledTimes(cell.expected===null?0:1);
+    }finally{await rust?.dispose();}
+  });
+});
