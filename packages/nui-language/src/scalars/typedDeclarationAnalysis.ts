@@ -1,3 +1,4 @@
+import type { ModuleRecordFieldSourceTarget } from "../dsl/moduleSemanticTypes";
 import {materializedLoopMemberTarget} from "../dsl/moduleMaterialization";
 import { loopMemberReferencesForAst, resolveLoopMemberSourceTarget } from "../dsl/moduleSemanticAnalysis";
 import { collectionMatchBinderPropertyMetadata } from "../dsl/moduleScalarExpression";
@@ -170,9 +171,9 @@ type RecordFieldCollectionIndexResolver = (input: {
 }) => ScalarExpressionResolvedCollectionIndex | null;
 
 type AuthoredOrdinaryMemberProof = Pick<Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
-  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & { authoredRecordGeometry?: true; authoredGeometryBinder?: true };
+  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & { authoredRecordGeometry?: true; authoredGeometryBinder?: true; recordField?: ModuleRecordFieldSourceTarget };
 
-type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[] };
+type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[]; ordinaryMembers?: ReadonlyMap<number, AuthoredOrdinaryMemberProof> };
 type StaticNameReference = NonNullable<Extract<ScalarExpressionAst, { kind: "stringLiteral" }>["staticNameReference"]>;
 
 // The root catalog still owns dependencies and lazy branch handling. Give
@@ -209,8 +210,14 @@ export const projectAuthoredInitializerAccesses = (
         const ordinaryProof = ordinaryMembers?.get(node.span.start);
         if (ordinaryProof?.span.end === node.span.end) {
           const ordinary = projectAuthoredPublicRecordCollectionField(node)?.field ?? projectAuthoredOrdinaryMember(node);
-          if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
-          if (ordinaryProof.authoredRecordGeometry || ordinaryProof.authoredGeometryBinder) return { kind: "geometryProperty", ...ordinaryProof };
+          // Semantic source receipts belong to this initializer's proof,
+          // not its syntax or the runtime expression wire.
+          const syntaxProof = { span: ordinaryProof.span, elementName: ordinaryProof.elementName,
+            elementNameSpan: ordinaryProof.elementNameSpan, property: ordinaryProof.property,
+            propertySpan: ordinaryProof.propertySpan, authoredRecordGeometry: ordinaryProof.authoredRecordGeometry,
+            ...(ordinaryProof.authoredGeometryBinder ? {authoredGeometryBinder:true as const} : {}) };
+          if (ordinary) return visit({ ...ordinary, ...syntaxProof });
+          if (ordinaryProof.authoredRecordGeometry || ordinaryProof.authoredGeometryBinder) return { kind: "geometryProperty", ...syntaxProof };
         }
         // The member/index spelling alone does not distinguish an exported
         // array from an indexed Record field; retain the exact Record proof.
@@ -1023,6 +1030,7 @@ export const analyzeTypedDeclarations = ({
           skipPropertySpanStarts: geometryPropertySpanStarts,
           additionalPropertyResolver: node => (receiver ? resolveComputedRecordSelf(receiver, node, recordAnalysis, recordPlan) : null)
             ?? additionalRecordPropertyResolver?.({ statementIndex, node }) ?? null,
+          authoredOrdinaryMemberProof: start => parsedByBindingId.get(bindingId)?.ordinaryMembers?.get(start),
           ...(receiver?{additionalOptionalMemberResolver:node=>resolveComputedRecordSelfGuarded(receiver,node,recordAnalysis,recordPlan)}:{})
         });
       }
@@ -1215,7 +1223,7 @@ export const analyzeTypedDeclarations = ({
                 return projected;
               }
             : undefined);
-        parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
+        parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast), ...(ordinary ? { ordinaryMembers: ordinary } : {}) });
       } else parsedByBindingId.set(binding.id, parsed.value);
     }
   }

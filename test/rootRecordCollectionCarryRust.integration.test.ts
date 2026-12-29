@@ -1495,4 +1495,54 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       }
     }
   }, 60_000);
+  it("#3417 preserves the ordinary receipt and all previously admitted acyclic consumer routes in both engines", async () => {
+    const required=["record Leaf(v:number)","record Box(next:Leaf)","const O:Box=Box(next:Leaf(v:7))"];
+    const optional=["record Leaf(v:number)","record Box(next:Leaf?)"];
+    const directRead="const Read:number=O.next.v";
+    const cases=[
+      {name:"direct",lines:["record Leaf(v:number)","const O:Leaf=Leaf(v:7)","const Read:number=O.v"],safe:7},
+      {name:"nested",lines:[...required,directRead],safe:7},
+      {name:"guarded present",lines:[...optional,"const O:Box=Box(next:Leaf(v:7))","const Read:number=O.next?.v??99"],safe:7},
+      {name:"guarded absent",lines:[...optional,"const O:Box=Box(next:none)","const Read:number=O.next?.v??99"],safe:99},
+      {name:"constructor argument",lines:[...required,"const C:Leaf=Leaf(v:O.next.v)","const Read:number=C.v"],safe:7},
+      {name:"Module scalar argument",lines:[...required,directRead,"module M(N:number){","point Inner=coordinate(x:N,y:8)","}","instance I=M(N:Read)"],safe:7,extra:"Inner"},
+      {name:"Module direct argument",lines:[...required,directRead,"module M(N:number){","point Inner=coordinate(x:N,y:8)","}","instance I=M(N:O.next.v)"],safe:7,extra:"Inner"},
+      {name:"geometry carry",lines:[...required,directRead,"const Seed:point=coordinate(x:1,y:2)","for i in range(min:0,max:0,step:1) carry prev:point=Seed {",
+        "next prev=coordinate(x:Read,y:8)","}","point Out=from(source:prev)"],safe:7,extra:"Out"}
+    ];
+    for(const row of cases){
+      const fixture=fixtureFromSource(["nui 1",...row.lines,"point Safe=coordinate(x:Read,y:59)"].join("\n"),true,true);
+      expect(fixture.compiled!.diagnostics,row.name).toEqual([]);
+      const options=optionsFor(fixture),wire=buildRustEvaluationInput(fixture.elements,options);
+      const ts=evaluateElementsReferencePayload(fixture.elements,options),native=await rustStdio!.evaluateInput(wire);
+      if(row.name==="geometry carry"){
+        // On protected 7e448 the reference evaluator also publishes the
+        // internal carry-next value, while native publishes authored Out/Safe.
+        // Preserve this exact pre-existing difference; compare every other
+        // payload field and do not silently drop other geometry occurrences.
+        const carries=[...fixture.compiled!.doc.bindingVersions!.immutableForGroups!.values()]
+          .flatMap(plan=>plan.geometryCarries??[]);
+        expect(carries).toHaveLength(1);
+        const internalId=`geometry-carry:${carries[0]!.bindingId}`;
+        const nextId=`geometry-carry-next:${encodeURIComponent(carries[0]!.bindingId)}:root`;
+        expect(ts.computedGeometry.filter(shape=>shape.elementId===internalId)).toEqual([
+          expect.objectContaining({kind:"point",x:7,y:8})
+        ]);
+        expect(native.computedGeometry.some(shape=>shape.elementId===internalId)).toBe(false);
+        expect(ts.computedGeometryValues?.filter(entry=>entry.occurrence.sourceStatementId===nextId)).toEqual([
+          expect.objectContaining({value:{kind:"point",x:7,y:8}})
+        ]);
+        expect(native.computedGeometryValues?.some(entry=>entry.occurrence.sourceStatementId===nextId)).toBe(false);
+        const authoredTS={...ts,computedGeometry:ts.computedGeometry.filter(shape=>shape.elementId!==internalId),
+          computedGeometryValues:ts.computedGeometryValues?.filter(entry=>entry.occurrence.sourceStatementId!==nextId)};
+        expect(normalizeParityPayload(native),row.name).toEqual(normalizeParityPayload(authoredTS));
+      }else expect(normalizeParityPayload(native),row.name).toEqual(normalizeParityPayload(ts));
+      for(const payload of [ts,native]){
+        expect(payload.errors,row.name).toEqual([]);
+        expect(payload.computedGeometry,row.name).toContainEqual(expect.objectContaining({kind:"point",name:"Safe",x:row.safe,y:59}));
+        if(row.extra)expect(payload.computedGeometry,row.name).toContainEqual(expect.objectContaining({kind:"point",name:row.extra,x:7,y:8}));
+      }
+    }
+  });
+
 });

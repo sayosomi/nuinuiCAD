@@ -32,7 +32,7 @@ import type { BindingResolution } from "./bindingResolution";
 import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredLoopMember, projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
 import { parseScalarExpression } from "./expressionParser";
 import type { ScalarExpressionResolvedReference } from "./typedExpressionAst";
-import type { ScalarExpressionType } from "./types";
+import { scalarTypesEqual, type ScalarExpressionType } from "./types";
 import { dslRequiredValueTypeOf, isDslOptionalValueType, isDslRecordValueType, scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 
 /** The ordered source witness for a nominal Record literal is shared by
@@ -254,6 +254,7 @@ export type AdditionalRecordScalarPropertyResolution = {
     bindingId: BindingId;
     name: string;
     span: DslSpan;
+    access?: RecordScalarFieldAccess;
   };
   issue?: RecordScalarPropertyIssue;
 };
@@ -429,6 +430,60 @@ const ordinaryScalarRecordReceiverBlock = (
   if (isDslOptionalValueType(type)) return "optionalValueRequired";
   return isDslRecordValueType(type) && type.identity === value.typeIdentity
     ? null : "incompatible";
+};
+
+/** Join an already-resolved local ordinary Source receipt to the existing
+ * field backing plan. The canonical nominal identities, not source spelling,
+ * select storage. The proof stays outside the typed executable expression. */
+const resolveAuthoredRecordFieldBacking = ({node, proof, analysis, plan}: {
+  node: Extract<ScalarExpressionAst, {kind: "geometryProperty"}>;
+  proof: Pick<Extract<ScalarExpressionAst, {kind: "geometryProperty"}>, "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> &
+    {recordField?: ModuleRecordFieldSourceTarget};
+  analysis: RecordSemanticAnalysis;
+  plan: RecordScalarLoweringPlan;
+}): AdditionalRecordScalarPropertyResolution => {
+  const unavailable = (): AdditionalRecordScalarPropertyResolution => ({
+    resolution: {kind:"resolvedType",bindingId:null,type:null},
+    issue: {code:"record-field-unavailable",span:node.span,
+      message:`record field「${node.elementName}.${node.property}」はこの実行コンテキストでは利用できません。`,
+      presentation:{key:"diagnostic.record-field-unavailable",parameters:{target:`${node.elementName}.${node.property}`}}}
+  });
+  const same = (a:DslSpan,b:DslSpan) => a.start===b.start && a.end===b.end;
+  const target=proof.recordField;
+  if (!target || target.record.kind!=="recordValue" || target.record.identity || !target.type ||
+      target.property || target.collectionIndex!==undefined || target.collectionFieldPath ||
+      !same(proof.span,node.span) || !same(proof.elementNameSpan,node.elementNameSpan) ||
+      !same(proof.propertySpan,node.propertySpan) || proof.elementName!==node.elementName || proof.property!==node.property) return unavailable();
+  const owner=analysis.valuesByStatementId.get(target.record.statementId);
+  if(!owner?.constructor || owner.statementIndex!==target.record.statementIndex ||
+      owner.typeIdentity!==target.record.typeIdentity || owner.name!==node.elementName || ordinaryScalarRecordReceiverBlock(owner)) return unavailable();
+  const path=target.fieldPath??[target.field];
+  if(!path.length || path.at(-1)?.recordStatementId!==target.field.recordStatementId ||
+      path.at(-1)?.fieldIndex!==target.field.fieldIndex) return unavailable();
+  let nominal=owner.typeIdentity;
+  let member:RecordFieldSemantic|undefined;
+  const names:string[]=[];
+  for(const [index,step] of path.entries()){
+    if(step.recordStatementId!==nominal)return unavailable();
+    const definition=analysis.definitionsByStatementId.get(step.recordStatementId);
+    member=definition?.fields[step.fieldIndex];
+    if(!member||member.identity.recordStatementId!==step.recordStatementId||member.identity.fieldIndex!==step.fieldIndex)return unavailable();
+    names.push(member.name);
+    if(index+1<path.length){
+      if(member.type.kind!=="record"||!member.type.identity)return unavailable();
+      nominal=member.type.identity;
+    }
+  }
+  const type=member&&scalarExpressionTypeOfDslValueType(member.type);
+  const claimed=scalarExpressionTypeOfDslValueType(target.valueType);
+  if(!member||member.name!==target.fieldName||names.join(".")!==node.property||!type||type.kind==="optional"||target.type.kind==="optional"||
+      !claimed||claimed.kind==="optional"||!scalarTypesEqual(type,target.type)||!scalarTypesEqual(type,claimed))return unavailable();
+  const bindingId=recordScalarFieldBindingIdFor(plan,owner.statementId,path);
+  if(!bindingId)return unavailable();
+  const access:RecordScalarFieldAccess={recordValueStatementId:owner.statementId,field:target.field,
+    ...(path.length>1?{fieldPath:path}:{}),fieldName:target.fieldName,bindingId,
+    span:node.span,baseSpan:node.elementNameSpan,propertySpan:node.propertySpan};
+  return {resolution:{kind:"resolvedType",bindingId,type},dependency:{bindingId,name:`${node.elementName}.${node.property}`,span:node.span,access}};
 };
 
 export const recordScalarDeclarationVersionIdFor = (
@@ -1195,7 +1250,10 @@ export const resolveRecordScalarProperties = ({
     const additional = additionalPropertyResolver?.(node) ?? null;
     if (additional) {
       referencesBySpanStart.set(node.span.start, additional.resolution);
-      if (additional.dependency) dependencies.push(additional.dependency);
+      if (additional.dependency) {
+        dependencies.push(additional.dependency);
+        if(additional.dependency.access) accesses.push(additional.dependency.access);
+      }
       if (additional.issue) issues.push(additional.issue);
       return;
     }
@@ -1721,7 +1779,7 @@ export const prepareRecordScalarExpression = ({
   collectionIndexResolutionSpanStarts,
   skipPropertySpanStarts,
   additionalPropertyResolver,
-  additionalOptionalMemberResolver
+  additionalOptionalMemberResolver, authoredOrdinaryMemberProof
 }: {
   ast: ScalarExpressionAst;
   statementIndex: number;
@@ -1732,6 +1790,7 @@ export const prepareRecordScalarExpression = ({
   collectionIndexResolutionSpanStarts?: ReadonlySet<number>;
   skipPropertySpanStarts?: ReadonlySet<number>;
   additionalPropertyResolver?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => AdditionalRecordScalarPropertyResolution | null;
+  authoredOrdinaryMemberProof?: (spanStart:number) => Parameters<typeof resolveAuthoredRecordFieldBacking>[0]["proof"] | undefined;
   additionalOptionalMemberResolver?: (node:Extract<ScalarExpressionAst,{kind:"optionalMember"}>)=>{property:Extract<ScalarExpressionAst,{kind:"geometryProperty"}>;resolution:AdditionalRecordScalarPropertyResolution}|null;
 }): PreparedRecordScalarExpression => {
   type PropertyNode = Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
@@ -1740,6 +1799,11 @@ export const prepareRecordScalarExpression = ({
   // than treating it as a second occurrence (even if neighboring reads
   // resolve to the same binding). Rewrite-only nodes retain their own edge.
   const scannedAdditionalProperties = new WeakMap<PropertyNode, AdditionalRecordScalarPropertyResolution>();
+  const resolveOwnedProperty = (node:PropertyNode) => {
+    const proof=authoredOrdinaryMemberProof?.(node.span.start);
+    return proof?.recordField ? resolveAuthoredRecordFieldBacking({node,proof,analysis,plan})
+      : additionalPropertyResolver?.(node) ?? null;
+  };
   const propertyResolution = resolveRecordScalarProperties({
     ast,
     statementIndex,
@@ -1747,8 +1811,8 @@ export const prepareRecordScalarExpression = ({
     sourceNamespace,
     plan,
     ...(skipPropertySpanStarts ? { skipPropertySpanStarts } : {}),
-    additionalPropertyResolver: additionalPropertyResolver ? node => {
-      const resolved = additionalPropertyResolver(node);
+    additionalPropertyResolver: additionalPropertyResolver || authoredOrdinaryMemberProof ? node => {
+      const resolved = resolveOwnedProperty(node);
       if (resolved) scannedAdditionalProperties.set(node, resolved);
       return resolved;
     } : undefined
@@ -1759,7 +1823,7 @@ export const prepareRecordScalarExpression = ({
     if (scanned) return scanned;
     const existing = additionalPropertiesBySpanStart.get(node.span.start);
     if (existing) return existing;
-    const resolved = additionalPropertyResolver?.(node) ?? null;
+    const resolved = resolveOwnedProperty(node);
     if (resolved) additionalPropertiesBySpanStart.set(node.span.start, resolved);
     return resolved;
   };
