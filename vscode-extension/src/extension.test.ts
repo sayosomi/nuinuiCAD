@@ -5919,7 +5919,7 @@ describe("VS Code production document lifecycle", () => {
         try {
           // Keep both native-shortcut models on the real checkbox/Host seam. The
           // associated label's trusted forwarding is covered in Chromium by
-          // CanvasLayerPanel.test.tsx; jsdom forwards an untrusted click instead.
+          // CanvasLayerPanelChromium.test.ts; jsdom forwards an untrusted click instead.
           for (const platform of ["mac", "key"] as const) {
             await select(subjects[0]!.id);
             expect(checkbox.checked).toBe(true);
