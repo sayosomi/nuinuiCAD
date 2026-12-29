@@ -103,7 +103,8 @@ describe("sewing operand pick", () => {
     ["texture Paint(target: Front, source: <?>, layers: [Ink])", "source", ["Art"]],
     ["texture Paint(target: Front, source: Art, layers: [all <?>])", "layers", ["Ink"]],
     ["texture Paint(target: Front, source: Art, layers: [Ink], order: [<?>])", "order", ["Helpers::Stroke"]],
-    ["sew Side(a: [Front.lower], b: [Back.lower], ease: <?>)", "ease", ["@none", "@stretchShorter"]],
+    ["sew Side(a: [Front.lower], b: [Back.lower], ease: <?>)", "ease", ["@none", "@stretchShorter", "@aIntoB", "@bIntoA"]],
+    ["insert Tab(root: Front.lower, into: Join, rangeMm: [0, 5], ease: <?>)", "ease", ["@none", "@stretchShorter"]],
   ] as const)("offers only field-compatible names in %s", (extra, key, expected) => {
     const text = program.replace("EXTRA", extra);
     const { compiled, query } = input(text);
