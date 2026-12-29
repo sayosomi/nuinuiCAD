@@ -344,7 +344,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       ] as const;
     })
   );
-  resolveInsertRoots(shapedRoots, rings, resolved);
+  resolveInsertRoots(shapedRoots, rings, resolved, intervals);
   const free = plan.free.map((m) => ({ piece: id(m.piece.name), section: memberId(m) }));
   const site = (m: Member) => ({ piece: id(m.piece.name), xyMm: mark(m).point });
   const attachments = Object.fromEntries(

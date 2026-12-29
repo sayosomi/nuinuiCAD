@@ -3,6 +3,10 @@ import type { Assembly, Piece } from "./sewingSource";
 
 type Seam = Assembly["seams"][number];
 type Chain = { paths: Path[]; reverse: boolean; length: number };
+type Station = Path | { distanceMm: number };
+// The 0.1 importer coalesces partition cuts at this distance. This is
+// much smaller than the tolerance for snapping a centred insert to a mark.
+const partitionToleranceMm = 1e-8;
 export type InsertRoot = {
   path: Path;
   host: Seam;
@@ -19,7 +23,8 @@ export type InsertRoot = {
 export function resolveInsertRoots(
   roots: Map<Piece, InsertRoot[]>,
   rings: Map<Piece, Path[]>,
-  seams: Map<Seam, { a: Chain; b: Chain }>
+  seams: Map<Seam, { a: Chain; b: Chain }>,
+  intervals: Map<Seam, XY[]>
 ) {
   if (!roots.size) return;
   const next = new Map<Path, Path>();
@@ -46,12 +51,21 @@ export function resolveInsertRoots(
     }
   }
 
-  function anchor(host: Seam, distance: number) {
+  // Group the a-side endpoints in distance order, independent of insert
+  // declaration order. Preserve the original ranges for validation and JSON.
+  const anchors = new Map<Seam, Map<number, Station>>();
+  for (const [host, ranges] of intervals) {
     const { a } = seams.get(host)!;
-    if (distance === 0) return endpoint(a, false);
-    if (distance === a.length) return endpoint(a, true);
-    // Interior stations refer to the authored a-side distance on this seam.
-    return host.name + "@" + distance;
+    const cuts = [0, a.length, ...ranges.flat()].sort((x, y) => x - y);
+    const stations = new Map<number, Station>();
+    for (let i = 0; i < cuts.length;) {
+      const first = i++;
+      while (i < cuts.length && cuts[i] - cuts[i - 1] <= partitionToleranceMm) i++;
+      const station = first === 0 ? endpoint(a, false)
+        : i === cuts.length ? endpoint(a, true) : { distanceMm: cuts[first] };
+      for (let j = first; j < i; j++) stations.set(cuts[j], station);
+    }
+    anchors.set(host, stations);
   }
   for (const group of roots.values()) {
     const forward = new Map<Path, InsertRoot>();
@@ -78,9 +92,9 @@ export function resolveInsertRoots(
 
     // A shared station fixes the direction independently of how the
     // pattern was laid out. Keep the existing direction rule for one root.
-    const stations = ordered.map(r => r.range.map(d => anchor(r.host, d)));
-    const used = new Set<Path | string>();
-    let previous: Path | string | undefined;
+    const stations = ordered.map(r => r.range.map(d => anchors.get(r.host)!.get(d)!));
+    const used = new Set<Station>();
+    let previous: Station | undefined;
     for (const [i, r] of ordered.entries()) {
       const [lo, hi] = stations[i];
       let reverse = r.output.reverse;

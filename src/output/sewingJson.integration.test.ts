@@ -452,6 +452,12 @@ it("checks both ends of each root after closing a dart on a single host seam", a
   const backwards = await plan(joined.replace("[0,10]", "[30,40]"));
   expect(backwards.inserts.Pin.root.reverse).toBe(true);
   expect(backwards.inserts.Next.root.reverse).toBe(true);
+  // The receiver collapses partition cuts within 1e-8 mm. It still
+  // checks the authored ranges for overlap before partitioning.
+  const near = await plan(joined.replace("[10,30]", "[10.000000005,30]"));
+  expect(near.inserts.Next).toMatchObject({ rangeMm: [10.000000005, 30] });
+  await expect(plan(joined.replace("[10,30]", "[10.00000002,30]"))).rejects.toThrow(/Next.*つなぎ目/);
+  await expect(plan(joined.replace("[10,30]", "[9.999999995,30]"))).rejects.toThrow(/Next.*重なり/);
   // Covering both the diameter and the semicircle would close the host run.
   const closed = joined.replace("[0,10]", "[0,40]").replace("Bottom,rangeMm:[10,30]", "RimSeam,rangeMm:[0,62.83185307179586]");
   await expect(plan(closed)).rejects.toThrow(/Next.*閉じる/);
@@ -472,6 +478,35 @@ it("rejects malformed folds, a closed root and positive inset only on shaped ins
 });
 
 const hair = readFileSync("examples/sewing-back-hair.nui", "utf8");
+
+it("identifies the same crown after projection or round-off at a seam endpoint", async () => {
+  // Translating the circle changes the last bit of the measured radius.
+  const decimal = hair.replace("Radius: number = 30", "Radius: number = 30.1");
+  const translated = await plan(decimal);
+  expect(translated.inserts).toEqual((await plan(decimal.replace("-3.5 * Radius", "0"))).inserts);
+  expect(translated.inserts.RightRoot).toMatchObject({ rangeMm: [0, 30.1 * Math.PI / 2] });
+
+  // One continuous head seam. A mark at 45 degrees places the first
+  // root's end at 90 degrees, the same station as the explicit second root.
+  const centred = hair.replace("panel Head(outline:", `const Both: number = 2 * Root
+point Notch = coordinate(x: -3.5 * Radius + Radius / sqrt(2), y: Radius / sqrt(2))
+panel Head(marks: [mid: Notch], outline:`)
+    .replace("sew Right(a: [Face.right], b: [Back.right])", "sew Right(a: [Face.right, Face.left], b: [Back.right, Back.left])")
+    .replace("sew Left(a: [Face.left], b: [Back.left])", "")
+    .replace("into: Right, rangeMm: [0, Root]", "into: Right, center: Face.mid, width: Root")
+    .replace("into: Left, rangeMm: [0, Root]", "into: Right, rangeMm: [Root, Both]");
+  const { inserts } = await plan(centred);
+  expect(inserts.RightRoot).toMatchObject({ center: "mid", root: { reverse: false } });
+  expect(inserts.LeftRoot).toMatchObject({ rangeMm: [15 * Math.PI, 30 * Math.PI], root: { reverse: false } });
+});
+
+it("rejects a loop even when the last root stops a rounding error short of the first temple", async () => {
+  const loop = hair.replace("Hair.t1, ", "").replace("  sew CenterHair", `  free [Hair.R.t1]
+  insert Return(root: Hair.L.t1, into: Jaw, rangeMm: [0, 94.24777960769377])
+  sew CenterHair`);
+  await expect(plan(loop)).rejects.toThrow(/Return.*閉じる/);
+  expect((await plan(loop.replace("94.24777960769377", "90"))).inserts.Return).toMatchObject({ rangeMm: [0, 90] });
+});
 
 it("sews one symmetric cut from temple to crown to temple without pressurizing its free tips", async () => {
   const result = await plan(hair, true);
