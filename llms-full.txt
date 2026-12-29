@@ -3756,8 +3756,8 @@ write `reverse(Back.top)` in a section list.
 An assembly needs at least one seam declared with `sew`.
 The main chamber includes the front piece. Seams must connect all the
 pieces in a chamber, directly or through other pieces. A dart closes a
-fold in one piece and cannot connect it to another. Only pieces in the
-main chamber can have darts.
+fold in one piece and cannot connect it to another. You can use darts on
+main chamber pieces and on single-layer inserts.
 
 Each prefilled bag uses two cuts with identical outlines,
 grain, corresponding sections, travel directions and match stations.
@@ -3780,6 +3780,35 @@ endpoint on its first piece and a point strictly inside a main chamber
 piece. Use `join: @surfacePoint` and `side: @outside`.
 The angle and bend length control its direction at the
 attachment. All chambers require a positive `pressurePa`.
+
+### Shaping a single-layer insert
+
+Open the [back hair example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-back-hair.nui).
+Change `Radius` to scale the head and the roots together, or change
+`Length` to adjust the tips. Export the saved file directly to a sewing
+JSON file. Use a Blender importer that supports shaped single-layer
+inserts. Importer 0.3.0 cannot read this example.
+
+Declare `piece Hair(panel: HairCut)` outside `bothSides` so the symmetric
+panel makes one cut. Inside the block, `dart Fold(left: Hair.inner,
+right: Hair.outer)` closes one dart on each side and `free` leaves the
+tips loose. Outside it, `sew CenterHair(a: [Hair.R.back], b: [Hair.L.back])`
+joins the two edges at the centre back. The edges must traverse the outline
+in opposite directions. Keep the hair out of all chambers.
+
+Each `insert` takes one straight root. In the example, `RightRoot` runs
+from the right temple to the crown. `LeftRoot` continues from the crown
+to the left temple. After sewing, those ends must meet on both the hair
+and the head. If they miss, check the distances on side a of each seam
+and the direction of each root. Shared stations determine the direction
+of each root in a chain. An explicit `reverse` must agree with them.
+
+An insert shaped by a dart or a seam on the same cut needs at least one
+free section and zero `insetMm`. All its roots must form one open chain
+without gaps, branches or loops. A plain single-layer insert still takes
+one root and can use a positive inset.
+
+### Sewing textures
 
 For example, `texture Art(target: Face, source: Drawing, layers: [all color])`
 takes visible paths and fills on layers named color in the specified

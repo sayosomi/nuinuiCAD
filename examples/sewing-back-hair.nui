@@ -1,0 +1,73 @@
+nui 1
+
+// 後ろ髪を一枚の布で作る例。数値は mm、出来上がり線のみ。左半分を描いて左右を1枚で裁つ。
+// Radius で頭と髪を一緒に拡大縮小し、Length で毛先の長さを調整する。
+const Radius: number = 30
+const Root: number = Radius * pi / 2
+const Width: number = 0.90 * Root
+const Length: number = Width * 0.69
+const TopX: number = Root * 0.46
+const TipX: number = Root * 0.57
+const TipY: number = Root * 0.42
+const JoinY: number = TipY + sqrt((Root - TipY)^2 + (TipX - TopX)^2 - TipX^2)
+
+fabric Plush(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+
+// 左右のこめかみから頭頂までの縫い目と、顎側の縫い目
+point Center = coordinate(x: -3.5 * Radius, y: 0)
+arc UpperRight = arc(center: Center, radius: Radius, start: 0, end: 90)
+arc UpperLeft = arc(center: Center, radius: Radius, start: 90, end: 180)
+arc Lower = arc(center: Center, radius: Radius, start: 180, end: 360)
+panel Head(outline: [right: UpperRight, left: UpperLeft, jaw: Lower])
+
+// ダーツ先端、後ろ中心、挟み込み線
+// ダーツの内側の脚と外側の脚が等しい位置に Join を置く。
+point Join = coordinate(x: 0, y: JoinY)
+point Apex = coordinate(x: -TipX, y: TipY)
+point Hem = coordinate(x: 0, y: -Length)
+line Inner = segment(start: Join, end: Apex)
+line Outer = segment(start: Apex, end: (-TopX, Root))
+line Spine = segment(start: Outer#end, end: (-Width, Root))
+line Base = segment(start: Spine#end, end: (-Width, 0))
+
+// 毛先。各折れ点を独立した区間にして、細い毛束も分割時に残す。
+line T1 = segment(start: Base#end, end: (-0.96 * Width, -0.35 * Length))
+line T2 = segment(start: T1#end, end: (-1.04 * Width, -0.75 * Length))
+line T3 = segment(start: T2#end, end: (-0.84 * Width, -0.59 * Length))
+line T4 = segment(start: T3#end, end: (-0.69 * Width, -0.25 * Length))
+line T5 = segment(start: T4#end, end: (-0.64 * Width, -0.72 * Length))
+line T6 = segment(start: T5#end, end: (-0.36 * Width, -0.97 * Length))
+line T7 = segment(start: T6#end, end: (-0.33 * Width, -0.62 * Length))
+line T8 = segment(start: T7#end, end: (-0.24 * Width, -0.91 * Length))
+line T9 = segment(start: T8#end, end: Hem)
+panel HairCut(
+  symmetry: [Join, Hem],
+  outline: [inner: Inner, outer: Outer, back: Spine, base: Base,
+    t1: T1, t2: T2, t3: T3, t4: T4, t5: T5, t6: T6, t7: T7, t8: T8, t9: T9],
+)
+
+assembly BackHair(fabric: Plush, front: Face) {
+  piece Face(panel: Head)
+  piece Back(panel: Head)
+  piece Hair(panel: HairCut)
+  color Skin(targets: [Face, Back], linearRGB: (0.98, 0.85, 0.75))
+  color Gold(targets: [Hair], linearRGB: (0.96, 0.55, 0.16))
+  sew Right(a: [Face.right], b: [Back.right])
+  sew Left(a: [Face.left], b: [Back.left])
+  sew Jaw(a: [Face.jaw], b: [Back.jaw])
+  chamber Body(parts: [Face, Back], pressurePa: 180)
+
+  // 左右のダーツを閉じ、後ろ中心を縫い合わせる。毛先は自由端。
+  bothSides {
+    dart Fold(left: Hair.inner, right: Hair.outer)
+    free [Hair.t1, Hair.t2, Hair.t3, Hair.t4, Hair.t5, Hair.t6, Hair.t7, Hair.t8, Hair.t9]
+  }
+  sew CenterHair(a: [Hair.R.back], b: [Hair.L.back])
+
+  // 右はこめかみから頭頂まで、左は頭頂からこめかみまで。
+  insert RightRoot(root: Hair.R.base, into: Right, rangeMm: [0, Root])
+  insert LeftRoot(root: Hair.L.base, into: Left, rangeMm: [0, Root])
+}
