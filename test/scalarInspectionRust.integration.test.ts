@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphImmutableGeometryEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -18,7 +18,7 @@ import { runtimeDrawableAtStage } from "../src/geometry/runtimeDrawablePublicati
 import { runtimeGeometryStagePublication } from "../src/geometry/runtimeGeometryStagePublication";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, immutableLinearEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 import "./moduleLoopMaterializationCensusCases";
 
@@ -12830,6 +12830,234 @@ describe("#2213 S0 graph immutable computed occurrences",()=>{
       }
     }finally{await rust.dispose();}
   });
+});
+
+it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:false,ordered:true},{consumer:true,ordered:true}])("#2213 S3 direct literal immutable nonpoint declaration proof (consumer=$consumer ordered=$ordered)",async({consumer,ordered})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Seg:line=segment(start:(-3,2),end:(5,2))","const Twin:line=segment(start:(-3,2),end:(5,2))",
+    "const Trace:path=polyline(points:[(-3,2),(2,2),(2,8)])","const TwinPath:path=polyline(points:[(-3,2),(2,2),(2,8)],closed:false)",
+    "namespace N {","  const Seg:line=segment(start:(6,7),end:(6,11))","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)])","}",
+    ...(consumer?["line Read=from(source:Seg)","path ReadPath=from(source:Trace)","line Shadow=from(source:N::Seg)","path ShadowPath=from(source:N::Trace)"]:[])];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const semantic=context.analysisFor(root.documentId)!,map=doc.statementMap!,program=doc.geometryValueProgram!,ns=doc.sourceLexicalNamespace!;
+  expect(doc.moduleSemanticAnalysis).toBe(semantic);
+  expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+  const expected=[
+    ["const Seg:","line","segment",8,[-3,2],[5,2],0,180],
+    ["const Twin:","line","segment",8,[-3,2],[5,2],0,180],
+    ["const Trace:","path","polyline",11,[-3,2],[2,8],0,270],
+    ["const TwinPath:","path","polyline",11,[-3,2],[2,8],0,270],
+    ["  const Seg:","line","segment",4,[6,7],[6,11],90,270],
+    ["  const Trace:","path","polyline",8,[1,2],[6,5],90,180]
+  ] as const;
+  const rows=expected.map(([prefix,type,construction,length,start,end,startAngle,endAngle])=>{
+    const row=lines.findIndex(line=>line.startsWith(prefix)),i=doc.statements.findIndex(st=>st.line===row+1);
+    const st=doc.statements[i]!,logical=doc.spans.logicalStatementByRangeFrom.get(st.documentRange.from)!;
+    if(st.kind!=="typedDeclaration"||!st.nameSpan)throw Error("missing actual typed declaration");
+    const sid=artifact.statementIdByStatementIndex.get(i)!,owner=semantic.geometryValuesByStatementId.get(sid)!;
+    expect(semantic.geometryValuesByStatementIndex.get(i)).toBe(owner);
+    expect(owner).toMatchObject({statementIndex:i,statementId:sid,name:st.name,declaredValueType:{kind:type},
+      declaredInterfaceType:type,ownerModuleDefinitionStatementId:null,ownerModuleDefinitionStatementIndex:null,
+      backingTarget:null,initializer:null,construction:{kind:construction,span:st.payloadSpans.initializer},
+      identity:{documentId:root.documentId,localIdentity:sid}});
+    const geometry=owner.construction;
+    if(geometry?.kind!=="segment"&&geometry?.kind!=="polyline")throw Error("missing selected canonical nonpoint construction");
+    const points=geometry.kind==="segment"?[geometry.start,geometry.end]:geometry.points;
+    expect(points).toHaveLength(type==="line"?2:3);
+    if(geometry.kind==="polyline"){
+      expect(geometry.collection).toBeNull();
+      if(geometry.closed)expect(geometry.closed.ast).toMatchObject({kind:"booleanLiteral",value:false});
+    }
+    for(const point of points){
+      expect(point).toMatchObject({expectedGeometryKind:"point",role:"coordinatePoint",resolution:"resolved",target:null});
+      expect(logical.logicalText.slice(point.span.start,point.span.end)).toBe(point.source);
+      expect(point.coordinate).not.toBeNull();
+      for(const scalar of [point.coordinate!.x,point.coordinate!.y]){
+        expect(scalar?.references).toEqual([]);expect(scalar?.geometryProperties).toEqual([]);expect(scalar?.geometryBuiltinArguments).toEqual([]);
+      }
+    }
+    expect(st.bindingKind).toBe("const");expect(st.exported).toBe(false);
+    expect(st.valueType?.kind).toBe(type);expect(st.sourceRevision).toBe(root.sourceRevision);
+    expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.statementIndexByStatementId!.get(sid)).toBe(i);
+    expect(map.statementRangeById.get(sid)).toBe(map.statements[i]);expect(map.elementIdByStatementIndex.has(i)).toBe(false);
+    expect(doc.moduleMaterialization!.elementIdBySourceStatementIndex.has(i)).toBe(false);
+    const scope=ns.scopeIndex.scopeOfStatement.get(i)!;
+    expect(ns.scopeIndex.scopes.get(scope)?.kind).toBe(prefix.startsWith(" ")?"namespace":"root");
+    const declarations=ns.declarationsByScopeAndName.get(scope)?.get(st.name);
+    expect(declarations).toHaveLength(1);expect(declarations![0]).toMatchObject({kind:"typedDeclaration",statementIndex:i,statementId:sid,name:st.name,scopeId:scope,nameSpan:st.nameSpan});
+    expect(declarations![0]!.statement).toBe(st);
+    const char=lines[row]!.indexOf(st.name),from=lines.slice(0,row).join("\n").length+1+char;
+    const init=st.payloadSpans.initializer!,initPhysical=physicalSpanForLogicalRange(doc.spans.sourceMap,logical,init);
+    expect(initPhysical?.segments).toEqual(st.payloadPhysicalSpans?.initializer?.segments);
+    expect(initPhysical?.sourceRevision).toBe(root.sourceRevision);
+    expect(initPhysical?.segments.map(span=>root.normalizedSource.slice(span.from,span.to)).join("")).toBe(st.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,st.nameSpan)?.segments).toEqual([{from,to:from+st.name.length}]);
+    expect(st.namePhysicalSpan?.segments).toEqual([{from,to:from+st.name.length}]);
+    const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence);
+    const matches=program.filter(entry=>entry.sourceStatementId===sid);
+    expect(matches).toEqual([expect.objectContaining({sourceStatementId:sid,sourceStatementIndex:i,declaredInterfaceType:type,occurrence})]);
+    expect(doc.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(key)).toBe(matches[0]!.executionPosition);
+    const lowered=matches[0]!.construction;
+    if(lowered.kind!=="segment"&&lowered.kind!=="polyline")throw Error("missing exact direct nonpoint program node");
+    const loweredPoints=lowered.kind==="segment"?[lowered.start,lowered.end]:lowered.points;
+    expect(loweredPoints).toHaveLength(points.length);
+    for(const point of loweredPoints)expect(point.kind).toBe("coordinate");
+    if(lowered.kind==="polyline")expect(lowered.collection).toBeUndefined();
+    expect(Number.isSafeInteger(matches[0]!.executionPosition)).toBe(true);
+    expect(matches[0]!.executionPosition).toBeGreaterThanOrEqual(0);
+    const caret={line:row,character:char};
+    expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+    expect(queryDslGraphImmutablePointEvaluationResult(doc,caret)).toBeNull();
+    const query=(character:number)=>queryDslGraphImmutableGeometryEvaluationResult(doc,{line:row,character});
+    for(const c of [char,char+1,char+st.name.length])expect(query(c)).toMatchObject({
+      occurrence,statementIndex:i,sourceRevision:root.sourceRevision,token:{from,to:from+st.name.length},
+      publicationKind:type==="line"?"line":"polyline",...(type==="path"?{segmentCount:2}:{})});
+    expect(query(char-1)).toBeNull();expect(query(lines[row]!.indexOf("=")+1)).toBeNull();
+    const target=query(char)!;
+    if(target.publicationKind===undefined)throw Error("missing exact nonpoint query");
+    return {occurrence,key,type,length,start,end,startAngle,endAngle,target};
+  });
+  expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const limit of [undefined,0,...(consumer?[1]:[]),undefined]){
+      const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});
+      expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+      const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.geometryValueProgram).toEqual(program);
+      for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+        expect(payload.errors).toEqual([]);expect(payload).not.toHaveProperty("inspectionResult");
+        const result=evaluationPayloadToResult(payload);
+        for(const row of rows){
+          const entry=result.computedGeometryValues?.get(row.key);
+          expect(entry?.occurrence).toEqual(row.occurrence);
+          expect(result.geometryValueErrors?.filter(error=>geometryValueOccurrenceKey(error.occurrence)===row.key)??[]).toEqual([]);
+          const value=entry?.value;
+          if(value?.kind!=="line"&&value?.kind!=="polyline")throw Error("missing exact immutable nonpoint publication");
+          expect(value.kind).toBe(row.type==="line"?"line":"polyline");
+          expect(value).toMatchObject({length:row.length,start:{x:row.start[0],y:row.start[1]},end:{x:row.end[0],y:row.end[1]}});
+          if(value.kind==="polyline")expect(value.closed).toBe(false);
+          expect(computedReferencePathValue(value,"startAngleDeg")).toBe(row.startAngle);
+          expect(computedReferencePathValue(value,"endAngleDeg")).toBe(row.endAngle);
+          expect(immutableLinearEvaluationResultRows(result,row.target)).toEqual([
+            {field:"length",lengthKind:row.type==="line"?"line":"path",value:row.length},
+            {field:"start",value:row.start},{field:"end",value:row.end},
+            ...(row.type==="path"?[{field:"closed",value:false}]:[]),
+            {field:"startAngleDeg",value:row.startAngle},{field:"endAngleDeg",value:row.endAngle}]);
+          const map=new Map(result.computedGeometryValues);
+          const reject=(changed:NonNullable<typeof entry>)=>{
+            const altered=new Map(map).set(row.key,changed);
+            expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:altered},row.target)).toBeNull();
+          };
+          const twin=rows.find(other=>other.key!==row.key&&other.type===row.type&&other.length===row.length);
+          if(twin)reject({...entry!,occurrence:twin.occurrence});
+          reject({...entry!,value:{kind:"point",x:row.start[0],y:row.start[1]}});
+          reject({...entry!,value:{...value,length:NaN}});
+          if(value.kind==="polyline"){
+            reject({...entry!,value:{...value,closed:true}});
+            reject({...entry!,value:{...value,segments:[]}});
+            reject({...entry!,value:{...value,segments:Array(value.segments.length)}});
+            reject({...entry!,value:{...value,segments:value.segments.map((segment,i)=>i===0?null:segment) as unknown as typeof value.segments}});
+            reject({...entry!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,length:NaN}:segment)}});
+            reject({...entry!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,end:{x:999,y:999}}:segment)}});
+          }
+          map.delete(row.key);expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:map},row.target)).toBeNull();
+          expect(immutableLinearEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"failed"}]},row.target)).toBeNull();
+        }
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration evidence (ordered=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance I=lib::Mark()"]:[]),
+    "const Rail:line=segment(start:(-3,2),end:(5,2))","const Twin:line=segment(start:(-3,2),end:(5,2))",
+    "namespace N {","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","}"];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const map=doc.statementMap!,analysis=context.analysisFor(root.documentId)!,graph=doc.typedDependencyGraph!;
+  for(const name of ["Rail","Trace"]){
+    const i=doc.statements.findIndex(st=>st.name===name),sid=artifact.statementIdByStatementIndex.get(i)!,st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration")throw Error("missing typed source");
+    const caret={line:st.line-1,character:lines[st.line-1]!.indexOf(name)};
+    const query=()=>queryDslGraphImmutableGeometryEvaluationResult(doc,caret);
+    const selected=query();expect(selected).toMatchObject({occurrence:{sourceStatementId:sid,instancePath:[]}});
+    if(!selected||selected.publicationKind===undefined)throw Error("missing direct nonpoint query");
+    const owner=analysis.geometryValuesByStatementId.get(sid)!;
+    const construction=owner.construction!;
+    if(construction.kind!=="segment"&&construction.kind!=="polyline")throw Error("missing direct literal constructor");
+    const alterOwner=(changes:Partial<typeof owner>)=>{
+      const old={...owner};Object.assign(owner,changes);
+      try{expect(query()).toBeNull();}finally{Object.assign(owner,old);}
+    };
+    const reject=(candidate:typeof doc)=>expect(queryDslGraphImmutableGeometryEvaluationResult(candidate,caret)).toBeNull();
+    const alterSource=(changes:Partial<typeof st>)=>{
+      const old={...st};Object.assign(st,changes);
+      try{expect(query()).toBeNull();}finally{Object.assign(st,old);}
+    };
+    alterOwner({identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:sid}});
+    alterOwner({construction:{...construction,span:{start:0,end:1}}});
+    alterSource({payloadPhysicalSpans:{...st.payloadPhysicalSpans,initializer:st.namePhysicalSpan}});
+    const info=map.statements[i]!,endLine=info.range.endLine;
+    try{info.range.endLine=lines.length+1;expect(query()).toBeNull();}finally{info.range.endLine=endLine;}
+    reject({...doc,statementMap:{...map,sourceRevision:root.sourceRevision+1}});
+    reject({...doc,typedDependencyGraph:{...graph,
+      geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(geometryValueOccurrenceKey(selected.occurrence),-1)}});
+    reject({...doc,typedDependencyGraph:{...graph,
+      geometryValueExecutionPositionByOccurrence:new Map([...graph.geometryValueExecutionPositionByOccurrence].filter(([key])=>key!==geometryValueOccurrenceKey(selected.occurrence)))}});
+    const refs=construction.kind==="segment"?[construction.start,construction.end]:construction.points;
+    const point=refs[0]!,coord=point.coordinate!,scalar=coord.x!;
+    const replacePoint=(changed:typeof point)=>alterOwner({construction:construction.kind==="segment"?{...construction,start:changed}:{...construction,points:[changed,...refs.slice(1)]}});
+    replacePoint({...point,role:"pointReference"});
+    replacePoint({...point,source:"(9,2)"});
+    replacePoint({...point,span:{start:0,end:1}});
+    replacePoint({...point,coordinate:{...coord,x:{...scalar,ast:{kind:"numberLiteral",value:100,span:scalar.ast.span}}}});
+    replacePoint({...point,coordinate:{...coord,x:{...scalar,ast:{kind:"numberLiteral",value:0,span:{start:0,end:1}}}}});
+    if(construction.kind==="polyline"){
+      alterOwner({construction:{...construction,points:[...refs,refs[0]!]}});
+      alterOwner({construction:{...construction,closed:{...construction.closed!,ast:{...construction.closed!.ast,kind:"booleanLiteral",value:true}}}});
+      alterOwner({construction:{...construction,points:Array.from({length:20001},()=>point)}});
+    }
+    // Each malformed slot must be rejected without throwing, even when
+    // the array length agrees with the canonical physical/semantic roster.
+    const rejectsMalformed=()=>{
+      let actual:ReturnType<typeof query>|undefined,thrown:unknown;
+      try{actual=query();}catch(error){thrown=error;}
+      expect.soft(thrown).toBeUndefined();expect.soft(actual).toBeNull();
+    };
+    const physical=st.payloadPhysicalSpans?.initializer;
+    if(!physical)throw Error("missing actual physical initializer");
+    const originalPhysical=st.payloadPhysicalSpans;
+    for(const segments of [Array(physical.segments.length),
+      physical.segments.map((part,i)=>i===0?null:part) as unknown as typeof physical.segments]){
+      try{Object.assign(st,{payloadPhysicalSpans:{...originalPhysical,initializer:{...physical,segments}}});rejectsMalformed();}
+      finally{Object.assign(st,{payloadPhysicalSpans:originalPhysical});}
+    }
+    if(construction.kind==="segment"){
+      for(const operand of [undefined,{kind:"numberLiteral",value:3,span:undefined}]){
+        const ast={kind:"unary",operator:"-",span:scalar.ast.span,operand} as unknown as typeof scalar.ast;
+        const changed={...point,coordinate:{...coord,x:{...scalar,ast}}};
+        try{Object.assign(owner,{construction:{...construction,start:changed}});rejectsMalformed();}
+        finally{Object.assign(owner,{construction});}
+      }
+    }
+    const range=info.range;
+    try{Object.assign(info,{range:undefined});rejectsMalformed();}
+    finally{Object.assign(info,{range});}
+    if(construction.kind==="polyline"){
+      const closed=construction.closed!;
+      try{Object.assign(owner,{construction:{...construction,closed:{...closed,ast:{...closed.ast,span:undefined}}}});rejectsMalformed();}
+      finally{Object.assign(owner,{construction});}
+      for(const points of [Array(construction.points.length),
+        construction.points.map((entry,i)=>i===0?null:entry) as unknown as typeof construction.points]){
+        try{Object.assign(owner,{construction:{...construction,points}});rejectsMalformed();}
+        finally{Object.assign(owner,{construction});}
+      }
+    }
+    const noEnumeration=new Proxy(doc.geometryValueProgram!,{get(){throw Error("unexpected whole-program read");}});
+    expect(queryDslGraphImmutableGeometryEvaluationResult({...doc,geometryValueProgram:noEnumeration},caret)).toEqual(selected);
+    expect(query()).toEqual(selected);
+  }
 });
 
 it("#2213 S0 same-named saved Module value and root immutable are distinct occurrences in two real graph roots",async()=>{
