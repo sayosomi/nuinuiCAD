@@ -796,6 +796,58 @@ it.each([
   await expect(plan(toy.replace(from, to))).rejects.toThrow(issue);
 });
 
+it("checks internal junctions of the bag perimeter even between equal-length seams", async () => {
+  let split = toy;
+  for (const [suffix, start, x] of [["A", "YA", -9], ["B", "EA", 36]] as const) {
+    const side = "Side" + suffix;
+    const lines = ["First", "Second", "Third", "Side"].map((name, i, names) => {
+      const prev = i === 0 ? start : names[i - 1] + suffix;
+      return `line ${name}${suffix} = segment(start: ${prev}#end, end: (${x},${[-27,-34,-41,-49][i]}))`;
+    });
+    split = split.replace(new RegExp("line " + side + " = .*"), lines.join("\n"))
+      .replace("side: " + side, `one: First${suffix}, two: Second${suffix}, three: Third${suffix}, side: ${side}`);
+  }
+  split = split.replace("  sew Outside(", `  sew Start(a: [reverse(Top.one)], b: [reverse(Under.one)])
+  sew Middle(a: [reverse(Top.two)], b: [reverse(Under.two)])
+  sew Last(a: [reverse(Top.three)], b: [reverse(Under.three)])
+  sew Outside(`);
+  const control = await plan(split);
+  expect(control.seams.Middle.b.sections).toEqual([{ id: "two", reverse: true }]);
+  const twisted = split.replace(/Under\.(two|three)/g, (_, id) => id === "two" ? "Under.three" : "Under.two");
+  await expect(plan(twisted)).rejects.toThrow(/Middle.*外周/);
+});
+
+it("matches the opposite ear and retains unequal shoulder widths", async () => {
+  const opposite = toy.replace("Crown - EarTop", "2 * Crown - (18 - EarTop)\nconst JawEnd: number = 2 * Crown")
+    .replace("Left, rangeMm: [EarStart, Crown]", "Right, rangeMm: [0, EarTop]")
+    .replace("Jaw, rangeMm: [0, EarBottom]", "Jaw, rangeMm: [EarStart, JawEnd]")
+    .replace("(45,-26)", "(45,-24)").replace("2 * sqrt(117)", "sqrt(117) + sqrt(97)");
+  const json = await plan(opposite);
+  expect(json.inserts.Above).toMatchObject({ into: "Right", root: { reverse: true } });
+  expect(json.inserts.Below).toMatchObject({ into: "Jaw", root: { reverse: true } });
+  expect(json.inserts.Shoulder).toMatchObject({ rangeMm: [25, 25 + Math.sqrt(117) + Math.sqrt(97)] });
+});
+
+it("keeps a single curved root open on a closed host seam", async () => {
+  const source = (width: number) => pouch.slice(0, pouch.indexOf("panel Bag")) + `
+line Base = polyline(points:[(0,0),(20,0),(20,20),(0,20)],closed:true)
+panel Head(outline:[edge:Base])
+arc Fringe = arc(center:(0,0),radius:${width} / pi,start:0,end:180)
+line Tip = segment(start:Fringe#end,end:Fringe#start)
+panel Hair(outline:[root:Fringe,tips:Tip])
+assembly Test(fabric:Knit,front:Face) {
+  piece Face(panel:Head)
+  piece Back(panel:Head)
+  sew Rim(a:[Face.edge], b:[Back.edge])
+  chamber Body(parts:[Face,Back],pressurePa:180)
+  piece Bang(panel:Hair,facing:@front)
+  insert Pin(root:reverse(Bang.root),into:Rim,rangeMm:[0,${width}],ease:@none)
+  free [Bang.tips]
+}`;
+  expect((await plan(source(60))).inserts.Pin.root).toEqual({ piece: "Bang", section: "root", reverse: true });
+  await expect(plan(source(80))).rejects.toThrow(/Pin.*閉じる/);
+});
+
 const accessory = pouch
   .replace(
     "panel Bag(outline:[base:Base, top:Rim])",

@@ -45,6 +45,10 @@ export function validateFold(
       throw Error(where(s.source, "b") + " 袋の外周は2枚の布の間で縫い合わせてください。");
     for (const end of [false, true]) {
       const x = endPath(a, end, next), y = endPath(b, end, next);
+      // Adjacent seams must agree on a single mate at every junction,
+      // even if equal lengths would allow the sections to swap.
+      if ((pairs.has(x) && pairs.get(x) !== y) || (pairs.has(y) && pairs.get(y) !== x))
+        throw Error(where(s.source, "b") + " 袋の外周の端点が別の縫い目と一致しません。区間の順序を確認してください。");
       pairs.set(x, y);
       pairs.set(y, x);
     }

@@ -322,8 +322,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       if (!(0 <= lo && lo < hi && hi <= host.length) || used.some(([x, y]) => lo < y && hi > x))
         throw invalid("取付区間が縫い目の範囲外、または別の取付区間と重なります。");
       const insetMm = field(source, "insetMm", 0);
-      const chain = base.piece.shapedInsert || base.piece.pairedInsert;
-      if ((fold || chain || !straight) && insetMm !== 0)
+      const chain = "piece" in root && (base.piece.shapedInsert || base.piece.pairedInsert || !straight);
+      if ((fold || chain) && insetMm !== 0)
         throw invalid("単布の曲線・複合経路・複数の根元、ダーツ・縫い目のある単布と折った肩口の insetMm は 0 にしてください。");
       const ease = choice(source, "ease", ["none", "stretchShorter"], "stretchShorter");
       const length = insetMm ? insetRootLength(panel(base.piece), base.paths[0], insetMm) : rootLength;
