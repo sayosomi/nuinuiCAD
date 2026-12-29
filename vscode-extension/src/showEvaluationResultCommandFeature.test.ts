@@ -6672,6 +6672,11 @@ describe("#2552 ordered namespace const-name joins the actual generated line pro
       });
       if(values.length){
         if(!picker)throw Error("missing result picker");
+        expect(picker.items).toMatchObject(values.map((label,index)=>({
+          label,description:`= ${read}`,copy:label,
+          ...(values.length>1?{detail:`Iteration ${index+1} (${index})`}:{})
+        })));
+        if(values.length===1)expect(picker.items[0]?.detail).toBeUndefined();
         picker.select(values.length-1);picker.accept();
         await vi.waitFor(()=>expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values.at(-1)));
       }else expect(mocks.clipboard).not.toHaveBeenCalled();
