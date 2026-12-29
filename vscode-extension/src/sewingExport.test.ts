@@ -1,4 +1,6 @@
-import { commandHandlerFor, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
+import { commandHandlerFor, emitDocumentChange, type TestPanel, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
+import type { SeamLengthRow } from "../../src/output/sewingMeasurements";
+import { runInNewContext } from "node:vm";
 import type * as vscode from "vscode";
 import { expect, inject, it, vi } from "vitest";
 import { Resvg } from "@resvg/resvg-wasm";
@@ -551,5 +553,248 @@ panel Shape(internal:[waist:Waist],`).replace("  chamber", "  dart Fold(diamond:
     expect(mocks.showSaveDialog).not.toHaveBeenCalled();
     expect(await readFile(target, "utf8")).toBe("previous");
     expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).toMatch(/Fold.*外周/);
+  });
+});
+
+type LengthFrame = { generation: number; assembly: string; rows?: SeamLengthRow[]; status: string };
+const lastFrame = (panel: TestPanel) => panel.webview.postMessage.mock.calls.at(-1)?.[0] as LengthFrame;
+async function ready(panel: TestPanel, after = 0) {
+  await vi.waitFor(() => {
+    const frame = lastFrame(panel);
+    expect(frame?.generation).toBeGreaterThan(after);
+    expect(frame.rows, frame.status).toBeDefined();
+  }, { timeout: 3000 });
+  return lastFrame(panel);
+}
+
+function edit(doc: ReturnType<typeof documentFor>, text: string) {
+  doc.isDirty = true;
+  doc.version++;
+  doc.setSourceText(text);
+  emitDocumentChange(doc);
+}
+
+async function showLengths() {
+  await commandHandlerFor("nuinuiCAD.showSeamLengths")!();
+  const panel = mocks.panels.find(p => p.viewType === "nuinuiCAD.seamLengths");
+  expect(panel, JSON.stringify(mocks.showErrorMessage.mock.calls)).toBeDefined();
+  return panel!;
+}
+
+it("shows current unsaved intervals through the registered command, preserves the selected assembly and navigates by revision", async () => {
+  const example = (await readFile("examples/sewing-ease.nui", "utf8"))
+    .replace("= 55", "= 50").replace("= 34", "= 32").replace("@aIntoB", "@stretchShorter");
+  const text = example + "\n" + example.slice(example.indexOf("assembly Pouch")).replace("Pouch", "Second");
+  await run(text, async ({ doc, invoke }) => {
+    mocks.showQuickPick.mockResolvedValue("Second");
+    const panel = await showLengths();
+    expect(mocks.showQuickPick.mock.calls[0][0]).toEqual(["Pouch", "Second"]);
+    const panelMessage = panel.webview.onDidReceiveMessage.mock.calls[0][0];
+    const first = await ready(panel);
+    expect(first.assembly).toBe("Second");
+    const index = first.rows!.findIndex(r => r.name === "Rim.R");
+    const row = first.rows![index];
+    expect(row.total.difference).toBeCloseTo(0);
+    expect(row.intervals?.map(i => [i.longer, i.difference])).toEqual([["a", expect.closeTo(2)], ["b", expect.closeTo(2)]]);
+    // Run the exact script from the registered webview against the test DOM.
+    const html = new DOMParser().parseFromString(panel.webview.html, "text/html");
+    let publish!: (e: { data: LengthFrame }) => void;
+    const postMessage = vi.fn();
+    runInNewContext(html.querySelector("script")!.textContent!, {
+      document: html, acquireVsCodeApi: () => ({ postMessage }),
+      window: { addEventListener: (_: string, callback: typeof publish) => { publish = callback; } }
+    });
+    publish({ data: first });
+    const item = html.querySelectorAll("details")[index];
+    item.querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(item.open).toBe(true);
+    expect(item.querySelectorAll(".interval")).toHaveLength(2);
+    expect(item.textContent).toContain("2 mm");
+    item.querySelector("button")!.click();
+    const go = postMessage.mock.calls.at(-1)![0];
+    await panelMessage(go);
+    expect(mocks.showTextDocument.mock.calls.at(-1)?.[1].selection.start).toMatchObject(doc.positionAt(text.lastIndexOf("Rim(")));
+    mocks.showTextDocument.mockClear();
+    edit(doc, text.replace("= 32", "= 30"));
+    const pending = lastFrame(panel);
+    publish({ data: pending });
+    expect(html.querySelectorAll("details")).toHaveLength(0);
+    expect(pending.status).toMatch(/更新待ち|Updating/);
+    await panelMessage(go);
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    const next = await ready(panel, first.generation);
+    expect(next.rows![index].intervals?.map(p => p.difference)).toEqual([expect.closeTo(0), expect.closeTo(0)]);
+    publish({ data: next });
+    publish({ data: first });
+    expect(html.querySelectorAll("details")[index].querySelector(".interval")?.textContent).not.toContain("2 mm");
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(await readFile(doc.fileName, "utf8")).toBe(text);
+    mocks.showQuickPick.mockResolvedValue("Pouch");
+    expect(await showLengths()).toBe(panel);
+    expect((await ready(panel, next.generation)).assembly).toBe("Pouch");
+    panel.dispose();
+    const posts = panel.webview.postMessage.mock.calls.length;
+    edit(doc, text);
+    expect(panel.webview.postMessage).toHaveBeenCalledTimes(posts);
+  });
+});
+
+it("withholds missing sections, keeps valid rows and clears draft errors on repair", async () => {
+  await run(local, async ({ doc }) => {
+    const panel = await showLengths();
+    const original = await ready(panel);
+    edit(doc, local.replace("Front.base", "Front.missing"));
+    const bad = await ready(panel, original.generation);
+    expect(bad.rows![0].issue).toMatch(/missing/);
+    expect(bad.rows![0].total.a).toBeUndefined();
+    expect(bad.rows![0].total.b).toBeCloseTo(40);
+    expect(bad.rows![1].total.a).toBeCloseTo(20 * Math.PI);
+    edit(doc, "nui 1\nassembly Bad(");
+    await vi.waitFor(() => expect(lastFrame(panel).status).not.toMatch(/更新待ち|Updating/));
+    expect(lastFrame(panel).rows).toBeUndefined();
+    edit(doc, local);
+    expect((await ready(panel, bad.generation)).rows![0].issue).toBeUndefined();
+    panel.dispose();
+  });
+});
+
+it("recomputes the open panel for a refreshed imported panel without switching documents", async () => {
+  await run(imported, async ({ folder }) => {
+    const panel = await showLengths();
+    const start = await ready(panel);
+    expect(start.rows![0].total.a).toBeCloseTo(40);
+    await writeFile(join(folder, "cut.nui"), library.replaceAll("20", "25"));
+    const file = join(folder, "cut.nui");
+    for (const watcher of mocks.savedFileWatchers) watcher.change?.(testUri("file://" + file, file, "file"));
+    expect(lastFrame(panel).rows).toBeUndefined();
+    const next = await ready(panel, start.generation);
+    expect(next.rows![0].total.a).toBeCloseTo(50);
+    panel.dispose();
+  });
+});
+
+it("ignores completed native requests after a newer result or disposal", async () => {
+  await run(local, async ({ doc }) => {
+    const panel = await showLengths();
+    const first = await ready(panel);
+    const native = mocks.actualNativeRustProcess!;
+    const real = native.request.bind(native);
+    const request = vi.spyOn(native, "request");
+    const hold = () => {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      request.mockImplementationOnce(async input => {
+        const value = await real(input);
+        await gate;
+        return value;
+      });
+      return release;
+    };
+    const release = hold();
+    edit(doc, local.replaceAll("20", "25"));
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    edit(doc, local.replaceAll("20", "27"));
+    const current = await ready(panel, first.generation);
+    expect(current.rows![0].total.a).toBeCloseTo(54);
+    release();
+    await request.mock.results[0].value;
+    expect(lastFrame(panel)).toBe(current);
+    const count = request.mock.calls.length;
+    const close = hold();
+    edit(doc, local);
+    await vi.waitFor(() => expect(request.mock.calls.length).toBeGreaterThan(count));
+    panel.dispose();
+    const posts = panel.webview.postMessage.mock.calls.length;
+    close();
+    await request.mock.results[count].value;
+    expect(panel.webview.postMessage).toHaveBeenCalledTimes(posts);
+    request.mockRestore();
+  });
+});
+
+it.each(["base", "missing"])("checks saved dependencies before displaying an imported bank opposite Front.%s", async member => {
+  await run(imported.replace("Front.base", "Front." + member), async ({ folder }) => {
+    // Change the dependency after compilation but before the file watcher fires.
+    await writeFile(join(folder, "cut.nui"), library.replaceAll("20", "25"));
+    const panel = await showLengths();
+    try {
+      const frame = await ready(panel);
+      expect(frame.rows![0].total.b).toBeCloseTo(50);
+      expect(frame.rows![0].total.a).toBe(member === "base" ? 50 : undefined);
+      for (const [message] of panel.webview.postMessage.mock.calls)
+        expect(message.rows?.[0].total.b).not.toBe(40);
+    } finally {
+      panel.dispose();
+    }
+  });
+});
+
+it("never labels an incomplete list of sections as the full bank", async () => {
+  const text = local.replace("  sew Bottom", "  piece Ghost(panel:Missing)\n  sew Bottom")
+    .replace("[Front.base]", "[Front.base,Ghost.base]");
+  await run(text, async ({ invoke }) => {
+    const panel = await showLengths();
+    try {
+      const [bottom, top] = (await ready(panel)).rows!;
+      expect(bottom.total).toMatchObject({ a: undefined, b: 40, difference: undefined });
+      expect(bottom.a).toContain("Ghost.base");
+      expect(bottom.issue).toMatch(/Ghost/);
+      expect(bottom.intervals).toBeUndefined();
+      expect(top.total.b).toBeCloseTo(20 * Math.PI);
+      await invoke();
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    } finally {
+      panel.dispose();
+    }
+  });
+});
+
+it("isolates a missing match coordinate to its intervals without losing either outline", async () => {
+  const text = local.replace("sew Bottom(", "sew Bottom(match:[(Front.notch,Back.notch)],");
+  await run(text.replace("notch:Notch", "notch:Missing"), async ({ doc, invoke }) => {
+    const panel = await showLengths();
+    try {
+      const first = await ready(panel);
+      const [bottom, top] = first.rows!;
+      expect(bottom.issue).toMatch(/Missing/);
+      expect(bottom.total).toMatchObject({ a: 40, b: 40, difference: 0 });
+      expect(bottom.intervals).toBeUndefined();
+      expect(top.issue).toBeUndefined();
+      for (const length of [top.total.a, top.total.b]) expect(length).toBeCloseTo(20 * Math.PI);
+      await invoke();
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      edit(doc, text);
+      const repaired = (await ready(panel, first.generation)).rows![0];
+      expect(repaired.issue).toBeUndefined();
+      expect(repaired.intervals?.map(i => i.a)).toEqual([10,30]);
+    } finally {
+      panel.dispose();
+    }
+  });
+});
+
+it.each(["q", "t", "A"])("keeps the finished length unknown until tuck mark %s resolves", async (mark) => {
+  const text = await readFile("examples/sewing-tuck.nui", "utf8");
+  await run(text.replace("EarFront." + mark, "EarFront.Missing"), async ({ doc, invoke }) => {
+    const panel = await showLengths();
+    try {
+      const first = await ready(panel);
+      const upper = first.rows!.find(row => row.name === "Upper")!;
+      expect(upper.total).toMatchObject({ a: undefined, b: 8, difference: undefined });
+      expect(upper.intervals).toBeUndefined();
+      expect(upper.issue).toMatch(/Pinch.*Missing/);
+      const lower = first.rows!.find(row => row.name === "Lower")!;
+      expect(lower.total).toMatchObject({ a: 10, b: 10, difference: 0 });
+      expect(lower.issue).toBeUndefined();
+      await invoke();
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      edit(doc, text);
+      const fixed = (await ready(panel, first.generation)).rows!.find(row => row.name === "Upper")!;
+      expect(fixed.total).toMatchObject({ a: 8, b: 8, difference: 0 });
+      expect(fixed.issue).toBeUndefined();
+    } finally {
+      panel.dispose();
+    }
   });
 });

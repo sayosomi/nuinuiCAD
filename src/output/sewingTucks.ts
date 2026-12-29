@@ -12,10 +12,11 @@ export function sewingTucks(
   path: (member: Member) => Path,
   mark: (member: Member) => { key: string; point: XY },
   station: (chain: Bank, point: XY, mode: "tuck") => number,
-  { where, field }: Values
+  { where, field }: Values,
+  onInvalid?: (edge: Path, error: unknown) => void
 ) {
   const turns = new Map<Path, { start: number; middle: number; end: number; direction: number }>();
-  const tucks = Object.fromEntries(plan.tucks.map(({ name, source, edge, stack, tip, layTo }) => {
+  function measure({ name, source, edge, stack, tip, layTo }: Assembly["tucks"][number]) {
     const { piece } = edge;
     const shape = panel(piece);
     const p = path(edge);
@@ -71,6 +72,15 @@ export function sewingTucks(
       piece: id(piece.name), section: p.section.id, stack: points.map(m => m.key),
       tip: apex.key, layTo: end.key, stayMm, intakeMm: b - a, finishedMm: length - (b - a)
     }] as const;
+  }
+  const tucks = Object.fromEntries(plan.tucks.flatMap(tuck => {
+    try {
+      return [measure(tuck)];
+    } catch (error) {
+      if (!onInvalid) throw error;
+      onInvalid(path(tuck.edge), error);
+      return [];
+    }
   }));
   function finished(p: Path) {
     const fold = turns.get(p);

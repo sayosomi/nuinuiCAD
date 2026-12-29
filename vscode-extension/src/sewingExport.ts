@@ -38,15 +38,16 @@ const messages = {
   file: { en: "Choose a local file.", ja: "ローカルの保存先を選択してください。" }
 };
 
-type Host = {
+export type SewingHost = {
   activeEditor: () => vscode.TextEditor | undefined;
   analysisFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
-  graphHost: () => Pick<VscodeMultiDocumentHost, "diagnosticsStateFor" | "isSavedGraphSnapshotCurrent"> | null;
+  graphHost: () => Pick<VscodeMultiDocumentHost, "diagnosticsStateFor" | "isSavedGraphSnapshotCurrent"
+    | "isSewingInspectionCurrent" | "onDiagnosticsChanged" | "onSavedDiagnosticObservationChanged" | "hasPendingSavedPickGraphObservation"> | null;
   rust: RustEvaluationTransport;
 };
 
 // Keep all analysis, evaluation and image work behind command invocation.
-export function registerSewingExport(host: Host) {
+export function registerSewingExport(host: SewingHost) {
   return vscode.commands.registerCommand("nuinuiCAD.exportSewingJson", async () => {
     try {
       await exportCurrent(host);
@@ -56,7 +57,7 @@ export function registerSewingExport(host: Host) {
   });
 }
 
-async function exportCurrent(host: Host) {
+async function exportCurrent(host: SewingHost) {
   const t = createTranslator(messages, resolveLocale(vscode.env.language));
   const doc = host.activeEditor()?.document;
   if (

@@ -70,6 +70,7 @@ const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const commandIds = [
   "nuinuiCAD.openCanvas",
   "nuinuiCAD.exportSewingJson",
+  "nuinuiCAD.showSeamLengths",
   "nuinuiCAD.openOutputPreview",
   "nuinuiCAD.inlineModuleInstance",
   "nuinuiCAD.extractModule",
@@ -184,6 +185,7 @@ const sourceContextMenuId = "nuinuiCAD.sourceContext";
 const canonicalCommandsWithCategory = new Set<string>([
   ...staticWebviewCanonicalCommandIds,
   "nuinuiCAD.exportSewingJson",
+  "nuinuiCAD.showSeamLengths",
   ...sourceContextTitles.map(([id]) => id),
   "nuinuiCAD.shortenReference",
   "nuinuiCAD.expandReference",
@@ -456,6 +458,7 @@ describe("VS Code extension manifest command contributions", () => {
       } else if (command.command === "nuinuiCAD.zoomInCanvas" || command.command === "nuinuiCAD.zoomOutCanvas"
         || command.command === "nuinuiCAD.shortenReference" || command.command === "nuinuiCAD.expandReference"
         || command.command === "nuinuiCAD.convertPointToCoordinate" || command.command === "nuinuiCAD.exportSewingJson"
+        || command.command === "nuinuiCAD.showSeamLengths"
         || command.command === "nuinuiCAD.convertGeometryToConst" || command.command === "nuinuiCAD.convertConstToDrawableGeometry"
         || sourceContextTitles.some(([id]) => id === command.command)) {
         expect(command.category).toBe("nuinuiCAD");
@@ -500,6 +503,7 @@ describe("VS Code extension manifest command contributions", () => {
 
     const sourcePaletteCommands = [
       "nuinuiCAD.exportSewingJson",
+      "nuinuiCAD.showSeamLengths",
       "nuinuiCAD.openCanvas",
       "nuinuiCAD.openOutputPreview",
       "nuinuiCAD.inlineModuleInstance",
@@ -550,6 +554,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commands.map(({ title }) => resolveNlsToken(title, english))).toEqual([
       "Open Canvas",
       "Export Sewing JSON",
+      "Show Seam Lengths",
       "Open Output Preview",
       "Inline Module Instance",
       "Extract Module",
@@ -882,6 +887,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commandPalette).toEqual([
       { command: "nuinuiCAD.openCanvas", when: sourceOrOutputPreviewPaletteWhen },
       { command: "nuinuiCAD.exportSewingJson", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.showSeamLengths", when: sourcePaletteWhen },
       { command: "nuinuiCAD.openOutputPreview", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.zoomInCanvas", when: canvasPaletteWhen },
       { command: "nuinuiCAD.zoomOutCanvas", when: canvasPaletteWhen },

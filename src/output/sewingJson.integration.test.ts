@@ -9,6 +9,7 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { planSewingJson } from "./sewingJson";
+import { inspectSeamLengths } from "./sewingMeasurements";
 
 let rust: ReturnType<typeof createRustStdioParityClient>;
 beforeAll(() => {
@@ -51,6 +52,41 @@ async function plan(text: string, checkParity = false) {
   }
   return exported;
 }
+
+it("preserves a tangent straight cubic in either winding and at the closing join", async () => {
+  const top = `curve TopA = bezier(start: (0, 0), end: (20, 0), startAngle: 0, startLength: 5, endAngle: 26.56505117707799, endLength: 4.47213595499958)
+curve TopB = bezier(start: (20, 0), end: (21, 0.5), startAngle: 26.56505117707799, startLength: 0.37267799624996495, endAngle: 26.56505117707799, endLength: 0.37267799624996495)`;
+  const ids = ["TopA", "TopB", "Right", "Bottom", "Left"];
+  const input = (order: string[]) => `nui 1
+fabric Cotton(weftDeg: 0, weftStiffness: 550, warpStiffness: 780, shearStiffness: 250, bend: 0.0001, densityKgM2: 3, roughness: 0.84)
+${top}
+line Right = segment(start: (21, 0.5), end: (21, -10))
+line Bottom = segment(start: (21, -10), end: (0, -10))
+line Left = segment(start: (0, -10), end: (0, 0))
+panel Rim(outline: [${order.map(s => s + ": " + s).join(", ")}])
+assembly Test(fabric: Cotton, front: Face, pitchMm: 2) {
+  piece Face(panel: Rim)
+  piece Rear(panel: Rim)
+${ids.map(s => `  sew Match${s}(a: [Face.${s}], b: [Rear.${s}])`).join("\n")}
+  chamber Fill(parts: [Face, Rear], pressurePa: 300)
+}`;
+  for (const order of [ids, [...ids.slice(1), ids[0]], [...ids].reverse()]) {
+    const data = await plan(input(order));
+    const outline = data.pieces.Face.outline;
+    expect(outline.map(p => p.id)).toEqual(order);
+    for (const name of ["TopA", "TopB"]) {
+      const section = outline.find(p => p.id === name)!;
+      expect(section.segments).toMatchObject([{ kind: "cubic" }]);
+      expect(data.seams["Match" + name].a.sections[0].id).toBe(name);
+      if (section.segments[0].kind !== "cubic") throw Error(name);
+      expect([section.start, section.segments[0].to]).toContainEqual([20, 0]);
+    }
+  }
+  const line = input(ids).replace(/curve TopB = .*/, "line TopB = segment(start: (20, 0), end: (21, 0.5))");
+  expect((await plan(line)).pieces.Face.outline[1].segments[0].kind).toBe("line");
+  await expect(plan(input(ids).replace("end: (21, -10)", "end: (-2, -10)").replace("start: (21, -10)", "start: (-2, -10)")))
+    .rejects.toThrow(/自己交差/);
+});
 
 it("exports the same section identities on both cuts, preserving arc geometry and explicit zero bend", async () => {
   const json = await plan(pouch, true);
@@ -239,6 +275,101 @@ it("closes darts before comparing accumulated lengths and only matches authored 
   // The dart legs are excluded. After the notch the front has 20 mm and the back has 18 mm.
   await expect(plan(marked.replace("sew Top(", "sew Top(ease:@bIntoA,")))
     .rejects.toThrow(/Top.*第2区間.*20\.0000 mm.*18\.0000 mm.*@bIntoA/);
+});
+
+const dartInsert = readFileSync("examples/sewing-dart-insert.nui", "utf8");
+const dartEase = readFileSync("examples/sewing-dart-ease.nui", "utf8");
+
+it("keeps the authored legs and original dimensions for each dart easing mode", async () => {
+  const none = dartEase.replaceAll(", ease: @leftIntoRight", "");
+  await expect(plan(none)).rejects.toThrow(/FoldFront.*等長/);
+  await expect(plan(dartEase.replaceAll("leftIntoRight", "rightIntoLeft"))).rejects.toThrow(/FoldFront.*rightIntoLeft.*32.*30/);
+  await expect(plan(dartEase.replaceAll("leftIntoRight", "aIntoB"))).rejects.toThrow(/ease|aIntoB/);
+  const eased = await plan(dartEase, true);
+  const stretch = await plan(dartEase.replaceAll("leftIntoRight", "stretchShorter"));
+  expect(eased.pieces).toEqual(stretch.pieces);
+  expect(eased.darts.FoldFront).toMatchObject({ legs: ["E3", "E4"], ease: "leftIntoRight" });
+  expect(stretch.darts.FoldFront).toMatchObject({ ease: "stretchShorter" });
+  const lengths = eased.pieces.Front.outline.map(p => p.lengthMm);
+  expect(lengths[3]).toBeCloseTo(32, 8);
+  expect(lengths[4]).toBeCloseTo(30, 8);
+  const swapped = dartEase.replace("Front.E3, right: Front.E4", "Front.E4, right: Front.E3");
+  await expect(plan(swapped)).rejects.toThrow(/FoldFront.*leftIntoRight/);
+  expect((await plan(swapped.replace("leftIntoRight", "rightIntoLeft"))).darts.FoldFront)
+    .toMatchObject({ legs: ["E4", "E3"], ease: "rightIntoLeft" });
+  const distance = (n: number) => none.replaceAll("47.491933384829665", String(32 + Math.sqrt(n * n - 28 * 28)));
+  await expect(plan(distance(30.001))).resolves.toBeDefined();
+  await expect(plan(distance(30.0011))).rejects.toThrow(/等長/);
+  await expect(plan(none.replaceAll(".E4)", ".E4, toleranceMm: 2)"))).resolves.toBeDefined();
+});
+
+it("mounts one flat root on either lip from the mouth without consuming a seam", async () => {
+  const left = await plan(dartInsert, true);
+  const right = await plan(dartInsert.replace("38.103186781419105", "25.896813218580895"));
+  expect(Object.keys(left.seams)).toHaveLength(5);
+  expect(left.inserts.Mount).toMatchObject({ into: { dart: "FoldFront" }, center: "Center", root: { reverse: false } });
+  expect(left.inserts.Mount).toEqual(right.inserts.Mount);
+  for (const data of [left, right]) {
+    const [x,y] = data.pieces.Front.marks!.Center;
+    expect(30 - Math.hypot(x - 32, y - 37)).toBeCloseTo(13, 7);
+  }
+  const range = dartInsert.replace("center: Front.Center", "rangeMm: [4, 22]");
+  expect((await plan(range.replace("root: Ear.E0", "root: reverse(Ear.E0)"))).inserts.Mount)
+    .toMatchObject({ rangeMm: [4, 22], root: { reverse: true } });
+  await expect(plan(range.replace("[4, 22]", "[13, 31]"))).rejects.toThrow(/Mount.*範囲外/);
+  await expect(plan(dartInsert.replace("38.103186781419105", "32"))).rejects.toThrow(/Mount.*合印/);
+  await expect(plan(dartInsert.replace("Front.Center", "Front.unknown"))).rejects.toThrow(/unknown/);
+  await expect(plan(dartInsert.replace("center:", "rangeMm: [4,22], center:"))).rejects.toThrow(/rangeMm/);
+  await expect(plan(dartInsert.replace("Front.E0]", "Front.E3]"))).rejects.toThrow(/二重/);
+  const both = dartInsert.replace("point Notch", "point Other = coordinate(x: 25.896813218580895, y: 52.86666666666667)\npoint Notch")
+    .replace("Center: Notch", "Center: Notch, Also: Other")
+    .replace(/ {2}piece Ear[^}]+/, block => block + block.replaceAll("Ear", "Twin").replace("Mount", "Pin").replace("Front.Center", "Front.Also"));
+  await expect(plan(both)).rejects.toThrow(/Pin.*重なり/);
+});
+
+it("binds forward dart targets and preserves the declared side on both mirrored cuts", async () => {
+  const paired = dartInsert.slice(0, dartInsert.indexOf("assembly Box")) + `assembly Twin(fabric: Cloth, front: Head.L) {
+  bothSides {
+    insert Mount(root: Ear.E0, into: Fold, center: Head.Center, width: 18, ease: @none)
+    piece Head(panel: HeadCut)
+    piece Ear(panel: TabCut)
+    free [Ear.E1, Ear.E2, Ear.E3, Ear.E4]
+    dart Fold(left: Head.E4, right: Head.E3)
+  }
+${[0,1,2,5,6].map(i => `  sew Seam${i}(a: [Head.L.E${i}], b: [Head.R.E${i}])`).join("\n")}
+  chamber Body(parts: [Head], pressurePa: 170)
+}`;
+  const json = await plan(paired);
+  for (const side of ["L", "R"]) {
+    expect(json.darts["Fold." + side]).toMatchObject({ piece: "Head." + side, legs: ["E4", "E3"] });
+    expect(json.inserts["Mount." + side]).toMatchObject({ into: { dart: "Fold." + side }, widthMm: 18 });
+  }
+  await expect(plan(paired.replace("left: Head.E4, right: Head.E3", "diamond: Head.Hidden"))).rejects.toThrow(/外周ダーツ/);
+  await expect(plan(paired.replace("left: Head.E4, right: Head.E3", "diamond: Head.Hidden, ease: @none"))).rejects.toThrow(/ひし形.*ease/);
+});
+
+it("locates a mark by arc length on either curved leg and accepts a separate prefilled bag", async () => {
+  // At t=1/2 this centrally symmetric cubic has half the total length on
+  // each side. The arc is longer than its chord. An exact half-width of
+  // 15.03 mm therefore fits here, but would exceed the straight dart.
+  const wide = dartInsert.replace("ease: @none", "width: 30.06");
+  await expect(plan(wide)).rejects.toThrow(/範囲外/);
+  const curved = wide.replace(/line Head3 = .*/, "curve Head3 = bezier(start: (42.77032961426901, 65), end: (32, 37), startAngle: -90, startLength: 10, endAngle: -90, endLength: 10)")
+    .replace(/line Head4 = .*/, "curve Head4 = bezier(start: (32, 37), end: (21.22967038573099, 65), startAngle: 90, startLength: 10, endAngle: 90, endLength: 10)");
+  for (const x of [32 + Math.sqrt(29), 32 - Math.sqrt(29)]) {
+    const data = await plan(curved.replace(/point Notch = .*/, `point Notch = coordinate(x: ${x}, y: 51)`));
+    expect(data.pieces.Front.outline[3].lengthMm).toBeGreaterThan(30.06);
+    expect(data.inserts.Mount).toMatchObject({ center: "Center", widthMm: 30.06 });
+  }
+  const bag = dartInsert.replace("  free [Ear.E1, Ear.E2, Ear.E3, Ear.E4]", `  piece Lining(panel: TabCut)
+  chamber Filling(parts: [Ear, Lining], pressurePa: 240)
+${[0,1,2,3,4].map(i => `  sew Root${i}(a: [Ear.E${i}], b: [Lining.E${i}])`).join("\n")}`)
+    .replace("root: Ear.E0", "root: Root0");
+  const data = await plan(bag);
+  expect(data.chambers.Filling.fill).toBe("beforeInsert");
+  expect(data.inserts.Mount.root).toEqual({ seam: "Root0", reverse: false });
+  await expect(plan(bag.replace("into: FoldFront", "into: Bad").replace("  sew Root1", "  dart Bad(left: Ear.E1, right: Ear.E2)\n  sew Root1")))
+    .rejects.toThrow(/Mount.*主室/);
 });
 
 const easePouch = readFileSync("examples/sewing-ease.nui", "utf8");
@@ -619,7 +750,7 @@ it("sews one symmetric cut from temple to crown to temple without pressurizing i
   expect(json.chambers.Body.pieces).toEqual(["Face", "Back"]);
   expect(Object.keys(json.darts).sort()).toEqual(["Fold.L", "Fold.R"]);
   expect(json.darts["Fold.L"]).toMatchObject({ piece: "Hair", legs: ["inner.L", "outer.L"] });
-  expect(json.darts["Fold.R"]).toMatchObject({ piece: "Hair", legs: ["outer.R", "inner.R"] });
+  expect(json.darts["Fold.R"]).toMatchObject({ piece: "Hair", legs: ["inner.R", "outer.R"] });
   expect(Object.keys(json.seams).sort()).toEqual(["CenterHair", "Jaw", "Left", "Right"]);
   expect(json.seams.CenterHair).toMatchObject({
     a: { piece: "Hair", sections: [{ id: "back.R", reverse: true }] },
@@ -1450,4 +1581,66 @@ it("mirrors the resolved pair, tip and lay endpoint while preserving the two roo
     const [x, y] = json.pieces["EarFront.L"].marks![mark];
     expect(json.pieces["EarFront.R"].marks![mark]).toEqual([-x, y]);
   }
+});
+
+it("compares finished lengths between explicit matches using the exact export solution", async () => {
+  const source = easePouch.replace("@aIntoB", "@stretchShorter");
+  for (const reverse of [false, true]) {
+    const text = reverse ? source
+      .replace("[Front.inner, Front.outer]", "[reverse(Front.outer), reverse(Front.inner)]")
+      .replace("[Back.top]", "[reverse(Back.top)]") : source;
+    const { doc, evaluation } = await evaluate(text);
+    const before = planSewingJson(doc, evaluation);
+    const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+    expect(doc.spans.sourceMap.source).toBe(text);
+    expect(planSewingJson(doc, evaluation)).toEqual(before);
+    for (const side of ["L", "R"]) {
+      const row = rows.find(row => row.name === "Rim." + side)!;
+      expect(text.slice(row.span.from, row.span.to)).toBe("Rim");
+      expect(row.a).toContain("Front." + side + ".outer");
+      expect(row.b).toContain("Back." + side + ".top");
+      expect(row.total).toMatchObject({ a: expect.closeTo(55, 8), b: expect.closeTo(50, 8), difference: expect.closeTo(5, 8), longer: "a" });
+      expect(row.intervals?.map(i => i.difference)).toEqual((reverse ? [1,4] : [4,1]).map(n => expect.closeTo(n, 8)));
+      const first = row.intervals![0];
+      expect(before.seams[row.name].matchMm).toEqual([[first.a, first.b]]);
+      expect(row.issue).toBeUndefined();
+    }
+  }
+  const curved = await evaluate(pouch);
+  const rows = inspectSeamLengths(curved.doc, curved.evaluation, curved.doc.sewingAssemblies![0]);
+  expect(rows.some(r => Math.abs(r.total.a! - Math.PI * 20) < 1e-7)).toBe(true);
+  const folded = await evaluate(dartBag);
+  const top = inspectSeamLengths(folded.doc, folded.evaluation, folded.doc.sewingAssemblies![0]).find(r => r.name === "Top")!;
+  expect(top.total.a).toBeCloseTo(top.total.b!, 8);
+  expect(top.intervals).toHaveLength(1);
+});
+
+it("keeps totals on a bad mark order and exposes unequal plain intervals next to valid rows", async () => {
+  const source = easePouch.replace("@aIntoB", "@none")
+    .replace("marks: [h: F]", "marks: [h: F, bad: FrontBase#end]")
+    .replace("marks: [h: B]", "marks: [h: B, bad: BackBase#end]")
+    .replace("sew Base(", "sew Base(match: [(Front.bad, Back.bad), (Front.bad, Back.bad)], ");
+  const { doc, evaluation } = await evaluate(source);
+  const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+  expect(rows.find(r => r.name === "Side.L")).toMatchObject({ issue: undefined, total: { a: expect.closeTo(55), b: expect.closeTo(55) } });
+  const mismatch = rows.find(r => r.name === "Rim.R")!;
+  expect(mismatch.issue).toMatch(/許容差/);
+  expect(mismatch.intervals?.map(i => i.difference)).toEqual([expect.closeTo(4), expect.closeTo(1)]);
+  const bad = rows.find(r => r.name === "Base.L")!;
+  expect(bad.issue).toMatch(/合印/);
+  expect(bad.total.a).toBeCloseTo(Math.hypot(40, 8));
+  expect(bad.intervals).toBeUndefined();
+  expect(() => planSewingJson(doc, evaluation)).toThrow();
+});
+
+it("withholds only the affected finished bank when a tuck mark is missing", async () => {
+  const { doc, evaluation } = await evaluate(tuck.replace("m: M,", "m: Missing,"));
+  const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+  const upper = rows.find(r => r.name === "Upper")!;
+  expect(upper.issue).toMatch(/Missing/);
+  expect(upper.total.a).toBeUndefined();
+  expect(upper.total.b).toBeGreaterThan(0);
+  expect(rows.find(r => r.name === "Right")!.issue).toBeUndefined();
+  expect(rows.find(r => r.name === "Lower")!.total.a).toBeGreaterThan(0);
+  expect(() => planSewingJson(doc, evaluation)).toThrow(/Missing/);
 });

@@ -8,6 +8,7 @@
   "submenu.webview.viewport": "Viewport",
   "submenu.webview.grid": "Grid",
   "submenu.webview.convertPoint": "Convert",
+  "command.showSeamLengths.title": "Show Seam Lengths",
   "command.exportSewingJson.title": "Export Sewing JSON",
   "command.openCanvas.title": "Open Canvas",
   "command.openCanvas.shortTitle": "Open Canvas",

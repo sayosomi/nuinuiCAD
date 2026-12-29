@@ -1325,7 +1325,25 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     document: vscode.TextDocument,
     snapshot: VscodeMultiDocumentDiagnosticSnapshot
   ): Promise<boolean> {
-    const { graph, compiled } = snapshot;
+    return this.savedDrawingIsCurrent(document, snapshot, snapshot.compiled);
+  }
+
+  /** Only read-only seam inspection can use the exact pre-sewing drawing.
+   * An incomplete assembly never supplies the export command's proof. */
+  async isSewingInspectionCurrent(
+    document: vscode.TextDocument,
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot
+  ): Promise<boolean> {
+    const draft = snapshot.compiled?.unassignedReferenceDraft;
+    return this.savedDrawingIsCurrent(document, snapshot, draft?.sewingOnly ? draft.compiled : snapshot.compiled);
+  }
+
+  private async savedDrawingIsCurrent(
+    document: vscode.TextDocument,
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot,
+    compiled: VscodeMultiDocumentDiagnosticSnapshot["compiled"]
+  ): Promise<boolean> {
+    const { graph } = snapshot;
     const source = graph.rootSource;
     const snapshotIsCurrent = (): boolean => {
       if (this.disposed || !vscode.workspace.textDocuments.includes(document) ||

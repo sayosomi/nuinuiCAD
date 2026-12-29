@@ -266,6 +266,10 @@
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
         {
+          "command": "nuinuiCAD.showSeamLengths",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        },
+        {
           "command": "nuinuiCAD.openOutputPreview",
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas'"
         },
@@ -812,6 +816,11 @@
       {
         "command": "nuinuiCAD.exportSewingJson",
         "title": "%command.exportSewingJson.title%",
+        "category": "nuinuiCAD"
+      },
+      {
+        "command": "nuinuiCAD.showSeamLengths",
+        "title": "%command.showSeamLengths.title%",
         "category": "nuinuiCAD"
       },
       {

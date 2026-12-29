@@ -110,7 +110,7 @@ export function resolveInsertRoots(
   roots: Map<Piece, InsertRoot[]>,
   next: Map<Path, Path>,
   seams: Map<Seam, ResolvedSeam>,
-  intervals: Map<Seam, XY[]>
+  intervals: Pick<Map<Seam, XY[]>, "get">
 ) {
   if (!roots.size) return;
   const parent = new Map<Path, Path>();

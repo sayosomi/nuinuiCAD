@@ -73,6 +73,20 @@ a panel without exposing its internal lines. In that case choose the
 published panel member by name. Enter a number directly if you do not
 want to refer to a constant. Complete all required fields before export.
 
+### Comparing seam lengths in VS Code
+
+With a `.nui` Source editor active, run **nuinuiCAD: Show Seam Lengths**.
+Choose the assembly if several are present. Use the arrow keys to move
+between seams, Enter to toggle the breakdown, then Tab and Enter to
+go to the declaration. The panel updates while you edit. Save changes
+to imported files so the dependency graph can refresh.
+
+Compare the two natural lengths and the longer side of each interval.
+An extra section does not divide an interval. Only paired `match` marks do.
+A seam may have equal totals and still differ between marks. Differences
+remain visible even when easing permits them. A dash means the value
+could not be determined. The command leaves the source and files untouched.
+
 ### Exporting from VS Code
 
 Save the source and its dependencies. With the `.nui` file active in a
@@ -188,7 +202,7 @@ artwork on one side of a piece.
 An outline follows one closed ring of straight lines, circular arcs,
 cubic Béziers or composite paths. For a symmetric half, list the sections
 between the two axis points. Section endpoints must meet. Exterior darts consume
-adjacent legs of equal length (default tolerance 0.001 mm). The two sides
+adjacent legs of equal length by default (tolerance 0.001 mm). The two sides
 of a seam can have different subdivision points. Only explicit pairs in
 `match: [(Front.notch, Back.notch)]` divide the seam into intervals to
 compare individually. To specify traversal, write `reverse(Back.top)`
@@ -253,6 +267,32 @@ switching `@aIntoB` and `@bIntoA` to keep easing the same fabric.
 Blender keeps the original pattern lengths. It releases any temporary
 length constraint before inflation, keeping the edges and notches joined.
 Fabric and thread can settle to a different length as pressure increases.
+
+### Exterior darts and ear roots
+
+In the [unequal dart example](../../../examples/sewing-dart-ease.nui),
+`ease: @leftIntoRight` distributes the 32 mm left leg along the 30 mm
+right leg. Use `@stretchShorter` to stretch to 32 mm instead. The names
+`left` and `right` always refer to the arguments, including in `bothSides`.
+Use `@rightIntoLeft` when the right leg has the extra length. Export
+rejects a shorter donor beyond tolerance. Omit `ease` or use `@none`
+to require equal lengths. These choices apply only to exterior darts.
+
+The [ear example](../../../examples/sewing-dart-insert.nui) places
+an 18 mm root at a mark 13 mm along one of two equal 30 mm legs.
+The following alternative fixes the same interval even if the mark moves.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+insert Mount(root: Ear.E0, into: FoldFront, rangeMm: [4, 22], ease: @none)
+```
+
+Measure from the mouth toward the tip on either leg. Use `center`
+with optional `width`, or `rangeMm` alone. Use `reverse(Ear.E0)` to
+swap endpoints. A main-chamber dart can receive a plain flat piece
+with one straight root or the root seam of an identical two-layer
+prefilled bag. Leave the legs out of `sew`. Use Blender importer 0.8.0
+or later for these dart options.
 
 ### Diamond darts
 

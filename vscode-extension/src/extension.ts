@@ -53,6 +53,8 @@ import { isScopedNativeCanvasReleaseCommit, publishNativeCanvasReleaseResult, re
 import { tmpdir } from "node:os";
 import { createNuiRuntimeEvaluationService,requestCorrelatedNativeEvaluation } from "./runtimeEvaluationService";
 import { registerVscodeShowEvaluationResultFeature } from "./showEvaluationResultCommandFeature";
+import { registerSeamLengths } from "./sewingLengthPanel";
+import type { SewingHost } from "./sewingExport";
 import { registerSewingExport } from "./sewingExport";
 import { createOutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { CanvasImageResources } from "./canvasImageResources";
@@ -1681,12 +1683,13 @@ export const activate = (
     rustTransport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>
   });
 
-  context.subscriptions.push(registerSewingExport({
+  const sewingHost: SewingHost = {
     activeEditor: activeNuiTextEditorForCommand,
     analysisFor: document => languageAnalysisSessionFor(document),
     graphHost: activeVscodeMultiDocumentHost,
     rust: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>
-  }));
+  };
+  context.subscriptions.push(registerSewingExport(sewingHost), registerSeamLengths(sewingHost));
 
   const outputPreviewFeature = registerOutputPreviewFeature({
     registry: {
