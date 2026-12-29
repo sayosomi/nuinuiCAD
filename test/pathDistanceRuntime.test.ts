@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { emptyDocument, queryDslSignatureHelp, queryDslCompletion } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -10,7 +10,7 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateWithRustFixture, fixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const parity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
+const parity = process.env.VITE_RUN_RUST_PARITY === "1";
 const run = (source: string, stagedRootScalarReferenceRoles: true = true, runtimeDisabled?: string) => {
   const fixture = fixtureFromSource(source.startsWith("nui 1") ? source : `nui 1\n${source}`, stagedRootScalarReferenceRoles);
   expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -19,7 +19,13 @@ const run = (source: string, stagedRootScalarReferenceRoles: true = true, runtim
     element.name === runtimeDisabled ? { ...element, activity: "disabled", enabled: false } : element
   );
   const payload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-  if (parity) expect(normalizeParityPayload(evaluateWithRustFixture(repoRoot, fixture))).toEqual(normalizeParityPayload(payload));
+  if (parity) {
+    const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath");
+    if (typeof prebuiltBinaryPath !== "string" || !isAbsolute(prebuiltBinaryPath)) {
+      throw new Error("pathDistanceRuntime parity requires the provided absolute rustFixtureParityBinaryPath");
+    }
+    expect(normalizeParityPayload(evaluateWithRustFixture(repoRoot, fixture, { prebuiltBinaryPath }))).toEqual(normalizeParityPayload(payload));
+  }
   const result = evaluationPayloadToResult(payload);
   const named = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
   const scalar = (name: string) => {

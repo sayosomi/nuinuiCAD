@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isAbsolute } from "node:path";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { analyzeDslLintDiagnostics } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -42,7 +43,13 @@ const rootCases = kinds.flatMap(kind => ["-45", "angle"].flatMap(expression => {
 
 let rust: ReturnType<typeof createRustStdioParityClient> | undefined;
 beforeAll(() => {
-  if (import.meta.env.VITE_RUN_RUST_PARITY === "1") rust = createRustStdioParityClient(process.cwd());
+  if (process.env.VITE_RUN_RUST_PARITY === "1") {
+    const prebuiltBinaryPath = inject("rustStdioParityBinaryPath");
+    if (typeof prebuiltBinaryPath !== "string" || !isAbsolute(prebuiltBinaryPath)) {
+      throw new Error("issue1701ExtractMoveConst parity requires the provided absolute rustStdioParityBinaryPath");
+    }
+    rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+  }
 }, 125_000);
 afterAll(() => rust?.dispose());
 
