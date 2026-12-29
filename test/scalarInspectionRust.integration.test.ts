@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphDrawableEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -12031,7 +12031,10 @@ it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:
       expect(queryDslLocalImmutablePointEvaluationResult(doc,caret)).toBeNull();
       expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
       expect(queryDslEvaluationResult(doc,caret)).toBeNull();
+      expect(queryDslGraphImmutablePointEvaluationResult(doc,caret)).toMatchObject({occurrence,statementIndex:i,sourceRevision:root.sourceRevision,token:{from,to:from+name.length}});
+
     }
+    expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:char-1})).toBeNull();
     return {occurrence,x,y};
   });
   expect(new Set(rows.map(row=>geometryValueOccurrenceKey(row.occurrence))).size).toBe(rows.length);
@@ -12106,6 +12109,9 @@ describe("#2213 S0 graph immutable computed occurrences",()=>{
       expect(map.elementIdByStatementIndex.has(i)).toBe(false);
       const row=lines.findIndex(line=>line.startsWith("const "+entry.name+":")),char=lines[row]!.indexOf(entry.name);
       expect(queryDslLocalImmutablePointEvaluationResult(doc,{line:row,character:char})).toBeNull();
+      const selected=queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:char});
+      if(entry.construction==="between")expect(selected).toMatchObject({occurrence,statementIndex:i});
+      else expect(selected).toBeNull();
       expect(queryDslGraphDrawableEvaluationResult(doc,{line:row,character:char})).toBeNull();
       return {...entry,occurrence,key};
     });
