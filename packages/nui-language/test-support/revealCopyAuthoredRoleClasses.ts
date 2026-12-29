@@ -120,7 +120,8 @@ export const revealCopyAuthoredRoleClasses = {
   ],
   syntaxOnly: [
     "keyword.panel", "keyword.fabric", "keyword.assembly", "keyword.bothSides",
-    "keyword.piece", "keyword.sew", "keyword.dart", "keyword.insert", "keyword.free",
+    "keyword.piece", "keyword.sew", "keyword.dart", "keyword.tuck", "keyword.unfilled",
+    "keyword.insert", "keyword.free",
     "keyword.chamber", "keyword.attach", "keyword.color", "keyword.texture",
     "statement.sewing.name", "statement.sewing.panel-member", "lexical.sewing",
     "common.id", "keyword.nui", "keyword.for",
