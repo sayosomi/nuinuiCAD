@@ -260,12 +260,15 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number, mode:
   }
   // Internal paths keep their authored tip order under reflection. Unlike
   // the rim they do not need to follow the winding of the finished cut.
-  function internal(name: string, side?: "L" | "R") {
+  function internal(name: string, side: "L" | "R" | undefined, kind: "diamond" | "slit") {
     const geometry = internals.get(name);
     if (!geometry) throw Error(name + " は型紙の内部経路にありません。");
-    if (!("closed" in geometry && geometry.closed && geometry.segments.length === 4))
-      throw Error(name + " には4辺で閉じた経路を指定してください。");
     const parts = transform(spans(geometry), false, side === "R" ? mirror : undefined);
+    if (kind === "slit") {
+      if (parts.length !== 1 || parts[0].arc || parts[0].control || ("closed" in geometry && geometry.closed))
+        throw Error(name + " には直線を1本指定してください。");
+    } else if (!("closed" in geometry && geometry.closed && geometry.segments.length === 4))
+      throw Error(name + " には4辺で閉じた経路を指定してください。");
     const legs = transform(parts, false, cut);
     // The exchange format carries just the initial point. Subsequent arcs
     // start at the previous primitive's actual endpoint, including roundoff.

@@ -12,7 +12,7 @@ type Seam = Row & { a: Member[]; b: Member[]; matches: [Member, Member][]; bend?
 type Dart = Row & { left: Member; right: Member };
 type Fill = "afterSewing" | "beforeInsert" | "beforeAttach";
 type Fold = { fold: [Seam, Seam] };
-type Chamber = Row & { parts: Piece[]; pressurePa: string; fill: Fill; foldedRoot?: Fold };
+type Chamber = Row & { parts: Piece[]; pressurePa: string; fill: Fill; foldedRoot?: Fold; splitRoot?: true };
 export type SewingAssembly = {
   source: SewingSource;
   front: Piece;
@@ -23,7 +23,7 @@ export type SewingAssembly = {
   tucks: (Row & { edge: Member; stack: Member[]; tip: Member; layTo: Member })[];
   diamonds: (Row & { diamond: Member })[];
   darts: Dart[];
-  inserts: (Row & { root: Seam | Member | Fold; reverseRoot?: boolean; into: Seam | Dart; center?: Member })[];
+  inserts: (Row & { root: Seam | Member | Fold; reverseRoot?: boolean; into: Seam | Dart | Member; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
   colors: (Row & { targets: Piece[] })[];
@@ -256,6 +256,22 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   role(header, front, "afterSewing");
   const flat = new Map<Piece, (Row & { root: Member })[]>();
   const folds = new Map<Row, Fold>();
+  const bagRoots = new Map<Piece, { row: Row; seam: Seam; into: Seam | Dart }[]>();
+  function refersToPiece(row: Row, raw: string) {
+    const ref = sewingReference(raw);
+    const receiver = namespace && ref && resolveSourceLexicalDeclaration(namespace, row.index, ref.path.segments[0]);
+    return receiver?.kind === "resolved" && receiver.declaration.statement.kind === "sewing" &&
+      receiver.declaration.statement.operation === "piece";
+  }
+  function insertHost(row: Row) {
+    const raw = arg(row.source, "into") ?? "";
+    if (refersToPiece(row, raw)) {
+      if (!arg(row.source, "rangeMm")) error(row, "into", "内部の切り込みには rangeMm で取付範囲を指定してください。");
+      return member(row, "into", raw, "internal");
+    }
+    const name = selected(row, "into", raw, "host")[0]?.name;
+    return seams.get(name) ?? darts.get(name);
+  }
   function foldedRoot(row: Row, target: string): Fold | undefined {
     const refs = matchingDslDelimiter(target, 0) === target.length - 1 ? operands(target) : [];
     if (refs.length !== 2) {
@@ -307,31 +323,35 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         break;
       }
       case "insert": {
-        const name = selected(row, "into", arg(row.source, "into") ?? "", "host")[0]?.name;
-        const into = seams.get(name) ?? darts.get(name);
-        const host = into && ("left" in into ? into.left.piece : into.a[0]?.piece);
+        const into = insertHost(row);
         const center = arg(row.source, "center") ? mark(row, "center") : undefined;
-        if (center && into && center.piece !== host)
+        if (center && into && !("piece" in into) && center.piece !== ("left" in into ? into.left.piece : into.a[0]?.piece))
           error(row, "center", "left" in into ? "取付先のダーツの合印を指定してください。" : "取付先の a 側にある合印を指定してください。");
         const raw = arg(row.source, "root") ?? "";
         const reversed = /^reverse\s*\((.*)\)$/s.exec(raw);
         const target = reversed ? reversed[1].trim() : raw;
-        const rootRef = sewingReference(target);
-        const receiver = namespace && rootRef && resolveSourceLexicalDeclaration(namespace, row.index, rootRef.path.segments[0]);
-        const isPiece = receiver?.kind === "resolved" && receiver.declaration.statement.kind === "sewing" &&
-          receiver.declaration.statement.operation === "piece";
         const root = target.startsWith("[") ? foldedRoot(row, target) :
-          isPiece ? section(row, "root") : seam(row, "root", target);
+          refersToPiece(row, target) ? section(row, "root") : seam(row, "root", target);
         if (root && into) {
           if ("piece" in root) {
             const roots = flat.get(root.piece) ?? [];
             roots.push({ ...row, root });
             flat.set(root.piece, roots);
+          } else if ("piece" in into) {
+            error(row, "root", "内部の切り込みには単布の根元を指定してください。");
           } else if ("fold" in root) {
             folds.set(row, root);
             for (const s of root.fold) role(row, s.a[0].piece, "beforeInsert");
-          } else for (const path of [root.a, root.b]) if (path.length && !pairs.has(path[0].piece)) role(row, path[0].piece, "beforeInsert");
-          if (host && "a" in into) mounts.add(host);
+          } else if (root.a.length && root.a[0].piece === root.b[0]?.piece) {
+            error(row, "root", "取付方法が矛盾しています。袋の根元は表裏の別々の布を縫い合わせてください。");
+          } else for (const path of [root.a, root.b]) {
+            const piece = path[0]?.piece;
+            if (!piece || pairs.has(piece)) continue;
+            const roots = bagRoots.get(piece) ?? [];
+            roots.push({ row, seam: root, into });
+            bagRoots.set(piece, roots);
+          }
+          if ("a" in into && into.a.length) mounts.add(into.a[0].piece);
           plan.inserts.push({ ...row, root, into, center, ...(reversed ? { reverseRoot: true } : {}) });
         }
         break;
@@ -360,6 +380,19 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       }
     }
   }
+  // The first insert identifies the mount on both cuts, regardless of
+  // declaration order or which cut is bank a. Check actual joins at export.
+  for (const [piece, roots] of bagRoots) {
+    const [first, second] = roots;
+    role(first.row, piece, "beforeInsert");
+    if (!second) continue;
+    const banks = roots.map(({ seam }) => seam.a[0]?.piece === piece ? seam.a : seam.b);
+    if (roots.length !== 2 || first.seam === second.seam ||
+        banks.some(bank => bank.length !== 1) || !adjacentSections(piece, banks.map(bank => bank[0])))
+      error(second.row, "root", `${piece.name} の先詰め袋には隣り合う異なる2区間の縫い目を指定してください。`);
+    if (!("a" in first.into) || !("a" in second.into) || first.into === second.into)
+      error(second.row, "into", "先詰め袋の二つの根元には別々の sew を指定してください。");
+  }
   const owners = new Map<Piece, Chamber>();
   for (const row of rows) {
     if (row.source.operation !== "chamber") continue;
@@ -368,8 +401,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       error(row, "parts", "unfilled の布を加圧できません。");
       continue;
     }
-    // Two distinct mounts can share a fill time. Only the two sides of
-    // the same root seam may share that mount's chamber.
+    // Distinct mounts can share a fill time, but not a chamber.
     const rolesInChamber = parts.map(p => roles.get(p)).filter(r => r !== undefined);
     const inferred = new Set(rolesInChamber.map(r => r.owner));
     const fill = rolesInChamber[0]?.fill;
@@ -382,7 +414,12 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     const foldedRoot = folds.get(rolesInChamber[0].owner);
     if (foldedRoot && (parts.length !== 2 || foldedRoot.fold.some(s => !parts.includes(s.a[0].piece))))
       error(row, "parts", "肩口を折る袋の室には、指定した2枚だけを含めてください。");
-    const chamber = { ...row, parts, fill, pressurePa, foldedRoot };
+    const chamber: Chamber = { ...row, parts, fill, pressurePa, foldedRoot };
+    if (parts.some(p => bagRoots.get(p)?.length === 2)) {
+      if (parts.length !== 2 || parts.some(p => bagRoots.get(p)?.length !== 2))
+        error(row, "parts", "二つの根元を同じ袋の表裏2枚に指定してください。");
+      chamber.splitRoot = true;
+    }
     for (const piece of parts) {
       if (flat.has(piece) || owners.has(piece)) error(row, "parts", `${piece.name} は平たい布か、すでに別の室に含まれています。`, "invalid-sewing-chamber");
       owners.set(piece, chamber);
@@ -413,6 +450,8 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     }
   }
   for (const row of plan.inserts) {
+    if ("piece" in row.into && owners.get(row.into.piece)?.fill !== "afterSewing")
+      error(row, "into", "切り込みは主室の布の内部線を指定してください。");
     if ("left" in row.into && owners.get(row.into.left.piece)?.fill !== "afterSewing")
       error(row, "into", "取付先には主室の外周ダーツを指定してください。");
   }

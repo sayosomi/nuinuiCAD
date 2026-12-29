@@ -1,0 +1,39 @@
+nui 1
+
+fabric Plush(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+
+line A = segment(start: (0, 0), end: (25, 0))
+line B = segment(start: (25, 0), end: (50, 0))
+line C = segment(start: (50, 0), end: (50, 40))
+line D = segment(start: (50, 40), end: (0, 40))
+line E = segment(start: (0, 40), end: (0, 0))
+panel BodyCut(outline: [b: B, c: C, d: D, e: E, a: A])
+
+point Notch = coordinate(x: 3, y: 0)
+line Short = segment(start: (0, 0), end: Notch)
+line Long = segment(start: Notch, end: (8.6, 4.2))
+line Outer = segment(start: (8.6, 4.2), end: (3, 12))
+line Return = segment(start: (3, 12), end: (0, 0))
+panel Comb(outline: [a: Short, b: Long, c: Outer, t: Return], marks: [joint: Notch])
+
+assembly Split(fabric: Plush, front: Face, pitchMm: 5) {
+  piece Face(panel: BodyCut)
+  piece Back(panel: BodyCut)
+  sew East(a: [Face.b], b: [Back.b])
+  sew West(a: [Face.a], b: [Back.a])
+  sew Rest(a: [Face.c, Face.d, Face.e], b: [Back.c, Back.d, Back.e])
+  chamber Main(parts: [Face, Back], pressurePa: 150)
+
+  piece Top(panel: Comb)
+  piece Bottom(panel: Comb)
+  sew RootA(a: [Top.a], b: [Bottom.a])
+  sew RootB(a: [Top.b], b: [Bottom.b])
+  sew OuterSide(a: [Top.c], b: [Bottom.c])
+  sew ReturnSide(a: [Top.t], b: [Bottom.t])
+  insert PlaceB(root: RootB, into: East, rangeMm: [0, 7], ease: @none)
+  insert PlaceA(root: RootA, into: West, rangeMm: [22, 25], ease: @none)
+  chamber Bag(parts: [Top, Bottom], pressurePa: 80)
+}

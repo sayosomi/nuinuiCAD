@@ -97,6 +97,11 @@ front waist while keeping the back and the perimeter unchanged. Name a
 closed path in `panel` with `internal: [waist: Waist]` and select it with
 `dart Fold(diamond: Front.waist)`. See [straight and curved diamond darts](dsl/en/output.md#diamond-darts).
 
+The [slit example](../examples/sewing-slit.nui) inserts a flat tab
+into a line inside the front piece. The [split bag example](../examples/sewing-split-bag.nui)
+joins one prefilled bag to two seams at a notch. Both use
+[Blender importer 0.9.0 or later](dsl/en/output.md#interior-slits-and-prefilled-bags-across-two-seams).
+
 The [back hair example](../examples/sewing-back-hair.nui) uses `dart` and
 `sew` to shape a single unpressurized piece. Two `insert` declarations
 join its roots to the head while `free` leaves the hair tips loose.
