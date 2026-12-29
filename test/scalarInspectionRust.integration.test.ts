@@ -10927,13 +10927,29 @@ it.each([false,true])("#2214 S0 graph prefix and immutable occurrence proof (ord
     const logical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===selected.row+1)!;
     expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,ref.span)?.segments).toEqual([{from,to:from+token.length}]);
     const occurrence={sourceStatementId:selected.sid,instancePath:[]};
-    expect(doc.geometryInputTargetsByElementId?.get(preview.id!)?.get("source")??doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(preview.id!)?.get("source")).toMatchObject({kind:"geometryValue",occurrence});
+    const selectedName=lines[selected.row]!.slice("const ".length,lines[selected.row]!.indexOf(":"));
+    const geometryType=pointKey?"point":"line";
+    const backing={kind:"sourceGeometry",statementId:owner.sid,statementIndex:owner.i,stagePath:stage,...(pointKey?{pointKey}:{})};
+    const consumerSites=semantic.rootGeometryReferencesByStatementId.get(preview.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey==="source");
+    expect(consumerSites).toHaveLength(1);
+    expect(consumerSites![0]!.reference).toMatchObject({source:selectedName,resolution:"resolved",target:{kind:"geometryValue",statementId:selected.sid,statementIndex:selected.i,identity:{documentId:root.documentId,localIdentity:selected.sid},backingTarget:backing}});
+    const consumerChar=lines[preview.row]!.indexOf("source:")+7,consumerFrom=lines.slice(0,preview.row).join("\n").length+1+consumerChar;
+    const consumerLogical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===preview.row+1)!;
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,consumerLogical,consumerSites![0]!.reference.nameSpan!)?.segments).toEqual([{from:consumerFrom,to:consumerFrom+selectedName.length}]);
+    const mat=doc.moduleMaterialization!;
+    expect(mat.elementIdBySourceStatementIndex.get(preview.i)).toBe(preview.id);
+    expect(mat.elementIdBySourceStatementIndex.get(owner.i)).toBe(owner.id);
+    expect(mat.originByRuntimeElementId.has(preview.id!)).toBe(false);
+    expect(doc.geometryInputTargetsByElementId?.get(preview.id!)?.get("source")).toMatchObject({kind:"geometryValue",occurrence,geometryType,sourceText:selectedName});
+    const runtime={kind:"drawable",elementId:owner.id,geometryType,stagePath:stage,...(pointKey?{pointKey}:{})};
+    expect(doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(preview.id!)?.get("source")).toMatchObject(runtime);
     expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:selected.row,character:char})).toBeNull();
   }
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
   expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
   const wire=buildRustEvaluationInput(doc.document.elements,opts);
   expect(wire.inspectionSelector).toBeUndefined();
+  for(const [,,stage,,pointKey,preview] of cases)expect(wire.geometryInputTargets?.find(entry=>entry.elementId===preview.id)?.parameters.find(p=>p.parameterKey==="source")?.target).toMatchObject({kind:"drawable",elementId:owner.id,geometryType:pointKey?"point":"line",stagePath:stage,...(pointKey?{pointKey}:{})});
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
   if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
@@ -10983,8 +10999,15 @@ it("#2214 S0 graph derived source-use is the actual anchor and reached prefix, n
     const logical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===row+1)!;
     expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,site![0]!.reference.span)?.segments).toEqual([{from,to:from+token.length}]);
     expect(doc.sourceElementsByStatementIndex.get(consumer.i)).toMatchObject({type:"lineDivisionPoint",endpoint:{lineId:owner.id,endpointKey:pointKey}});
-    const lowered=doc.geometryInputTargetsByElementId?.get(consumer.id)?.get("endpoint")??doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(consumer.id)?.get("endpoint");
-    expect(lowered).toMatchObject({kind:"drawable",elementId:owner.id,pointKey,sourceText:token});
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,site![0]!.reference.nameSpan!)?.segments).toEqual([{from,to:from+token.indexOf("#")}]);
+    const mat=doc.moduleMaterialization!;
+    expect(mat.rootDocumentId).toBe(root.documentId);
+    expect(mat.elementIdBySourceStatementIndex.get(consumer.i)).toBe(consumer.id);
+    expect(mat.elementIdBySourceStatementIndex.get(owner.i)).toBe(owner.id);
+    expect(mat.originByRuntimeElementId.has(consumer.id)).toBe(false);
+    const lowering={kind:"drawable",elementId:owner.id,geometryType:"line",pointKey,stagePath:[stage]};
+    expect(doc.geometryInputTargetsByElementId?.get(consumer.id)?.get("endpoint")).toMatchObject({...lowering,sourceText:token});
+    expect(doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(consumer.id)?.get("endpoint")).toMatchObject(lowering);
     expect(queryDslSegmentPointOperandEvaluationResult(doc,{line:row,character:char+token.indexOf("#")})).toBeNull();
   }
   const scalarCaret={line:lines.length-1,character:lines.at(-1)!.indexOf("length")};
@@ -11002,6 +11025,7 @@ it("#2214 S0 graph derived source-use is the actual anchor and reached prefix, n
       const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});
       expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
       const wire=buildRustEvaluationInput(doc.document.elements,opts);
+      for(const [consumer,owner,,pointKey,stage] of cases)expect(wire.geometryInputTargets?.find(entry=>entry.elementId===consumer.id)?.parameters.find(p=>p.parameterKey==="endpoint")?.target).toMatchObject({kind:"drawable",elementId:owner.id,geometryType:"line",pointKey,stagePath:[stage]});
       for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
         const result=evaluationPayloadToResult(payload);
         for(const [consumer,owner,,pointKey,stage,x,y,outX,outY] of cases){
