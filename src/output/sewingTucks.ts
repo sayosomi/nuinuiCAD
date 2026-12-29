@@ -11,10 +11,10 @@ export function sewingTucks(
   panel: (piece: Piece) => Panel,
   path: (member: Member) => Path,
   mark: (member: Member) => { key: string; point: XY },
-  station: (chain: Bank, point: XY) => number,
+  station: (chain: Bank, point: XY, mode: "tuck") => number,
   { where, field }: Values
 ) {
-  const turns = new Map<Path, { start: number; width: number; direction: number }>();
+  const turns = new Map<Path, { start: number; middle: number; end: number; direction: number }>();
   const tucks = Object.fromEntries(plan.tucks.map(({ name, source, edge, stack, tip, layTo }) => {
     const { piece } = edge;
     const shape = panel(piece);
@@ -24,7 +24,7 @@ export function sewingTucks(
     const end = mark(layTo), apex = mark(tip);
     const onEdge = (point: XY, key: string) => {
       try {
-        return station({ paths: [p], piece, length, reverse: false }, point);
+        return station({ paths: [p], piece, length, reverse: false }, point, "tuck");
       } catch (cause) {
         throw Error(where(source, key) + " の " + key + " は edge 上に置いてください。", { cause });
       }
@@ -43,9 +43,15 @@ export function sewingTucks(
       throw Error(where(source, "stayMm") + " の stayMm は折り先までの距離未満にしてください。");
     const roots = new Set(plan.inserts.flatMap(({ root }) => "a" in root
       ? [...root.a, ...root.b].filter(m => m.piece === piece).map(path) : []));
-    const rim = shape.paths.filter(candidate => !roots.has(candidate));
+    // The open rim starts after the roots, regardless of the first authored edge.
+    const first = shape.paths.findIndex((p, i, ring) =>
+      !roots.has(p) && roots.has(ring[(i + ring.length - 1) % ring.length]));
+    const rim = [...shape.paths.slice(first), ...shape.paths.slice(0, first)].filter(p => !roots.has(p));
+    const rimLength = rim.reduce((sum, p) => sum + p.section.lengthMm, 0);
     try {
-      station({ paths: rim, piece, length, reverse: false }, apex.point);
+      const pos = station({ paths: rim, piece, length: rimLength, reverse: false }, apex.point, "tuck");
+      const fraction = pos / rimLength;
+      if (!(fraction > eps && fraction < 1 - eps)) throw Error("根元の端点です。");
     } catch (cause) {
       throw Error(where(source, "tip") + " の tip は根元以外の外周に置いてください。", { cause });
     }
@@ -60,13 +66,16 @@ export function sewingTucks(
       if (crosses || !insidePanel(shape, [(x + u) / 2, (y + v) / 2]))
         throw Error(where(source, "tip") + " の tip への折り線が布の内側にありません。");
     }
-    turns.set(p, { start: a, width, direction });
+    turns.set(p, { start: a, middle: m, end: b, direction });
     return [id(name), {
       piece: id(piece.name), section: p.section.id, stack: points.map(m => m.key),
       tip: apex.key, layTo: end.key, stayMm, intakeMm: b - a, finishedMm: length - (b - a)
     }] as const;
   }));
-  const finished = (p: Path) => p.section.lengthMm - 2 * (turns.get(p)?.width ?? 0);
+  function finished(p: Path) {
+    const fold = turns.get(p);
+    return p.section.lengthMm - (fold ? fold.end - fold.start : 0);
+  }
   function folded(paths: Path[], reverse: boolean, distance: number) {
     let base = 0;
     for (const p of paths) {
@@ -78,11 +87,10 @@ export function sewingTucks(
       }
       const turn = turns.get(p);
       if (!turn) return base + distance;
-      const { start, width, direction } = turn;
+      const { start, middle, end, direction } = turn;
       const d = reverse ? l - distance : distance;
-      const t = d - start;
-      const value = t <= 0 ? d : t >= 2 * width ? d - 2 * width
-        : start + direction * Math.min(t, 2 * width - t);
+      const value = d <= start ? d : d >= end ? d - (end - start)
+        : start + direction * (d <= middle ? d - start : (end - d) * (middle - start) / (end - middle));
       return base + (reverse ? finished(p) - value : value);
     }
     return base;

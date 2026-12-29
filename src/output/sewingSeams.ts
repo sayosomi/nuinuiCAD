@@ -7,7 +7,17 @@ import { attr, id, list, memberId, type Assembly, type Member, type Piece, type 
 type Seam = Assembly["seams"][number];
 type Chain = { paths: Path[]; reverse: boolean; piece: Piece; length: number };
 
-function station(chain: Chain, mark: XY) {
+function straightRoot({ points }: Path) {
+  const start = points[0], end = points.at(-1)!;
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  const length = gap(start, end);
+  return length > eps && points.every(([x, y], i) =>
+    Math.abs((x - start[0]) * dy - (y - start[1]) * dx) < eps * length &&
+    (!i || (x - points[i - 1][0]) * dx + (y - points[i - 1][1]) * dy >= 0)
+  );
+}
+
+function station(chain: Chain, mark: XY, mode: "match" | "tuck" = "match") {
   const hits: number[] = [];
   let base = 0;
   for (const { points, section } of chain.paths) {
@@ -29,7 +39,8 @@ function station(chain: Chain, mark: XY) {
       }
       length += l;
     }
-    if (distance <= 0.001) hits.push(base + section.lengthMm * (chain.reverse ? 1 - best / length : best / length));
+    if (mode === "tuck" ? distance < eps : distance <= 0.001)
+      hits.push(base + section.lengthMm * (chain.reverse ? 1 - best / length : best / length));
     base += section.lengthMm;
   }
   if (!hits.length || Math.max(...hits) - Math.min(...hits) >= eps)
@@ -294,12 +305,16 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     for (const [s, { a, b, matchMm }] of resolved) {
       if (a.piece !== front && b.piece !== front) continue;
       const [left, right] = a.piece === front ? [a, b] : [b, a];
-      if (left.paths.length !== right.paths.length ||
-          left.paths.some((p, i) => Math.abs(finished(p) - finished(right.paths[i])) >= 0.001) ||
-          matchMm.some(([x, y]) => Math.abs(x - y) >= 0.001))
-        throw Error(where(s.source, "b") + " の unfilled の区間と合印は折った後で揃えてください。");
+      const mismatch = () => Error(where(s.source, "b") + " の unfilled の区間と合印は折った後で揃えてください。");
+      if (left.paths.length !== right.paths.length || matchMm.some(([x, y]) => Math.abs(x - y) >= 0.001))
+        throw mismatch();
+      let leftMm = 0, rightMm = 0;
       for (let i = 0; i < left.paths.length; i++) {
         const p = left.paths[i], q = right.paths[i];
+        const l = finished(p), r = finished(q);
+        leftMm += l;
+        rightMm += r;
+        if (Math.abs(l - r) >= 0.001 || Math.abs(leftMm - rightMm) >= 0.001) throw mismatch();
         const [start, end] = left.reverse === right.reverse ? [q, next.get(q)!] : [next.get(q)!, q];
         for (const [from, to] of [[p, start], [next.get(p)!, end]]) {
           if (mates.has(from) && mates.get(from) !== to)
@@ -326,7 +341,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         const { a, b } = resolved.get(root)!;
         for (const side of [a, b]) {
           const p = side.paths[0];
-          if (side.paths.length !== 1 || Math.abs(gap(p.points[0], p.points.at(-1)!) - p.section.lengthMm) > eps)
+          if (side.paths.length !== 1 || !straightRoot(p))
             throw invalid("unfilled の根元には各布の直線1区間を指定してください。");
         }
         if (Math.abs(a.length - b.length) >= 0.001)

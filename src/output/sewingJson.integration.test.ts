@@ -1329,6 +1329,56 @@ it.each([0, 96, -32])("keeps an arc and stationary cubic valid after a vertical 
 
 const tuck = readFileSync("examples/sewing-tuck.nui", "utf8");
 
+const splitRim = tuck
+  .replace(/^line FrontArc = .*/m, "line FrontCt = segment(start: FrontYC#end, end: Tip)\nline FrontTA = segment(start: Tip, end: FrontAY#start)")
+  .replace(/^line BackArc = .*/m, "line BackCt = segment(start: BackYC#end, end: (44,sqrt(259)))\nline BackTA = segment(start: (44,sqrt(259)), end: BackAY#start)")
+  .replace("rim: FrontArc", "ct: FrontCt, ta: FrontTA")
+  .replace("rim: BackArc", "ct: BackCt, ta: BackTA");
+
+it("finds the tip across the outline wrap and preserves each perimeter seam's bend", async () => {
+  const source = splitRim.replace(/^ {2}sew Outside.*/m,
+    "  sew OutsideCt(a: [EarFront.ct], b: [EarBack.ct], bend: 0)\n  sew OutsideTA(a: [EarFront.ta], b: [EarBack.ta], bend: 0.00003)");
+  const normal = await plan(source, true);
+  const rotated = await plan(source.replace("[ay: FrontAY, yc: FrontYC, ct: FrontCt, ta: FrontTA]",
+    "[ta: FrontTA, ay: FrontAY, yc: FrontYC, ct: FrontCt]"), true);
+  expect(rotated.tucks).toEqual(normal.tucks);
+  expect(rotated.seams).toEqual(normal.seams);
+  expect(rotated.seams.OutsideCt.bend).toBe(0);
+  expect(rotated.seams.OutsideTA.bend).toBe(0.00003);
+});
+
+it("checks cumulative stations as well as individual finished sections", async () => {
+  const source = splitRim.replace("EarFront.rim", "EarFront.ct, EarFront.ta")
+    .replace("EarBack.rim", "EarBack.ct, EarBack.ta").replace("y: 14)", "y: 14.0009)");
+  await expect(plan(source)).rejects.toThrow(/Outside.*unfilled/);
+});
+
+it.each([
+  ["A: FrontAY#start", "A: Offset", 0, 0.0005, /Pinch.*layTo/],
+  ["t: Tip]", "t: Offset]", 12, 13.9995, /Pinch.*tip/]
+] as const)("rejects a slightly off-edge mark at %s", async (key, mark, x, y, message) => {
+  const source = tuck.replace("panel Before(", `point Offset = coordinate(x: ${x}, y: ${y})\npanel Before(`);
+  await expect(plan(source.replace(key, mark))).rejects.toThrow(message);
+});
+
+it("excludes the root endpoint from the open rim even when the fold lines are inside", async () => {
+  const source = tuck.replace("(24,0)", "(22,6)").replace("sqrt(259)", "12.769799416794436")
+    .replace("t: Tip]", "t: FrontYC#end]");
+  await expect(plan(source)).rejects.toThrow(/Pinch.*tip/);
+});
+
+it("uses q - p for both the finished length and q's station with a rounded middle mark", async () => {
+  const source = tuck.replace("x: 7, y: 0", "x: 7.000004, y: 0");
+  const matched = source.replace("panel After(outline:", "point Return = coordinate(x: 39, y: 0)\npanel After(marks: [r: Return], outline:")
+    .replace("b: [EarBack.ay]", "b: [EarBack.ay], match: [(EarFront.q, EarBack.r)]");
+  const json = await plan(matched, true);
+  expect(json.seams.Upper.matchMm).toEqual([[4, 4]]);
+  expect(json.tucks.Pinch.finishedMm).toBe(8);
+  const short = source.replace("end: (43,0)", "end: (42.999992,0)")
+    .replace("b: [EarBack.ay]", "b: [EarBack.ay], toleranceMm: 0");
+  await expect(plan(short)).rejects.toThrow(/Upper/);
+});
+
 it("keeps the original front metric and attaches the finished 8 + 10 mm at Y", async () => {
   const json = await plan(tuck, true);
   expect(json.tucks.Pinch).toEqual({
@@ -1363,6 +1413,8 @@ it("applies folding before match distances, independently of travel and stay", a
 it.each([
   ["EarFront.p,", "Face.notch,", /Pinch.*stack/],
   ["EarFront.p, EarFront.m", "EarFront.m, EarFront.p", /Pinch.*stack/],
+  ["x: 7, y: 0", "x: 7, y: 0.0005", /Pinch.*stack/],
+  ["segment(start: (35,0), end: (43,0))", "polyline(points: [(35,0), (39,0.005), (43,0)], closed: false)", /Above.*直線/],
   ["x: 7, y: 0", "x: 7, y: 1", /Pinch.*stack/],
   ["x: 7, y: 0", "x: 6.9, y: 0", /Pinch.*stack/],
   ["layTo: EarFront.A", "layTo: EarFront.p", /Pinch.*layTo/],
