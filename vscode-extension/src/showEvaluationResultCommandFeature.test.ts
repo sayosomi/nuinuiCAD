@@ -280,12 +280,23 @@ const graphMaterializedPointSetup = async () => {
   return h;
 };
 
+const graphLineSetup = async () => {
+  const h = await graphSetup(['nui 1', 'import "./parts.nui" as lib', "line Edge = segment(start: (0,0), end: (10,0))",
+    "point Ratio = coordinate(x: 25, y: 10)", "point Other = coordinate(x: -9, y: 12)",
+    "const instance Unused = lib::Mark()"].join("\n"));
+  h.fixture.editor.selection.active = { line: 2, character: "line Edge".length };
+  return h;
+};
+const graphLineRows = [{ label: "10 mm", description: "= Line length" }, { label: "(0, 0)", description: "= Start point" },
+  { label: "(10, 0)", description: "= End point" }, { label: "0", description: "= Start angle" }, { label: "180", description: "= End angle" }];
+
 describe.each([
   { feature: "#2167 scalar", setupGraph: () => graphSetup(), rows: [{ label: "12", description: "= 7 + 5" }] },
   { feature: "#2202 S0 point", setupGraph: graphPointSetup,
     rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
   { feature: "#2202 S1 materialized point", setupGraph: graphMaterializedPointSetup,
-    rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] }
+    rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
+  { feature: "#2202 S2 nonpoint", setupGraph: graphLineSetup, rows: graphLineRows }
 ])("$feature graph-backed picker", ({ setupGraph, rows }) => {
   it("verifies before dispatch, publication and accept, then copies only once", async () => {
     const { run, pickers, request, verifySaved } = await setupGraph();
@@ -297,7 +308,7 @@ describe.each([
     pickers[0]!.select(0);
     pickers[0]!.accept();
     pickers[0]!.accept();
-    await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([[rows[0]!.label]]));
+    await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([[rows[0]!.label === "10 mm" ? "10" : rows[0]!.label]]));
     expect(verifySaved).toHaveBeenCalledTimes(3);
   });
 
@@ -442,13 +453,14 @@ it("#2202 S0 uses the active caret and skips unrelated calculation-only demands"
   } finally { demand.mockRestore(); }
 });
 
-it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph: graphMaterializedPointSetup }])(
-  "#2202 $stage accepts hidden valid points and refuses missing, foreign, disabled, inactive and wrong-kind publications", async ({ setupGraph }) => {
+it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph: graphMaterializedPointSetup },
+  { stage: "S2", setupGraph: graphLineSetup }])(
+  "#2202 $stage accepts hidden valid drawables and refuses missing, foreign, disabled, inactive and wrong-kind publications", async ({ stage, setupGraph }) => {
   const { run, request, pickers, authority } = await setupGraph();
   const compiled = authority()!.graphAuthority!.compiled;
-  const id = compiled.document!.elements.find(element => element.name === "Ratio")!.id;
+  const id = compiled.document!.elements.find(element => element.name === (stage === "S2" ? "Edge" : "Ratio"))!.id;
   const other = compiled.document!.elements.find(element => element.name === "Other")!.id;
-  const edge = compiled.document!.elements.find(element => element.name === "Edge")!.id;
+  const edge = compiled.document!.elements.find(element => element.name === (stage === "S2" ? "Ratio" : "Edge"))!.id;
   expect(new Set([id, other, edge]).size).toBe(3);
   const evaluate = request.getMockImplementation()!;
   request.mockImplementationOnce(async input => {
@@ -456,7 +468,7 @@ it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph
     return { ...payload, effectiveVisibleElementIds: payload.effectiveVisibleElementIds.filter(value => value !== id) };
   });
   await run();
-  expect(pickers[0]!.items.map(row => row.label)).toEqual(["(25, 10)", "25", "10"]);
+  expect(pickers[0]!.items.map(row => row.label)).toEqual(stage === "S2" ? graphLineRows.map(row => row.label) : ["(25, 10)", "25", "10"]);
   pickers[0]!.esc();
   const faults: Array<(payload: EvaluationPayload) => EvaluationPayload> = [
     p => ({ ...p, computedGeometry: p.computedGeometry.filter(row => row.elementId !== id) }),
@@ -466,7 +478,7 @@ it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph
     p => ({ ...p, effectiveEnabledElementIds: p.effectiveEnabledElementIds.filter(value => value !== id) }),
     p => ({ ...p, conditionInactiveElementIds: [...(p.conditionInactiveElementIds ?? []), id] }),
     p => ({ ...p, errors: [...p.errors, { elementId: id, elementName: "Ratio", missingDependencyId: id, message: "failed" }] }),
-    p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id && row.kind === "point" ? { ...row, x: Infinity } : row) })
+    p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id ? (row.kind === "point" ? { ...row, x: Infinity } : row.kind === "line" ? { ...row, length: Infinity } : row) : row) })
   ];
   for (const corrupt of faults) {
     const before = request.mock.calls.length;
@@ -2350,7 +2362,10 @@ it("#2188 shows and copies the canonical ordinary line length through the regist
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("10");
 });
 
-it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only the active raw row (%s)", async language => {
+it.each([
+  { language: "en", graph: false }, { language: "ja", graph: false },
+  { language: "en", graph: true }, { language: "ja", graph: true }
+] as const)("#2188/#2202 S2 shows every concrete kind and copies only the active raw row ($language, graph=$graph)", async ({ language, graph }) => {
   const source = [
     "nui 1", "namespace G {",
     "  line Edge = segment(start: (0, 0), end: (10, 0))",
@@ -2364,7 +2379,10 @@ it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only 
     '  image Image = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)',
     "}"
   ];
-  const { fixture, run, request, pickers } = setup(source.join("\r\n"), language, true);
+  const { fixture, run, request, pickers } = graph ? await graphSetup(
+    [source[0]!, 'import "./parts.nui" as lib', ...source.slice(1)].join("\n"),
+    { language, sources: new Map([["file:///tmp/parts.nui", "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}"]]) }
+  ) : setup(source.join("\r\n"), language, true);
   const rowLabels = {
     en: ["Length", "Radius", "Center point", "Start point", "End point", "Start angle", "End angle", "Sweep angle",
       "Start radius angle", "End radius angle", "Closed", "Text", "Anchor", "Font size", "Angle", "Origin", "Width", "Height"],
@@ -2390,7 +2408,7 @@ it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only 
     const start = source[line]!.indexOf(name);
     for (const [index, copy] of copies.entries()) {
       fixture.editor.selection.anchor = { line: 0, character: 0 };
-      fixture.editor.selection.active = { line, character: start + [0, 1, name.length][index % 3]! };
+      fixture.editor.selection.active = { line: line + (graph ? 1 : 0), character: start + [0, 1, name.length][index % 3]! };
       await run();
       expect(request).toHaveBeenCalledTimes(++invocations);
       expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("inspectionSelector");
@@ -2400,7 +2418,8 @@ it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only 
       expect(picker.items[index]?.label).toBe(line === 9 && index === 0 ? '"🧵\\u0024(mark)"' : descriptions[index] === 0 ? copy + " mm" : copy);
       picker.select(index);
       picker.accept();
-      expect(mocks.clipboard).toHaveBeenCalledTimes(invocations);
+      if (graph) await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledTimes(invocations));
+      else expect(mocks.clipboard).toHaveBeenCalledTimes(invocations);
       expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
     }
   }
