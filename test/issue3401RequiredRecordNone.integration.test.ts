@@ -172,3 +172,78 @@ it.each(["field","whole"] as const)("invalid %s none is not a semantic value or 
   expect(c.bindingVersions?.versions.filter(v=>v.bindingId.includes(value!.statementId))??[]).toEqual([]);
   expect(c.statements.some(s=>s.name==="Safe")).toBe(true);
 });
+
+const dynamicRequiredForms=[
+  {name:"if selected none",declarations:[],expression:"if(true){none}else{Leaf(v:17)}"},
+  {name:"if unselected none",declarations:[],expression:"if(false){none}else{Leaf(v:17)}"},
+  {name:"match none",declarations:["const V:number?=none"],expression:"match V {none=>none some N=>Leaf(v:N)}"},
+  {name:"nested unselected none",declarations:[],expression:"if(true){if(false){none}else{Leaf(v:17)}}else{Leaf(v:23)}"},
+  {name:"coalesce inactive right none",declarations:["const M:Leaf?=Leaf(v:17)"],expression:"M ?? none"},
+  {name:"coalesce selected right none",declarations:["const M:Leaf?=none"],expression:"M ?? none"}
+];
+it.each(scopes.flatMap(scope=>dynamicRequiredForms.map(form=>({...form,scope}))))("$scope required Record $name is statically rejected at the authored none",async({scope,declarations,expression})=>{
+  const headers=["record Leaf(v:number)"];
+  const body=[...declarations,`const X:Leaf=${expression}`,"point Safe=coordinate(x:41,y:59)"];
+  const moduleBody=[...headers,"export module M(){",...body,"}"];
+  const source=scope==="root"?text([...headers,...body]):scope==="example"?text([...headers,"example {",...body,"}"]):
+    scope==="module"?text([...moduleBody,"instance One=M()","instance Two=M()"]):
+      text(['import "./lib.nui" as lib',"instance One=lib::M()","instance Two=lib::M()","point Independent=coordinate(x:3,y:4)"]);
+  const savedSource=text(moduleBody);
+  const graph=scope==="saved"?await buildRecordImport(source,{"lib.nui":savedSource},undefined,true):null;
+  const c=graph?.compiled??compileFreshCanonicalText(source,true,true).currentCompiled;
+  expect(c.document).toBeNull();
+  const authored=graph?compileFreshCanonicalText(savedSource,true,true).currentCompiled:c;
+  const authoredSource=graph?savedSource:source;
+  expect(authored.document).toBeNull();
+  const errors=authored.diagnostics.filter(d=>d.code===code&&d.presentation?.key===key);
+  expect(errors).toHaveLength(1);
+  const expressionStart=authoredSource.indexOf(`const X:Leaf=${expression}`)+"const X:Leaf=".length;
+  const literalOffset=expression.startsWith("match")?expression.indexOf("=>none")+2:expression.indexOf("none");
+  expect(errors[0]?.physicalSpan?.segments).toEqual([{from:expressionStart+literalOffset,to:expressionStart+literalOffset+4}]);
+  expect(authored.statements.some(s=>s.name==="Safe")).toBe(true);
+  const value=[...authored.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.values()??[]].find(v=>v.name==="X");
+  expect(value?.valueExpression).toBeNull();
+  expect(authored.bindingVersions?.versions.filter(v=>v.bindingId.includes(value!.statementId))??[]).toEqual([]);
+  if(graph){
+    expect(graph.graph.diagnostics.some(d=>d.code==="import-invalid-source")).toBe(true);
+    expect(c.statements.some(s=>s.name==="Independent")).toBe(true);
+  }
+});
+
+it.each([false,true])("optional whole if and match retain none for both actuals present=%s",async present=>{
+  const source=text(["record Leaf(v:number)",`const V:number?=${present?"17":"none"}`,`const Flag:boolean=${present}`,
+    "const A:Leaf?=if(Flag){Leaf(v:17)}else{none}","const B:Leaf?=match V {none=>none some N=>Leaf(v:N)}",
+    "point Safe=coordinate(x:A?.v??99,y:B?.v??59)"]);
+  const c=compileFreshCanonicalText(source,true,true).currentCompiled;
+  expect(c.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("missing valid optional branch document");
+  await evaluate(c,[[present?17:99,present?17:59]]);
+});
+
+it("literal-none coalesce left is still not inferred by the Record frontend",()=>{
+  const source=text(["record Leaf(v:number)","const X:Leaf=none ?? Leaf(v:23)","point Safe=coordinate(x:41,y:59)"]);
+  const c=compileFreshCanonicalText(source,true,true).currentCompiled;
+  expect(c.document).toBeNull();
+  expect(c.diagnostics.map(d=>d.code)).toEqual(["coalesce-type-mismatch"]);
+});
+
+it("a bad branch does not suppress a different constructor error or the other none literal",()=>{
+  const source=text(["record Leaf(v:number)","const X:Leaf=if(true){none}else{if(false){none}else{Leaf(w:17)}}","point Safe=coordinate(x:41,y:59)"]);
+  const c=compileFreshCanonicalText(source,true,true).currentCompiled;
+  expect(c.document).toBeNull();
+  const errors=c.diagnostics.filter(d=>d.code===code);
+  expect(errors).toHaveLength(2);
+  expect(errors.map(d=>d.physicalSpan?.segments.map(s=>source.slice(s.from,s.to)).join(""))).toEqual(["none","none"]);
+  expect(errors[0]?.physicalSpan?.segments).not.toEqual(errors[1]?.physicalSpan?.segments);
+  expect(c.diagnostics.some(d=>d.code==="record-constructor-unknown-field")).toBe(true);
+  expect(c.diagnostics.some(d=>d.code==="record-constructor-missing-field")).toBe(true);
+});
+
+it("coalesce right remains required even when the result is assigned to an optional Record",()=>{
+  const source=text(["record Leaf(v:number)","const M:Leaf?=Leaf(v:17)","const X:Leaf?=M ?? none","point Safe=coordinate(x:41,y:59)"]);
+  const c=compileFreshCanonicalText(source,true,true).currentCompiled;
+  expect(c.document).toBeNull();
+  const errors=c.diagnostics.filter(d=>d.code===code);
+  expect(errors).toHaveLength(1);
+  expect(errors[0]?.physicalSpan?.segments.map(s=>source.slice(s.from,s.to)).join("")).toBe("none");
+});

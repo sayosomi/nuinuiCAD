@@ -1024,7 +1024,12 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
         for (const parseDiagnostic of parsed.diagnostics) {
           diagnostics.push(diagnostic(statement, parseDiagnostic.span, parseDiagnostic.code, parseDiagnostic.message));
         }
-        const parseExpression = (node: ScalarExpressionAst, recordBinders: ReadonlyMap<string, RecordValueReferenceSemantic> = new Map()): RecordValueExpressionSemantic | null => {
+        let invalidRequiredNoneCount = 0;
+        const parseExpression = (
+          node: ScalarExpressionAst,
+          recordBinders: ReadonlyMap<string, RecordValueReferenceSemantic> = new Map(),
+          expectedTypeForNone: DslValueType | null | undefined = resolvedValueType
+        ): RecordValueExpressionSemantic | null => {
           const raw = paddedInitializer.slice(node.span.start, node.span.end);
           if (node.kind === "valueIf") {
             const condition = parseScalarExpression(paddedInitializer, node.condition.span, { rolePostfix: input.stagedAuthoredEndpoint });
@@ -1034,8 +1039,8 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
               kind: "if",
               span: node.span,
               condition: condition.ast,
-              thenBranch: parseExpression(node.thenBranch, recordBinders),
-              elseBranch: node.elseBranch ? parseExpression(node.elseBranch, recordBinders) : null,
+              thenBranch: parseExpression(node.thenBranch, recordBinders, expectedTypeForNone),
+              elseBranch: node.elseBranch ? parseExpression(node.elseBranch, recordBinders, expectedTypeForNone) : null,
               ...(resolvedValueType ? { valueType: resolvedValueType } : {})
             };
           }
@@ -1080,17 +1085,32 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
                 binderSpan: arm.binderSpan,
                 expression: parseExpression(arm.expression, optionalRecord && arm.label === "some" && arm.binder
                   ? new Map([...recordBinders, [arm.binder, { ...optionalRecord.reference, valueType: dslRequiredValueTypeOf(optionalRecord.valueType) ?? undefined, optionalMatchBinder: true as const }]])
-                  : recordBinders)
+                  : recordBinders, expectedTypeForNone)
               })),
               ...(resolvedValueType ? { valueType: resolvedValueType } : {})
             };
           }
           if (node.kind === "noneLiteral") {
+            const requiredNone = requiredRecordNoneIssue(expectedTypeForNone, node.span);
+            if (requiredNone) {
+              invalidRequiredNoneCount++;
+              diagnostics.push(diagnostic(statement, requiredNone.span, requiredNone.code, requiredNone.message));
+              return null;
+            }
             return { kind: "none", span: node.span, ...(resolvedValueType ? { valueType: resolvedValueType } : {}) };
           }
           if (node.kind === "binary" && node.operator === "??") {
-            const left = parseExpression(node.left);
-            const right = parseExpression(node.right);
+            const requiredType = dslRequiredValueTypeOf(expectedTypeForNone);
+            // The existing coalesce contract requires an optional left and
+            // its underlying required right. Use those contexts for literal
+            // none admission only; the operands still infer their types via
+            // the existing expression owner (no new bare-none inference).
+            const leftExpectedType = isDslRecordValueType(requiredType)
+              ? { kind: "optional" as const, valueType: requiredType } : expectedTypeForNone;
+            const before = invalidRequiredNoneCount;
+            const left = parseExpression(node.left, undefined, leftExpectedType);
+            const right = parseExpression(node.right, undefined, requiredType);
+            if (invalidRequiredNoneCount !== before) return null;
             const resultType = dslCoalesceResultType(left?.valueType ?? (left?.kind === "reference" ? left.reference.valueType : undefined), right?.valueType ?? (right?.kind === "reference" ? right.reference.valueType : undefined));
             const deferredLoop=(left?.kind==="reference"&&left.reference.deferredLoopMember)||(right?.kind==="reference"&&right.reference.deferredLoopMember);
             if (!resultType&&!deferredLoop) {
@@ -1132,15 +1152,12 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
           if (leaf.reference) return { kind: "reference", span: node.span, reference: leaf.reference, valueType: leaf.reference.valueType };
           return null;
         };
-        const requiredNone = parsed.ast?.kind === "noneLiteral"
-          ? requiredRecordNoneIssue(resolvedValueType, parsed.ast.span) : null;
-        if (requiredNone) {
-          diagnostics.push(diagnostic(statement, requiredNone.span, requiredNone.code, requiredNone.message));
-        } else {
-          valueExpression = parsed.ast?.kind === "valueIf" || parsed.ast?.kind === "valueMatch" || parsed.ast?.kind === "binary" && parsed.ast.operator === "??" || parsed.ast?.kind === "noneLiteral"
-            ? parseExpression(parsed.ast)
-            : null;
-        }
+        const expression = parsed.ast?.kind === "valueIf" || parsed.ast?.kind === "valueMatch" || parsed.ast?.kind === "binary" && parsed.ast.operator === "??" || parsed.ast?.kind === "noneLiteral"
+          ? parseExpression(parsed.ast)
+          : null;
+        // A statically invalid arm is not an executable Record value, even
+        // if it would be inactive at runtime. Keep the exact Source errors.
+        valueExpression = invalidRequiredNoneCount ? null : expression;
       } else {
         const leaf = analyzeRecordValueLeaf({
           statements,
