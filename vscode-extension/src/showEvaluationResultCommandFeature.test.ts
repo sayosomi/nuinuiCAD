@@ -263,23 +263,46 @@ const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Wi
   return { ...harness, verifySaved, retire: () => { current = false; } };
 };
 
-describe("#2167 graph-backed picker", () => {
+const graphPointSource = ['nui 1', 'import "./parts.nui" as lib', "point Ratio = coordinate(x: 25, y: 10)",
+  "point Other = coordinate(x: -9, y: 12)", "line Edge = segment(start: Ratio, end: Other)",
+  "const instance Unused = lib::Mark()"].join("\n");
+const graphPointSetup = async () => {
+  const h = await graphSetup(graphPointSource);
+  h.fixture.editor.selection.active = { line: 2, character: "point Ratio".length };
+  return h;
+};
+
+const graphMaterializedPointSetup = async () => {
+  const h = await graphSetup(['nui 1', 'import "./parts.nui" as lib', "const Seed: point = coordinate(x: 25, y: 10)",
+    "point Ratio = from(source: Seed)", "point Other = coordinate(x: -9, y: 12)",
+    "line Edge = segment(start: Ratio, end: Other)", "const instance Unused = lib::Mark()"].join("\n"));
+  h.fixture.editor.selection.active = { line: 3, character: "point Ratio".length };
+  return h;
+};
+
+describe.each([
+  { feature: "#2167 scalar", setupGraph: () => graphSetup(), rows: [{ label: "12", description: "= 7 + 5" }] },
+  { feature: "#2202 S0 point", setupGraph: graphPointSetup,
+    rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
+  { feature: "#2202 S1 materialized point", setupGraph: graphMaterializedPointSetup,
+    rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] }
+])("$feature graph-backed picker", ({ setupGraph, rows }) => {
   it("verifies before dispatch, publication and accept, then copies only once", async () => {
-    const { run, pickers, request, verifySaved } = await graphSetup();
+    const { run, pickers, request, verifySaved } = await setupGraph();
     expect(verifySaved).not.toHaveBeenCalled();
     await run();
     expect(request).toHaveBeenCalledTimes(1);
     expect(verifySaved).toHaveBeenCalledTimes(2);
-    expect(pickers[0]!.items).toMatchObject([{ label: "12", description: "= 7 + 5" }]);
+    expect(pickers[0]!.items).toMatchObject(rows);
     pickers[0]!.select(0);
     pickers[0]!.accept();
     pickers[0]!.accept();
-    await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([["12"]]));
+    await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([[rows[0]!.label]]));
     expect(verifySaved).toHaveBeenCalledTimes(3);
   });
 
   it("rejects unverified bytes at every boundary and never substitutes another evaluation", async () => {
-    const { run, pickers, request, verifySaved } = await graphSetup();
+    const { run, pickers, request, verifySaved } = await setupGraph();
     verifySaved.mockResolvedValueOnce(false);
     await run();
     expect(request).not.toHaveBeenCalled();
@@ -290,7 +313,7 @@ describe("#2167 graph-backed picker", () => {
     expect(pickers[1]!.items[0]?.label).toBe("Close");
     await run();
     expect(request).toHaveBeenCalledTimes(2);
-    expect(pickers[2]!.items[0]?.label).toBe("12");
+    expect(pickers[2]!.items[0]?.label).toBe(rows[0]!.label);
     verifySaved.mockResolvedValueOnce(false);
     pickers[2]!.select(0);
     pickers[2]!.accept();
@@ -303,7 +326,7 @@ describe("#2167 graph-backed picker", () => {
   });
 
   it("joins the same current graph flight after an old picker is superseded", async () => {
-    const { run, pickers, request, verifySaved } = await graphSetup();
+    const { run, pickers, request, verifySaved } = await setupGraph();
     const evaluate = request.getMockImplementation()!;
     let release!: () => void;
     request.mockImplementationOnce(async input => {
@@ -319,11 +342,11 @@ describe("#2167 graph-backed picker", () => {
     await Promise.all([old, latest]);
     expect(request).toHaveBeenCalledTimes(1);
     expect(verifySaved).toHaveBeenCalledTimes(2);
-    expect(pickers[1]!.items[0]?.label).toBe("12");
+    expect(pickers[1]!.items[0]?.label).toBe(rows[0]!.label);
   });
 
   it("does not join a same-proof flight after cancellation was observed while closing its handle", async () => {
-    const { run, pickers, request, verifySaved } = await graphSetup();
+    const { run, pickers, request, verifySaved } = await setupGraph();
     let releaseRead!: () => void;
     let releaseClose!: () => void;
     let observed = false;
@@ -346,12 +369,12 @@ describe("#2167 graph-backed picker", () => {
     expect(verifySaved).toHaveBeenCalledTimes(3);
     expect(request).toHaveBeenCalledTimes(1);
     expect(pickers[0]!.items).toEqual([]);
-    expect(pickers[1]!.items[0]?.label).toBe("12");
+    expect(pickers[1]!.items[0]?.label).toBe(rows[0]!.label);
     expect(mocks.clipboard).not.toHaveBeenCalled();
   });
 
   it("rejects an authority retired during evaluation and does not publish a row", async () => {
-    const { run, pickers, request, verifySaved, retire } = await graphSetup();
+    const { run, pickers, request, verifySaved, retire } = await setupGraph();
     const evaluate = request.getMockImplementation()!;
     let release!: () => void;
     request.mockImplementationOnce(async input => {
@@ -370,7 +393,7 @@ describe("#2167 graph-backed picker", () => {
   });
 
   it("serializes a superseded accept check before new I/O and cannot copy from the old picker", async () => {
-    const { run, pickers, request, verifySaved } = await graphSetup();
+    const { run, pickers, request, verifySaved } = await setupGraph();
     await run();
     let release!: () => void;
     verifySaved.mockImplementationOnce(async current => {
@@ -388,8 +411,73 @@ describe("#2167 graph-backed picker", () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(verifySaved).toHaveBeenCalledTimes(5);
     expect(mocks.clipboard).not.toHaveBeenCalled();
-    expect(pickers[1]!.items[0]?.label).toBe("12");
+    expect(pickers[1]!.items[0]?.label).toBe(rows[0]!.label);
   });
+});
+
+it("#2202 S0 uses the active caret and skips unrelated calculation-only demands", async () => {
+  const { run, fixture, request, pickers, authority } = await graphPointSetup();
+  const compiled = authority()!.graphAuthority!.compiled;
+  expect(compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size).toBe(1);
+  const demand = vi.spyOn(await import("../../src/geometry/calculationOnlyQuery"), "calculationOnlyQueryEndpointFor");
+  try {
+    fixture.editor.selection.anchor = { line: 3, character: "point Other".length };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+    expect(demand).not.toHaveBeenCalled();
+    expect(pickers[0]!.items.map(row => row.label)).toEqual(["(25, 10)", "25", "10"]);
+    expect(pickers[0]!.activeItems).toEqual([pickers[0]!.items[0]]);
+    [fixture.editor.selection.active, fixture.editor.selection.anchor] =
+      [fixture.editor.selection.anchor, fixture.editor.selection.active];
+    await run();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(demand).not.toHaveBeenCalled();
+    expect(pickers[1]!.items.map(row => row.label)).toEqual(["(-9, 12)", "-9", "12"]);
+    fixture.editor.selection.active = { line: 2, character: "point Ratio ".length };
+    await run();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(pickers[2]!.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  } finally { demand.mockRestore(); }
+});
+
+it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph: graphMaterializedPointSetup }])(
+  "#2202 $stage accepts hidden valid points and refuses missing, foreign, disabled, inactive and wrong-kind publications", async ({ setupGraph }) => {
+  const { run, request, pickers, authority } = await setupGraph();
+  const compiled = authority()!.graphAuthority!.compiled;
+  const id = compiled.document!.elements.find(element => element.name === "Ratio")!.id;
+  const other = compiled.document!.elements.find(element => element.name === "Other")!.id;
+  const edge = compiled.document!.elements.find(element => element.name === "Edge")!.id;
+  expect(new Set([id, other, edge]).size).toBe(3);
+  const evaluate = request.getMockImplementation()!;
+  request.mockImplementationOnce(async input => {
+    const payload = await evaluate(input);
+    return { ...payload, effectiveVisibleElementIds: payload.effectiveVisibleElementIds.filter(value => value !== id) };
+  });
+  await run();
+  expect(pickers[0]!.items.map(row => row.label)).toEqual(["(25, 10)", "25", "10"]);
+  pickers[0]!.esc();
+  const faults: Array<(payload: EvaluationPayload) => EvaluationPayload> = [
+    p => ({ ...p, computedGeometry: p.computedGeometry.filter(row => row.elementId !== id) }),
+    p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id ? { ...row, elementId: other } : row) }),
+    p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id ? { ...p.computedGeometry.find(shape => shape.elementId === edge)!, elementId: id } : row) }),
+    p => ({ ...p, evaluatedElementIds: p.evaluatedElementIds.filter(value => value !== id) }),
+    p => ({ ...p, effectiveEnabledElementIds: p.effectiveEnabledElementIds.filter(value => value !== id) }),
+    p => ({ ...p, conditionInactiveElementIds: [...(p.conditionInactiveElementIds ?? []), id] }),
+    p => ({ ...p, errors: [...p.errors, { elementId: id, elementName: "Ratio", missingDependencyId: id, message: "failed" }] }),
+    p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id && row.kind === "point" ? { ...row, x: Infinity } : row) })
+  ];
+  for (const corrupt of faults) {
+    const before = request.mock.calls.length;
+    request.mockImplementationOnce(async input => corrupt(await evaluate(input)));
+    await run();
+    expect(request).toHaveBeenCalledTimes(before + 1);
+    expect(pickers.at(-1)!.items.map(row => row.label)).toEqual(["Close"]);
+    pickers.at(-1)!.select(0);
+    pickers.at(-1)!.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
 });
 
 describe("Show Evaluation Result Source command (#1950)", () => {
@@ -2442,9 +2530,10 @@ it("#2199 refuses unsupported, imported, failed and stale point results without 
   const graph = await graphSetup(['nui 1', 'import "./parts.nui" as lib', lines[2]!, lines[4]!].join("\n"));
   graph.fixture.editor.selection.active = { line: 3, character: 6 };
   await graph.run();
-  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
-  expect(graph.request).not.toHaveBeenCalled();
-  expect(graph.rust.get).not.toHaveBeenCalled();
+  // #2202 S1 admits the graph destination name using the same point rows.
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["(3, 4)", "3", "4"]);
+  expect(graph.request).toHaveBeenCalledOnce();
+  expect(graph.request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
 

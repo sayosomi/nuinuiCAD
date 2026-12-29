@@ -2265,10 +2265,28 @@ export const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index:
   return { elementId: id, statementId, statement, scope };
 };
 
+/** Exact active graph root authority shared by scalar and graph point queries. */
+const graphRootSourceAuthority = (compiled: CompiledDslDocument) => {
+  const runtime = compiled.moduleRuntimeContext;
+  const map = compiled.statementMap;
+  if (!runtime || !map) return null;
+  const { graph, rootDocumentId } = runtime;
+  const root = graph.rootSource;
+  const artifact = graph.nodes.get(rootDocumentId)?.artifact;
+  if (!runtime.valid || !graph.valid || !graph.dependencyFingerprints.size ||
+      rootDocumentId !== graph.rootDocumentId || root.documentId !== rootDocumentId ||
+      root.kind !== "root-current" || artifact?.source !== root ||
+      root.normalizedSource !== compiled.spans.sourceMap.source ||
+      root.sourceRevision !== compiled.spans.sourceMap.sourceRevision || root.sourceRevision !== map.sourceRevision) return null;
+  return { runtime, root, artifact, map };
+};
+
 const queryDslNamedDrawable = (
-  compiled: CompiledDslDocument, caret: { line: number; character: number }, pointOnly: boolean
+  compiled: CompiledDslDocument, caret: { line: number; character: number }, pointOnly: boolean,
+  graphPointOnly = false
 ): DslDrawableEvaluationResultTarget | null => {
-  if (compiled.moduleRuntimeContext) return null;
+  const graphAuthority = graphPointOnly ? graphRootSourceAuthority(compiled) : null;
+  if (graphPointOnly ? !graphAuthority || !pointOnly : compiled.moduleRuntimeContext) return null;
   const site = locateCaret(compiled, caret);
   const mapping = compiled.statementMap;
   if (!site || !mapping || mapping.sourceRevision !== site.map.sourceRevision) return null;
@@ -2306,6 +2324,37 @@ const queryDslNamedDrawable = (
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
+  if (graphAuthority) {
+    // Graph point declarations: ordinary points and the independently authored
+    // `from` destination only. Never a Module occurrence, generated declaration,
+    // or source-use reference. Display the destination's canonical final result.
+    if (!isPointElement(element) || !scope || !statement.nameSpan || statement.opensBlock ||
+        (element.type === "materializedPoint" && statement.construction !== "from") ||
+        !compiled.document || statement.sourceRevision !== map.sourceRevision || element.name !== statement.name ||
+        provenOrdinaryScope(compiled, index, map.sourceRevision) !== scope) return null;
+    const { runtime, root, artifact } = graphAuthority;
+    const sourceId = mapping.statementIdByStatementIndex?.get(index);
+    const info = mapping.byElementId.get(id);
+    const declaration = authored[0]!;
+    if (!sourceId || !info || artifact.statementIdByStatementIndex.get(index) !== sourceId ||
+        mapping.statementIndexByStatementId?.get(sourceId) !== index || mapping.statements[index] !== info ||
+        mapping.statementRangeById.get(sourceId) !== info || info.sourceRevision !== root.sourceRevision ||
+        declaration.statement !== statement || declaration.scopeId !== scope || declaration.name !== statement.name ||
+        declaration.nameSpan?.start !== statement.nameSpan.start || declaration.nameSpan.end !== statement.nameSpan.end) return null;
+    const semantic = runtime.analysisFor(root.documentId);
+    const materialization = compiled.moduleMaterialization;
+    if (!semantic) return null;
+    if (materialization) {
+      if (compiled.moduleSemanticAnalysis !== semantic || compiled.sourceSemanticAnalysis || materialization.rootDocumentId !== root.documentId ||
+          materialization.elementIdBySourceStatementIndex.get(index) !== id ||
+          materialization.originByRuntimeElementId.has(id) || materialization.runtimeIdentityByElementId.has(id)) return null;
+    } else if (element.type === "materializedPoint" || compiled.sourceSemanticAnalysis !== semantic || compiled.moduleSemanticAnalysis || compiled.moduleGeometryRuntime) {
+      // The import-only compiler route has no materialization. A missing
+      // materialization on the Module route is not evidence of root identity.
+      return null;
+    }
+    return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds: ["point"] };
+  }
   if (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath") {
     const category = element.type === "materializedPoint" ? "point" : element.type === "materializedLine" ? "line" : "path";
     const allowedKinds: readonly DslDrawableEvaluationPublicationKind[] = category === "path"
@@ -2323,6 +2372,11 @@ const queryDslNamedDrawable = (
 export const queryDslDrawableEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslDrawableEvaluationResultTarget | null => queryDslNamedDrawable(compiled, caret, false);
+
+/** Explicit opt-in for graph-backed authored point declaration names only. */
+export const queryDslGraphPointEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslDrawableEvaluationResultTarget | null => queryDslNamedDrawable(compiled, caret, true, true);
 
 /** Compatibility entry point for consumers asking specifically for a point. */
 export const queryDslPointEvaluationResult = (
@@ -5422,16 +5476,7 @@ export const queryDslEvaluationResult = (
   const { statementMap, bindingAnalysis, bindingVersions, spans, statements } = compiled;
   if (!statementMap || !bindingAnalysis || !bindingVersions) return null;
   const runtime = compiled.moduleRuntimeContext;
-  if (runtime) {
-    const { graph, rootDocumentId } = runtime;
-    const root = graph.rootSource;
-    if (!runtime.valid || !graph.valid || graph.dependencyFingerprints.size === 0 ||
-        rootDocumentId !== graph.rootDocumentId || root.documentId !== rootDocumentId ||
-        root.kind !== "root-current" || graph.nodes.get(rootDocumentId)?.artifact.source !== root ||
-        root.normalizedSource !== spans.sourceMap.source ||
-        root.sourceRevision !== spans.sourceMap.sourceRevision ||
-        root.sourceRevision !== statementMap.sourceRevision) return null;
-  }
+  if (runtime && !graphRootSourceAuthority(compiled)) return null;
   let definitionBudget: ReturnType<typeof recordDefinitionInspectionBudget> | undefined;
   const definitionKind = (index: number) =>
     statements[index]?.kind === "recordDefinition" || statements[index]?.kind === "recordComputedField";

@@ -21,6 +21,7 @@ import {
   queryDslGeneratedOuterConstEvaluationResult,
   queryDslLocalRangeInspectionSite,
   queryDslDrawableEvaluationResult,
+  queryDslGraphPointEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
   queryDslOrdinaryConstructionOperandEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
@@ -574,7 +575,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
       : literal ? { kind: "drawableNumericLiteral" as const, value: literal }
       : property ? {kind:"drawableProperty" as const,value:property}
       : transformation ? { kind: "transformationNumeric" as const, value: transformation } : null;
-    const namedDrawable = graph ? null : queryDslDrawableEvaluationResult(semantic, caret);
+    const namedDrawable = graph ? (!selectedRoot ? queryDslGraphPointEvaluationResult(semantic, caret) : null)
+      : queryDslDrawableEvaluationResult(semantic, caret);
     // Only the current local diagnostics owner can supply standalone Source.
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
     const materialized = graph ? null : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
@@ -631,7 +633,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
-    const calculationOnlyQueryEndpointId=target.kind==="graphPublication"
+    const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && target.kind === "namedDrawable")
       ? undefined
       : target.kind==="immutablePoint"
       ?calculationOnlyQueryEndpointFor(semantic,{kind:"geometry-value",occurrence:target.value.occurrence})

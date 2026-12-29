@@ -6105,6 +6105,130 @@ it("#2167 wires the actual saved graph to the native picker and real Rust; rejec
   }
 }, 30_000);
 
+it.each([
+  { stage: "S0", ordered: false, materialized: false }, { stage: "S0", ordered: true, materialized: false },
+  { stage: "S1", ordered: false, materialized: true }, { stage: "S1", ordered: true, materialized: true }
+])("#2202 $stage registered graph point declaration (instance/carry=$ordered)", async ({ ordered, materialized }) => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2202-native-")));
+  const path = join(folder, "root.nui");
+  const dependency = join(folder, "library.nui");
+  const library = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}\n";
+  const source = ['nui 1', 'import "./library.nui" as lib',
+    ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
+      "  next count = count + 1", "}"] : []),
+    ...(materialized ? ["const P: point = coordinate(x: 25, y: 10)", "point Ratio = from(source: P)",
+      "point Original = coordinate(x: -9, y: 12)", "namespace Details {", "  point Ratio = from(source: Original)", "}",
+      "point FailedSource = coordinate(x: 3, y: 1/0)", "point Failed = from(source: FailedSource)"] : [
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 40)",
+      "point Ratio = between(start: A, end: B, ratio: 0.25)",
+      "namespace Details {", "  point Ratio = coordinate(x: -9, y: 12)", "}",
+      "point Failed = coordinate(x: 3, y: 1/0)"]),
+    ...(ordered ? ["instance Part = lib::Mark()"] : [])].join(ordered ? "\r\n" : "\n");
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const requests = trackMock(vi.fn(rust.evaluateInput));
+  let failNative = false;
+  let drift = false;
+  const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
+    accept?: () => unknown; dispose: () => void }> = [];
+  try {
+    await writeFile(path, source);
+    await writeFile(dependency, library);
+    mocks.evaluateRust = async input => {
+      if (failNative) { await requests(input); throw new Error("Rust unavailable"); }
+      const result = await requests(input);
+      if (drift) await writeFile(dependency, library + "// stale after dispatch\n");
+      return result;
+    };
+    mocks.createEvaluationResultPicker = () => {
+      const picker = {
+        items: [] as readonly vscode.QuickPickItem[],
+        selectedItems: [] as readonly vscode.QuickPickItem[],
+        accept: undefined as (() => unknown) | undefined,
+        show: trackMock(vi.fn()), hide: trackMock(vi.fn()), dispose: trackMock(vi.fn()),
+        onDidAccept: (listener: () => unknown) => { picker.accept = listener; return disposable(); },
+        onDidHide: () => disposable()
+      };
+      pickers.push(picker);
+      return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+    };
+    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    const nativeDoc = document as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+      status: "current", owner: "multi-document"
+    }));
+    requests.mockClear();
+    mocks.writeReferenceClipboard.mockClear();
+    const run = commandHandlerFor("nuinuiCAD.showEvaluationResult")!;
+    const show = async (offset: number) => {
+      const position = document.positionAt(offset);
+      editor.selection = { active: position, anchor: position, start: position, end: position };
+      await run();
+      return pickers.at(-1)!;
+    };
+    for (const [offset, values] of [
+      [source.indexOf("point Ratio") + 6, ["(25, 10)", "25", "10"]],
+      [source.lastIndexOf("point Ratio") + 6, ["(-9, 12)", "-9", "12"]]
+    ] as const) {
+      for (const [row, value] of values.entries()) {
+        const count = requests.mock.calls.length;
+        const copies = mocks.writeReferenceClipboard.mock.calls.length;
+        const picker = await show(offset);
+        expect(picker.items.map(item => [item.label, item.description])).toEqual([
+          [values[0], "= Coordinates"], [values[1], "= x"], [values[2], "= y"]
+        ]);
+        expect(requests).toHaveBeenCalledTimes(count + 1);
+        expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+        picker.selectedItems = [picker.items[row]!];
+        await picker.accept?.();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies + 1);
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(value);
+      }
+    }
+    const rootOffset = source.indexOf("point Ratio") + 6;
+    const count = requests.mock.calls.length;
+    const copies = mocks.writeReferenceClipboard.mock.calls.length;
+    await writeFile(dependency, library + "// stale before dispatch\n");
+    expect((await show(rootOffset)).items.map(row => row.label)).toEqual(["Close"]);
+    expect(requests).toHaveBeenCalledTimes(count);
+    await writeFile(dependency, library);
+    failNative = true;
+    expect((await show(rootOffset)).items.map(row => row.label)).toEqual(["Close"]);
+    failNative = false;
+    expect(requests).toHaveBeenCalledTimes(count + 1);
+    drift = true;
+    expect((await show(rootOffset)).items.map(row => row.label)).toEqual(["Close"]);
+    drift = false;
+    expect(requests).toHaveBeenCalledTimes(count + 2);
+    await writeFile(dependency, library);
+    const stale = await show(rootOffset);
+    expect(stale.items.map(row => row.label)).toEqual(["(25, 10)", "25", "10"]);
+    await writeFile(dependency, library + "// stale before accept\n");
+    stale.selectedItems = stale.items.slice(0, 1);
+    await stale.accept?.();
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    await writeFile(dependency, library);
+    expect((await show(materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
+    expect(requests).toHaveBeenCalledTimes(count + 3);
+    const failed = await show(source.indexOf("point Failed =") + 6);
+    expect(failed.items.map(row => row.label)).toEqual(["Close"]);
+    expect(requests).toHaveBeenCalledTimes(count + 4);
+    failed.selectedItems = failed.items.slice(0, 1);
+    await failed.accept?.();
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    expect(document.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    await rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 30_000);
+
 it("#1950 consumes real ordered Rust execution histories and preserves nested shadowing", async () => {
   const lines = [
     "nui 1",
