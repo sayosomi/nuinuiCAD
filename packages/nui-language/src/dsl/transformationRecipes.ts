@@ -96,10 +96,7 @@ export const resolveTransformationStageSelection = ({
   const ownerRecipes = recipes.filter(recipe => recipe.targets.some(target => target.ownerId === ownerId));
   const ownerDeclarations = (stageDeclarations ?? []).filter(declaration => declaration.ownerId === ownerId);
   if (ownerRecipes.length === 0 && ownerDeclarations.length === 0) return { stagePath: ["final"], propertyPath: members };
-  const preceding = ownerRecipes.filter((recipe) =>
-    recipe.sourceStatementIndex < useStatementIndex &&
-    recipe.targets.some((target) => target.ownerId === ownerId)
-  ).at(-1);
+  const preceding = precedingTransformationRecipe(ownerRecipes,useStatementIndex);
   const declarations = (stageDeclarations ?? []).filter((declaration) =>
     declaration.ownerId === ownerId &&
     Number(declaration.stagePath[0]?.slice("$prefix:".length)) < useStatementIndex
@@ -130,6 +127,80 @@ export const collidingChildRootStage = (
       caller.targets.some(target => target.ownerId === ownerId && target.stagePath.length === 0 && target.occurrenceIndex === undefined);
   });
   return collision ? `$recipe-prefix:${recipe.id}` : undefined;
+};
+
+/** Canonical ordered owner groups are a compile-time aid, not runtime state. */
+export const transformationRecipesByOwner=(recipes:readonly TransformationRecipe[])=>{
+  const result=new Map<ElementId,TransformationRecipe[]>();
+  for(const recipe of recipes)for(const ownerId of new Set(recipe.targets.map(target=>target.ownerId))){
+    const list=result.get(ownerId)??[];
+    list.push(recipe);result.set(ownerId,list);
+  }
+  return result;
+};
+
+const finiteCoordinate=(anchor:PointAnchor|undefined):boolean=>
+  anchor?.mode==="coordinate"&&typeof anchor.x==="number"&&Number.isFinite(anchor.x)&&typeof anchor.y==="number"&&Number.isFinite(anchor.y);
+
+/** Initial direct public line read contract: ordinary one-owner literal
+ * translations only. Other recipe families retain their existing lowering. */
+export const ordinaryDirectLineTranslationRecipe=(recipe:TransformationRecipe,ownerId:ElementId):boolean=>
+  recipe.construction==="move"&&recipe.enabled&&recipe.operation.kind==="move"&&
+  recipe.targets.length===1&&recipe.targets[0]!.ownerId===ownerId&&recipe.targets[0]!.stagePath.length===0&&
+  recipe.targets[0]!.occurrenceIndex===undefined&&recipe.targets[0]!.endpointKey===undefined&&
+  recipe.recipeOwnerPath.length===0&&(!recipe.runtimeConditionalGuards?.length)&&
+  (recipe.runtimeInstancePath===undefined||recipe.runtimeInstancePath.length===1)&&
+  recipe.stageName===transformationPrefixName(recipe.sourceStatementIndex)&&
+  finiteCoordinate(recipe.operation.startPoint)&&finiteCoordinate(recipe.operation.endPoint)&&
+  recipe.operation.scale===1&&recipe.operation.angleDeg===0&&recipe.operation.mirrorX===false;
+
+/** Reuse the existing anonymous recipe-id publication for an ordinary caller
+ * translation colliding with its direct child's own stage. Both participants
+ * require an independent checkpoint; raw authored stage names are local. */
+export const collisionSafeRootRecipeStage=(recipe:TransformationRecipe,ownerId:ElementId,ownerRecipes:readonly TransformationRecipe[], admitDirectRootCollision=true):string|undefined=>{
+  const existing=collidingChildRootStage(recipe,ownerId,ownerRecipes);
+  if(existing)return existing;
+  if(!admitDirectRootCollision||!ordinaryDirectLineTranslationRecipe(recipe,ownerId)||ownerRecipes.some(candidate=>!ordinaryDirectLineTranslationRecipe(candidate,ownerId)))return undefined;
+  const caller=recipe.runtimeInstancePath===undefined;
+  return ownerRecipes.some(other=>other!==recipe&&other.id!==recipe.id&&other.stageName===recipe.stageName&&
+    ordinaryDirectLineTranslationRecipe(other,ownerId)&&
+    (caller?other.runtimeInstancePath?.length===1:other.runtimeInstancePath===undefined))
+    ?`$recipe-prefix:${recipe.id}`:undefined;
+};
+
+const sameRecipePath=(left:readonly string[]|undefined,right:readonly string[])=>!!left&&left.length===right.length&&left.every((part,i)=>part===right[i]);
+
+/** Exact same-frame authored position; later recipes never satisfy a read. */
+export const precedingTransformationRecipe=(recipes:readonly TransformationRecipe[],useStatementIndex:number)=>
+  recipes.filter(recipe=>recipe.sourceStatementIndex<useStatementIndex).at(-1);
+
+/** A caller reads its own preceding recipe or the already completed child
+ * branch. The two recipe lists must be selected by exact occurrence first. */
+export const callerOrCompletedProviderRecipe=(callerRecipes:readonly TransformationRecipe[],
+    providerRecipes:readonly TransformationRecipe[],useStatementIndex:number)=>
+  precedingTransformationRecipe(callerRecipes,useStatementIndex)??providerRecipes.at(-1);
+
+/** Stage selection for the admitted exact drawable occurrence. Root authored
+ * order and the provider's authored order are separate clocks. The caller
+ * already proved both source identities and that the instance is preceding. */
+export const directModuleLineUseStage=({ownerId,ownerRecipes,providerPath,usePath,useStatementIndex}:{
+  ownerId:ElementId;ownerRecipes:readonly TransformationRecipe[];providerPath:readonly string[];
+  usePath:readonly string[];useStatementIndex:number;
+}):readonly string[]|undefined|null=>{
+  if(providerPath.length!==1||(usePath.length!==0&&!sameRecipePath(usePath,providerPath))||
+    ownerRecipes.some(recipe=>!ordinaryDirectLineTranslationRecipe(recipe,ownerId)||
+      (recipe.runtimeInstancePath!==undefined&&!sameRecipePath(recipe.runtimeInstancePath,providerPath))))return undefined;
+  const callers=ownerRecipes.filter(recipe=>recipe.runtimeInstancePath===undefined);
+  if(!callers.length)return undefined;
+  const providers=ownerRecipes.filter(recipe=>sameRecipePath(recipe.runtimeInstancePath,providerPath));
+  const ordered=(list:readonly TransformationRecipe[])=>list.every((recipe,i)=>i===0||list[i-1]!.sourceStatementIndex<recipe.sourceStatementIndex);
+  if(!ordered(callers)||!ordered(providers))return null;
+  const selected=usePath.length===0
+    ? callerOrCompletedProviderRecipe(callers,providers,useStatementIndex)
+    : precedingTransformationRecipe(providers,useStatementIndex);
+  if(!selected)return ["base"];
+  const stage=collisionSafeRootRecipeStage(selected,ownerId,ownerRecipes)??selected.stageName;
+  return stage?[stage]:null;
 };
 
 export const transformationStageKey = (

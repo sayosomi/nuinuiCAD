@@ -2568,8 +2568,11 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       runtimeTransformationRecipes.push(recipe);
     };
     for (const recipe of orderedRuntimeRecipes) emitRuntimeRecipe(recipe);
+    const {finalizeDirectModuleLineReadStages,...finalizedModuleGeometryRuntime}=moduleGeometryRuntime;
+    diagnostics.push(...(finalizeDirectModuleLineReadStages?.(runtimeTransformationRecipes)??[]));
     return {
       ...materialized,
+      moduleGeometryRuntime:finalizedModuleGeometryRuntime,
       transformationRecipes,
       documentTransformationRecipes: rootTransformationRecipes,
       runtimeTransformationRecipes,

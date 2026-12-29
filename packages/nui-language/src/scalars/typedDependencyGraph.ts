@@ -32,7 +32,7 @@ import type {
 } from "./typedExpressionAst";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramRecordField } from "./scalarProgram";
 import { isDirectIndexedRecordReadId, recordFieldCollectionValueIdFor } from "./recordScalarLowering";
-import { collidingChildRootStage, type TransformationOperation, type TransformationRecipe, type TransformationTargetSelector } from "../dsl/transformationRecipes";
+import { collisionSafeRootRecipeStage, transformationRecipesByOwner, type TransformationOperation, type TransformationRecipe, type TransformationTargetSelector } from "../dsl/transformationRecipes";
 import { moduleOwnerIdFor } from "../dsl/moduleMaterialization";
 import type { ModuleMaterialization } from "../dsl/moduleMaterialization";
 import { encodeIdentityTuple } from "../document/identityTuple";
@@ -2229,6 +2229,7 @@ export const buildTypedDependencyGraph = ({
     if(id)textTemplatesByRuntimeElementId.set(id,template);
   }
   for(const {elementId,template} of materializedTextTemplates??[])textTemplatesByRuntimeElementId.set(elementId,template);
+  const directLineCollisionOwners=new Set<ElementId>();
   const directGeometryCarryReaders:Array<{from:TypedDependencyEndpoint;target:Extract<GeometryInputTarget,{kind:"geometryCarry"}>;namespace:string}>=[];
   const indexedGeometryInputReaders:Array<{from:TypedDependencyEndpoint;target:Extract<GeometryInputTarget,{kind:"collectionIndex"|"forGroupOccurrence"}>;namespace:string}>=[];
   const lineListCollections: {
@@ -2274,6 +2275,11 @@ export const buildTypedDependencyGraph = ({
       const structuredDependencies: StructuredGeometryDependency[] = [];
       for (const [parameterKey, target] of targetMap) {
         if (scalarOwnedParameterKeys.has(parameterKey)) continue;
+        // Publish the additional caller/provider collision checkpoint only when
+        // the exact materialized line source input actually demands it.
+        if(element.type==="materializedLine"&&parameterKey==="source"&&"kind" in target&&target.kind==="drawable"&&
+            target.geometryType==="line"&&target.stagePath?.length===1&&target.stagePath[0]?.startsWith("$recipe-prefix:"))
+          directLineCollisionOwners.add(target.elementId);
         for(const input of Array.isArray(target)?target:[target])if(input.kind==="geometryCarry")
           directGeometryCarryReaders.push({from,target:input,namespace:`${element.id}:${parameterKey}`});
         // The compiler's indexed input is authoritative. Use the same typed
@@ -2570,6 +2576,7 @@ export const buildTypedDependencyGraph = ({
   const stageEndpoints = new Map<string, TypedDependencyEndpoint>();
   const recipeEndpoints = new Map<number, TypedDependencyEndpoint>();
   const recipes = transformationRecipes ?? [];
+  const recipesByOwner=transformationRecipesByOwner(recipes);
   const stageEndpoint = (dependency: TypedTransformationDependency): TypedDependencyEndpoint => {
     const id = stageEndpointId(dependency.ownerId, dependency.occurrenceIndex, dependency.stagePath);
     const existing = stageEndpoints.get(id);
@@ -3916,7 +3923,7 @@ export const buildTypedDependencyGraph = ({
         ? [
             output,
             ...((target.stagePath.length === 0 && target.occurrenceIndex === undefined)
-              ? [collidingChildRootStage(recipe, target.ownerId, recipes)].flatMap(alias => alias ? [{ ...output, stagePath: [alias] }] : [])
+              ? [collisionSafeRootRecipeStage(recipe,target.ownerId,recipesByOwner.get(target.ownerId)??[],directLineCollisionOwners.has(target.ownerId))].flatMap(alias => alias ? [{ ...output, stagePath: [alias] }] : [])
               : []),
             ...(target.occurrenceIndex !== undefined ? [{ ...output, occurrenceIndex: undefined }] : []),
             { ...output, stagePath: [...stagePath, "final"] },
