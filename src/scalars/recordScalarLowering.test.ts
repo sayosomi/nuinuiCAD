@@ -1,3 +1,4 @@
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { buildSourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
@@ -222,6 +223,127 @@ describe("record scalar lowering planner", () => {
     for (const arm of projectedChoiceMatch.arms) {
       expect(arm).not.toHaveProperty("binder");
       expect(arm).not.toHaveProperty("binderSpan");
+    }
+  });
+
+  it.each([false,true])("#3417 joins actual ordinary Source receipts through the existing field plan (nested=%s)", nested => {
+    const source=["nui 1","record Leaf(v: number)","record Other(v: number)",
+      ...(nested?["record Box(next: Leaf, sibling: Leaf)","const O: Box = Box(next: Leaf(v: 7), sibling: Leaf(v: 9))",
+        "const OtherOwner: Box = Box(next: Leaf(v: 17), sibling: Leaf(v: 19))"]
+        :["const O: Leaf = Leaf(v: 7)","const OtherOwner: Leaf = Leaf(v: 17)"]),
+      "const Read: number = "+(nested?"O.next.v":"O.v")].join("\n");
+    const current=compileFreshCanonicalText(source,true,true).currentCompiled;
+    expect(current.diagnostics).toEqual([]);
+    const namespace=current.sourceLexicalNamespace!,records=namespace.recordSemanticAnalysis!;
+    const semantic=current.moduleSemanticAnalysis??current.sourceSemanticAnalysis!;
+    const [statementId,site]=[...semantic.rootScalarExpressionsByStatementId.entries()].find(([,row])=>row.expression.geometryProperties.some(field=>field.geometryName==="O"))!;
+    const read=site.expression.geometryProperties.find(field=>field.geometryName==="O")!;
+    const target=read.target;
+    if(!target||target.kind!=="recordField"||target.record.kind!=="recordValue")throw Error("missing canonical Record source receipt");
+    const path=target.fieldPath??[target.field];
+    expect(path).toHaveLength(nested?2:1);
+    const owner=records.valuesByStatementId.get(target.record.statementId)!;
+    const node={kind:"geometryProperty" as const,span:read.span,elementName:read.geometryName,elementNameSpan:read.elementNameSpan,
+      property:read.property,propertySpan:read.propertySpan};
+    const statementIndex=current.statements.findIndex(statement=>statement.name==="Read");
+    const proof={...node,recordFieldSource:{statementId,statementIndex,read}};
+    const withTarget=(changed:typeof target)=>({...proof,recordFieldSource:{...proof.recordFieldSource,read:{...read,target:changed}}});
+    const plan=planRecordScalarLowering({analysis:records,sourceNamespace:namespace});
+    const expected=plan.fieldBindingIdsByAccessPathByValueStatementId.get(owner.statementId)?.get(JSON.stringify(path.map(field=>[field.recordStatementId,field.fieldIndex])));
+    expect(expected).toBeDefined();
+    const prepare=(receipt:typeof proof,backing=plan)=>prepareRecordScalarExpression({
+      ast:node,statementIndex,analysis:records,sourceNamespace:namespace,plan:backing,referenceResolutions:[],
+      authoredOrdinaryMemberProof:()=>receipt,
+      authoredOrdinaryMemberAuthority:()=>({statementIndex,statementId,read})
+    });
+    const ordinary=prepare(proof);
+    expect(ordinary.issues).toEqual([]);
+    expect(ordinary.dependencies).toMatchObject([{bindingId:expected,span:read.span}]);
+    expect(ordinary.references).toMatchObject([{kind:"resolvedType",bindingId:expected,type:{kind:"number"}}]);
+    expect(ordinary.accesses).toMatchObject([{recordValueStatementId:owner.statementId,field:target.field,
+      ...(nested?{fieldPath:path}:{}),bindingId:expected,span:read.span}]);
+    const other=[...records.definitionsByStatementId.values()].find(definition=>definition.name==="Other")!.fields[0]!.identity;
+    const otherOwner=[...records.valuesByStatementId.values()].find(value=>value.name==="OtherOwner")!;
+    const sibling=nested?[records.definitionsByStatementId.get(owner.typeIdentity!)!.fields[1]!.identity,path[1]!]:null;
+    for(const wrong of [
+      ...(sibling?[withTarget({...target,fieldPath:sibling})]:[]),
+      withTarget({...target,record:{...target.record,statementId:otherOwner.statementId,statementIndex:otherOwner.statementIndex}}),
+      {...proof,propertySpan:{...proof.propertySpan,start:proof.propertySpan.start+1}},
+      withTarget({...target,field:other,fieldPath:[other]}),
+      withTarget({...target,record:{...target.record,statementIndex:target.record.statementIndex+1}}),
+      withTarget({...target,record:{...target.record,identity:{documentId:"foreign" as never,localIdentity:target.record.statementId}}})
+    ]){
+      const rejected=prepare(wrong);
+      expect(rejected.dependencies).toEqual([]);
+      expect(rejected.issues.map(issue=>issue.code)).toEqual(["record-field-unavailable"]);
+    }
+    const absent={...plan,fieldBindingIdsByValueStatementId:new Map(),fieldBindingIdsByAccessPathByValueStatementId:new Map()};
+    const unavailable=prepare(proof,absent);
+    expect(unavailable.dependencies).toEqual([]);
+    expect(unavailable.issues.map(issue=>issue.code)).toEqual(["record-field-unavailable"]);
+  });
+
+  it("#3417 rejects a genuine sibling namespace receipt at an identical local source span", () => {
+    const source=["nui 1","record Leaf(v:number)","record Box(next:Leaf)",
+      "namespace Left {","const O:Box=Box(next:Leaf(v:7))","const Read:number=O.next.v","const Again:number=O.next.v","}",
+      "namespace Right {","const O:Box=Box(next:Leaf(v:17))","const Read:number=O.next.v","}"].join("\n");
+    const current=compileFreshCanonicalText(source,true,true).currentCompiled;
+    expect(current.diagnostics).toEqual([]);
+    const ns=current.sourceLexicalNamespace!,records=ns.recordSemanticAnalysis!;
+    const semantic=current.moduleSemanticAnalysis??current.sourceSemanticAnalysis!;
+    const plan=planRecordScalarLowering({analysis:records,sourceNamespace:ns});
+    const statementIndices=current.statementMap?.statementIndexByStatementId;
+    if (!statementIndices) throw Error("Missing canonical source statement map");
+    const proofs=[...semantic.rootScalarExpressionsByStatementId].flatMap(([statementId,site])=>
+      site.expression.geometryProperties.filter(read=>read.geometryName==="O"&&read.target?.kind==="recordField").map(read=>{
+        const statementIndex=statementIndices.get(statementId);
+        if (statementIndex===undefined) throw Error("Missing canonical consuming statement index");
+        return {span:read.span,elementName:read.geometryName,elementNameSpan:read.elementNameSpan,property:read.property,
+          propertySpan:read.propertySpan,recordFieldSource:{statementId,statementIndex,read}};
+      }));
+    expect(proofs).toHaveLength(3);
+    const [left,again,right]=proofs;
+    const {recordFieldSource:leftSource,...leftSyntax}=left!;
+    const {recordFieldSource:rightSource,...rightSyntax}=right!;
+    expect(leftSyntax).toEqual(rightSyntax);
+    expect(leftSource.read.target).not.toEqual(rightSource.read.target);
+    const prepare=(expected:NonNullable<typeof left>,received:NonNullable<typeof left>)=>prepareRecordScalarExpression({
+      ast:{kind:"geometryProperty",span:expected.span,elementName:expected.elementName,elementNameSpan:expected.elementNameSpan,
+        property:expected.property,propertySpan:expected.propertySpan},
+      statementIndex:expected.recordFieldSource.statementIndex,analysis:records,sourceNamespace:ns,plan,referenceResolutions:[],
+      authoredOrdinaryMemberProof:()=>received,
+      authoredOrdinaryMemberAuthority:()=>({statementIndex:expected.recordFieldSource.statementIndex,
+        statementId:expected.recordFieldSource.statementId,read:expected.recordFieldSource.read})
+    });
+    const leftResult=prepare(left!,left!),againResult=prepare(again!,again!),rightResult=prepare(right!,right!);
+    for(const result of [leftResult,againResult,rightResult])expect(result.issues).toEqual([]);
+    expect(leftResult.dependencies[0]?.bindingId).toBe(againResult.dependencies[0]?.bindingId);
+    expect(leftResult.dependencies[0]?.bindingId).not.toBe(rightResult.dependencies[0]?.bindingId);
+    for(const wrong of [right!,again!,{...left!,recordFieldSource:{...leftSource,read:rightSource.read}},
+      {...left!,recordFieldSource:{...leftSource,read:{...leftSource.read,target:rightSource.read.target}}}]){
+      const denied=prepare(left!,wrong);
+      expect(denied.dependencies).toEqual([]);
+      expect(denied.issues.map(issue=>issue.code)).toEqual(["record-field-unavailable"]);
+    }
+  });
+
+  it("#3417 preserves exact existing Source diagnostics for unsupported or invalid Record reads", () => {
+    const required=["record Leaf(v:number)","record Box(next:Leaf)","const O:Box=Box(next:Leaf(v:7))"];
+    const cases=[
+      {lines:[...required,"const Read:number=O.next.missing"],expected:[["record-field-unknown","next.missing"],["module-record-field-unknown","next.missing"]]},
+      {lines:["record Leaf(v:number)","record Box(next:Leaf?)","const O:Box=Box(next:Leaf(v:7))","const Read:number=O.next.v"],
+        expected:[["geometry-property-invalid","O"],["module-record-field-unknown","next.v"]]},
+      {lines:["record Leaf(v:number)","record Wrong(v:number)","record Box(next:Leaf)","const O:Box=Box(next:Wrong(v:7))","const Read:number=O.next.v"],
+        expected:[["module-record-reference-invalid","Wrong"]]},
+      {lines:[...required,"record More(v:number=O.next.v)","const C:More=More()","const Read:number=C.v"],
+        expected:[["scalar-type-mismatch","O.next.v"],["geometry-property-invalid","."],["scalar-type-mismatch","O.next.v"],["geometry-property-invalid","."]]}
+    ];
+    for(const row of cases){
+      const source=["nui 1",...row.lines,"point Safe=coordinate(x:Read,y:59)"].join("\n");
+      const current=compileFreshCanonicalText(source,true,true).currentCompiled;
+      expect(current.document).toBeNull();
+      expect(current.diagnostics.map(diagnostic=>[diagnostic.code,
+        diagnostic.physicalSpan?.segments.map(span=>source.slice(span.from,span.to)).join("")])).toEqual(row.expected);
     }
   });
 

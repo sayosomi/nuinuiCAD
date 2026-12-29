@@ -81,6 +81,11 @@ Use Reference Pick on a value or `<?>` to select a line, point, panel
 member or named value. See [picking sewing references](dsl/en/output.md#picking-sewing-references).
 Save the source and its imports before running **Export Sewing JSON**.
 
+The [back hair example](../examples/sewing-back-hair.nui) uses `dart` and
+`sew` to shape a single unpressurized piece. Two `insert` declarations
+join its roots to the head while `free` leaves the hair tips loose.
+See [shaping a single-layer insert](dsl/en/output.md#shaping-a-single-layer-insert).
+
 ## Print Layout
 
 `place.mirror` accepts bare `false` (the default, ordinary side only), `true`
