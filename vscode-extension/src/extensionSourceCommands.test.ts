@@ -6109,9 +6109,11 @@ it.each([
   { stage: "S0", ordered: false, materialized: false }, { stage: "S0", ordered: true, materialized: false },
   { stage: "S1", ordered: false, materialized: true }, { stage: "S1", ordered: true, materialized: true },
   { stage: "S2", ordered: false, materialized: false }, { stage: "S2", ordered: true, materialized: false },
-  { stage: "S3a", ordered: false, materialized: true }, { stage: "S3a", ordered: true, materialized: true }
+  { stage: "S3a", ordered: false, materialized: true }, { stage: "S3a", ordered: true, materialized: true },
+  { stage: "S3b", ordered: false, materialized: true }, { stage: "S3b", ordered: true, materialized: true }
 ])("#2202 $stage registered graph drawable declaration (instance/carry=$ordered)", async ({ stage, ordered, materialized }) => {
-  const nonpoint = stage === "S2" || stage === "S3a";
+  const member = stage === "S3b";
+  const nonpoint = stage === "S2" || stage === "S3a" || member;
   const fromNonpoint = stage === "S3a";
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2202-native-")));
   const path = join(folder, "root.nui");
@@ -6120,7 +6122,11 @@ it.each([
   const source = ['nui 1', 'import "./library.nui" as lib',
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
       "  next count = count + 1", "}"] : []),
-    ...(fromNonpoint ? ["const RootSource: line = segment(start: (0,0), end: (10,0))", "line Ratio = from(source: RootSource)",
+    ...(member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
+      "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
+      "  transformCopy Copies(startPoint: (0,0), endPoint: (20,30), parts: [Ratio: Seed])", "}",
+      "point FailedSource = coordinate(x: 3, y: 1/0)", "line BadSource = segment(start: FailedSource, end: (5,5))",
+      "transformCopy Probes(startPoint: (0,0), parts: [Good: Seed, Failed: BadSource])"] : fromNonpoint ? ["const RootSource: line = segment(start: (0,0), end: (10,0))", "line Ratio = from(source: RootSource)",
       "line OtherSource = segment(start: (0,0), end: (0,6))", "namespace Details {", "  path Ratio = from(source: OtherSource)", "}",
       "point FailedSource = coordinate(x: 3, y: 1/0)", "line BadSource = segment(start: FailedSource, end: (5,5))",
       "line Failed = from(source: BadSource)"] : nonpoint ? ["line Ratio = segment(start: (0,0), end: (10,0))", "namespace Details {",
@@ -6184,7 +6190,15 @@ it.each([
     };
     const lineDescriptions = ["= Line length", "= Start point", "= End point", "= Start angle", "= End angle"] as const;
     const pointDescriptions = ["= Coordinates", "= x", "= y"] as const;
-    const cases = nonpoint ? [
+    const pathDescriptions = ["= Path length", "= Start point", "= End point", "= Closed", "= Start angle", "= End angle"] as const;
+    const cases = member ? [
+      { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
+        values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
+      { offset: source.indexOf("Ratio: Seed"), labels: ["100 mm", "(20, 30)", "(120, 30)", "false", "0", "180"],
+        values: ["100", "(20, 30)", "(120, 30)", "false", "0", "180"], descriptions:pathDescriptions },
+      { offset: source.indexOf("Good: Seed"), labels: ["100 mm", "(0, 0)", "(100, 0)", "false", "0", "180"],
+        values: ["100", "(0, 0)", "(100, 0)", "false", "0", "180"], descriptions:pathDescriptions }
+    ] : nonpoint ? [
       { offset: source.indexOf("line Ratio") + 5, labels: ["10 mm", "(0, 0)", "(10, 0)", "0", "180"],
         values: ["10", "(0, 0)", "(10, 0)", "0", "180"], descriptions: lineDescriptions },
       { offset: source.lastIndexOf(fromNonpoint ? "path Ratio" : "line Ratio") + 5, labels: ["6 mm", "(0, 0)", "(0, 6)", "90", "270"],
@@ -6235,11 +6249,15 @@ it.each([
     await stale.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     await writeFile(dependency, library);
-    expect((await show(fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
+    expect((await show(member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
       nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
       materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
     expect(requests).toHaveBeenCalledTimes(count + 3);
-    const failed = await show(nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
+    if(member){
+      expect((await show(source.indexOf("extract Split")+8)).items.map(row=>row.label)).toEqual(["Close"]);
+      expect(requests).toHaveBeenCalledTimes(count+3);
+    }
+    const failed = await show(member ? source.indexOf("Failed: BadSource") : nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
     expect(failed.items.map(row => row.label)).toEqual(["Close"]);
     expect(requests).toHaveBeenCalledTimes(count + 4);
     failed.selectedItems = failed.items.slice(0, 1);

@@ -1,3 +1,4 @@
+import { generatedMemberCensusForCanonicalWindow, generatedMemberConstructionMatches } from "./dslGeneratedReferenceSource";
 import { queryDslCanvasRevealSourceTarget } from "./dslCanvasRevealQuery";
 import { proveGeneratedOccurrenceInputSite, type GeneratedOccurrenceInputProof } from "./dslGeneratedOccurrenceInputProof";
 import {sameAuthoredScalarTree} from "../scalars/authoredScalarTree";
@@ -25,7 +26,7 @@ import { indexedRecordFieldPaths, moduleParameterScalarBindingIdFor, moduleParam
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
 import type { CadElement, GeometryInputTarget, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
+import { resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
   sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement, sourceDeclaredValueTypeForDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
@@ -2294,13 +2295,91 @@ const graphRootSourceAuthority = (compiled: CompiledDslDocument) => {
   return { runtime, root, artifact, map };
 };
 
+/** Bounded graph member ownership. The authored roster is checked for every
+ * sibling, but only the selected member needs a valid semantic construction
+ * and backing publication. The ordinary graph publication proof follows. */
+const proveGraphMemberDeclaration=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    site:NonNullable<ReturnType<typeof locateCaret>>,index:number,projections:readonly {index:number;span:{from:number;to:number}}[],spend:InspectionWorkCharge)=>{
+  const {artifact,root,runtime}=authority;
+  const {start,end,map,logical}=site;
+  const namespace=compiled.sourceLexicalNamespace,head=compiled.statements[start],member=compiled.statements[index];
+  if(!namespace||head?.kind!=="extract"||!head.name||!head.nameSpan||member?.kind!=="element"||
+    member.type!=="materializedPath"||member.category!=="path"||member.extractPart?.declarationIndex!==start||
+    !compiled.moduleMaterialization||!spend(1))return null;
+  const census=generatedMemberCensusForCanonicalWindow(compiled,artifact,start,end,spend);
+  const selected=census?.members.get(member.extractPart.partIndex);
+  if(!census||!selected||selected.index!==index||projections.length!==census.members.size||!spend(projections.length))return null;
+  // The caret pass already projected every eligible member's own logical
+  // name. Reuse those bounded canonical physical ranges, including siblings
+  // not hit by the caret. Equal spelling at another source position is not
+  // a valid substitute. The head itself has no drawable caret candidate.
+  const projectedMembers=new Map(projections.map(entry=>[entry.index,entry.span]));
+  if(projectedMembers.size!==census.members.size||compiled.spans.logicalStatementByRangeFrom.get(head.documentRange.from)!==logical||
+    !spend(logical.segments.length+head.name.length+Math.max(0,head.nameSpan.end-head.nameSpan.start)+1)||
+    logical.logicalText.slice(head.nameSpan.start,head.nameSpan.end)!==head.name)return null;
+  const headProjected=physicalSpanForLogicalRange(map,logical,head.nameSpan);
+  const headPhysical=head.namePhysicalSpan;
+  const headSegment=headProjected?.segments.length===1?headProjected.segments[0]:undefined;
+  if(!headSegment||headProjected?.sourceRevision!==map.sourceRevision||!headPhysical||headPhysical.sourceRevision!==map.sourceRevision||
+    headPhysical.segments.length!==1||headPhysical.segments[0]!.from!==headSegment.from||headPhysical.segments[0]!.to!==headSegment.to||
+    map.source.slice(headSegment.from,headSegment.to)!==head.name)return null;
+  const parent=provenOrdinaryScope(compiled,start,map.sourceRevision,spend);
+  const headCell=parent&&namespace.declarationsByScopeAndName.get(parent)?.get(head.name);
+  if(!parent||!headCell||headCell.length!==1)return null;
+  const receiver=headCell[0]!;
+  if(receiver.kind!=="extract"||receiver.statement!==head||receiver.statementIndex!==start||receiver.statementId!==census.id||
+    receiver.scopeId!==parent||receiver.name!==head.name||!receiver.nameSpan||!sameSpan(receiver.nameSpan,head.nameSpan))return null;
+  const scopeId=sourceNamespaceScopeIdForDeclaration(receiver);
+  const scope=scopeId&&namespace.scopeIndex.scopes.get(scopeId);
+  const roster=scopeId&&namespace.declarationsByScopeAndName.get(scopeId),declarations=scopeId&&namespace.declarationsByScope.get(scopeId);
+  if(!scopeId||!scope||scope.kind!=="extract"||scope.id!==scopeId||scope.parentId!==parent||scope.openingStatementIndex!==start||
+    !roster||roster.size!==census.members.size||!declarations||declarations.length!==census.members.size||!spend(8*census.members.size))return null;
+  let declaration:typeof receiver|undefined;
+  for(const [ordinal,part] of census.members){
+    const statement=compiled.statements[part.index],authored=head.parts[ordinal];
+    const cell=roster.get(part.name);
+    if(statement?.kind!=="element"||!authored?.nameSpan||!statement.nameSpan||!sameSpan(statement.nameSpan,authored.nameSpan)||
+      namespace.scopeIndex.scopeOfStatement.get(part.index)!==scopeId||part.index<scope.entryStatementIndex||part.index>=scope.exitStatementIndex||
+      !cell||cell.length!==1||!spend(1+part.name.length))return null;
+    const physical=authored.namePhysicalSpan,memberPhysical=statement.namePhysicalSpan,canonical=projectedMembers.get(part.index);
+    if(!canonical||!physical||physical.sourceRevision!==map.sourceRevision||physical.segments.length!==1||!memberPhysical||
+      memberPhysical.sourceRevision!==physical.sourceRevision||memberPhysical.segments.length!==1||
+      memberPhysical.segments[0]!.from!==physical.segments[0]!.from||memberPhysical.segments[0]!.to!==physical.segments[0]!.to||
+      physical.segments[0]!.from!==canonical.from||physical.segments[0]!.to!==canonical.to||
+      map.source.slice(physical.segments[0]!.from,physical.segments[0]!.to)!==part.name)return null;
+    const resolved=resolveSourceGeneratedPart(namespace,receiver,part.name);
+    const declared=cell[0]!;
+    if(resolved.kind!=="resolved"||resolved.declaration!==declared||declared.kind!=="geometry"||
+      declared.statement!==statement||declared.scopeId!==scopeId||declared.statementId!==part.id||declared.statementIndex!==part.index||
+      declared.name!==part.name||!declared.nameSpan||!sameSpan(declared.nameSpan,authored.nameSpan))return null;
+    if(part.index===index)declaration=declared;
+  }
+  // A bounded per-head roster is checked against its own declaration list;
+  // unrelated declarations and IDs are never enumerated.
+  if(!declaration||new Set(declarations).size!==census.members.size||!declarations.every(item=>roster.get(item.name)?.[0]===item))return null;
+  const semantic=runtime.analysisFor(root.documentId),value=semantic?.geometryValuesByStatementIndex.get(index);
+  if(!semantic||compiled.moduleSemanticAnalysis!==semantic||!value||semantic.geometryValuesByStatementId.get(selected.id)!==value||
+    value.statementId!==selected.id||value.statementIndex!==index||value.name!==selected.name||value.declaredInterfaceType!=="path"||
+    value.ownerModuleDefinitionStatementId!==null||value.ownerModuleDefinitionStatementIndex!==null||isInlineGeometryOperand(value)||
+    value.identity&&(value.identity.documentId!==root.documentId||value.identity.localIdentity!==selected.id)||
+    !value.construction||!generatedMemberConstructionMatches(head.declaration,"path",value.construction))return null;
+  return {declaration,scopeId};
+};
+
 const queryDslNamedDrawable = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }, pointOnly: boolean,
   graphOnly = false
 ): DslDrawableEvaluationResultTarget | null => {
   const graphAuthority = graphOnly ? graphRootSourceAuthority(compiled) : null;
   if (graphOnly ? !graphAuthority : compiled.moduleRuntimeContext) return null;
-  const site = locateCaret(compiled, caret);
+  let memberSpend:InspectionWorkCharge|undefined;
+  const site = locateCaret(compiled, caret, undefined, graphAuthority ? (start,end,searchWork) => {
+    if(compiled.statements[start]?.kind!=="extract")return undefined;
+    let remaining=maxInspectionNodes;
+    memberSpend=units=>(remaining-=units)>=0;
+    if(end-start>maxInspectionNodes||!memberSpend(searchWork+end-start))return ()=>false;
+    return memberSpend;
+  }:undefined);
   const mapping = compiled.statementMap;
   if (!site || !mapping || mapping.sourceRevision !== site.map.sourceRevision) return null;
   const { logical, map, offset, start, end } = site;
@@ -2310,9 +2389,10 @@ const queryDslNamedDrawable = (
   const hits: Array<{ index: number; span: DslPointEvaluationResultTarget["token"] }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || (pointOnly ? statement.category !== "point" : !isGeometryDeclarationCategory(statement.category)) || statement.exported || statement.extractPart ||
-        !statement.name || statement.name.includes("::") || !statement.nameSpan ||
-        compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
+    if (statement?.kind !== "element" || (pointOnly ? statement.category !== "point" : !isGeometryDeclarationCategory(statement.category)) || statement.exported || (memberSpend ? statement.extractPart?.declarationIndex!==start : !!statement.extractPart) ||
+        !statement.name || !statement.nameSpan) continue;
+    if(memberSpend&&!memberSpend(logical.segments.length+statement.name.length+Math.max(0,statement.nameSpan.end-statement.nameSpan.start)+1))return null;
+    if(statement.name.includes("::") || compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
         logical.logicalText.slice(statement.nameSpan.start, statement.nameSpan.end) !== statement.name) continue;
     const projected = physicalSpanForLogicalRange(map, logical, statement.nameSpan);
     if (projected?.segments.length !== 1 || projected.sourceRevision !== map.sourceRevision) continue;
@@ -2327,8 +2407,10 @@ const queryDslNamedDrawable = (
   if (!physical || physical.sourceRevision !== map.sourceRevision || physical.segments.length !== 1 ||
       physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
   const namespace = compiled.sourceLexicalNamespace;
-  const scope = namespace?.scopeIndex.scopeOfStatement.get(index);
-  const sameName = scope && statement.name && namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name);
+  const member = memberSpend&&graphAuthority ? proveGraphMemberDeclaration(compiled,graphAuthority,site,index,hits,memberSpend):null;
+  if(memberSpend&&!member)return null;
+  const scope = member?.scopeId ?? namespace?.scopeIndex.scopeOfStatement.get(index);
+  const sameName = member ? [member.declaration] : scope && statement.name && namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name);
   if (!sameName || sameName.length > maxInspectionNodes) return null;
   const authored = sameName.filter(declaration => declaration.kind === "geometry");
   if (authored.length !== 1 || authored[0]!.statementIndex !== index ||
@@ -2336,17 +2418,17 @@ const queryDslNamedDrawable = (
   const id = mapping.elementIdByStatementIndex.get(index);
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
-      mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
+      mapping.byElementId.get(id)?.statementIndex !== index || (!member && !sourceDrawableProof(compiled)(id))) return null;
   const materialized = materializedDrawablePublication(element);
   if (graphAuthority) {
     // Graph declarations: the shared ordinary drawable kind matrix plus an
-    // independently authored explicit `from` destination. Copy/extract parts,
-    // generated/Module and source-use references remain excluded.
+    // independently authored `from` or proven nonpoint member destination.
+    // Generated/Module and source-use references remain excluded.
     const allowedKinds = materialized?.allowedKinds ?? drawablePublicationKinds(element);
     if (!allowedKinds || (pointOnly && allowedKinds[0] !== "point") || !scope || !statement.nameSpan || statement.opensBlock ||
-        (materialized && (statement.category !== materialized.category || statement.construction !== "from")) ||
+        (materialized && (statement.category !== materialized.category || !member && statement.construction !== "from")) ||
         !compiled.document || statement.sourceRevision !== map.sourceRevision || element.name !== statement.name ||
-        provenOrdinaryScope(compiled, index, map.sourceRevision) !== scope) return null;
+        (!member && provenOrdinaryScope(compiled, index, map.sourceRevision) !== scope)) return null;
     const { runtime, root, artifact } = graphAuthority;
     const sourceId = mapping.statementIdByStatementIndex?.get(index);
     const info = mapping.byElementId.get(id);
