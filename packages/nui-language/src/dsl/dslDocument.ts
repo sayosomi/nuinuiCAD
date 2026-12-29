@@ -3467,9 +3467,69 @@ const compileDslDocumentCore = (
   // member.  Give its scalar leaves the same stable binder-field identities
   // used by the existing record collection runtime; the execution owner will
   // provide the per-iteration values rather than materializing mutable slots.
+  // The ordinary nested Record lane uses the existing generic runtime.
+  // Limit it to a carry-free leaf below a root forGroup and a static required
+  // literal source outside every iteration. Ordered child owners, optional
+  // and selected/dynamic sources retain their existing admission rules.
+  const nestedRecordCensus = () => {
+    const elementsById = new Map(compiled.elements.map(candidate => [candidate.id, candidate]));
+    const statementIndexByElementId = new Map<string, number>();
+    for (const [index, id] of compiled.elementIdsByStatementIndex ?? []) {
+      if (!statementIndexByElementId.has(id)) statementIndexByElementId.set(id, index);
+    }
+    const nonLeafLoops = new Set<string>();
+    const visitedAncestors = new Set<string>();
+    let cyclic = false;
+    // Walk each reachable ancestor once. Passing through an intervening
+    // namespace/group does not hide a descendant loop.
+    for (const candidate of compiled.elements) {
+      if (candidate.type !== "forGroup") continue;
+      const path = new Set<string>([candidate.id]);
+      let ancestor = candidate.parentGroupId;
+      while (ancestor) {
+        if (path.has(ancestor)) { cyclic = true; break; }
+        if (visitedAncestors.has(ancestor)) break;
+        path.add(ancestor);
+        const parent = elementsById.get(ancestor);
+        if (parent?.type === "forGroup") nonLeafLoops.add(ancestor);
+        ancestor = parent?.parentGroupId;
+      }
+      // Do not mark the starting loop unless it was visited as an ancestor.
+      path.delete(candidate.id);
+      for (const id of path) visitedAncestors.add(id);
+    }
+    return { elementsById, statementIndexByElementId, nonLeafLoops, cyclic };
+  };
+  let nestedRecordEvidence: ReturnType<typeof nestedRecordCensus> | undefined;
+  const staticRootRecordParents = new Map<string, boolean>();
+  const nestedLiteralRecordIteration = (element: ForGroupElement, sourceIndex: number): boolean => {
+    if (!element.parentGroupId || element.carries?.length || !sourceLexicalNamespace) return false;
+    const evidence = nestedRecordEvidence ??= nestedRecordCensus();
+    const parent = evidence.elementsById.get(element.parentGroupId);
+    if (parent?.type !== "forGroup" || parent.parentGroupId || evidence.cyclic || evidence.nonLeafLoops.has(element.id)) return false;
+    // Stage 1 covers an ordinary numeric range or an existing required
+    // static literal Record parent, not a selected/optional/geometry source.
+    if (parent.iterationSource) {
+      let valid = staticRootRecordParents.get(parent.id);
+      if (valid === undefined) {
+        const parentIndex = evidence.statementIndexByElementId.get(parent.id);
+        const parsedParent = parseDslSourceReference(parent.iterationSource);
+        if (parentIndex === undefined || parsedParent.kind !== "valid" || parsedParent.reference.occurrenceIndex !== null) return false;
+        const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, parentIndex, parsedParent.reference.path);
+        const parentSource = lookup.kind === "resolved" ? rootCollectionAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) : undefined;
+        valid = parentSource?.value?.kind === "literal" && parentSource.valueType.elementType.kind === "record";
+        staticRootRecordParents.set(parent.id, valid);
+      }
+      if (!valid) return false;
+    }
+    const scopeId = sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(sourceIndex);
+    return !!scopeId && !scopeChain(sourceLexicalNamespace.scopeIndex, scopeId)
+      .some(id => sourceLexicalNamespace.scopeIndex.forGroupIterationSlots.has(id));
+  };
   const iterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const authoredOrderedRecordSources = new Set<string>();
   const literalRootIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
+  const nestedLiteralRecordParents = new Set<string>();
   const optionalRootIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const optionalRootRecordNoneValueIds = new Set<string>();
   type OptionalRecordIterationAuthority = NonNullable<BindingVersionGraph["optionalRecordIterationAuthority"]>;
@@ -3605,11 +3665,14 @@ const compileDslDocumentCore = (
               sourceLexicalNamespace.recordSemanticAnalysis, sourceId, definition.statementId)))) {
           iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
           if (!literalSource) authoredOrderedRecordSources.add(element.id);
-        } else if (!element.carries?.length && !element.parentGroupId && literal?.value && stableId === element.id &&
+        } else if (!element.carries?.length && literal?.value && stableId === element.id &&
+            (!element.parentGroupId || lookup.kind === "resolved" && literalSource &&
+              nestedLiteralRecordIteration(element, lookup.declaration.statementIndex)) &&
             staticSourceOwnerForStatement(sourceLexicalNamespace,statementIndex)?.boundary.kind !== "module") {
           const numericFields = fields.filter((field) => field.type.kind === "number");
           if (numericFields.length) {
             literalRootIterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields: numericFields });
+            if (element.parentGroupId) nestedLiteralRecordParents.add(element.parentGroupId);
           }
         }
         return leaves.map(({ type, name }, index) => ({
@@ -7805,7 +7868,7 @@ const compileDslDocumentCore = (
           isDslOptionalValueType(valueType.elementType) && isDslGeometryValueType(valueType.elementType.valueType)) {
         optionalGeometryIterationSourceFor(valueId, valueType.elementType.valueType.kind);
       }
-      const hasLiteralRootRecordProjection = bindingVersionsBase && !element.parentGroupId && !element.carries?.length &&
+      const hasLiteralRootRecordProjection = bindingVersionsBase && !element.carries?.length &&
         !immutableForGroups.has(element.id) && !moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id) &&
         literalRootIterationRecordProjections.has(element.id);
       const optionalProjection = optionalRootIterationRecordProjections.get(element.id);
@@ -7832,7 +7895,9 @@ const compileDslDocumentCore = (
         const graph=scalarProgram.collectionValues??[];
         const aliasIds=new Set(aliases.map(alias=>recordValueCollectionIdFor([],alias.statementId)));
         const selectedLoopMember=selectedRecordLoopOwners.has(element.id);
-        if(selectedLoopMember||iterationRecordProjection||aliasIds.size&&graph.some(node=>node.kind==="alias"&&aliasIds.has(node.targetValueId)||node.kind==="recordField"&&aliasIds.has(node.sourceValueId))){
+        const cardinalityFrame=nestedLiteralRecordParents.has(element.id)&&semanticSource.value.kind==="literal"&&
+          semanticSource.valueType.elementType.kind==="record";
+        if(cardinalityFrame||selectedLoopMember||iterationRecordProjection||aliasIds.size&&graph.some(node=>node.kind==="alias"&&aliasIds.has(node.targetValueId)||node.kind==="recordField"&&aliasIds.has(node.sourceValueId))){
           const declarations=new Map<string,RecordIterationAuthoredArray>();
           for(const source of sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValues??[]){
             if(source.ownerModuleDefinitionStatementIndex===null)declarations.set(source.statementId,{valueId:source.statementId,source,path:[],records:sourceLexicalNamespace.recordSemanticAnalysis});
@@ -7852,7 +7917,7 @@ const compileDslDocumentCore = (
             origin:member.kind==="none"?"none" as const:member.inline?"inline" as const:"named" as const,
             explicitNone:member.kind==="none"}));
           const nodes=new Map(graph.map(node=>[node.valueId,node]));
-          if(refs?.every(member=>member.explicitNone||nodes.has(member.targetValueId))&&nodes.has(valueId)&&(refs.length>0||aliasIds.size>0||!!iterationRecordProjection)){
+          if(refs?.every(member=>member.explicitNone||nodes.has(member.targetValueId))&&nodes.has(valueId)&&(cardinalityFrame||refs.length>0||aliasIds.size>0||!!iterationRecordProjection)){
             for(const member of refs)if(member.explicitNone&&!nodes.has(member.targetValueId))nodes.set(member.targetValueId,{kind:"none",valueId:member.targetValueId});
             nodes.set(valueId,{valueId,kind:"literal",members:refs.map(({kind,typeIdentity,targetValueId,origin})=>({kind,typeIdentity,targetValueId,origin}))});
             for(const valueId of aliasIds)nodes.set(valueId,{valueId,kind:"alias",targetValueId:binderId});
@@ -7970,7 +8035,8 @@ const compileDslDocumentCore = (
       if(nominal?.kind!=="record"||!nominal.identity)return element;
       const owner=moduleScalarCompilation?.forGroupMutationOwnerByElementId.get(element.id);
       const iterationId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
-      const receipt=resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,iterationId,nominal.identity,!!element.iterationRecordProjection,element.iterationElementValueType?.kind==="optional");
+      const receipt=resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,iterationId,nominal.identity,!!element.iterationRecordProjection,element.iterationElementValueType?.kind==="optional",
+        nestedLiteralRecordParents.has(element.id)&&!!element.iterationSource);
       if(receipt&&element.iterationSource)frameAuthorities.push(recordIterationSourceAuthorityFor(element.id,element.iterationSource,receipt,resolveMemberSources(recordIterationSourceProofIds(receipt))));
       return receipt?{...element,recordIterationFrame:receipt}:element;
     });

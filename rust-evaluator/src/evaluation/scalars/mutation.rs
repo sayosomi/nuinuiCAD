@@ -1616,6 +1616,31 @@ impl<'a> ScalarMutationResolver<'a> {
 
     // Optional frame members reuse the nominal record-field resolver; only a
     // validated explicit None descriptor can supply a successful absence.
+    fn resolve_generic_record_fields_with_bindings(
+        &self,
+        owner: &str,
+        index: f64,
+        state: &EvaluationState,
+        bindings: &HashMap<BindingId, ScalarEvaluation>,
+    ) -> Vec<(BindingId, ScalarEvaluation)> {
+        let Some(projection) = self.program.generic_record_projections.get(owner) else {
+            return Vec::new();
+        };
+        projection
+            .fields
+            .iter()
+            .map(|(id, field)| {
+                let _field = state.actual_reads.local(id);
+                (
+                    id.clone(),
+                    self.resolve_iteration_record_field(
+                        projection, index, field, state, bindings, None,
+                    ),
+                )
+            })
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn resolve_iteration_record_field(
         &self,
@@ -3704,27 +3729,7 @@ impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
         index: f64,
         state: &EvaluationState,
     ) -> Vec<(BindingId, ScalarEvaluation)> {
-        let Some(projection) = self.program.generic_record_projections.get(owner) else {
-            return Vec::new();
-        };
-        projection
-            .fields
-            .iter()
-            .map(|(id, field)| {
-                let _field = state.actual_reads.local(id);
-                (
-                    id.clone(),
-                    self.resolve_iteration_record_field(
-                        projection,
-                        index,
-                        field,
-                        state,
-                        &HashMap::new(),
-                        None,
-                    ),
-                )
-            })
-            .collect()
+        self.resolve_generic_record_fields_with_bindings(owner, index, state, &HashMap::new())
     }
     fn defer_geometry_materialization(
         &self,

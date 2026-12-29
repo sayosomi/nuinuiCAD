@@ -598,7 +598,52 @@ export const evaluateElements = (
     if(foreign||recordFrameAuthorityByOwner.has(authority.ownerElementId))invalidRecordFrameOwners.add(authority.ownerElementId);
     recordFrameAuthorityByOwner.set(authority.ownerElementId,authority);
   }
-  if(recordFrameAuthorityByOwner.size||elements.some(element=>element.type==="forGroup"&&(element.recordIterationFrame||element.iterationElementValueType?.kind==="record"||element.iterationElementValueType?.kind==="optional"&&element.iterationElementValueType.valueType.kind==="record"))){
+  // The required nested Record projection consumes its actual static
+  // parent cardinality. An ordered local primitive uses the same authored
+  // relation retained by the existing binding-version owner chain.
+  const rootRecordCandidates=elements.filter(child=>child.type==="forGroup"&&!!child.iterationRecordProjection&&
+    child.iterationElementValueType?.kind==="record"&&!options.moduleForGroupExecutionOwnerByElementId?.has(child.id));
+  const candidateIds=new Set(rootRecordCandidates.map(child=>child.id));
+  const orderedRecordOwners=new Map<string,{owner:Extract<import("@nuinuicad/nui-language").BindingControlOwner,{kind:"forGroup"}>;parentId:string|undefined}|null>();
+  if(candidateIds.size)for(const version of options.bindingVersions?.versions??[]){
+    let parentId:string|undefined;
+    for(const owner of version.control.ownerChain){
+      if(owner.kind!=="forGroup")continue;
+      if(candidateIds.has(owner.ownerStatementId)){
+        const previous=orderedRecordOwners.get(owner.ownerStatementId);
+        if(previous===null||previous&&(previous.parentId!==parentId||previous.owner.scopeId!==owner.scopeId||
+            previous.owner.exitSourceOrder!==owner.exitSourceOrder||previous.owner.iterationBindingId!==owner.iterationBindingId))
+          orderedRecordOwners.set(owner.ownerStatementId,null);
+        else orderedRecordOwners.set(owner.ownerStatementId,{owner,parentId});
+      }
+      parentId=owner.ownerStatementId;
+    }
+  }
+  const cardinalityFrameParents=new Set<string>();
+  for(const child of rootRecordCandidates){
+    if(child.type!=="forGroup")continue;
+    const owner=options.forGroupMutationOwnerByElementId?.get(child.id);
+    const authored=orderedRecordOwners.get(child.id);
+    const canonicalOwner=owner?.elementId===child.id&&owner.ownerStatementId===child.id&&
+      (!authored||authored.owner.scopeId===owner.scopeId&&authored.owner.exitSourceOrder===owner.exitSourceOrder&&
+        (authored.owner.iterationBindingId??`binding:iteration:${child.id}`) === (owner.iterationBindingId??`binding:iteration:${child.id}`))?owner:undefined;
+    const plan=options.bindingVersions?.immutableForGroups?.get(child.id);
+    const carryIds=[...(plan?.carries??[]),...(plan?.geometryCarries??[]),...(plan?.collectionCarries??[]),
+      ...(plan?.geometryCollectionCarries??[])].map(carry=>carry.bindingId);
+    const prefix=`binding:${child.id}:carry:`;
+    const actualCarry=!!canonicalOwner&&plan?.ownerStatementId===child.id&&
+      (!plan.executionOwner||plan.executionOwner.scopeId===canonicalOwner.scopeId&&plan.executionOwner.exitSourceOrder===canonicalOwner.exitSourceOrder)&&
+      carryIds.length>0&&new Set(carryIds).size===carryIds.length&&carryIds.every(id=>id.startsWith(prefix)&&
+        /^(0|[1-9][0-9]*)(:field:[^.:]+(?:\.[^.:]+)*)?$/u.test(id.slice(prefix.length)));
+    if(actualCarry)continue;
+    const parentId=authored?.parentId??child.parentGroupId;
+    if(!parentId&&!child.parentGroupId&&authored!==null)continue;
+    if(authored===null||authored&&(!canonicalOwner||authored.parentId!==child.parentGroupId)||
+        owner&&!authored||carryIds.length)invalidRecordFrameOwners.add(child.id);
+    const parent=parentId?elementsById.get(parentId):undefined;
+    if(parent?.type==="forGroup"&&!parent.parentGroupId&&parent.iterationSource)cardinalityFrameParents.add(parent.id);
+  }
+  if(cardinalityFrameParents.size||recordFrameAuthorityByOwner.size||elements.some(element=>element.type==="forGroup"&&(element.recordIterationFrame||element.iterationElementValueType?.kind==="record"||element.iterationElementValueType?.kind==="optional"&&element.iterationElementValueType.valueType.kind==="record"))){
     const values=options.scalarProgram?.collectionValues??[];
     const sourceIndex=createRecordIterationSourceIndex(values);
     const resolveRecordFrame=createRecordIterationFrameResolver(values);
@@ -610,10 +655,11 @@ export const evaluateElements = (
       const nominal=type?.kind==="optional"?type.valueType:type;
       const owner=options.forGroupMutationOwnerByElementId?.get(element.id)??options.moduleForGroupExecutionOwnerByElementId?.get(element.id);
       const bindingId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
+      const requiresLiteralCardinality=cardinalityFrameParents.has(element.id);
       const derived=element.iterationSourceValueId&&element.iterationSource&&element.iterationSourceOrder!==undefined&&nominal?.kind==="record"&&nominal.identity&&!element.iterationRecordProjection?.optionalMemberValueIds
-        ?resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,bindingId,nominal.identity,!!element.iterationRecordProjection,type?.kind==="optional")
+        ?resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,bindingId,nominal.identity,!!element.iterationRecordProjection,type?.kind==="optional",requiresLiteralCardinality)
         :null;
-      const required=!!authority||!!receipt||!!derived||!!(element.iterationSourceValueId&&nominal?.kind==="record"&&nominal.identity&&(sourceIndex.duplicate||sourceIndex.requiresFrame(element.iterationSourceValueId,nominal.identity)));
+      const required=requiresLiteralCardinality||!!authority||!!receipt||!!derived||!!(element.iterationSourceValueId&&nominal?.kind==="record"&&nominal.identity&&(sourceIndex.duplicate||sourceIndex.requiresFrame(element.iterationSourceValueId,nominal.identity)));
       if(!required)continue;
       requiredRecordFrameOwners.add(element.id);
       if(derived&&authority&&receipt&&!sourceIndex.duplicate&&!invalidRecordFrameOwners.has(element.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(element.id,element.iterationSource!,derived,resolveMemberSources(recordIterationSourceProofIds(derived))))&&JSON.stringify(derived)===JSON.stringify(receipt)){

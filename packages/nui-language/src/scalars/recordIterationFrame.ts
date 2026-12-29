@@ -182,7 +182,8 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
   };
   let reverse:Map<string,string[]>|undefined;
   return (
-    sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false,optional=false
+    sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false,optional=false,
+    requiresLiteralCardinality=false
   ):RecordIterationFrameReceipt|null=>{
     if(duplicate)return null;
     let source=nodes.get(sourceValueId);
@@ -225,6 +226,9 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
       if(!declaration(source.valueId)||!selectedLeaves.length)return null;
     }else return null;
     if(!leaf&&!selectedLeaves)return null;
+    // A required static parent of a nested Record frame has its own
+    // authored cardinality, including zero, independently of any consumer.
+    if(requiresLiteralCardinality&&(optional||leaf?.literalValueId!==sourceValueId))return null;
     const binderValueId=recordIterationBinderValueIdFor(iterationBindingId);
     if(nodes.has(binderValueId))return null;
     if(!reverse){
@@ -239,7 +243,7 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
         if(!consumers.has(consumer)){consumers.add(consumer);pending.push(consumer);}
       }
     }
-    if(leaf&&!leaf.memberValueIds.length&&!consumers.size&&!hasFieldProjection)return null;
+    if(leaf&&!leaf.memberValueIds.length&&!consumers.size&&!hasFieldProjection&&!requiresLiteralCardinality)return null;
     if(selectedLeaves)return {binderValueId,sourceValueId,typeIdentity,sourceOrder,
       memberValueIds:[],memberOrigins:[],explicitNoneOrdinals:[],absentMemberOrdinals:[],consumerValueIds:[...consumers].sort(),selectedLeaves};
     return {binderValueId,sourceValueId,literalValueId:leaf!.literalValueId,typeIdentity,sourceOrder,

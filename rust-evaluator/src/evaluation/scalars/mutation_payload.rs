@@ -3529,10 +3529,13 @@ pub(crate) fn validate_binding_versions_for_inspection(
         ));
     }
     let mut referenced_for_group_owner_ids = module_execution_owner_ids;
+    let mut ordered_record_parents = HashMap::<String, Option<String>>::new();
+    let mut conflicting_record_parents = HashSet::new();
     for version in &versions {
         let Some(chain) = version.control.get("ownerChain").and_then(Value::as_array) else {
             continue;
         };
+        let mut parent_for_group: Option<String> = None;
         for owner in chain {
             if owner.get("kind").and_then(Value::as_str) != Some("forGroup") {
                 continue;
@@ -3565,6 +3568,15 @@ pub(crate) fn validate_binding_versions_for_inspection(
                     "forGroup owner metadata disagrees with ownerChain",
                 ));
             }
+            if payload_owner.record_projection.is_some()
+                && !payload_owner.module_execution_owner
+                && ordered_record_parents
+                    .insert(owner_statement_id.to_owned(), parent_for_group.clone())
+                    .is_some_and(|previous| previous != parent_for_group)
+            {
+                conflicting_record_parents.insert(owner_statement_id.to_owned());
+            }
+            parent_for_group = Some(owner_statement_id.to_owned());
             referenced_for_group_owner_ids.insert(owner_statement_id.to_owned());
         }
     }
@@ -3615,6 +3627,17 @@ pub(crate) fn validate_binding_versions_for_inspection(
         }
     }
     let mut generic_record_projections = HashMap::new();
+    let mut nested_evidence = None;
+    let mut valid_nested_parents = HashMap::new();
+    let direct_literal_frame = |element: &Value, frame: &Value| {
+        let source = element
+            .get("iterationSourceValueId")
+            .and_then(Value::as_str);
+        source.is_some()
+            && frame.get("literalValueId").and_then(Value::as_str) == source
+            && frame.get("sourceValueId").and_then(Value::as_str) == source
+            && frame.get("selectedLeaves").is_none()
+    };
     for element in elements {
         let Some(projection) = element.get("iterationRecordProjection") else {
             continue;
@@ -3622,13 +3645,192 @@ pub(crate) fn validate_binding_versions_for_inspection(
         let Some(id) = element.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if for_group_owners_by_element_id.contains_key(id) {
+        let ordered_owner = for_group_owners_by_element_id.get(id);
+        let ordered_root_record = ordered_owner.is_some_and(|owner| {
+            !owner.module_execution_owner
+                && owner.owner_statement_id == id
+                && owner.record_projection.is_some()
+        });
+        // Carry state is owned by its authored root slots, not a raw
+        // drawable flag or a plan relabelled with this owner's ID.
+        let mut foreign_carry = false;
+        let actual_carry = ordered_root_record
+            && immutable_for_groups.get(id).is_some_and(|plan| {
+                let prefix = format!("binding:{id}:carry:");
+                let mut ids = HashSet::new();
+                let all_owned = plan
+                    .carries
+                    .iter()
+                    .map(|carry| &carry.binding_id)
+                    .chain(plan.geometry_carries.iter().map(|carry| &carry.binding_id))
+                    .chain(
+                        plan.collection_carries
+                            .iter()
+                            .map(|carry| &carry.binding_id),
+                    )
+                    .chain(
+                        plan.geometry_collection_carries
+                            .iter()
+                            .map(|carry| &carry.binding_id),
+                    )
+                    .all(|binding_id| {
+                        let Some(suffix) = binding_id.strip_prefix(&prefix) else {
+                            return false;
+                        };
+                        let (ordinal, field) = suffix
+                            .split_once(":field:")
+                            .map_or((suffix, None), |(ordinal, field)| (ordinal, Some(field)));
+                        ordinal
+                            .parse::<usize>()
+                            .is_ok_and(|value| value.to_string() == ordinal)
+                            && field.map_or(true, |path| {
+                                !path.is_empty()
+                                    && !path.contains(':')
+                                    && path.split('.').all(|part| !part.is_empty())
+                            })
+                            && ids.insert(binding_id)
+                    });
+                foreign_carry = !all_owned;
+                all_owned && !ids.is_empty()
+            });
+        let raw_parent = element.get("parentGroupId").and_then(Value::as_str);
+        let authored_parent = ordered_record_parents.get(id);
+        let ordered_local_child = ordered_root_record
+            && !actual_carry
+            && (element.get("parentGroupId").is_some()
+                || authored_parent.is_some_and(Option::is_some)
+                || conflicting_record_parents.contains(id));
+        if ordered_local_child
+            && (foreign_carry
+                || conflicting_record_parents.contains(id)
+                || authored_parent.map_or(true, |parent| parent.as_deref() != raw_parent))
+        {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "nested Record owner disagrees with its authored parent or carry slots",
+            ));
+        }
+        if ordered_owner.is_some() && !ordered_local_child {
             continue;
         }
-        // A descriptor cannot replace an ordered owner. Only an authored
-        // root, carry-free record loop may enter the separate generic table.
+        // A descriptor cannot replace an ordered owner. Admit the existing
+        // root generic lane, or an exact required static leaf under one root
+        // loop whose ordinary-child adapter already exists. The canonical
+        // frame/source proof and nominal fields are independently decoded
+        // below; a parent ID alone is never an execution owner.
+        let nested_generic = element.get("parentGroupId").is_some();
+        if nested_generic {
+            let parent_id = element.get("parentGroupId").and_then(Value::as_str);
+            let parent = parent_id.and_then(|parent_id| elements_by_id.get(parent_id).copied());
+            let frame = element.get("recordIterationFrame");
+            // Only prepare these indexes when a nested generic descriptor
+            // is actually present. Every reachable ancestor edge is visited
+            // once; the existing ID census remains the sole graph authority.
+            let (non_leaf_loops, cyclic) = nested_evidence.get_or_insert_with(|| {
+                let mut non_leaf_loops = HashSet::new();
+                let mut visited_ancestors = HashSet::new();
+                let mut cyclic = false;
+                for (&child_id, child) in &elements_by_id {
+                    if child.get("type").and_then(Value::as_str) != Some("forGroup") {
+                        continue;
+                    }
+                    let mut path = HashSet::from([child_id]);
+                    let mut cursor = *child;
+                    while let Some(ancestor_id) =
+                        cursor.get("parentGroupId").and_then(Value::as_str)
+                    {
+                        if path.contains(ancestor_id) {
+                            cyclic = true;
+                            break;
+                        }
+                        if visited_ancestors.contains(ancestor_id) {
+                            break;
+                        }
+                        path.insert(ancestor_id);
+                        let Some(ancestor) = elements_by_id.get(ancestor_id) else {
+                            break;
+                        };
+                        if ancestor.get("type").and_then(Value::as_str) == Some("forGroup") {
+                            non_leaf_loops.insert(ancestor_id);
+                        }
+                        cursor = ancestor;
+                    }
+                    path.remove(child_id);
+                    visited_ancestors.extend(path);
+                }
+                (non_leaf_loops, cyclic)
+            });
+            let has_nested_loop = *cyclic || non_leaf_loops.contains(id);
+            let valid_parent = parent_id.zip(parent).is_some_and(|(parent_id, parent)| {
+                parent_id != id
+                    && *valid_nested_parents.entry(parent_id).or_insert_with(|| {
+                        let ordered = for_group_owners_by_element_id.get(parent_id);
+                        let static_record_parent = parent
+                            .pointer("/iterationElementValueType/kind")
+                            .and_then(Value::as_str)
+                            == Some("record")
+                            && parent
+                                .get("recordIterationFrame")
+                                .is_some_and(|frame| direct_literal_frame(parent, frame));
+                        let static_parent =
+                            parent.get("iterationSource").is_none() || static_record_parent;
+                        static_parent
+                            && parent.get("type").and_then(Value::as_str) == Some("forGroup")
+                            && parent.get("parentGroupId").is_none()
+                            && if let Some(ordered) = ordered {
+                                !ordered.module_execution_owner
+                                    && ordered.owner_statement_id == parent_id
+                            } else {
+                                parent.get("carries").map_or(true, |value| {
+                                    value.as_array().is_some_and(|carries| carries.is_empty())
+                                }) && !immutable_for_groups.contains_key(parent_id)
+                            }
+                    })
+            });
+            // Collection sourceOrder belongs to the canonical source receipt
+            // (and may be lexical when the source has no scalar event). Only
+            // compare the two drawable-owner execution orders in this table.
+            let owner_after_parent = parent_id
+                .and_then(|parent_id| element_source_orders.get(parent_id))
+                .zip(element_source_orders.get(id))
+                .is_some_and(|(parent_order, order)| order > parent_order);
+            if !valid_parent
+                || has_nested_loop
+                || !owner_after_parent
+                || element
+                    .pointer("/iterationElementValueType/kind")
+                    .and_then(Value::as_str)
+                    != Some("record")
+                || projection.get("optionalMemberValueIds").is_some()
+                || !frame.is_some_and(|frame| direct_literal_frame(element, frame))
+            {
+                if ordered_local_child {
+                    return Err(issue(
+                        Code::InvalidControlOwner,
+                        "nested Record iteration does not have a direct static parent frame",
+                    ));
+                }
+                continue;
+            }
+        }
+        // The ordered child was decoded above. The check here only
+        // corroborates its static ancestor, never creates a generic owner.
+        if ordered_local_child {
+            // The existing no-carry drawable shape is corroborating data,
+            // not a discriminator that can suppress the required proof.
+            if !element
+                .get("carries")
+                .and_then(Value::as_array)
+                .is_some_and(|carries| carries.is_empty())
+            {
+                return Err(issue(
+                    Code::InvalidControlOwner,
+                    "nested Record child has no canonical carry-free drawable shape",
+                ));
+            }
+            continue;
+        }
         if element.get("type").and_then(Value::as_str) != Some("forGroup")
-            || element.get("parentGroupId").is_some()
             || !element
                 .get("carries")
                 .and_then(Value::as_array)

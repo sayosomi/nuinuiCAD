@@ -3965,6 +3965,20 @@ fn scalar_evaluation_for_loop_read(read: LoopRead<ScalarEvaluation>) -> ScalarEv
 }
 
 impl ScalarDocumentBindingResolver for ForGroupExecutionBindingResolver<'_, '_, '_> {
+    fn resolve_generic_record_fields(
+        &self,
+        owner: &str,
+        index: f64,
+        state: &EvaluationState,
+    ) -> Vec<(BindingId, ScalarEvaluation)> {
+        self.resolver.resolve_generic_record_fields_with_bindings(
+            owner,
+            index,
+            state,
+            &self.visible_bindings(),
+        )
+    }
+
     fn loop_member_binder_matches(&self, owner: &str, binder: &str) -> bool {
         self.resolver.loop_member_binder_matches(owner, binder)
     }

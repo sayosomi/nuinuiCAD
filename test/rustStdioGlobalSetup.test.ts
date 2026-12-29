@@ -47,6 +47,7 @@ const migratedTargetFiles = [
   targetFile("test/issue1948OutputNumericInspection.integration.test.ts"),
   targetFile("test/issue3205OptionalRecordText.integration.test.ts"),
   targetFile("test/issue3344OptionalRecordOrdinaryAccess.integration.test.ts"),
+  targetFile("test/issue3395NestedRecordFrame.integration.test.ts"),
   targetFile("test/issue3392RecordGeometryMatch.integration.test.ts"),
   targetFile("test/issue3401RequiredRecordNone.integration.test.ts"),
   targetFile("test/issue3401OptionalRecordReference.integration.test.ts"),
