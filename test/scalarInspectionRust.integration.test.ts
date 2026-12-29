@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphPointEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -681,6 +681,337 @@ describe("#2167 explicit scalar inspection through a real saved Module graph", (
       await rust.dispose();
     }
   });
+});
+
+const compileSavedPointGraph = async (source: string) => {
+  const root = { kind: "root-current" as const, sourceRevision: 17, normalizedSource: source,
+    documentId: documentIdFromHost("file:///inspection/graph-point.nui") };
+  const graph = await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async (_importer, request) => request === "./parts.nui"
+      ? { status: "loaded", snapshot: { kind: "dependency-saved",
+        documentId: documentIdFromHost("file:///inspection/parts.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost("fixture-2202"),
+        normalizedSource: "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}" } }
+      : { status: "failed", reason: "missing" } }
+  });
+  const artifact = graph.nodes.get(root.documentId)!.artifact;
+  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+  expect(graph.valid).toBe(true);
+  expect(context.valid).toBe(true);
+  expect(graph.dependencyFingerprints.size).toBe(1);
+  expect(artifact.source).toBe(graph.rootSource);
+  const doc = compileDslDocument(source, { preparsed: artifact.parsed,
+    assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: root.sourceRevision, moduleRuntimeContext: context });
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(doc)) throw new Error("missing current graph compilation");
+  return { root, graph, artifact, context, doc };
+};
+
+describe("#2202 S0 graph point source-to-publication identity", () => {
+  it.each([false, true])("proves ordinary authored points in both actual producers (ordered=%s)", async ordered => {
+    const lines = ["nui 1", 'import "./parts.nui" as lib',
+      ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
+        "  next count = count + 1", "}"] : []),
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 40)",
+      "// 🧵 physical offsets", "point Ratio = between(", "  start: A, end: B,", "  ratio: 0.25)",
+      "point Same = coordinate(x: 25, y: 10)", "namespace Details {",
+      "  point Ratio = coordinate(x: 25, y: 10)", "  point Different = coordinate(x: -9, y: 12)", "}",
+      "line Edge = segment(start: A, end: B)",
+      ...(ordered ? ["instance Part = lib::Mark()", "const Immutable: point = coordinate(x: 1, y: 2)",
+        "point Materialized = from(source: Immutable)", "module Local() {", "  point Internal = coordinate(x: 1, y: 2)",
+        "  export {Internal}", "}", "for j in range(min: 0, max: 1, step: 1) {",
+        "  point Generated = coordinate(x: j, y: 0)", "}", "if (true) {", "  point Conditional = coordinate(x: 1, y: 2)", "}"] : [])];
+    const source = lines.join("\n");
+    const { root, graph, artifact, context, doc } = await compileSavedPointGraph(source);
+    const map = doc.statementMap!;
+    const materialization = doc.moduleMaterialization;
+    // The real import-only root has no instance materialization; the ordered
+    // fixture has an actual saved Module instance and a materialization map.
+    expect(Boolean(materialization)).toBe(ordered);
+    const semantic = context.analysisFor(root.documentId);
+    expect(semantic).toBeDefined();
+    if (ordered) {
+      expect(doc.moduleSemanticAnalysis).toBe(semantic);
+      expect(doc.sourceSemanticAnalysis).toBeUndefined();
+      expect(materialization!.rootDocumentId).toBe(root.documentId);
+    } else {
+      expect(doc.sourceSemanticAnalysis).toBe(semantic);
+      expect(doc.moduleSemanticAnalysis).toBeUndefined();
+      expect(doc.moduleGeometryRuntime).toBeUndefined();
+    }
+    expect(map.sourceRevision).toBe(root.sourceRevision);
+    expect(doc.spans.sourceMap.source).toBe(source);
+    expect(doc.spans.sourceMap.sourceRevision).toBe(root.sourceRevision);
+    const cases = [
+      ["point Ratio = between", "Ratio", "divisionPoint", 25, 10, false],
+      ["point Same = coordinate", "Same", "freePoint", 25, 10, false],
+      ["  point Ratio = coordinate", "Ratio", "freePoint", 25, 10, true],
+      ["  point Different = coordinate", "Different", "freePoint", -9, 12, true]
+    ] as const;
+    const identities = cases.map(([prefix, name, type, x, y, nested]) => {
+      const row = lines.findIndex(text => text.startsWith(prefix));
+      expect(row).toBeGreaterThan(0);
+      const lineStart = lines.slice(0, row).join("\n").length + 1;
+      const character = lines[row]!.indexOf(name);
+      const from = lineStart + character;
+      const index = doc.statements.findIndex(statement => statement.documentRange.from === lineStart);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const statement = doc.statements[index]!;
+      expect(statement).toMatchObject({ kind: "element", category: "point", name, type,
+        sourceRevision: root.sourceRevision, namePhysicalSpan: { sourceRevision: root.sourceRevision,
+          segments: [{ from, to: from + name.length }] } });
+      const sourceId = artifact.statementIdByStatementIndex.get(index)!;
+      const id = map.elementIdByStatementIndex.get(index)!;
+      expect(sourceId).toBeTruthy();
+      expect(id).toBeTruthy();
+      expect(map.statementIdByStatementIndex?.get(index)).toBe(sourceId);
+      expect(map.statementIndexByStatementId?.get(sourceId)).toBe(index);
+      expect(map.byElementId.get(id)).toBe(map.statements[index]);
+      expect(map.statementRangeById.get(sourceId)).toBe(map.statements[index]);
+      expect(map.byElementId.get(id)?.statementIndex).toBe(index);
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, type, name });
+      expect(doc.document.elements.filter(element => element.id === id)).toEqual([
+        expect.objectContaining({ id, name, type })
+      ]);
+      if (ordered) {
+        expect(materialization!.elementIdBySourceStatementIndex.get(index)).toBe(id);
+        expect(materialization!.originByRuntimeElementId.has(id)).toBe(false);
+        expect(materialization!.runtimeIdentityByElementId.has(id)).toBe(false);
+      }
+      const lexical = doc.sourceLexicalNamespace!;
+      const scope = lexical.scopeIndex.scopeOfStatement.get(index)!;
+      expect(scope === lexical.scopeIndex.rootScopeId).toBe(!nested);
+      const declarations = lexical.declarationsByScopeAndName.get(scope)?.get(name)?.filter(d => d.kind === "geometry");
+      expect(declarations).toHaveLength(1);
+      expect(declarations?.[0]).toMatchObject({ statementIndex: index, statementId: sourceId, scopeId: scope, name });
+      return { id, sourceId, index, row, character, x, y };
+    });
+    expect(new Set(identities.map(target => target.id)).size).toBe(identities.length);
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    const input = buildRustEvaluationInput(doc.document.elements, options);
+    expect(input.inspectionSelector).toBeUndefined();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const payloads = [evaluateElementsReferencePayload(doc.document.elements, options), await rust.evaluateInput(input)];
+      for (const payload of payloads) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const result = evaluationPayloadToResult(payload);
+        for (const { id, x, y } of identities) {
+          expect(result.computedGeometry.get(id)).toMatchObject({ elementId: id, kind: "point", x, y });
+          expect(pointEvaluationResultRows(result, id)).toEqual([
+            { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+          ]);
+        }
+      }
+      for (const { id, row, character } of identities) {
+        const name = doc.sourceElementsByStatementIndex.get(map.byElementId.get(id)!.statementIndex)!.name!;
+        for (const offset of [character, character + 1, character + name.length]) {
+          const caret = { line: row, character: offset };
+          expect(queryDslPointEvaluationResult(doc, caret)).toBeNull();
+          expect(queryDslDrawableEvaluationResult(doc, caret)).toBeNull();
+          expect(queryDslGraphPointEvaluationResult(doc, caret)).toMatchObject({ elementId: id, allowedKinds: ["point"] });
+        }
+        for (const outside of [lines[row]!.indexOf("point"), lines[row]!.indexOf("=")]) {
+          expect(queryDslGraphPointEvaluationResult(doc, { line: row, character: outside })).toBeNull();
+        }
+      }
+      const first = identities[0]!;
+      const shadow = identities[2]!;
+      const caret = { line: first.row, character: first.character };
+      const shadowCaret = { line: shadow.row, character: shadow.character };
+      const mapFaults = [
+        { ...map, sourceRevision: root.sourceRevision + 1 },
+        { ...map, statementIdByStatementIndex: new Map(map.statementIdByStatementIndex).set(first.index, shadow.sourceId) },
+        { ...map, statementIndexByStatementId: new Map(map.statementIndexByStatementId).set(first.sourceId, shadow.index) },
+        { ...map, byElementId: new Map(map.byElementId).set(first.id, map.byElementId.get(shadow.id)!) },
+        { ...map, elementIdByStatementIndex: new Map(map.elementIdByStatementIndex).set(first.index, shadow.id) }
+      ];
+      for (const statementMap of mapFaults) {
+        expect(queryDslGraphPointEvaluationResult({ ...doc, statementMap }, caret)).toBeNull();
+      }
+      const sourceElements = new Map(doc.sourceElementsByStatementIndex).set(first.index, doc.sourceElementsByStatementIndex.get(shadow.index)!);
+      expect(queryDslGraphPointEvaluationResult({ ...doc, sourceElementsByStatementIndex: sourceElements }, caret)).toBeNull();
+      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: undefined }, caret)).toBeNull();
+      const foreignRoot = documentIdFromHost("file:///inspection/parts.nui");
+      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, rootDocumentId: foreignRoot } }, caret)).toBeNull();
+      const graphFault = { ...graph, nodes: new Map(graph.nodes).set(root.documentId, {
+        ...graph.nodes.get(root.documentId)!, artifact: { ...artifact,
+          statementIdByStatementIndex: new Map(artifact.statementIdByStatementIndex).set(first.index, shadow.sourceId) }
+      }) };
+      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, graph: graphFault } }, caret)).toBeNull();
+      const lexical = doc.sourceLexicalNamespace!;
+      const scopeIndex = { ...lexical.scopeIndex,
+        scopeOfStatement: new Map(lexical.scopeIndex.scopeOfStatement).set(shadow.index, lexical.scopeIndex.rootScopeId) };
+      expect(queryDslGraphPointEvaluationResult({ ...doc, sourceLexicalNamespace: { ...lexical, scopeIndex } }, shadowCaret)).toBeNull();
+      const referenceRow = lines.findIndex(line => line.includes("start: A, end: B,"));
+      const referenceCaret = { line: referenceRow, character: lines[referenceRow]!.lastIndexOf("start: A") + "start: ".length };
+      expect(queryDslGraphPointEvaluationResult(doc, referenceCaret)).toBeNull();
+      expect(queryDslGraphPointEvaluationResult(doc, { line: first.row - 1, character: 4 })).toBeNull();
+      for (const name of ["Edge", ...(ordered ? ["Part", "Immutable", "Internal", "Generated", "Conditional"] : [])]) {
+        const row = lines.findIndex(line => line.includes(`${name} =`) || line.includes(`${name}:`));
+        expect(row).toBeGreaterThan(0);
+        expect(queryDslGraphPointEvaluationResult(doc, { line: row, character: lines[row]!.indexOf(name) })).toBeNull();
+      }
+      expect(queryDslGraphPointEvaluationResult({ ...doc, spans: { ...doc.spans,
+        sourceMap: { ...doc.spans.sourceMap, sourceRevision: root.sourceRevision + 1 } } }, caret)).toBeNull();
+      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, valid: false } }, caret)).toBeNull();
+      for (const wrongGraph of [{ ...graph, valid: false }, { ...graph, dependencyFingerprints: new Map() },
+        { ...graph, rootSource: { ...root } }]) {
+        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, graph: wrongGraph } }, caret)).toBeNull();
+      }
+      const badPhysical = doc.statements.map((statement, index) => index === first.index ? {
+        ...statement, namePhysicalSpan: { ...statement.namePhysicalSpan!, segments: [{ from: 0, to: 5 }] }
+      } : statement);
+      expect(queryDslGraphPointEvaluationResult({ ...doc, statements: badPhysical }, caret)).toBeNull();
+      const declarations = lexical.declarationsByScopeAndName;
+      const rootNames = new Map(declarations.get(lexical.scopeIndex.rootScopeId));
+      const original = rootNames.get("Ratio")!;
+      rootNames.set("Ratio", [...original, ...original]);
+      expect(queryDslGraphPointEvaluationResult({ ...doc, sourceLexicalNamespace: { ...lexical,
+        declarationsByScopeAndName: new Map(declarations).set(lexical.scopeIndex.rootScopeId, rootNames) } }, caret)).toBeNull();
+      if (materialization) {
+        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: undefined }, caret)).toBeNull();
+        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleSemanticAnalysis: undefined }, caret)).toBeNull();
+        for (const wrong of [
+          { ...materialization, rootDocumentId: foreignRoot },
+          { ...materialization, elementIdBySourceStatementIndex: new Map(materialization.elementIdBySourceStatementIndex).set(first.index, shadow.id) },
+          { ...materialization, originByRuntimeElementId: new Map(materialization.originByRuntimeElementId).set(first.id, materialization.originByRuntimeElementId.values().next().value!) },
+          { ...materialization, runtimeIdentityByElementId: new Map(materialization.runtimeIdentityByElementId).set(first.id, materialization.runtimeIdentityByElementId.values().next().value!) }
+        ]) {
+          expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: wrong }, caret)).toBeNull();
+        }
+      } else {
+        expect(queryDslGraphPointEvaluationResult({ ...doc, sourceSemanticAnalysis: undefined }, caret)).toBeNull();
+        expect(queryDslGraphPointEvaluationResult({ ...doc, sourceSemanticAnalysis: { ...semantic! } }, caret)).toBeNull();
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+});
+
+describe("#2202 S1 graph materialized point identity", () => {
+  it.each([{ ordered: false, staged: false }, { ordered: false, staged: true }, { ordered: true, staged: true }])(
+    "reads the independently authored final destination (instance/carry=$ordered, staged=$staged)", async ({ ordered, staged }) => {
+    const lines = ["nui 1", 'import "./parts.nui" as lib',
+      ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {", "  next count = count + 1", "}"] : []),
+      "const P: point = coordinate(x: 3, y: 4)", "point Observed = from(source: P)",
+      "point Original = coordinate(x: 3, y: 4)", "point FromDrawable = from(source: Original)",
+      "namespace Details {", "  point Observed = from(source: P)", "}",
+      ...(staged ? ["line Seed = segment(start: (3, 4), end: (9, 4))", "move Seed(from: (0, 0), to: (8, -2))",
+        "point Transformed = from(source: Seed#start)", "move Seed(from: (0, 0), to: (100, 200))"] : []),
+      ...(ordered ? ["instance Part = lib::Mark()"] : [])];
+    const { root, artifact, context, doc } = await compileSavedPointGraph(lines.join("\n"));
+    const map = doc.statementMap!;
+    const materialization = doc.moduleMaterialization!;
+    expect(materialization).toBeDefined();
+    const semantic = context.analysisFor(root.documentId)!;
+    expect(semantic).toBeDefined();
+    expect(doc.moduleSemanticAnalysis).toBe(semantic);
+    expect(doc.sourceSemanticAnalysis).toBeUndefined();
+    expect(materialization.rootDocumentId).toBe(root.documentId);
+    const identity = (prefix: string, name: string, type?: string) => {
+      const row = lines.findIndex(line => line.startsWith(prefix));
+      expect(row).toBeGreaterThan(0);
+      const from = lines.slice(0, row).join("\n").length + 1;
+      const index = doc.statements.findIndex(statement => statement.documentRange.from === from);
+      const statementId = artifact.statementIdByStatementIndex.get(index)!;
+      expect(statementId).toBeTruthy();
+      expect(map.statementIdByStatementIndex?.get(index)).toBe(statementId);
+      expect(map.statementIndexByStatementId?.get(statementId)).toBe(index);
+      const character = lines[row]!.indexOf(name);
+      expect(doc.statements[index]).toMatchObject({ name, sourceRevision: root.sourceRevision,
+        namePhysicalSpan: { sourceRevision: root.sourceRevision, segments: [{ from: from + character, to: from + character + name.length }] } });
+      const id = map.elementIdByStatementIndex.get(index);
+      if (type) {
+        expect(id).toBeTruthy();
+        expect(doc.statements[index]).toMatchObject({ kind: "element", type });
+        expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name, type });
+        expect(map.byElementId.get(id!)).toBe(map.statements[index]);
+        expect(map.statementRangeById.get(statementId)).toBe(map.statements[index]);
+        expect(doc.document.elements.filter(e => e.id === id)).toEqual([expect.objectContaining({ id, name, type })]);
+        if (materialization) {
+          expect(materialization.elementIdBySourceStatementIndex.get(index)).toBe(id);
+          expect(materialization.originByRuntimeElementId.has(id!)).toBe(false);
+          expect(materialization.runtimeIdentityByElementId.has(id!)).toBe(false);
+        }
+      }
+      return { row, character, index, statementId, id: id! };
+    };
+    const immutable = identity("const P:", "P");
+    const observed = identity("point Observed", "Observed", "materializedPoint");
+    const original = identity("point Original", "Original", "freePoint");
+    const fromDrawable = identity("point FromDrawable", "FromDrawable", "materializedPoint");
+    const shadow = identity("  point Observed", "Observed", "materializedPoint");
+    const seed = staged ? identity("line Seed", "Seed", "line") : undefined;
+    const transformed = staged ? identity("point Transformed", "Transformed", "materializedPoint") : undefined;
+    const ids = [observed.id, original.id, fromDrawable.id, shadow.id, ...(staged ? [seed!.id, transformed!.id] : [])];
+    expect(new Set(ids).size).toBe(ids.length);
+    const targets = [[observed, 3, 4], [fromDrawable, 3, 4], [shadow, 3, 4],
+      ...(transformed ? [[transformed, 11, 2] as const] : [])] as const;
+    expect(semantic.geometryValuesByStatementId.get(immutable.statementId)?.declaredInterfaceType).toBe("point");
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    // Actual materialized-point lowering is ordered even without user carry,
+    // instance or transforms. Do not force the S0 ordinary route artificially.
+    expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const input = buildRustEvaluationInput(doc.document.elements, options);
+    expect(input.inspectionSelector).toBeUndefined();
+    const parameter = (id: string) => input.geometryInputTargets?.find(row => row.elementId === id)?.parameters.find(row => row.parameterKey === "source")?.target;
+    for (const target of [observed, shadow]) {
+      expect(parameter(target.id)).toMatchObject({ kind: "geometryValue", occurrence: { sourceStatementId: immutable.statementId, instancePath: [] } });
+    }
+    expect(parameter(fromDrawable.id)).toMatchObject({ kind: "drawable", elementId: original.id });
+    if (seed && transformed) {
+      const [first, second] = options.transformationRecipes ?? [];
+      expect(first?.stageName).toBeTruthy();
+      expect(second?.stageName).toBeTruthy();
+      expect(first!.stageName).not.toBe(second!.stageName);
+      expect(parameter(transformed.id)).toMatchObject({ kind: "drawable", elementId: seed.id, pointKey: "start", stagePath: [first!.stageName] });
+    }
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(doc.document.elements, options), await rust.evaluateInput(input)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const result = evaluationPayloadToResult(payload);
+        for (const [target, x, y] of targets) {
+          expect(result.computedGeometry.get(target.id)).toMatchObject({ elementId: target.id, kind: "point", x, y });
+          expect(pointEvaluationResultRows(result, target.id)).toEqual([
+            { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+          ]);
+        }
+        if (seed) expect(result.computedGeometry.get(seed.id)).toMatchObject({ kind: "line", start: { x: 111, y: 202 } });
+      }
+      expect(queryDslGraphPointEvaluationResult(doc, { line: original.row, character: original.character })?.elementId).toBe(original.id);
+      for (const [target] of targets) {
+        const name = doc.sourceElementsByStatementIndex.get(target.index)!.name!;
+        for (const character of [target.character, target.character + 1, target.character + name.length]) {
+          const caret = { line: target.row, character };
+          expect(queryDslGraphPointEvaluationResult(doc, caret)).toMatchObject({ elementId: target.id, allowedKinds: ["point"] });
+          expect(queryDslPointEvaluationResult(doc, caret)).toBeNull();
+          expect(queryDslDrawableEvaluationResult(doc, caret)).toBeNull();
+        }
+        const line = lines[target.row]!;
+        for (const token of ["from(", "source:", "source: "]) {
+          const character = line.indexOf(token) + (token.endsWith(" ") ? token.length : 0);
+          expect(queryDslGraphPointEvaluationResult(doc, { line: target.row, character })).toBeNull();
+        }
+        const caret = { line: target.row, character: target.character };
+        const badStatements = doc.statements.map((statement, index) => index === target.index && statement.kind === "element" ?
+          { ...statement, construction: "coordinate" } : statement);
+        expect(queryDslGraphPointEvaluationResult({ ...doc, statements: badStatements }, caret)).toBeNull();
+        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: undefined }, caret)).toBeNull();
+        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: { ...materialization,
+          elementIdBySourceStatementIndex: new Map(materialization.elementIdBySourceStatementIndex).set(target.index, original.id) } }, caret)).toBeNull();
+      }
+      expect(queryDslGraphPointEvaluationResult(doc, { line: immutable.row, character: immutable.character })).toBeNull();
+    } finally { await rust.dispose(); }
+  }, 90_000);
 });
 
 describe("#2158 E3/D4 exact optional-coalesce capture in actual TS and Rust", () => {
