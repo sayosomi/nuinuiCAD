@@ -1493,8 +1493,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       graphEvidence: temporaryExtractGraphEvidence
     })) return null;
     const runtime = this.options.canvasRuntimeProjector({
-      graph: candidate.moduleRuntimeContext.graph, compiled: candidate, graphRevision: current.graphRevision,
-      ...(draft?{unassignedDraft:true}:{}),
+      graph: projection.candidateGraph, compiled: authoredCandidate, graphRevision: current.graphRevision,
       ...(temporaryExtractGraphEvidence ? { privatePickRecovery: true as const } : {})
     });
     if (!runtime?.preparedRustEvaluation.rustEligible || !isCurrent()) return null;

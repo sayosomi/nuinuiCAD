@@ -21,7 +21,7 @@ it.each(["\n","\r\n"])("#3059 registered part Style completion preserves text, i
   const range=item.range as vscode.Range;expect(doc.offsetAt(range.start)).toBe(from);expect(doc.offsetAt(range.end)).toBe(from+2);
   const edited=raw.slice(0,from)+String(item.insertText)+raw.slice(from+2);expect(edited).toBe(raw.replace("Part[In]","Part[Ink]"));
   doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
-  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(from+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);expect(doc.offsetAt(links[0]!.targetSelectionRange.start)).toBe(edited.lastIndexOf("style Ink")+6);},{timeout:10000});
+  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(from+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);const selection=links[0]?.targetSelectionRange;if(!selection)throw Error("Missing exact definition selection range");expect(doc.offsetAt(selection.start)).toBe(edited.lastIndexOf("style Ink")+6);},{timeout:10000});
   const host=activeVscodeMultiDocumentHost()!,original=host.completionSemanticSnapshotFor.bind(host);let release!:()=>void,capture!:()=>void;
   const gate=new Promise<void>(r=>{release=r;}),ready=new Promise<void>(r=>{capture=r;});
   const held=vi.spyOn(host,"completionSemanticSnapshotFor").mockImplementationOnce(async d=>{const snapshot=await original(d);capture();await gate;return snapshot;});
@@ -54,6 +54,6 @@ it.each(["\n","\r\n"])("#3059 registered blank part selector completion preserve
   expect(doc.offsetAt(range.start)).toBe(cursor);expect(doc.offsetAt(range.end)).toBe(cursor);
   const edited=raw.slice(0,cursor)+String(item.insertText)+raw.slice(cursor);expect(edited).toBe(raw.slice(0,cursor)+"Ink"+raw.slice(cursor));
   doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
-  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(cursor+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);expect(doc.offsetAt(links[0]!.targetSelectionRange.start)).toBe(edited.indexOf("style Ink")+6);},{timeout:10000});
+  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(cursor+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);const selection=links[0]?.targetSelectionRange;if(!selection)throw Error("Missing exact definition selection range");expect(doc.offsetAt(selection.start)).toBe(edited.indexOf("style Ink")+6);},{timeout:10000});
  }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
 },30000);
