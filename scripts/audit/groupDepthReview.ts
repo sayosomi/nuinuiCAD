@@ -46,6 +46,24 @@ export const reviewedGroupDepthGuards: readonly ReviewedGuard[] = [
     rationale: "#3395 S1: cardinalityFrameParents derives the direct root Record parent's required frame from the canonical nested child relationship. This matches the bounded compiler admission, not a general geometry or Group hierarchy limit."
   },
   {
+    path: "packages/nui-language/src/dsl/dslDocument.ts",
+    expression: "parent.parentGroupId",
+    classification: "bounded-operation-proof",
+    rationale: "#3395 S2: staticRootLiteralRecordParent shares the actual root-literal Record parent proof with the carry-free S1 path; a nested parent has no such root proof. This is an execution-owner boundary, not a general namespace depth restriction."
+  },
+  {
+    path: "packages/nui-language/src/dsl/dslDocument.ts",
+    expression: "parent.parentGroupId",
+    classification: "bounded-operation-proof",
+    rationale: "#3395 S2: requiredDirectParentOwnerStatementId is issued only for the proven direct ordinary root range/Record parent and literal Record carry leaf. A deeper executable parent needs its own proof; transparent namespace/extract wrappers are not execution owners."
+  },
+  {
+    path: "src/geometry/evaluate.ts",
+    expression: "parent.parentGroupId",
+    classification: "bounded-operation-proof",
+    rationale: "#3395 S2: the reference validator corroborates the mandatory direct root ordinary Record parent using the actual raw parent, active owner/plan, and interval proof, matching native admission. It does not impose a general Group/namespace depth limit."
+  },
+  {
     path: "packages/nui-language/src/scalars/typedDependencyGraph.ts",
     expression: "parent.parentGroupId",
     classification: "implementation-limit",

@@ -33,6 +33,8 @@ export type BindingControlOwner =
       entrySourceOrder?: number;
       /** Instance-qualified loop slots are supplied by module lowering. */
       iterationBindingId?: BindingId;
+      /** Compiler-proven direct parent for the bounded ordered Record carry lane. */
+      requiredDirectParentOwnerStatementId?: string;
     };
 
 export type BindingControlMetadata = {
@@ -197,6 +199,7 @@ export type ImmutableForGroupPlan = {
     exitSourceOrder: number;
     entrySourceOrder?: number;
     iterationBindingId?: BindingId;
+    requiredDirectParentOwnerStatementId?: string;
   };
   carries: readonly ImmutableForGroupCarry[];
   geometryCarries?: readonly ImmutableGeometryCarry[];

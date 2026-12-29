@@ -37,9 +37,8 @@ type Carry="none"|"outer"|"inner"|"both";
 const matrix: {scope:Scope;outer:Outer;carry:Carry;alias:boolean}[]=[];
 for(const outer of ["none","range","record"] as const)for(const carry of ["none","outer","inner","both"] as const)for(const alias of [false,true]){
   if(outer==="none"&&(carry==="outer"||carry==="both"))continue;
-  // Ordered child under a generic parent is the separate Stage 2 defect.
-  if(outer!=="none"&&carry==="inner")continue;
   matrix.push({scope:"root",outer,carry,alias});
+  if(outer!=="none"&&carry==="inner")matrix.push({scope:"example",outer,carry,alias});
   if(outer!=="none"&&(carry==="none"||carry==="outer")&&(!alias||outer==="record"))
     for(const scope of ["example","module","saved"] as const)matrix.push({scope,outer,carry,alias});
 }
@@ -47,12 +46,15 @@ const headers=["nui 1","record R(v:number)"];
 it.each(matrix)("$scope $outer $carry alias=$alias uses the actual inner frame",async({scope,outer,carry,alias})=>{
   const outerCarry=carry==="outer"||carry==="both",innerCarry=carry==="inner"||carry==="both";
   const read=alias?"Copy.v":"k.v";
+  const stage2=outer!=="none"&&carry==="inner";
+  const ordinate=outer==="record"?"j.v":outer==="range"?"j":"0";
   const block=["const A:R[]=[R(v:11),R(v:13)]","const B:R[]=[R(v:21),R(v:23)]",
     ...(outer==="none"?[]:[`for j in ${outer==="range"?"range(min:0,max:1,step:1)":"A"}${outerCarry?" carry sum:number=0":""} {`]),
     `for k in B${innerCarry?" carry inner:number=0":""} {`,...(alias?["const Copy:R=k"]:[]),
-    `point Read=coordinate(x:${read},y:${outer==="record"?"j.v":outer==="range"?"j":"0"})`,
+    `point Read=coordinate(x:${read},y:${ordinate})`,
+    ...(stage2?[`point Incoming=coordinate(x:inner,y:${ordinate})`]:[]),
     ...(innerCarry?[`next inner=inner+${read}`]:[]),"}",
-    ...(outer==="none"?[]:[...(outerCarry?[`next sum=sum+${outer==="record"?"j.v":"j"}`]:[]),"}"]),"point Independent=coordinate(x:91,y:92)"];
+    ...(outer==="none"?[]:[...(stage2?[`point Final=coordinate(x:inner,y:${ordinate})`]:[]),...(outerCarry?[`next sum=sum+${outer==="record"?"j.v":"j"}`]:[]),"}"]),"point Independent=coordinate(x:91,y:92)"];
   const c=scope==="saved"?(await buildRecordImport('nui 1\nimport "./lib.nui" as lib\ninstance One=lib::M()\ninstance Two=lib::M()',
     {"lib.nui":[...headers,"export module M(){",...block,"}"].join("\n")},undefined,true)).compiled:
     checked([...headers,...(scope==="root"?block:[scope==="example"?"example {":"module M(){",...block,"}",
@@ -69,6 +71,24 @@ it.each(matrix)("$scope $outer $carry alias=$alias uses the actual inner frame",
     const rows=payload.forGroupGeneratedRows?.filter(row=>row.elementName.endsWith("Read"))??[];
     expect(rows).toHaveLength(expectedRows.length);
     expect(new Set(rows.map(row=>row.generatedElementId)).size).toBe(expectedRows.length);
+    if(stage2){
+      const ys=outer==="range"?[0,1]:[11,13];
+      expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Incoming")?[[g.x,g.y]]:[]))
+        .toEqual(ys.flatMap(y=>[[0,y],[21,y]]));
+      expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Final")?[[g.x,g.y]]:[]))
+        .toEqual(ys.map(y=>[44,y]));
+      const child=prepared.input.elements.find(e=>e.type==="forGroup"&&e.variableName==="k");
+      const parent=prepared.input.elements.find(e=>e.id===child?.parentGroupId);
+      if(child?.type!=="forGroup"||parent?.type!=="forGroup")throw Error("missing actual iteration owners");
+      expect(prepared.input.bindingVersions?.forGroupOwners.map(owner=>owner.elementId)).toEqual([parent.id,child.id]);
+      expect(prepared.input.bindingVersions?.forGroupOwners.find(owner=>owner.elementId===child.id))
+        .toMatchObject({requiredDirectParentOwnerStatementId:parent.id});
+      expect(rows.map(row=>row.occurrencePath)).toEqual([0,1].flatMap(i=>[0,1].map(j=>[
+        {templateForGroupId:parent.id,iterationIndex:i},{templateForGroupId:child.id,iterationIndex:j}
+      ])));
+      const final=payload.forGroupGeneratedRows?.filter(row=>row.elementName.endsWith("Final"))??[];
+      expect(final.map(row=>row.occurrencePath)).toEqual([0,1].map(i=>[{templateForGroupId:parent.id,iterationIndex:i}]));
+    }
   }
   if((scope==="root"||scope==="example")&&outer!=="none"&&!innerCarry){
     const inner=prepared.input.elements.find(e=>e.type==="forGroup"&&e.variableName==="k");
@@ -469,5 +489,147 @@ it.each([false,true])("ordered local child rejects a genuine foreign carry plan 
       forGroupMutationOwnerByElementId:owners,moduleForGroupExecutionOwnerByElementId:modules});
     expect(ts.errors.length).toBeGreaterThan(0);
     expect(ts.computedGeometry.some(g=>g.name.endsWith("Nested"))).toBe(false);
+  }
+});
+
+it.each([false,true])("ordered child under static string-only Record parent retains cardinality, empty=%s",async empty=>{
+  const c=checked(["nui 1","record Parent(label:string)","record R(v:number)",
+    `const A:Parent[]=${empty?"[]":'[Parent(label:"a"),Parent(label:"b")]'}`,
+    "const B:R[]=[R(v:21),R(v:23)]",
+    "for i in A {","for k in B carry inner:number=0 {",
+    "point Read=coordinate(x:k.v,y:inner)","next inner=inner+k.v","}",
+    "point Final=coordinate(x:inner,y:7)","}","point Independent=coordinate(x:91,y:92)"].join("\n"));
+  for(const result of await evaluate(c)){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Read")?[[g.x,g.y]]:[]))
+      .toEqual(empty?[]:[[21,0],[23,21],[21,0],[23,21]]);
+    expect(result.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Final")?[[g.x,g.y]]:[]))
+      .toEqual(empty?[]:[[44,7],[44,7]]);
+    expect(result.computedGeometry.some(g=>g.kind==="point"&&g.name.endsWith("Independent")&&g.x===91)).toBe(true);
+  }
+});
+
+it("ordered Record carry child rejects wrong or absent enclosing execution owner",async()=>{
+  const c=checked(["nui 1","record R(v:number)","const B:R[]=[R(v:21),R(v:23)]",
+    "for donor in range(min:3,max:4,step:1) carry spare:number=0 {",
+    "point Spare=coordinate(x:spare,y:donor)","next spare=spare+donor","}",
+    "for i in range(min:0,max:1,step:1) {","for k in B carry inner:number=0 {",
+    "point Read=coordinate(x:k.v,y:inner)","next inner=inner+k.v","}",
+    "point Final=coordinate(x:inner,y:i)","}"].join("\n"));
+  const {prepared,options}=prepare(c),base=await evaluate(c);
+  for(const result of base)expect(result.errors).toEqual([]);
+  const child=prepared.input.elements.find(e=>e.type==="forGroup"&&e.variableName==="k");
+  const parent=prepared.input.elements.find(e=>e.id===child?.parentGroupId);
+  const donor=prepared.input.elements.find(e=>e.type==="forGroup"&&e.variableName==="donor");
+  if(child?.type!=="forGroup"||parent?.type!=="forGroup"||donor?.type!=="forGroup")throw Error("missing actual owners");
+  for(const change of ["missing-owner","missing-parent","wrong-parent","wrong-proof","missing-proof","missing-edge-and-proof","wrong-order"] as const){
+    const input=structuredClone(prepared.input),b=input.elements.find(e=>e.id===child.id);
+    if(b?.type!=="forGroup"||!input.bindingVersions?.immutableForGroups)throw Error("missing actual native owner proof");
+    if(change==="missing-owner"){
+      input.bindingVersions.forGroupOwners=input.bindingVersions.forGroupOwners.filter(o=>o.elementId!==parent.id);
+      input.bindingVersions.immutableForGroups=input.bindingVersions.immutableForGroups.filter(p=>p.ownerStatementId!==parent.id);
+    }
+    if(change==="missing-parent"||change==="missing-edge-and-proof")delete b.parentGroupId;
+    if(change==="missing-proof"||change==="missing-edge-and-proof"){
+      const joined=input.bindingVersions.forGroupOwners.find(o=>o.elementId===child.id)!;
+      input.bindingVersions.forGroupOwners=input.bindingVersions.forGroupOwners.map(o=>{
+        if(o!==joined)return o;
+        const stripped={...o};delete stripped.requiredDirectParentOwnerStatementId;
+        return stripped;
+      });
+    }
+    if(change==="wrong-parent")b.parentGroupId=donor.id;
+    if(change==="wrong-proof")input.bindingVersions.forGroupOwners=input.bindingVersions.forGroupOwners.map(o=>
+      o.elementId===child.id?{...o,requiredDirectParentOwnerStatementId:donor.id}:o);
+    if(change==="wrong-order"){
+      const childOrder=input.bindingVersions.elementSourceOrders.find(o=>o.elementId===child.id);
+      if(!childOrder)throw Error("missing actual child order");
+      input.bindingVersions.elementSourceOrders=input.bindingVersions.elementSourceOrders.map(o=>o.elementId===parent.id?{...o,sourceOrder:childOrder.sourceOrder}:o);
+    }
+    await expect(rust.evaluateInput(input),change).rejects.toThrow(/payload-invalid|control-owner|inactive owner/i);
+    let tsOptions=options;
+    if(change==="missing-owner"){
+      const owners=new Map(options.forGroupMutationOwnerByElementId);owners.delete(parent.id);
+      const plans=new Map(options.bindingVersions?.immutableForGroups);plans.delete(parent.id);
+      tsOptions={...options,forGroupMutationOwnerByElementId:owners,
+        bindingVersions:{...options.bindingVersions!,immutableForGroups:plans}};
+    }
+    if(change==="missing-proof"||change==="missing-edge-and-proof"){
+      const owners=new Map(options.forGroupMutationOwnerByElementId),plans=new Map(options.bindingVersions?.immutableForGroups);
+      const joined={...owners.get(child.id)!},plan=plans.get(child.id)!;
+      const strippedExecution={...plan.executionOwner!};
+      delete joined.requiredDirectParentOwnerStatementId;
+      delete strippedExecution.requiredDirectParentOwnerStatementId;
+      owners.set(child.id,joined);plans.set(child.id,{...plan,executionOwner:strippedExecution});
+      tsOptions={...options,forGroupMutationOwnerByElementId:owners,bindingVersions:{...options.bindingVersions!,immutableForGroups:plans}};
+    }
+    if(change==="wrong-proof"){
+      const owners=new Map(options.forGroupMutationOwnerByElementId);
+      const original=owners.get(child.id)!;
+      owners.set(child.id,{...original,requiredDirectParentOwnerStatementId:donor.id});
+      tsOptions={...options,forGroupMutationOwnerByElementId:owners};
+    }
+    if(change==="wrong-order")tsOptions={...options,
+      scalarExecutionPositionByElementId:new Map(options.scalarExecutionPositionByElementId).set(parent.id,
+        options.scalarExecutionPositionByElementId!.get(child.id)!)};
+    const ts=evaluateElementsReferencePayload(c.document.elements.map(e=>e.id===b.id?b:e),tsOptions);
+    expect(ts.errors.length,change).toBeGreaterThan(0);
+    expect(ts.computedGeometry.some(g=>g.name.endsWith("Read")),change).toBe(false);
+  }
+});
+
+it.each(["range","record"] as const)("empty ordered Record child retains seed for each %s parent",async outer=>{
+  const c=checked(["nui 1","record R(v:number)","const B:R[]=[]","const A:R[]=[R(v:11),R(v:13)]",
+    `for i in ${outer==="range"?"range(min:0,max:1,step:1)":"A"} {`,
+    "for k in B carry inner:number=7 {","point Poison=coordinate(x:k.v/0,y:inner)","next inner=inner+k.v","}",
+    `point Final=coordinate(x:inner,y:${outer==="range"?"i":"i.v"})`,"}"].join("\n"));
+  for(const result of await evaluate(c)){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.some(g=>g.name.endsWith("Poison"))).toBe(false);
+    expect(result.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Final")?[[g.x,g.y]]:[]))
+      .toEqual(outer==="range"?[[7,0],[7,1]]:[[7,11],[7,13]]);
+  }
+});
+
+it.each([false,true].flatMap(example=>["geometry","collection","geometryCollection"].flatMap(kind=>
+  (["solo","scalar-first","scalar-last"] as const).map(mode=>({example,kind,mode})))))(
+  "ordered Record $kind carry ownership, example=$example mode=$mode",async({example,kind,mode})=>{
+    const scalar=["for j in A carry s:number=0 {","point P=coordinate(x:j.v,y:s)","next s=s+j.v","}"];
+    const carried=kind==="geometry"?["for k in A carry held:point=Seed {","point Q=coordinate(x:k.v,y:held#x)","next held=Seed","}"]:
+      kind==="collection"?["for k in A carry held:number[]=[5] {","point Q=coordinate(x:k.v,y:held[0])","next held=[5]","}"]:
+      ["for k in A carry held:point[]=Points {","point Current=from(source:held[0])","point Q=coordinate(x:k.v,y:Current#x)","next held=Points","}"];
+    const block=["const A:R[]=[R(v:21),R(v:23)]","const Seed:point=coordinate(x:5,y:6)",
+      "const Points:point[]=[Seed]","for i in range(min:0,max:1,step:1) {",
+      ...(mode==="solo"?carried:mode==="scalar-last"?[...carried,...scalar]:[...scalar,...carried]),"}"];
+    const c=checked(["nui 1","record R(v:number)",...(example?["example {",...block,"}"]:block)].join("\n"));
+    const {prepared}=prepare(c);
+    const owners=prepared.input.bindingVersions?.forGroupOwners??[];
+    const parent=prepared.input.elements.find(e=>e.type==="forGroup"&&e.variableName==="i");
+    const children=prepared.input.elements.filter(e=>e.type==="forGroup"&&(e.variableName==="j"||e.variableName==="k"));
+    expect(children).toHaveLength(mode==="solo"?1:2);
+    expect(children.map(child=>owners.find(owner=>owner.elementId===child.id)?.requiredDirectParentOwnerStatementId)).toEqual(children.map(()=>parent?.id));
+    for(const result of await evaluate(c)){
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("P")?[[g.x,g.y]]:[]))
+        .toEqual(mode==="solo"?[]:[[21,0],[23,21],[21,0],[23,21]]);
+      expect(result.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("Q")?[[g.x,g.y]]:[]))
+        .toEqual([[21,5],[23,5],[21,5],[23,5]]);
+    }
+  });
+
+it.each([false,true])("lexical namespace is transparent to actual Record carry parent, example=%s",async example=>{
+  const block=["const A:R[]=[R(v:21),R(v:23)]","for i in range(min:0,max:1,step:1) {",
+    "namespace N {","for k in A carry s:number=0 {","point P=coordinate(x:k.v,y:s)",
+    "next s=s+i+k.v","}","}","}"];
+  const c=checked(["nui 1","record R(v:number)",...(example?["example {",...block,"}"]:block)].join("\n"));
+  const {prepared}=prepare(c);
+  const parent=prepared.input.elements.find(e=>e.type==="forGroup"&&e.variableName==="i");
+  const child=prepared.input.elements.find(e=>e.type==="forGroup"&&e.variableName==="k");
+  expect(child?.parentGroupId).toBe(parent?.id);
+  expect(prepared.input.bindingVersions?.forGroupOwners.find(owner=>owner.elementId===child?.id)?.requiredDirectParentOwnerStatementId).toBe(parent?.id);
+  for(const result of await evaluate(c)){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.flatMap(g=>g.kind==="point"&&g.name.endsWith("P")?[[g.x,g.y]]:[]))
+      .toEqual([[21,0],[23,21],[21,0],[23,22]]);
   }
 });

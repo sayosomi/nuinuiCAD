@@ -620,6 +620,28 @@ export const evaluateElements = (
     }
   }
   const cardinalityFrameParents=new Set<string>();
+  let orderedRecordNestedEvidence:{nonLeaf:Set<ElementId>;cyclic:boolean}|undefined;
+  let orderedEmptyRootIntervals:{start:number;end:number}[]|undefined;
+  const orderedRecordNestedCensus=()=>{
+    const nonLeaf=new Set<ElementId>(),visited=new Set<ElementId>();
+    let cyclic=false;
+    for(const candidate of elements){
+      if(candidate.type!=="forGroup")continue;
+      const path=new Set<ElementId>([candidate.id]);
+      let parent=candidate.parentGroupId;
+      while(parent){
+        if(path.has(parent)){cyclic=true;break;}
+        if(visited.has(parent))break;
+        path.add(parent);
+        const ancestor=elementsById.get(parent);
+        if(ancestor?.type==="forGroup")nonLeaf.add(parent);
+        parent=ancestor?.parentGroupId;
+      }
+      path.delete(candidate.id);
+      for(const id of path)visited.add(id);
+    }
+    return {nonLeaf,cyclic};
+  };
   for(const child of rootRecordCandidates){
     if(child.type!=="forGroup")continue;
     const owner=options.forGroupMutationOwnerByElementId?.get(child.id);
@@ -635,7 +657,81 @@ export const evaluateElements = (
       (!plan.executionOwner||plan.executionOwner.scopeId===canonicalOwner.scopeId&&plan.executionOwner.exitSourceOrder===canonicalOwner.exitSourceOrder)&&
       carryIds.length>0&&new Set(carryIds).size===carryIds.length&&carryIds.every(id=>id.startsWith(prefix)&&
         /^(0|[1-9][0-9]*)(:field:[^.:]+(?:\.[^.:]+)*)?$/u.test(id.slice(prefix.length)));
-    if(actualCarry)continue;
+    if(actualCarry){
+      // The ordered Record child can require the existing empty plan of
+      // its otherwise generic root Record parent. Its validated literal
+      // cardinality (including zero) is still required without a field read.
+      const parent=child.parentGroupId?elementsById.get(child.parentGroupId):undefined;
+      const parentOwner=parent&&options.forGroupMutationOwnerByElementId?.get(parent.id);
+      const parentPlan=parent&&options.bindingVersions?.immutableForGroups?.get(parent.id);
+      const requiredParent=plan?.executionOwner?.requiredDirectParentOwnerStatementId;
+      const order=(id:ElementId)=>options.scalarExecutionPositionByElementId?.get(id)??
+        options.statementInfoByElementId?.get(id)?.statementIndex??options.sourceExecutionPositionByElementId?.get(id);
+      const directLiteral=(element:typeof child)=>!!element.iterationSourceValueId&&
+        element.recordIterationFrame?.literalValueId===element.iterationSourceValueId&&
+        element.recordIterationFrame.sourceValueId===element.iterationSourceValueId&&!element.recordIterationFrame.selectedLeaves;
+      const isStaticEmptyParent=(id:ElementId)=>{
+        const element=elementsById.get(id),execution=options.forGroupMutationOwnerByElementId?.get(id);
+        const immutable=options.bindingVersions?.immutableForGroups?.get(id);
+        return element?.type==="forGroup"&&!element.parentGroupId&&!element.carries?.length&&
+          (!element.iterationSource||element.iterationElementValueType?.kind==="record"&&directLiteral(element))&&
+          execution?.ownerStatementId===id&&execution.elementId===id&&immutable?.ownerStatementId===id&&
+          !immutable.carries.length&&!immutable.geometryCarries?.length&&!immutable.collectionCarries?.length&&
+          !immutable.geometryCollectionCarries?.length;
+      };
+      if(requiredParent===undefined&&directLiteral(child)){
+        const candidateParent=child.parentGroupId??authored?.parentId;
+        const childStart=order(child.id);
+        let enclosedWithoutEdge=false;
+        if(!candidateParent&&childStart!==undefined&&canonicalOwner){
+          // Prefix maxima over sorted canonical empty root owner intervals:
+          // avoid repeated whole-document scans for ordinary root carries.
+          if(!orderedEmptyRootIntervals){
+            orderedEmptyRootIntervals=[...options.forGroupMutationOwnerByElementId?.values()??[]].flatMap(parent=>{
+              const start=order(parent.elementId);
+              return isStaticEmptyParent(parent.elementId)&&start!==undefined?[{start,end:parent.exitSourceOrder}]:[];
+            }).sort((a,b)=>a.start-b.start);
+            let furthest=0;
+            for(const interval of orderedEmptyRootIntervals){furthest=Math.max(furthest,interval.end);interval.end=furthest;}
+          }
+          let lo=0,hi=orderedEmptyRootIntervals.length;
+          while(lo<hi){const mid=(lo+hi)>>>1;if(orderedEmptyRootIntervals[mid]!.start<childStart)lo=mid+1;else hi=mid;}
+          enclosedWithoutEdge=lo>0&&orderedEmptyRootIntervals[lo-1]!.end>=canonicalOwner.exitSourceOrder;
+        }
+        if(candidateParent&&isStaticEmptyParent(candidateParent)||enclosedWithoutEdge){
+          const evidence=orderedRecordNestedEvidence??=orderedRecordNestedCensus();
+          if(!evidence.cyclic&&!evidence.nonLeaf.has(child.id)){
+            invalidRecordFrameOwners.add(child.id);
+            continue;
+          }
+        }
+      }
+      const parentEvidence=requiredParent!==undefined?(orderedRecordNestedEvidence??=orderedRecordNestedCensus()):undefined;
+      if(requiredParent!==canonicalOwner?.requiredDirectParentOwnerStatementId||
+        requiredParent!==undefined&&(authored===null||authored&&authored.parentId!==requiredParent||
+          child.parentGroupId!==requiredParent||!isStaticEmptyParent(requiredParent)||!directLiteral(child)||
+          parentEvidence?.cyclic||parentEvidence?.nonLeaf.has(child.id))){
+        invalidRecordFrameOwners.add(child.id);
+        continue;
+      }
+      if(parentOwner&&canonicalOwner&&parent){
+        const parentStart=order(parent.id),childStart=order(child.id);
+        if(parentOwner.ownerStatementId!==parent.id||parentOwner.elementId!==parent.id||
+          parentStart===undefined||childStart===undefined||parentStart>=childStart||
+          childStart>canonicalOwner.exitSourceOrder||canonicalOwner.exitSourceOrder>parentOwner.exitSourceOrder){
+          invalidRecordFrameOwners.add(child.id);
+          continue;
+        }
+      }
+      if(parent?.type==="forGroup"&&!parent.parentGroupId&&parent.iterationSource&&
+        parent.iterationElementValueType?.kind==="record"&&!parent.carries?.length&&
+        parentOwner?.ownerStatementId===parent.id&&parentOwner.elementId===parent.id&&
+        parentPlan?.ownerStatementId===parent.id&&parentPlan.executionOwner?.scopeId===parentOwner.scopeId&&
+        parentPlan.executionOwner.exitSourceOrder===parentOwner.exitSourceOrder&&
+        !parentPlan.carries.length&&!parentPlan.geometryCarries?.length&&!parentPlan.collectionCarries?.length&&
+        !parentPlan.geometryCollectionCarries?.length)cardinalityFrameParents.add(parent.id);
+      continue;
+    }
     const parentId=authored?.parentId??child.parentGroupId;
     if(!parentId&&!child.parentGroupId&&authored!==null)continue;
     if(authored===null||authored&&(!canonicalOwner||authored.parentId!==child.parentGroupId)||
