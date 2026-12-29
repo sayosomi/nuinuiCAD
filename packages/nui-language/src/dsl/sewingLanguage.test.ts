@@ -96,6 +96,16 @@ describe("sewing language queries", () => {
   });
 
   it.each([
+    ["sew Side(a:[A.rim],b:[B.rim],ease:|)", ["@none", "@stretchShorter", "@aIntoB", "@bIntoA"]],
+    ["sew Side(a:[A.rim],b:[B.rim],ease:@a|)", ["@aIntoB"]],
+    ["insert Tab(root:A.rim,into:Join,rangeMm:[0,5],ease:@|)", ["@none", "@stretchShorter"]]
+  ] as const)("completes only the ease values of %s", (statement, expected) => {
+    const marked = sample.replace("  chamber", "  " + statement + "\n  chamber");
+    const result = queryDslCompletion({ ...snapshot(marked.replace("|", "")), position: marked.indexOf("|") });
+    expect(result?.candidates.map(c => c.label).sort()).toEqual([...expected].sort());
+  });
+
+  it.each([
     ["Edge#start", "Edge#", "end", "x"],
     ["item.lineA#end", "item.lineA#", "start", "x"],
     ["A.rim", "A.", "rim", "dot"],

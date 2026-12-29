@@ -5,7 +5,7 @@ type Seam = Assembly["seams"][number];
 type Chain = { paths: Path[]; reverse: boolean; length: number };
 type ResolvedSeam = { a: Chain; b: Chain; matchMm: XY[] };
 type Station = Path | { distanceMm: number };
-// The 0.1 importer coalesces partition cuts at this distance. This is
+// The importer coalesces partition cuts at this distance. This is
 // much smaller than the tolerance for snapping a centred insert to a mark.
 const partitionToleranceMm = 1e-8;
 export type InsertRoot = {

@@ -55,9 +55,9 @@ async function plan(text: string, checkParity = false) {
 it("exports the same section identities on both cuts, preserving arc geometry and explicit zero bend", async () => {
   const json = await plan(pouch, true);
   expect(json).toMatchObject({
-    format: "nuinuiCAD.sewing", version: "0.1", name: "Test", front: "Face",
+    format: "nuinuiCAD.sewing", version: "0.2", name: "Test", front: "Face",
     units: { length: "mm", angle: "deg", pressure: "Pa", yAxis: "up" },
-    simulation: { profile: "newton-style3d-1", pitchMm: 4 },
+    simulation: { profile: "newton-style3d-2", pitchMm: 4 },
     fabrics: { Knit: { weftStiffness: 40, warpStiffness: 56, roughness: 0.7 } },
     seams: {
       Bottom: { bend: 0 },
@@ -236,6 +236,83 @@ it("closes darts before comparing accumulated lengths and only matches authored 
   const eased = await plan(marked.replace("sew Top(","sew Top(ease:@stretchShorter,"));
   expect(eased.seams.Top).toMatchObject({ease:"stretchShorter",matchMm:[[10,12]]});
   expect(eased.pieces).toEqual(plain.pieces);
+  // The dart legs are excluded. After the notch the front has 20 mm and the back has 18 mm.
+  await expect(plan(marked.replace("sew Top(", "sew Top(ease:@bIntoA,")))
+    .rejects.toThrow(/Top.*第2区間.*20\.0000 mm.*18\.0000 mm.*@bIntoA/);
+});
+
+const easePouch = readFileSync("examples/sewing-ease.nui", "utf8");
+const swapRim = (text: string) => text
+  .replace("a: [Front.inner, Front.outer], b: [Back.top]", "a: [Back.top], b: [Front.inner, Front.outer]")
+  .replace("(Front.h, Back.h)", "(Back.h, Front.h)")
+  .replace("@aIntoB", "@bIntoA");
+
+it("keeps natural lengths and one match across a split, a reflection and a swap of the banks", async () => {
+  const first = await plan(easePouch, true);
+  const swapped = await plan(swapRim(easePouch));
+  expect(swapped.pieces).toEqual(first.pieces);
+  for (const side of ["L", "R"]) {
+    const seam = first.seams["Rim." + side];
+    expect(seam).toMatchObject({ ease: "aIntoB", matchMm: [[34, 30]] });
+    expect(seam.a.sections).toEqual(["inner", "outer"].map(name => ({ id: name + "." + side, reverse: side === "R" })));
+    expect(swapped.seams["Rim." + side]).toEqual({ ...seam, a: seam.b, b: seam.a, ease: "bIntoA", matchMm: [[30, 34]] });
+    const length = (bank: typeof seam.a) => bank.sections.reduce((n, section) =>
+      n + first.pieces[bank.piece].outline.find(s => s.id === section.id)!.lengthMm, 0);
+    expect(length(seam.a)).toBeCloseTo(55, 8);
+    expect(length(seam.b)).toBeCloseTo(50, 8);
+  }
+});
+
+it("reverses the arc-length stations without exchanging which bank is eased", async () => {
+  const reversed = easePouch
+    .replace("[Front.inner, Front.outer]", "[reverse(Front.outer), reverse(Front.inner)]")
+    .replace("[Back.top]", "[reverse(Back.top)]");
+  const { seams } = await plan(reversed);
+  for (const side of ["L", "R"]) {
+    const seam = seams["Rim." + side];
+    expect(seam.ease).toBe("aIntoB");
+    expect(seam.matchMm).toEqual([[expect.closeTo(21, 8), expect.closeTo(20, 8)]]);
+    expect(seam.b.sections).toEqual([{ id: "top." + side, reverse: side === "L" }]);
+  }
+});
+
+it("uses the arc length of a curved bank, including a match away from section endpoints", async () => {
+  const curved = pouch
+    .replace("panel Bag(outline:[base:Base, top:Rim])", `panel Bag(outline:[base:Base, top:Rim],marks:[h:Peak])
+point Peak=coordinate(x:0,y:20)
+point Apex=coordinate(x:0,y:15)
+line West=segment(start:(20,0),end:Apex)
+line East=segment(start:Apex,end:(-20,0))
+panel Short(outline:[base:Base,west:West,east:East],marks:[h:Apex])`)
+    .replace("piece Back(panel:Bag)", "piece Back(panel:Short)")
+    .replace("a:[Face.base],b:[Back.base]", "a:[reverse(Face.base)],b:[reverse(Back.base)]")
+    .replace("b:[Back.top]", "b:[Back.west,Back.east],match:[(Face.h,Back.h)],ease:@aIntoB");
+  const json = await plan(curved, true);
+  expect(json.seams.RimSeam.matchMm).toEqual([[expect.closeTo(10 * Math.PI, 7), 25]]);
+  expect(json.pieces.Face.outline[1].segments[0].kind).toBe("arc");
+});
+
+it("reports the offending span in travel order even when the full seam is long enough", async () => {
+  const local = easePouch.replace("= 55", "= 52").replace("= 34", "= 33");
+  await expect(plan(local)).rejects.toThrow(/Rim.*第2区間.*a: 19\.0000 mm.*b: 20\.0000 mm.*@aIntoB/);
+  await expect(plan(swapRim(local))).rejects.toThrow(/Rim.*第2区間.*a: 20\.0000 mm.*b: 19\.0000 mm.*@bIntoA/);
+  await expect(plan(easePouch.replace("@aIntoB", "@bIntoA"))).rejects.toThrow(/Rim.*第1区間.*@bIntoA/);
+  await expect(plan(local.replace("@aIntoB", "@stretchShorter"))).resolves.toBeDefined();
+});
+
+it("accepts an equal or within-tolerance span on either bank, without relaxing ordinary total length checks", async () => {
+  const equal = easePouch.replace("= 55", "= 50").replace("= 34", "= 30");
+  for (const mode of ["none", "aIntoB", "bIntoA"]) {
+    const source = equal.replace("@aIntoB", "@" + mode);
+    expect((await plan(source)).seams["Rim.L"].ease).toBe(mode);
+    const limit = source.replace("FrontMark: number = 30", "FrontMark: number = 29.8");
+    await expect(plan(limit)).resolves.toBeDefined();
+    await expect(plan(limit.replace("29.8", "29.799"))).rejects.toThrow(/Rim/);
+  }
+  // Two 0.15 mm differences individually fit, but 0.30 mm exceeds the total tolerance.
+  const longer = equal.replace("= 50", "= 50.3").replace("= 30", "= 30.15");
+  await expect(plan(longer.replace("ease: @aIntoB,", ""))).rejects.toThrow(/Rim.*全長/);
+  await expect(plan(longer)).resolves.toBeDefined();
 });
 
 it("measures both curved dart legs before closing the mouth", async () => {
@@ -304,6 +381,11 @@ assembly Toy(fabric:Knit,front:Face) {
   chamber Left(parts:[One.L,Two.L],pressurePa:65)
   chamber Right(parts:[One.R,Two.R],pressurePa:85)
 }`;
+it.each(["aIntoB", "bIntoA"])("rejects sew-only ease @%s on an insert", async mode => {
+  const source = symmetrical.replace("insert Joint(", "insert Joint(ease:@" + mode + ",");
+  await expect(plan(source)).rejects.toThrow(/Joint.*ease/);
+});
+
 it("exports one symmetric front, two backs and independent paired inserts with center marks",async () => {
   const json = await plan(symmetrical, true);
   expect(Object.keys(json.pieces)).toHaveLength(7);
