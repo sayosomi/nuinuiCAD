@@ -419,6 +419,24 @@ const projectedRows = (geometry: Exclude<ComputedGeometry, { kind: "point" }> | 
   return fields && validatedRows(fields);
 };
 
+/** Read only the selected direct immutable root publication. Drawable
+ * activation/limit flags do not describe immutable geometry values. */
+export const immutableLinearEvaluationResultRows = (evaluation:EvaluationResult,
+    target:import("@nuinuicad/nui-language").DslImmutableLinearEvaluationResultTarget):readonly DrawableResultRow[]|null=>{
+  const value=currentOrdinaryGeometryValue(evaluation,target.occurrence);
+  if(!value||value.kind!==target.publicationKind||!Number.isFinite(value.length)||value.length<=0)return null;
+  if(target.publicationKind==="polyline"){
+    if(value.kind!=="polyline"||value.closed!==false||!Array.isArray(value.segments)||
+        !Number.isSafeInteger(target.segmentCount)||target.segmentCount<1||target.segmentCount>maximumSegments||
+        value.segments.length!==target.segmentCount)return null;
+    if(value.segments.some(segment=>!Number.isFinite(segment.length)||segment.length<=0||
+        !Number.isFinite(segment.start?.x)||!Number.isFinite(segment.start?.y)||
+        !Number.isFinite(segment.end?.x)||!Number.isFinite(segment.end?.y)))return null;
+  }
+  const rows=projectedRows(value);
+  return rows?.length===(target.publicationKind==="line"?5:6)?rows:null;
+};
+
 /** Read the exact successful materialization, not its later final shape.
  * A direct drawable read borrows the shape of the destination's construction
  * snapshot, while retaining the source ID and authored read stage in the proof. */

@@ -24,7 +24,7 @@ import { proveGraphModuleBodyOrigin, proveModuleInstance, proveModuleScalarBindi
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
 import { geometryBuiltinArgumentSiteKey, isInlineGeometryOperand } from "./moduleSemanticTypes";
-import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryReferenceSite, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleRecordFieldSourceTarget, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryReferenceSite, ModuleScalarExpressionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleRecordFieldSourceTarget, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, scalarExpressionChildren, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { indexedRecordFieldPaths, moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -35,6 +35,7 @@ import { resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSou
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
 import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
+import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { inlineRecordCollectionMemberId, readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic, type RecordValueSemantic } from "./recordSemanticAnalysis";
 import { dslValueTypesEqual, type DslValueType } from "./dslValueTypes";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
@@ -2517,6 +2518,8 @@ export const queryDslPointEvaluationResult = (
 export type DslImmutablePointEvaluationResultTarget = Omit<DslPointEvaluationResultTarget, "elementId"> & {
   occurrence: GeometryValueOccurrence;
 };
+export type DslImmutableLinearEvaluationResultTarget = DslImmutablePointEvaluationResultTarget &
+  ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number});
 
 const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
   expectedScope?: string, spendWork?: (units: number) => boolean,
@@ -2552,7 +2555,7 @@ const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index:
   if(graphAuthority){
     const {runtime,root,artifact,map}=graphAuthority;
     const materialization=compiled.moduleMaterialization,info=mapping.statements[index],nameSpan=statement.nameSpan;
-    if(!spendWork||kind!=="point"||mapping!==map||compiled.moduleRuntimeContext!==runtime||
+    if(!spendWork||mapping!==map||compiled.moduleRuntimeContext!==runtime||
       compiled.statements!==artifact.parsed.statements||statement.sourceRevision!==root.sourceRevision||
       artifact.statementIdByStatementIndex.get(index)!==statementId||
       !info||mapping.statementRangeById.get(statementId)!==info||info.statementIndex!==index||
@@ -2588,6 +2591,7 @@ const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index:
 const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
   expectedScope?: string, spendWork?: (units: number) => boolean,
   graphAuthority?:NonNullable<ReturnType<typeof graphRootSourceAuthority>>): GeometryValueOccurrence | null => {
+  if(graphAuthority&&kind!=="point")return null;
   const identity=proveImmutableDeclarationIdentity(compiled,index,kind,expectedScope,spendWork,graphAuthority);
   if(!identity)return null;
   const {statement,value,initializer,occurrence}=identity;
@@ -2603,6 +2607,103 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
           (value.valueExpression.valueType&&value.valueExpression.valueType.kind!=="point"))))return null;
   }
   return occurrence;
+};
+
+/** Nonpoint declaration admission only: prove the current literal authored
+ * constructor and its exact canonical semantic coordinates before reading
+ * the selected immutable occurrence. The ordinary point/operand proof keeps
+ * its existing narrower graph construction contract. */
+const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
+    kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
+    Pick<DslImmutableLinearEvaluationResultTarget,"occurrence"> &
+    ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number}) | null=>{
+  const identity=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
+  if(!identity)return null;
+  const {statement,value,initializer,occurrence}=identity;
+  const info=authority.map.statements[index];
+  if(statement.opensBlock||!info||info.range.startLine!==statement.line||info.range.endLine!==statement.line||
+      info.openBraceLine!==statement.openBraceLine||info.closeBraceLine!==undefined)return null;
+  const expected=kind==="line"?"segment":"polyline";
+  const construction=value.construction;
+  if(value.backingTarget!==null||value.initializer||construction?.kind!==expected||
+      !sameSpan(construction.span,initializer)||
+      (value.valueExpression&&(value.valueExpression.kind!=="construction"||
+        !sameSpan(value.valueExpression.span,initializer)||
+        (value.valueExpression.valueType&&value.valueExpression.valueType.kind!==kind))))return null;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from),map=compiled.spans.sourceMap;
+  if(!logical||!spend(statement.initializer.length+logical.segments.length+1))return null;
+  const physical=statement.payloadPhysicalSpans?.initializer,projected=physicalSpanForLogicalRange(map,logical,initializer);
+  if(!physical||!projected||physical.sourceRevision!==authority.root.sourceRevision||
+      projected.sourceRevision!==authority.root.sourceRevision||physical.segments.length!==projected.segments.length||
+      !spend(physical.segments.length)||physical.segments.some((part,i)=>part.from!==projected.segments[i]!.from||part.to!==projected.segments[i]!.to)||
+      projected.segments.map(part=>map.source.slice(part.from,part.to)).join("")!==statement.initializer)return null;
+  const direct=parsePureGeometryConstructionInvocation(statement.initializer,kind,initializer.start);
+  const call=direct?.parsed.invocation;
+  if(!direct||!call||direct.parsed.diagnostics.length||call.callSpan.end!==initializer.end-1||
+      direct.spec.construction!==expected||!spend(call.args.length))return null;
+  const args=call.args;
+  const one=(key:string)=>{const matches=args.filter(arg=>arg.key===key);return matches.length===1?matches[0]:undefined;};
+  let spans:readonly DslSpan[],closedSpan:DslSpan|undefined;
+  if(kind==="line"){
+    const start=one("start"),end=one("end");
+    if(args.length!==2||!start||!end)return null;
+    spans=[start.valueSpan,end.valueSpan];
+  }else{
+    const points=one("points"),closed=one("closed");
+    if(!points||args.length!==(closed?2:1)||!spend(points.valueSpan.end-points.valueSpan.start))return null;
+    const parsed=parseGeometryArrayExpression(logical.logicalText,points.valueSpan,true);
+    if(parsed.diagnostics.length||parsed.expression?.kind!=="literal"||
+        !sameSpan(parsed.expression.span,points.valueSpan)||parsed.expression.members.length<2||
+        !spend(parsed.expression.members.length))return null;
+    spans=parsed.expression.members.map(member=>member.span);
+    if(closed){
+      closedSpan=closed.valueSpan;
+      if(logical.logicalText.slice(closedSpan.start,closedSpan.end)!=="false")return null;
+    }
+  }
+  const independent=(scalar:ModuleScalarExpressionSemantic|null|undefined)=>
+    !!scalar&&scalar.references.length===0&&scalar.geometryProperties.length===0&&scalar.geometryBuiltinArguments.length===0&&
+    !scalar.staticNames?.length&&!scalar.optionalMembers?.length&&!scalar.loopMemberReferences?.length&&
+    !scalar.sourceOptionalMatchBindings?.length&&!scalar.localArgumentOccurrences?.size;
+  const literal=(scalar:ModuleScalarExpressionSemantic|null,span:DslSpan):number|null=>{
+    if(!scalar||!independent(scalar)||scalar.type?.kind!=="number"||!sameSpan(scalar.ast.span,span)||
+        !spend(span.end-span.start+1))return null;
+    const raw=logical.logicalText.slice(span.start,span.end),parts=authoredNumericLiteralParts(raw);
+    if(!parts||parts.metadata)return null;
+    const number=Number(parts.raw),ast=scalar.ast;
+    const value=ast.kind==="numberLiteral"?ast.value:
+      ast.kind==="unary"&&(ast.operator==="-"||ast.operator==="+")&&raw[0]===ast.operator&&
+      ast.operand.kind==="numberLiteral"&&sameSpan(ast.operand.span,{start:span.start+1,end:span.end})
+        ?(ast.operator==="-"?-ast.operand.value:ast.operand.value):NaN;
+    return Number.isFinite(number)&&number===value?number:null;
+  };
+  const proof=(semantic:ModuleGeometryConstructionSemantic):boolean=>{
+    if(semantic.kind!==expected||!sameSpan(semantic.span,initializer))return false;
+    const refs=semantic.kind==="segment"?[semantic.start,semantic.end]:semantic.points;
+    if(refs.length!==spans.length||!spend(refs.length))return false;
+    if(semantic.kind==="polyline"){
+      const closed=semantic.closed;
+      if(semantic.collection||!closed||!independent(closed)||closed.type?.kind!=="boolean"||
+          closed.ast.kind!=="booleanLiteral"||closed.ast.value!==false||
+          !sameSpan(closed.ast.span,closedSpan??{start:call.constructionSpan.end,end:call.constructionSpan.end+5}))return false;
+    }
+    let previous:readonly [number,number]|undefined;
+    for(let i=0;i<refs.length;i++){
+      const ref=refs[i]!,span=spans[i]!;
+      if(!spend(span.end-span.start+1)||!sameSpan(ref.span,span)||ref.source!==logical.logicalText.slice(span.start,span.end)||
+          ref.role!=="coordinatePoint"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.target!==null||
+          ref.valueType!==undefined||ref.coordinate?.kind!=="coordinate")return false;
+      const xSpan=coordinateComponent(logical.logicalText,span,"x"),ySpan=coordinateComponent(logical.logicalText,span,"y");
+      if(!xSpan||!ySpan)return false;
+      const x=literal(ref.coordinate.x,xSpan),y=literal(ref.coordinate.y,ySpan);
+      if(x===null||y===null||(previous&&previous[0]===x&&previous[1]===y))return false;
+      previous=[x,y];
+    }
+    return true;
+  };
+  if(!proof(construction)||(value.valueExpression?.kind==="construction"&&
+      value.valueExpression.construction!==construction&&!proof(value.valueExpression.construction)))return null;
+  return kind==="line"?{occurrence,publicationKind:"line"}:{occurrence,publicationKind:"polyline",segmentCount:spans.length-1};
 };
 
 /** For graph-only alias declarations, identity is rooted in actual lexical
@@ -2722,8 +2823,8 @@ const proveGraphImmutablePointAlias=(compiled:CompiledDslDocument,index:number,s
 /** Only call with the exact current standalone Source compile established by
  * the document owner. Absence of a runtime graph is not import authority. */
 const queryDslImmutablePointEvaluationResultInContext = (
-  compiled: CompiledDslDocument, caret: { line: number; character: number }, graphOnly:boolean
-): DslImmutablePointEvaluationResultTarget | null => {
+  compiled: CompiledDslDocument, caret: { line: number; character: number }, graphOnly:boolean, includeLinear=false
+): DslImmutablePointEvaluationResultTarget | DslImmutableLinearEvaluationResultTarget | null => {
   const authority=graphOnly?graphRootSourceAuthority(compiled):null;
   if(graphOnly?(!authority||compiled.statements!==authority.artifact.parsed.statements||
     compiled.spans.sourceMap.source.length>maxInspectionBytes):!!compiled.moduleRuntimeContext)return null;
@@ -2757,6 +2858,11 @@ const queryDslImmutablePointEvaluationResultInContext = (
       physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
   const scope=authority?namespace.scopeIndex.scopeOfStatement.get(index):undefined;
   if(authority&&!scope)return null;
+  const kind=statement.valueType?.kind;
+  if(includeLinear&&authority&&scope&&(kind==="line"||kind==="path")){
+    const linear=proveGraphImmutableLinearDeclaration(compiled,index,scope,kind,spend,authority);
+    return linear?{...linear,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
+  }
   const occurrence = proveImmutableOccurrence(compiled,index,"point",scope,authority?spend:undefined,authority??undefined)??
     (authority&&scope?proveGraphImmutablePointAlias(compiled,index,scope,spend,authority):null);
   if (!occurrence) return null;
@@ -2764,10 +2870,14 @@ const queryDslImmutablePointEvaluationResultInContext = (
 };
 
 /** Local compatibility remains standalone-only; graph admission is explicit. */
-export const queryDslLocalImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>
+export const queryDslLocalImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number}):DslImmutablePointEvaluationResultTarget|null=>
   queryDslImmutablePointEvaluationResultInContext(compiled,caret,false);
-export const queryDslGraphImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>
+export const queryDslGraphImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number}):DslImmutablePointEvaluationResultTarget|null=>
   queryDslImmutablePointEvaluationResultInContext(compiled,caret,true);
+/** Graph-only declaration-name route includes the separately proven direct
+ * nonpoint constructions without changing point-only compatibility APIs. */
+export const queryDslGraphImmutableGeometryEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>
+  queryDslImmutablePointEvaluationResultInContext(compiled,caret,true,true);
 
 export type DslMaterializedPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
   destinationStatementId: string;

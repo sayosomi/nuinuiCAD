@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphImmutableGeometryEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -18,7 +18,7 @@ import { runtimeDrawableAtStage } from "../src/geometry/runtimeDrawablePublicati
 import { runtimeGeometryStagePublication } from "../src/geometry/runtimeGeometryStagePublication";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, immutableLinearEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 import "./moduleLoopMaterializationCensusCases";
 
@@ -12635,8 +12635,15 @@ it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:
     expect(matches[0]!.executionPosition).toBeGreaterThanOrEqual(0);
     const caret={line:row,character:char};
     expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
-    expect(queryDslGraphImmutablePointEvaluationResult(doc,caret)).toBeNull(); // separate nonpoint production admission remains unimplemented
-    return {occurrence,key,type,length,start,end,startAngle,endAngle};
+    expect(queryDslGraphImmutablePointEvaluationResult(doc,caret)).toBeNull();
+    const query=(character:number)=>queryDslGraphImmutableGeometryEvaluationResult(doc,{line:row,character});
+    for(const c of [char,char+1,char+st.name.length])expect(query(c)).toMatchObject({
+      occurrence,statementIndex:i,sourceRevision:root.sourceRevision,token:{from,to:from+st.name.length},
+      publicationKind:type==="line"?"line":"polyline",...(type==="path"?{segmentCount:2}:{})});
+    expect(query(char-1)).toBeNull();expect(query(lines[row]!.indexOf("=")+1)).toBeNull();
+    const target=query(char)!;
+    if(!("publicationKind" in target))throw Error("missing exact nonpoint query");
+    return {occurrence,key,type,length,start,end,startAngle,endAngle,target};
   });
   expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -12661,10 +12668,85 @@ it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:
           if(value.kind==="polyline")expect(value.closed).toBe(false);
           expect(computedReferencePathValue(value,"startAngleDeg")).toBe(row.startAngle);
           expect(computedReferencePathValue(value,"endAngleDeg")).toBe(row.endAngle);
+          expect(immutableLinearEvaluationResultRows(result,row.target)).toEqual([
+            {field:"length",lengthKind:row.type==="line"?"line":"path",value:row.length},
+            {field:"start",value:row.start},{field:"end",value:row.end},
+            ...(row.type==="path"?[{field:"closed",value:false}]:[]),
+            {field:"startAngleDeg",value:row.startAngle},{field:"endAngleDeg",value:row.endAngle}]);
+          const map=new Map(result.computedGeometryValues);
+          const reject=(changed:NonNullable<typeof entry>)=>{
+            const altered=new Map(map).set(row.key,changed);
+            expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:altered},row.target)).toBeNull();
+          };
+          const twin=rows.find(other=>other.key!==row.key&&other.type===row.type&&other.length===row.length);
+          if(twin)reject({...entry!,occurrence:twin.occurrence});
+          reject({...entry!,value:{kind:"point",x:row.start[0],y:row.start[1]}});
+          reject({...entry!,value:{...value,length:NaN}});
+          if(value.kind==="polyline"){
+            reject({...entry!,value:{...value,closed:true}});
+            reject({...entry!,value:{...value,segments:[]}});
+            reject({...entry!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,length:NaN}:segment)}});
+          }
+          map.delete(row.key);expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:map},row.target)).toBeNull();
+          expect(immutableLinearEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"failed"}]},row.target)).toBeNull();
         }
       }
     }
   }finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration evidence (ordered=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance I=lib::Mark()"]:[]),
+    "const Rail:line=segment(start:(-3,2),end:(5,2))","const Twin:line=segment(start:(-3,2),end:(5,2))",
+    "namespace N {","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","}"];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const map=doc.statementMap!,analysis=context.analysisFor(root.documentId)!,graph=doc.typedDependencyGraph!;
+  for(const name of ["Rail","Trace"]){
+    const i=doc.statements.findIndex(st=>st.name===name),sid=artifact.statementIdByStatementIndex.get(i)!,st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration")throw Error("missing typed source");
+    const caret={line:st.line-1,character:lines[st.line-1]!.indexOf(name)};
+    const query=()=>queryDslGraphImmutableGeometryEvaluationResult(doc,caret);
+    const selected=query();expect(selected).toMatchObject({occurrence:{sourceStatementId:sid,instancePath:[]}});
+    if(!selected||!("publicationKind" in selected))throw Error("missing direct nonpoint query");
+    const owner=analysis.geometryValuesByStatementId.get(sid)!;
+    const construction=owner.construction!;
+    if(construction.kind!=="segment"&&construction.kind!=="polyline")throw Error("missing direct literal constructor");
+    const alterOwner=(changes:Partial<typeof owner>)=>{
+      const old={...owner};Object.assign(owner,changes);
+      try{expect(query()).toBeNull();}finally{Object.assign(owner,old);}
+    };
+    const reject=(candidate:typeof doc)=>expect(queryDslGraphImmutableGeometryEvaluationResult(candidate,caret)).toBeNull();
+    const alterSource=(changes:Partial<typeof st>)=>{
+      const old={...st};Object.assign(st,changes);
+      try{expect(query()).toBeNull();}finally{Object.assign(st,old);}
+    };
+    alterOwner({identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:sid}});
+    alterOwner({construction:{...construction,span:{start:0,end:1}}});
+    alterSource({payloadPhysicalSpans:{...st.payloadPhysicalSpans,initializer:st.namePhysicalSpan}});
+    const info=map.statements[i]!,endLine=info.range.endLine;
+    try{info.range.endLine=lines.length+1;expect(query()).toBeNull();}finally{info.range.endLine=endLine;}
+    reject({...doc,statementMap:{...map,sourceRevision:root.sourceRevision+1}});
+    reject({...doc,typedDependencyGraph:{...graph,
+      geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(geometryValueOccurrenceKey(selected.occurrence),-1)}});
+    reject({...doc,typedDependencyGraph:{...graph,
+      geometryValueExecutionPositionByOccurrence:new Map([...graph.geometryValueExecutionPositionByOccurrence].filter(([key])=>key!==geometryValueOccurrenceKey(selected.occurrence)))}});
+    const refs=construction.kind==="segment"?[construction.start,construction.end]:construction.points;
+    const point=refs[0]!,coord=point.coordinate!,scalar=coord.x!;
+    const replacePoint=(changed:typeof point)=>alterOwner({construction:construction.kind==="segment"?{...construction,start:changed}:{...construction,points:[changed,...refs.slice(1)]}});
+    replacePoint({...point,role:"pointReference"});
+    replacePoint({...point,source:"(9,2)"});
+    replacePoint({...point,span:{start:0,end:1}});
+    replacePoint({...point,coordinate:{...coord,x:{...scalar,ast:{kind:"numberLiteral",value:100,span:scalar.ast.span}}}});
+    replacePoint({...point,coordinate:{...coord,x:{...scalar,ast:{kind:"numberLiteral",value:0,span:{start:0,end:1}}}}});
+    if(construction.kind==="polyline"){
+      alterOwner({construction:{...construction,points:[...refs,refs[0]!]}});
+      alterOwner({construction:{...construction,closed:{...construction.closed!,ast:{...construction.closed!.ast,kind:"booleanLiteral",value:true}}}});
+      alterOwner({construction:{...construction,points:Array.from({length:20001},()=>point)}});
+    }
+    const noEnumeration=new Proxy(doc.geometryValueProgram!,{get(){throw Error("unexpected whole-program read");}});
+    expect(queryDslGraphImmutableGeometryEvaluationResult({...doc,geometryValueProgram:noEnumeration},caret)).toEqual(selected);
+    expect(query()).toEqual(selected);
+  }
 });
 
 it("#2213 S0 same-named saved Module value and root immutable are distinct occurrences in two real graph roots",async()=>{
