@@ -12966,12 +12966,13 @@ describe("VS Code production document lifecycle", () => {
     const current=async(text:string,name:string)=>{
       await vi.waitFor(async()=>expect((await host.languageSemanticSnapshotFor(native))?.sourceText).toBe(text));
       const snapshot=await host.languageSemanticSnapshotFor(native);
-      const compiled=snapshot!.compiled;
+      if(!snapshot||!isLastGoodDslDocument(snapshot.compiled))throw Error("Missing current Extract semantic snapshot");
+      const compiled=snapshot.compiled;
       expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
       const info=compiled.moduleSemanticAnalysis!.instances.find(instance=>instance.name===name);
       expect(info).toBeDefined();
       const opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
-      const payload=await rust.evaluate(compiled.document!.elements,opts);
+      const payload=await rust.evaluate(compiled.document.elements,opts);
       expect(payload.errors).toEqual([]);
       expect(payload.computedGeometry.find(row=>row.kind==="line"&&row.name==="Echo")).toMatchObject({start:{x:0,y:5},end:{x:10,y:5}});
       return info!.statementId;

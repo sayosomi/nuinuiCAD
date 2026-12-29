@@ -67,6 +67,8 @@ Stable IDs map to the linked source document for each section.
 - `dart` — `dsl-ref:statement:dart`
 - `insert` — `dsl-ref:statement:insert`
 - `free` — `dsl-ref:statement:free`
+- `tuck` — `dsl-ref:statement:tuck`
+- `unfilled` — `dsl-ref:statement:unfilled`
 - `chamber` — `dsl-ref:statement:chamber`
 - `attach` — `dsl-ref:statement:attach`
 - `color` — `dsl-ref:statement:color`

@@ -146,8 +146,8 @@ export function sewingCompletion(
     const spec = sewingArguments[operation];
     if (!spec.required.includes(key) && !spec.optional?.includes(key)) return result();
   }
-  const role = sewingRole(key);
   const before = text.slice(start, from);
+  const role = key === "root" && before.includes("[") ? "sew" : sewingRole(key);
   if (
     isPanelGroup(key) &&
     !/[^\s:,[]+\s*:(?!:)\s*[^,[]*$/u.test(before.slice(before.lastIndexOf("[") + 1))

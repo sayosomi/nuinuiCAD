@@ -118,13 +118,17 @@ export function planSewingJson(
         ] as const
     )
   );
+  for (const { parts: [front, back], source } of plan.unfilled) {
+    if (fabrics[clothId(front)].densityKgM2 !== fabrics[clothId(back)].densityKgM2)
+      throw Error(where(source, "parts") + " では同じ面密度の生地を指定してください。");
+  }
   const chambers = Object.fromEntries(
-    plan.chambers.map(({ name, source, parts, fill }) => {
+    plan.chambers.map(({ name, source, parts, fill, foldedRoot }) => {
       const [a, b] = parts.map((p) => pieces[id(p.name)]);
       if (parts.some((p) => fabrics[clothId(p)].densityKgM2 !== fabrics[a.fabric].densityKgM2))
         throw Error(where(source) + " では同じ面密度の生地を指定してください。");
       if (
-        fill !== "afterSewing" &&
+        fill !== "afterSewing" && !foldedRoot &&
         (parts.length !== 2 || a.weftDeg !== b.weftDeg || JSON.stringify(a.outline) !== JSON.stringify(b.outline))
       )
         throw Error(where(source) + " の先詰めには輪郭と布目が同じ2枚を指定してください。");
@@ -136,7 +140,7 @@ export function planSewingJson(
   );
   return {
     format: "nuinuiCAD.sewing",
-    version: "0.2",
+    version: "0.3",
     name: plan.source.name,
     units: { length: "mm", angle: "deg", pressure: "Pa", yAxis: "up" },
     front: id(plan.front.name),
@@ -144,6 +148,9 @@ export function planSewingJson(
     pieces,
     ...sewingSeams(plan, panels, v),
     chambers,
+    unfilled: Object.fromEntries(
+      plan.unfilled.map(({ name, parts }) => [id(name), { pieces: parts.map(p => id(p.name)) }])
+    ),
     simulation: { profile: "newton-style3d-2", pitchMm },
     images
   };

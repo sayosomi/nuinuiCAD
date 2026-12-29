@@ -653,7 +653,7 @@ planner. Both paths use the production Rust evaluator.
 `src/output/sewingJson.ts` joins results by declaration and instance
 identity, builds oriented outlines, resolves rim and internal darts, seams
 and chambers, checks directional ease between explicit matches and
-produces sewing JSON 0.2 (`newton-style3d-2`) with the original paths.
+produces sewing JSON 0.3 (`newton-style3d-2`) with the original paths.
 Artwork shares output
 member selection, effective layers, drawing order and style resolution with formal output. The host supplies
 the PNG rasterizer only when the selected assembly needs it. Blender owns

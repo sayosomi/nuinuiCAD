@@ -182,7 +182,7 @@ import {
   type VscodeCanvasFreePointAtPointerFeature
 } from "./canvasFreePointAtPointerFeature";
 import { registerVscodeSourceAuthoringPositionFeature } from "./sourceAuthoringPositionFeature";
-import { isVscodeCanvasPointer, requestsGeneratedOccurrenceInspection } from "../../src/vscode/protocol";
+import { isVscodeCanvasPointer, requestsGeneratedOccurrenceInspection, requestsHostOnlyLocalRangeGeneratedInput } from "../../src/vscode/protocol";
 import type { VscodeCanvasPointer } from "../../src/vscode/protocol";
 import { registerVscodeSourceValueStepFeature } from "./sourceValueStepCommandFeature";
 import { registerVscodeGenerateRandomNumberFeature } from "./generateRandomNumberCommandFeature";
@@ -1130,6 +1130,11 @@ export const activate = (
         type: "rustEvaluationError", id: message.id, error: "Invalid native evaluation input",
         ...(staleIdentity ? { staleIncarnationId } : {})
       } satisfies ExtensionToVscodeMessage);
+      return;
+    }
+    if(requestsHostOnlyLocalRangeGeneratedInput(message.input)){
+      void session.panel.webview.postMessage({type:"rustEvaluationError",id:message.id,
+        error:"Selected Source inspection is unavailable from a Webview"} satisfies ExtensionToVscodeMessage);
       return;
     }
     // Explicit selected Reveal uses an isolated native request, not the

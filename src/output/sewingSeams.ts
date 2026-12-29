@@ -1,12 +1,23 @@
 import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
+import { sewingTucks } from "./sewingTucks";
 import { sewingDiamonds } from "./sewingDiamonds";
-import { resolveInsertRoots, type InsertRoot } from "./sewingInsertRoots";
+import { resolveInsertRoots, ringSuccessors, validateFold, type InsertRoot } from "./sewingInsertRoots";
 import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
 
 type Seam = Assembly["seams"][number];
 type Chain = { paths: Path[]; reverse: boolean; piece: Piece; length: number };
 
-function station(chain: Chain, mark: XY) {
+function straightRoot({ points }: Path) {
+  const start = points[0], end = points.at(-1)!;
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  const length = gap(start, end);
+  return length > eps && points.every(([x, y], i) =>
+    Math.abs((x - start[0]) * dy - (y - start[1]) * dx) < eps * length &&
+    (!i || (x - points[i - 1][0]) * dx + (y - points[i - 1][1]) * dy >= 0)
+  );
+}
+
+function station(chain: Chain, mark: XY, mode: "match" | "tuck" = "match") {
   const hits: number[] = [];
   let base = 0;
   for (const { points, section } of chain.paths) {
@@ -28,7 +39,8 @@ function station(chain: Chain, mark: XY) {
       }
       length += l;
     }
-    if (distance <= 0.001) hits.push(base + section.lengthMm * (chain.reverse ? 1 - best / length : best / length));
+    if (mode === "tuck" ? distance < eps : distance <= 0.001)
+      hits.push(base + section.lengthMm * (chain.reverse ? 1 - best / length : best / length));
     base += section.lengthMm;
   }
   if (!hits.length || Math.max(...hits) - Math.min(...hits) >= eps)
@@ -96,6 +108,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   };
   const bend = (p: Piece) => field(p.fabric.declaration, "bend");
   const owners = new Map(plan.chambers.flatMap((ch) => ch.parts.map((p) => [p, ch] as const)));
+  const pairs = new Map(plan.unfilled.flatMap(pair => pair.parts.map(p => [p, pair] as const)));
+  const { tucks, folded, finished } = sewingTucks(plan, panel, path, mark, station, v);
   const legs = new Set<Path>();
   const { diamonds, excluded } = sewingDiamonds(plan, panels, v);
   const outerDarts = Object.fromEntries(
@@ -142,7 +156,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     const piece = side[0].piece,
       paths = side.map(path),
       ring = rings.get(piece)!;
-    const length = paths.reduce((n, p) => n + p.section.lengthMm, 0);
+    const length = paths.reduce((n, p) => n + finished(p), 0);
     const natural = paths[0].reversed;
     return [natural, !natural]
       .filter((reverse) =>
@@ -166,6 +180,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   // An unpressurized cut has its own orientation. The two sides of a
   // self-seam must traverse its rim oppositely, without seeding a chamber.
   for (const piece of plan.pieces) if (piece.shapedInsert) directions.set(piece, 1);
+  for (const { parts } of plan.unfilled) directions.set(parts[0], 1);
   const remaining = new Set(plan.seams);
   while (remaining.size) {
     const before = remaining.size;
@@ -178,6 +193,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         r = directions.get(right);
       if (!l && !r) continue;
       const issue = (message: string) => Error(where(s.source, "a") + " " + message);
+      const pair = pairs.has(left);
+      if (pair && ease !== "none") throw issue("unfilled は折った後で等長にしてください。");
       const ac = options(s.a),
         bc = options(s.b);
       if (!ac.length || !bc.length) throw issue("区間がつながりません。順序と reverse を確認してください。");
@@ -195,7 +212,11 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
             continue;
           let matchMm: XY[];
           try {
-            matchMm = s.matches.map(([u, w]) => [station(a, mark(u).point), station(b, mark(w).point)]);
+            const distance = (chain: Chain, m: Member) => {
+              const d = station(chain, mark(m).point);
+              return folded(chain.paths, chain.reverse, d);
+            };
+            matchMm = s.matches.map(([u, w]) => [distance(a, u), distance(b, w)]);
           } catch (e) {
             throw issue(String(e));
           }
@@ -206,7 +227,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
           const linked = [false, true].some((end) => {
             const u = adjacent(a, end),
               w = adjacent(b, end);
-            return u && w && u.seam !== s && w.seam !== s && (u.seam === w.seam || u.other === w.other);
+            return u && w && u.seam !== s && w.seam !== s && (u.seam === w.seam || (!pair && u.other === w.other));
           });
           candidates.push({ a, b, matchMm, sign, linked, intervals });
         }
@@ -251,10 +272,14 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     })
   );
 
-  // The importer builds both shells from a single prefilled rim. Corresponding
-  // sections, travel directions and every match station must coincide.
+  const next = ringSuccessors(rings);
   for (const chamber of plan.chambers) {
     if (chamber.fill === "afterSewing") continue;
+    if (chamber.foldedRoot) {
+      validateFold(chamber.foldedRoot.fold, resolved, next, where);
+      continue;
+    }
+    // The conventional bag copies one rim, so every station must coincide.
     const [first, second] = chamber.parts;
     const perimeter = new Set<number>();
     for (const p of panel(first).paths) {
@@ -273,19 +298,58 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     if (perimeter.size !== 1)
       throw Error(where(chamber.source) + " の先詰めする袋の外周の bend を統一してください。");
   }
+  // Each finished perimeter station has a unique counterpart. In
+  // particular, two adjacent roots must share Y on *both* cuts.
+  for (const { parts: [front, back], source } of plan.unfilled) {
+    const mates = new Map<Path, Path>();
+    for (const [s, { a, b, matchMm }] of resolved) {
+      if (a.piece !== front && b.piece !== front) continue;
+      const [left, right] = a.piece === front ? [a, b] : [b, a];
+      const mismatch = () => Error(where(s.source, "b") + " の unfilled の区間と合印は折った後で揃えてください。");
+      if (left.paths.length !== right.paths.length || matchMm.some(([x, y]) => Math.abs(x - y) >= 0.001))
+        throw mismatch();
+      let leftMm = 0, rightMm = 0;
+      for (let i = 0; i < left.paths.length; i++) {
+        const p = left.paths[i], q = right.paths[i];
+        const l = finished(p), r = finished(q);
+        leftMm += l;
+        rightMm += r;
+        if (Math.abs(l - r) >= 0.001 || Math.abs(leftMm - rightMm) >= 0.001) throw mismatch();
+        const [start, end] = left.reverse === right.reverse ? [q, next.get(q)!] : [next.get(q)!, q];
+        for (const [from, to] of [[p, start], [next.get(p)!, end]]) {
+          if (mates.has(from) && mates.get(from) !== to)
+            throw Error(where(s.source, "b") + " の unfilled の外周の端点が一致しません。");
+          mates.set(from, to);
+        }
+      }
+    }
+    if (mates.size !== panel(front).paths.length || new Set(mates.values()).size !== panel(back).paths.length)
+      throw Error(where(source, "parts") + " の unfilled の外周が一致しません。");
+  }
   const intervals = new Map<Seam, XY[]>();
   const shapedRoots = new Map<Piece, InsertRoot[]>();
   const inserts = Object.fromEntries(
     plan.inserts.map(({ source, name, root, into, center, reverseRoot }) => {
       const { a: host, matchMm } = resolved.get(into)!;
-      const base = "piece" in root ? options([root])[0] : resolved.get(root)!.a;
+      const fold = "fold" in root ? root.fold : undefined;
+      const base = "piece" in root ? options([root])[0] : resolved.get("fold" in root ? root.fold[0] : root)!.a;
       const invalid = (reason: string) => Error(where(source, "root") + " " + reason);
-      if (
-        base.paths.length !== 1 ||
-        base.paths[0].section.segments.length !== 1 ||
-        base.paths[0].section.segments[0].kind !== "line"
-      )
+      const straight = base.paths.length === 1 && base.paths[0].section.segments.length === 1 &&
+        base.paths[0].section.segments[0].kind === "line";
+      const pair = pairs.get(base.piece);
+      if (pair && "a" in root) {
+        const { a, b } = resolved.get(root)!;
+        for (const side of [a, b]) {
+          const p = side.paths[0];
+          if (side.paths.length !== 1 || !straightRoot(p))
+            throw invalid("unfilled の根元には各布の直線1区間を指定してください。");
+        }
+        if (Math.abs(a.length - b.length) >= 0.001)
+          throw invalid("unfilled の根元は折った後の長さを揃えてください。");
+      }
+      if (!pair && !("piece" in root) && !fold && !straight)
         throw invalid("根元には直線を1本指定してください。");
+      const rootLength = base.length + (fold ? resolved.get(fold[1])!.a.length : 0);
       const widthMm =
         !attr(source, "width") || attr(source, "width") === "@rootLength" ? undefined : field(source, "width");
       let centerId: string | undefined;
@@ -299,7 +363,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         } catch (e) {
           throw invalid(String(e));
         }
-        const half = (widthMm ?? base.length) / 2;
+        const half = (widthMm ?? rootLength) / 2;
         // Only center-based interval ends snap to the nearest side-a knot
         // in the importer. Explicit ranges are already final distances.
         const knots = [0, ...matchMm.map(([x]) => x), host.length];
@@ -318,10 +382,13 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       if (!(0 <= lo && lo < hi && hi <= host.length) || used.some(([x, y]) => lo < y && hi > x))
         throw invalid("取付区間が縫い目の範囲外、または別の取付区間と重なります。");
       const insetMm = field(source, "insetMm", 0);
-      if (base.piece.shapedInsert && insetMm !== 0)
-        throw invalid("ダーツまたは縫い目のある単布の insetMm は 0 にしてください。");
-      const ease = choice(source, "ease", ["none", "stretchShorter"], "stretchShorter");
-      const length = insetRootLength(panel(base.piece), base.paths[0], insetMm);
+      if (pair && insetMm !== 0) throw invalid("unfilled の insetMm は 0 にしてください。");
+      const chain = "piece" in root && (base.piece.shapedInsert || base.piece.pairedInsert || !straight);
+      if ((fold || chain) && insetMm !== 0)
+        throw invalid("単布の曲線・複合経路・複数の根元、ダーツ・縫い目のある単布と折った肩口の insetMm は 0 にしてください。");
+      const ease = choice(source, "ease", ["none", "stretchShorter"], pair ? "none" : "stretchShorter");
+      if (pair && ease !== "none") throw invalid("unfilled の取付は @none にしてください。");
+      const length = insetMm ? insetRootLength(panel(base.piece), base.paths[0], insetMm) : rootLength;
       if (length <= eps) throw invalid("根元が消えるか分割されます。insetMm と pitchMm を確認してください。");
       if (ease === "none" && Math.abs(hi - lo - length) >= 0.001)
         throw invalid("根元の長さと取付区間の幅が一致しません。");
@@ -330,20 +397,38 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       const u = at(host, lo),
         w = at(host, hi),
         p = at(base, 0),
-        q = at(base, base.length);
+        q = at(base, pair ? base.paths[0].section.lengthMm : base.length);
       const dot = (w[0] - u[0]) * (q[0] - p[0]) + (w[1] - u[1]) * (q[1] - p[1]);
       const perpendicular = Math.abs(dot) < 1e-10;
-      if (perpendicular && !base.piece.shapedInsert && !reverseRoot)
+      if (perpendicular && !chain && !pair && !fold && !reverseRoot)
         throw invalid("根元の向きが取付区間と直交しています。");
-      const rootRef =
-        "piece" in root
+      const rootRef = "fold" in root
+        ? { fold: root.fold.map(s => id(s.name)), reverse: !!reverseRoot }
+        : "piece" in root
           ? {
               piece: id(root.piece.name),
               section: memberId(root),
               reverse: root.reverse ? base.reverse : base.reverse !== dot < 0
             }
           : { seam: id(root.name), reverse: !!reverseRoot || dot < 0 };
-      if (base.piece.shapedInsert) {
+      if (pair && "a" in root) {
+        const { a, b } = resolved.get(root)!;
+        const front = pair.parts[0];
+        const side = a.piece === front ? a : b;
+        // resolveInsertRoots works in ring order. A sewn root records
+        // direction relative to the resolved seam instead.
+        const group = shapedRoots.get(front) ?? [];
+        group.push({
+          path: side.paths[0], host: into, range: rangeMm,
+          output: {
+            get reverse() { return rootRef.reverse !== side.reverse; },
+            set reverse(value: boolean) { rootRef.reverse = value !== side.reverse; }
+          },
+          explicit: !!reverseRoot, perpendicular, location: where(source, "root")
+        });
+        shapedRoots.set(front, group);
+      }
+      if (chain) {
         const group = shapedRoots.get(base.piece) ?? [];
         group.push({
           path: base.paths[0], host: into, range: rangeMm, output: rootRef,
@@ -363,7 +448,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       ] as const;
     })
   );
-  resolveInsertRoots(shapedRoots, rings, resolved, intervals);
+  resolveInsertRoots(shapedRoots, next, resolved, intervals);
   const free = plan.free.map((m) => ({ piece: id(m.piece.name), section: memberId(m) }));
   const site = (m: Member) => ({ piece: id(m.piece.name), xyMm: mark(m).point });
   const attachments = Object.fromEntries(
@@ -394,5 +479,5 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       ] as const;
     })
   );
-  return { darts, seams, inserts, free, attachments };
+  return { darts, seams, inserts, free, attachments, tucks };
 }

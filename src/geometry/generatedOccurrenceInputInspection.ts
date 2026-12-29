@@ -1,3 +1,9 @@
+import type { LocalLoopInspectionSelector } from "../scalars/localLoopInspectionCapture";
+import { sameLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
+import type { EvaluationResult } from "../types/geometry";
+import { equalFinite } from "./runtimePublicationEquality";
+import { forGroupGeneratedElementId } from "./forGroupExpansion";
+import type { DslLocalRangeInspectionSite } from "@nuinuicad/nui-language";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import {numericBindingRuntimeEntryFor} from "./numericBindingRuntime";
 import {geometryValueOccurrenceKey,selectedGeometryValueGeneratedIndexAtPath,selectedScalarGeneratedIndexAtPath,type GeneratedOccurrenceInputProof} from "@nuinuicad/nui-language";
@@ -287,4 +293,75 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
   if(value.status!==expected||(value.rows.length||unavailableAddresses.size)&&covered.size!==value.selector.addresses.length)return undefined;
   if(new TextEncoder().encode(JSON.stringify(value)).length>1_048_576)return undefined;
   return value as GeneratedOccurrenceInputInspectionResult;
+};
+
+/** One closed request joins the existing terminal observer and selected
+ * authored input observer. It does not request a schedule journal. */
+export type LocalRangeGeneratedInputSelector = {
+  localRange: LocalLoopInspectionSelector;
+  generatedInput: GeneratedOccurrenceInputSelector;
+};
+
+export const prepareLocalRangeGeneratedInputInspection = (
+  source: NonNullable<DslLocalRangeInspectionSite["generatedInput"]>, input: EvaluateDocumentInput
+): EvaluateDocumentInput | null => {
+  const { inspectionSelector, ...ordinary } = input;
+  if (inspectionSelector?.mode!=="localRange") return null;
+  const loop=inspectionSelector.selector;
+  const selected=loop.selected;
+  const addressed=prepareGeneratedOccurrenceInputInspection(source.proof,ordinary);
+  if (addressed?.inspectionSelector?.mode!=="generatedOccurrenceInputs" ||
+      !loop.requiresExecutionOrdering || loop.moduleInstanceId || loop.ancestor || loop.collection || loop.carryPhase ||
+      selected.kind!=="const-name" || selected.lexical || selected.valueType!=="number" || selected.targetPath.length ||
+      addressed.inspectionSelector.selector.addresses.length!==1) return null;
+  const address=addressed.inspectionSelector.selector.addresses[0]!;
+  const owner=address.scalarVersion?.loopOwners;
+  if(address.parameterKey!=='["geometryArg","0"]' || address.targetMemberIndex!==0 ||
+     address.consumerTemplateId!==selected.statementId || address.scalarVersion?.bindingId!==selected.bindingId ||
+     address.scalarVersion.sourceOrder!==selected.sourceOrder || owner?.length!==1 ||
+     owner[0]?.templateForGroupId!==loop.ownerElementId || owner[0].ownerStatementId!==loop.ownerStatementId ||
+     owner[0].scopeId!==loop.scopeId || owner[0].iterationBindingId!==loop.iterationBindingId || owner[0].generic ||
+     source.producerId===loop.ownerElementId) return null;
+  const selector={localRange:loop,generatedInput:addressed.inspectionSelector.selector};
+  return new TextEncoder().encode(JSON.stringify(selector)).length<=1_048_320
+    ? {...ordinary,inspectionSelector:{mode:"localRangeGeneratedInput",selector}} : null;
+};
+
+/** Consumes only the two parsed outputs of the same correlated native
+ * invocation. No reconstruction of distance or an iteration expression. */
+export const admitsLocalRangeGeneratedInputResult = (
+  evaluation: EvaluationResult, selector: LocalRangeGeneratedInputSelector, producerId: string
+): boolean => {
+  const terminal=evaluation.localLoopInspectionResult, selected=evaluation.generatedOccurrenceInputInspectionResult;
+  const generated=evaluation.forGroupGeneratedRows;
+  const address=selector.generatedInput.addresses[0];
+  if(!terminal || !selected || !generated || !address || selector.generatedInput.addresses.length!==1 ||
+      !sameLocalLoopInspectionSelector(terminal.selector,selector.localRange) ||
+      !equalFinite(selected.selector,selector.generatedInput) || terminal.status!=="complete" || terminal.failed || terminal.unreached ||
+      selected.status!=="complete" || selected.unavailableAddresses?.length || !terminal.rows.length ||
+      selected.rows.length!==terminal.rows.length || selected.executionContexts?.length!==terminal.rows.length ||
+      evaluation.errors.length || generated.length+terminal.nodeCount+selected.rows.length*4>20_000 ||
+      new TextEncoder().encode(JSON.stringify([terminal,selected])).length>1_048_576) return false;
+  const actualRows=new Map(selected.rows.map(row=>[row.runtimeConsumerId,row]));
+  if(actualRows.size!==selected.rows.length) return false;
+  const producers=new Map<string,typeof generated[number]>();
+  for(const row of generated){
+    if(row.templateElementId!==address.targetTemplateId) continue;
+    if(producers.has(row.generatedElementId)) return false;
+    producers.set(row.generatedElementId,row);
+  }
+  for(const row of terminal.rows){
+    const consumer=JSON.stringify([address.consumerTemplateId,[row.ordinal]]);
+    const actual=actualRows.get(consumer);
+    if(row.route!=="ordered" || row.terminal!=="committed" || row.value.kind!=="number" || row.path || row.member ||
+       !Number.isSafeInteger(row.binder) || row.binder<0 || !actual || actual.status!=="resolved" || actual.addressIndex!==0 ||
+       !equalFinite(actual.consumerOccurrencePath,[{templateForGroupId:selector.localRange.ownerElementId,iterationIndex:row.ordinal}]) ||
+       !equalFinite(actual.targetOccurrencePath,[{templateForGroupId:producerId,iterationIndex:row.binder}])) return false;
+    const id=forGroupGeneratedElementId({forGroupId:producerId,templateElementId:address.targetTemplateId,iterationIndex:row.binder});
+    const producer=producers.get(id);
+    if(actual.generatedElementId!==id || !producer || producer.forGroupId!==producerId || producer.iterationIndex!==row.binder ||
+       !equalFinite(producer.occurrencePath,actual.targetOccurrencePath) || evaluation.computedGeometry.get(id)?.kind!=="point") return false;
+    actualRows.delete(consumer);
+  }
+  return actualRows.size===0;
 };

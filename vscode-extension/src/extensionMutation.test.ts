@@ -10828,6 +10828,18 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect(selectionIds()).toEqual(beforeMalformed);
       await act(async()=>{await handle({type:"rustEvaluationRequest",id:99002,input:null});});
       expect(toView.slice(beforeMessages)).toContainEqual(expect.objectContaining({type:"rustEvaluationError",id:99002}));
+      // Host-only Source inspection cannot enter either Canvas publication lane.
+      const ordinaryRequest=vi.spyOn(actualNative,"request");
+      const ordinaryCount=ordinaryRequest.mock.calls.length,selectedCount=inspected.mock.calls.length;
+      try{
+        await act(async()=>{await handle({type:"rustEvaluationRequest",id:99003,input:{...ordinaryWire,
+          inspectionSelector:{mode:"localRangeGeneratedInput",selector:null}}});});
+        expect(toView.slice(beforeMessages)).toContainEqual(expect.objectContaining({type:"rustEvaluationError",id:99003}));
+        expect(ordinaryRequest).toHaveBeenCalledTimes(ordinaryCount);
+        expect(inspected).toHaveBeenCalledTimes(selectedCount);
+        expect(selectionIds()).toEqual(beforeMalformed);
+      }finally{ordinaryRequest.mockRestore();}
+
     }
 
     if(external){
@@ -11875,7 +11887,8 @@ it("#3306 registered nested public member definition, reference copy and standal
         expect.objectContaining({start:doc.positionAt(offset),end:doc.positionAt(offset+callee.length)}),expect.anything()));
       expect(mocks.showTextDocument.mock.lastCall?.[0]).toBe(doc);
       const definitionProvider=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider;
-      const second=await definitionProvider.provideDefinition(doc as unknown as vscode.TextDocument,doc.positionAt(offset+1),
+      const position=doc.positionAt(offset+1);
+      const second=await definitionProvider.provideDefinition(doc as unknown as vscode.TextDocument,new vscode.Position(position.line,position.character),
         {isCancellationRequested:false,onCancellationRequested:()=>({dispose(){}})});
       expect(second).toEqual([expect.objectContaining({targetUri:expect.objectContaining({fsPath:join(folder,"lib.nui")}),
         targetSelectionRange:expect.objectContaining({start:expect.objectContaining({line:1,character:14}),end:expect.objectContaining({line:1,character:40})})})]);
@@ -11897,7 +11910,7 @@ it("#3306 registered nested public member definition, reference copy and standal
       await vi.waitFor(()=>expect(mocks.showTextDocument.mock.lastCall?.[0].fileName).toBe(target));
       expect(toHost.slice(start)).toContainEqual(expect.objectContaining({type:"canvasSnapshotSaveValidated",current:true}));
       const fresh=compileDslDocument(await readFile(target,"utf8"));
-      if(!fresh.document)throw Error(JSON.stringify(fresh.diagnostics));
+      if(!isLastGoodDslDocument(fresh))throw Error(JSON.stringify(fresh.diagnostics));
       expect(fresh.document.elements).toHaveLength(1);
       const plan=prepareRustEvaluation(fresh.document.elements,buildEvaluationOptions({compiledDocument:fresh,evaluationLimitIndex:undefined}));
       const reloaded=await evaluatePreparedRust(plan,async input=>await native.request(input) as EvaluationPayload);
@@ -12053,11 +12066,15 @@ it.each(["current","cold","module-multiple"] as const)("#3323 registered local g
       const expected=[...evaluation.computedGeometry.entries()].filter(([,geometry])=>{
         if(mode!=="module-multiple"){
           const y=part==="Top"?110:125;
-          return geometry.kind==="offsetLine"&&geometry.start.x===50&&geometry.start.y===y&&geometry.end.x===75&&geometry.end.y===y;
+          if(geometry.kind!=="offsetLine")return false;
+          if(!geometry.start||!geometry.end)throw Error("Missing evaluated offset line endpoints");
+          return geometry.start.x===50&&geometry.start.y===y&&geometry.end.x===75&&geometry.end.y===y;
         }
         if(part==="Dot")return geometry.kind==="point"&&[0,100].includes(geometry.x)&&geometry.y===20;
         const x=part==="Upper"?10:0,y=part==="Copy"?20:0,length=part==="Copy"?20:10;
-        return "start" in geometry&&"end" in geometry&&[x,x+100].includes(geometry.start.x)&&geometry.start.y===y&&
+        if(!("start" in geometry)||!("end" in geometry))return false;
+        if(!geometry.start||!geometry.end)throw Error("Missing evaluated generated line endpoints");
+        return [x,x+100].includes(geometry.start.x)&&geometry.start.y===y&&
           geometry.end.x===geometry.start.x+length&&geometry.end.y===y;
       }).map(([id])=>id);
       expect(expected,part+JSON.stringify([...evaluation.computedGeometry.values()].map(g=>({kind:g.kind,name:g.name,...("start" in g?{start:g.start,end:"end" in g?g.end:undefined}:{})})))).toHaveLength(mode==="module-multiple"?2:1);

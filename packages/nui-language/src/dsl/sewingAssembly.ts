@@ -6,20 +6,23 @@ import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 type Side = "L" | "R";
 type Row = { source: SewingSource; index: number; side?: Side; name: string };
-type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true };
+type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true; pairedInsert?: true };
 type Member = { piece: Piece; name: string; side?: Side; reverse: boolean };
 type Seam = Row & { a: Member[]; b: Member[]; matches: [Member, Member][]; bend?: string };
 type Fill = "afterSewing" | "beforeInsert" | "beforeAttach";
-type Chamber = Row & { parts: Piece[]; pressurePa: string; fill: Fill };
+type Fold = { fold: [Seam, Seam] };
+type Chamber = Row & { parts: Piece[]; pressurePa: string; fill: Fill; foldedRoot?: Fold };
 export type SewingAssembly = {
   source: SewingSource;
   front: Piece;
   pieces: Piece[];
   seams: Seam[];
   chambers: Chamber[];
+  unfilled: (Row & { parts: Piece[] })[];
+  tucks: (Row & { edge: Member; stack: Member[]; tip: Member; layTo: Member })[];
   diamonds: (Row & { diamond: Member })[];
   darts: (Row & { left: Member; right: Member })[];
-  inserts: (Row & { root: Seam | Member; reverseRoot?: boolean; into: Seam; center?: Member })[];
+  inserts: (Row & { root: Seam | Member | Fold; reverseRoot?: boolean; into: Seam; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
   colors: (Row & { targets: Piece[] })[];
@@ -38,6 +41,15 @@ const sides: Side[] = ["L", "R"];
 const isSide = (name: string | undefined): name is Side => name === "L" || name === "R";
 const nameFor = (name: string, side?: Side) => side ? `${name}.${side}` : name;
 const sectionKey = (member: Member) => [member.piece.name, member.side, member.name].filter(Boolean).join(".");
+
+function adjacentSections(piece: Piece, roots: Member[]) {
+  const panel = piece.panel.declaration;
+  const outline = panel.members.filter(m => m.group === "outline");
+  const keys = (side?: Side) => outline.map(({ name }) => sectionKey({ piece, name, side, reverse: false }));
+  const ring = arg(panel, "symmetry") ? [...keys("L"), ...keys("R").reverse()] : keys();
+  const [a, b] = roots.map(m => ring.indexOf(sectionKey(m)));
+  return (a + 1) % ring.length === b || (b + 1) % ring.length === a;
+}
 
 /** Expand source identities before reading references. bothSides is a repetition
  * in the enclosing assembly's lexical scope, not a namespace or a CAD group. */
@@ -150,7 +162,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       return;
     }
     const result = { piece, name, side, reverse: !!reversed };
-    if (group !== "marks") {
+    if (group !== "marks" && row.source.operation !== "tuck") {
       const id = sectionKey(result);
       if (used.has(id)) error(row, key, `区間「${id}」が二重に使われています。`, "duplicate-sewing-section");
       used.add(id);
@@ -185,7 +197,19 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   }
   if (!front) return;
   const plan: SewingAssembly = { source: header.source, front, pieces: [...pieces.values()], seams: [...seams.values()],
-    chambers: [], attachments: [], inserts: [], free: [], darts: [], diamonds: [], colors: [], textures: [] };
+    chambers: [], unfilled: [], tucks: [], attachments: [], inserts: [], free: [], darts: [], diamonds: [], colors: [], textures: [] };
+  const pairs = new Map<Piece, SewingAssembly["unfilled"][number]>();
+  for (const row of rows) {
+    if (row.source.operation !== "unfilled") continue;
+    const parts = many(row, "parts");
+    if (parts.length !== 2 || parts[0] === parts[1] || parts.some(p => p === front || pairs.has(p))) {
+      error(row, "parts", "unfilled には主室に属さない別々の2枚を、前布、後ろ布の順で指定してください。");
+      continue;
+    }
+    const pair = { ...row, parts };
+    for (const p of parts) pairs.set(p, pair);
+    plan.unfilled.push(pair);
+  }
   const roles = new Map<Piece, { owner: Row; fill: Fill }>();
   const mounts = new Set<Piece>();
   const role = (row: Row, piece: Piece, fill: Fill) => {
@@ -193,9 +217,44 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     roles.set(piece, { owner: row, fill });
   };
   role(header, front, "afterSewing");
-  const flat = new Map<Piece, Row[]>();
+  const flat = new Map<Piece, (Row & { root: Member })[]>();
+  const folds = new Map<Row, Fold>();
+  function foldedRoot(row: Row, target: string): Fold | undefined {
+    const refs = matchingDslDelimiter(target, 0) === target.length - 1 ? operands(target) : [];
+    if (refs.length !== 2) {
+      error(row, "root", "肩口には折り位置から順に2本の縫い目を指定してください。");
+      return;
+    }
+    const [first, second] = refs.map(ref => seam(row, "root", ref));
+    if (!first || !second) return;
+    for (const s of [first, second]) {
+      if (!s.a.length || !s.b.length || s.a[0].piece !== s.b[0].piece) {
+        error(row, "root", `肩口の ${s.name} は同じ布の2辺を縫い合わせてください。`);
+        return;
+      }
+    }
+    if (first.a[0].piece === second.a[0].piece) {
+      error(row, "root", "肩口の2本の縫い目は別々の布に指定してください。");
+      return;
+    }
+    return { fold: [first, second] };
+  }
   for (const row of rows) {
     switch (row.source.operation) {
+      case "tuck": {
+        const edge = section(row, "edge"), tip = mark(row, "tip"), layTo = mark(row, "layTo");
+        const stack = list(row, "stack").flatMap(raw => member(row, "stack", raw, "marks") ?? []);
+        if (!edge || !tip || !layTo || stack.length !== 3) break;
+        if (pairs.get(edge.piece)?.parts[0] !== edge.piece || edge.reverse)
+          error(row, "edge", "unfilled の前布の区間を指定してください。");
+        if (plan.tucks.some(t => t.edge.piece === edge.piece))
+          error(row, "edge", "前布のタックは1本までです。");
+        for (const [key, items] of [["stack", stack], ["tip", [tip]], ["layTo", [layTo]]] as const) {
+          if (items.some(m => m.piece !== edge.piece)) error(row, key, "合印は edge と同じ前布に指定してください。");
+        }
+        plan.tucks.push({ ...row, edge, stack, tip, layTo });
+        break;
+      }
       case "dart": {
         const raw = arg(row.source, "diamond");
         if (raw !== undefined) {
@@ -221,13 +280,17 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         const receiver = namespace && rootRef && resolveSourceLexicalDeclaration(namespace, row.index, rootRef.path.segments[0]);
         const isPiece = receiver?.kind === "resolved" && receiver.declaration.statement.kind === "sewing" &&
           receiver.declaration.statement.operation === "piece";
-        const root = isPiece ? section(row, "root") : seam(row, "root", target);
+        const root = target.startsWith("[") ? foldedRoot(row, target) :
+          isPiece ? section(row, "root") : seam(row, "root", target);
         if (root && into) {
           if ("piece" in root) {
             const roots = flat.get(root.piece) ?? [];
-            roots.push(row);
+            roots.push({ ...row, root });
             flat.set(root.piece, roots);
-          } else for (const path of [root.a, root.b]) if (path.length) role(row, path[0].piece, "beforeInsert");
+          } else if ("fold" in root) {
+            folds.set(row, root);
+            for (const s of root.fold) role(row, s.a[0].piece, "beforeInsert");
+          } else for (const path of [root.a, root.b]) if (path.length && !pairs.has(path[0].piece)) role(row, path[0].piece, "beforeInsert");
           if (into.a.length) mounts.add(into.a[0].piece);
           plan.inserts.push({ ...row, root, into, center, ...(reversed ? { reverseRoot: true } : {}) });
         }
@@ -261,6 +324,10 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   for (const row of rows) {
     if (row.source.operation !== "chamber") continue;
     const parts = many(row, "parts");
+    if (parts.some(p => pairs.has(p))) {
+      error(row, "parts", "unfilled の布を加圧できません。");
+      continue;
+    }
     // Two distinct mounts can share a fill time. Only the two sides of
     // the same root seam may share that mount's chamber.
     const rolesInChamber = parts.map(p => roles.get(p)).filter(r => r !== undefined);
@@ -272,15 +339,30 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       continue;
     }
     const pressurePa = arg(row.source, "pressurePa") ?? "";
-    const chamber = { ...row, parts, fill, pressurePa };
+    const foldedRoot = folds.get(rolesInChamber[0].owner);
+    if (foldedRoot && (parts.length !== 2 || foldedRoot.fold.some(s => !parts.includes(s.a[0].piece))))
+      error(row, "parts", "肩口を折る袋の室には、指定した2枚だけを含めてください。");
+    const chamber = { ...row, parts, fill, pressurePa, foldedRoot };
     for (const piece of parts) {
       if (flat.has(piece) || owners.has(piece)) error(row, "parts", `${piece.name} は平たい布か、すでに別の室に含まれています。`, "invalid-sewing-chamber");
       owners.set(piece, chamber);
     }
     plan.chambers.push(chamber);
   }
+  for (const pair of plan.unfilled) {
+    if (pair.parts.some(p => roles.has(p) || flat.has(p)))
+      error(pair, "parts", "unfilled の2枚は縫い合わせた根元で挟み込んでください。");
+    const roots = plan.inserts.flatMap(({ root }) => "a" in root && pairs.get(root.a[0]?.piece) === pair ? [root] : []);
+    if (!roots.length || roots.length > 2 || new Set(roots).size !== roots.length)
+      error(pair, "parts", "unfilled の根元には異なる1本か2本の縫い目を指定してください。");
+    for (const t of plan.tucks) {
+      if (t.edge.piece !== pair.parts[0]) continue;
+      if (!roots.some(s => [...s.a, ...s.b].some(m => sectionKey(m) === sectionKey(t.edge))))
+        error(t, "edge", "タックは挟み込む根元の区間に指定してください。");
+    }
+  }
   for (const piece of plan.pieces) {
-    if (!owners.has(piece) && !flat.has(piece)) error(piece, "panel", "布を chamber の parts に追加してください。", "missing-sewing-chamber");
+    if (!owners.has(piece) && !flat.has(piece) && !pairs.has(piece)) error(piece, "panel", "布を chamber の parts に追加してください。", "missing-sewing-chamber");
     const panel = piece.panel.declaration;
     for (const entry of panel.members) {
       if (entry.group !== "outline") continue;
@@ -307,16 +389,25 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       a.shapedInsert = true;
       continue;
     }
+    if (pairs.has(a) || pairs.has(b)) {
+      if (a === b || pairs.get(a) !== pairs.get(b))
+        error(item, "b", "unfilled は同じ組の前布と後ろ布を縫い合わせてください。");
+      item.bend ??= "0";
+      continue;
+    }
     const owner = owners.get(a);
     if (!owner || owner !== owners.get(b)) error(item, "b", "同じ室の布同士、または同じ単布の区間同士を縫い合わせてください。");
     if (owner?.fill === "beforeInsert") item.bend ??= "0";
   }
   const withFreeEdge = new Set(plan.free.map(item => item.piece));
   for (const [piece, roots] of flat) {
-    if (piece.shapedInsert && !withFreeEdge.has(piece))
-      error(roots[0], "root", `${piece.name} はダーツまたは縫い目のある単布です。自由端を残してください。`);
-    if (!piece.shapedInsert && roots.length > 1)
-      error(roots[1], "root", "同じ布の根元を複数挟み込むにはダーツまたは単布内の縫い目が必要です。");
+    if (!withFreeEdge.has(piece))
+      error(roots[0], "root", `${piece.name} は単布です。自由端を残してください。`);
+    if (!piece.shapedInsert && roots.length > 1) {
+      if (roots.length !== 2 || !adjacentSections(piece, roots.map(r => r.root)))
+        error(roots[1], "root", "同じ布の根元を複数挟み込むには隣り合う2区間を指定してください。");
+      else piece.pairedInsert = true;
+    }
   }
   return plan;
 }
