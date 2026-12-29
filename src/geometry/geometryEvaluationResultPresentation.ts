@@ -426,18 +426,19 @@ export const materializedLinearOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslMaterializedLinearOperandEvaluationResultTarget
 ): readonly DrawableResultRow[] | null => {
   const { elementId, role, source } = target;
-  if (!currentDrawable(evaluation, elementId, pathPublicationKinds)) return null;
+  const destination=currentDrawable(evaluation,elementId,pathPublicationKinds);
+  if (!destination) return null;
   const construction = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   if (!construction || construction.elementId !== elementId || !isPathPublication(construction)) return null;
   if(source.kind==="moduleDrawable"){
-    if(source.elementId===elementId||source.stagePath.length!==1||source.stagePath[0]!=="final"||
+    if(role!=="reference"||source.elementId===elementId||source.stagePath.length!==1||source.stagePath[0]!=="final"||
       !currentModuleDrawableInstance(evaluation,source.instanceId)||construction.kind!=="line"||
-      currentDrawable(evaluation,elementId,["line"])?.kind!=="line")return null;
+      destination.kind!=="line"||!projectedRows(destination))return null;
     const current=currentDrawable(evaluation,source.elementId,["line"]);
     const base=runtimeDrawableAtStage(evaluation,source.elementId,["base"]);
     if(current?.kind!=="line"||base?.kind!=="line"||base.elementId!==source.elementId)return null;
     const rows=projectedRows(current);
-    return sameProjectedRows(rows,projectedRows(base))&&sameProjectedRows(rows,projectedRows(construction))?rows:null;
+    return rows?.length===5&&sameProjectedRows(rows,projectedRows(base))&&sameProjectedRows(rows,projectedRows(construction))?rows:null;
   }
   if (source.kind === "drawable") {
     if (!source.elementId || source.elementId === elementId || source.stagePath.length !== 1) return null;

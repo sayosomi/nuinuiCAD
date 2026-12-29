@@ -13104,6 +13104,11 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
           expect(read({...r,computedGeometry:wrongId})).toBeNull();
           const missingBase=new Map(r.preMutationGeometry);missingBase.delete(row.instance.owner);expect(read({...r,preMutationGeometry:missingBase})).toBeNull();
           const wrongBase=new Map(r.preMutationGeometry);wrongBase.delete(row.id);expect(read({...r,preMutationGeometry:wrongBase})).toBeNull();
+          const final=r.computedGeometry.get(row.id);
+          if(final?.kind!=="line")throw Error("missing current destination");
+          for(const corrupted of [{...final,length:NaN},{...final,start:{...final.start,x:NaN}}])
+            expect(read({...r,computedGeometry:new Map(r.computedGeometry).set(row.id,corrupted)})).toBeNull();
+          expect(materializedLinearOperandEvaluationResultRows(r,{...row.selectedTarget,role:"argument"})).toBeNull();
           expect(read({...r,errors:[...r.errors,{elementId:row.instance.id,message:"failed instance"} as typeof r.errors[number]]})).toBeNull();
 
         }
