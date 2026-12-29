@@ -292,9 +292,12 @@ describe("record scalar lowering planner", () => {
     const ns=current.sourceLexicalNamespace!,records=ns.recordSemanticAnalysis!;
     const semantic=current.moduleSemanticAnalysis??current.sourceSemanticAnalysis!;
     const plan=planRecordScalarLowering({analysis:records,sourceNamespace:ns});
+    const statementIndices=current.statementMap?.statementIndexByStatementId;
+    if (!statementIndices) throw Error("Missing canonical source statement map");
     const proofs=[...semantic.rootScalarExpressionsByStatementId].flatMap(([statementId,site])=>
       site.expression.geometryProperties.filter(read=>read.geometryName==="O"&&read.target?.kind==="recordField").map(read=>{
-        const statementIndex=current.statementMap.statementIndexByStatementId.get(statementId)!;
+        const statementIndex=statementIndices.get(statementId);
+        if (statementIndex===undefined) throw Error("Missing canonical consuming statement index");
         return {span:read.span,elementName:read.geometryName,elementNameSpan:read.elementNameSpan,property:read.property,
           propertySpan:read.propertySpan,recordFieldSource:{statementId,statementIndex,read}};
       }));
