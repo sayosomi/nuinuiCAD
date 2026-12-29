@@ -15,6 +15,8 @@ import {
   type SelectedLegacyCoordinateArithmeticTarget
 } from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
+import { sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
+import { proveImportedModuleCallee } from "./dslReferenceSpellingImportedCallee";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveGraphModuleBodyOrigin, proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
@@ -59,7 +61,7 @@ import { scalarTypesEqual, type ChoiceScalarType, type ScalarEvaluation, type Sc
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslSpan } from "./dslTypes";
-import { physicalSpanForLogicalRange, physicalToLogicalOffset, type LogicalStatement } from "./logicalStatementSourceMap";
+import { physicalSpanForLogicalRange, physicalToLogicalOffset, type DslPhysicalSpan, type LogicalStatement } from "./logicalStatementSourceMap";
 
 type Primitive = "number" | "boolean" | "string";
 type EvaluationValue = Extract<ScalarValue, { kind: Primitive }>;
@@ -2644,6 +2646,7 @@ export type DslMaterializedModulePointOperandEvaluationResultTarget = DslPointEv
   destinationStatementId: string;
   role: "reference";
   modulePointId: string;
+  graphInstanceId?: string;
 };
 
 export type DslMaterializedLinearOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
@@ -2655,22 +2658,16 @@ export type DslMaterializedLinearOperandEvaluationResultTarget = DslPointEvaluat
 
 type MaterializedOperandTarget = DslMaterializedPointOperandEvaluationResultTarget | DslMaterializedLinearOperandEvaluationResultTarget | DslMaterializedModulePointOperandEvaluationResultTarget;
 
-/** Direct public coordinate point in a local root instance. No target is
- * chosen by the runtime spelling or an enumeration of instances/geometry. */
-const proveDirectLocalModulePointOperand=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
-    site:ModuleGeometryReferenceSite,sourceName:string,valueSpan:DslSpan,revision:number,spend:InspectionWorkCharge)=>{
-  const semantic=compiled.moduleSemanticAnalysis,namespace=compiled.sourceLexicalNamespace,map=compiled.statementMap;
-  const materialization=compiled.moduleMaterialization,reference=site.reference,target=reference.target;
-  if(!semantic||!namespace||!map||!materialization||compiled.moduleRuntimeContext||materialization.rootDocumentId!==undefined||
-    owner.scope!==namespace.scopeIndex.rootScopeId||reference.resolution!=="deferred"||reference.source!==sourceName||
-    reference.expectedGeometryKind!=="point"||reference.coordinate!==null||reference.role!=="pointReference"||
-    target?.kind!=="deferredModuleExport"||target.expectedGeometryKind!=="point"||target.expectedInterfaceType!=="point"||
-    target.pointKey!==undefined||target.stagePath!==undefined||target.instanceIdentity||target.exportedIdentity||
-    !sameSpan(site.span,valueSpan)||!sameSpan(reference.span,valueSpan)||!sameSpan(target.referenceSpan,valueSpan)||
-    !reference.nameSpan||!sameSpan(reference.nameSpan,target.instanceSpan))return null;
+type ModulePointSourceDocument = Pick<CompiledDslDocument,"statementMap"|"sourceLexicalNamespace"> & {
+  statements: readonly DslStatement[];
+  spans: Pick<CompiledDslDocument["spans"],"sourceMap"|"logicalStatementByRangeFrom">;
+};
+
+const directModulePointSourceFacts=(compiled:ModulePointSourceDocument,namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
+    map:NonNullable<CompiledDslDocument["statementMap"]>,revision:number,spend:InspectionWorkCharge)=>{
   const exact=(index:number,id:string)=>{
     const statement=compiled.statements[index],info=map.statements[index];
-    return !!statement&&!!info&&map.statementIdByStatementIndex?.get(index)===id&&map.statementIndexByStatementId?.get(id)===index&&
+    return map.sourceRevision===revision&&!!statement&&!!info&&map.statementIdByStatementIndex?.get(index)===id&&map.statementIndexByStatementId?.get(id)===index&&
       map.statementRangeById.get(id)===info&&info.statementIndex===index&&info.kind===statement.kind&&
       info.sourceRevision===revision&&statement.sourceRevision===revision&&info.line===statement.line&&info.endLine===statement.endLine&&
       info.range.startLine===statement.line&&(statement.opensBlock?info.range.endLine>=statement.endLine:info.range.endLine===statement.line)&&
@@ -2686,30 +2683,27 @@ const proveDirectLocalModulePointOperand=(compiled:CompiledDslDocument,owner:Non
     return ordinary.length===1&&entry?.kind===kind&&entry.statement===statement&&entry.statementId===id&&entry.statementIndex===index&&
       entry.scopeId===scope&&entry.name===name&&!!entry.nameSpan&&sameSpan(entry.nameSpan,statement.nameSpan);
   };
-  const instance=semantic.instancesByStatementId.get(target.instanceStatementId),instanceStatement=compiled.statements[target.instanceStatementIndex];
-  if(!instance||instance.statementIndex!==target.instanceStatementIndex||instance.statementId!==target.instanceStatementId||instance.name!==target.instanceName||
-    instanceStatement?.kind!=="moduleInstance"||instanceStatement.calculationOnly||instanceStatement.name!==target.instanceName||
-    !exact(instance.statementIndex,instance.statementId)||provenOrdinaryScope(compiled,instance.statementIndex,revision,spend)!==root||
-    !declaration(root,instance.name,instance.statementIndex,instance.statementId,"moduleInstance"))return null;
-  const selected=proveModuleInstance(compiled,instance);
-  if(!selected||materialization.calculationOnlyInstanceIds?.has(selected.id))return null;
-  const {definition,path}=selected,definitionStatement=compiled.statements[definition.statementIndex];
-  if(definitionStatement?.kind!=="moduleDefinition"||definitionStatement.name!==definition.name||
-    instanceStatement.moduleName!==definition.name||definition.declarationScopeId!==root||definition.scopeId!==root||!instance.callee||instance.callee.name!==definition.name||instance.callee.definitionStatementIndex!==definition.statementIndex||
-    !exact(definition.statementIndex,definition.statementId)||provenOrdinaryScope(compiled,definition.statementIndex,revision,spend)!==root||
-    !declaration(root,definition.name,definition.statementIndex,definition.statementId,"moduleDefinition")||
-    definition.exports.length>maxInspectionNodes||!spend(definition.exports.length))return null;
-  const exports=definition.exports.filter(value=>value.name===target.exportName),entry=exports[0];
+  return {exact,declaration,root};
+};
+
+/** Reuse the same direct authored shorthand/body evidence for local and saved
+ * definitions. The caller proves the selected definition and runtime owner. */
+const proveDirectModulePointExportSource=(compiled:ModulePointSourceDocument,
+    namespace:NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,map:NonNullable<CompiledDslDocument["statementMap"]>,
+    definition:ModuleDefinitionSemantic,exportName:string,revision:number,spend:InspectionWorkCharge)=>{
+  const {exact,declaration,root}=directModulePointSourceFacts(compiled,namespace,map,revision,spend);
+  if(definition.exports.length>maxInspectionNodes||!spend(definition.exports.length))return null;
+  const exports=definition.exports.filter(value=>value.name===exportName),entry=exports[0];
   if(exports.length!==1||entry?.kind!=="geometry"||entry.category!=="point"||entry.interfaceType!=="point"||entry.backingTarget||
     entry.ownerModuleDefinitionStatementId!==definition.statementId)return null;
   const slot=entry.sourceSlot,body=compiled.statements[entry.exportedStatementIndex];
   if(!slot||!slot.shorthand||slot.optionalMarkerSpan||slot.directConstSpan||slot.referenceOperand||slot.geometryOperand||slot.conditionalPoint||slot.directParameter||
-    slot.name!==target.exportName||!sameSpan(slot.nameSpan,slot.targetSpan)||slot.targetSegments.length!==1||slot.targetSegments[0]?.name!==slot.name||
+    slot.name!==exportName||!sameSpan(slot.nameSpan,slot.targetSpan)||slot.targetSegments.length!==1||slot.targetSegments[0]?.name!==slot.name||
     slot.targetStatementId!==entry.exportedStatementId||slot.targetStatementIndex!==entry.exportedStatementIndex||
     slot.declarationStatementIds.length!==1||slot.declarationStatementIds[0]!==entry.exportedStatementId||
     body?.kind!=="element"||body.type!=="freePoint"||body.category!=="point"||body.construction!=="coordinate"||
-    body.name!==target.exportName||body.enclosing?.statementIndex!==definition.statementIndex||body.enclosing.branch!=="then"||body.extractPart||
-    !exact(entry.exportedStatementIndex,entry.exportedStatementId)||!declaration(definition.bodyScopeId,target.exportName,entry.exportedStatementIndex,entry.exportedStatementId,"geometry"))return null;
+    body.name!==exportName||body.enclosing?.statementIndex!==definition.statementIndex||body.enclosing.branch!=="then"||body.extractPart||
+    !exact(entry.exportedStatementIndex,entry.exportedStatementId)||!declaration(definition.bodyScopeId,exportName,entry.exportedStatementIndex,entry.exportedStatementId,"geometry"))return null;
   const bodyScope=namespace.scopeIndex.scopes.get(definition.bodyScopeId),block=compiled.statements[slot.blockStatementIndex];
   if(bodyScope?.kind!=="module"||bodyScope.parentId!==root||bodyScope.openingStatementIndex!==definition.statementIndex||
     block?.kind!=="moduleExportBlock"||block.enclosing?.statementIndex!==definition.statementIndex||block.enclosing.branch!=="then"||
@@ -2726,6 +2720,37 @@ const proveDirectLocalModulePointOperand=(compiled:CompiledDslDocument,owner:Non
   if(!segment||physical?.sourceRevision!==revision||sourceMap.source.slice(segment.from,segment.to)!==slot.name||
     [authored.namePhysicalSpan,authored.targetPhysicalSpan,slot.namePhysicalSpan,slot.targetPhysicalSpan].some(span=>
       span?.sourceRevision!==revision||span.segments.length!==1||span.segments[0]!.from!==segment.from||span.segments[0]!.to!==segment.to))return null;
+  return entry;
+};
+
+/** Direct public coordinate point in a local root instance. No target is
+ * chosen by the runtime spelling or an enumeration of instances/geometry. */
+const proveDirectLocalModulePointOperand=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+    site:ModuleGeometryReferenceSite,sourceName:string,valueSpan:DslSpan,revision:number,spend:InspectionWorkCharge)=>{
+  const semantic=compiled.moduleSemanticAnalysis,namespace=compiled.sourceLexicalNamespace,map=compiled.statementMap;
+  const materialization=compiled.moduleMaterialization,reference=site.reference,target=reference.target;
+  if(!semantic||!namespace||!map||!materialization||compiled.moduleRuntimeContext||materialization.rootDocumentId!==undefined||
+    owner.scope!==namespace.scopeIndex.rootScopeId||reference.resolution!=="deferred"||reference.source!==sourceName||
+    reference.expectedGeometryKind!=="point"||reference.coordinate!==null||reference.role!=="pointReference"||
+    target?.kind!=="deferredModuleExport"||target.expectedGeometryKind!=="point"||target.expectedInterfaceType!=="point"||
+    target.pointKey!==undefined||target.stagePath!==undefined||target.instanceIdentity||target.exportedIdentity||
+    !sameSpan(site.span,valueSpan)||!sameSpan(reference.span,valueSpan)||!sameSpan(target.referenceSpan,valueSpan)||
+    !reference.nameSpan||!sameSpan(reference.nameSpan,target.instanceSpan))return null;
+  const {exact,declaration,root}=directModulePointSourceFacts(compiled,namespace,map,revision,spend);
+  const instance=semantic.instancesByStatementId.get(target.instanceStatementId),instanceStatement=compiled.statements[target.instanceStatementIndex];
+  if(!instance||instance.statementIndex!==target.instanceStatementIndex||instance.statementId!==target.instanceStatementId||instance.name!==target.instanceName||
+    instanceStatement?.kind!=="moduleInstance"||instanceStatement.calculationOnly||instanceStatement.name!==target.instanceName||
+    !exact(instance.statementIndex,instance.statementId)||provenOrdinaryScope(compiled,instance.statementIndex,revision,spend)!==root||
+    !declaration(root,instance.name,instance.statementIndex,instance.statementId,"moduleInstance"))return null;
+  const selected=proveModuleInstance(compiled,instance);
+  if(!selected||materialization.calculationOnlyInstanceIds?.has(selected.id))return null;
+  const {definition,path}=selected,definitionStatement=compiled.statements[definition.statementIndex];
+  if(definitionStatement?.kind!=="moduleDefinition"||definitionStatement.name!==definition.name||
+    instanceStatement.moduleName!==definition.name||definition.declarationScopeId!==root||definition.scopeId!==root||!instance.callee||instance.callee.name!==definition.name||instance.callee.definitionStatementIndex!==definition.statementIndex||
+    !exact(definition.statementIndex,definition.statementId)||provenOrdinaryScope(compiled,definition.statementIndex,revision,spend)!==root||
+    !declaration(root,definition.name,definition.statementIndex,definition.statementId,"moduleDefinition"))return null;
+  const entry=proveDirectModulePointExportSource(compiled,namespace,map,definition,target.exportName,revision,spend);
+  if(!entry)return null;
   const id=materializedRuntimeElementId("moduleBody",[...path,entry.exportedStatementId]);
   const origin=materialization.originByRuntimeElementId.get(id),identity=materialization.runtimeIdentityByElementId.get(id);
   const lowered=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(owner.elementId)?.get("source");
@@ -2738,11 +2763,143 @@ const proveDirectLocalModulePointOperand=(compiled:CompiledDslDocument,owner:Non
   return id;
 };
 
+/** Direct member site (not the instance name, delimiter or a qualified path).
+ * Verify the selected authored semantic slot before projecting its member. */
+const directModuleMemberSite=(compiled:CompiledDslDocument,index:number,key:string,sourceName:string,valueSpan:DslSpan,
+    logical:LogicalStatement,map:CompiledDslDocument["spans"]["sourceMap"],revision:number,spend:InspectionWorkCharge)=>{
+  const id=compiled.statementMap?.statementIdByStatementIndex?.get(index);
+  const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  const list=id&&analysis?.rootGeometryReferencesByStatementId.get(id);
+  if(!list||list.length>maxInspectionNodes||!spend(list.length+logical.segments.length+sourceName.length+1))return null;
+  const sites=list.filter(value=>value.parameterKey===key&&!value.runtimeOnly);
+  const site=sites[0],target=site?.reference.target;
+  if(sites.length!==1||target?.kind!=="deferredModuleExport"||!sameSpan(target.referenceSpan,valueSpan)||
+    site!.reference.source!==sourceName||target.instanceSpan.start!==valueSpan.start||target.instanceSpan.end+1!==target.memberSpan.start||
+    target.memberSpan.end!==valueSpan.end||logical.logicalText.slice(target.instanceSpan.start,target.instanceSpan.end)!==target.instanceName||
+    logical.logicalText.slice(target.instanceSpan.end,target.memberSpan.start)!=="."||
+    logical.logicalText.slice(target.memberSpan.start,target.memberSpan.end)!==target.exportName||
+    !/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(target.instanceName)||!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(target.exportName))return null;
+  const physical=physicalSpanForLogicalRange(map,logical,target.memberSpan);
+  if(physical?.sourceRevision!==revision||physical.segments.length!==1)return null;
+  const span=physical.segments[0]!;
+  return map.source.slice(span.from,span.to)===target.exportName?{site:site!,span}:null;
+};
+
+const exactModuleSourceToken=(source:ModulePointSourceDocument,index:number,name:string,span:DslSpan|null|undefined,
+    physical:DslPhysicalSpan|null|undefined,revision:number,spend:InspectionWorkCharge)=>{
+  const st=source.statements[index];
+  if(!st||!span||!physical)return false;
+  const logical=source.spans.logicalStatementByRangeFrom.get(st.documentRange.from),map=source.spans.sourceMap;
+  if(!logical||map.source.length>maxInspectionBytes||!spend(logical.segments.length+name.length+1)||
+    logical.range.sourceRevision!==revision||logical.logicalText.slice(span.start,span.end)!==name)return false;
+  const projected=physicalSpanForLogicalRange(map,logical,span);
+  return projected?.sourceRevision===revision&&projected.segments.length===1&&physical.sourceRevision===revision&&physical.segments.length===1&&
+    projected.segments[0]!.from===physical.segments[0]!.from&&projected.segments[0]!.to===physical.segments[0]!.to&&
+    map.source.slice(physical.segments[0]!.from,physical.segments[0]!.to)===name;
+};
+const exactModuleSourceName=(source:ModulePointSourceDocument,index:number,name:string,revision:number,spend:InspectionWorkCharge)=>{
+  const st=source.statements[index];
+  return st?.name===name&&exactModuleSourceToken(source,index,name,st.nameSpan,st.namePhysicalSpan,revision,spend);
+};
+
+/** Imported direct public coordinate point: one authored root call, one saved
+ * definition, one physical shorthand export, exact runtime point+atomic call. */
+const proveDirectGraphModulePointOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,site:ModuleGeometryReferenceSite,sourceName:string,
+    valueSpan:DslSpan,index:number,key:"source"|"startPoint"|"endPoint",spend:InspectionWorkCharge)=>{
+  const {runtime,root:rootSource,artifact,map}=authority;
+  const semantic=compiled.moduleSemanticAnalysis,namespace=compiled.sourceLexicalNamespace,materialization=compiled.moduleMaterialization;
+  const reference=site.reference,target=reference.target,revision=rootSource.sourceRevision;
+  if(!semantic||!namespace||!materialization||semantic!==runtime.analysisFor(rootSource.documentId)||materialization.rootDocumentId!==rootSource.documentId||
+    owner.scope!==namespace.scopeIndex.rootScopeId||owner.statement.enclosing!==null||site.runtimeOnly||site.parameterKey!==key||
+    reference.resolution!=="deferred"||reference.source!==sourceName||reference.expectedGeometryKind!=="point"||reference.coordinate!==null||reference.role!=="pointReference"||
+    target?.kind!=="deferredModuleExport"||target.expectedGeometryKind!=="point"||target.expectedInterfaceType!=="point"||
+    target.pointKey!==undefined||target.stagePath!==undefined||target.instanceIdentity?.documentId!==rootSource.documentId||target.instanceIdentity.localIdentity!==target.instanceStatementId||
+    !target.exportedIdentity||!sameSpan(reference.span,valueSpan)||!sameSpan(site.span,valueSpan)||!sameSpan(target.referenceSpan,valueSpan)||
+    !reference.nameSpan||!sameSpan(reference.nameSpan,target.instanceSpan))return null;
+  const {exact,declaration,root}=directModulePointSourceFacts(compiled,namespace,map,revision,spend);
+  const instance=semantic.instancesByStatementId.get(target.instanceStatementId),st=compiled.statements[target.instanceStatementIndex];
+  if(!instance||instance.statementId!==target.instanceStatementId||instance.statementIndex!==target.instanceStatementIndex||instance.name!==target.instanceName||
+    instance.identity?.documentId!==rootSource.documentId||instance.identity.localIdentity!==instance.statementId||
+    st?.kind!=="moduleInstance"||st.enclosing!==null||st.calculationOnly||st.name!==target.instanceName||
+    artifact.statementIdByStatementIndex.get(instance.statementIndex)!==instance.statementId||
+    !exact(instance.statementIndex,instance.statementId)||provenOrdinaryScope(compiled,instance.statementIndex,revision,spend)!==root||
+    !declaration(root,instance.name,instance.statementIndex,instance.statementId,"moduleInstance")||
+    !exactModuleSourceName(compiled,instance.statementIndex,instance.name,revision,spend)||
+    !exactModuleSourceToken(compiled,instance.statementIndex,st.moduleName,st.moduleNameSpan,st.moduleNamePhysicalSpan,revision,spend))return null;
+  const selected=proveModuleInstance(compiled,instance);
+  const imported=instance.authoredCalleeImport,callee=instance.callee,defIdentity=callee?.definitionIdentity;
+  if(!selected||!imported||!defIdentity||defIdentity.documentId===rootSource.documentId||materialization.calculationOnlyInstanceIds?.has(selected.id)||
+    target.exportedIdentity.documentId!==defIdentity.documentId||!spend(st.moduleName.length+1))return null;
+  const importProof=proveImportedModuleCallee(rootSource,compiled,instance.statementIndex);
+  if(!importProof||importProof.definition!==selected.definition||importProof.imported!==imported)return null;
+  const alias=resolveSourceLexicalDeclaration(namespace,instance.statementIndex,importProof.alias.alias,spend);
+  if(alias.kind!=="resolved"||alias.declaration.kind!=="import"||alias.declaration.statementId!==imported.statementId||
+    alias.declaration.statement!==importProof.alias||alias.declaration.scopeId!==root)return null;
+  const saved=sourceOperationGraphDocument(runtime,defIdentity.documentId);
+  if(saved.status!=="ready"||saved.document.source.kind!=="dependency-saved")return null;
+  const {document,node}=saved,definition=selected.definition;
+  const source:ModulePointSourceDocument={...document,spans:{sourceMap:node.artifact.parsed.sourceMap,logicalStatementByRangeFrom:node.artifact.parsed.logicalStatementByRangeFrom}};
+  const savedRevision=source.spans.sourceMap.sourceRevision,ns=document.sourceLexicalNamespace,savedMap=document.statementMap;
+  const savedFacts=directModulePointSourceFacts(source,ns,savedMap,savedRevision,spend);
+  const def=source.statements[definition.statementIndex];
+  if(def?.kind!=="moduleDefinition"||def.enclosing!==null||!def.exported||def.name!==definition.name||
+    definition.identity?.documentId!==defIdentity.documentId||definition.identity.localIdentity!==defIdentity.localIdentity||
+    definition.declarationScopeId!==savedFacts.root||definition.scopeId!==savedFacts.root||
+    !savedFacts.exact(definition.statementIndex,definition.statementId)||
+    !savedFacts.declaration(savedFacts.root,definition.name,definition.statementIndex,definition.statementId,"moduleDefinition")||
+    !exactModuleSourceName(source,definition.statementIndex,definition.name,savedRevision,spend))return null;
+  const entry=proveDirectModulePointExportSource(source,ns,savedMap,definition,target.exportName,savedRevision,spend);
+  if(!entry||!entry.sourceSlot||target.exportedIdentity.localIdentity!==entry.exportedStatementId||
+    document.statementIdByStatementIndex.get(definition.statementIndex)!==definition.statementId||
+    document.statementIdByStatementIndex.get(entry.exportedStatementIndex)!==entry.exportedStatementId||
+    document.statementIdByStatementIndex.get(entry.sourceSlot.blockStatementIndex)!==entry.sourceSlot.blockStatementId||
+    !exactModuleSourceName(source,entry.exportedStatementIndex,target.exportName,savedRevision,spend))return null;
+  const pointId=materializedRuntimeElementId("moduleBody",[...selected.path,entry.exportedStatementId]);
+  const instanceOrigin=materialization.originByRuntimeElementId.get(selected.id);
+  const origin=materialization.originByRuntimeElementId.get(pointId);
+  if(instanceOrigin?.kind!=="moduleInstance"||instanceOrigin.moduleDefinitionDocumentId!==defIdentity.documentId||
+    instanceOrigin.sourceDocumentId!==rootSource.documentId)return null;
+  if(pointId===owner.elementId||origin?.kind!=="moduleBody"||origin.instancePath.length!==1||origin.sourceStatementIndex!==entry.exportedStatementIndex||
+    origin.sourceStatementId!==entry.exportedStatementId||origin.moduleDefinitionDocumentId!==defIdentity.documentId||
+    origin.callerModuleDefinitionStatementId!==null||origin.callerModuleDefinitionDocumentId!=null||origin.callerModuleDefinitionIdentity!=null)return null;
+  const bodyProof=proveGraphModuleBodyOrigin(compiled,instance,pointId);
+  if(!bodyProof||bodyProof.document!==document||bodyProof.definition!==definition||!sameRuntimePath(bodyProof.path,selected.path))return null;
+  const rootOverride=compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get(key);
+  const runtimeOverride=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.get(key);
+  const dest=compiled.sourceElementsByStatementIndex.get(index);
+  if(rootOverride!==undefined)return null;
+  if(key==="source"){
+    if(dest?.type!=="materializedPoint"||!runtimeOverride||!("kind" in runtimeOverride)||runtimeOverride.kind!=="drawable"||
+      runtimeOverride.geometryType!=="point"||runtimeOverride.elementId!==pointId||(runtimeOverride.sourceText!==undefined&&runtimeOverride.sourceText!==sourceName)||
+      runtimeOverride.pointKey!==undefined||runtimeOverride.stagePath!==undefined)return null;
+  }else{
+    if(runtimeOverride!==undefined||dest?.type!=="line")return null;
+    const anchor=dest[key];
+    if(anchor.mode!=="reference"||anchor.pointId!==pointId||anchor.stagePath!==undefined)return null;
+  }
+  const edges=compiled.typedDependencyGraph?.directByEndpointId.get("element:"+owner.elementId);
+  if(!edges||!spend(edges.length))return null;
+  const stage=transformationStageKey(pointId,undefined,["final"]);
+  const fromConsumer=(edge:typeof edges[number])=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&
+    edge.from.kind==="element"&&edge.from.id===owner.elementId&&edge.from.statementIndex===index;
+  const stageEdges=edges.filter(edge=>edge.to.kind==="geometry-stage"&&edge.to.ownerId===pointId);
+  const instanceEdges=edges.filter(edge=>edge.to.kind==="module-occurrence"&&edge.to.id==="module-occurrence:"+selected.id);
+  const stageEdge=stageEdges[0],instanceEdge=instanceEdges[0];
+  return stageEdges.length===1&&stageEdge&&fromConsumer(stageEdge)&&stageEdge.to.kind==="geometry-stage"&&stageEdge.to.id===stage&&
+    stageEdge.to.occurrenceIndex===undefined&&stageEdge.to.stagePath.length===1&&stageEdge.to.stagePath[0]==="final"&&
+    instanceEdges.length===1&&instanceEdge&&fromConsumer(instanceEdge)&&instanceEdge.to.kind==="module-occurrence"&&instanceEdge.to.name===selected.id
+    ?{pointId,graphInstanceId:selected.id}:null;
+};
+
 const queryMaterializedOperand = (
-  compiled: CompiledDslDocument, caret: { line: number; character: number }, allowLinear: boolean
+  compiled: CompiledDslDocument, caret: { line: number; character: number }, allowLinear: boolean, graphOnly=false
 ): MaterializedOperandTarget | null => {
-  if (compiled.moduleRuntimeContext) return null;
-  const site = locateCaret(compiled, caret);
+  const graphAuthority=graphOnly?graphRootSourceAuthority(compiled):null;
+  if(graphOnly?(!graphAuthority||compiled.statements!==graphAuthority.artifact.parsed.statements||compiled.spans.sourceMap.source.length>maxInspectionBytes):!!compiled.moduleRuntimeContext)return null;
+  let memberRemaining=maxInspectionNodes;
+  const spendMember:InspectionWorkCharge=units=>(memberRemaining-=units)>=0;
+  const site = locateCaret(compiled, caret,graphOnly?spendMember:undefined);
   if (!site) return null;
   const { logical, map, offset, start, end } = site;
   const revision = map.sourceRevision;
@@ -2750,10 +2907,9 @@ const queryMaterializedOperand = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!namespace || !analysis || logical.range.sourceRevision !== revision ||
       logical.logicalText.length > 1_048_576 || end - start > maxInspectionNodes) return null;
-  const linearEnabled = allowLinear && map.source.length <= 1_048_576 &&
+  const linearEnabled = !graphOnly && allowLinear && map.source.length <= 1_048_576 &&
     compiled.statements.length <= maxInspectionNodes && !compiled.statements.some(statement => statement.kind === "import");
-  let memberRemaining=maxInspectionNodes;
-  const spendMember:InspectionWorkCharge=units=>(memberRemaining-=units)>=0;
+  if(graphOnly&&!spendMember(end-start))return null;
   const hits: Array<{ span: { from: number; to: number }; role: "construction" | "argument" | "reference";
     index: number; keySpan: DslSpan; valueSpan: DslSpan; sourceName: string; category: "point" | "line" | "path"; moduleSite?: ModuleGeometryReferenceSite }> = [];
   for (let index = start; index < end; index++) {
@@ -2768,6 +2924,7 @@ const queryMaterializedOperand = (
         : null;
     if (!category) continue;
     const begin = statement.keywordSpan.start;
+    if(graphOnly&&!spendMember(logical.logicalText.length+logical.segments.length+statement.attrs.length))return null;
     const parsed = parseDslCallStatement(logical.logicalText.slice(begin));
     const call = parsed.statement;
     if (!call || parsed.diagnostics.length || !call.constructionSpan || call.construction !== "from" ||
@@ -2781,26 +2938,13 @@ const queryMaterializedOperand = (
     const valueSpan = adjust(arg.valueSpan);
     const sourceName = arg.value;
     if (!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(sourceName)) {
-      // The aggregate query already owns the bounded import-free eligibility
-      // guard. Reuse it for the direct local public member lane only.
-      if(!linearEnabled||category!=="point"||statement.enclosing!==null)continue;
-      const id=compiled.statementMap?.statementIdByStatementIndex?.get(index);
-      const list=id&&analysis.rootGeometryReferencesByStatementId.get(id);
-      if(!list||list.length>maxInspectionNodes)continue;
-      if(!spendMember(list.length+logical.segments.length+sourceName.length+1))return null;
-      const sites=list.filter(value=>value.parameterKey==="source"&&!value.runtimeOnly);
-      const sourceSite=sites[0],target=sourceSite?.reference.target;
-      if(sites.length!==1||target?.kind!=="deferredModuleExport"||!sameSpan(target.referenceSpan,valueSpan)||
-        sourceSite!.reference.source!==sourceName||target.instanceSpan.start!==valueSpan.start||target.instanceSpan.end+1!==target.memberSpan.start||
-        target.memberSpan.end!==valueSpan.end||logical.logicalText.slice(target.instanceSpan.start,target.instanceSpan.end)!==target.instanceName||
-        logical.logicalText.slice(target.instanceSpan.end,target.memberSpan.start)!=="."||
-        logical.logicalText.slice(target.memberSpan.start,target.memberSpan.end)!==target.exportName)continue;
-      const physical=physicalSpanForLogicalRange(map,logical,target.memberSpan);
-      if(physical?.sourceRevision!==revision||physical.segments.length!==1)continue;
-      const span=physical.segments[0]!;
-      if(map.source.slice(span.from,span.to)===target.exportName)hits.push({span,role:"reference",index,keySpan,valueSpan,sourceName,category,moduleSite:sourceSite});
+      if((!linearEnabled&&!graphOnly)||category!=="point"||statement.enclosing!==null)continue;
+      const member=directModuleMemberSite(compiled,index,"source",sourceName,valueSpan,logical,map,revision,spendMember);
+      if(!spendMember(0))return null;
+      if(member)hits.push({span:member.span,role:"reference",index,keySpan,valueSpan,sourceName,category,moduleSite:member.site});
       continue;
     }
+    if(graphOnly)continue;
     for (const [role, logicalSpan, authoredText] of [
       ["construction", adjust(call.constructionSpan), "from"], ["argument", keySpan, "source"], ["reference", valueSpan, sourceName]
     ] as const) {
@@ -2813,7 +2957,7 @@ const queryMaterializedOperand = (
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
   if (!hit) return null;
   const { index, role, span: token, keySpan, valueSpan, sourceName, category } = hit;
-  const owner = proveOrdinaryDrawableOwner(compiled, index, category, revision,"from",hit.moduleSite?spendMember:undefined);
+  const owner = proveOrdinaryDrawableOwnerInContext(compiled,index,category,revision,"from",hit.moduleSite?spendMember:undefined,graphAuthority??undefined);
   if (!owner) return null;
   const sourceAttributes = owner.statement.attrs.filter(attr => attr.key === "source");
   const attr = sourceAttributes[0];
@@ -2827,6 +2971,11 @@ const queryMaterializedOperand = (
         physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
         physical.segments[0]!.from !== expectedValue.from || physical.segments[0]!.to !== expectedValue.to)) return null;
   if(hit.moduleSite){
+    if(graphAuthority){
+      const proof=proveDirectGraphModulePointOperand(compiled,graphAuthority,owner,hit.moduleSite,sourceName,valueSpan,index,"source",spendMember);
+      return proof?{elementId:owner.elementId,destinationStatementId:owner.statementId,statementIndex:index,
+        sourceRevision:revision,token,offset,role:"reference",modulePointId:proof.pointId,graphInstanceId:proof.graphInstanceId}:null;
+    }
     const modulePointId=proveDirectLocalModulePointOperand(compiled,owner,hit.moduleSite,sourceName,valueSpan,revision,spendMember);
     return modulePointId?{elementId:owner.elementId,destinationStatementId:owner.statementId,statementIndex:index,
       sourceRevision:revision,token,offset,role:"reference",modulePointId}:null;
@@ -2897,6 +3046,11 @@ export const queryDslMaterializedPointOperandEvaluationResult = (
 export const queryDslMaterializedGeometryOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): MaterializedOperandTarget | null => queryMaterializedOperand(compiled, caret, true);
+
+export const queryDslGraphMaterializedModulePointOperandEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>{
+  const result=queryMaterializedOperand(compiled,caret,false,true);
+  return result&&"modulePointId" in result&&result.graphInstanceId?result:null;
+};
 
 const directConstructionKinds = [
   ["point", "coordinate", "freePoint", "point"],
@@ -2975,7 +3129,7 @@ type SegmentDerivedPointPublication = {
 };
 
 type SegmentPointOperand = { endpoint: "start" | "end"; consumerForm?: never } & (
-  | { pointId: string; occurrence?: never; derived?: never }
+  | { pointId: string; occurrence?: never; derived?: never; graphInstanceId?: string }
   | { occurrence: GeometryValueOccurrence; pointId?: never; derived?: never }
   | { derived: SegmentDerivedPointPublication; occurrence?: never; pointId?: never }
 );
@@ -3411,6 +3565,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     endpoint: "start" | "end" | "center" | "from" | "line1" | "line2"; name: string; path: ReturnType<typeof ordinaryOperandPath>;
     derived: ReturnType<typeof segmentDerivedPointReference>;
     form: typeof ordinaryOperandConstructions[number];
+    moduleSite?:ModuleGeometryReferenceSite;
   }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
@@ -3436,7 +3591,10 @@ const queryDslOrdinaryConstructionOperandInContext = (
         if (!spendWork(attr.value.length)) return null;
         derived = segmentDerivedPointReference(attr.value);
       }
-      if ((!path && !derived) || (form.construction === "onLine" && path && (path.absolute || path.segments.length !== 1))) continue;
+      const member=graphOnly&&!path&&!derived&&form.construction==="segment"&&(endpoint==="start"||endpoint==="end")
+        ?directModuleMemberSite(compiled,index,endpoint==="start"?"startPoint":"endPoint",attr.value,valueSpan,logical,map,revision,spendWork):null;
+      if(!spendWork(0))return null;
+      if ((!path && !derived && !member) || (form.construction === "onLine" && path && (path.absolute || path.segments.length !== 1))) continue;
       // The forward projector walks the entire carrier even when only one
       // fragment intersects this operand.
       if (!spendWork(logical.segments.length + attr.value.length)) return null;
@@ -3447,7 +3605,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
       const recorded = [attr.physicalSpan, statement.payloadPhysicalSpans?.[endpoint]];
       if (recorded.some(physical => physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
           physical.segments[0]?.from !== span.from || physical.segments[0]?.to !== span.to)) continue;
-      hits.push({ index, span, valueSpan, endpoint, name: attr.value, path, derived, form });
+      hits.push({ index, span:member?.span??span, valueSpan, endpoint, name: attr.value, path, derived, form,moduleSite:member?.site });
     }
   }
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
@@ -3473,7 +3631,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     }
   }
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
-  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || !path || path.absolute || path.segments.length!==1 || authoredDerived)) return null;
+  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!path || path.absolute || path.segments.length!==1 || authoredDerived)))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
@@ -3492,6 +3650,12 @@ const queryDslOrdinaryConstructionOperandInContext = (
       reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+  if(graphAuthority&&hit.moduleSite&&(key==="startPoint"||key==="endPoint")&&(endpoint==="start"||endpoint==="end")){
+    if(site!==hit.moduleSite)return null;
+    const proof=proveDirectGraphModulePointOperand(compiled,graphAuthority,owner,site,name,valueSpan,index,key,spendWork);
+    return proof?{elementId:owner.elementId,pointId:proof.pointId,graphInstanceId:proof.graphInstanceId,endpoint,
+      statementIndex:index,sourceRevision:revision,token,offset}:null;
+  }
   if (graphOnly && (target?.kind!=="sourceGeometry" || target.identity?.documentId!==graphAuthority!.root.documentId ||
       target.identity.localIdentity!==target.statementId || reference.role!=="pointReference")) return null;
   if (target?.kind === "geometryValue" && (lineOperand || authoredDerived)) {
