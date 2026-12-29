@@ -11487,8 +11487,8 @@ it.each(["renamed","explicitSameName","alias","derived","namespace","example","g
   expect(queryDslMaterializedGeometryOperandEvaluationResult(fixture.compiled!.doc,{line:row,character:lines[row]!.indexOf(`.${member}`)+1})).toBeNull();
 });
 
-it.each([false,true])("#2213 S0 graph immutable coordinate declarations (drawable consumer=%s)",async consumer=>{
-  const lines=["nui 1",'import "./parts.nui" as lib',"const Saved:point=coordinate(x:3,y:4)",
+it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:false,ordered:true},{consumer:true,ordered:true}])("#2213 S0 graph immutable coordinate declarations (consumer=$consumer ordered=$ordered)",async({consumer,ordered})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),"const Saved:point=coordinate(x:3,y:4)",
     "const Twin:point=coordinate(x:3,y:4)","const Other:point=coordinate(x:12)","namespace N {","  const Saved:point=coordinate(x:8,y:9)","}",
     ...(consumer?["point Read=from(source:Saved)","point ShadowRead=from(source:N::Saved)","point Display=coordinate(x:3,y:4)"]:[])];
   const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
@@ -11518,6 +11518,12 @@ it.each([false,true])("#2213 S0 graph immutable coordinate declarations (drawabl
     if(statement.kind!=="typedDeclaration"||!statement.nameSpan)throw Error("missing typed declaration source name");
     expect(owner.construction?.span).toEqual(statement.payloadSpans.initializer);
     expect(owner.initializer).toBeNull();
+    expect(owner.construction?.kind).toBe("coordinate");
+    expect(owner.declaredValueType?.kind).toBe("point");
+    expect(doc.moduleSemanticAnalysis).toBe(semantic);
+    expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+    expect(Number.isSafeInteger(matches[0]!.executionPosition)).toBe(true);
+    expect(matches[0]!.executionPosition).toBeGreaterThanOrEqual(0);
     const char=lines[row]!.indexOf(name),from=offset+char;
     expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,statement.nameSpan)?.segments).toEqual([{from,to:from+name.length}]);
     expect(statement.namePhysicalSpan?.segments).toEqual([{from,to:from+name.length}]);
@@ -11552,6 +11558,7 @@ describe("#2213 S0 graph immutable computed occurrences",()=>{
   it.each([
     {name:"between from drawable endpoints",lines:["point A=coordinate(x:0,y:0)","point B=coordinate(x:100,y:40)","const Saved:point=between(start:A,end:B,ratio:0.25)","point Read=from(source:Saved)"],
       expected:[{name:"Saved",construction:"between",kind:"point",value:{kind:"point",x:25,y:10}}]},
+    {name:"between with actual saved instance",lines:["instance Part=lib::Mark()","point A=coordinate(x:0,y:0)","point B=coordinate(x:100,y:40)","const Saved:point=between(start:A,end:B,ratio:0.25)","point Read=from(source:Saved)"],expected:[{name:"Saved",construction:"between",kind:"point",value:{kind:"point",x:25,y:10}}]},
     {name:"value-if",lines:["const flag:boolean=true","const chosen:point=if (flag) { coordinate(x:1,y:2) } else { coordinate(x:7,y:8) }","point Use=from(source:chosen)","point Later=coordinate(x:30,y:40)"],
       expected:[{name:"chosen",construction:"if",kind:"point",value:{kind:"point",x:1,y:2}}]},
     {name:"value-match short circuit",lines:["const side:choice(left,right)=@right","const chosen:point=match side { @left => coordinate(x:1/0,y:9) @right => coordinate(x:3,y:4) }","point Use=from(source:chosen)"],
@@ -11581,12 +11588,22 @@ describe("#2213 S0 graph immutable computed occurrences",()=>{
         if(statement.kind!=="typedDeclaration")throw Error("missing actual typed construction");
         expect(owner.construction?.span).toEqual(statement.payloadSpans.initializer);
         expect(owner.initializer).toBeNull();
+        expect(owner.construction?.kind).toBe("between");
+        expect(owner.declaredValueType?.kind).toBe("point");
+        expect(doc.moduleSemanticAnalysis).toBe(semantic);
+        expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+        const namespace=doc.sourceLexicalNamespace!,scope=namespace.scopeIndex.scopeOfStatement.get(i)!;
+        expect(scope).toBe(namespace.scopeIndex.rootScopeId);
+        const declaration=namespace.declarationsByScopeAndName.get(scope)?.get(entry.name);
+        expect(declaration).toHaveLength(1);expect(declaration?.[0]?.statement).toBe(statement);
       }
       const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence);
       const entries=program.filter(item=>item.sourceStatementId===sid);
       expect(entries).toEqual([expect.objectContaining({sourceStatementId:sid,sourceStatementIndex:i,occurrence,declaredInterfaceType:entry.kind,
         construction:expect.objectContaining({kind:entry.construction})})]);
       expect(doc.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entries[0]!.executionPosition);
+      expect(Number.isSafeInteger(entries[0]!.executionPosition)).toBe(true);
+      expect(entries[0]!.executionPosition).toBeGreaterThanOrEqual(0);
       expect(map.elementIdByStatementIndex.has(i)).toBe(false);
       const row=lines.findIndex(line=>line.startsWith("const "+entry.name+":")),char=lines[row]!.indexOf(entry.name);
       expect(queryDslLocalImmutablePointEvaluationResult(doc,{line:row,character:char})).toBeNull();
