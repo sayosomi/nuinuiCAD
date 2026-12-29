@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
-import { moduleRecordCollectionBinderFieldIdForPath } from "@nuinuicad/nui-language";
+import { moduleRecordCollectionBinderFieldIdForPath, recordFieldCollectionValueIdFor, recordValueCollectionIdFor } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import {
   createRustStdioParityClient,
   fixtureFromSource,
@@ -1560,6 +1561,157 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
         if(row.extra)expect(payload.computedGeometry,row.name).toContainEqual(expect.objectContaining({kind:"point",name:row.extra,x:7,y:8}));
       }
     }
+  });
+
+  type GuardProjectionExpectation = {
+    sourceValueId: string;
+    fieldPath: readonly {recordStatementId:string;fieldIndex:number}[];
+  };
+
+  const checkGuardProjectionWire = (
+    fixture: ReturnType<typeof fixtureFromSource>,
+    expected: readonly GuardProjectionExpectation[]
+  ) => {
+    const wire=buildRustEvaluationInput(fixture.elements,optionsFor(fixture));
+    const expectedIds=expected.map(({sourceValueId,fieldPath})=>
+      recordFieldCollectionValueIdFor(sourceValueId,fieldPath.at(-1)!,fieldPath));
+    // The actual native program must contain exactly one producer of each
+    // canonical guarded field, not merely a valid-looking consumer ID.
+    const projections=wire.bindingVersions?.collectionValues?.filter(value=>value.kind==="recordField")??[];
+    expect(projections.map(value=>value.valueId).sort()).toEqual([...expectedIds].sort());
+    for(const [index,entry] of expected.entries()){
+      const leaf=entry.fieldPath.at(-1)!;
+      expect(projections.filter(value=>value.valueId===expectedIds[index])).toEqual([
+        expect.objectContaining({kind:"recordField",sourceValueId:entry.sourceValueId,
+          field:{...leaf,type:{kind:"optional",valueType:{kind:"number"}},
+            ...(entry.fieldPath.length>1?{fieldPath:entry.fieldPath}:{})}})
+      ]);
+    }
+    // Inspect serialized typed operands, not source spelling or runtime values.
+    const targetIds=new Set<string>();
+    const visit=(value:unknown):void=>{
+      if(!value||typeof value!=="object")return;
+      const node=value as Record<string,unknown>;
+      if(node.kind==="optionalMember" && node.target && typeof node.target==="object"){
+        const target=node.target as Record<string,unknown>;
+        if(target.kind==="recordField"&&typeof target.collectionValueId==="string")targetIds.add(target.collectionValueId);
+      }
+      for(const child of Object.values(node))visit(child);
+    };
+    visit(wire);
+    expect([...targetIds].sort()).toEqual([...expectedIds].sort());
+    return wire;
+  };
+
+  const guardLeaves = (fixture:ReturnType<typeof fixtureFromSource>,single:boolean) => {
+    const analysis=fixture.compiled!.doc.sourceLexicalNamespace!.recordSemanticAnalysis!;
+    const leaf=[...analysis.definitionsByStatementId.values()].find(row=>row.name==="Leaf")!.fields[0]!.identity;
+    const outer=[...analysis.definitionsByStatementId.values()].find(row=>row.name==="Box")?.fields[0]?.identity;
+    return {analysis,fieldPath:single?[leaf]:[outer!,leaf]};
+  };
+
+  const guardConsumer=(mode:"module"|"carry",expr:string)=>mode==="module"
+    ? ["instance I=M(N:"+expr+")"]
+    : ["const Seed:point=coordinate(x:1,y:2)","for i in range(min:0,max:0,step:1) carry prev:point=Seed {",
+        "next prev=coordinate(x:"+expr+",y:8)","}","point Out=from(source:prev)"];
+  const guardModule=["module M(N:number){","point Inner=coordinate(x:N,y:8)","}"];
+  const guardMatrix=[false,true].flatMap(single=>[false,true].flatMap(present=>[false,true].flatMap(alias=>
+    (["module","carry"] as const).flatMap(mode=>[false,true].map(witness=>({single,present,alias,mode,witness}))))));
+
+  it.each(guardMatrix)("#3426 guarded supplied parameter/carry next $mode single=$single present=$present alias=$alias ordinary=$witness",async(row)=>{
+    const type=row.single?"Leaf?":"Box";
+    const value=row.single
+      ? row.present?"Leaf(v:7)":"none"
+      : "Box(next:"+(row.present?"Leaf(v:7)":"none")+")";
+    const expr=(row.alias?"A":"O")+(row.single?"?.v":".next?.v")+"??99";
+    const fixture=fixtureFromSource(["nui 1","record Leaf(v:number)",...(row.single?[]:["record Box(next:Leaf?)"]),
+      "const O:"+type+"="+value,"const A:"+type+"=O",...guardModule,
+      ...(row.witness?["const Read:number="+expr,"point Witness=coordinate(x:Read,y:0)"]:[]),
+      ...guardConsumer(row.mode,expr)].join("\n"),true,true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const {analysis,fieldPath}=guardLeaves(fixture,row.single);
+    const owner=[...analysis.valuesByStatementId.values()].find(v=>v.name===(row.alias?"A":"O"))!;
+    const wire=checkGuardProjectionWire(fixture,[{sourceValueId:recordValueCollectionIdFor([],owner.statementId),fieldPath}]);
+    const options=optionsFor(fixture),ts=evaluateElementsReferencePayload(fixture.elements,options),native=await rustStdio!.evaluateInput(wire);
+    const expected=row.present?7:99;
+    for(const payload of [ts,native]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.filter(g=>g.name===(row.mode==="module"?"Inner":"Out"))).toEqual([
+        expect.objectContaining({kind:"point",x:expected,y:8})
+      ]);
+      if(row.witness)expect(payload.computedGeometry.filter(g=>g.name==="Witness")).toEqual([
+        expect.objectContaining({kind:"point",x:expected,y:0})
+      ]);
+    }
+    // The already documented TS-internal geometry carry occurrence is not
+    // an authored output. In the module lane the full payload agrees.
+    if(row.mode==="module")expect(normalizePersistentParityPayload(native)).toEqual(normalizePersistentParityPayload(ts));
+    else{
+      const carries=[...fixture.compiled!.doc.bindingVersions!.immutableForGroups!.values()].flatMap(plan=>plan.geometryCarries??[]);
+      expect(carries).toHaveLength(1);
+      const internalId=`geometry-carry:${carries[0]!.bindingId}`;
+      const nextId=`geometry-carry-next:${encodeURIComponent(carries[0]!.bindingId)}:root`;
+      expect(ts.computedGeometry.filter(g=>g.elementId===internalId)).toEqual([expect.objectContaining({kind:"point",x:expected,y:8})]);
+      expect(native.computedGeometry.some(g=>g.elementId===internalId)).toBe(false);
+      expect(ts.computedGeometryValues?.filter(g=>g.occurrence.sourceStatementId===nextId)).toEqual([
+        expect.objectContaining({value:{kind:"point",x:expected,y:8}})
+      ]);
+      expect(native.computedGeometryValues?.some(g=>g.occurrence.sourceStatementId===nextId)).toBe(false);
+      expect(normalizePersistentParityPayload(native)).toEqual(normalizePersistentParityPayload({...ts,
+        computedGeometry:ts.computedGeometry.filter(g=>g.elementId!==internalId),
+        computedGeometryValues:ts.computedGeometryValues?.filter(g=>g.occurrence.sourceStatementId!==nextId)}));
+    }
+  });
+
+  it.each((["module","carry"] as const).flatMap(mode=>(["namespace","example"] as const).map(scope=>({mode,scope}))))
+  ("#3426 $scope $mode uses the actual distinct source owner without a witness read",async({mode,scope})=>{
+    const local=(v:number)=>["const O:Box=Box(next:Leaf(v:"+v+"))",...guardConsumer(mode,"O.next?.v??99")];
+    const lines=scope==="namespace"?["namespace Left {",...local(7),"}","namespace Right {",...local(17),"}"]:
+      ["example {",...local(7),"}"];
+    const fixture=fixtureFromSource(["nui 1","record Leaf(v:number)","record Box(next:Leaf?)",...guardModule,...lines].join("\n"),true,true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const {analysis,fieldPath}=guardLeaves(fixture,false);
+    const owners=[...analysis.valuesByStatementId.values()].filter(value=>value.name==="O");
+    expect(owners).toHaveLength(scope==="namespace"?2:1);
+    const wire=checkGuardProjectionWire(fixture,owners.map(owner=>({fieldPath,sourceValueId:recordValueCollectionIdFor([],owner.statementId)})));
+    const options=optionsFor(fixture);
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rustStdio!.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.filter(g=>g.name===(mode==="module"?"Inner":"Out")).map(g=>g.kind==="point"?[g.x,g.y]:null))
+        .toEqual(scope==="namespace"?[[7,8],[17,8]]:[[7,8]]);
+    }
+  });
+
+  it("#3426 nested supplied scalar arguments retain the caller occurrence and deduplicate each projection",async()=>{
+    const fixture=fixtureFromSource(["nui 1","record Leaf(v:number)","record Box(next:Leaf?)",...guardModule,
+      "module Outer(V:number){","const O:Box=Box(next:Leaf(v:V))",
+      "instance First=M(N:O.next?.v??99)","instance Again=M(N:O.next?.v??99)","}",
+      "instance A=Outer(V:7)","instance B=Outer(V:17)"].join("\n"),true,true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const doc=fixture.compiled!.doc,{analysis,fieldPath}=guardLeaves(fixture,false);
+    const owner=[...analysis.valuesByStatementId.values()].find(value=>value.name==="O")!;
+    const callers=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!.instances.filter(instance=>
+      instance.callerModuleDefinitionStatementId===null&&(instance.name==="A"||instance.name==="B"));
+    expect(callers).toHaveLength(2);
+    const wire=checkGuardProjectionWire(fixture,callers.map(caller=>({fieldPath,sourceValueId:recordValueCollectionIdFor([caller.statementId],owner.statementId)})));
+    const options=optionsFor(fixture),ts=evaluateElementsReferencePayload(fixture.elements,options),native=await rustStdio!.evaluateInput(wire);
+    for(const payload of [ts,native]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.filter(g=>g.name==="Inner").map(g=>g.kind==="point"?[g.x,g.y]:null))
+        .toEqual([[7,8],[7,8],[17,8],[17,8]]);
+    }
+    expect(normalizePersistentParityPayload(native)).toEqual(normalizePersistentParityPayload(ts));
+  });
+
+  it.each((["module","carry"] as const).flatMap(mode=>[
+    {mode,expr:"O.next?.missing??99",codes:["module-record-field-unknown"]},
+    {mode,expr:"O?.next?.v??99",codes:["module-optional-member-non-optional-receiver","module-scalar-type-mismatch"]},
+    {mode,expr:"O.next.v??99",codes:["module-record-field-unknown"]}
+  ]))("#3426 preserves the $mode negative $expr",({mode,expr,codes})=>{
+    const current=compileFreshCanonicalText(["nui 1","record Leaf(v:number)","record Box(next:Leaf?)",
+      "const O:Box=Box(next:Leaf(v:7))",...guardModule,...guardConsumer(mode,expr)].join("\n"),true,true).currentCompiled;
+    expect(current.document).toBeNull();
+    expect(current.diagnostics.map(d=>d.code)).toEqual(codes);
   });
 
 });
