@@ -83,43 +83,92 @@ function meets(e: Edge, f: Edge, sampled = true): boolean {
   return split(s).some((part) => meets(part, other, false));
 }
 
-// When the legs share a tangent, distances near the tip can be arbitrarily
-// small even without a crossing. Compare height / run² in tangent coordinates
-// instead. With the tip as origin, P(t) = 3t(1-t)²p + 3t²(1-t)q + t³r.
-// For a tangent control p, height/t² is linear and run/t is quadratic.
-// Their Bernstein bounds on [0,h] certify separation even at a pointed tip.
-function separateTangents(left: Edge, right: Edge) {
-  const tip = left.b;
-  const l = left.span.control,
-    r = right.span.control;
-  if (!l || !r) return false;
-  const x = (p: XY) => (p[0] - tip[0]) * (l[1][0] - tip[0]) + (p[1] - tip[1]) * (l[1][1] - tip[1]);
-  const y = (p: XY) => turn(tip, l[1], p);
-  function bounds(p: XY, q: XY, end: XY, h: number) {
-    const a = 3 * x(p),
-      b = 1.5 * x(q),
-      c = x(end),
-      u = 1 - h;
-    const lastRun = u * u * a + 2 * u * h * b + h * h * c;
-    const run = [a, u * a + h * b, lastRun];
-    if (Math.min(...run) <= 0) return;
-    // For almost parallel tangents keep the remaining term 3y(p)(1-t)²/t.
-    // It is monotone, bounded at h and unbounded on just one side at zero.
-    const initial = 3 * y(p),
-      offset = (initial * u * u) / h;
-    const lastHeight = offset + 3 * u * y(q) + h * y(end);
-    const values = [offset + 3 * y(q), lastHeight].flatMap((height) => run.map((d) => height / (d * d)));
-    return {
-      min: initial < 0 ? -Infinity : Math.min(...values),
-      max: initial > 0 ? Infinity : Math.max(...values),
-      end: lastHeight / (lastRun * lastRun),
-    };
+// At a common tangent, even valid legs become arbitrarily close to one
+// another. Express each as a graph y(x) along a monotone coordinate from
+// the join. If the first derivative ranges overlap, compare curvature and
+// higher derivatives before resorting to chord subdivision.
+function graph(edge: Edge, reverse: boolean, axis: number, sign: number) {
+  const { control, arc } = edge.span;
+  const [tip, end] = reverse ? [edge.b, edge.span.start] : [edge.a, edge.span.end];
+  // Derivatives of each coordinate in increasing powers of t. For an arc
+  // t = tan(angle/2), with common denominator (1+t²)².
+  const h = arc ? Math.tan((Math.abs(arc.sweepDeg) * Math.PI * edge.h) / 360) : edge.h;
+  function velocity(i: number) {
+    if (arc) {
+      const radius = tip[i] - arc.center[i];
+      const tangent =
+        (tip[1 - i] - arc.center[1 - i]) * (i === 0 ? -1 : 1) * Math.sign(arc.sweepDeg) * (reverse ? -1 : 1);
+      return [2 * tangent, -4 * radius, -2 * tangent];
+    }
+    if (!control) return [end[i] - tip[i]];
+    const p = control[reverse ? 1 : 0][i],
+      q = control[reverse ? 0 : 1][i];
+    const u = p - tip[i],
+      v = q - p,
+      w = end[i] - q;
+    return [3 * u, 6 * (v - u), 3 * (w - 2 * v + u)];
   }
-  const a = bounds(l[1], l[0], left.span.start, left.h);
-  const b = bounds(r[0], r[1], right.span.end, right.h);
-  if (!a || !b) return false;
-  // The first height bound may be attained only at t=0 (cubic departure).
-  return (a.max <= b.min && a.end < b.end) || (b.max <= a.min && b.end < a.end);
+  const dx = velocity(axis).map((x) => sign * x);
+  const speed = dx[0];
+  if (!(speed > 0)) return;
+  const w = dx.map((c) => c / speed);
+  let n = velocity(1 - axis).map((c) => c / speed);
+  const variation = (p: number[]) => p.reduce((sum, c, i) => (i === 0 ? 0 : sum + Math.abs(c) * h ** i), 0);
+  const width = variation(w);
+  if (!(width < 1)) return; // x must advance throughout this interval.
+  let k = 1;
+  return {
+    range() {
+      const d = variation(n);
+      const values = [n[0] - d, n[0] + d].flatMap((a) => [a / (1 - width) ** k, a / (1 + width) ** k]);
+      return { start: n[0], min: Math.min(...values), max: Math.max(...values) };
+    },
+    next() {
+      // d/dx of n/w^k has numerator (n'w - k n w') / speed,
+      // multiplied by (1+t²)² for arcs, and denominator w^(k+2).
+      const result = Array(n.length + w.length + (arc ? 4 : 0)).fill(0) as number[];
+      n.forEach((a, i) =>
+        w.forEach((b, j) => {
+          if (i + j === 0) return;
+          const value = ((i - k * j) * a * b) / speed,
+            degree = i + j - 1;
+          result[degree] += value;
+          if (arc) {
+            result[degree + 2] += 2 * value;
+            result[degree + 4] += value;
+          }
+        })
+      );
+      n = result;
+      k += 2;
+    },
+  };
+}
+
+function separateTangents(left: Edge, right: Edge) {
+  const { a, b } = left;
+  const axis = Math.abs(a[0] - b[0]) > Math.abs(a[1] - b[1]) ? 0 : 1;
+  const sign = Math.sign(a[axis] - b[axis]);
+  const l = graph(left, true, axis, sign),
+    r = graph(right, false, axis, sign);
+  if (!l || !r) return false;
+  let direction = 0;
+  // Integrating a strict derivative difference preserves its sign when
+  // all lower differences at the join are zero or have that same sign.
+  // Two distinct cubics have order of contact at most nine.
+  for (let order = 1; order <= 9; order++) {
+    const u = l.range(),
+      v = r.range();
+    // Reflection and a 90° direction can leave a few ulps instead of zero.
+    const roundoff = 32 * Number.EPSILON * Math.max(1, Math.abs(u.start), Math.abs(v.start));
+    const atTip = Math.abs(u.start - v.start) <= roundoff ? 0 : Math.sign(u.start - v.start);
+    if (direction && atTip && direction !== atTip) return false;
+    direction ||= atTip;
+    if (u.min - v.max > roundoff || v.min - u.max > roundoff) return true;
+    l.next();
+    r.next();
+  }
+  return false;
 }
 
 // At a shared endpoint only the endpoint itself is exempt. The interpolation

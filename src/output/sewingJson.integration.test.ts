@@ -975,12 +975,14 @@ line Waist=join(paths:[A,B,C,D],closed:true)`)
   await expect(plan(loop)).rejects.toThrow(/Fold.*自己交差/);
 });
 
+const pointed = (a: number, d: number) => bezierWaist
+  .replace("startAngle:-85,startLength:9,endAngle:-70,endLength:9",
+    `startAngle:-90,startLength:9,endAngle:0,endLength:${a}`)
+  .replace("startAngle:70,startLength:9,endAngle:85,endLength:9",
+    `startAngle:0,startLength:${d},endAngle:90,endLength:9`);
+
 it("allows tangents shared only at a tip, up to cubic order of separation", async () => {
-  const shape = (length: number) => bezierWaist
-    .replace("startAngle:-85,startLength:9,endAngle:-70,endLength:9",
-      `startAngle:-90,startLength:9,endAngle:0,endLength:${length}`)
-    .replace("startAngle:70,startLength:9,endAngle:85,endLength:9",
-      `startAngle:0,startLength:${length},endAngle:90,endLength:9`);
+  const shape = (length: number) => pointed(length, length);
   // From the tip both y coordinates decrease identically. Relative x is
   // ±t²(3(6-length)(1-t) + 6t). Only length > 6 gives a second root.
   for (const length of [3, 4, 5, 6]) expect(Object.keys((await plan(shape(length))).darts)).toHaveLength(2);
@@ -990,4 +992,33 @@ it("allows tangents shared only at a tip, up to cubic order of separation", asyn
     .replaceAll("x: -29,", "x: 0,").replace("x: -23,", "x: 6,").replace("x: -35,", "x: -6,");
   expect(Object.keys((await plan(shifted)).darts)).toHaveLength(2);
   for (const length of [6.0005, 7]) await expect(plan(shape(length))).rejects.toThrow(/Fold.*自己交差/);
+});
+
+it("allows unequal handles with a common tangent and curvature at the tip", async () => {
+  // With a+d=12 the y values match for all t and x differs by 12t³.
+  expect(Object.keys((await plan(pointed(5.999, 6.001))).darts)).toHaveLength(2);
+  const unequal = (d: number) => pointed(5, d).replace("diamond:", "toleranceMm:2,diamond:");
+  expect(Object.keys((await plan(unequal(7))).darts)).toHaveLength(2);
+  for (const d of [7.001, 8]) await expect(plan(unequal(d))).rejects.toThrow(/Fold.*自己交差/);
+});
+
+it("accepts a line tangent to a cubic only at the tip", async () => {
+  // D has x=-29. A stays strictly to its right for t>0.
+  const source = pointed(3, 5)
+    .replace("x: -29, y: -32", "x: -18.2432, y: -32")
+    .replace("x: -35, y: 5", "x: -29, y: 3.72")
+    .replace(/^curve [BCD] .*$/gm, line => line.replace("curve", "line")
+      .replace("bezier", "segment").replace(/,startAngle:.*/, ")"));
+  expect(Object.keys((await plan(source)).darts)).toHaveLength(2);
+  // A second intersection with x=-29 is now at t=0.0015/6.0015.
+  await expect(plan(source.replace("endLength:3)", "endLength:6.0005)"))).rejects.toThrow(/Fold.*自己交差/);
+});
+
+it("accepts an arc and a cubic departing to opposite sides of the tip tangent", async () => {
+  const source = pointed(5, 5).replace(/^curve A .*$/m, "arc A = arc(center:(34.75,32),radius:63.75,start:180,end:205.05761541830302)")
+    .replace("diamond:", "toleranceMm:2,diamond:");
+  expect(Object.keys((await plan(source)).darts)).toHaveLength(2);
+  // D(1-t) starts at x+5.718t² to leading order, just beyond the arc
+  // (27² / 127.5 ≈ 5.71765). It crosses back before t=1/2048.
+  await expect(plan(source.replace("startLength:5,", "startLength:7.906,"))).rejects.toThrow(/Fold.*自己交差/);
 });
