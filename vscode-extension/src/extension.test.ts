@@ -10895,6 +10895,31 @@ describe("VS Code production document lifecycle", () => {
         expect(graph.graph.revision).toBeGreaterThan(changed.graph.revision);
         return graph;
       });
+      // A restored graph publication stages the input, but the same document
+      // version can still have the obsolete dependency's evaluation in flight.
+      // Observe the real native request, response, and current runtime receipt
+      // for the restored graph before starting the next interaction.
+      await vi.waitFor(() => {
+        const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+          message.canvasGraphIdentity?.documentVersion === doc.version &&
+          message.canvasGraphIdentity.hostDocumentUri === doc.uri.toString() &&
+          message.canvasGraphIdentity.graphRevision === restored.graph.revision &&
+          message.canvasGraphIdentity.sourceRevision === restored.graph.rootSource.sourceRevision);
+        if (request?.type !== "rustEvaluationRequest") throw Error("missing restored native graph request");
+        expect(replies).toContainEqual(expect.objectContaining({
+          type: "rustEvaluationResponse", id: request.id
+        }));
+        expect(requests).toContainEqual(expect.objectContaining({
+          type: "runtimeDiagnosticsPublication", documentVersion: doc.version,
+          graphIdentity: expect.objectContaining({ graphRevision: restored.graph.revision,
+            sourceRevision: restored.graph.rootSource.sourceRevision }),
+          rustRequestId: request.id,
+          runtimeGeometry: expect.objectContaining({
+            errors: expect.arrayContaining([expect.objectContaining({ elementName: "Probe" })])
+          })
+        }));
+        expect(pending.size).toBe(0);
+      }, { timeout: 10_000 });
       const accepted = await start("new valid authorization after dependency restoration", restored.graph.revision);
       await confirm();
       await vi.waitFor(() => expect(doc.getText()).toBe(repaired));

@@ -34,6 +34,18 @@ export const reviewedGroupDepthGuards: readonly ReviewedGuard[] = [
     rationale: "Root ordinary child-for under the ordered parent carry is admitted only when that parent has no enclosing container. #2965/#2969 must recheck generated occurrence and control proofs."
   },
   {
+    path: "packages/nui-language/src/dsl/dslDocument.ts",
+    expression: "parent.parentGroupId",
+    classification: "bounded-operation-proof",
+    rationale: "#3395 S1: nestedLiteralRecordIteration proves a direct required literal Record leaf under one actual root range or static Record parent. A deeper ancestor or inner carry needs its own execution-frame proof; this is not a general language depth limit."
+  },
+  {
+    path: "src/geometry/evaluate.ts",
+    expression: "parent.parentGroupId",
+    classification: "bounded-operation-proof",
+    rationale: "#3395 S1: cardinalityFrameParents derives the direct root Record parent's required frame from the canonical nested child relationship. This matches the bounded compiler admission, not a general geometry or Group hierarchy limit."
+  },
+  {
     path: "packages/nui-language/src/scalars/typedDependencyGraph.ts",
     expression: "parent.parentGroupId",
     classification: "implementation-limit",

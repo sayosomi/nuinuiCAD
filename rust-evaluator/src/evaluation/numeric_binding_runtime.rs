@@ -339,7 +339,21 @@ fn owns_record_iteration_field(
                 .for_group_owners_by_element_id
                 .contains_key(parent_id)
             {
-                return false;
+                // A required nested generic projection was admitted only as
+                // a direct leaf of this root ordered owner. Its field is
+                // available to descendants of the leaf, not its parent.
+                if !owns_field
+                    || !versions
+                        .generic_record_projections
+                        .contains_key(field.owner_id)
+                    || elements_by_id
+                        .get(field.owner_id)
+                        .and_then(|child| child.get("parentGroupId"))
+                        .and_then(Value::as_str)
+                        != Some(parent_id)
+                {
+                    return false;
+                }
             }
             owns_field |= parent_id == field.owner_id;
             consumer = owner;
@@ -352,7 +366,10 @@ fn owns_record_iteration_field(
             Some("forGroup")
                 if versions
                     .for_group_owners_by_element_id
-                    .contains_key(parent_id) => {}
+                    .contains_key(parent_id)
+                    || versions.generic_record_projections.contains_key(parent_id)
+                        && owner.get("parentGroupId").and_then(Value::as_str)
+                            == Some(field.owner_id) => {}
             Some("group" | "conditionalGroup") => {}
             // This descriptor was validated for a root loop, not a Module.
             _ => return false,
@@ -597,7 +614,10 @@ fn has_unowned_nested_ordered_loop(
 ) -> bool {
     let owners = &versions.for_group_owners_by_element_id;
     elements_by_id.iter().any(|(&id, element)| {
-        if element_type(element) != Some("forGroup") || owners.contains_key(id) {
+        if element_type(element) != Some("forGroup")
+            || owners.contains_key(id)
+            || versions.generic_record_projections.contains_key(id)
+        {
             return false;
         }
         let mut visited = HashSet::from([id]);
