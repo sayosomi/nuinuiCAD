@@ -2,6 +2,7 @@ import {
   emitDocumentChange,
   messageHandlerFor,
   mocks,
+  registerReleasingTestCleanup,
   trackMock,
   type TestDocument,
   type TestPanel
@@ -20,7 +21,7 @@ import * as vscode from "vscode";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFailed, onTestFinished, TestRunner, vi } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, createModuleRuntimeContext, sourceOwnerForRuntimeElementId, lexicalReferencePathToDeclaration, formatDslReferencePath, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, sourceIdentityOf, type DependencySavedSourceSnapshot } from "@nuinuicad/nui-language/workspace";
@@ -5044,6 +5045,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "before-start-proof", "during-apply", "canceled", "canceled-during-apply", "source-changed",
     "dependency-changed", "replaced", "foreign-envelope", "forged"
   ] as const)("#2749 orders the matching registered Pick request (%s)", async mode => {
+    // Reserve the previous default 1s wait budget for remaining assertions
+    // and teardown, inside the unchanged enclosing test timeout.
+    const test = TestRunner.getCurrentTest();
+    if (!test || !Number.isFinite(test.timeout)) throw Error("Missing registered test deadline");
+    const entryDeadline = performance.now() + Math.max(0, test.timeout - 1_000);
     const source = [
       "nui 1", 'import "./lib.nui" as lib', "module Face() {",
       "  point Pub = coordinate(x:55,y:11)",
@@ -5086,16 +5092,63 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       let retired=waitForPickRetirement(idle);
       const exactConfirm = confirmation(started);
       const startProof = block(), focusProof = block();
-      let startEntered = false, focusEntered = false;
+      // A registered command's async native proof can outlive emit().
+      // Observe the real entry callbacks within one finite budget derived
+      // from the unchanged enclosing test deadline.
+      const entryEvent = () => {
+        let enter!: () => void;
+        let stop!: (error: Error) => void;
+        const pending = new Promise<void>((resolve, reject) => { enter = resolve; stop = reject; });
+        void pending.catch(() => undefined);
+        return { pending, enter, stop };
+      };
+      const startEntered = entryEvent(), admissionEntered = entryEvent(), focusEntered = entryEvent();
+      const awaitEntry = async (entry: ReturnType<typeof entryEvent>, stage: string) => {
+        const failure = (reason: string) => Error(`Pick request ${started.requestId} ${reason} before ${stage}; ${JSON.stringify({
+          canceled: canceled(started.requestId), version: doc.version, listeners: pickListenerCount(),
+          errors: mocks.showErrorMessage.mock.calls
+        })}`);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            entry.pending,
+            retired.then(() => { throw failure("retired"); }),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(failure("entry deadline expired")), Math.max(0, entryDeadline - performance.now()));
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const originalReveal = panel.reveal.getMockImplementation() as ((...args: unknown[]) => unknown) | undefined;
+      const observeReveal = function(this: unknown, ...args: unknown[]) {
+        const result = originalReveal?.apply(this, args);
+        if (args[0] === vscode.ViewColumn.Beside && args[1] === false) admissionEntered.enter();
+        return result;
+      };
+      panel.reveal.mockImplementation(observeReveal);
       const lookup = host.languageSemanticSnapshotFor.bind(host);
       const holdLookup = trackMock(vi.spyOn(host, "languageSemanticSnapshotFor")).mockImplementationOnce(async current => {
-        startEntered = true;
+        startEntered.enter();
         await startProof.pending;
         return lookup(current);
       });
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        const error = Error(`Pick request ${started.requestId} fixture ended before entry settled`);
+        for (const entry of [startEntered, admissionEntered, focusEntered]) entry.stop(error);
+        startProof.release();
+        focusProof.release();
+        if (panel.reveal.getMockImplementation() === observeReveal) panel.reveal.mockImplementation(originalReveal!);
+        holdLookup.mockRestore();
+      };
+      const releaseCleanup = registerReleasingTestCleanup(cleanup);
       try {
         await emit(started);
-        await vi.waitFor(() => expect(startEntered).toBe(true));
+        await awaitEntry(startEntered, "Start semantic lookup");
         expect(admitted()).toBe(false);
         if (mode === "forged") {
           await emit({ ...exactConfirm, references: [{ base: "Demo::Hidden", authoredMember: { receiver: "Demo", name: "Hidden" } }] });
@@ -5107,14 +5160,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         }
         if (mode === "during-apply" || mode === "source-changed" || mode === "canceled-during-apply") {
           startProof.release();
-          await vi.waitFor(() => expect(admitted()).toBe(true));
+          await awaitEntry(admissionEntered, "Canvas admission");
+          expect(admitted()).toBe(true);
           mocks.showTextDocument.mockImplementationOnce(async () => {
-            focusEntered = true;
+            focusEntered.enter();
             await focusProof.pending;
             return editor;
           });
           await emit(exactConfirm);
-          await vi.waitFor(() => expect(focusEntered).toBe(true));
+          await awaitEntry(focusEntered, "Source focus before apply");
+          expect(pickListenerCount()).toBe(idle + 1);
+          expect(canceled(started.requestId)).toBe(false);
+          expect(mocks.showTextDocument.mock.calls.at(-1)?.[0]).toBe(doc);
+          expect(patches).toEqual([]);
           if (mode === "canceled-during-apply") {
             const before = mocks.showTextDocument.mock.calls.length;
             await emit({ ...started, status: "canceled" });
@@ -5192,9 +5250,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await emit(exactConfirm);
         expect(patches).toEqual(expectedPatch);
       } finally {
-        startProof.release();
-        focusProof.release();
-        holdLookup.mockRestore();
+        releaseCleanup();
+        cleanup();
       }
     }, undefined, undefined, dependency);
   });

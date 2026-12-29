@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
-import { moduleRecordCollectionBinderFieldIdForPath, recordFieldCollectionValueIdFor, recordValueCollectionIdFor } from "@nuinuicad/nui-language";
+import { moduleRecordCollectionBinderFieldIdForPath, physicalSpanForLogicalRange, queryDslEvaluationResult, readDslEvaluationResult, readDslScalarInspectionRows, recordFieldCollectionValueIdFor, recordScalarBindingIdForPath, recordValueCollectionIdFor, recordDefaultKeyFor, recordComputedReceiverKeyFor } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import {
   createRustStdioParityClient,
@@ -1721,6 +1721,641 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       "const O:Box=Box(next:Leaf(v:7))",...guardModule,...guardConsumer(mode,expr)].join("\n"),true,true).currentCompiled;
     expect(current.document).toBeNull();
     expect(current.diagnostics.map(d=>d.code)).toEqual(codes);
+  });
+
+  it.each([false, true])("#2170 proves actual default/computed slots without treating an alias as a producer (ordered=%s)", async ordered => {
+    const lines = ["nui 1", ...(ordered ? [
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"
+    ] : []), "record Config(amount: number = 12) {", "  const doubled: number = self.amount * 2", "}",
+    "const first: Config = Config()", "const copied: Config = first",
+    "const same: Config = Config()", "const overridden: Config = Config(amount: 15)"];
+    const fixture = fixtureFromSource(lines.join("\n"), true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(Boolean(wire.bindingVersions)).toBe(ordered);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    const ownerFor = (name: string) => {
+      const i = doc.statements.findIndex(statement => statement.name === name);
+      const id = doc.statementMap?.statementIdByStatementIndex?.get(i);
+      if (!id) throw new Error("missing exact statement owner for " + name);
+      return { id, index: i };
+    };
+    const def = ownerFor("Config").id;
+    const bindings = doc.bindingAnalysis!.catalog.bindingsById;
+    const amount = { recordStatementId: def, fieldIndex: 0 }, doubled = { recordStatementId: def, fieldIndex: 1 };
+    const known = [["first", 12], ["same", 12], ["overridden", 15]] as const;
+    const ids = known.flatMap(([name, value]) => [amount, doubled].map((field, index) => ({
+      owner: ownerFor(name), field, value: index ? value * 2 : value
+    }))).map(slot => ({
+      ...slot, id: recordScalarBindingIdForPath(slot.owner.id, [slot.field])
+    }));
+    expect(new Set(ids.map(slot => slot.id)).size).toBe(6);
+    const source=lines.join("\n"), sourceMap=doc.spans.sourceMap;
+    const definitions=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementId;
+    const definition=definitions.get(def)!;
+    const templates=doc.recordDefinitionScalarTemplates!;
+    const runtimeRecords=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId;
+    const defaultKey=recordDefaultKeyFor(def,0);
+    const computedKey=recordScalarBindingIdForPath(recordComputedReceiverKeyFor(def),[doubled]);
+    expect(bindings.has(defaultKey)).toBe(false);
+    expect(bindings.has(computedKey)).toBe(false);
+    const orderByOwner = new Map<string, number[]>();
+    for (const slot of ids) {
+      const binding = bindings.get(slot.id);
+      expect(binding).toMatchObject({ statementIndex: slot.owner.index, resolutionMode: "preResolvedOnly",effectiveScopeId:"root" });
+      const runtime=runtimeRecords.get(slot.owner.id)!;
+      if(runtime.valueExpression?.kind!=="constructor")throw Error("missing actual nominal constructor");
+      expect(runtime.valueExpression.constructor.targetTypeIdentity).toBe(def);
+      const argument=runtime.valueExpression.constructor.fields.find(field=>field.field.fieldIndex===0)!;
+      const amountId=recordScalarBindingIdForPath(slot.owner.id,[amount]);
+      const isAmount=slot.field.fieldIndex===0;
+      const isOverride=slot.owner.id===ownerFor("overridden").id;
+      const template=templates.get(isAmount?defaultKey:computedKey)!.initializer!;
+      const sourceLine=isAmount?(isOverride?lines.findIndex(line=>line.includes("const overridden"))+1:lines.findIndex(line=>line.startsWith("record Config"))+1)
+        :lines.findIndex(line=>line.includes("const doubled"))+1;
+      const logical=sourceMap.statements.find(item=>item.range.startLine===sourceLine)!;
+      const expectedSpan=isAmount?argument.valueSpan:definition.computedFields![0]!.source.payloadSpans.initializer;
+      if(isAmount){
+        if(isOverride)expect(argument.defaultOrigin).toBeUndefined();
+        else expect(argument.defaultOrigin).toEqual({recordStatementId:def,fieldIndex:0,statementIndex:definition.statementIndex});
+      }
+      const expectedText=isAmount?(isOverride?"15":"12"):"self.amount * 2";
+      const physical=physicalSpanForLogicalRange(sourceMap,logical,expectedSpan)!.segments;
+      expect(physical.map(segment=>source.slice(segment.from,segment.to))).toEqual([expectedText]);
+      if(!isAmount||!isOverride)expect(expectedSpan).toEqual(template.span);
+      const checkInitializer=(expression:typeof template|undefined)=>{
+        expect(expression?.span).toEqual(expectedSpan);
+        expect(physicalSpanForLogicalRange(sourceMap,logical,expression!.span)?.segments).toEqual(physical);
+        if(isAmount)expect(expression).toMatchObject({kind:"numberLiteral",value:slot.value});
+        else expect(expression).toMatchObject({kind:"binary",operator:"*",left:{bindingId:amountId,name:"self.amount"},right:{kind:"numberLiteral",value:2}});
+      };
+      if (ordered) {
+        const versionId = binding!.declarationVersionId!;
+        expect(doc.bindingVersions?.versionIdsByBindingId.get(slot.id)).toEqual([versionId]);
+        const producer = doc.bindingVersions?.versionsById.get(versionId);
+        expect(producer).toMatchObject({
+          id: versionId, kind: "declare", bindingId: slot.id, control: { kind: "linear", ownerChain: [] }
+        });
+        expect(wire.bindingVersions!.versions.find(version => version.bindingId === slot.id)).toMatchObject({
+          versionId, sourceOrder: producer!.sourceOrder
+        });
+        checkInitializer(producer!.initializer);
+        checkInitializer(wire.bindingVersions!.versions.find(version=>version.bindingId===slot.id)?.initializer);
+        orderByOwner.set(slot.owner.id, [...orderByOwner.get(slot.owner.id) ?? [], producer!.sourceOrder]);
+      } else {
+        const producer = doc.scalarProgram!.statements.find(statement => statement.bindingId === slot.id);
+        expect(producer).toMatchObject({ bindingId: slot.id });
+        expect(wire.scalarProgram?.statements.find(statement => statement.bindingId === slot.id)).toMatchObject({
+          sourceOrder: producer!.sourceOrder
+        });
+        checkInitializer(producer!.declaration.initializer);
+        checkInitializer(wire.scalarProgram?.statements.find(statement=>statement.bindingId===slot.id)?.declaration.initializer);
+        orderByOwner.set(slot.owner.id, [...orderByOwner.get(slot.owner.id) ?? [], producer!.sourceOrder]);
+      }
+    }
+    const [firstOrder, sameOrder, overrideOrder] = [...orderByOwner.values()] as [number[], number[], number[]];
+    expect(Math.max(...firstOrder)).toBeLessThan(Math.min(...sameOrder));
+    expect(Math.max(...sameOrder)).toBeLessThan(Math.min(...overrideOrder));
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(wire)]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      for (const slot of ids) {
+        expect(evaluated.computedScalarBindings?.get(slot.id)).toMatchObject({
+          status: "ok", value: { kind: "number", value: slot.value }
+        });
+        if (ordered) {
+          const versionId = bindings.get(slot.id)!.declarationVersionId!;
+          expect(evaluated.computedScalarBindingVersions?.get(versionId)).toMatchObject({
+            versionId, bindingId: slot.id, status: "executed",
+            evaluation: { status: "ok", value: { kind: "number", value: slot.value } }
+          });
+        }
+      }
+      for (const field of [amount, doubled]) {
+        const aliasId = recordScalarBindingIdForPath(ownerFor("copied").id, [field]);
+        expect(bindings.has(aliasId)).toBe(false);
+        expect(evaluated.computedScalarBindings?.has(aliasId)).toBe(false);
+      }
+    }
+  });
+
+  it("#2170 keeps collection and carry candidate headers distinct from observed record slots", async () => {
+    const source = [
+      "nui 1", "record Config(amount: number = 12)",
+      "record Wrapper(inner: Config)", "record Other(amount: number)",
+      "const first: Config = Config()", "const wrap: Wrapper = Wrapper(inner: first)",
+      "const fresh: Wrapper = Wrapper(inner: Config())",
+      "const rows: Config[] = [first, Config()]",
+      "const forwardRows: Config[] = rows",
+      "const rowsOfWrap: Wrapper[] = [wrap, fresh]",
+      "const mapped: Config[] = for row in rows { Config(amount: row.amount + 3) }",
+      "const maybeRows: Config[]? = rows", "const absentRows: Config[]? = none", "const absentRecord: Config? = none",
+      "const nums: number[] = [0, 1]",
+      "const others: Other[] = [Other(amount: 33)]",
+      "for i in nums carry cfg: Config = first carry total: number = 0 {",
+      "  next cfg = cfg",
+      "  next total = total + 1",
+      "}",
+      "const viaNested: number = wrap.inner.amount", "const viaFresh: number = fresh.inner.amount",
+      "const viaWrappedIndex: number = rowsOfWrap[1 - 1].inner.amount",
+      "const viaInlineIndex: number = forwardRows[1 - 1].amount", "const viaNewInline: number = forwardRows[1].amount",
+      "const viaMap: number = mapped[0].amount", "const viaMapSecond: number = mapped[1].amount",
+      "const viaLength: number = maybeRows?.length ?? 17",
+      "const viaCarry: number = cfg.amount",
+      "const unrelated: number = others[0].amount + nums.length + total"
+    ].join("\n");
+    const fixture = fixtureFromSource(source, true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const ownerFor = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.name === name);
+      return doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+    };
+    const nominal = ownerFor("Config");
+    const namespace = doc.sourceLexicalNamespace!;
+    const generic = namespace.geometryArraySemanticAnalysis!.genericValuesByStatementId;
+    for (const [name, identity] of [
+      ["rows", nominal], ["forwardRows", nominal], ["mapped", nominal],
+      ["rowsOfWrap", ownerFor("Wrapper")], ["maybeRows", nominal], ["absentRows", nominal], ["others", ownerFor("Other")]
+    ] as const) {
+      expect(generic.get(ownerFor(name))).toMatchObject({ valueType: {
+        kind: "array", elementType: { kind: "record", identity }
+      } });
+    }
+    expect(generic.get(ownerFor("maybeRows"))?.declaredValueType).toMatchObject({
+      kind: "optional", valueType: { kind: "array", elementType: { kind: "record", identity: nominal } }
+    });
+    expect(generic.get(ownerFor("nums"))?.valueType).toMatchObject({ kind: "array", elementType: { kind: "number" } });
+    for (const [name, kind] of [["rows", "literal"], ["forwardRows", "alias"], ["mapped", "map"]] as const) {
+      expect(generic.get(ownerFor(name))?.value?.kind).toBe(kind);
+    }
+
+    const index = doc.statements.findIndex(statement => statement.kind === "element" && statement.type === "forGroup");
+    const loop = doc.statements[index];
+    const loopId = doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+    const slot = namespace.scopeIndex.forGroupIterationSlots.get(`for:${loopId}`);
+    expect(slot).toMatchObject({ name: "i", statementIndex: index, scopeId: `for:${loopId}` });
+    expect(loop).toMatchObject({ forCarries: [
+      { name: "cfg", valueType: { kind: "record", name: "Config" } },
+      { name: "total", valueType: { kind: "number" } }
+    ] });
+
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire.bindingVersions?.immutableForGroups).toHaveLength(1);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    const directBindingId = recordScalarBindingIdForPath(ownerFor("first"), [{ recordStatementId: nominal, fieldIndex: 0 }]);
+    const field={recordStatementId:nominal,fieldIndex:0};
+    const nestedPath=[{recordStatementId:ownerFor("Wrapper"),fieldIndex:0},field];
+    const wrapSlot=recordScalarBindingIdForPath(ownerFor("wrap"),nestedPath);
+    const freshSlot=recordScalarBindingIdForPath(ownerFor("fresh"),nestedPath);
+    const records=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId;
+    expect(records.get(ownerFor("wrap"))?.valueExpression).toMatchObject({kind:"constructor",constructor:{fields:[
+      {valueExpression:{kind:"record",expression:{kind:"reference",reference:{target:{statementId:ownerFor("first"),typeIdentity:nominal}}}}}
+    ]}});
+    expect(records.get(ownerFor("fresh"))?.valueExpression).toMatchObject({kind:"constructor",constructor:{fields:[
+      {valueExpression:{kind:"record",expression:{kind:"constructor",constructor:{targetTypeIdentity:nominal,fields:[
+        {field,defaultOrigin:{recordStatementId:nominal,fieldIndex:0}}
+      ]}}}}
+    ]}});
+    const inline=[...records.values()].find(row=>row.value.name==="rows[1]")!;
+    expect(inline.value.typeIdentity).toBe(nominal);
+    expect(inline.valueExpression).toMatchObject({kind:"constructor",constructor:{targetTypeIdentity:nominal}});
+    const inlineSlot=recordScalarBindingIdForPath(inline.value.statementId,[field]);
+    expect(new Set([directBindingId,wrapSlot,freshSlot,inlineSlot]).size).toBe(4);
+    const collections=wire.bindingVersions!.collectionValues??[];
+    const collection=(valueId:string)=>collections.find(node=>node.valueId===valueId);
+    const nestedMember=(bindingId:string)=>({kind:"record",typeIdentity:ownerFor("Wrapper"),fields:[{...field,fieldPath:nestedPath,type:{kind:"number"},bindingId}]});
+    expect(collection(recordValueCollectionIdFor([],ownerFor("wrap")))).toMatchObject({kind:"literal",members:[nestedMember(wrapSlot)]});
+    expect(collection(recordValueCollectionIdFor([],ownerFor("fresh")))).toMatchObject({kind:"literal",members:[nestedMember(freshSlot)]});
+    expect(collection(ownerFor("rows"))).toMatchObject({kind:"literal",members:[
+      {kind:"record",typeIdentity:nominal,fields:[{...field,bindingId:directBindingId}]},
+      {kind:"record",typeIdentity:nominal,fields:[{...field,bindingId:inlineSlot}]}
+    ]});
+    expect(collection(ownerFor("forwardRows"))).toMatchObject({kind:"alias",targetValueId:ownerFor("rows")});
+    expect(collection(ownerFor("rowsOfWrap"))).toMatchObject({kind:"literal",members:[nestedMember(wrapSlot),nestedMember(freshSlot)]});
+    expect(collection(ownerFor("maybeRows"))).toMatchObject({kind:"alias",targetValueId:ownerFor("rows")});
+    expect(generic.get(ownerFor("absentRows"))?.value?.kind).toBe("none");
+    expect(collection(ownerFor("absentRows"))).toMatchObject({kind:"none"});
+    expect(records.get(ownerFor("absentRecord"))).toMatchObject({value:{typeIdentity:nominal,constructor:null},valueExpression:{kind:"none"}});
+    expect(collection(recordValueCollectionIdFor([],ownerFor("absentRecord")))).toMatchObject({kind:"none"});
+    const mapped=collection(ownerFor("mapped"));
+    if(mapped?.kind!=="recordMap")throw Error("missing actual mapped producer");
+    expect(mapped).toMatchObject({sourceValueId:ownerFor("rows"),sourceTypeIdentity:nominal,resultTypeIdentity:nominal});
+    const mappedField=mapped.binderFields.find(f=>f.recordStatementId===nominal&&f.fieldIndex===0)!;
+    expect(mapped.fields).toContainEqual(expect.objectContaining({...field,body:expect.objectContaining({kind:"binary",operator:"+",left:expect.objectContaining({bindingId:mappedField.bindingId}),right:expect.objectContaining({value:3})})}));
+    const carryPlan=wire.bindingVersions!.immutableForGroups![0]!.carries.find(c=>c.initializer.kind==="reference"&&c.initializer.bindingId===directBindingId)!;
+    expect(carryPlan.nextExpression).toMatchObject({kind:"reference",bindingId:carryPlan.bindingId});
+    const versions=wire.bindingVersions!.versions;
+    expect(versions.find(v=>v.bindingId===wrapSlot)?.initializer).toMatchObject({kind:"reference",bindingId:directBindingId});
+    for(const actual of [directBindingId,freshSlot,inlineSlot])expect(versions.find(v=>v.bindingId===actual)?.initializer).toMatchObject({kind:"numberLiteral",value:12});
+    // The mapped carrier's actual field body is distinct from ordinary scalar
+    // slot history. An individual mapped execution has no ordinary version.
+    expect(versions.some(v=>v.bindingId===mappedField.bindingId)).toBe(false);
+    const known = [
+      ["viaNested", 12], ["viaFresh",12], ["viaWrappedIndex", 12], ["viaInlineIndex", 12], ["viaNewInline",12],
+      ["viaMap", 15], ["viaMapSecond",15], ["viaLength", 2], ["viaCarry", 12], ["unrelated", 37]
+    ] as const;
+    const catalog = doc.bindingAnalysis!.catalog;
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(wire)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      for(const bindingId of [directBindingId,wrapSlot,freshSlot,inlineSlot]){
+        const version=versions.find(v=>v.bindingId===bindingId)!;
+        expect(result.computedScalarBindings?.get(bindingId)).toMatchObject({status:"ok",value:{kind:"number",value:12}});
+        expect(result.computedScalarBindingVersions?.get(version.versionId)).toMatchObject({bindingId,status:"executed",evaluation:{status:"ok",value:{kind:"number",value:12}}});
+      }
+      expect(result.computedScalarBindings?.get(carryPlan.bindingId)).toMatchObject({status:"ok",value:{kind:"number",value:12}});
+      for (const [name, n] of known) {
+        const statementIndex = doc.statements.findIndex(statement => statement.name === name);
+        const binding = catalog.bindings.find(entry => entry.statementIndex === statementIndex && entry.name === name)!;
+        expect(binding, name).toMatchObject({ kind: "typed", statementIndex });
+        expect(result.computedScalarBindings?.get(binding.id), name).toMatchObject({
+          status: "ok", value: { kind: "number", value: n }
+        });
+        const versionIds = doc.bindingVersions!.versionIdsByBindingId.get(binding.id);
+        expect(versionIds, name).toHaveLength(1);
+        expect(result.computedScalarBindingVersions?.get(versionIds![0]!), name).toMatchObject({
+          bindingId: binding.id, status: "executed", evaluation: { status: "ok", value: { kind: "number", value: n } }
+        });
+      }
+    }
+  });
+
+  it.each([
+    [true, 15, 12, 101], [false, 15, 15, 202], [false, 12, 12, 202]
+  ] as const)("#2170 retains both authored branch candidates (condition=%s, else=%s)", async (condition, otherAmount, expectedAmount, expectedMarker) => {
+    const lines = [
+      "nui 1", "record Config(amount: number = 12, marker: number)",
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}",
+      `const chosen: Config = if (${condition}) { Config(marker: 101) } else { Config(amount: ${otherAmount}, marker: 202) }`,
+      "const actual: number = chosen.amount", "const branchMarker: number = chosen.marker"
+    ];
+    const source = lines.join("\n");
+    const fixture = fixtureFromSource(source, true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const id = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(
+      doc.statements.findIndex(statement => statement.name === name)
+    )!;
+    const runtime = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId.get(id("chosen"));
+    expect(runtime?.value.typeIdentity).toBe(id("Config"));
+    expect(runtime?.value.constructor).toBeNull();
+    const branches = runtime?.valueExpression;
+    expect(branches?.kind).toBe("if");
+    if (branches?.kind !== "if") throw new Error("missing authored branch candidates");
+    const sourceMap = doc.spans.sourceMap;
+    const logical = sourceMap.statements.find(statement => statement.range.startLine === 6)!;
+    const leaves = [branches.thenBranch, branches.elseBranch];
+    expect(leaves.map(branch => {
+      if (branch?.kind !== "constructor") throw new Error("missing nominal constructor branch");
+      const segments = physicalSpanForLogicalRange(sourceMap, logical, branch.span)!.segments;
+      expect(segments).toHaveLength(1);
+      return source.slice(segments[0]!.from, segments[0]!.to);
+    })).toEqual(["Config(marker: 101)", `Config(amount: ${otherAmount}, marker: 202)`]);
+    expect(leaves[0]?.span.end).toBeLessThan(leaves[1]!.span.start);
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire.bindingVersions?.immutableForGroups).toHaveLength(1);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    const nominal=id("Config"), chosenId=recordValueCollectionIdFor([],id("chosen"));
+    const collection=(valueId:string)=>wire.bindingVersions!.collectionValues?.find(row=>row.valueId===valueId);
+    const chosen=collection(chosenId);
+    if(chosen?.kind!=="if")throw Error("missing actual conditional Record carrier");
+    expect(chosen.condition).toMatchObject({kind:"booleanLiteral",value:condition});
+    expect(chosen.thenValueId).not.toBe(chosen.elseValueId);
+    const branchIds=[chosen.thenValueId,chosen.elseValueId];
+    for(const [index,branchId] of branchIds.entries()){
+      const producer=collection(branchId);
+      if(producer?.kind!=="recordMap")throw Error("missing branch Record producer");
+      expect(producer).toMatchObject({sourceTypeIdentity:nominal,resultTypeIdentity:nominal,binderFields:[]});
+      expect(collection(producer.sourceValueId)).toMatchObject({kind:"literal",members:[{kind:"record",typeIdentity:nominal,fields:[]}]});
+      const authored=leaves[index]!;
+      if(authored.kind!=="constructor")throw Error("missing branch constructor");
+      expect(authored.constructor.targetTypeIdentity).toBe(nominal);
+      const expected=[index===0?12:otherAmount,index===0?101:202];
+      for(const [fieldIndex,value] of expected.entries()){
+        const actual=producer.fields.find(field=>field.recordStatementId===nominal&&field.fieldIndex===fieldIndex)!;
+        const argument=authored.constructor.fields.find(field=>field.field.fieldIndex===fieldIndex)!;
+        expect(actual.body).toMatchObject({kind:"numberLiteral",value,span:argument.valueSpan});
+        const owner=argument.defaultOrigin?sourceMap.statements.find(stmt=>stmt.range.startLine===2)!:logical;
+        expect(physicalSpanForLogicalRange(sourceMap,owner,actual.body.span)?.segments.map(segment=>source.slice(segment.from,segment.to)))
+          .toEqual([String(value)]);
+        if(argument.defaultOrigin)expect(argument.defaultOrigin).toMatchObject({recordStatementId:nominal,fieldIndex});
+      }
+    }
+    const versions=wire.bindingVersions!.versions;
+    const selectedSlots=[0,1].map(fieldIndex=>({
+      bindingId:recordScalarBindingIdForPath(id("chosen"),[{recordStatementId:nominal,fieldIndex}]),
+      then:fieldIndex===0?12:101,else:fieldIndex===0?otherAmount:202
+    }));
+    for(const slot of selectedSlots){
+      const actual=versions.find(version=>version.bindingId===slot.bindingId)!;
+      expect(actual.initializer).toMatchObject({kind:"valueIf",condition:{kind:"booleanLiteral",value:condition},
+        thenBranch:{kind:"numberLiteral",value:slot.then},elseBranch:{kind:"numberLiteral",value:slot.else}});
+      if(actual.initializer?.kind!=="valueIf")throw Error("missing actual selected scalar initializer");
+      const fieldIndex=slot===selectedSlots[0]?0:1;
+      const projectedBranches=branchIds.map(branchId=>{
+        const producer=collection(branchId);
+        if(producer?.kind!=="recordMap")throw Error("missing branch producer");
+        return producer.fields.find(field=>field.recordStatementId===nominal&&field.fieldIndex===fieldIndex)!.body;
+      });
+      expect(actual.initializer.elseBranch?.span).toEqual(projectedBranches[1]!.span);
+      if(fieldIndex===1)expect(actual.initializer.thenBranch?.span).toEqual(projectedBranches[0]!.span);
+      else {
+        // The default's Record-map body retains the definition span; the
+        // merged valueIf has a distinct lowered span. No physical definition
+        // token -> selected version join is proved for this branch by spans.
+        expect(actual.initializer.thenBranch?.span).not.toEqual(projectedBranches[0]!.span);
+      }
+      // Branch members exist independently in collection carriers, but are
+      // not separate ordinary scalar versions. The emitted shared slot alone
+      // cannot prove a complete definition-site execution census.
+      expect(versions.filter(version=>version.bindingId===slot.bindingId)).toHaveLength(1);
+    }
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(wire)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      for(const slot of selectedSlots){
+        const version=versions.find(row=>row.bindingId===slot.bindingId)!;
+        expect(result.computedScalarBindingVersions?.get(version.versionId)).toMatchObject({bindingId:slot.bindingId,status:"executed",
+          evaluation:{status:"ok",value:{kind:"number",value:condition?slot.then:slot.else}}});
+      }
+      expect(scalarFor(fixture, payload, "actual")).toMatchObject({
+        status: "ok", value: { kind: "number", value: expectedAmount }
+      });
+      expect(scalarFor(fixture, payload, "branchMarker")).toMatchObject({
+        status: "ok", value: { kind: "number", value: expectedMarker }
+      });
+    }
+  });
+
+  it("#2170 observes a failed computed candidate on real stdio without dropping its header or slot", async()=>{
+    const fixture=fixtureFromSource([
+      "nui 1","record Config(amount: number = 12) { const result: number = 24 / self.amount }",
+      "const first: Config = Config()","const failed: Config = Config(amount: 0)",
+      "point Good=coordinate(x:first.result,y:0)","point Bad=coordinate(x:failed.result,y:0)"
+    ].join("\n"),true),doc=fixture.compiled!.doc;
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const id=(name:string)=>doc.statementMap!.statementIdByStatementIndex!.get(doc.statements.findIndex(statement=>statement.name===name))!;
+    const nominal=id("Config"),field={recordStatementId:nominal,fieldIndex:1};
+    const first=recordScalarBindingIdForPath(id("first"),[field]),failed=recordScalarBindingIdForPath(id("failed"),[field]);
+    expect(first).not.toBe(failed);
+    const records=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId;
+    for(const owner of ["first","failed"])expect(records.get(id(owner))).toMatchObject({value:{typeIdentity:nominal},valueExpression:{kind:"constructor"}});
+    const options=optionsFor(fixture),wire=buildRustEvaluationInput(fixture.elements,options);
+    for(const slot of [first,failed])expect(doc.bindingAnalysis!.catalog.bindingsById.get(slot)).toMatchObject({resolutionMode:"preResolvedOnly"});
+    // Independent runtime oracle; success and error are checked separately,
+    // rather than treating parity agreement or a query null as refusal.
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rustStdio!.evaluateInput(wire)]){
+      const result=evaluationPayloadToResult(payload);
+      expect(result.computedScalarBindings?.get(first)).toMatchObject({status:"ok",value:{kind:"number",value:2}});
+      expect(result.computedScalarBindings?.get(failed)).toMatchObject({status:"error",issueCode:"evaluation-divide-by-zero"});
+      expect(payload.computedGeometry).toContainEqual(expect.objectContaining({kind:"point",name:"Good",x:2,y:0}));
+      expect(payload.computedGeometry.some(shape=>shape.name==="Bad")).toBe(false);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toMatchObject({elementName:"Bad",missingDependencyId:"failed.result",message:expect.stringContaining("0での除算")});
+    }
+  });
+
+  it.each([false,true])("#2170 P1 inspects the actual unique direct default and computed definition slot (ordered=%s)", async ordered => {
+    const lines = ["nui 1", "const seed: number = 5",
+      "record Config(amount: number = seed + 7) {",
+      "  const doubled: number = self.amount * 2", "}",
+      "const Actual: Config = Config()", "const Alias: Config = Actual",
+      "record Other(amount: number = 31)", "const Others: Other[] = [Other()]",
+      ...(ordered ? ["for i in range(min: 0, max: 1, step: 1) carry C: number = 0 {","next C = C + 1","}"] : [])];
+    const fixture = fixtureFromSource(lines.join("\n"), true, true), doc = fixture.compiled!.doc;
+    const records = doc.sourceLexicalNamespace!.recordSemanticAnalysis!;
+    const nominal = [...records.definitionsByStatementId.values()].find(d => d.name === "Config")!.statementId;
+    const owner = [...records.valuesByStatementId.values()].find(d => d.name === "Actual")!.statementId;
+    const options = optionsFor(fixture);
+    for (const [line,token,field,values,rows] of [
+      [2,"+",0,[12,5,7],["seed + 7","seed","7"]],
+      [3,"*",1,[24,12,2],["self.amount * 2","self.amount","2"]],
+      [3,"amount",1,[12],["self.amount"]]
+    ] as const) {
+      const target = queryDslEvaluationResult(doc,{line,character:lines[line]!.lastIndexOf(token)});
+      const bindingId = recordScalarBindingIdForPath(owner,[{recordStatementId:nominal,fieldIndex:field}]);
+      expect(target?.selector).toMatchObject({bindingId,mode:ordered?"ordered":"ordinary"});
+      expect(target?.owner.bindingId).toBe(bindingId);
+      expect(target?.token && lines.join("\n").slice(target.token.from,target.token.to)).toBe(token);
+      const requested = {...options,inspectionSelector:target!.selector};
+      const wire = buildRustEvaluationInput(fixture.elements,requested);
+      expect(wire.inspectionSelector).toEqual(target!.selector);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements,requested),await rustStdio!.evaluateInput(wire)]) {
+        expect(payload.errors).toEqual([]);
+        const result=evaluationPayloadToResult(payload);
+        const root=readDslEvaluationResult(target!,result);
+        expect(root).toEqual({kind:"number",value:field===0?12:24});
+        expect(readDslScalarInspectionRows(doc,target!,result.inspectionResult,root!))
+          .toEqual(rows.map((expression,i)=>({expression,value:{kind:"number",value:values[i]}})));
+      }
+    }
+    expect(buildRustEvaluationInput(fixture.elements,options)).not.toHaveProperty("inspectionSelector");
+  });
+
+  it("#2170 P1 preprojection refuses unresolved ownership and distinct equal candidates before a selector", () => {
+    const base=["nui 1","record Config(amount: number = 5 + 7) { const doubled: number = self.amount * 2 }"];
+    const known="const Known: Config = Config()";
+    const cases: readonly [string, readonly string[], boolean, boolean][] = [
+      ["one",[known],true,true],
+      ["equal",[known,"const Equal: Config = Config()"],false,false],
+      ["override",[known,"const Explicit: Config = Config(amount: 12)"],true,false],
+      ["empty",[],false,false],
+      ["alias",[known,"const Alias: Config = Known"],true,true],
+      ["unrelated",[known,"record Other(amount: number = 12)","const Others: Other[] = [Other()]",
+        "for i in range(min: 0, max: 1, step: 1) carry C: number = 0 {","next C = C + 1","}"],true,true],
+      ["unrelated iteration",[known,"record Other(amount: number = 12)","const Others: Other[] = [Other()]",
+        "for row in Others {","point Q = coordinate(x: row.amount, y: 0)","}"],true,true],
+      ["wrapper",[known,"record Wrapper(inner: Config)","const W: Wrapper = Wrapper(inner: Config())"],false,false],
+      ["optional",[known,"const Maybe: Config? = none"],false,false],
+      ["branch",[known,"const Chosen: Config = if (false) { Config() } else { Config(amount: 15) }"],false,false],
+      ["module generic",[known,"module M(c: Config[]) {","point P = coordinate(x: c[0].amount,y: 0)","}","instance A = M(c: [Known])"],false,false],
+      ["generated Module",[known,"module M(c: Config) {","point P = coordinate(x: c.amount,y: 0)","}",
+        "for i in range(min: 0,max: 1,step: 1) {","instance A = M(c: Config())","}"],false,false],
+      ["mapped",[known,"const Rows: Config[] = [Known]","const More: Config[] = for row in Rows { Config(amount: row.amount + 1) }"],false,false],
+      ["module",[known,"module M(c: Config) {","point P = coordinate(x: c.amount,y: 0)","}","instance A = M(c: Config())"],false,false],
+      ["dormant",[known,"module M() {","const Hidden: Config = Config()","}"],false,false],
+      ["generated",[known,"for i in range(min: 0,max: 1,step: 1) {","const Generated: Config = Config()","point P = coordinate(x: Generated.amount,y: i)","}"],false,false],
+      ["carry",[known,"for i in range(min: 0,max: 1,step: 1) carry C: Config = Config() {","next C = Config(amount: 20 + i)","}"],false,false],
+      ["nested carry",[known,"record Wrapper(inner: Config)","for i in range(min: 0,max: 1,step: 1) carry C: Wrapper = Wrapper(inner: Config()) {","next C = Wrapper(inner: Config(amount: 20 + i))","}"],false,false],
+      ["256 headers",[known,...Array.from({length:255},(_,i)=>"const Override"+i+": Config = Config(amount: 12)")],true,false],
+      ["257 headers",[known,...Array.from({length:256},(_,i)=>"const Override"+i+": Config = Config(amount: 12)")],false,false],
+      ["260 unrelated",[known,"record Other(amount: number)",...Array.from({length:260},(_,i)=>"const Other"+i+": Other = Other(amount: 12)")],true,true]
+    ];
+    for (const [label,body,defaultExpected,computedExpected] of cases) {
+      const fixture=fixtureFromSource([...base,...body].join("\n"),true,true),doc=fixture.compiled!.doc;
+      expect(!!queryDslEvaluationResult(doc,{line:1,character:base[1]!.indexOf("+")}),label).toBe(defaultExpected);
+      expect(!!queryDslEvaluationResult(doc,{line:1,character:base[1]!.indexOf("*")}),label).toBe(computedExpected);
+      expect(queryDslEvaluationResult(doc,{line:1,character:base[1]!.indexOf("Config")}),label).toBeNull();
+    }
+  });
+
+  it("#2170 P1 refuses failed and unexecuted lazy scalar observer rows", async () => {
+    for (const [expression,token] of [["24 / self.amount","/"],["if (false) { 1 / 0 } else { 12 }","/"]] as const) {
+      const lines=["nui 1", "record Config(amount: number = 12) {", "const result: number = "+expression, "}",
+        "const Actual: Config = Config(amount: 0)"];
+      const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc;
+      const target=queryDslEvaluationResult(doc,{line:2,character:lines[2]!.indexOf(token)});
+      expect(target?.selector).toBeDefined();
+      const options={...optionsFor(fixture),inspectionSelector:target!.selector};
+      for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements,options))]){
+        const result=evaluationPayloadToResult(payload),root=readDslEvaluationResult(target!,result);
+        expect(readDslScalarInspectionRows(doc,target!,result.inspectionResult,root??undefined)).toBeNull();
+        expect(result.inspectionResult).toMatchObject({status:"unavailable"});
+      }
+    }
+  });
+
+  it("#2170 P1 binds physical source, nominal template and actual version rather than validation or sibling data", () => {
+    const lines=["nui 1","record Config(amount: number = 5 + 7) { const doubled: number = self.amount * 2 }",
+      "const Actual: Config = Config()","record Other(amount: number = 5 + 7) { const doubled: number = self.amount * 2 }",
+      "const Sibling: Other = Other()"];
+    const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc;
+    const caret={line:1,character:lines[1]!.indexOf("*")}, selected=queryDslEvaluationResult(doc,caret)!;
+    const sibling=queryDslEvaluationResult(doc,{line:3,character:lines[3]!.indexOf("*")})!;
+    expect(selected.owner.bindingId).not.toBe(sibling.owner.bindingId);
+    const versions=doc.bindingVersions!,actual=versions.versionsById.get(selected.owner.versionId)!;
+    const foreign=versions.versionsById.get(sibling.owner.versionId)!;
+    const withVersion=(initializer: typeof actual.initializer) => ({...doc,bindingVersions:{...versions,
+      versionsById:new Map(versions.versionsById).set(actual.id,{...actual,initializer})}});
+    expect(queryDslEvaluationResult(withVersion(foreign.initializer),caret)).toBeNull();
+    expect(queryDslEvaluationResult(withVersion({...actual.initializer!,span:{start:actual.initializer!.span.start+1,end:actual.initializer!.span.end}}),caret)).toBeNull();
+    const records=doc.sourceLexicalNamespace!.recordSemanticAnalysis!;
+    const nominal=[...records.definitionsByStatementId.values()].find(d=>d.name==="Config")!.statementId;
+    const validation=recordScalarBindingIdForPath(recordComputedReceiverKeyFor(nominal),[{recordStatementId:nominal,fieldIndex:1}]);
+    const template=doc.recordDefinitionScalarTemplates!.get(validation)!.initializer;
+    expect(queryDslEvaluationResult(withVersion(template),caret)).toBeNull();
+    expect(queryDslEvaluationResult({...doc,bindingVersions:{...versions,
+      versionIdsByBindingId:new Map(versions.versionIdsByBindingId).set(selected.owner.bindingId,[foreign.id])}},caret)).toBeNull();
+    const wrongSource={...doc,spans:{...doc.spans,sourceMap:{...doc.spans.sourceMap,sourceRevision:doc.spans.sourceMap.sourceRevision+1}}};
+    expect(queryDslEvaluationResult(wrongSource,caret)).toBeNull();
+    expect(queryDslEvaluationResult(doc,{line:1,character:lines[1]!.indexOf("doubled")})).toBeNull();
+  });
+
+  it("#2170 P1 shared work caps stop before detailed metadata access (synthetic oversized headers)", () => {
+    const lines=["nui 1","record Config(amount: number = 5 + 7)","const Actual: Config = Config()",
+      "record Other(amount: number)","const Sibling: Other = Other(amount: 12)"];
+    const doc=fixtureFromSource(lines.join("\n"),true,true).compiled!.doc;
+    const namespace=doc.sourceLexicalNamespace!,records=namespace.recordSemanticAnalysis!;
+    const caret={line:1,character:lines[1]!.indexOf("+")};
+    expect(queryDslEvaluationResult(doc,caret)?.selector).toBeDefined();
+    const sibling=[...records.valuesByStatementId.values()].find(v=>v.name==="Sibling")!;
+    let detailReads=0;
+    const oversized=new Map(records.valuesByStatementId);
+    for(let i=0;i<20_001;i++){
+      const id=String(i);
+      oversized.set(id,{...sibling,statementId:id,typeIdentity:"o",
+        typeReference:{...sibling.typeReference,typeIdentity:"o"},
+        get declaredValueType(){detailReads++;return sibling.declaredValueType}});
+    }
+    const withHeaders=(valuesByStatementId: typeof records.valuesByStatementId)=>({...doc,sourceLexicalNamespace:{...namespace,
+      recordSemanticAnalysis:{...records,valuesByStatementId}}});
+    expect(queryDslEvaluationResult(withHeaders(oversized),caret)).toBeNull();
+    expect(detailReads).toBe(0);
+    const longId="x".repeat(262_145);
+    const byteOversized=new Map(records.valuesByStatementId);
+    byteOversized.set(longId,{...sibling,statementId:longId,get declaredValueType(){detailReads++;return sibling.declaredValueType}});
+    expect(queryDslEvaluationResult(withHeaders(byteOversized),caret)).toBeNull();
+    expect(detailReads).toBe(0);
+  });
+
+  it("#2170 P1 keeps multiline default and inline computed tokens on their exact physical source", async () => {
+    const lines=["nui 1","record Config("," amount: number = max(","  5, 12", " )",
+      ") { const doubled: number = self.amount * 2 }","const Actual: Config = Config()"];
+    const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc;
+    for(const [line,token,expected] of [[2,"max",12],[3,"5",5],[5,"*",24],[5,"amount",12]] as const) {
+      const target=queryDslEvaluationResult(doc,{line,character:lines[line]!.lastIndexOf(token)});
+      expect(target?.selector).toBeDefined();
+      expect(lines.join("\n").slice(target!.token.from,target!.token.to)).toBe(token);
+      const requested={...optionsFor(fixture),inspectionSelector:target!.selector};
+      for(const payload of [evaluateElementsReferencePayload(fixture.elements,requested),await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements,requested))]) {
+        const result=evaluationPayloadToResult(payload),root=readDslEvaluationResult(target!,result);
+        expect(readDslScalarInspectionRows(doc,target!,result.inspectionResult,root??undefined)?.[0]?.value).toEqual({kind:"number",value:expected});
+      }
+    }
+  });
+
+  it("#2170 P1 refuses unknown, cyclic, foreign or missing source metadata (synthetic corruptions, not legal fixtures)", () => {
+    const lines=["nui 1","record Config(amount: number = 5 + 7)","const Actual: Config = Config()",
+      "record Other(amount: number)","const Sibling: Other = Other(amount: 12)"];
+    const doc=fixtureFromSource(lines.join("\n"),true,true).compiled!.doc;
+    const namespace=doc.sourceLexicalNamespace!,records=namespace.recordSemanticAnalysis!;
+    const caret={line:1,character:lines[1]!.indexOf("+")};
+    expect(queryDslEvaluationResult(doc,caret)?.selector).toBeDefined();
+    const other=[...records.definitionsByStatementId.values()].find(d=>d.name==="Other")!;
+    const withDefinition=(definition: typeof other) => ({...doc,sourceLexicalNamespace:{...namespace,recordSemanticAnalysis:{...records,
+      definitionsByStatementId:new Map(records.definitionsByStatementId).set(other.statementId,definition),
+      definitionsByStatementIndex:new Map(records.definitionsByStatementIndex).set(other.statementIndex,definition)}}});
+    for(const identity of [undefined,other.statementId,"foreign-id"]){
+      const changed={...other,fields:[{...other.fields[0]!,type:{kind:"record" as const,name:"Other",identity}}]};
+      expect(queryDslEvaluationResult(withDefinition(changed),caret)).toBeNull();
+    }
+    const actual=[...records.valuesByStatementId.values()].find(v=>v.name==="Actual")!;
+    const missing=new Map(records.valuesByStatementId);missing.delete(actual.statementId);
+    expect(queryDslEvaluationResult({...doc,sourceLexicalNamespace:{...namespace,recordSemanticAnalysis:{...records,valuesByStatementId:missing}}},caret)).toBeNull();
+  });
+
+  it("#2170 P1 reserves the command work cap before a legal multiline definition's physical caret walk", () => {
+    const lines=["nui 1","record Config("," amount: number = ("," ".repeat(21_000)+"5 + 7"," )",")","const Actual: Config = Config()"];
+    const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,map=doc.spans.sourceMap;
+    expect(doc.diagnostics).toEqual([]);
+    const caret={line:3,character:lines[3]!.indexOf("+")};
+    const logical=map.statements.find(row=>row.range.startLine===2)!;
+    expect(logical.range.to-logical.range.from).toBeGreaterThan(20_000);
+    let indexed=0,slices=0;
+    const original=map.source;
+    const counted=new Proxy(Object(original),{get(target,key){
+      if(typeof key==="string"&&/^\d+$/.test(key))indexed++;
+      if(key==="slice")return (...args: Parameters<string["slice"]>)=>{slices++;return original.slice(...args);};
+      const value=Reflect.get(target,key,target);
+      return typeof value==="function"?value.bind(original):value;
+    }}) as unknown as string;
+    expect(queryDslEvaluationResult({...doc,spans:{...doc.spans,sourceMap:{...map,source:counted}}},caret)).toBeNull();
+    expect(indexed).toBe(0); // the physical verification reservation alone exceeds the remaining cap
+    expect(slices).toBe(0);
+    // Ordinary declaration selection continues to use its own existing
+    // caret/typed-expression contract, not the new definition census cap.
+    const ordinary=["nui 1","const Actual: number = ("," ".repeat(21_000)+"5 + 7"," )"];
+    const ordinaryDoc=fixtureFromSource(ordinary.join("\n"),true,true).compiled!.doc;
+    expect(queryDslEvaluationResult(ordinaryDoc,{line:2,character:ordinary[2]!.indexOf("+")})?.selector).toBeDefined();
+  });
+
+  it("#2170 P1 joins the actual unique scalar program declaration to the ordinary and ordered version", () => {
+    for(const ordered of [false,true]) {
+      const lines=["nui 1","record Config(amount: number = 5 + 7)","const Actual: Config = Config()",
+        ...(ordered?["for i in range(min: 0,max: 1,step: 1) carry C: number = 0 {","next C = C + 1","}"]:[])];
+      const doc=fixtureFromSource(lines.join("\n"),true,true).compiled!.doc,caret={line:1,character:lines[1]!.indexOf("+")};
+      const selected=queryDslEvaluationResult(doc,caret)!;
+      expect(selected.selector?.mode).toBe(ordered?"ordered":"ordinary");
+      const versions=doc.bindingVersions!,version=versions.versionsById.get(selected.owner.versionId)!;
+      const program=doc.scalarProgram!,actual=program.statements.find(row=>row.bindingId===selected.owner.bindingId)!;
+      expect(actual.sourceOrder).toBe(version.sourceOrder);
+      expect(actual.declaration.initializer).toBe(version.initializer);
+      const changedVersion={...doc,bindingVersions:{...versions,versionsById:new Map(versions.versionsById)
+        .set(version.id,{...version,sourceOrder:version.sourceOrder+1})}};
+      expect(queryDslEvaluationResult(changedVersion,caret)).toBeNull();
+      for(const statements of [
+        program.statements.filter(row=>row!==actual),
+        [...program.statements,actual],
+        program.statements.map(row=>row===actual?{...row,sourceOrder:row.sourceOrder+1}:row),
+        program.statements.map(row=>row===actual?{...row,declaration:{...row.declaration,initializer:{...row.declaration.initializer}}}:row)
+      ]) expect(queryDslEvaluationResult({...doc,scalarProgram:{...program,statements}},caret)).toBeNull();
+    }
+  });
+
+  it("#2170 P1 rejects a synthetically missing pair of source headers when the independent actual runtime roster retains the sibling", () => {
+    const lines=["nui 1","record Config(amount: number = 5 + 7)","const Actual: Config = Config()","const Sibling: Config = Config()"];
+    const doc=fixtureFromSource(lines.join("\n"),true,true).compiled!.doc,caret={line:1,character:lines[1]!.indexOf("+")};
+    expect(queryDslEvaluationResult(doc,caret)).toBeNull(); // two real distinct equal-valued constructors
+    const namespace=doc.sourceLexicalNamespace!,records=namespace.recordSemanticAnalysis!;
+    const sibling=[...records.valuesByStatementId.values()].find(row=>row.name==="Sibling")!;
+    const ids=new Map(records.valuesByStatementId),indices=new Map(records.valuesByStatementIndex);
+    ids.delete(sibling.statementId);indices.delete(sibling.statementIndex);
+    const mutated={...doc,sourceLexicalNamespace:{...namespace,recordSemanticAnalysis:{...records,valuesByStatementId:ids,valuesByStatementIndex:indices}}};
+    expect((mutated.moduleSemanticAnalysis??mutated.sourceSemanticAnalysis)!.rootRecordValuesByStatementId.has(sibling.statementId)).toBe(true);
+    expect(queryDslEvaluationResult(mutated,caret)).toBeNull(); // synthetic metadata inconsistency, not a compiler omission claim
   });
 
 });

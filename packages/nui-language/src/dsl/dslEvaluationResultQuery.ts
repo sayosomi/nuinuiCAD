@@ -26,11 +26,11 @@ import { indexedRecordFieldPaths, moduleParameterScalarBindingIdFor, moduleParam
 import type { CadElement, GeometryInputTarget, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
-  sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
+  sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement, sourceDeclaredValueTypeForDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
-import { inlineRecordCollectionMemberId, readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic } from "./recordSemanticAnalysis";
-import { dslValueTypesEqual } from "./dslValueTypes";
+import { inlineRecordCollectionMemberId, readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic, type RecordValueSemantic } from "./recordSemanticAnalysis";
+import { dslValueTypesEqual, type DslValueType } from "./dslValueTypes";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
 import { resolveTransformationStageSelection, transformationPrefixName, transformationStageKey } from "./transformationRecipes";
@@ -47,7 +47,7 @@ import { scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import { indexedRecordValueCollectionIdFor, recordFieldCollectionValueIdFor, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor,
   recordScalarBindingIdFor, recordScalarDeclarationVersionIdFor,
-  recordScalarBindingIdForPath, recordScalarDeclarationVersionIdForPath } from "../scalars/recordScalarLowering";
+  recordScalarBindingIdForPath, recordScalarDeclarationVersionIdForPath, recordDefaultKeyFor, recordComputedReceiverKeyFor } from "../scalars/recordScalarLowering";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "../scalars/builtinFunctions";
@@ -2113,7 +2113,8 @@ const selectionForInitializer = (
 
 const locateCaretInSource = (
   map: CompiledDslDocument["spans"]["sourceMap"], statements: CompiledDslDocument["statements"],
-  caret: { line: number; character: number }, spendWork?: (units: number) => boolean
+  caret: { line: number; character: number }, spendWork?: InspectionWorkCharge,
+  workForStatementWindow?: (start: number, end: number, searchWork: number, logical: LogicalStatement) => InspectionWorkCharge | undefined
 ) => {
   if (!Number.isInteger(caret.line) || !Number.isInteger(caret.character) ||
       caret.line < 0 || caret.character < 0) return null;
@@ -2122,11 +2123,27 @@ const locateCaretInSource = (
   const line = caret.line + 1;
   const logical = map.statements[lowerBound(map.statements.length, (i) => map.statements[i]!.range.endLine < line)];
   if (!logical || line < logical.range.startLine) return null;
+  // The statement window is available from compiler-owned coordinates before
+  // reading any physical characters. Explicit definition inspection can
+  // select its own shared budget here, without repeating the ordinary walk.
+  const statementSearchWork = 2 * searchCost(statements.length);
+  const statementWindow = () => {
+    if (spendWork && !spendWork(statementSearchWork)) return null;
+    const startAt = (i: number) => statements[i]!.documentRange.from;
+    const start = lowerBound(statements.length, (i) => startAt(i) < logical.range.from);
+    const end = lowerBound(statements.length, (i) => startAt(i) <= logical.range.from);
+    return { start, end };
+  };
+  const earlyWindow = workForStatementWindow ? statementWindow() : undefined;
+  if (workForStatementWindow && !earlyWindow) return null;
+  const selectedWork = earlyWindow && workForStatementWindow?.(earlyWindow.start, earlyWindow.end,
+    searchCost(map.statements.length) + statementSearchWork, logical);
+  const charge = selectedWork ?? spendWork;
 
   let offset = logical.range.from;
   for (let row = logical.range.startLine; row < line; row++) {
     while (offset < logical.range.to) {
-      if (spendWork && !spendWork(1)) return null;
+      if (charge && !charge(1)) return null;
       if (map.source[offset] === "\n") break;
       offset++;
     }
@@ -2134,28 +2151,27 @@ const locateCaretInSource = (
     offset++;
   }
   for (let col = 0; col < caret.character; col++, offset++) {
-    if (offset >= logical.range.to || (spendWork && !spendWork(1)) || map.source[offset] === "\n") return null;
+    if (offset >= logical.range.to || (charge && !charge(1)) || map.source[offset] === "\n") return null;
   }
-  if (spendWork) {
+  if (charge) {
     // Parser-owned physical fragments are ordered and disjoint. The inverse
     // scans only the prefix through the hit (or all fragments on a gap).
     const segments = logical.segments;
-    if (!spendWork(searchCost(segments.length))) return null;
+    if (!charge(searchCost(segments.length))) return null;
     const index = lowerBound(segments.length, i => segments[i]!.to < offset);
-    if (!segments[index] || offset < segments[index]!.from || !spendWork(index + 1)) return null;
+    if (!segments[index] || offset < segments[index]!.from || !charge(index + 1)) return null;
   }
   const local = physicalToLogicalOffset(map, logical, offset);
   if (local === null) return null;
 
-  if (spendWork && !spendWork(2 * searchCost(statements.length))) return null;
-  const startAt = (i: number) => statements[i]!.documentRange.from;
-  const start = lowerBound(statements.length, (i) => startAt(i) < logical.range.from);
-  const end = lowerBound(statements.length, (i) => startAt(i) <= logical.range.from);
-  return { map, logical, offset, local, start, end };
+  const window = earlyWindow ?? statementWindow();
+  return window ? { map, logical, offset, local, ...window } : null;
 };
 
 const locateCaret = (compiled: CompiledDslDocument, caret: {line: number; character: number},
-  spendWork?: (units: number) => boolean) => locateCaretInSource(compiled.spans.sourceMap, compiled.statements, caret, spendWork);
+  spendWork?: InspectionWorkCharge,
+  workForStatementWindow?: (start: number, end: number, searchWork: number, logical: LogicalStatement) => InspectionWorkCharge | undefined) =>
+  locateCaretInSource(compiled.spans.sourceMap, compiled.statements, caret, spendWork, workForStatementWindow);
 
 export type DslPointEvaluationResultTarget = {
   elementId: string;
@@ -3998,6 +4014,424 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
 };
 
 
+const recordDefinitionInspectionBudget = () => {
+  let nodes = maxInspectionNodes, bytes = maxInspectionBytes;
+  const spend = (count: number, width = 0) => {
+    if (!Number.isSafeInteger(count) || !Number.isSafeInteger(width) || count < 0 || width < 0 ||
+        count > nodes || width > bytes) { nodes = -1; return false; }
+    nodes -= count; bytes -= width; return true;
+  };
+  return { spend, remainingNodes: () => nodes };
+};
+
+/** Definition-side inspection is an explicit, bounded proof, not an
+ * execution index. The preprojection census must precede any slot selection. */
+const queryRecordDefinitionField = (compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
+  statementIndex: number, budget: ReturnType<typeof recordDefinitionInspectionBudget>): DslEvaluationResultTarget | null => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const records = namespace?.recordSemanticAnalysis;
+  const arrays = namespace?.geometryArraySemanticAnalysis;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  const catalog = compiled.bindingAnalysis?.catalog;
+  const versions = compiled.bindingVersions;
+  const { logical, map, local, offset } = site;
+  const statement = compiled.statements[statementIndex];
+  if (compiled.moduleRuntimeContext || !namespace || !records || !arrays || !semantic || !ids || !catalog || !versions ||
+      !statement || compiled.statementMap?.sourceRevision !== map.sourceRevision ||
+      statement.sourceRevision !== map.sourceRevision || logical.range.sourceRevision !== map.sourceRevision ||
+      compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) return null;
+  const definitionIndex = statement.kind === "recordDefinition" ? statementIndex
+    : statement.kind === "recordComputedField" ? statement.enclosing?.statementIndex : undefined;
+  if (definitionIndex === undefined) return null;
+  const definition = records.definitionsByStatementIndex.get(definitionIndex);
+  const definitionSource = compiled.statements[definitionIndex];
+  const rootScope = namespace.scopeIndex.rootScopeId;
+  if (!definition || definitionSource?.kind !== "recordDefinition" || definition.statementIndex !== definitionIndex ||
+      ids.get(definitionIndex) !== definition.statementId ||
+      records.definitionsByStatementId.get(definition.statementId) !== definition ||
+      namespace.scopeIndex.scopeOfStatement.get(definitionIndex) !== rootScope) return null;
+  const nominal = definition.statementId;
+  const { spend } = budget;
+  // Charge UTF-16 text conservatively in bytes, before slicing/allocating.
+  const text = (value: string) => spend(0, 4 * value.length);
+  // The existing tuple encoders allocate strings from these exact identities.
+  // Reserve their bounded length before constructing synthetic lookup keys.
+  const slotWork = (owner: string, identity: RecordFieldIdentity) =>
+    spend(1, 4 * (owner.length + identity.recordStatementId.length + 64));
+  // Physical text verification was reserved at the statement-window
+  // entry, before the caret walk. Charge the fragment traversal here.
+  if (!spend(logical.segments.length) || !text(logical.logicalText) || !text(nominal)) return null;
+  let logicalOffset = 0, previousEnd = logical.range.from;
+  for (const segment of logical.segments) {
+    const width = segment.to - segment.from;
+    if (width <= 0 || segment.from < previousEnd || segment.to > logical.range.to ||
+        map.source.slice(segment.from, segment.to) !== logical.logicalText.slice(logicalOffset, logicalOffset + width)) return null;
+    logicalOffset += width + 1; previousEnd = segment.to;
+  }
+  if (logicalOffset - 1 !== logical.logicalText.length) return null;
+  const sameField = (a: RecordFieldIdentity, b: RecordFieldIdentity) =>
+    a.recordStatementId === b.recordStatementId && a.fieldIndex === b.fieldIndex;
+  type Chosen = { field: RecordFieldSemantic; span: DslSpan; kind: "default" | "computed" };
+  let chosen: Chosen | undefined;
+  const accept = (field: RecordFieldSemantic, span: DslSpan, kind: Chosen["kind"]) => {
+    if (classifyDslCaretHit(caretSpan(span), local, logical.logicalText.length) === "none") return true;
+    if (chosen || !primitive(field.type.kind) || field.identity.recordStatementId !== nominal ||
+        field.identity.fieldIndex !== field.fieldIndex) return false;
+    chosen = { field, span, kind }; return true;
+  };
+  // Only required scalar direct records are proved in this initial slice.
+  for (const field of definition.fields) {
+    if (!spend(1) || !text(field.name) || !text(field.identity.recordStatementId) || !primitive(field.type.kind)) return null;
+    if (statement.kind === "recordDefinition" && field.defaultInitializer) {
+      const authored = definitionSource.fields[field.fieldIndex];
+      if (!authored?.defaultInitializer || authored.name !== field.name ||
+          authored.type?.kind !== field.type.kind || !sameSpan(authored.nameSpan, field.nameSpan) ||
+          !sameSpan(authored.defaultInitializer.span, field.defaultInitializer.span) ||
+          !text(authored.defaultInitializer.text) || authored.defaultInitializer.text !== field.defaultInitializer.text ||
+          !accept(field, field.defaultInitializer.span, "default")) return null;
+    }
+  }
+  for (const field of definition.computedFields ?? []) {
+    const source = field.source;
+    if (!spend(1) || !text(field.name) || !text(field.identity.recordStatementId) || !primitive(field.type.kind)) return null;
+    if (source.documentRange.from !== statement.documentRange.from || source.documentRange.to !== statement.documentRange.to ||
+        source.sourceRevision !== map.sourceRevision) continue;
+    const span = source.payloadSpans.initializer;
+    if (!span || (statement.kind === "recordComputedField" &&
+        (source.enclosing?.statementIndex !== definitionIndex || source.name !== statement.name ||
+          !statement.payloadSpans.initializer || !sameSpan(statement.payloadSpans.initializer, span)))) return null;
+    let matched = false;
+    const authoredFields = definitionSource.computedFields ?? [];
+    if (!spend(authoredFields.length)) return null;
+    for (const authored of authoredFields) {
+      if (authored.name !== field.name || authored.documentRange.from !== source.documentRange.from ||
+          authored.documentRange.to !== source.documentRange.to || authored.sourceRevision !== source.sourceRevision ||
+          !authored.payloadSpans.initializer || !sameSpan(authored.payloadSpans.initializer, span)) continue;
+      if (matched || !text(authored.initializer) || authored.initializer !== source.initializer) return null;
+      matched = true;
+    }
+    if (!matched || !accept(field, span, "computed")) return null;
+  }
+  if (!chosen) return null;
+  const { field, span, kind } = chosen;
+  const type = field.type.kind;
+  if (!primitive(type)) return null;
+  if (!slotWork(nominal, field.identity)) return null;
+  const symbolic = kind === "computed" ? recordComputedReceiverKeyFor(nominal) : undefined;
+  if (symbolic && !slotWork(symbolic, field.identity)) return null;
+  const templateId = kind === "default" ? recordDefaultKeyFor(nominal, field.fieldIndex)
+    : recordScalarBindingIdForPath(symbolic!, [field.identity]);
+  const template = compiled.recordDefinitionScalarTemplates?.get(templateId)?.initializer;
+  if (!template || template.type?.kind !== type || !sameSpan(template.span, span) ||
+      catalog.bindingsById.has(templateId) || versions.versionIdsByBindingId.has(templateId)) return null;
+
+  let targetHeaders = 0;
+  for (const [id, header] of records.valuesByStatementId) {
+    if (!spend(1) || !text(id) || id !== header.statementId || !text(header.statementId) ||
+        !header.typeIdentity || !text(header.typeIdentity) || header.typeReference.resolution !== "resolved" ||
+        header.typeReference.typeIdentity !== header.typeIdentity) return null;
+    if (header.typeIdentity === nominal && ++targetHeaders > 256) return null;
+  }
+  // The independent authored statement projection must not name a header
+  // missing from the preprojection identity census. Inline literal rows
+  // need not appear in the statement-index projection.
+  for (const [index, header] of records.valuesByStatementIndex) {
+    if (!spend(1) || !text(header.statementId) || header.statementIndex !== index ||
+        records.valuesByStatementId.get(header.statementId) !== header) return null;
+  }
+  for (const [index, header] of arrays.genericValuesByStatementIndex) {
+    if (!spend(1) || !text(header.statementId) || header.statementIndex !== index ||
+        arrays.genericValuesByStatementId.get(header.statementId) !== header) return null;
+  }
+  // Unknown types, foreign definitions and cycles cannot establish closed
+  // non-reachability. Memoization belongs to this bounded command only.
+  const memo = new Map<string, boolean>();
+  const active = new Set<string>();
+  const reaches = (value: DslValueType | null | undefined): boolean | null => {
+    type Visit = { kind: "type"; value: DslValueType | null | undefined } | { kind: "exit"; id: string; before: boolean };
+    const stack: Visit[] = [{ kind: "type", value }];
+    let found = false;
+    while (stack.length) {
+      const visit = stack.pop()!;
+      if (!spend(1)) return null;
+      if (visit.kind === "exit") {
+        // Evaluate each nominal closure independently, then propagate the
+        // parent's accumulated reachability. No recursive JS call stack.
+        memo.set(visit.id, found);
+        active.delete(visit.id);
+        found ||= visit.before;
+        continue;
+      }
+      const type = visit.value;
+      if (!type) return null;
+      if (type.kind === "optional" || type.kind === "array") {
+        stack.push({ kind: "type", value: type.kind === "optional" ? type.valueType : type.elementType });
+        continue;
+      }
+      if (type.kind !== "record") {
+        if (!primitive(type.kind) && type.kind !== "choice" && type.kind !== "point" &&
+            type.kind !== "line" && type.kind !== "path") return null;
+        continue;
+      }
+      const id = type.identity;
+      if (!id || !text(id)) return null;
+      if (id === nominal) { found = true; continue; }
+      if (active.has(id)) return null;
+      const cached = memo.get(id);
+      if (cached !== undefined) { found ||= cached; continue; }
+      const def = records.definitionsByStatementId.get(id);
+      if (!def || ids.get(def.statementIndex) !== id || records.definitionsByStatementIndex.get(def.statementIndex) !== def ||
+          !spend(def.fields.length + (def.computedFields?.length ?? 0))) return null;
+      active.add(id);
+      stack.push({ kind: "exit", id, before: found });
+      found = false;
+      for (const fields of [def.fields, def.computedFields ?? []]) for (const member of fields) {
+        if (!text(member.name) || !text(member.identity.recordStatementId) || member.identity.recordStatementId !== id) return null;
+        stack.push({ kind: "type", value: member.type });
+      }
+    }
+    return found;
+  };
+  for (const header of arrays.genericValuesByStatementId.values()) {
+    if (!spend(1) || !text(header.statementId) || reaches(header.valueType) !== false) return null;
+  }
+  for (const header of records.moduleParameters) {
+    if (!spend(1) || !text(header.definitionStatementId) || reaches(header.valueType) !== false) return null;
+  }
+  for (const header of arrays.genericModuleParameters) {
+    if (!spend(1) || !text(header.definitionStatementId) || reaches(header.valueType) !== false) return null;
+  }
+  for (const carry of namespace.carryDeclarations) {
+    const owner = ids.get(carry.statementIndex);
+    if (!spend(1) || !text(carry.statementId) || !owner || carry.statement.kind !== "element" ||
+        !spend(carry.statement.forCarries?.length ?? 0,
+          4 * (owner.length + 64) * (carry.statement.forCarries?.length ?? 0)) ||
+        reaches(sourceDeclaredValueTypeForDeclaration(carry, owner)) !== false) return null;
+  }
+  for (const iteration of namespace.scopeIndex.forGroupIterationSlots.values()) {
+    if (!spend(1) || !text(iteration.statementId) || reaches(iteration.valueType) !== false) return null;
+  }
+  const closedMap = (body: { statementId: string; resultTypeIdentity: string }) =>
+    spend(1) && text(body.statementId) &&
+    reaches({ kind: "record", identity: body.resultTypeIdentity, name: "" }) === false;
+  for (const body of semantic.mappedRecordCollectionBodies) if (!closedMap(body)) return null;
+  for (const def of semantic.definitions) {
+    if (!spend(1)) return null;
+    for (const body of def.mappedRecordCollectionBodies ?? []) if (!closedMap(body)) return null;
+  }
+
+  // Independently corroborate the runtime source roster. A projected
+  // constructor must not disappear from both source-header indexes and
+  // thereby make a distinct surviving owner appear unique.
+  if (!spend(semantic.rootRecordValuesByStatementId.size)) return null;
+  for (const [id, runtime] of semantic.rootRecordValuesByStatementId) {
+    const value = runtime.value;
+    const declared = runtime.declaredValueType;
+    const required = declared?.kind === "optional" ? declared.valueType : declared;
+    const sourceRequired = value.declaredValueType?.kind === "optional" ? value.declaredValueType.valueType : value.declaredValueType;
+    if (!text(id) || id !== value.statementId || !value.typeIdentity || !text(value.typeIdentity) ||
+        required?.kind !== "record" || !required.identity || !text(required.identity) || required.identity !== value.typeIdentity ||
+        sourceRequired?.kind !== "record" || !sourceRequired.identity || !text(sourceRequired.identity) ||
+        sourceRequired.identity !== value.typeIdentity || value.declaredValueType?.kind !== declared?.kind) return null;
+    const hit = reaches(declared);
+    if (hit === null) return null;
+    const header = records.valuesByStatementId.get(id);
+    if (!header || header.statementIndex !== value.statementIndex || header.typeIdentity !== value.typeIdentity ||
+        !header.declaredValueType || header.declaredValueType.kind !== declared?.kind) return null;
+  }
+
+  const runtimeFor = (header: RecordValueSemantic) => {
+    const source = compiled.statements[header.statementIndex];
+    const runtime = semantic.rootRecordValuesByStatementId.get(header.statementId);
+    return spend(1) && text(header.statementId) && source?.kind === "typedDeclaration" &&
+      source.bindingKind === "const" && source.sourceRevision === map.sourceRevision && !header.inlineCollectionMember && header.typeIdentity === nominal &&
+      header.typeReference.resolution === "resolved" && header.typeReference.typeIdentity === nominal &&
+      header.declaredValueType?.kind === "record" && header.declaredValueType.identity === nominal &&
+      records.valuesByStatementIndex.get(header.statementIndex) === header &&
+      ids.get(header.statementIndex) === header.statementId &&
+      namespace.scopeIndex.scopeOfStatement.get(header.statementIndex) === rootScope &&
+      runtime?.value.statementId === header.statementId && runtime.value.typeIdentity === nominal &&
+      runtime.declaredValueType?.kind === "record" && runtime.declaredValueType.identity === nominal &&
+      runtime.target?.kind === "recordValue" && runtime.target.statementId === header.statementId &&
+      runtime.target.statementIndex === header.statementIndex && runtime.target.typeIdentity === nominal &&
+      runtime.valueExpression && source.payloadSpans.initializer &&
+      sameSpan(runtime.valueExpression.span, source.payloadSpans.initializer) ? runtime : null;
+  };
+  let candidate: RecordValueSemantic | undefined;
+  for (const header of records.valuesByStatementId.values()) {
+    if (!spend(1)) return null;
+    const declared = header.declaredValueType;
+    const required = declared?.kind === "optional" ? declared.valueType : declared;
+    if (required?.kind !== "record" || required.identity !== header.typeIdentity) return null;
+    const hit = reaches(declared);
+    if (hit === null) return null;
+    if (!hit) continue;
+    const runtime = runtimeFor(header);
+    if (!runtime) return null;
+    if (header.reference) {
+      // A direct alias is not a new execution. Prove the same authored
+      // target in both the preprojection and runtime source receipts.
+      const targetId = header.reference.targetValueStatementId;
+      const target = targetId && text(targetId) && records.valuesByStatementId.get(targetId);
+      const expr = runtime.valueExpression;
+      if (!target || !target.constructor || target.reference || !runtimeFor(target) ||
+          expr?.kind !== "reference" || expr.reference.resolution !== "resolved" ||
+          expr.reference.target?.kind !== "recordValue" || expr.reference.target.statementId !== targetId ||
+          expr.reference.target.typeIdentity !== nominal || expr.reference.target.statementIndex !== target.statementIndex ||
+          header.reference.targetTypeIdentity !== nominal ||
+          !sameSpan(header.reference.span, expr.reference.span) || !slotWork(header.statementId, field.identity) ||
+          catalog.bindingsById.has(recordScalarBindingIdForPath(header.statementId, [field.identity]))) return null;
+      continue;
+    }
+    if (!header.constructor || header.constructor.targetTypeIdentity !== nominal ||
+        runtime.valueExpression?.kind !== "constructor" ||
+        runtime.valueExpression.constructor.targetTypeIdentity !== nominal ||
+        !text(header.constructor.name) || header.constructor.name !== runtime.valueExpression.constructor.name ||
+        !sameSpan(runtime.valueExpression.constructor.nameSpan, header.constructor.nameSpan)) return null;
+    if (kind === "default") {
+      // All three compiler-owned constructor representations must agree on
+      // whether this exact definition field was omitted or explicitly set.
+      let omitted: boolean | undefined;
+      let receipt: { value: string; labelSpan: DslSpan; valueSpan: DslSpan } | undefined;
+      for (const fields of [header.constructor.fields, runtime.fields, runtime.valueExpression.constructor.fields]) {
+        if (!spend(fields.length)) return null;
+        let found = false;
+        for (const member of fields) {
+          if (!text(member.field.recordStatementId) || !text(member.fieldName)) return null;
+          if (!sameField(member.field, field.identity)) continue;
+          if (found || member.expectedType.kind !== type || member.fieldName !== field.name) return null;
+          found = true;
+          const origin = member.defaultOrigin;
+          if (origin && (origin.recordStatementId !== nominal || origin.fieldIndex !== field.fieldIndex ||
+              origin.statementIndex !== definitionIndex || origin.documentId !== undefined ||
+              !sameSpan(member.valueSpan, span) || member.value !== field.defaultInitializer?.text)) return null;
+          if (!text(member.value) || omitted !== undefined && omitted !== !!origin ||
+              receipt && (receipt.value !== member.value || !sameSpan(receipt.labelSpan, member.labelSpan) ||
+                !sameSpan(receipt.valueSpan, member.valueSpan))) return null;
+          omitted = !!origin;
+          receipt = member;
+        }
+        if (!found) return null;
+      }
+      if (!omitted) continue;
+    }
+    if (candidate) return null; // equal values are still distinct owners
+    candidate = header;
+  }
+  if (!candidate || !slotWork(candidate.statementId, field.identity) || !slotWork(candidate.statementId, field.identity)) return null;
+  const bindingId = recordScalarBindingIdForPath(candidate.statementId, [field.identity]);
+  const binding = catalog.bindingsById.get(bindingId);
+  const versionId = binding?.declarationVersionId;
+  const version = versionId && versions.versionsById.get(versionId);
+  const versionIds = versions.versionIdsByBindingId.get(bindingId);
+  if (!binding || !versionId || versionId !== recordScalarDeclarationVersionIdFor(candidate.statementId, field.identity) ||
+      !version || binding.id !== bindingId || binding.kind !== "typed" ||
+      binding.mutability !== "const" || binding.statementIndex !== candidate.statementIndex ||
+      binding.nameSpan !== null || binding.declaredType?.kind !== type || binding.effectiveScopeId !== rootScope ||
+      binding.resolutionMode !== "preResolvedOnly" || versionIds?.length !== 1 || versionIds[0] !== versionId ||
+      version.id !== versionId || version.kind !== "declare" || version.bindingId !== bindingId ||
+      version.scopeId !== rootScope || version.control.scopeId !== rootScope || version.control.kind !== "linear" ||
+      version.control.ownerChain.length !== 0 || version.initialState.kind === "poisoned" ||
+      version.declaredType.kind !== type || !version.initializer || !ordinaryOrder(version.sourceOrder)) return null;
+  // Binding versions are built from this ordinary program declaration.
+  // Check the independent executable roster before using its version on wire;
+  // the array has no public binding-ID index, so reserve its entire bounded
+  // traversal first and require exactly one canonical receipt.
+  const program = compiled.scalarProgram?.statements;
+  if (!program || !spend(program.length)) return null;
+  let programOwner: (typeof program)[number] | undefined;
+  for (const row of program) {
+    if (!text(row.bindingId)) return null;
+    if (row.bindingId !== bindingId) continue;
+    if (programOwner || row.kind !== "declare" || row.scopeId !== rootScope || row.iterationOwnerBindingId !== undefined ||
+        row.sourceOrder !== version.sourceOrder || row.declaration.bindingKind !== "const" ||
+        row.declaration.declaredType.kind !== type || row.declaration.initializer !== version.initializer) return null;
+    programOwner = row;
+  }
+  if (!programOwner) return null;
+  const root = version.initializer;
+  if (!sameSpan(root.span, span) || !text(bindingId) || !text(versionId) ||
+      !spend(root.span.end - root.span.start, 4 * (root.span.end - root.span.start))) return null;
+
+  // Typechecked definition template is evidence of authored shape, never a
+  // runtime slot. The only allowed reference substitution is its canonical
+  // symbolic self field to the same direct constructor's real backing.
+  const self = new Map<string, { actual: string; field: RecordFieldSemantic }>();
+  if (kind === "computed") {
+    for (const members of [definition.fields, definition.computedFields ?? []]) for (const member of members) {
+      if (!symbolic || !slotWork(symbolic, member.identity) || !slotWork(candidate.statementId, member.identity)) return null;
+      self.set(recordScalarBindingIdForPath(symbolic, [member.identity]),
+        { actual: recordScalarBindingIdForPath(candidate.statementId, [member.identity]), field: member });
+    }
+  }
+  const tokenProof = new Map<TypedScalarExpression, Omit<RecordFieldReadProof, "binding">>();
+  const pending: [TypedScalarExpression, TypedScalarExpression][] = [[template, root]];
+  const visited = new Set<TypedScalarExpression>();
+  while (pending.length) {
+    const [source, actual] = pending.pop()!;
+    if (!spend(2) || visited.has(actual) || source.kind !== actual.kind || source.type?.kind !== actual.type?.kind ||
+        !sameSpan(source.span, actual.span)) return null;
+    visited.add(actual);
+    if (source.kind === "reference" && actual.kind === "reference") {
+      if (!source.bindingId || !actual.bindingId || !text(source.name) || !text(actual.name) || !text(source.bindingId) ||
+          !text(actual.bindingId) || source.name !== actual.name || !sameSpan(source.nameSpan, actual.nameSpan)) return null;
+      const member = self.get(source.bindingId);
+      const backing = catalog.bindingsById.get(actual.bindingId);
+      if (actual.bindingId !== (member?.actual ?? source.bindingId) || !backing) return null;
+      if (member) {
+        if (backing.statementIndex !== candidate.statementIndex || backing.effectiveScopeId !== rootScope ||
+            backing.resolutionMode !== "preResolvedOnly" || backing.declaredType?.kind !== member.field.type.kind) return null;
+        const spelling = "self." + member.field.name;
+        if (!text(spelling) || !sameSpan(actual.span, actual.nameSpan) || actual.name !== spelling ||
+            logical.logicalText.slice(actual.span.start, actual.span.end) !== spelling) return null;
+        tokenProof.set(actual, { receiver: "self", property: member.field.name,
+          receiverSpan: { start: actual.span.start, end: actual.span.start + 4 },
+          propertySpan: { start: actual.span.start + 5, end: actual.span.end } });
+      }
+    } else if (source.kind === "numberLiteral" || source.kind === "stringLiteral" || source.kind === "booleanLiteral") {
+      if (actual.kind !== source.kind || typeof source.value === "string" && !text(source.value) ||
+          typeof actual.value === "string" && !text(actual.value) || !Object.is(source.value, actual.value)) return null;
+    } else if (source.kind === "binary" || source.kind === "unary") {
+      if (actual.kind !== source.kind || actual.operator !== source.operator) return null;
+    } else if (source.kind === "call") {
+      if (actual.kind !== "call" || source.name !== actual.name || !text(source.name) ||
+          source.target?.name !== actual.target?.name || !sameSpan(source.nameSpan, actual.nameSpan) ||
+          !spend(source.args.length + actual.args.length) ||
+          source.args.some(arg => arg.kind !== "scalar") || actual.args.some(arg => arg.kind !== "scalar")) return null;
+    } else if (source.kind !== "group" && source.kind !== "valueIf") return null;
+    const sourceChildren = inspectionChildren(source), actualChildren = inspectionChildren(actual);
+    if (!sourceChildren || !actualChildren || sourceChildren.length !== actualChildren.length ||
+        !spend(sourceChildren.length + actualChildren.length)) return null;
+    for (let i = 0; i < sourceChildren.length; i++) {
+      const a = sourceChildren[i]!, b = actualChildren[i]!;
+      if (!sameInspectionRole(a.role, b.role)) return null;
+      pending.push([a.node, b.node]);
+    }
+  }
+  const selected = selectionForInitializer(compiled, logical.logicalText, span, root, local, undefined, false,
+    node => visited.has(node), undefined, undefined, undefined, node => tokenProof.get(node), budget.remainingNodes(),
+    undefined, undefined, spend);
+  if (!selected || !primitive(selected.node.type?.kind) ||
+      !spend(logical.segments.length + selected.path.length, 4 * (selected.node.span.end - selected.node.span.start)) ||
+      !text(logical.logicalText)) return null;
+  const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
+  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!token || physical?.sourceRevision !== map.sourceRevision ||
+      !spend(token.to - token.from, 4 * (token.to - token.from)) ||
+      map.source.slice(token.from, token.to) !== logical.logicalText.slice(selected.tokenSpan.start, selected.tokenSpan.end) ||
+      classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
+  const ordered = versions.requiresExecutionOrdering === true;
+  const address = { bindingId, sourceOrder: version.sourceOrder, rootSpan: root.span,
+    targetPath: selected.path, targetSpan: selected.node.span };
+  return { owner: { bindingId, versionId, statementId: versionId, type }, token,
+    expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end),
+    authored: { node: selected.node, logical }, requiresExecutionOrdering: ordered, requiresPublicBinding: true,
+    selector: ordered ? { ...address, mode: "ordered", versionId, statementId: versionId }
+      : { ...address, mode: "ordinary" } };
+};
+
+
 /** Only the authored selection proof. The actual inspection producer must
  * establish the iteration frame, evaluation/commit and terminal witness. */
 export type DslLocalRangeInspectionSite = {
@@ -4933,7 +5367,19 @@ export const queryDslEvaluationResult = (
         root.sourceRevision !== spans.sourceMap.sourceRevision ||
         root.sourceRevision !== statementMap.sourceRevision) return null;
   }
-  const site = locateCaret(compiled, caret);
+  let definitionBudget: ReturnType<typeof recordDefinitionInspectionBudget> | undefined;
+  const definitionKind = (index: number) =>
+    statements[index]?.kind === "recordDefinition" || statements[index]?.kind === "recordComputedField";
+  const site = locateCaret(compiled, caret, undefined, (start, end, searchWork, logical) => {
+    if (end <= start || !definitionKind(start) && !definitionKind(end - 1)) return undefined;
+    definitionBudget = recordDefinitionInspectionBudget();
+    const { spend } = definitionBudget;
+    // Search work and the later physical-fragment verification are known
+    // before the caret walk. Reserve both; charge actual caret reads too.
+    const physicalWidth = logical.range.to - logical.range.from;
+    if (!spend(searchWork + end - start + physicalWidth, 4 * physicalWidth)) return () => false;
+    return units => spend(units, 4 * units);
+  });
   if (!site) return null;
   const { map, logical, offset, local, start, end } = site;
   const { catalog } = bindingAnalysis;
@@ -4941,11 +5387,14 @@ export const queryDslEvaluationResult = (
 
   let statementIndex: number | undefined;
   for (let i = start; i < end; i++) {
-    if (statements[i]!.kind !== "typedDeclaration" && statements[i]!.kind !== "moduleInstance") continue;
+    if (statements[i]!.kind !== "typedDeclaration" && statements[i]!.kind !== "moduleInstance" &&
+        statements[i]!.kind !== "recordDefinition" && statements[i]!.kind !== "recordComputedField") continue;
     if (statementIndex !== undefined) return null;
     statementIndex = i;
   }
   if (statementIndex === undefined) return null;
+  if (statements[statementIndex]?.kind === "recordDefinition" || statements[statementIndex]?.kind === "recordComputedField")
+    return definitionBudget ? queryRecordDefinitionField(compiled, site, statementIndex, definitionBudget) : null;
   if (statements[statementIndex]?.kind === "moduleInstance") return queryModuleParameter(compiled, site, statementIndex);
   const owner = plainDeclaration(statementIndex);
   if (!owner) return queryRecordConstructorField(compiled, site, statementIndex) ?? queryModuleLocal(compiled, site, statementIndex);
