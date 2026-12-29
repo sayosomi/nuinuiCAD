@@ -14,6 +14,7 @@ import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { computedReferencePathValue } from "../src/geometry/numericExpressionsRuntime";
+import { runtimeDrawableAtStage } from "../src/geometry/runtimeDrawablePublication";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
@@ -10616,6 +10617,7 @@ it.each([7,3])("#2203 S0 test-only direct local exported point and line identity
     const runtime=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId!.get(id)?.get("source");
     expect(runtime).toMatchObject({kind:"drawable",elementId:own,geometryType:entry.kind});
     expect(runtime).not.toHaveProperty("pointKey");
+    if(entry.kind==="point")expect(runtime).not.toHaveProperty("stagePath");
     expect(input.geometryInputTargets?.find(row=>row.elementId===id)?.parameters).toContainEqual({parameterKey:"source",target:runtime});
     expect(materialization.originByRuntimeElementId.get(own)).toMatchObject({kind:"moduleBody",sourceStatementId:body.sid,sourceStatementIndex:body.index,
       moduleDefinitionStatementId:definition.sid,callerModuleDefinitionStatementId:null,instancePath:[instance.sid],runtimeInstancePath:[instance.sid]});
@@ -10644,6 +10646,7 @@ it.each([7,3])("#2203 S0 test-only direct local exported point and line identity
       const result=evaluationPayloadToResult(payload);
       for(const row of targets){
         if(row.number===null){expect(drawableEvaluationResultRows(result,row.own,["point"])).toBeNull();expect(drawableEvaluationResultRows(result,row.id,["point"])).toBeNull();continue;}
+        if(row.kind==="point")expect(runtimeDrawableAtStage(result,row.id,["base"])).toMatchObject({elementId:row.id,kind:"point",x:row.number,y:4});
         for(const id of [row.own,row.id]){
           expect(result.computedGeometry.get(id)).toMatchObject(row.kind==="point"?{elementId:id,kind:"point",x:row.number,y:4}:
             {elementId:id,kind:"line",start:{x:0,y:0},end:{x:row.number,y:0},length:row.number});
@@ -10667,4 +10670,75 @@ it.each(["Private","Missing"])("#2203 S0 test-only denies nonexported and missin
     code:member==="Private"?"module-private-member":"module-undefined-export"}));
   // No valid canonical fixture or Rust request can be constructed.
 
+});
+
+it.each(["First.P","First","Before"])("#2203 S0 test-only direct point and instance mutation selectors are illegal: %s", selector=>{
+  const lines=["nui 1","module M() {","  point P=coordinate(x:3,y:4)","  export {P}","}","instance First=M()",
+    "point Before=from(source:First.P)",`move ${selector}(from:(3,4),to:(30,40))`,"point After=from(source:First.P)"];
+  const compiled=compileFreshCanonicalText(lines.join("\n"),true);
+  expect(compiled.status).toBe("fatal");
+  expect(compiled.diagnostics).toContainEqual(expect.objectContaining({severity:"error",line:8,
+    code:selector==="First"?"unresolved-transformation-target":"transformation-target-kind-incompatible"}));
+});
+
+it("#2203 S0 test-only independent direct coordinate export stays final across an unrelated line mutation", async ()=>{
+  const lines=["nui 1","module M() {","  line L=segment(start:(3,4),end:(13,4))","  point Marker=coordinate(x:3,y:4)","  export {Marker,L}","}","instance First=M()",
+    "point Before=from(source:First.Marker)","move First.L(from:(0,0),to:(10,20))",
+    "point After=from(source:First.Marker)","line LineAfter=from(source:First.L)","move LineAfter(from:(0,0),to:(1,2))"];
+  const source=lines.join("\n"),fixture=fixtureFromSource(source,true),doc=fixture.compiled!.doc,map=doc.statementMap!,analysis=doc.moduleSemanticAnalysis!;
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const options=optionsFor(fixture),wire=buildRustEvaluationInput(fixture.elements,options);
+  expect(canUseRustEvaluationForElements(fixture.elements,options)).toBe(true);
+  const instanceIndex=doc.statements.findIndex(st=>st.name==="First"),body=doc.statements.findIndex(st=>st.name==="Marker"),lineBody=doc.statements.findIndex(st=>st.name==="L");
+  const instanceId=map.statementIdByStatementIndex!.get(instanceIndex)!,bodyId=map.statementIdByStatementIndex!.get(body)!;
+  const own=materializedRuntimeElementId("moduleBody",[instanceId,bodyId]);
+  const lineOwn=materializedRuntimeElementId("moduleBody",[instanceId,map.statementIdByStatementIndex!.get(lineBody)!]);
+  const targets=["Before","After"].map(name=>{
+    const index=doc.statements.findIndex(st=>st.name===name),sid=map.statementIdByStatementIndex!.get(index)!,id=map.elementIdByStatementIndex.get(index)!;
+    const refs=analysis.rootGeometryReferencesByStatementId.get(sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey==="source");
+    expect(refs).toHaveLength(1);
+    expect(refs![0]!.reference.target).toMatchObject({kind:"deferredModuleExport",instanceStatementId:instanceId,exportName:"Marker",expectedInterfaceType:"point"});
+    const expected={kind:"drawable",elementId:own,geometryType:"point"};
+    expect(doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId!.get(id)?.get("source")).toEqual(expected);
+    expect(wire.geometryInputTargets?.find(row=>row.elementId===id)?.parameters).toContainEqual({parameterKey:"source",target:expected});
+    const row=lines.findIndex(line=>line.startsWith(`point ${name}`)),char=lines[row]!.indexOf("Marker");
+    for(const offset of [0,1,"Marker".length])expect(queryDslDrawableEvaluationResult(doc,{line:row,character:char+offset})).toBeNull();
+    return id;
+  });
+  expect(new Set([own,...targets]).size).toBe(3);
+  const lineDestIndex=doc.statements.findIndex(st=>st.name==="LineAfter"),lineDest=map.elementIdByStatementIndex.get(lineDestIndex)!;
+  const provided=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof provided!=="string"||!isAbsolute(provided))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:provided});
+  try {
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);expect(payload).not.toHaveProperty("inspectionResult");
+      const result=evaluationPayloadToResult(payload);
+      for(const id of [own,...targets])expect(result.computedGeometry.get(id)).toMatchObject({kind:"point",elementId:id,x:3,y:4});
+      expect(result.computedGeometry.get(lineOwn)).toMatchObject({kind:"line",elementId:lineOwn,start:{x:13,y:24},end:{x:23,y:24}});
+      expect(result.computedGeometry.get(lineDest)).toMatchObject({kind:"line",elementId:lineDest,start:{x:14,y:26},end:{x:24,y:26}});
+    }
+  } finally{await rust.dispose();}
+},90000);
+
+it("#2203 S0 test-only calculation-only instance is not an ordinary drawable export owner", async ()=>{
+  const lines=["nui 1","module M() {","  point Marker=coordinate(x:3,y:4)","  export {Marker}","}",
+    "const instance Hidden=M()","point Read=from(source:Hidden.Marker)"];
+  const fixture=fixtureFromSource(lines.join("\n"),true),doc=fixture.compiled!.doc,map=doc.statementMap!;
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const index=doc.statements.findIndex(st=>st.name==="Hidden"),statementId=map.statementIdByStatementIndex!.get(index)!;
+  const id=materializedRuntimeElementId("moduleInstance",[statementId]);
+  expect(doc.moduleMaterialization?.calculationOnlyInstanceIds?.has(id)).toBe(true);
+  expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:6,character:lines[6]!.indexOf("Marker")})).toBeNull();
+});
+
+it("#2203 S0 test-only import without graph authority can compile provisionally but is outside local scope", ()=>{
+  const lines=["nui 1",'import "./missing.nui" as bad',"module M() {","  point Marker=coordinate(x:3,y:4)","  export {Marker}","}",
+    "instance First=M()","point Read=from(source:First.Marker)"];
+  const compiled=compileFreshCanonicalText(lines.join("\n"),true);
+  expect(compiled.status).toBe("valid");
+  expect(compiled.diagnostics).toEqual([]);
+  expect(compiled.doc.moduleRuntimeContext).toBeUndefined();
+  expect(compiled.doc.statements.some(statement=>statement.kind==="import")).toBe(true);
+  expect(queryDslMaterializedGeometryOperandEvaluationResult(compiled.doc,{line:7,character:lines[7]!.indexOf("Marker")})).toBeNull();
 });
