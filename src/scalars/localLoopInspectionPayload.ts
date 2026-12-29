@@ -69,7 +69,9 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     if(!record(carryPhase)||!shape(carryPhase,["kind","carryBindingId","nextBindingId","nextSourceOrder"])||
         !["seed","local","next"].includes(carryPhase.kind as string)||!id(carryPhase.carryBindingId)||!id(carryPhase.nextBindingId)||
         carryPhase.carryBindingId===carryPhase.nextBindingId||!natural(carryPhase.nextSourceOrder)||!value.requiresExecutionOrdering||
-        moduleOwner||Object.hasOwn(value,"ancestor")||Object.hasOwn(value,"collection")||Object.hasOwn(selected,"lexical")||
+        moduleOwner||Object.hasOwn(value,"ancestor")||
+        (Object.hasOwn(value,"collection")&&(carryPhase.kind!=="seed"||!record(value.collection)||value.collection.valueType!=="number"))||
+        Object.hasOwn(selected,"lexical")||
         selected.kind!=="const-expression"||selected.valueType!=="number"||!Array.isArray(selected.targetPath)||selected.targetPath.length||
         !record(selected.rootSpan)||!record(selected.targetSpan)||selected.rootSpan.start!==selected.targetSpan.start||selected.rootSpan.end!==selected.targetSpan.end||
         (carryPhase.kind==="seed"?(selected.bindingId!==carryPhase.carryBindingId||selected.statementId!==value.ownerStatementId)
@@ -226,12 +228,24 @@ export const parseModuleLoopInspectionBatchSelector = (
  * pairs and a bounded, strictly increasing prefix. The caller still checks
  * request echo and current editor/compiled state before displaying anything. */
 export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspectionResult | undefined => {
-  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "nodeCount", "rows"]) ||
+  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "nodeCount", "rows", ...(Object.hasOwn(value,"seedInvocation")?["seedInvocation"]:[])]) ||
       (value.status !== "complete" && value.status !== "truncated") ||
       typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
       !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
   const selector = parseLocalLoopInspectionSelector(value.selector);
   if (!selector) return undefined;
+  if(Object.hasOwn(value,"seedInvocation")){
+    const seed=value.seedInvocation;
+    if(selector.carryPhase?.kind!=="seed"||!record(seed)||!shape(seed,["terminal","iterationCount","value"])||
+        seed.terminal!=="completed"||!natural(seed.iterationCount)||seed.iterationCount===1||
+        !selector.collection&&(seed.iterationCount===0||seed.iterationCount>1000)||
+        value.status!=="complete"||value.unreached||value.failed||value.rows.length!==0||value.nodeCount!==1||
+        !record(seed.value)||!shape(seed.value,["kind","value"])||seed.value.kind!=="number"||
+        typeof seed.value.value!=="number"||!Number.isFinite(seed.value.value)||
+        bytes(value)>maxBytes)return undefined;
+    return value as LocalLoopInspectionResult;
+  }
+  if(selector.carryPhase&&selector.collection&&value.rows.length)return undefined;
   if(selector.carryPhase&&(value.rows.length>1||value.rows.length===1&&(value.status!=="complete"||value.unreached||value.failed)))return undefined;
   // A generated Module can retain complete binder rows from healthy outer frames.
   if (!selector.collection && selector.selected.kind === "binder" &&

@@ -164,3 +164,37 @@ it("applies the remaining request allowance without mistaking an empty invocatio
   single.retire(1, 8, retired, {kind:"success", value:{kind:"number", value:8}, nodes:1});
   expect(single.finish("complete")).toMatchObject({status:"truncated", nodeCount:2, rows:[{ordinal:0}]});
 });
+
+describe("#1947 invocation seed terminal",()=>{
+  const seed:LocalLoopInspectionSelector={
+    ...selector,requiresExecutionOrdering:true,
+    carryPhase:{kind:"seed",carryBindingId:"binding:seed",nextBindingId:"binding:next",nextSourceOrder:4},
+    selected:{kind:"const-expression",bindingId:"binding:seed",statementId:"loop",sourceOrder:1,valueType:"number",
+      rootSpan:{start:30,end:36},targetSpan:{start:30,end:36},targetPath:[]}
+  };
+  const value={status:"ok",type:{kind:"number"},value:{kind:"number",value:13}} as const;
+  const create=()=>createLocalLoopInspectionCapture(seed,{route:"ordered",iterationCount:3})!;
+  it("requires exact once publication and actual invocation completion; never creates occurrence rows",()=>{
+    const active=create();active.observeSeedInvocation(value);
+    expect(active.finish("complete")).toMatchObject({status:"complete",rows:[],nodeCount:1,
+      seedInvocation:{terminal:"completed",iterationCount:3,value:{kind:"number",value:13}}});
+    expect(active.finish("complete")).toBeUndefined();
+    expect(create().finish("complete")).toBeUndefined();
+    const duplicate=create();duplicate.observeSeedInvocation(value);duplicate.observeSeedInvocation(value);
+    expect(duplicate.finish("complete")).toBeUndefined();
+    const aborted=create();aborted.observeSeedInvocation(value);
+    expect(aborted.finish("aborted")).toBeUndefined();
+    expect(aborted.finish("complete")).toBeUndefined();
+    const fake=create();fake.observeSeedInvocation(value);fake.retire(0,4,{route:"ordered",terminal:"committed"},success(13));
+    expect(fake.finish("complete")).toBeUndefined();
+  });
+  it("requires an actual collection for empty and retains inspection budget",()=>{
+    expect(createLocalLoopInspectionCapture(seed,{route:"ordered",iterationCount:0})).toBeUndefined();
+    const empty=createLocalLoopInspectionCapture({...seed,collection:{valueId:"Items",valueType:"number"}},{route:"ordered",iterationCount:0})!;
+    empty.observeSeedInvocation(value);
+    expect(empty.finish("complete")?.seedInvocation?.iterationCount).toBe(0);
+    const budget=createLocalLoopInspectionCapture(seed,{route:"ordered",iterationCount:3},{rows:0,nodes:0,bytes:1000})!;
+    budget.observeSeedInvocation(value);
+    expect(budget.finish("complete")).toBeUndefined();
+  });
+});

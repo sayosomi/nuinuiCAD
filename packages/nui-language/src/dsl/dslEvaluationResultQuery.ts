@@ -3649,13 +3649,21 @@ const querySingleCarryPhase = (compiled: CompiledDslDocument, site: NonNullable<
   if(!statementMap||!bindingAnalysis||!bindingVersions?.requiresExecutionOrdering||
       compiled.document?.evaluationLimitIndex!==undefined||compiled.moduleMaterialization?.instanceBaseGeometrySnapshots.length||
       header?.kind!=="element"||header.type!=="forGroup"||header.category!=="for"||!header.opensBlock||header.enclosing||
-      header.forSource!==undefined||header.forCarries?.length!==1||header.forCarries[0]?.valueType?.kind!=="number"||
+      header.forCarries?.length!==1||header.forCarries[0]?.valueType?.kind!=="number"||
       !statement||site.start!==headerIndex&&(statement.enclosing?.statementIndex!==headerIndex||statement.enclosing.branch!=="then")) return null;
   const ownerId=statementMap.statementIdByStatementIndex?.get(headerIndex);
   const element=compiled.sourceElementsByStatementIndex.get(headerIndex);
-  if(!ownerId||element?.type!=="forGroup"||element.id!==ownerId||element.parentGroupId!=null||element.iterationSource!==undefined||
+  if(!ownerId||element?.type!=="forGroup"||element.id!==ownerId||element.parentGroupId!=null||
       statementMap.statementIndexByStatementId?.get(ownerId)!==headerIndex||
       statementMap.elementIdByStatementIndex.get(headerIndex)!==ownerId||statementMap.byElementId.get(ownerId)?.statementIndex!==headerIndex) return null;
+  const collectionSource=element.iterationSourceValueId &&
+    compiled.scalarProgram?.collectionValues?.find(value=>value.valueId===element.iterationSourceValueId);
+  const collection=header.forSource!==undefined&&element.iterationSource===header.forSource&&
+    element.iterationSourceValueId&&element.iterationElementType?.kind==="number"&&
+    element.iterationElementValueType?.kind==="number"&&collectionSource&&collectionSource.kind==="literal"&&
+    collectionSource.members.every(member=>(member.kind==="literal"||member.kind==="binding")&&member.type.kind==="number")
+    ? {valueId:element.iterationSourceValueId,valueType:"number" as const}:undefined;
+  if(header.forSource!==undefined ? !collection : element.iterationSource!==undefined)return null;
   const plan=bindingVersions.immutableForGroups?.get(ownerId),execution=plan?.executionOwner;
   const scopeId=`for:${ownerId}`,iterationBindingId=`binding:iteration:${ownerId}`;
   const catalog=bindingAnalysis.catalog,scope=catalog.scopeIndex.scopes.get(scopeId);
@@ -3711,7 +3719,7 @@ const querySingleCarryPhase = (compiled: CompiledDslDocument, site: NonNullable<
         version.sourceOrder<=execution.entrySourceOrder||version.sourceOrder>=execution.exitSourceOrder)return null;
     kind="local";bindingId=version.bindingId;sourceOrder=version.sourceOrder;root=version.initializer??undefined;span=statement.payloadSpans.initializer;
   } else return null;
-  if(!root||!span||root.type?.kind!=="number"||!sameSpan(root.span,span))return null;
+  if(collection&&kind!=="seed"||!root||!span||root.type?.kind!=="number"||!sameSpan(root.span,span))return null;
   const selected=selectionForInitializer(compiled,site.logical.logicalText,span,root,site.local);
   if(!selected||selected.node!==root||selected.path.length)return null;
   const physical=physicalSpanForLogicalRange(site.map,site.logical,selected.tokenSpan);
@@ -3719,6 +3727,7 @@ const querySingleCarryPhase = (compiled: CompiledDslDocument, site: NonNullable<
   if(!token||classifyDslCaretHit(token,site.offset,site.map.source.length)==="none")return null;
   return {ownerStatementId:ownerId,ownerElementId:ownerId,scopeId,iterationBindingId,requiresExecutionOrdering:true,
     sourceRevision:site.map.sourceRevision,token,expression:site.logical.logicalText.slice(root.span.start,root.span.end),
+    ...(collection?{collection}:{}),
     carryPhase:{kind,carryBindingId:carry.bindingId,nextBindingId:carry.nextBindingId,nextSourceOrder:carry.nextSourceOrder},
     carrySourceStatementId:statementId,
     // For this phase-only address the next runtime identity is its actual
