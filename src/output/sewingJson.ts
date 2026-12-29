@@ -119,12 +119,12 @@ export function planSewingJson(
     )
   );
   const chambers = Object.fromEntries(
-    plan.chambers.map(({ name, source, parts, fill }) => {
+    plan.chambers.map(({ name, source, parts, fill, foldedRoot }) => {
       const [a, b] = parts.map((p) => pieces[id(p.name)]);
       if (parts.some((p) => fabrics[clothId(p)].densityKgM2 !== fabrics[a.fabric].densityKgM2))
         throw Error(where(source) + " では同じ面密度の生地を指定してください。");
       if (
-        fill !== "afterSewing" &&
+        fill !== "afterSewing" && !foldedRoot &&
         (parts.length !== 2 || a.weftDeg !== b.weftDeg || JSON.stringify(a.outline) !== JSON.stringify(b.outline))
       )
         throw Error(where(source) + " の先詰めには輪郭と布目が同じ2枚を指定してください。");

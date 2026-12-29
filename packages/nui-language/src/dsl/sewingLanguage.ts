@@ -117,7 +117,8 @@ type Visit = (value: string, start: number, role: SewingRole, key: string) => vo
 export function visitSewingOperands(source: SewingSource, visit: Visit, includeChoices = false) {
   for (const member of source.members) visit(member.value, member.valueSpan.start, sewingRole(member.group), member.group);
   for (const attr of source.attrs) {
-    const role = sewingRole(attr.key);
+    const wrapper = attr.key === "root" && /^reverse\s*\(\s*(?=\[)/u.exec(attr.value);
+    const role = wrapper || (attr.key === "root" && attr.value.startsWith("[")) ? "sew" : sewingRole(attr.key);
     if ((!includeChoices && role === "choice") || isPanelGroup(attr.key)) continue;
     const operand = (value: string, start: number) => {
       const reverse = (role === "outline" || role === "root") && /^reverse\s*\(\s*/u.exec(value);
@@ -136,7 +137,9 @@ export function visitSewingOperands(source: SewingSource, visit: Visit, includeC
         else operand(arg.value, offset);
       }
     };
-    if (attr.value.startsWith("[") || (attr.key === "linearRGB" && attr.value.startsWith("(")))
+    if (wrapper && attr.value.endsWith(")"))
+      list(attr.value.slice(wrapper[0].length, -1).trimEnd(), attr.valueStart + wrapper[0].length, false);
+    else if (attr.value.startsWith("[") || (attr.key === "linearRGB" && attr.value.startsWith("(")))
       list(attr.value, attr.valueStart, attr.key === "match");
     else operand(attr.value, attr.valueStart);
   }

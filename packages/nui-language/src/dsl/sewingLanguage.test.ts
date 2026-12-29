@@ -45,6 +45,36 @@ function rename(text: string, position: number, name: string) {
 }
 
 describe("sewing language queries", () => {
+  const folded = sample.replace("assembly Sample", `panel Arm(outline:[u: Dup, v: Dup, edge: Dup])
+assembly Sample`).replace("  chamber Body", `  piece Top(panel:Arm)
+  piece Bottom(panel:Arm)
+  insert Shoulder(root:reverse([Upper, Lower]),into:Join,rangeMm:[0,8])
+  sew Upper(a:[Top.u],b:[reverse(Top.v)])
+  sew Lower(a:[reverse(Bottom.u)],b:[Bottom.v])
+  sew Outer(a:[Top.edge],b:[Bottom.edge])
+  chamber Bag(parts:[Top,Bottom],pressurePa:90)
+  chamber Body`);
+  it("binds both fold seams inside reverse, preserving the list on rename", () => {
+    for (const name of ["Upper", "Lower"]) {
+      const position = folded.indexOf(name);
+      expect(rename(folded, position, "Folded")).toBe(folded.replaceAll(name, "Folded"));
+      const labels = queryDslCompletion({ ...snapshot(folded), position })?.candidates.map(c => c.label);
+      expect(labels).toContain(name);
+      expect(labels).not.toContain("Top");
+    }
+  });
+
+  it.each([
+    ["[Upper]", /Shoulder.*2本/],
+    ["[Upper, Upper]", /Shoulder.*別々/],
+    ["[Upper, Outer]", /Shoulder.*同じ布/],
+    ["[Upper, Missing]", /Shoulder.*Missing/],
+    ["[Upper, Bottom.u]", /Shoulder.*Bottom.u/],
+  ] as const)("rejects invalid fold references %s", (refs, message) => {
+    const input = snapshot(folded.replace("reverse([Upper, Lower])", refs));
+    expect(input.semantic.compiled.diagnostics.some(d => message.test(d.message))).toBe(true);
+  });
+
   it.each([
     ["Cotton", "fabric:Cotton", 2],
     ["P", "panel:P", 2],

@@ -166,7 +166,7 @@ pieces in a chamber, directly or through other pieces. A dart closes a
 fold in one piece and cannot connect it to another. You can use exterior darts on
 main chamber pieces and on single-layer inserts.
 
-Each prefilled bag uses two cuts with identical outlines,
+Except for a folded opening, each prefilled bag uses two cuts with identical outlines,
 grain, corresponding sections, travel directions and match stations.
 Use one bend value around the perimeter, excluding the root seam of an
 inserted bag. The seams of an inserted bag default to zero bend. Ordinary
@@ -175,7 +175,8 @@ seams inherit fabric bend. Use `bend` to override either default. For
 center belongs to side a of Top. The root length supplies the width.
 Set `width` in millimeters to override it. The extra hidden depth
 `insetMm` defaults to zero. Use `root: reverse(BaseSeam)` for a reversed
-root. The insert needs a straight root. Its parallel inset must leave a
+root. Only a single straight root on a plain cut or a matching pair of
+cuts can have a positive inset. Its parallel inset must leave a
 single connected root, including at the chosen mesh pitch. If a curved
 tip disappears, decrease `pitchMm` or `insetMm`. For a centered insert,
 each interval end less than 0.00001 mm from the nearest side-a match or
@@ -283,17 +284,52 @@ tips loose. Outside it, `sew CenterHair(a: [Hair.R.back], b: [Hair.L.back])`
 joins the two edges at the centre back. The edges must traverse the outline
 in opposite directions. Keep the hair out of all chambers.
 
-Each `insert` takes one straight root. In the example, `RightRoot` runs
+Each `insert` takes one named root section. In the example, `RightRoot` runs
 from the right temple to the crown. `LeftRoot` continues from the crown
 to the left temple. After sewing, those ends must meet on both the hair
 and the head. If they miss, check the distances on side a of each seam
 and the direction of each root. Shared stations determine the direction
 of each root in a chain. An explicit `reverse` must agree with them.
 
-An insert shaped by a dart or a seam on the same cut needs at least one
-free section and zero `insetMm`. All its roots must form one open chain
-without gaps, branches or loops. A plain single-layer insert still takes
-one root and can use a positive inset.
+Leave at least one section free. Roots must form one open chain without
+gaps, branches or loops. A root may contain lines, arcs, cubic Béziers
+or a combination of them. With `center`, the default width follows the
+entire path. Use zero `insetMm` for a curved or composite root, multiple
+roots, darts or seams on the same cut.
+
+Use Blender importer 0.6.0 for the [fringe](../../../examples/sewing-fringe.nui)
+and [folded arm](../../../examples/sewing-folded-arm.nui) examples.
+The first closes a central dart. The second joins two curved roots
+directly at the crown. Set `facing: @front` on the hair piece to lay it
+over the face or `@back` for the back of the head. Leave it out to keep
+the default placement. The tips stay free.
+
+On a plain cut, two roots must be adjacent. For a flat ear, split a
+straight edge at the notch and insert the two sections into different
+seams. In the folded arm example the upper 7 mm ends where the lower
+11 mm begins. Change `EarTop` to 9 for an even split. Both ranges
+must fit their named seams and meet at the same sewn vertex.
+
+### Folding a bag opening
+
+Use two different cuts for a prefilled arm. Name the folds on the two
+cuts with separate self-seams and insert the closed opening once.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+sew YFold(a: [Top.ya], b: [reverse(Top.dy)])
+sew EFold(a: [reverse(Under.ea)], b: [Under.de])
+insert Shoulder(root: [YFold, EFold], into: Jaw, rangeMm: [25, ShoulderEnd], ease: @none)
+```
+
+The first seam runs from Y to the two marks a and d. The second runs
+from those marks to e. Sew the perimeter so that a meets a and d meets d
+across the cuts. The two folds bring a and d together at one station.
+The width is the sum of the two fold lengths, which may differ. Use
+`root: reverse([YFold, EFold])` to attach e first. Keep the order in
+the list. Use equal-length seams throughout the bag, zero inset and a
+separate `@beforeInsert` chamber for the two cuts. The importer closes
+and inflates the bag before joining it to the main chamber.
 
 ### Sewing textures
 
