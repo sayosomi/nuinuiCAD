@@ -12825,6 +12825,27 @@ it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration
       alterOwner({construction:{...construction,closed:{...construction.closed!,ast:{...construction.closed!.ast,kind:"booleanLiteral",value:true}}}});
       alterOwner({construction:{...construction,points:Array.from({length:20001},()=>point)}});
     }
+    // Each malformed slot must be rejected without throwing, even when
+    // the array length agrees with the canonical physical/semantic roster.
+    const rejectsMalformed=()=>{
+      let actual:ReturnType<typeof query>|undefined,thrown:unknown;
+      try{actual=query();}catch(error){thrown=error;}
+      expect.soft(thrown).toBeUndefined();expect.soft(actual).toBeNull();
+    };
+    const physical=st.payloadPhysicalSpans?.initializer!;
+    const originalPhysical=st.payloadPhysicalSpans;
+    for(const segments of [Array(physical.segments.length),
+      physical.segments.map((part,i)=>i===0?null:part) as unknown as typeof physical.segments]){
+      try{Object.assign(st,{payloadPhysicalSpans:{...originalPhysical,initializer:{...physical,segments}}});rejectsMalformed();}
+      finally{Object.assign(st,{payloadPhysicalSpans:originalPhysical});}
+    }
+    if(construction.kind==="polyline"){
+      for(const points of [Array(construction.points.length),
+        construction.points.map((entry,i)=>i===0?null:entry) as unknown as typeof construction.points]){
+        try{Object.assign(owner,{construction:{...construction,points}});rejectsMalformed();}
+        finally{Object.assign(owner,{construction});}
+      }
+    }
     const noEnumeration=new Proxy(doc.geometryValueProgram!,{get(){throw Error("unexpected whole-program read");}});
     expect(queryDslGraphImmutableGeometryEvaluationResult({...doc,geometryValueProgram:noEnumeration},caret)).toEqual(selected);
     expect(query()).toEqual(selected);

@@ -2627,19 +2627,23 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
   const expected=kind==="line"?"segment":"polyline";
   const construction=value.construction;
   if(value.backingTarget!==null||value.initializer||construction?.kind!==expected||
-      !sameSpan(construction.span,initializer)||
-      (value.valueExpression&&(value.valueExpression.kind!=="construction"||
+      !construction.span||!sameSpan(construction.span,initializer)||
+      (value.valueExpression&&(value.valueExpression.kind!=="construction"||!value.valueExpression.span||
         !sameSpan(value.valueExpression.span,initializer)||
         (value.valueExpression.valueType&&value.valueExpression.valueType.kind!==kind))))return null;
   const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from),map=compiled.spans.sourceMap;
   if(!logical||!spend(statement.initializer.length+logical.segments.length+1))return null;
   const physical=statement.payloadPhysicalSpans?.initializer,projected=physicalSpanForLogicalRange(map,logical,initializer);
   if(!physical||!projected||physical.sourceRevision!==authority.root.sourceRevision||
-      projected.sourceRevision!==authority.root.sourceRevision||physical.segments.length!==projected.segments.length||
-      !spend(physical.segments.length)||physical.segments.some((part,i)=>part.from!==projected.segments[i]!.from||part.to!==projected.segments[i]!.to)||
-      // Canonical logical continuations insert a single synthetic space;
-      // physical projections omit that separator rather than storing it.
-      projected.segments.map(part=>map.source.slice(part.from,part.to)).join(" ")!==statement.initializer)return null;
+      projected.sourceRevision!==authority.root.sourceRevision||!Array.isArray(physical.segments)||
+      physical.segments.length!==projected.segments.length||!spend(physical.segments.length))return null;
+  for(let i=0;i<projected.segments.length;i++){
+    const actual=physical.segments[i],expected=projected.segments[i]!;
+    if(!actual||actual.from!==expected.from||actual.to!==expected.to)return null;
+  }
+  // Canonical logical continuations insert a single synthetic space;
+  // physical projections omit that separator rather than storing it.
+  if(projected.segments.map(part=>map.source.slice(part.from,part.to)).join(" ")!==statement.initializer)return null;
   const direct=parsePureGeometryConstructionInvocation(statement.initializer,kind,initializer.start);
   const call=direct?.parsed.invocation;
   if(!direct||!call||direct.parsed.diagnostics.length||call.callSpan.end!==initializer.end-1||
@@ -2665,11 +2669,13 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
     }
   }
   const independent=(scalar:ModuleScalarExpressionSemantic|null|undefined)=>
-    !!scalar&&scalar.references.length===0&&scalar.geometryProperties.length===0&&scalar.geometryBuiltinArguments.length===0&&
+    !!scalar&&Array.isArray(scalar.references)&&scalar.references.length===0&&
+    Array.isArray(scalar.geometryProperties)&&scalar.geometryProperties.length===0&&
+    Array.isArray(scalar.geometryBuiltinArguments)&&scalar.geometryBuiltinArguments.length===0&&
     !scalar.staticNames?.length&&!scalar.optionalMembers?.length&&!scalar.loopMemberReferences?.length&&
     !scalar.sourceOptionalMatchBindings?.length&&!scalar.localArgumentOccurrences?.size;
   const literal=(scalar:ModuleScalarExpressionSemantic|null,span:DslSpan):number|null=>{
-    if(!scalar||!independent(scalar)||scalar.type?.kind!=="number"||!sameSpan(scalar.ast.span,span)||
+    if(!scalar||!independent(scalar)||scalar.type?.kind!=="number"||!scalar.ast?.span||!sameSpan(scalar.ast.span,span)||
         !spend(span.end-span.start+1))return null;
     const raw=logical.logicalText.slice(span.start,span.end),parts=authoredNumericLiteralParts(raw);
     if(!parts||parts.metadata)return null;
@@ -2680,20 +2686,20 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
         ?(ast.operator==="-"?-ast.operand.value:ast.operand.value):NaN;
     return Number.isFinite(number)&&number===value?number:null;
   };
-  const proof=(semantic:ModuleGeometryConstructionSemantic):boolean=>{
-    if(semantic.kind!==expected||!sameSpan(semantic.span,initializer))return false;
+  const proof=(semantic:ModuleGeometryConstructionSemantic|null|undefined):boolean=>{
+    if(!semantic||semantic.kind!==expected||!semantic.span||!sameSpan(semantic.span,initializer))return false;
     const refs=semantic.kind==="segment"?[semantic.start,semantic.end]:semantic.points;
-    if(refs.length!==spans.length||!spend(refs.length))return false;
+    if(!Array.isArray(refs)||refs.length!==spans.length||!spend(refs.length))return false;
     if(semantic.kind==="polyline"){
       const closed=semantic.closed;
       if(semantic.collection||!closed||!independent(closed)||closed.type?.kind!=="boolean"||
-          closed.ast.kind!=="booleanLiteral"||closed.ast.value!==false||
+          closed.ast?.kind!=="booleanLiteral"||closed.ast.value!==false||
           !sameSpan(closed.ast.span,closedSpan??{start:call.constructionSpan.end,end:call.constructionSpan.end+5}))return false;
     }
     let previous:readonly [number,number]|undefined;
     for(let i=0;i<refs.length;i++){
-      const ref=refs[i]!,span=spans[i]!;
-      if(!spend(span.end-span.start+1)||!sameSpan(ref.span,span)||ref.source!==logical.logicalText.slice(span.start,span.end)||
+      const ref=refs[i],span=spans[i]!;
+      if(!ref?.span||!spend(span.end-span.start+1)||!sameSpan(ref.span,span)||ref.source!==logical.logicalText.slice(span.start,span.end)||
           ref.role!=="coordinatePoint"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.target!==null||
           ref.valueType!==undefined||ref.coordinate?.kind!=="coordinate")return false;
       const xSpan=coordinateComponent(logical.logicalText,span,"x"),ySpan=coordinateComponent(logical.logicalText,span,"y");
