@@ -83,6 +83,45 @@ function meets(e: Edge, f: Edge, sampled = true): boolean {
   return split(s).some((part) => meets(part, other, false));
 }
 
+// When the legs share a tangent, distances near the tip can be arbitrarily
+// small even without a crossing. Compare height / run² in tangent coordinates
+// instead. With the tip as origin, P(t) = 3t(1-t)²p + 3t²(1-t)q + t³r.
+// For a tangent control p, height/t² is linear and run/t is quadratic.
+// Their Bernstein bounds on [0,h] certify separation even at a pointed tip.
+function separateTangents(left: Edge, right: Edge) {
+  const tip = left.b;
+  const l = left.span.control,
+    r = right.span.control;
+  if (!l || !r) return false;
+  const x = (p: XY) => (p[0] - tip[0]) * (l[1][0] - tip[0]) + (p[1] - tip[1]) * (l[1][1] - tip[1]);
+  const y = (p: XY) => turn(tip, l[1], p);
+  function bounds(p: XY, q: XY, end: XY, h: number) {
+    const a = 3 * x(p),
+      b = 1.5 * x(q),
+      c = x(end),
+      u = 1 - h;
+    const lastRun = u * u * a + 2 * u * h * b + h * h * c;
+    const run = [a, u * a + h * b, lastRun];
+    if (Math.min(...run) <= 0) return;
+    // For almost parallel tangents keep the remaining term 3y(p)(1-t)²/t.
+    // It is monotone, bounded at h and unbounded on just one side at zero.
+    const initial = 3 * y(p),
+      offset = (initial * u * u) / h;
+    const lastHeight = offset + 3 * u * y(q) + h * y(end);
+    const values = [offset + 3 * y(q), lastHeight].flatMap((height) => run.map((d) => height / (d * d)));
+    return {
+      min: initial < 0 ? -Infinity : Math.min(...values),
+      max: initial > 0 ? Infinity : Math.max(...values),
+      end: lastHeight / (lastRun * lastRun),
+    };
+  }
+  const a = bounds(l[1], l[0], left.span.start, left.h);
+  const b = bounds(r[0], r[1], right.span.end, right.h);
+  if (!a || !b) return false;
+  // The first height bound may be attained only at t=0 (cubic departure).
+  return (a.max <= b.min && a.end < b.end) || (b.max <= a.min && b.end < a.end);
+}
+
 // At a shared endpoint only the endpoint itself is exempt. The interpolation
 // error bound at fraction u from the join is 4*margin*u*(1-u). Thus every
 // secant from the join differs from the chord by at most 4*margin after
@@ -100,7 +139,7 @@ function meetsBeyondJoin(left: Edge, right: Edge, sampled = true): boolean {
   const separation = Math.hypot((a[0] - b[0]) / u - (c[0] - b[0]) / v, (a[1] - b[1]) / u - (c[1] - b[1]) / v);
   const l = left.margin / u,
     r = right.margin / v;
-  if (separation > 8 * (l + r)) return false;
+  if (separation > 8 * (l + r) || separateTangents(left, right)) return false;
   if (Math.max(left.margin, right.margin) < 1e-12) return false;
   if (l > r) {
     const [far, near] = split(left);

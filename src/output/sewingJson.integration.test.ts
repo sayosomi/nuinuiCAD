@@ -974,3 +974,20 @@ line Waist=join(paths:[A,B,C,D],closed:true)`)
   expect(Object.keys((await plan(clear)).darts)).toHaveLength(2);
   await expect(plan(loop)).rejects.toThrow(/Fold.*自己交差/);
 });
+
+it("allows tangents shared only at a tip, up to cubic order of separation", async () => {
+  const shape = (length: number) => bezierWaist
+    .replace("startAngle:-85,startLength:9,endAngle:-70,endLength:9",
+      `startAngle:-90,startLength:9,endAngle:0,endLength:${length}`)
+    .replace("startAngle:70,startLength:9,endAngle:85,endLength:9",
+      `startAngle:0,startLength:${length},endAngle:90,endLength:9`);
+  // From the tip both y coordinates decrease identically. Relative x is
+  // ±t²(3(6-length)(1-t) + 6t). Only length > 6 gives a second root.
+  for (const length of [3, 4, 5, 6]) expect(Object.keys((await plan(shape(length))).darts)).toHaveLength(2);
+  // Move the dart to x=0, retaining the same distances from the symmetry
+  // axis. The horizontal component of the 90° tangent now rounds differently.
+  const shifted = shape(6).replaceAll("x: 0, y:", "x: 29, y:")
+    .replaceAll("x: -29,", "x: 0,").replace("x: -23,", "x: 6,").replace("x: -35,", "x: -6,");
+  expect(Object.keys((await plan(shifted)).darts)).toHaveLength(2);
+  for (const length of [6.0005, 7]) await expect(plan(shape(length))).rejects.toThrow(/Fold.*自己交差/);
+});
