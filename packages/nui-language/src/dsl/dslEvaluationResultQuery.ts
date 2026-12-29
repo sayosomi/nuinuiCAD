@@ -3127,6 +3127,29 @@ const proveDirectModuleDrawableExportSource=(compiled:ModuleDrawableSourceDocume
   return entry;
 };
 
+const ordinaryRequiredLineStageEdge=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
+  edge.demandIndexAlternatives===undefined&&edge.generatedOccurrenceDemands===undefined&&!edge.generatedSelectionStage&&
+  !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
+  edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
+
+/** Complete canonical unmutated source stage cells. A recipe-bearing or
+ * malformed graph must not be mistaken for a direct final construction. */
+const proveUnmutatedLineStageSource=(graph:NonNullable<CompiledDslDocument["typedDependencyGraph"]>,
+    id:string,spend:InspectionWorkCharge)=>{
+  const final=transformationStageKey(id,undefined,["final"]),base=transformationStageKey(id,undefined,["base"]);
+  const finalEdges=graph.directByEndpointId.get("geometry-stage:"+final),baseEdges=graph.directByEndpointId.get("geometry-stage:"+base);
+  if(!Array.isArray(finalEdges)||!Array.isArray(baseEdges)||!spend(finalEdges.length+baseEdges.length)||finalEdges.length!==1||baseEdges.length!==1)return null;
+  const exactStage=(endpoint:TypedDependencyEdge["to"],key:string,stage:string)=>endpoint?.kind==="geometry-stage"&&
+    endpoint.id===key&&endpoint.ownerId===id&&endpoint.occurrenceIndex===undefined&&Array.isArray(endpoint.stagePath)&&endpoint.stagePath.length===1&&endpoint.stagePath[0]===stage;
+  const required=ordinaryRequiredLineStageEdge;
+  const f=finalEdges[0],b=baseEdges[0];
+  if(!f||!b||!required(f)||!required(b)||!exactStage(f.from,final,"final")||!exactStage(f.to,base,"base")||
+    !exactStage(b.from,base,"base")||b.to?.kind!=="element"||b.to.id!==id||
+    f.from.statementIndex!==f.to.statementIndex||b.from.statementIndex!==b.to.statementIndex||
+    f.to.statementIndex!==b.from.statementIndex||f.moduleCompletion||b.moduleCompletion)return null;
+  return {final,statementIndex:f.from.statementIndex,exactStage,required};
+};
+
 /** Only an exact ordinary direct segment with no source recipe is admitted.
  * The complete final/base edge cells, rather than a filtered recipe list,
  * also reject transformations whose recipe endpoint names a coupled owner. */
@@ -3144,24 +3167,14 @@ const proveUnmutatedModuleLineOperand=(compiled:CompiledDslDocument,owner:NonNul
   if(!receipt||!("kind" in receipt)||receipt.kind!=="drawable"||!sourceReceipt||!("kind" in sourceReceipt)||sourceReceipt.kind!=="drawable"||
     receipt.sourceText!==sourceReceipt.sourceText||receipt.stagePath?.length!==sourceReceipt.stagePath?.length||
     receipt.stagePath?.[0]!==sourceReceipt.stagePath?.[0])return false;
-  const final=transformationStageKey(id,undefined,["final"]),base=transformationStageKey(id,undefined,["base"]);
-  const finalEdges=graph.directByEndpointId.get("geometry-stage:"+final),baseEdges=graph.directByEndpointId.get("geometry-stage:"+base),
-    edges=graph.directByEndpointId.get("element:"+owner.elementId);
-  if(!finalEdges||!baseEdges||!edges||!spend(finalEdges.length+baseEdges.length+edges.length)||
-    finalEdges.length!==1||baseEdges.length!==1)return false;
-  const exactStage=(endpoint:TypedDependencyEdge["to"],key:string,stage:string)=>endpoint.kind==="geometry-stage"&&
-    endpoint.id===key&&endpoint.ownerId===id&&endpoint.occurrenceIndex===undefined&&endpoint.stagePath.length===1&&endpoint.stagePath[0]===stage;
-  const required=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason;
-  const f=finalEdges[0]!,b=baseEdges[0]!;
-  if(!required(f)||!required(b)||!exactStage(f.from,final,"final")||!exactStage(f.to,base,"base")||
-    !exactStage(b.from,base,"base")||b.to.kind!=="element"||b.to.id!==id||
-    f.from.statementIndex!==f.to.statementIndex||b.from.statementIndex!==b.to.statementIndex||
-    f.to.statementIndex!==b.from.statementIndex||f.moduleCompletion||b.moduleCompletion)return false;
+  const stage=proveUnmutatedLineStageSource(graph,id,spend),edges=graph.directByEndpointId.get("element:"+owner.elementId);
+  if(!stage||!edges||!spend(edges.length))return false;
+  const {final,exactStage,required,statementIndex}=stage;
   const consumer=(edge:TypedDependencyEdge)=>required(edge)&&edge.from.kind==="element"&&edge.from.id===owner.elementId&&edge.from.statementIndex===index;
   const stageEdges=edges.filter(edge=>edge.to.kind==="geometry-stage"&&edge.to.ownerId===id);
   const instanceEdges=edges.filter(edge=>edge.to.kind==="module-occurrence"&&edge.to.id==="module-occurrence:"+instanceId);
   return stageEdges.length===1&&consumer(stageEdges[0]!)&&exactStage(stageEdges[0]!.to,final,"final")&&
-    stageEdges[0]!.to.statementIndex===f.from.statementIndex&&!stageEdges[0]!.moduleCompletion&&
+    stageEdges[0]!.to.statementIndex===statementIndex&&!stageEdges[0]!.moduleCompletion&&
     instanceEdges.length===1&&consumer(instanceEdges[0]!)&&instanceEdges[0]!.moduleCompletion==="snapshot-reader"&&
     instanceEdges[0]!.to.kind==="module-occurrence"&&instanceEdges[0]!.to.name===instanceId;
 };
@@ -3243,10 +3256,7 @@ const proveModuleLineSource=(compiled:CompiledDslDocument,owner:NonNullable<Retu
   const exactStage=(endpoint:TypedDependencyEdge["to"],stageKey:string,value:string)=>endpoint.kind==="geometry-stage"&&
     endpoint.id===stageKey&&endpoint.ownerId===id&&endpoint.occurrenceIndex===undefined&&endpoint.stagePath.length===1&&
     endpoint.stagePath[0]===value&&endpoint.statementIndex===sourceIndex;
-  const required=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
-    edge.demandIndexAlternatives===undefined&&edge.generatedOccurrenceDemands===undefined&&!edge.generatedSelectionStage&&
-    !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
-    edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
+  const required=ordinaryRequiredLineStageEdge;
   const producer=(edge:TypedDependencyEdge,recipe:DirectPublicLineRecipeIdentity,stageKey:string,value:string)=>required(edge)&&
     !edge.moduleCompletion&&exactStage(edge.from,stageKey,value)&&edge.to.kind==="transformation-recipe"&&
     edge.to.id==="recipe:"+recipe.recipeId&&edge.to.ownerId===id&&edge.to.name==="move"&&
@@ -3974,19 +3984,21 @@ const proveSegmentDerivedPointPublication = (
   compiled: CompiledDslDocument, owner: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
   index: number, target: Extract<ModuleGeometrySourceTarget, { kind: "sourceGeometry" }>,
   authored: NonNullable<ReturnType<typeof segmentDerivedPointReference>>,
-  name: string, key: "startPoint" | "endPoint" | "endpoint", revision: number, spendWork: (units: number) => boolean
+  name: string, key: "startPoint" | "endPoint" | "endpoint", revision: number, spendWork: (units: number) => boolean,
+  graphAuthority?:NonNullable<ReturnType<typeof graphRootSourceAuthority>>
 ): SegmentDerivedPointPublication | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || target.category !== "line" || target.geometryKind !== "line" ||
       target.pointKey !== authored.pointKey || target.stagePath?.length !== 1) return null;
   const stage = target.stagePath[0]!;
   const prefix = /^\$prefix:(0|[1-9]\d*)$/.exec(stage);
+  if(graphAuthority&&(stage!=="final"||key==="endpoint"))return null;
   if (stage !== "final" && stage !== "base" && (!prefix || Number(prefix[1]) >= index)) return null;
   const lookup = resolveSourceLexicalDeclaration(namespace, index, authored.name, spendWork);
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
       lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId ||
       lookup.declaration.statement !== compiled.statements[target.statementIndex]) return null;
-  const source = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "line", revision, "segment", spendWork);
+  const source = proveOrdinaryDrawableOwnerInContext(compiled, target.statementIndex, "line", revision, "segment", spendWork,graphAuthority);
   if (!source || source.statementId !== target.statementId || source.elementId === owner.elementId ||
       source.statement.exported || source.statement.extractPart || source.statement.opensBlock ||
       compiled.sourceElementsByStatementIndex.get(target.statementIndex)?.type !== "line") return null;
@@ -3998,6 +4010,25 @@ const proveSegmentDerivedPointPublication = (
     const anchor = destination?.type === "line" ? destination[key] : undefined;
     if (anchor?.mode !== "derived" || anchor.elementId !== source.elementId || anchor.pointKey !== authored.pointKey ||
         (anchor.stagePath === undefined ? stage !== "final" : anchor.stagePath.length !== 1 || anchor.stagePath[0] !== stage)) return null;
+  }
+  if(graphAuthority){
+    const graph=compiled.typedDependencyGraph;
+    if(!graph||source.scope!==owner.scope)return null;
+    const proof=proveUnmutatedLineStageSource(graph,source.elementId,spendWork);
+    const edges=graph.directByEndpointId.get("element:"+owner.elementId);
+    if(!proof||proof.statementIndex!==target.statementIndex||!Array.isArray(edges)||!spendWork(edges.length))return null;
+    // Verify dense canonical edge cells before the common effective-slot
+    // proof inspects them. Multiple identical or incomplete cells cannot
+    // serve as the actual producer proof for this source.
+    const cells:TypedDependencyEdge[]=[];
+    for(const edge of edges){
+      if(!edge?.from||!edge.to)return null;
+      if(edge.to.kind==="geometry-stage"&&edge.to.ownerId===source.elementId)cells.push(edge);
+    }
+    const cell=cells[0];
+    if(cells.length!==1||!cell||!proof.required(cell)||cell.moduleCompletion||
+        cell.from.kind!=="element"||cell.from.id!==owner.elementId||cell.from.statementIndex!==index||
+        !proof.exactStage(cell.to,proof.final,"final")||cell.to.statementIndex!==target.statementIndex)return null;
   }
   if (!proveOrdinaryEffectiveDrawableOperand(compiled, owner, source, key, {
     geometryType: "line", sourceText: name, pointKey: authored.pointKey, stage
@@ -4033,7 +4064,7 @@ const proveOrdinaryEffectiveDrawableOperand = (
         rootOverride === undefined) return false;
     for (const [isRoot, input] of [[true, rootOverride], [false, runtimeOverride]] as const) {
       if (input === undefined) continue;
-      if (!("kind" in input) || input.kind !== "drawable" ||
+      if (!input || !("kind" in input) || input.kind !== "drawable" ||
           input.elementId !== producer.elementId || input.geometryType !== expected.geometryType ||
           input.pointKey !== expected.pointKey || (isRoot || input.sourceText !== undefined) && input.sourceText !== expected.sourceText ||
           input.stagePath?.length !== 1 || input.stagePath[0] !== expected.stage) return false;
@@ -4227,7 +4258,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     }
   }
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
-  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!path || path.absolute || authoredDerived)))) return null;
+  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!authoredDerived&&(!path||path.absolute))))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
@@ -4253,7 +4284,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
       statementIndex:index,sourceRevision:revision,token,offset}:null;
   }
   if (graphOnly && (target?.kind!=="sourceGeometry" || target.identity?.documentId!==graphAuthority!.root.documentId ||
-      target.identity.localIdentity!==target.statementId || reference.role!=="pointReference")) return null;
+      target.identity.localIdentity!==target.statementId || reference.role!==(authoredDerived?"derivedPoint":"pointReference"))) return null;
   if (target?.kind === "geometryValue" && (lineOperand || authoredDerived)) {
     const base = { elementId: owner.elementId, statementIndex: index, sourceRevision: revision, token, offset };
     const destination = compiled.sourceElementsByStatementIndex.get(index);
@@ -4328,7 +4359,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     }
     if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") ||
         (key !== "startPoint" && key !== "endPoint") || reference.role !== "derivedPoint") return null;
-    const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision, spendWork);
+    const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision, spendWork,graphAuthority??undefined);
     return derived ? { elementId: owner.elementId, derived, endpoint,
       statementIndex: index, sourceRevision: revision, token, offset } : null;
   }
