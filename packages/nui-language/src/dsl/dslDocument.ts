@@ -122,6 +122,7 @@ import {
   recordDefaultKeyFor,
   recordFieldContentsCollectionValueIdFor,
   recordFieldCollectionValueIdFor,
+  recordFieldPathKey,
   recordScalarBindingIdFor,
   recordScalarBindingIdForPath,
   recordValueCollectionIdFor
@@ -3868,6 +3869,48 @@ const compileDslDocumentCore = (
     .flatMap(projection => projection.fields.map(field => field.bindingId)));
   const unavailableDuringScalarAnalysis = new Set([...geometryCarryControllerNonProgramBindingIds]
     .filter(id => !frameProjectionBindingIds.has(id)));
+  // Required iteration aliases have no ordinary Record scalar storage.
+  // Attach the existing executable frame's full nominal field map to the
+  // alias's exact declaration identity for the document -> Module runtime
+  // handoff, without resolving a receiver name in a consumer scope.
+  const iterationAliasFieldBindings = new Map<string, ReadonlyMap<number, BindingId>>();
+  const iterationAliasPathBindings = new Map<string, ReadonlyMap<string, BindingId>>();
+  if (sourceLexicalNamespace && stableStatementIdByIndex) {
+    const records = sourceLexicalNamespace.recordSemanticAnalysis;
+    const scopes = sourceLexicalNamespace.scopeIndex;
+    for (const alias of records?.valuesByStatementId.values() ?? []) {
+      const reference = alias.reference;
+      const ownerId = reference?.iterationStatementId;
+      const nominalId = alias.typeIdentity;
+      if (!ownerId || !nominalId || alias.constructor || alias.valueExpression ||
+          reference.targetTypeIdentity !== nominalId ||
+          alias.declaredValueType?.kind !== "record" || alias.declaredValueType.identity !== nominalId ||
+          reference.valueType?.kind !== "record" || reference.valueType.identity !== nominalId) continue;
+      const scopeId = scopes.scopeOfStatement.get(alias.statementIndex);
+      if (!scopeId) continue;
+      const slot = scopeChain(scopes, scopeId).map(id => scopes.forGroupIterationSlots.get(id))
+        .find(candidate => candidate?.statementId === ownerId);
+      if (!slot || slot.statementIndex >= alias.statementIndex ||
+          stableStatementIdByIndex.get(slot.statementIndex) !== ownerId ||
+          slot.valueType?.kind !== "record" || slot.valueType.identity !== nominalId) continue;
+      const projection = iterationRecordProjections.get(ownerId) ?? literalRootIterationRecordProjections.get(ownerId);
+      if (projection?.typeIdentity !== nominalId) continue;
+      const fields = new Map<number, BindingId>();
+      const paths = new Map<string, BindingId>();
+      for (const field of projection.fields) {
+        if (!frameProjectionBindingIds.has(field.bindingId)) continue;
+        const path = field.fieldPath ?? [field];
+        if (path[0]?.recordStatementId !== nominalId) continue;
+        paths.set(recordFieldPathKey(path), field.bindingId);
+        if (path.length === 1) fields.set(field.fieldIndex, field.bindingId);
+      }
+      if (paths.size) {
+        iterationAliasFieldBindings.set(alias.statementId, fields);
+        iterationAliasPathBindings.set(alias.statementId, paths);
+      }
+    }
+  }
+
   const rootValueForBodyInitializers = rootValueForBodyEntries.flatMap(({ mapped, statement }) => {
     const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
     if (!resultElementType) return [];
@@ -6297,7 +6340,16 @@ const compileDslDocumentCore = (
       moduleMaterialization: compiled.moduleMaterialization,
       numericConstructionInputs,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
-      documentRecordScalarFieldBindings: documentScalarAnalysis?.recordScalarFieldBindings,
+      documentRecordScalarFieldBindings: iterationAliasPathBindings.size ? {
+        fieldBindingIdsByValueStatementId: new Map([
+          ...iterationAliasFieldBindings,
+          ...documentScalarAnalysis?.recordScalarFieldBindings?.fieldBindingIdsByValueStatementId ?? []
+        ]),
+        fieldBindingIdsByAccessPathByValueStatementId: new Map([
+          ...iterationAliasPathBindings,
+          ...documentScalarAnalysis?.recordScalarFieldBindings?.fieldBindingIdsByAccessPathByValueStatementId ?? []
+        ])
+      } : documentScalarAnalysis?.recordScalarFieldBindings,
       unavailableIterationRecordFields: iterationRecordFieldBindingSeeds.flatMap(seed =>
         frameProjectionBindingIds.has(seed.id) ? [] : [seed.id]),
       documentScalarSourceName: documentScalarAnalysis?.scalarSourceName,

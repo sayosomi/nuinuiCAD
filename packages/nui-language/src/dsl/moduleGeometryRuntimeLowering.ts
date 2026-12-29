@@ -556,6 +556,7 @@ export const recordFieldValueSourceFor = (
   let fieldContextPath = currentPath;
   let fieldOccurrencePath = currentPath;
   let fieldRecordTarget = recordTarget;
+  let ownerFieldPath = fieldPath;
   const mapBinders = new Map<string, { target: Extract<ModuleRecordSourceTarget, { kind: "recordCollectionIndex" }>; path: readonly string[] }>();
   // Record field programs are keyed by the declaration's own semantic target.
   // A caller's earlier bare target is sufficient to locate a lexical value,
@@ -710,6 +711,11 @@ export const recordFieldValueSourceFor = (
       if (expression.kind === "reference" || expression.kind === "collectionIndex") {
         const target = expression.reference.target;
         expression = target ? recordValueExpressionForTarget(target) : null;
+        // An inline constructor consumes a field without changing the owner.
+        // A nested Record alias resolves a new producer; its nominal path is
+        // the still-unconsumed path within that producer, not the enclosing
+        // constructor's path. Keep the owner and relative path together.
+        if (expression) ownerFieldPath = path;
         continue;
       }
       return null;
@@ -733,7 +739,7 @@ export const recordFieldValueSourceFor = (
     recordValueExpression = recordValueExpressionForTarget(recordValueExpression.reference.target);
   }
   const expression = fieldExpressionFor(recordValueExpression, fieldPath);
-  return { expression, recordValueExpression, fieldContextPath, fieldOccurrencePath, fieldRecordTarget, mapBinders };
+  return { expression, recordValueExpression, fieldContextPath, fieldOccurrencePath, fieldRecordTarget, ownerFieldPath, mapBinders };
 };
 
 /** Runtime-publication lookup needs a semantic slot and caller identity,
@@ -1105,19 +1111,19 @@ export const sourceAliasForTarget = (
         if (value && value.kind !== "leaf") return { kind: "collectionIndex", target: indexTarget, members: [], value };
       }
     }
-    const { expression, recordValueExpression, fieldContextPath: resolvedPath, fieldOccurrencePath, fieldRecordTarget, mapBinders } =
+    const { expression, recordValueExpression, fieldContextPath: resolvedPath, fieldOccurrencePath, fieldRecordTarget, ownerFieldPath, mapBinders } =
       recordFieldValueSourceFor(target.record, target.fieldPath ?? [target.field], currentPath, contextsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
     let fieldContextPath = resolvedPath;
     const fieldGeometryType=dslRequiredValueTypeOf(target.valueType);
     if (!isDslGeometryValueType(fieldGeometryType)) return undefined;
     if (!expression && (recordValueExpression?.kind === "if" || recordValueExpression?.kind === "match" || recordValueExpression?.kind === "coalesce" || recordValueExpression?.kind === "none")) {
       return lowerAliasWithPointKey({ kind: "value",
-        occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, target.fieldPath ?? [target.field], fieldOccurrencePath),
+        occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, ownerFieldPath, fieldOccurrencePath),
         geometryType: fieldGeometryType.kind === "point" ? "point" : "line", interfaceType: fieldGeometryType.kind
       }, target.pointKey);
     }
     if (!expression && fieldRecordTarget.kind === "recordCollectionIndex" && fieldRecordTarget !== target.record) {
-      return sourceAliasForTarget({ ...target, record: fieldRecordTarget }, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
+      return sourceAliasForTarget({ ...target, record: fieldRecordTarget, fieldPath: ownerFieldPath }, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
     }
     if (!expression) return undefined;
     if (expression.kind === "geometry") {
@@ -1133,7 +1139,7 @@ export const sourceAliasForTarget = (
       if (!expression.expression) return undefined;
       return lowerAliasWithPointKey({
         kind: "value",
-        occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, target.fieldPath ?? [target.field], fieldOccurrencePath),
+        occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, ownerFieldPath, fieldOccurrencePath),
         geometryType: fieldGeometryType.kind === "point" ? "point" : "line",
         interfaceType: fieldGeometryType.kind
       }, target.pointKey);

@@ -227,3 +227,62 @@ it.each([false,true])("ordinary required forward aliases inside two Module insta
     expect(result.computedGeometry.find(g=>g.name==="Read")).toMatchObject({x:31,y:83});
   }
 });
+
+it.each([3,9])("iteration aliases use each executable frame's full nominal field path even at equal values (%s)",async right=>{
+  const source=["nui 1","record Inner(v:number)","record Outer(inner:Inner,other:Inner)",
+    "const Copy:Outer=Outer(inner:Inner(v:99),other:Inner(v:88))",
+    "const A:Outer[]=[Outer(inner:Inner(v:3),other:Inner(v:31))]",
+    `const B:Outer[]=if(false){[Outer(inner:Inner(v:1/0),other:Inner(v:0))]}else{[Outer(inner:Inner(v:${right}),other:Inner(v:31))]}`,
+    "for j in A carry totalA:number=0 {","const Copy:Outer=j",
+    "point LeftRead=coordinate(x:Copy.inner.v,y:Copy.other.v)","next totalA=totalA+Copy.inner.v","}",
+    "for j in B carry totalB:number=0 {","const Copy:Outer=j",
+    "point RightRead=coordinate(x:Copy.inner.v,y:Copy.other.v)","next totalB=totalB+Copy.inner.v","}",
+    "point Ordinary=coordinate(x:Copy.inner.v,y:Copy.other.v)"].join("\n");
+  const c=checked(source);
+  const records=c.sourceLexicalNamespace!.recordSemanticAnalysis!;
+  const aliases=[...records.valuesByStatementId.values()].filter(value=>value.name==="Copy");
+  const frames=c.document.elements.flatMap(element=>element.type==="forGroup"&&element.iterationRecordProjection?[element]:[]);
+  expect(frames).toHaveLength(2);
+  const exact=frames.map(frame=>{
+    const alias=aliases.find(value=>value.reference?.iterationStatementId===frame.id);
+    expect(alias?.typeIdentity).toBe(frame.iterationRecordProjection!.typeIdentity);
+    const fields=frame.iterationRecordProjection!.fields;
+    expect(fields).toHaveLength(2);
+    expect(fields[0]?.fieldIndex).toBe(fields[1]?.fieldIndex);
+    expect(fields[0]?.fieldPath).not.toEqual(fields[1]?.fieldPath);
+    return fields.map(field=>field.bindingId);
+  });
+  expect(new Set(exact.flat()).size).toBe(4);
+  expect([bindingAt(c,"LeftRead","x"),bindingAt(c,"LeftRead","y")]).toEqual(exact[0]);
+  expect([bindingAt(c,"RightRead","x"),bindingAt(c,"RightRead","y")]).toEqual(exact[1]);
+  const ordinary=[bindingAt(c,"Ordinary","x"),bindingAt(c,"Ordinary","y")];
+  expect(ordinary.every(id=>!exact.flat().includes(id))).toBe(true);
+  for(const result of await evaluate(c)){
+    expect(result.errors).toEqual([]);
+    for(const [name,x,y] of [["LeftRead",3,31],["RightRead",right,31],["Ordinary",99,88]] as const)
+      expect(result.computedGeometry.find(g=>g.name.endsWith(name))).toMatchObject({x,y});
+  }
+});
+
+it("an empty selected iteration cannot publish a same-spelled outer Record as a frame member",async()=>{
+  const c=checked(["nui 1","record R(v:number)","const Copy:R=R(v:99)",
+    "const Items:R[]=if(false){[R(v:1/0)]}else{[]}","for j in Items {","const Copy:R=j",
+    "point Inactive=coordinate(x:Copy.v,y:0)","}","point Ordinary=coordinate(x:Copy.v,y:0)"].join("\n"));
+  const frame=c.document.elements.find(element=>element.type==="forGroup");
+  if(frame?.type!=="forGroup")throw Error("Expected frame");
+  expect(bindingAt(c,"Inactive","x")).toBe(frame.iterationRecordProjection!.fields[0]!.bindingId);
+  expect(bindingAt(c,"Ordinary","x")).not.toBe(bindingAt(c,"Inactive","x"));
+  for(const result of await evaluate(c)){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.some(g=>g.name.endsWith("Inactive"))).toBe(false);
+    expect(result.computedGeometry.find(g=>g.name==="Ordinary")).toMatchObject({x:99,y:0});
+  }
+});
+
+it("a wrong nominal field on a frame alias cannot borrow a same-spelled outer Record",()=>{
+  const c=compileFreshCanonicalText(["nui 1","record R(v:number)","record Other(wrong:number)",
+    "const Copy:Other=Other(wrong:99)","const Items:R[]=[R(v:3)]","for j in Items {","const Copy:R=j",
+    "point Invalid=coordinate(x:Copy.wrong,y:0)","}"].join("\n"),true,true).currentCompiled;
+  expect(c.diagnostics.some(d=>d.severity==="error")).toBe(true);
+  expect(c.document).toBeNull();
+});
