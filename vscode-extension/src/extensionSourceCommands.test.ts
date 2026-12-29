@@ -7226,7 +7226,7 @@ it.each([
   };
   if(!graphAuthority)mocks.multiDocumentHost={
     diagnosticsStateFor:trackMock(vi.fn()),onDiagnosticsChanged:trackMock(vi.fn()),
-    isCanvasEvaluationOnlyFor:preDispatchRace
+    isCanvasEvaluationOnlyFor:trackMock(vi.fn(preDispatchRace))
   };
   if(scenario==="physical readonly")mocks.nativeCanvasPhysicalWritable=false;
   if(scenario==="provider readonly")mocks.nativeCanvasStatPermissions=1;

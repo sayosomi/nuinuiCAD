@@ -123,7 +123,7 @@ fn payload_error(message: impl Into<String>) -> String {
     message.into()
 }
 
-fn utf16_byte_offset(value: &str, offset: usize) -> Option<usize> {
+pub(crate) fn utf16_byte_offset(value: &str, offset: usize) -> Option<usize> {
     let mut units = 0usize;
     for (byte, ch) in value.char_indices() {
         if units == offset {

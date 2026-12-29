@@ -19,7 +19,14 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use super::numeric_expression::numeric_value;
+use super::numeric_expression::{
+    numeric_value, numeric_value_with_observation, LegacyNumericObservation,
+};
+use super::scalars::inspection::TextRawNumericInspectionSelector;
+pub(crate) type RawTextNumericObserver<'a> = (
+    &'a TextRawNumericInspectionSelector,
+    &'a mut Option<(f64, LegacyNumericObservation)>,
+);
 use super::scalars::{
     evaluate_text_template_segments, resolve_geometry_builtin_target, GeometryBuiltinRuntimeError,
     GeometryBuiltinRuntimeTarget, NumericExpressionHoleEvaluator, ScalarDocumentBindingResolver,
@@ -81,6 +88,7 @@ struct TextTemplateRuntimeContext<'a> {
     element: &'a Value,
     local_variables: &'a (HashMap<String, f64>, HashMap<String, String>),
     state: &'a mut EvaluationState,
+    raw_observer: Option<RawTextNumericObserver<'a>>,
 }
 
 impl ScalarEvaluationEnvironment for TextTemplateRuntimeContext<'_> {
@@ -258,15 +266,40 @@ impl NumericExpressionHoleEvaluator for TextTemplateRuntimeContext<'_> {
         }
     }
     fn evaluate_numeric_expression_hole(&mut self, raw: &str) -> Option<String> {
+        self.evaluate_numeric_expression_hole_at(raw, usize::MAX)
+    }
+    fn evaluate_numeric_expression_hole_at(&mut self, raw: &str, ordinal: usize) -> Option<String> {
         let normalized = normalize_text_expression(raw.trim(), self.state);
+        let selection = self
+            .raw_observer
+            .as_ref()
+            .and_then(|(selector, _)| selector.parser_selection(ordinal, raw, &normalized));
         let value = json!({ "kind": "expression", "expression": normalized });
-        match numeric_value(
-            &value,
-            self.state,
-            self.element,
-            &self.local_variables.0,
-            &self.local_variables.1,
-        ) {
+        let evaluated = if let Some(selection) = selection {
+            numeric_value_with_observation(
+                &value,
+                self.state,
+                self.element,
+                &self.local_variables.0,
+                &self.local_variables.1,
+                selection,
+            )
+            .map(|(root, observed)| {
+                if let Some((_, slot)) = self.raw_observer.as_mut() {
+                    **slot = observed.map(|observation| (root, observation));
+                }
+                root
+            })
+        } else {
+            numeric_value(
+                &value,
+                self.state,
+                self.element,
+                &self.local_variables.0,
+                &self.local_variables.1,
+            )
+        };
+        match evaluated {
             Ok(numeric) => Some(text_number(numeric)),
             Err(error) => {
                 push_numeric_expression_hole_error(self.state, self.element, error);
@@ -291,12 +324,14 @@ pub(crate) fn resolve_text_template(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     resolver: Option<&dyn ScalarDocumentBindingResolver>,
     state: &mut EvaluationState,
+    raw_observer: Option<RawTextNumericObserver<'_>>,
 ) -> Option<String> {
     let mut context = TextTemplateRuntimeContext {
         resolver,
         element,
         local_variables,
         state,
+        raw_observer,
     };
     match evaluate_text_template_segments(&template.segments, &mut context, text_number) {
         Ok(text) => Some(text),

@@ -1098,3 +1098,62 @@ fn drawable_legacy_bezier_knot_requires_exact_unique_stable_slot_and_final_curve
         }))
     );
 }
+
+#[test]
+fn raw_text_selector_checks_closed_shape_and_actual_utf16_parser_interval() {
+    use super::inspection::TextRawNumericInspectionSelector;
+    use crate::evaluation::numeric_expression::{LegacyNumericObservation, LegacyNumericSelection};
+    let request = json!({"ownerKind":"textRawNumeric","mode":"ordinary","elementId":"T","parameterKey":"text",
+        "ordinal":3,"raw":" 2　+3 ","sourceRevision":7,"contentSpan":{"start":10,"end":16},
+        "rootSpan":{"start":0,"end":4},"targetSpan":{"start":2,"end":3},"targetPath":[]});
+    let selector = TextRawNumericInspectionSelector::parse(&request).unwrap();
+    assert!(
+        matches!(selector.parser_selection(3," 2　+3 ","2　+3"),Some(LegacyNumericSelection::Operator(range)) if range== (4..5))
+    );
+    assert!(selector.parser_selection(1, " 2　+3 ", "2　+3").is_none());
+    assert!(selector.parser_selection(3, " 2　+3 ", "2+3").is_none());
+    let result = selector
+        .result(
+            5.,
+            &LegacyNumericObservation {
+                value: 5.,
+                consumed: 0..6,
+            },
+        )
+        .unwrap();
+    assert_eq!(result["selector"], request);
+    assert_eq!(
+        result["nodes"][0],
+        json!({"path":[],"span":{"start":0,"end":4},"value":{"kind":"number","value":5.0}})
+    );
+    assert!(selector
+        .result(
+            5.,
+            &LegacyNumericObservation {
+                value: 5.,
+                consumed: 0..2
+            }
+        )
+        .is_none());
+    for (key, value) in [
+        ("ordinal", json!(20_000)),
+        ("targetSpan", json!({"start":2,"end":4})),
+        ("raw", json!("8+9")),
+        ("rootSpan", json!({"start":0,"end":6})),
+        ("contentSpan", json!({"start":10,"end":17})),
+        ("ownerKind", json!("drawableLegacyNumeric")),
+        ("sourceRevision", json!(-1)),
+        ("parameterKey", json!("x")),
+        ("targetPath", json!([{"role":"left"}])),
+    ] {
+        let mut wrong = request.clone();
+        wrong[key] = value;
+        assert!(
+            TextRawNumericInspectionSelector::parse(&wrong).is_none(),
+            "{key}"
+        );
+    }
+    let mut extra = request.clone();
+    extra["extra"] = json!(true);
+    assert!(TextRawNumericInspectionSelector::parse(&extra).is_none());
+}

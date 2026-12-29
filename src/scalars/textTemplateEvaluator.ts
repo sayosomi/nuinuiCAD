@@ -16,7 +16,7 @@ export type EvaluateNumericExpressionHoleResult =
 /** Evaluates one numeric-expression hole's raw content (the existing numeric-expression
  * grammar, untouched) - the caller supplies this so this module never
  * depends on geometry state. */
-export type EvaluateNumericExpressionHole = (raw: string) => EvaluateNumericExpressionHoleResult;
+export type EvaluateNumericExpressionHole = (raw: string, ordinal: number) => EvaluateNumericExpressionHoleResult;
 
 export type TextTemplateEvaluationError = {
   readonly holeSpan: ScalarSpan;
@@ -55,14 +55,15 @@ export const evaluateTextTemplate = (
 ): TextTemplateEvaluationResult => {
   let text = "";
 
-  for (const segment of ast.segments) {
+  for (let ordinal = 0; ordinal < ast.segments.length; ordinal++) {
+    const segment = ast.segments[ordinal]!;
     if (segment.kind === "literal") {
       text += segment.cooked;
       continue;
     }
 
     if (segment.holeKind === "numeric") {
-      const result = evaluateNumericExpressionHole(segment.raw);
+      const result = evaluateNumericExpressionHole(segment.raw, ordinal);
       if (!result.ok) {
         return {
           status: "error",

@@ -103,7 +103,8 @@ describe("sewing operand pick", () => {
     ["texture Paint(target: Front, source: <?>, layers: [Ink])", "source", ["Art"]],
     ["texture Paint(target: Front, source: Art, layers: [all <?>])", "layers", ["Ink"]],
     ["texture Paint(target: Front, source: Art, layers: [Ink], order: [<?>])", "order", ["Helpers::Stroke"]],
-    ["sew Side(a: [Front.lower], b: [Back.lower], ease: <?>)", "ease", ["@none", "@stretchShorter"]],
+    ["sew Side(a: [Front.lower], b: [Back.lower], ease: <?>)", "ease", ["@none", "@stretchShorter", "@aIntoB", "@bIntoA"]],
+    ["insert Tab(root: Front.lower, into: Join, rangeMm: [0, 5], ease: <?>)", "ease", ["@none", "@stretchShorter"]],
   ] as const)("offers only field-compatible names in %s", (extra, key, expected) => {
     const text = program.replace("EXTRA", extra);
     const { compiled, query } = input(text);
@@ -257,4 +258,17 @@ assembly Toy(fabric: Cloth,front: Front) {
       "Back.R.upper",
     ]);
   });
+});
+
+it("picks a path in internal and only internal member names in diamond", () => {
+  const text = program.replace("  marks:", "  internal: [waist: Rim],\n  marks:")
+    .replace("EXTRA", "dart Fold(diamond: <?>)");
+  const { compiled, query } = input(text);
+  const slot = query(text.lastIndexOf("<?>"))!;
+  expect(sewingPickOptions(compiled, slot).map(option => option.text).sort()).toEqual(["Back.waist", "Front.waist"]);
+  expect(sewingPickSpellings(compiled, slot)("Rim")).toEqual(["Front.waist", "Back.waist"]);
+  const path = sewingPickSpellings(compiled, query(text.indexOf("waist: Rim") + 7)!);
+  expect(path("Rim")).toEqual(["Rim"]);
+  expect(query(text.indexOf("waist: Rim") + 7)?.expectedGeometryInterface).toBe("path");
+  expect(path("Rim#start")).toEqual([]);
 });

@@ -81,6 +81,18 @@ Use Reference Pick on a value or `<?>` to select a line, point, panel
 member or named value. See [picking sewing references](dsl/en/output.md#picking-sewing-references).
 Save the source and its imports before running **Export Sewing JSON**.
 
+The [easing example](../examples/sewing-ease.nui) uses `ease: @aIntoB`
+to fit the longer front to the back between matching notches. Use
+`@bIntoA` to ease the other side or `@stretchShorter` to stretch the
+shorter side. [Sewing JSON 0.2](dsl/en/output.md#choosing-how-to-fit-two-edges)
+allows the fabric to relax after sewing. Re-export existing `nui 1`
+sources for the matching Blender importer.
+
+The [diamond dart example](../examples/sewing-diamond.nui) takes in the
+front waist while keeping the back and the perimeter unchanged. Name a
+closed path in `panel` with `internal: [waist: Waist]` and select it with
+`dart Fold(diamond: Front.waist)`. See [straight and curved diamond darts](dsl/en/output.md#diamond-darts).
+
 The [back hair example](../examples/sewing-back-hair.nui) uses `dart` and
 `sew` to shape a single unpressurized piece. Two `insert` declarations
 join its roots to the head while `free` leaves the hair tips loose.

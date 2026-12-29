@@ -52,6 +52,13 @@ pub(crate) struct TextTemplateEvalError {
 /// (e.g. onto `state.errors`) and this module must not record a second one.
 pub(crate) trait NumericExpressionHoleEvaluator {
     fn evaluate_numeric_expression_hole(&mut self, raw: &str) -> Option<String>;
+    fn evaluate_numeric_expression_hole_at(
+        &mut self,
+        raw: &str,
+        _ordinal: usize,
+    ) -> Option<String> {
+        self.evaluate_numeric_expression_hole(raw)
+    }
     fn evaluate_typed_expression_hole(
         &mut self,
         expression: &super::types::TypedScalarExpression,
@@ -88,11 +95,11 @@ where
 {
     let mut text = String::new();
 
-    for segment in segments {
+    for (ordinal, segment) in segments.iter().enumerate() {
         match segment {
             ValidatedTextTemplateSegment::Literal { cooked } => text.push_str(cooked),
             ValidatedTextTemplateSegment::NumericExpressionHole { raw } => {
-                match context.evaluate_numeric_expression_hole(raw) {
+                match context.evaluate_numeric_expression_hole_at(raw, ordinal) {
                     Some(value) => text.push_str(&value),
                     None => {
                         return Err(TextTemplateEvalError {

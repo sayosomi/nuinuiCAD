@@ -5881,6 +5881,45 @@ describe.each(["TS","Rust"] as const)("#1947 %s registered Source carry phase",e
   });
 });
 
+describe.each(["TS","Rust"] as const)("#2151 %s registered raw text operator",engine=>{
+  it("copies only the exact selected reduction, rejects typed/literal positions and stale result",async()=>{
+    const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:null;
+    if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable native");
+    const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+    const line='text T=label(text: "first ${2+3} typed ${AB#length+3} trim ${ 2+3 } other ${2+3} product ${2+3*4}",anchor:none,size:3)';
+    const lines=["nui 1","line AB=segment(start:(0,0),end:(50,0))",line];
+    try{
+      const {fixture,run,pickers,request}=setup(lines.join("\n"),"en",true);
+      if(rust)request.mockImplementation(input=>rust.evaluateInput(input));
+      const ops=[...line.matchAll(/[+*]/g)].map(m=>m.index!);
+      for(const [at,ordinal,value,expression] of [[ops[0],1,"5","2+3"],[ops[2],5,"5","2+3"],[ops[3],7,"5","2+3"],[ops[5],9,"12","3*4"]] as const){
+        fixture.editor.selection.active={line:2,character:at!};const before=request.mock.calls.length;
+        await run();expect(request).toHaveBeenCalledTimes(before+1);
+        expect(request.mock.calls[before]?.[0].inspectionSelector).toMatchObject({ownerKind:"textRawNumeric",ordinal});
+        const picker=pickers.at(-1)!;expect(picker.items).toEqual([{label:value,description:"= "+expression,copy:value}]);
+        picker.select(0);picker.accept();expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+      }
+      const before=request.mock.calls.length;
+      for(const at of [ops[1]!,line.indexOf("first"),line.indexOf("text:")]){
+        fixture.editor.selection.active={line:2,character:at};await run();expect(request).toHaveBeenCalledTimes(before);
+      }
+      fixture.editor.selection.active={line:2,character:ops[5]!};await run();const stale=pickers.at(-1)!;
+      stale.select(0);fixture.doc.version++;stale.accept();expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+    }finally{await rust?.dispose();}
+  });
+  it("does one request and never copies a reduction from a label which later fails",async()=>{
+    const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:null;
+    if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable native");
+    const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+    const line='text T=label(text: "first ${2+3} later ${1/0}",anchor:none,size:3)';
+    try{const {fixture,run,pickers,request}=setup(["nui 1",line].join("\n"),"en",true);
+      if(rust)request.mockImplementation(input=>rust.evaluateInput(input));
+      fixture.editor.selection.active={line:1,character:line.indexOf("+")};await run();
+      expect(request).toHaveBeenCalledOnce();expect(pickers.at(-1)!.items).toMatchObject([{label:"Close"}]);expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{await rust?.dispose();}
+  });
+});
+
 describe("#3343 registered Source generated output numeric inspection",()=>{
   const lines=["nui 1","const k:number=0","for i in range(min:0,max:1,step:1) {",
     "point A=coordinate(x:2+5*i,y:i)","}","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}",
