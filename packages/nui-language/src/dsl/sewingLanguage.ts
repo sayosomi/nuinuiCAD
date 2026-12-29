@@ -73,8 +73,11 @@ const roles: ReadonlyMap<string, SewingRole> = new Map([
   ["ease", "choice"]
 ]);
 export const sewingRole = (key: string) => roles.get(key) ?? "number";
+export const sewingMemberGroup = (role: SewingRole) =>
+  role === "root" ? "outline" : role === "host" ? "internal" : role;
+
 export function acceptsAssemblyTarget(role: SewingRole, { operation, attrs }: SewingSource) {
-  if (role === "host") return operation === "sew" || (operation === "dart" && !attrs.some(a => a.key === "diamond"));
+  if (role === "host") return operation === "piece" || operation === "sew" || (operation === "dart" && !attrs.some(a => a.key === "diamond"));
   if (operation === "piece") return role === "piece" || isPanelGroup(role) || role === "root";
   return operation === "sew" && (role === "sew" || role === "root");
 }
@@ -202,7 +205,7 @@ export function addSewingOccurrences(
         if (!field || members.length > 2 || (members.length === 2 && !["L", "R"].includes(members[0].name))) return;
         const panel = panelForPiece(doc, target);
         const slot = panel?.declaration.members.findIndex(
-          (m) => m.name === field.name && m.group === (role === "root" ? "outline" : role)
+          (m) => m.name === field.name && m.group === sewingMemberGroup(role)
         );
         if (panel && slot !== undefined && slot >= 0)
           read(field.nameRange, local(panelMemberId(panel.statementId, slot), panel.documentId));

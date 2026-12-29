@@ -2729,7 +2729,7 @@ independently of declaration order.
   connectivity. Repetition and side selection follow the section rules,
   with reflection preserving the authored start and traversal order.
 - An `insert` joins a single-layer section, a bag's root seam or a folded
-  opening to a body seam. Use `reverse(section)`, `reverse(seam)` or
+  opening to a body seam. The additional targets below have narrower root requirements. Use `reverse(section)`, `reverse(seam)` or
   `reverse([First, Second])` to reverse the attachment.
   For a body seam the center mark belongs to the a side. An explicit `rangeMm`
   excludes both `center` and `width`. An `attach` relates two point marks.
@@ -2741,6 +2741,18 @@ independently of declaration order.
   length. Check all intervals together on the closed dart. Reversing
   the root only exchanges its endpoints. JSON encodes this target as
   `{"dart":"name"}` in place of a seam name, without an additional seam.
+- A plain single-layer cut with one straight root can also use
+  `into: Face.Slot`, where `Slot` names an `internal` member of a main
+  chamber piece. Only that explicit selection closes the full slit.
+  Require one nonzero straight line strictly inside the finished outline,
+  disjoint from other selected slits and diamond openings on this cut.
+  Use each internal occurrence at most once. Require zero inset and an
+  explicit increasing `rangeMm` within the line, measured from its
+  authored start. The root runs in its authored direction unless reversed.
+  Reflection preserves both endpoint choices. Attach only within the
+  given interval. JSON 0.3 emits `into` as an object containing `piece`,
+  `slit` (the side-qualified member ID), `start` and `end` (pattern
+  coordinates in mm). The slit adds no piece or perimeter section.
 - A single-layer insert belongs to no chamber. Its `sew` pairs disjoint
   section lists on that same piece, traversing its outline in opposite
   directions. Such a seam cannot serve as an insert root or target or
@@ -2748,7 +2760,7 @@ independently of declaration order.
   distinct identities.
 - A single-layer insert must retain at least one `free` section. Each
   root is one named outline section with its own `insert` into a main
-  chamber seam or the exterior dart described above. Lines, circular arcs, cubic Béziers and connected sequences
+  chamber seam, exterior dart or slit as described above. Lines, circular arcs, cubic Béziers and connected sequences
   of those primitives use their full path length for the default width
   and the `@none` comparison. Only a single straight line on a plain cut
   with one root can use a positive inset. Otherwise `insetMm` must be zero.
@@ -2789,6 +2801,15 @@ independently of declaration order.
   non-root rim. `stayMm` measures a positive distance from m toward
   that tip, strictly less than the distance to it. Only the local stay
   secures the return. The fold tapers to zero at the tip.
+- A congruent two-cut prefilled bag may use two distinct adjacent root
+  seams. Each joins one straight section on each cut. Each `insert`
+  names one of these seams, a distinct main chamber `sew` and an interval
+  within that target. Require zero inset. The shared-station rule for
+  single layers applies to the open chain on both cuts. Keep the common
+  vertex even on a straight edge. A change of direction there preserves
+  the original angle in the pattern. Emit both `root.seam` references,
+  each with its direction relative to that seam, and a single
+  `beforeInsert` chamber. Fill it once before insertion.
 - For a folded opening, `root: [First, Second]` names two distinct
   `sew` declarations in order. Each closes two edges on one cut of
   the same two-piece `@beforeInsert` bag, one cut per seam. Both banks of
@@ -2875,7 +2896,7 @@ length need not equal either bank's original length.
 
 ### Internal dart geometry and output
 
-A selected internal path must evaluate to a closed path with four
+An internal path selected by `dart(diamond: …)` must evaluate to a closed path with four
 nondegenerate primitives (lines, circular arcs or cubic Béziers). The
 vertices in traversal order are the first tip, one waist point, the
 second tip and the other waist point. Both windings are valid. The

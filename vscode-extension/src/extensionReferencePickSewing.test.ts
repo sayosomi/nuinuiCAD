@@ -27,8 +27,19 @@ const dartPouch = pouch
   .replace("panel Pocket(", "line Waist = polyline(points:[(0,18),(3,10),(0,3),(-3,10)],closed:true)\npanel Pocket(internal: [fold: Waist], ")
   .replace("  chamber", "  dart Fold(diamond: Front.fold)\n  chamber");
 
+const slitPouch = pouch
+  .replace("panel Pocket(", `line Slot = segment(start: (-10, 10), end: (10, 10))
+panel FaceCut(outline: [bottom: Base, top: Rim], marks: [tip: End], internal: [cut: Slot])
+panel Pocket(`)
+  .replace("piece Front(panel: Pocket)", "piece Front(panel: FaceCut)")
+  .replace("  chamber", `  piece Tab(panel: Pocket)
+  insert Pin(root: Tab.bottom, into: Front.cut, rangeMm: [0, 20])
+  free [Tab.top]
+  chamber`);
+
 describe("sewing reference pick", () => {
   it.each([
+    ["internal insert target", "into: ", "Front.cut", "Slot", slitPouch],
     ["internal path", "fold: ", "Waist", "Waist", dartPouch],
     ["internal member", "diamond: ", "Front.fold", "Waist", dartPouch],
     ["outline", "bottom: ", "Base", "Base"],
@@ -56,7 +67,9 @@ describe("sewing reference pick", () => {
           undo,
           redo,
         }) => {
-          mocks.showQuickPick.mockImplementation(async (items) => items.find((s: string) => s === expected));
+          mocks.showQuickPick.mockImplementation(async (items) =>
+            items.find((s: { canvas?: boolean } | string) => typeof s === "string" ? s === expected : s.canvas)
+          );
           const idle = pickListenerCount(),
             request = await runAndWaitForPickStart();
           const result = request.graphSnapshot!.result;

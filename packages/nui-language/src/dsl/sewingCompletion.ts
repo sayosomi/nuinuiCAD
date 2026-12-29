@@ -7,7 +7,7 @@ import { isDslGeometryValueType } from "./dslValueTypes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isAuthoredDslIdentifierChar } from "./dslTokens";
 import { bindSewingSource, sewingCallee, sewingPublishedGeometry } from "./sewingBindings";
-import { acceptsAssemblyTarget, panelForPiece, sewingDocument, sewingLookupIndex, sewingRole } from "./sewingLanguage";
+import { acceptsAssemblyTarget, panelForPiece, sewingDocument, sewingLookupIndex, sewingMemberGroup, sewingRole } from "./sewingLanguage";
 import {
   sourceNamedScopePath,
   resolveSourceGeneratedPart,
@@ -122,12 +122,15 @@ export function sewingCompletion(
     candidates: [...candidates.values()],
     ...(saved ? { requireCurrentSavedGraph: true } : {})
   });
+  const usedKeys = () => {
+    const close = scanDslNesting(text).matchedDelimiters.find((m) => m.open.index === open)?.close.index ?? text.length;
+    const args = scanCallArgs(text, { start: open + 1, end: close }).args;
+    return new Set(args.filter((a) => a.keySpan?.start !== from).map((a) => a.key));
+  };
   if (!key) {
     if (free || text.slice(start, from).trim()) return;
     const spec = sewingArguments[operation];
-    const close = scanDslNesting(text).matchedDelimiters.find((m) => m.open.index === open)?.close.index ?? text.length;
-    const args = scanCallArgs(text, { start: open + 1, end: close }).args;
-    const used = new Set(args.filter((a) => a.keySpan?.start !== from).map((a) => a.key));
+    const used = usedKeys();
     for (const name of [...spec.required, ...(spec.optional ?? [])]) {
       if (
         used.has(name) ||
@@ -177,6 +180,8 @@ export function sewingCompletion(
     const parent = owner === undefined ? undefined : doc.statements[owner];
     return parent?.kind === "sewing" && parent.operation === "bothSides";
   };
+  const hostKeys = role === "host" ? usedKeys() : undefined;
+  const allowsSlit = !hostKeys?.has("center") && !hostKeys?.has("width");
   const inside = container?.kind === "sewing" && container.operation === "bothSides";
   if (chain.endsWith(".")) {
     const [receiver, side, ...extra] = chain.slice(0, -1).split(".");
@@ -208,10 +213,11 @@ export function sewingCompletion(
     }
     const row = declaration.statement;
     if (row.kind !== "sewing" || !acceptsAssemblyTarget(role, row)) return result();
+    if (role === "host" && row.operation === "piece" && !allowsSlit) return result();
     const panel = panelForPiece(doc, declaration);
     saved = !!panel?.documentId && panel.documentId !== doc.documentId;
     const pair = repeated(declaration.statementIndex);
-    const group = role === "root" ? "outline" : role;
+    const group = sewingMemberGroup(role);
     const select = isPanelGroup(group);
     const symmetric = select && panel?.declaration.attrs.some((a) => a.key === "symmetry");
     if (side && (!["L", "R"].includes(side) || !(pair || symmetric))) return result();
@@ -280,6 +286,8 @@ export function sewingCompletion(
       if (chain || row.kind !== "sewing" || !acceptsAssemblyTarget(role, row)) continue;
       const resolved = resolveSourceLexicalDeclaration(ns, lookup, d.name);
       if (resolved.kind !== "resolved" || resolved.declaration.statementId !== d.statementId) continue;
+      if (role === "host" && row.operation === "piece" &&
+          (!allowsSlit || !panelForPiece(doc, d)?.declaration.members.some(m => m.group === "internal"))) continue;
       add(d.name, row.operation);
       continue;
     }

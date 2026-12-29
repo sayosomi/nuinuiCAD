@@ -122,6 +122,15 @@ describe("sewing operand pick", () => {
     ).toEqual([...expected].sort());
   });
 
+  it("offers internal lines as insert targets only with an explicit interval", () => {
+    const text = program.replace("marks:", "internal: [slot: Rim], marks:")
+      .replace("EXTRA", "insert Tab(root: Back.lower, into: <?>, rangeMm: [1, 5])");
+    const { compiled, query } = input(text);
+    const target = query(text.lastIndexOf("<?>"))!;
+    expect(sewingPickOptions(compiled, target).map(o => o.text).sort()).toEqual(["Back.slot", "Front.slot", "Join"]);
+    expect(sewingPickSpellings(compiled, target)("Rim").sort()).toEqual(["Back.slot", "Front.slot"]);
+  });
+
   it("restricts texture order to the source and selected layers for both keyboard and Canvas", () => {
     const text = program
       .replace("group Art = [Helpers::Stroke]", "group Art = [Helpers::Stroke, Rim]")
