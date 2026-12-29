@@ -12394,3 +12394,126 @@ it.each(["renamed","explicitSameName","derived","namespace","example","generated
     expect(query(doc,{line,character})).toBeNull();
   }
 });
+
+it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2].map(callerMoves=>({imported,providerMove,callerMoves})))))(
+  "#3485 S1 actual compiler source-use prefix ($imported $providerMove $callerMoves)",async({imported,providerMove,callerMoves})=>{
+  const provider=["nui 1","export module M(){","  line L=segment(start:(0,0),end:(10,0))","  line BeforeInternal=from(source:L)","  const k:number=1",
+    ...(providerMove?["  move L(from:(0,0),to:(5,6))"]:[]),"  line Internal=from(source:L)","  export {L}","}"];
+  const tail=["instance I=lib::M()","instance J=lib::M()","line Prior=from(source:I.L)",
+    ...(callerMoves?["move I.L(from:(0,0),to:(10,20))"]:[]),...(callerMoves===2?["line Mid=from(source:I.L)","move I.L(from:(0,0),to:(100,0))"]:[]),
+    "line Later=from(source:I.L)","line Other=from(source:J.L)"];
+  const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:[...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M()","M()"))]).join("\n");
+  const root={kind:"root-current" as const,sourceRevision:45,normalizedSource:source,documentId:documentIdFromHost("file:///audit/root.nui")},dep=documentIdFromHost("file:///audit/provider.nui");
+  const graph=imported?await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture3485-receipts"),normalizedSource:provider.join("\n")}})}}):undefined;
+  const artifact=graph?.nodes.get(root.documentId)?.artifact,context=graph?createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph)):undefined;
+  if(graph){expect(graph.valid).toBe(true);expect(context!.valid).toBe(true);}
+  const doc=artifact?compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context}):fixtureFromSource(source,true).compiled!.doc;
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);if(!isLastGoodDslDocument(doc))throw Error("missing actual compiler");
+  const sem=doc.moduleSemanticAnalysis!,mat=doc.moduleMaterialization!,rt=doc.moduleGeometryRuntime!,map=doc.statementMap!,recipes=doc.runtimeTransformationRecipes??[];
+  const sourceIndex=(name:string)=>doc.statements.findIndex(s=>s.name===name),sid=(name:string)=>map.statementIdByStatementIndex!.get(sourceIndex(name))!;
+  const instancePath=(name:string)=>context?context.runtimePathForInstance([],sem.instancesByStatementId.get(sid(name))!):[sid(name)];
+  const bodyDocument=imported?graph!.nodes.get(dep)!.artifact.parsed.statements:doc.statements;
+  const bodyStatementId=(name:string)=>{const index=bodyDocument.findIndex(s=>s.name===name);
+    return imported?graph!.nodes.get(dep)!.artifact.statementIdByStatementIndex.get(index)!:map.statementIdByStatementIndex!.get(index)!;};
+  const samePath=(a:readonly string[]|undefined,b:readonly string[])=>!!a&&a.length===b.length&&a.every((item,index)=>item===b[index]);
+  const pathI=instancePath("I"),pathJ=instancePath("J"),ownerI=materializedRuntimeElementId("moduleBody",[...pathI,bodyStatementId("L")]),ownerJ=materializedRuntimeElementId("moduleBody",[...pathJ,bodyStatementId("L")]);
+  const ownerRecipes=(ownerId:string)=>recipes.filter(recipe=>recipe.targets.some(target=>target.ownerId===ownerId&&target.stagePath.length===0&&target.occurrenceIndex===undefined));
+  const reads:Array<{id:string;owner:string;stage:string;expected:readonly number[]}>=[];
+  const providerX=providerMove?5:0,providerY=providerMove?6:0;
+  const expectedLine=(dx:number,dy:number)=>[providerX+dx,providerY+dy,providerX+dx+10,providerY+dy];
+  const exactProviderI=ownerRecipes(ownerI).filter(recipe=>samePath(recipe.runtimeInstancePath,pathI)),exactProviderJ=ownerRecipes(ownerJ).filter(recipe=>samePath(recipe.runtimeInstancePath,pathJ));
+  const exactCallerI=ownerRecipes(ownerI).filter(recipe=>recipe.runtimeInstancePath===undefined),exactCallerJ=ownerRecipes(ownerJ).filter(recipe=>recipe.runtimeInstancePath===undefined);
+  expect(exactProviderI).toHaveLength(Number(providerMove));expect(exactProviderJ).toHaveLength(Number(providerMove));expect(exactCallerI).toHaveLength(callerMoves);expect(exactCallerJ).toHaveLength(0);
+  const sourceFacts=(runtimeElementId:string,expectedOwner:string)=>{
+    const entry=mat.executionStatements.find(item=>item.runtimeElementId===runtimeElementId)!;
+    expect(entry.type).toBe("materializedLine");expect(entry.statement.kind).toBe("element");
+    const targets=rt.geometryInputTargetsByRuntimeElementId.get(runtimeElementId),sourceTargets=rt.geometryInputTargetSourcesByRuntimeElementId.get(runtimeElementId);
+    const target=targets?.get("source"),sourceTarget=sourceTargets?.get("source");
+    expect(target).toMatchObject({kind:"drawable",elementId:expectedOwner,geometryType:"line"});
+    expect(sourceTarget).toEqual(target);
+    expect(doc.geometryInputTargetsByElementId?.get(runtimeElementId)?.get("source")).toBeUndefined();
+    expect(doc.document.elements.find(element=>element.id===runtimeElementId)).toMatchObject({type:"materializedLine",id:runtimeElementId});
+    return {entry,target};
+  };
+  const rootRead=(name:string,instanceName:string,expectedRecipe:typeof recipes[number]|undefined,expectedStage:string)=>{
+    const useI=sourceIndex(name),useId=map.elementIdByStatementIndex.get(useI)!,owner=instanceName==="I"?ownerI:ownerJ,path=instancePath(instanceName);
+    const facts=sourceFacts(useId,owner);
+    expect(facts.entry.sourceStatementId).toBe(sid(name));expect(facts.entry.sourceStatementIndex).toBe(useI);expect(facts.entry.instancePath).toEqual([]);
+    const site=sem.rootGeometryReferencesByStatementId.get(sid(name))?.filter(s=>s.parameterKey==="source"&&!s.runtimeOnly);
+    expect(site).toHaveLength(1);
+    const target=site![0]!.reference.target;
+    expect(target).toMatchObject({kind:"deferredModuleExport",instanceStatementId:sid(instanceName),exportName:"L",expectedGeometryKind:"line",expectedInterfaceType:"line"});
+    if(imported)expect(target).toMatchObject({instanceIdentity:{documentId:root.documentId,localIdentity:sid(instanceName)},exportedIdentity:{documentId:dep,localIdentity:bodyStatementId("L")}});
+    const exported=rt.compiledLineExport!(path,"L")!;
+    expect(exported.elementId).toBe(owner);
+    expect(exported.exported).toMatchObject({kind:"geometry",name:"L",exportedStatementId:bodyStatementId("L"),sourceSlot:{shorthand:true}});
+    // Independent test-only selection by actual exact use and owner clock.
+    // Provider completion is a different document/path; compare indices only
+    // within that frame and root caller authored order only with root use.
+    const caller=ownerRecipes(owner).filter(recipe=>recipe.runtimeInstancePath===undefined);
+    const own=ownerRecipes(owner).filter(recipe=>samePath(recipe.runtimeInstancePath,path));
+    const preceding=caller.filter(recipe=>recipe.sourceStatementIndex<facts.entry.sourceStatementIndex).at(-1);
+    const selected=preceding??(caller.length?own.at(-1):undefined);
+    expect(selected?.id).toBe(expectedRecipe?.id);
+    const collision=selected&&ownerRecipes(owner).some(recipe=>recipe.id!==selected.id&&recipe.stageName===selected.stageName);
+    const stage=selected?(collision?"$recipe-prefix:"+selected.id:selected.stageName):caller.length?"base":"final";
+    expect(stage).toBe(expectedStage);
+    reads.push({id:useId,owner,stage:stage!,expected:expectedLine(name==="Mid"?10:name==="Later"?callerMoves===2?110:callerMoves===1?10:0:0,name==="Mid"||name==="Later"&&callerMoves?20:0)});
+  };
+  const first=exactCallerI[0],last=exactCallerI.at(-1),own=exactProviderI[0];
+  const selectedStage=(recipe:typeof recipes[number]|undefined)=>recipe?
+    ownerRecipes(ownerI).some(other=>other.id!==recipe.id&&other.stageName===recipe.stageName)?"$recipe-prefix:"+recipe.id:recipe.stageName!:"base";
+  rootRead("Prior","I",callerMoves?own:undefined,callerMoves?selectedStage(own):"final");
+  if(callerMoves===2)rootRead("Mid","I",first,selectedStage(first));
+  rootRead("Later","I",last,callerMoves?selectedStage(last):"final");
+  rootRead("Other","J",undefined,"final");
+  for(const [path,owner,providerRecipes] of [[pathI,ownerI,exactProviderI],[pathJ,ownerJ,exactProviderJ]] as const){
+    for(const name of ["BeforeInternal","Internal"]){
+      const memberId=materializedRuntimeElementId("moduleBody",[...path,bodyStatementId(name)]),facts=sourceFacts(memberId,owner);
+      expect(facts.entry.origin?.kind).toBe("moduleBody");expect(facts.entry.origin?.sourceStatementId).toBe(bodyStatementId(name));
+      expect(facts.entry.sourceStatementIndex).toBe(bodyDocument.findIndex(s=>s.name===name));
+      expect(samePath(facts.entry.runtimeInstancePath??facts.entry.instancePath,path)).toBe(true);
+      const definition=context&&imported?context.analysisFor(dep)!.definitionsByStatementId.get(graph!.nodes.get(dep)!.artifact.statementIdByStatementIndex.get(bodyDocument.findIndex(s=>s.kind==="moduleDefinition"))!)!:sem.definitionsByStatementId.get(map.statementIdByStatementIndex!.get(sourceIndex("M"))!)!;
+      const site=definition.bodyStatements.find(item=>item.statementId===bodyStatementId(name))?.geometryReferences.filter(site=>site.parameterKey==="source"&&!site.runtimeOnly);
+      expect(site).toHaveLength(1);expect(site![0]!.reference.target).toMatchObject({kind:"sourceGeometry",statementId:bodyStatementId("L")});
+      const prior=providerRecipes.filter(recipe=>recipe.sourceStatementIndex<facts.entry.sourceStatementIndex).at(-1);
+      expect(prior?.id).toBe(name==="Internal"&&providerMove?providerRecipes[0]?.id:undefined);
+      const colliding=prior&&ownerRecipes(owner).some(recipe=>recipe.id!==prior.id&&recipe.stageName===prior.stageName);
+      const stage=prior?(colliding?"$recipe-prefix:"+prior.id:prior.stageName!):ownerRecipes(owner).length?"base":"final";
+      reads.push({id:memberId,owner,stage,expected:name==="Internal"?expectedLine(0,0):[0,0,10,0]});
+    }
+  }
+  // Acceptance: actual production compiler only. No copies amended.
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  const original=doc.typedDependencyGraph!,wire=buildRustEvaluationInput(doc.document.elements,opts);
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const actualStages=reads.map(read=>{
+    const runtimeTarget=rt.geometryInputTargetsByRuntimeElementId.get(read.id)?.get("source");
+    const sourceTarget=rt.geometryInputTargetSourcesByRuntimeElementId.get(read.id)?.get("source");
+    const stage=runtimeTarget&&"kind" in runtimeTarget&&runtimeTarget.kind==="drawable"?runtimeTarget.stagePath??["final"]:null;
+    const wireTarget=wire.geometryInputTargets?.find(row=>row.elementId===read.id)?.parameters.find(p=>p.parameterKey==="source")?.target;
+    const dependencies=original.directByEndpointId.get("element:"+read.id)?.filter(edge=>edge.kind==="geometry"&&edge.to.kind==="geometry-stage"&&edge.to.ownerId===read.owner);
+    const expectedKey=transformationStageKey(read.owner,undefined,[read.stage]);
+    return {id:read.id,stage,expected:[read.stage],sourceMatches:JSON.stringify(sourceTarget)===JSON.stringify(runtimeTarget),wireMatches:JSON.stringify(wireTarget)===JSON.stringify(runtimeTarget),
+      edgeMatches:dependencies?.length===1&&dependencies[0]?.to.id===expectedKey&&dependencies[0].requiredness==="required"&&!dependencies[0].activation};
+  });
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    const result=[];
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);
+      const r=evaluationPayloadToResult(payload);
+      result.push(reads.map(read=>{const value=r.computedGeometry.get(read.id);return value?.kind==="line"?[value.start.x,value.start.y,value.end.x,value.end.y]:null;}));
+    }
+    expect(result).toEqual([reads.map(read=>read.expected),reads.map(read=>read.expected)]);
+    expect(actualStages.map(row=>({stage:row.stage,source:row.sourceMatches,wire:row.wireMatches,dependency:row.edgeMatches})))
+      .toEqual(actualStages.map(row=>({stage:row.expected,source:true,wire:true,dependency:true})));
+    for(const read of reads.filter(read=>read.stage.startsWith("$recipe-prefix:"))){
+      const selected=recipes.find(recipe=>"$recipe-prefix:"+recipe.id===read.stage)!;
+      const stageId=transformationStageKey(read.owner,undefined,[read.stage]);
+      expect(original.transformationPlans.find(plan=>plan.recipeId===selected.id)?.outputStages).toContainEqual(expect.objectContaining({ownerId:read.owner,stagePath:[read.stage]}));
+      expect(original.directByEndpointId.get("geometry-stage:"+stageId)).toEqual([expect.objectContaining({to:expect.objectContaining({kind:"transformation-recipe",id:"recipe:"+selected.id})})]);
+    }
+  }finally{await rust.dispose();}
+});
