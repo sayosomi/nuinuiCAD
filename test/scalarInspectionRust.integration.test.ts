@@ -11972,6 +11972,9 @@ it.each([false,true])("#2214 S3 rejects corrupted final source stage and derived
     changed(key,Array(cell.length));changed(key,[null] as unknown as typeof cell);
     changed(key,[{...cell[0]!,from:{...cell[0]!.from,stagePath:undefined}}] as unknown as typeof cell);
     changed(key,[{...cell[0]!,requiredness:"conditional"}]);
+    changed(key,[{...cell[0]!,generatedSelectionStage:true}]);
+    changed(key,[{...cell[0]!,demandIndexAlternatives:[]}]);
+    changed(key,[{...cell[0]!,generatedOccurrenceDemands:[]}]);
     changed(key,[{...cell[0]!,to:{...cell[0]!.to,statementIndex:ti}}]);
     changed(key,[{...cell[0]!,from:{...cell[0]!.from,statementIndex:ti},to:{...cell[0]!.to,statementIndex:ti}}]);
   }
@@ -11981,6 +11984,8 @@ it.each([false,true])("#2214 S3 rejects corrupted final source stage and derived
   changed("element:"+consumer,[...consumerCell,null] as unknown as typeof consumerCell);
   const sparse=[...consumerCell];sparse.length+=1;changed("element:"+consumer,sparse);
   changed("element:"+consumer,consumerCell.map(edge=>edge===consumerEdge?{...edge,requiredness:"conditional"}:edge));
+  changed("element:"+consumer,consumerCell.map(edge=>edge===consumerEdge?{...edge,generatedSelectionStage:true}:edge));
+  changed("element:"+consumer,consumerCell.map(edge=>edge===consumerEdge?{...edge,demandIndexAlternatives:[]}:edge));
   const sites=semantic.rootGeometryReferencesByStatementId.get(csid)!,site=sites.find(row=>row.parameterKey==="startPoint")!,ref=site.reference;
   const target=ref.target;if(target?.kind!=="sourceGeometry")throw Error("missing derived semantic target");
   const siteMap=semantic.rootGeometryReferencesByStatementId as Map<string,typeof sites>;

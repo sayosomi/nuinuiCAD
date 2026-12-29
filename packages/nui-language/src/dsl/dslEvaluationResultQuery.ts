@@ -2932,6 +2932,11 @@ const proveDirectModuleDrawableExportSource=(compiled:ModuleDrawableSourceDocume
   return entry;
 };
 
+const ordinaryRequiredLineStageEdge=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
+  edge.demandIndexAlternatives===undefined&&edge.generatedOccurrenceDemands===undefined&&!edge.generatedSelectionStage&&
+  !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
+  edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
+
 /** Complete canonical unmutated source stage cells. A recipe-bearing or
  * malformed graph must not be mistaken for a direct final construction. */
 const proveUnmutatedLineStageSource=(graph:NonNullable<CompiledDslDocument["typedDependencyGraph"]>,
@@ -2941,7 +2946,7 @@ const proveUnmutatedLineStageSource=(graph:NonNullable<CompiledDslDocument["type
   if(!Array.isArray(finalEdges)||!Array.isArray(baseEdges)||!spend(finalEdges.length+baseEdges.length)||finalEdges.length!==1||baseEdges.length!==1)return null;
   const exactStage=(endpoint:TypedDependencyEdge["to"],key:string,stage:string)=>endpoint?.kind==="geometry-stage"&&
     endpoint.id===key&&endpoint.ownerId===id&&endpoint.occurrenceIndex===undefined&&Array.isArray(endpoint.stagePath)&&endpoint.stagePath.length===1&&endpoint.stagePath[0]===stage;
-  const required=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason;
+  const required=ordinaryRequiredLineStageEdge;
   const f=finalEdges[0],b=baseEdges[0];
   if(!f||!b||!required(f)||!required(b)||!exactStage(f.from,final,"final")||!exactStage(f.to,base,"base")||
     !exactStage(b.from,base,"base")||b.to?.kind!=="element"||b.to.id!==id||
@@ -3056,10 +3061,7 @@ const proveModuleLineSource=(compiled:CompiledDslDocument,owner:NonNullable<Retu
   const exactStage=(endpoint:TypedDependencyEdge["to"],stageKey:string,value:string)=>endpoint.kind==="geometry-stage"&&
     endpoint.id===stageKey&&endpoint.ownerId===id&&endpoint.occurrenceIndex===undefined&&endpoint.stagePath.length===1&&
     endpoint.stagePath[0]===value&&endpoint.statementIndex===sourceIndex;
-  const required=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
-    edge.demandIndexAlternatives===undefined&&edge.generatedOccurrenceDemands===undefined&&!edge.generatedSelectionStage&&
-    !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
-    edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
+  const required=ordinaryRequiredLineStageEdge;
   const producer=(edge:TypedDependencyEdge,recipe:DirectPublicLineRecipeIdentity,stageKey:string,value:string)=>required(edge)&&
     !edge.moduleCompletion&&exactStage(edge.from,stageKey,value)&&edge.to.kind==="transformation-recipe"&&
     edge.to.id==="recipe:"+recipe.recipeId&&edge.to.ownerId===id&&edge.to.name==="move"&&
