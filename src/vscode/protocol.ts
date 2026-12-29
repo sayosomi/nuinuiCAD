@@ -305,6 +305,15 @@ export const requestsGeneratedOccurrenceInspection = (input: unknown): input is 
     selector.mode === "generatedOccurrenceInputs";
 };
 
+/** The paired const-name inspection belongs to the current Source command,
+ * never to a Webview request (including the ordinary publication lane). */
+export const requestsHostOnlyLocalRangeGeneratedInput = (input: unknown): boolean => {
+  if (typeof input !== "object" || input === null || !("inspectionSelector" in input)) return false;
+  const selector = input.inspectionSelector;
+  return typeof selector === "object" && selector !== null && "mode" in selector &&
+    selector.mode === "localRangeGeneratedInput";
+};
+
 export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;

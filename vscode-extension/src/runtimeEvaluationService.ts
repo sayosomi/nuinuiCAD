@@ -1,7 +1,7 @@
 import { prepareLocalRangeGeneratedInputInspection, admitsLocalRangeGeneratedInputResult } from "../../src/geometry/generatedOccurrenceInputInspection";
 import type { DslLocalRangeInspectionSite } from "@nuinuicad/nui-language";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
-import { isRuntimePublicationData } from "../../src/geometry/runtimePublicationEquality";
+import { equalFinite, isRuntimePublicationData } from "../../src/geometry/runtimePublicationEquality";
 import {calculationOnlyInspectionEndpoint,calculationOnlyLoopEndpoints} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, parseGeneratedLegacyRangeSelector, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
@@ -111,7 +111,7 @@ type EvaluationAttempt = Pick<
 >;
 
 /** One fresh native invocation with exact wire custody, shared by explicit
- * graph reads. The caller owns current-source and operation-specific proof. */
+ * graph and selected generated-input reads. The caller owns current-source and operation-specific proof. */
 export const requestCorrelatedNativeEvaluation = async (process: unknown,input: unknown):Promise<EvaluationPayload>=>{
   if (!(process instanceof RustEvaluationProcess)) throw new Error("Native graph publication unavailable");
   const invocation={};
@@ -142,6 +142,8 @@ const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): 
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
   sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
+  (!left.localRangeGeneratedInput && !right.localRangeGeneratedInput ||
+    equalFinite(left.localRangeGeneratedInput,right.localRangeGeneratedInput)) &&
   sameGeneratedLegacyRangeSelector(left.generatedLegacyRangeSelector, right.generatedLegacyRangeSelector) &&
   sameModuleLoopInspectionBatchSelector(left.moduleLoopInspectionBatchSelector, right.moduleLoopInspectionBatchSelector);
 

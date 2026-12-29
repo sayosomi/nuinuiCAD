@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
-import { requestsGeneratedOccurrenceInspection } from "./protocol";
+import { requestsGeneratedOccurrenceInspection, requestsHostOnlyLocalRangeGeneratedInput } from "./protocol";
 import { VscodeRustTransport } from "./vscodeRustTransport";
 
 describe("VscodeRustTransport", () => {
@@ -40,6 +40,11 @@ describe("VscodeRustTransport", () => {
       expect(requestsGeneratedOccurrenceInspection(input)).toBe(false);
     }
     expect(requestsGeneratedOccurrenceInspection({ inspectionSelector: { mode: "generatedOccurrenceInputs" } })).toBe(true);
+    const sourceOnly={inspectionSelector:{mode:"localRangeGeneratedInput"}};
+    expect(requestsGeneratedOccurrenceInspection(sourceOnly)).toBe(false);
+    expect(requestsHostOnlyLocalRangeGeneratedInput(sourceOnly)).toBe(true);
+    for(const input of [null,{}, {inspectionSelector:{mode:"generatedOccurrenceInputs"}},{inspectionSelector:{mode:"localRange"}}])
+      expect(requestsHostOnlyLocalRangeGeneratedInput(input)).toBe(false);
   });
 
   it("keeps selected generated inspection independent of queued normal requests and phase observations",async()=>{

@@ -10828,6 +10828,18 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect(selectionIds()).toEqual(beforeMalformed);
       await act(async()=>{await handle({type:"rustEvaluationRequest",id:99002,input:null});});
       expect(toView.slice(beforeMessages)).toContainEqual(expect.objectContaining({type:"rustEvaluationError",id:99002}));
+      // Host-only Source inspection cannot enter either Canvas publication lane.
+      const ordinaryRequest=vi.spyOn(actualNative,"request");
+      const ordinaryCount=ordinaryRequest.mock.calls.length,selectedCount=inspected.mock.calls.length;
+      try{
+        await act(async()=>{await handle({type:"rustEvaluationRequest",id:99003,input:{...ordinaryWire,
+          inspectionSelector:{mode:"localRangeGeneratedInput",selector:null}}});});
+        expect(toView.slice(beforeMessages)).toContainEqual(expect.objectContaining({type:"rustEvaluationError",id:99003}));
+        expect(ordinaryRequest).toHaveBeenCalledTimes(ordinaryCount);
+        expect(inspected).toHaveBeenCalledTimes(selectedCount);
+        expect(selectionIds()).toEqual(beforeMalformed);
+      }finally{ordinaryRequest.mockRestore();}
+
     }
 
     if(external){
