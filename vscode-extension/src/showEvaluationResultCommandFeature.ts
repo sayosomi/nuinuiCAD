@@ -634,7 +634,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
-    const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && (target.kind === "namedDrawable" || target.kind === "ordinaryOperand"))
+    const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && (target.kind === "namedDrawable" || target.kind === "ordinaryOperand")) ||
+      (target.kind==="materializedOperand" && "modulePointId" in target.value)
       ? undefined
       : target.kind==="immutablePoint"
       ?calculationOnlyQueryEndpointFor(semantic,{kind:"geometry-value",occurrence:target.value.occurrence})
