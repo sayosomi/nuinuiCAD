@@ -55,7 +55,7 @@ async function plan(text: string, checkParity = false) {
 it("exports the same section identities on both cuts, preserving arc geometry and explicit zero bend", async () => {
   const json = await plan(pouch, true);
   expect(json).toMatchObject({
-    format: "nuinuiCAD.sewing", version: "0.2", name: "Test", front: "Face",
+    format: "nuinuiCAD.sewing", version: "0.3", name: "Test", front: "Face",
     units: { length: "mm", angle: "deg", pressure: "Pa", yAxis: "up" },
     simulation: { profile: "newton-style3d-2", pitchMm: 4 },
     fabrics: { Knit: { weftStiffness: 40, warpStiffness: 56, roughness: 0.7 } },
@@ -1325,4 +1325,77 @@ it.each([0, 96, -32])("keeps an arc and stationary cubic valid after a vertical 
   }
   await expect(plan(at(6.0005, 0))).rejects.toThrow(/Fold.*自己交差/);
   await expect(plan(at(7.906, 9))).rejects.toThrow(/Fold.*自己交差/);
+});
+
+const tuck = readFileSync("examples/sewing-tuck.nui", "utf8");
+
+it("keeps the original front metric and attaches the finished 8 + 10 mm at Y", async () => {
+  const json = await plan(tuck, true);
+  expect(json.tucks.Pinch).toEqual({
+    piece: "EarFront", section: "ay", stack: ["p", "m", "q"], tip: "t",
+    layTo: "A", stayMm: 2, intakeMm: 6, finishedMm: 8
+  });
+  expect(json.pieces.EarFront.outline.slice(0, 2).map(s => s.lengthMm)).toEqual([14, 10]);
+  expect(json.pieces.EarBack.outline.slice(0, 2).map(s => s.lengthMm)).toEqual([8, 10]);
+  expect(json.unfilled).toEqual({ Ear: { pieces: ["EarFront", "EarBack"] } });
+  expect(json.chambers).toEqual({ Body: { pieces: ["Face", "Back", "Chin"], pressurePa: 150, fill: "afterSewing" } });
+  expect(json.inserts.Above).toMatchObject({ into: "Left", rangeMm: [15 * Math.PI - 8, 15 * Math.PI], ease: "none" });
+  expect(json.inserts.Below).toMatchObject({ into: "Jaw", rangeMm: [0, 10], ease: "none" });
+  const plain = await plan(tuck.replace("panel: Before", "panel: After").replace(/ {2}tuck Pinch[^)]*\)\n/, ""));
+  expect(plain.inserts).toEqual(json.inserts);
+  expect(plain.tucks).toEqual({});
+});
+
+it("applies folding before match distances, independently of travel and stay", async () => {
+  const matched = tuck.replace("panel After(outline:", "point Return = coordinate(x: 36, y: 0)\npanel After(marks: [r: Return], outline:")
+    .replace("b: [EarBack.ay]", "b: [EarBack.ay], match: [(EarFront.m, EarBack.r)]");
+  expect((await plan(matched, true)).seams.Upper.matchMm).toEqual([[1, 1]]);
+  const reversed = matched.replace("a: [EarFront.ay]", "a: [reverse(EarFront.ay)]")
+    .replace("b: [EarBack.ay]", "b: [reverse(EarBack.ay)]").replace("stayMm: 2", "stayMm: 3");
+  const json = await plan(reversed, true);
+  expect(json.seams.Upper.matchMm).toEqual([[7, 7]]);
+  expect(json.inserts.Above.root).toEqual({ seam: "Upper", reverse: true });
+  expect(json.tucks.Pinch).toMatchObject({ layTo: "A", stayMm: 3, finishedMm: 8 });
+  const other = matched.replace("x: 36", "x: 42").replace("layTo: EarFront.A", "layTo: EarFront.Y");
+  expect((await plan(other, true)).seams.Upper.matchMm).toEqual([[7, 7]]);
+});
+
+it.each([
+  ["EarFront.p,", "Face.notch,", /Pinch.*stack/],
+  ["EarFront.p, EarFront.m", "EarFront.m, EarFront.p", /Pinch.*stack/],
+  ["x: 7, y: 0", "x: 7, y: 1", /Pinch.*stack/],
+  ["x: 7, y: 0", "x: 6.9, y: 0", /Pinch.*stack/],
+  ["layTo: EarFront.A", "layTo: EarFront.p", /Pinch.*layTo/],
+  ["tip: EarFront.t", "tip: EarFront.m", /Pinch.*tip|Pinch.*stayMm/],
+  ["stayMm: 2", "stayMm: 20", /Pinch.*stayMm/],
+  ["stayMm: 2", "stayMm: 0", /Pinch.*stayMm/],
+  ["end: (43,0)", "end: (43.01,0)", /Upper.*unfilled/],
+  ["[0, 10]", "[1, 11]", /Below.*つなぎ目/],
+  ["root: Lower, into: Jaw, rangeMm: [0, 10]", "root: Lower, into: Left, rangeMm: [32, 42]", /Below.*重な/],
+  ["[Face, Back, Chin]", "[Face, Back, Chin, EarFront]", /Body.*加圧/],
+  ["root: Lower", "root: Upper", /Ear.*根元/],
+  ["edge: EarFront.ay", "edge: EarFront.rim", /Pinch.*根元/],
+  ["root: Upper", "root: reverse(Upper)", /Above.*reverse/],
+] as const)("rejects inconsistent tuck or attachment: %s → %s", async (before, after, error) => {
+  expect(tuck).toContain(before);
+  await expect(plan(tuck.replace(before, after))).rejects.toThrow(error);
+});
+
+it("mirrors the resolved pair, tip and lay endpoint while preserving the two root stations", async () => {
+  const both = tuck.replace("  piece EarFront", "  bothSides {\n  piece EarFront")
+    .replace("  insert Above(root: Upper,", "  }\n  insert Above(root: Upper.L,")
+    .replace("root: Lower,", "root: Lower.L,")
+    .replace("  color Pink", `  insert UpperRightEar(root: Upper.R, into: Right, rangeMm: [0, 8])
+  insert LowerRightEar(root: Lower.R, into: Jaw, rangeMm: [Far, End])
+  color Pink`)
+    .replace("assembly PlushToy", "const End: number = 30 * pi\nconst Far: number = End - 10\nassembly PlushToy");
+  const json = await plan(both, true);
+  expect(json.unfilled["Ear.R"].pieces).toEqual(["EarFront.R", "EarBack.R"]);
+  expect(json.tucks["Pinch.R"]).toEqual({ ...json.tucks["Pinch.L"], piece: "EarFront.R" });
+  expect(json.inserts.UpperRightEar.root).toEqual({ seam: "Upper.R", reverse: true });
+  expect(json.inserts.LowerRightEar.root).toEqual({ seam: "Lower.R", reverse: true });
+  for (const mark of ["p", "m", "q", "t", "A"]) {
+    const [x, y] = json.pieces["EarFront.L"].marks![mark];
+    expect(json.pieces["EarFront.R"].marks![mark]).toEqual([-x, y]);
+  }
 });

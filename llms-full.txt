@@ -144,6 +144,10 @@ reference rather than a second place to edit parser behavior.
 | `insert` | `dsl-ref:statement:insert` |
 <!-- dsl-ref:statement:free -->
 | `free` | `dsl-ref:statement:free` |
+<!-- dsl-ref:statement:tuck -->
+| `tuck` | `dsl-ref:statement:tuck` |
+<!-- dsl-ref:statement:unfilled -->
+| `unfilled` | `dsl-ref:statement:unfilled` |
 <!-- dsl-ref:statement:chamber -->
 | `chamber` | `dsl-ref:statement:chamber` |
 <!-- dsl-ref:statement:attach -->
@@ -3680,15 +3684,49 @@ If several assemblies exist, choose one. With one assembly the save dialog
 opens directly. Give the file a `.sewing.json` extension. If the source or
 an imported file changes during export, run the command again.
 
-Use a Blender importer that supports sewing JSON `0.2` with the
+Use a Blender importer that supports sewing JSON `0.3` with the
 `newton-style3d-2` profile. Both VS Code and the development command
-export this pair for every assembly. For a `0.1` file, open the original
+export this pair for every assembly. For a `0.1` or `0.2` file, open the original
 `.nui` and export again. Existing `nui 1` sources still work. Even an
 existing `@stretchShorter` seam may finish at a different length because
 the fabric now relaxes before inflation.
 The file contains the evaluated paths, fabric parameters, seams, chamber
 pressures and optional images. No reference to local files is required.
 The default mesh pitch is 4 mm. Physical convergence is checked in Blender.
+
+### Folding and securing a tuck
+
+Open the [two-layer example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-tuck.nui). Draft the
+full front cut, including the excess. Mark the two creases and the return
+on the root and the point where the fold ends on the opposite rim.
+The first cut in `unfilled` is the front. Leave both cuts out of `chamber`.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+unfilled Ear(parts: [EarFront, EarBack])
+tuck Pinch(edge: EarFront.ay, stack: [EarFront.p, EarFront.m, EarFront.q],
+  tip: EarFront.t, layTo: EarFront.A, stayMm: 2)
+sew Upper(a: [EarFront.ay], b: [EarBack.ay])
+sew Lower(a: [EarFront.yc], b: [EarBack.yc])
+sew Outside(a: [EarFront.rim], b: [EarBack.rim])
+insert Above(root: Upper, into: Left, rangeMm: [EarStart, Crown])
+insert Below(root: Lower, into: Jaw, rangeMm: [0, 10])
+```
+
+Here `p`, `m` and `q` lie 4, 7 and 10 mm from A on a 14 mm edge.
+Bring p and q together and turn m 3 mm toward A. Choose the other
+endpoint Y for `layTo` to turn it the other way. The return must fit
+inside the edge. The front still uses 24 mm of fabric. Upper now spans
+8 mm and Lower spans 10 mm. Y is their shared attachment point. Changing
+`stayMm` moves the short stay along the line from m to t without changing
+the intake. The fold can move beyond the stay.
+
+Use matching perimeter sections on the two cuts. Insert one straight
+root seam or two adjacent straight root seams with zero inset. The
+finished lengths must match the host spans. Here `insert.ease` defaults
+to `@none`. For a comparison without a tuck, use the back panel for both
+pieces and omit `tuck`. Use importer 0.7.0 with JSON 0.3. Contact within
+the fold is approximated by retaining layer order.
 
 ### Exporting this pouch from a development checkout
 
@@ -3864,7 +3902,7 @@ the lower pair. To override fabric stiffness at the fold, set `bend`.
 If the subdivision limit is exceeded, increase `pitchMm`.
 
 Diamond darts require a main-chamber piece and a Blender importer that
-supports `diamond` in sewing JSON 0.2. The importer removes the opening
+supports `diamond` in sewing JSON 0.3. The importer removes the opening
 and stitches the waist points together. It omits the folded fabric bulk.
 
 ### Shaping a single-layer insert

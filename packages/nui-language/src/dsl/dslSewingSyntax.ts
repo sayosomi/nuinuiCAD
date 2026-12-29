@@ -2,6 +2,7 @@
 export const sewingKeywords = {
   panel: "panel", fabric: "fabric", assembly: "assembly", bothSides: "bothSides",
   piece: "piece", sew: "sew", dart: "dart", insert: "insert", free: "free",
+  tuck: "tuck", unfilled: "unfilled",
   chamber: "chamber", attach: "attach", color: "color", texture: "texture",
 } as const;
 
@@ -18,6 +19,8 @@ export const sewingArguments: Record<Exclude<SewingOperation, "bothSides" | "fre
   piece: { required: ["panel"], optional: ["fabric", "facing"] },
   sew: { required: ["a", "b"], optional: ["match", "toleranceMm", "bend", "ease"] },
   dart: { required: [], optional: ["left", "right", "diamond", "toleranceMm", "bend"] },
+  unfilled: { required: ["parts"] },
+  tuck: { required: ["edge", "stack", "tip", "layTo", "stayMm"] },
   insert: { required: ["root", "into"], optional: ["center", "rangeMm", "width", "ease", "insetMm"] },
   chamber: { required: ["parts", "pressurePa"], optional: ["fill"] },
   attach: {

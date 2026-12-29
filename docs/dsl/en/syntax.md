@@ -72,6 +72,10 @@ reference rather than a second place to edit parser behavior.
 | `insert` | `dsl-ref:statement:insert` |
 <!-- dsl-ref:statement:free -->
 | `free` | `dsl-ref:statement:free` |
+<!-- dsl-ref:statement:tuck -->
+| `tuck` | `dsl-ref:statement:tuck` |
+<!-- dsl-ref:statement:unfilled -->
+| `unfilled` | `dsl-ref:statement:unfilled` |
 <!-- dsl-ref:statement:chamber -->
 | `chamber` | `dsl-ref:statement:chamber` |
 <!-- dsl-ref:statement:attach -->

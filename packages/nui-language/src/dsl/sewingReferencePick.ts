@@ -188,6 +188,8 @@ function requiredCut(
   let key = slot.key;
   if (source.operation === "dart" && (key === "left" || key === "right")) {
     key = key === "left" ? "right" : "left";
+  } else if (source.operation === "tuck") {
+    key = key === "edge" ? "stack" : "edge";
   } else if (source.operation === "sew" && key === "match") {
     const member = cells(source, key).findIndex((c) => c.start === slot.start);
     if (member < 0) return;
