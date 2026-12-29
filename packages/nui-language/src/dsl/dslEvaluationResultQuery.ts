@@ -2553,7 +2553,9 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
       compiled.statements!==artifact.parsed.statements||statement.sourceRevision!==root.sourceRevision||
       artifact.statementIdByStatementIndex.get(index)!==statementId||
       !info||mapping.statementRangeById.get(statementId)!==info||info.statementIndex!==index||
-      info.kind!==statement.kind||info.sourceRevision!==root.sourceRevision||
+      info.kind!==statement.kind||info.sourceRevision!==root.sourceRevision||info.line!==statement.line||info.endLine!==statement.endLine||
+      info.enclosing?.statementIndex!==statement.enclosing?.statementIndex||info.enclosing?.branch!==statement.enclosing?.branch||
+      (info.enclosing===null)!==(statement.enclosing===null)||
       !nameSpan||!authored.nameSpan||!sameSpan(authored.nameSpan,nameSpan)||
       analysis!==runtime.analysisFor(root.documentId)||compiled.moduleSemanticAnalysis!==analysis||compiled.sourceSemanticAnalysis||
       materialization?.rootDocumentId!==root.documentId||mapping.elementIdByStatementIndex.has(index)||
@@ -2567,7 +2569,8 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
     if(!direct||direct.spec.construction!==value.construction.kind||direct.parsed.diagnostics.length||
       direct.parsed.invocation?.callSpan.end!==initializer.end-1||
       (value.valueExpression?.kind==="construction"&&
-        (value.valueExpression.construction.kind!==value.construction.kind||!sameSpan(value.valueExpression.construction.span,initializer))))return null;
+        (value.valueExpression.construction.kind!==value.construction.kind||!sameSpan(value.valueExpression.construction.span,initializer)||
+          (value.valueExpression.valueType&&value.valueExpression.valueType.kind!=="point"))))return null;
   }
 
   const occurrence = { sourceStatementId: statementId, instancePath: [] };

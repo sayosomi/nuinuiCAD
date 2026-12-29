@@ -12175,12 +12175,18 @@ it("#2213 S0 same-named saved Module value and root immutable are distinct occur
     expect(map.elementIdByStatementIndex.has(ri)).toBe(false);
     const rootReadIndex=doc.statements.findIndex(st=>st.name==="RootRead"),rootReadId=map.elementIdByStatementIndex.get(rootReadIndex)!;
     expect(queryDslGraphDrawableEvaluationResult(doc,{line:4,character:lines[4]!.indexOf("RootRead")})).toMatchObject({elementId:rootReadId});
+    const selected=queryDslGraphImmutablePointEvaluationResult(doc,{line:2,character:lines[2]!.indexOf("Saved")});
+    expect(selected).toMatchObject({occurrence:rootOccurrence,sourceRevision});
+    expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:5,character:lines[5]!.lastIndexOf("Saved")})).toBeNull();
     return {root,doc,rootOccurrence,bodyOccurrence};
   };
   const A=await compile("rootA",15),B=await compile("rootB",16);
   const caret={line:4,character:lines[4]!.indexOf("RootRead")};
   expect(queryDslGraphDrawableEvaluationResult({...A.doc,moduleRuntimeContext:B.doc.moduleRuntimeContext},caret)).toBeNull();
   expect(queryDslGraphDrawableEvaluationResult({...A.doc,statementMap:{...A.doc.statementMap!,sourceRevision:B.root.sourceRevision}},caret)).toBeNull();
+  const immutableCaret={line:2,character:lines[2]!.indexOf("Saved")};
+  expect(queryDslGraphImmutablePointEvaluationResult({...A.doc,moduleRuntimeContext:B.doc.moduleRuntimeContext},immutableCaret)).toBeNull();
+  expect(queryDslGraphImmutablePointEvaluationResult({...A.doc,statementMap:{...A.doc.statementMap!,sourceRevision:B.root.sourceRevision}},immutableCaret)).toBeNull();
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
   try{
@@ -12196,4 +12202,105 @@ it("#2213 S0 same-named saved Module value and root immutable are distinct occur
       }
     }
   }finally{await rust.dispose();}
+});
+
+it("#2213 S1 rejects corrupted graph immutable owner or publication and never scans program",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"const Saved:point=coordinate(x:3,y:4)","const Twin:point=coordinate(x:3,y:4)","point A=from(source:Saved)"];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const caret={line:2,character:lines[2]!.indexOf("Saved")},query=(candidate=doc)=>queryDslGraphImmutablePointEvaluationResult(candidate,caret);
+  const selected=query();expect(selected).toBeTruthy();if(!selected)throw Error("missing actual graph query");
+  const {occurrence,statementIndex:index}=selected,sid=occurrence.sourceStatementId,key=geometryValueOccurrenceKey(occurrence);
+  const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!,mat=doc.moduleMaterialization!,graph=doc.typedDependencyGraph!,ns=doc.sourceLexicalNamespace!;
+  const owner=semantic.geometryValuesByStatementId.get(sid)!,statement=doc.statements[index]!,twinIndex=doc.statements.findIndex(st=>st.name==="Twin"),twinId=artifact.statementIdByStatementIndex.get(twinIndex)!;
+  const twin=semantic.geometryValuesByStatementId.get(twinId)!,twinOccurrence={sourceStatementId:twinId,instancePath:[]};
+  if(statement.kind!=="typedDeclaration"||!owner.construction)throw Error("missing source proof");
+  const reject=(candidate:typeof doc)=>expect(query(candidate)).toBeNull();
+  reject({...doc,moduleMaterialization:{...mat,rootDocumentId:documentIdFromHost("file:///foreign.nui")}});
+  reject({...doc,moduleMaterialization:{...mat,elementIdBySourceStatementIndex:new Map(mat.elementIdBySourceStatementIndex).set(index,"fake-drawable")}});
+  reject({...doc,statementMap:{...map,elementIdByStatementIndex:new Map(map.elementIdByStatementIndex).set(index,"fake-drawable")}});
+  reject({...doc,statementMap:{...map,statementIdByStatementIndex:new Map(map.statementIdByStatementIndex).set(index,twinId)}});
+  reject({...doc,statementMap:{...map,statementRangeById:new Map(map.statementRangeById).set(sid,map.statements[twinIndex]!) }});
+  for(const bad of [NaN,-1,0.5])reject({...doc,typedDependencyGraph:{...graph,
+    geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,bad)}});
+  const positions=new Map(graph.geometryValueExecutionPositionByOccurrence);positions.delete(key);
+  reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:positions}});
+  const owners=semantic.geometryValuesByStatementId as Map<string,typeof owner>,byIndex=semantic.geometryValuesByStatementIndex as Map<number,typeof owner>;
+  const corrupt=(value:typeof owner)=>{owners.set(sid,value);byIndex.set(index,value);try{expect(query()).toBeNull();}finally{owners.set(sid,owner);byIndex.set(index,owner);}};
+  corrupt({...owner,identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:sid}});
+  corrupt({...owner,identity:{documentId:root.documentId,localIdentity:twinId}});
+  corrupt(twin);
+  corrupt({...owner,declaredValueType:{kind:"line"}});
+  corrupt({...owner,construction:{...owner.construction,span:{start:0,end:1}}});
+  corrupt({...owner,construction:{...owner.construction,kind:"between"} as typeof owner.construction});
+  const physical=statement.namePhysicalSpan,initializer=statement.initializer;
+  try{
+    Object.assign(statement,{namePhysicalSpan:doc.statements[twinIndex]!.namePhysicalSpan});expect(query()).toBeNull();
+    Object.assign(statement,{namePhysicalSpan:physical,initializer:"between(start:A,end:A,ratio:0.5)"});expect(query()).toBeNull();
+  }finally{Object.assign(statement,{namePhysicalSpan:physical,initializer});}
+  const rootScope=ns.scopeIndex.rootScopeId,decls=ns.declarationsByScopeAndName.get(rootScope)!,cells=decls.get("Saved")!;
+  for(const changed of [[...cells,...cells],Array.from({length:20001},()=>cells[0]!)])
+    reject({...doc,sourceLexicalNamespace:{...ns,declarationsByScopeAndName:new Map(ns.declarationsByScopeAndName).set(rootScope,new Map(decls).set("Saved",changed))}});
+  const noEnumeration=<K,V>(original:ReadonlyMap<K,V>)=>new Proxy(original,{get(map,property){
+    if(property==="get"||property==="has")return Reflect.get(map,property,map).bind(map);
+    if(property==="size")return map.size;
+    throw Error("unexpected whole-map inspection");
+  }});
+  const guarded={...doc,geometryValueProgram:new Proxy(doc.geometryValueProgram!,{get(){throw Error("unexpected immutable program scan");}}),
+    sourceLexicalNamespace:{...ns,declarationsByScope:new Proxy(ns.declarationsByScope,{get(){throw Error("unexpected import census");}}),declarationsByScopeAndName:noEnumeration(ns.declarationsByScopeAndName)}};
+  expect(query(guarded)).toEqual(selected);expect(query()).toEqual(selected);
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+      expect(payload.errors).toEqual([]);
+      const result=evaluationPayloadToResult(payload),entry=result.computedGeometryValues!.get(key)!;
+      expect(immutablePointEvaluationResultRows(result,selected.occurrence)?.map(row=>row.value)).toEqual([[3,4],3,4]);
+      const values=new Map(result.computedGeometryValues);values.delete(key);
+      expect(immutablePointEvaluationResultRows({...result,computedGeometryValues:values},occurrence)).toBeNull();
+      for(const forged of [{...entry,occurrence:twinOccurrence},{...entry,value:{kind:"point" as const,x:NaN,y:4}},
+        {...entry,value:{kind:"line",start:{x:0,y:0},end:{x:3,y:4},length:5} as const}]){
+        const corrupted=new Map(result.computedGeometryValues).set(key,forged as typeof entry);
+        expect(immutablePointEvaluationResultRows({...result,computedGeometryValues:corrupted},occurrence)).toBeNull();
+      }
+      expect(immutablePointEvaluationResultRows({...result,geometryValueErrors:[{occurrence,message:"actual owner failed"}]},occurrence)).toBeNull();
+    }
+  }finally{await rust.dispose();}
+});
+
+it.each([
+  {name:"Outside",body:["point Base=coordinate(x:0,y:0)","const Outside:point=offset(from:Base,dx:3,dy:4)"]},
+  {name:"Inside",body:["module Local(){","  const Inside:point=coordinate(x:3,y:4)","}","instance I=Local()"]},
+  {name:"Demo",body:["example {","  const Demo:point=coordinate(x:3,y:4)","}"]},
+  {name:"Present",body:["const Present:point?=coordinate(x:3,y:4)"]},
+  {name:"Collection",body:["const Collection:point[]=[(3,4),(5,6)]"]}
+])("#2213 S1 legal graph excluded $name",async({name,body})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...body];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  const line=lines.findIndex(text=>text.includes("const "+name+":")),character=lines[line]!.indexOf(name);
+  expect(queryDslGraphImmutablePointEvaluationResult(doc,{line,character})).toBeNull();
+});
+
+
+it.each(["if (true) {","for i in range(min:0,max:0,step:1) {"])("#2213 S1 direct immutable construction in %s remains invalid by compiler contract",async opener=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',opener,"  const Excluded:point=coordinate(x:3,y:4)","}"],source=lines.join("\n");
+  const root={kind:"root-current" as const,sourceRevision:39,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")},dep=documentIdFromHost("file:///proof/parts.nui");
+  const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2213-control"),normalizedSource:"nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}"}})}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  expect(graph.valid).toBe(true);expect(context.valid).toBe(false);
+  expect(context.analysis.diagnostics).toContainEqual(expect.objectContaining({authoredDiagnostic:expect.objectContaining({code:"geometry-value-construction-control-flow-unsupported",severity:"error"})}));
+  const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
+  expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:3,character:lines[3]!.indexOf("Excluded")})).toBeNull();
+});
+
+
+it("#2213 S1 graph carry declaration and standalone graph query remain excluded",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"const Seed:point=coordinate(x:3,y:4)","for i in range(min:0,max:0,step:1) carry Held:point=Seed {","  next Held=Held","}"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:3,character:lines[3]!.indexOf("Held")})).toBeNull();
+  const standalone=fixtureFromSource("nui 1\nconst Seed:point=coordinate(x:3,y:4)",true).compiled!.doc;
+  const caret={line:1,character:6};
+  expect(queryDslLocalImmutablePointEvaluationResult(standalone,caret)).toBeTruthy();
+  expect(queryDslGraphImmutablePointEvaluationResult(standalone,caret)).toBeNull();
 });
