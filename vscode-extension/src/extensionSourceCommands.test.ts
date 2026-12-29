@@ -10831,7 +10831,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2 registered graph immutable coordinate/between and alias names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3 registered graph immutable coordinate/between, alias and literal line/path names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10840,7 +10840,12 @@ it.each([false,true])("#2213 S1/S2 registered graph immutable coordinate/between
     "point A=coordinate(x:0,y:0)","point B=coordinate(x:100,y:40)","const Mid:point=between(start:A,end:B,ratio:0.25)",
     "namespace N {","  const Saved:point=coordinate(x:8,y:9)","  const NestedAlias:point=Saved","}",
     "const Alias:point=Saved","const Deep:point=Alias","const DrawAlias:point=A","const Failed:point=coordinate(x:1/0,y:4)","const FailedAlias:point=Failed",
-    ...(ordered?["point Consumer=from(source:Deep)"]:[])].join("\n");
+    "const Rail:line=segment(","  start:(-3,2),","  end:(5,2)",")",
+    "const Trace:path=polyline(","  points:[(-3,2),(2,2),(2,8)]",")",
+    "namespace Shape {","  const Rail:line=segment(start:(6,7),end:(6,11))","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","}",
+    "const AliasLine:line=Rail","const Dynamic:line=segment(start:(1+2,2),end:(5,2))","const Closed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)",
+    "const Flat:line=segment(start:(0,0),end:(0,0))",
+    ...(ordered?["point Consumer=from(source:Deep)","line RailRead=from(source:Rail)","path TraceRead=from(source:Trace)"]:[])].join("\n");
   const document=documentFor(path,`file://${path}`,source);document.languageId="nui";
   const editor=editorFor(document),binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
@@ -10885,6 +10890,41 @@ it.each([false,true])("#2213 S1/S2 registered graph immutable coordinate/between
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(value);
       }
     }
+    const rail=source.indexOf("const Rail:")+6,trace=source.indexOf("const Trace:")+6,
+      shadowRail=source.lastIndexOf("const Rail:")+6,shadowTrace=source.lastIndexOf("const Trace:")+6;
+    const lineFields=["= Line length","= Start point","= End point","= Start angle","= End angle"],
+      pathFields=["= Path length","= Start point","= End point","= Closed","= Start angle","= End angle"];
+    for(const [offset,values,fields] of [
+      [rail,["8","(-3, 2)","(5, 2)","0","180"],lineFields],
+      [trace,["11","(-3, 2)","(2, 8)","false","0","270"],pathFields],
+      [shadowRail,["4","(6, 7)","(6, 11)","90","270"],lineFields],
+      [shadowTrace,["8","(1, 2)","(6, 5)","false","90","180"],pathFields]
+    ] as const){
+      for(let i=0;i<values.length;i++){
+        const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
+        const picker=await show(offset+Math.min(i,source.indexOf(":",offset)-offset));
+        expect(picker.items.map(item=>item.label)).toEqual([values[0]+" mm",...values.slice(1)]);
+        expect(picker.items.map(item=>item.description)).toEqual(fields);
+        expect(requests).toHaveBeenCalledTimes(before+1);expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+        picker.selectedItems=[picker.items[i]!];await picker.accept?.();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies+1);
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(values[i]);
+      }
+    }
+    const invalidCount=requests.mock.calls.length;
+    for(const name of ["AliasLine","Dynamic","Closed","Flat"])await close(source.indexOf("const "+name+":")+6);
+    await close(rail-1);
+    expect(requests).toHaveBeenCalledTimes(invalidCount);
+    const lineCount=requests.mock.calls.length,lineCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    await writeFile(dependency,library+"// line drift before dispatch\n");await close(rail);
+    expect(requests).toHaveBeenCalledTimes(lineCount);await writeFile(dependency,library);
+    fail=true;await close(trace);fail=false;expect(requests).toHaveBeenCalledTimes(lineCount+1);
+    drift=true;await close(rail);drift=false;await writeFile(dependency,library);expect(requests).toHaveBeenCalledTimes(lineCount+2);
+    const staleLine=await show(shadowRail);expect(staleLine.items[0]?.label).toBe("4 mm");staleLine.selectedItems=staleLine.items.slice(0,1);
+    await writeFile(dependency,library+"// line drift before accept\n");await staleLine.accept?.();await writeFile(dependency,library);
+    const cancelledPath=await show(trace);expect(cancelledPath.items[0]?.label).toBe("11 mm");await cancelledPath.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(lineCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(lineCopies);
     const count=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
     await writeFile(dependency,library+"// changed before dispatch\n");
     await close(first);expect(requests).toHaveBeenCalledTimes(count);await writeFile(dependency,library);
