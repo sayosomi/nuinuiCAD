@@ -166,7 +166,7 @@ import type {
   RecordTypeIdentity,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
-import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember, readableRecordFields, requiredRecordNoneIssue } from "./recordSemanticAnalysis";
+import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember, readableRecordFields, requiredRecordNoneIssue, requiredRecordReferenceNeedsResolution } from "./recordSemanticAnalysis";
 import {
   qualifySemanticIdentity,
   qualifySourceLocation,
@@ -7594,7 +7594,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     raw: string,
     span: DslSpan,
     expectedTypeIdentity: RecordTypeIdentity | null,
-    allowOptionalReference = false,
+    allowOptionalReference: boolean | "bare-optional-value" = false,
     localBindings: readonly CollectionControlFlowBinding[] = [],
     selectedOrdinaryCollection?: { name: string; statementId: StatementIdentity }
   ): ModuleRecordReferenceSemantic => {
@@ -7618,6 +7618,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (!expectedTypeIdentity) {
       return invalid("invalid", "record Module parameter の nominal type を解決できません。");
     }
+    // A bare Record value can be given an optional operand context without
+    // changing the existing admission of indexed, public, or parameter
+    // selections. Those paths require the full existing optional mode.
+    const allowOptionalSelection = allowOptionalReference === true;
     const trimmed = raw.trim();
     const logicalSource = input.logicalTextByStatementIndex?.get(statementIndex);
     const recordIndexParserOptions = { rolePostfix: input.stagedRootScalarReferenceRoles };
@@ -7633,7 +7637,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if(selected){
       const type=selected.projectedType,required=dslRequiredValueTypeOf(type);
       if(!isDslRecordValueType(required)||required.identity!==expectedTypeIdentity||
-        isDslOptionalValueType(type)&&!allowOptionalReference)
+        isDslOptionalValueType(type)&&!allowOptionalSelection)
         return invalid("invalid","ループ変数の nominal Record 型が要求型と一致しません。");
       const ordinal=selected.access.ordinal;
       const index=ordinal?analyzeAuthoredOrdinal(statementIndex,ownerIndex,(logicalSource??trimmed).slice(ordinal.span.start,ordinal.span.end),ordinal.span,{
@@ -7727,7 +7731,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (!collectionAnalysis || !element || element.identity !== expectedTypeIdentity || !indexSemantic || indexSemantic.type?.kind !== "number") {
         return invalid("invalid", `collection「${base}」の element 型が expected record 型と一致しません。`, baseSpan, [], { key: "diagnostic.module-record-invalid-reference", parameters: { name: base } });
       }
-      if (isDslOptionalValueType(valueType?.elementType) && !allowOptionalReference) return invalid("invalid", "optional record collection member は使用前に optional value を解決してください。", span);
+      if (isDslOptionalValueType(valueType?.elementType) && !allowOptionalSelection) return invalid("invalid", "optional record collection member は使用前に optional value を解決してください。", span);
       const recordMembersFor = (valueId: string, seen: ReadonlySet<string> = new Set()): readonly (Extract<ModuleRecordSourceTarget, { kind: "recordValue" }> | null)[] => {
         if (seen.has(valueId)) return [];
         const value = collectionAnalysis.genericValuesByStatementId.get(valueId);
@@ -7858,7 +7862,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const projected = recordMemberFor(receiver, fields.map(field => field.name).join("."));
         const required=projected&&dslRequiredValueTypeOf(projected.valueType);
         if (!projected || !isDslRecordValueType(required) || required.identity !== expectedTypeIdentity ||
-            isDslOptionalValueType(projected.valueType)&&!allowOptionalReference ||
+            isDslOptionalValueType(projected.valueType)&&!allowOptionalSelection ||
             projected.fieldPath.length !== fields.length) {
           return invalid("invalid", "Record field の nominal type が expected Record と一致しません。");
         }
@@ -7899,7 +7903,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             { key: "diagnostic.module-record-invalid-reference", parameters: { name: parsed.reference.pathText } }
             );
         }
-        if (authoredMember && !allowOptionalReference && isDslOptionalValueType(resolved.valueType)) {
+        if (authoredMember && !allowOptionalSelection && isDslOptionalValueType(resolved.valueType)) {
           return invalid("invalid", "optional Record は明示的に解決してから参照してください。");
         }
         const resolvedRecordParameter = resolved.target.kind === "recordParameter" ? resolved.target : null;
@@ -7907,7 +7911,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           resolvedRecordParameter &&
           isDslOptionalValueType(stateByIndex.get(
             definitionStates.find((candidate) => candidate.statementId === resolvedRecordParameter.definitionStatementId)?.statementIndex ?? -1
-          )?.parameters[resolvedRecordParameter.parameterIndex]?.valueType) && !allowOptionalReference && !resolved.optionalMatchBinder
+          )?.parameters[resolvedRecordParameter.parameterIndex]?.valueType) && !allowOptionalSelection && !resolved.optionalMatchBinder
         ) {
           return invalid(
             "invalid",
@@ -7916,6 +7920,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             [],
             { key: "diagnostic.module-optional-value-required", parameters: { name: parsed.reference.pathText } }
           );
+        }
+        // The lexical/public/parameter owner has proved the exact nominal
+        // receiver. Its declared wrapper, not the current runtime presence
+        // or the shape of its scalar leaves, controls assignment admission.
+        if (requiredRecordReferenceNeedsResolution(resolved.valueType, resolved.typeIdentity, expectedTypeIdentity, allowOptionalReference !== false)) {
+          return invalid("invalid",
+            `optional record 値「${base}」は optional value を解決してから参照してください。`,
+            span, [], { key: "diagnostic.module-optional-value-required", parameters: { name: base } });
         }
         return {
           source: raw,
@@ -8297,6 +8309,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expression,
     expectedTypeIdentity,
     allowOptionalReference = false,
+    expectedOptionalResult = false,
     localBindings = []
   }: {
     statementIndex: number;
@@ -8305,6 +8318,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expression: RecordValueExpressionSemantic;
     expectedTypeIdentity: RecordTypeIdentity | null;
     allowOptionalReference?: boolean;
+    expectedOptionalResult?: boolean;
     localBindings?: readonly CollectionControlFlowBinding[];
   }): ModuleRecordValueExpressionSemantic | null => {
     const raw = source.slice(expression.span.start, expression.span.end);
@@ -8315,7 +8329,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : null;
     }
     if (expression.kind === "reference") {
-      const reference = recordReferenceSemantic(statementIndex, ownerIndex, raw, expression.span, expectedTypeIdentity, allowOptionalReference || expression.reference.optionalMatchBinder === true || isDslOptionalValueType(expression.valueType), localBindings);
+      const optionalContext = allowOptionalReference || expectedOptionalResult;
+      const previouslyAllowedSelection = allowOptionalReference || expression.reference.optionalMatchBinder === true || isDslOptionalValueType(expression.valueType);
+      const optionalMode = optionalContext ? previouslyAllowedSelection ? true : "bare-optional-value" : false;
+      const reference = recordReferenceSemantic(statementIndex, ownerIndex, raw, expression.span, expectedTypeIdentity, optionalMode, localBindings);
       return reference.target ? { kind: "reference", span: expression.span, reference, valueType: expression.valueType ?? reference.valueType } : null;
     }
     if (expression.kind === "collectionIndex") {
@@ -8359,10 +8376,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         span: expression.span,
         condition,
         thenBranch: expression.thenBranch
-          ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: expression.thenBranch, expectedTypeIdentity, localBindings })
+          ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: expression.thenBranch, expectedTypeIdentity, expectedOptionalResult: allowOptionalReference || expectedOptionalResult, localBindings })
           : null,
         elseBranch: expression.elseBranch
-          ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: expression.elseBranch, expectedTypeIdentity, localBindings })
+          ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: expression.elseBranch, expectedTypeIdentity, expectedOptionalResult: allowOptionalReference || expectedOptionalResult, localBindings })
           : null
       };
     }
@@ -8491,7 +8508,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             } : null;
             if (binding) activeRecordMatchBindings.push(binding);
             try {
-              return arm.expression ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: arm.expression, expectedTypeIdentity, localBindings: armBindings }) : null;
+              return arm.expression ? moduleRecordValueExpressionFor({ statementIndex, ownerIndex, source, expression: arm.expression, expectedTypeIdentity, expectedOptionalResult: allowOptionalReference || expectedOptionalResult, localBindings: armBindings }) : null;
             } finally { if (binding) activeRecordMatchBindings.pop(); }
           })()
         };
@@ -8530,13 +8547,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ownerIndex,
     source,
     ast,
-    expectedTypeIdentity
+    expectedTypeIdentity,
+    optionalBareOperand = false
   }: {
     statementIndex: number;
     ownerIndex: number | null;
     source: string;
     ast: ScalarExpressionAst;
     expectedTypeIdentity: RecordTypeIdentity;
+    optionalBareOperand?: boolean;
   }): ModuleRecordValueExpressionSemantic | null => {
     const requiredRecordType: DslValueType = {
       kind: "record",
@@ -8552,7 +8571,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ownerIndex,
         source,
         ast: ast.left,
-        expectedTypeIdentity
+        expectedTypeIdentity,
+        optionalBareOperand: true
       });
       const right = moduleRecordValueExpressionFromAst({
         statementIndex,
@@ -8598,14 +8618,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           ownerIndex,
           source,
           ast: ast.thenBranch,
-          expectedTypeIdentity
+          expectedTypeIdentity, optionalBareOperand
         }),
         elseBranch: ast.elseBranch ? moduleRecordValueExpressionFromAst({
           statementIndex,
           ownerIndex,
           source,
           ast: ast.elseBranch,
-          expectedTypeIdentity
+          expectedTypeIdentity, optionalBareOperand
         }) : { kind: "none", span: { start: ast.span.end, end: ast.span.end } }
       };
     }
@@ -8657,13 +8677,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             ownerIndex,
             source,
             ast: arm.expression,
-            expectedTypeIdentity
+            expectedTypeIdentity, optionalBareOperand
           })
         }))
       };
     }
     const raw = source.slice(ast.span.start, ast.span.end);
-    const reference = recordReferenceSemantic(statementIndex, ownerIndex, raw, ast.span, expectedTypeIdentity);
+    const reference = recordReferenceSemantic(statementIndex, ownerIndex, raw, ast.span, expectedTypeIdentity,
+      optionalBareOperand ? "bare-optional-value" : false);
     if (ast.kind === "collectionIndex") {
       return reference.target?.kind === "recordCollectionIndex"
         ? { kind: "collectionIndex", span: ast.span, reference }
@@ -8834,6 +8855,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             source,
             expression: value.valueExpression,
             expectedTypeIdentity: value.typeIdentity,
+            expectedOptionalResult: isDslOptionalValueType(value.declaredValueType),
             localBindings:inlineRecordCollectionBindings.get(value.statementId)
           });
         } else if (value.constructor) {
@@ -11129,6 +11151,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               source: recordSource,
               expression: value.valueExpression,
               expectedTypeIdentity: value.typeIdentity,
+              expectedOptionalResult: isDslOptionalValueType(value.declaredValueType),
               localBindings:inlineRecordCollectionBindings.get(value.statementId)
             })
           : value.constructor
