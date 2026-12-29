@@ -277,6 +277,114 @@ it("closes darts before comparing accumulated lengths and only matches authored 
     .rejects.toThrow(/Top.*第2区間.*20\.0000 mm.*18\.0000 mm.*@bIntoA/);
 });
 
+const slit = readFileSync("examples/sewing-slit.nui", "utf8");
+const splitBag = readFileSync("examples/sewing-split-bag.nui", "utf8");
+
+it("uses only the selected interior line, measured from its authored start", async () => {
+  const data = await plan(slit, true);
+  expect(data.pieces.Face).toEqual(data.pieces.Back);
+  expect(Object.keys(data.pieces)).toEqual(["Face", "Back", "Tab"]);
+  expect(Object.keys(data.seams)).toEqual(["East", "West", "Rest"]);
+  expect(data.darts).toEqual({});
+  expect(data.inserts).toEqual({
+    Center: {
+      root: { piece: "Tab", section: "root", reverse: false },
+      into: { piece: "Face", slit: "Slot", start: [10, 10], end: [26, 22] },
+      rangeMm: [5, 15], insetMm: 0, ease: "none"
+    }
+  });
+  const reversed = await plan(slit.replace("root: Tab.root", "root: reverse(Tab.root)"));
+  expect(reversed.inserts.Center).toEqual({ ...data.inserts.Center, root: { ...data.inserts.Center.root, reverse: true } });
+  const horizontal = await plan(slit.replace("(26, 22)", "(30, 10)")
+    .replace("[5, 15], ease: @none", "[4, 16], ease: @stretchShorter"));
+  expect(horizontal.inserts.Center).toMatchObject({
+    into: { start: [10, 10], end: [30, 10] }, rangeMm: [4, 16], ease: "stretchShorter"
+  });
+});
+
+it("keeps slit order on a symmetric host and reflects the repeated insert without reorienting its root", async () => {
+  const both = slit.replace("panel FrontCut(outline: [b: B, c: C, d: D, e: E, a: A]", `point StartAxis = coordinate(x: 0, y: 0)
+point EndAxis = coordinate(x: 0, y: 40)
+panel FrontCut(symmetry: [StartAxis, EndAxis], outline: [a: A, b: B, c: C, d: D]`)
+    .replace("  sew East", "  bothSides {\n  sew East")
+    .replaceAll("Face.d, Face.e", "Face.d").replaceAll("Back.d, Back.e", "Back.d")
+    .replace("  chamber Main", "  }\n  chamber Main");
+  const data = await plan(both, true);
+  for (const side of ["L", "R"]) {
+    const sign = side === "R" ? -1 : 1;
+    expect(data.inserts["Center." + side]).toMatchObject({
+      into: { piece: "Face", slit: "Slot." + side, start: [10 * sign, 10], end: [26 * sign, 22] },
+      root: { piece: "Tab." + side, reverse: false }, rangeMm: [5, 15]
+    });
+  }
+});
+
+it.each([
+  ["(26, 22)", "(10, 10)", /Center.*Slot.*長さ|Cut.*(長さ|同じ|一致)/],
+  ["(26, 22)", "(50, 22)", /Center.*Slot.*外周/],
+  ["(26, 22)", "(55, 22)", /Center.*Slot.*外周/],
+  ["[5, 15]", "[11, 21]", /Center.*範囲外/],
+  ["[5, 15]", "[5, 16]", /Center.*長さ/],
+  ["ease: @none", "insetMm: 1", /Center.*insetMm/],
+  ["rangeMm: [5, 15]", "center: Face.mark", /Center.*rangeMm/],
+  ["  chamber Main", "  dart Duplicate(diamond: Face.Slot)\n  chamber Main", /Face.Slot.*二重/],
+  ["into: Face.Slot", "into: Tab.Slot", /Center.*internal/]
+] as const)("rejects invalid slit assignment %s → %s", async (from, to, message) => {
+  await expect(plan(slit.replace(from, to))).rejects.toThrow(message);
+});
+
+it("rejects reuse by name and overlapping slits under distinct names", async () => {
+  const input = slit.replace("  chamber Main", `  piece Another(panel: TabCut)
+  free [Another.s, Another.t]
+  insert Second(root: Another.root, into: Face.Slot, rangeMm: [5, 15])
+  chamber Main`);
+  await expect(plan(input)).rejects.toThrow(/Second.*Face.Slot.*二重/);
+  const alias = input.replace("Slot: Cut", "Slot: Cut, Also: Cut").replace("Another.root, into: Face.Slot", "Another.root, into: Face.Also");
+  await expect(plan(alias)).rejects.toThrow(/Second.*重複/);
+});
+
+it("exports a single prefilled bag with two explicit straight or angled root intervals", async () => {
+  const straight = splitBag.replace("x: 3,", "x: 5,").replaceAll("8.6, 4.2", "10, 0")
+    .replaceAll("(3, 12)", "(5, 12)").replace("[22, 25]", "[20, 25]").replace("[0, 7]", "[0, 5]");
+  for (const [text, x, tip] of [[straight, 5, [10, 0]], [splitBag, 3, [8.6, 4.2]]] as const) {
+    const data = await plan(text, true);
+    expect(Object.keys(data.chambers)).toEqual(["Main", "Bag"]);
+    expect(data.chambers.Bag).toEqual({ pieces: ["Top", "Bottom"], pressurePa: 80, fill: "beforeInsert" });
+    for (const piece of ["Top", "Bottom"]) {
+      expect(data.pieces[piece].outline.slice(0, 3).map(s => s.start)).toEqual([[0, 0], [x, 0], tip]);
+      expect(data.pieces[piece].marks).toEqual({ joint: [x, 0] });
+    }
+    for (const [name, host, range, section] of [["A", "West", [25 - x, 25], "a"], ["B", "East", [0, 10 - x], "b"]] as const) {
+      expect(data.inserts["Place" + name]).toEqual({
+        root: { seam: "Root" + name, reverse: false }, into: host, rangeMm: range, insetMm: 0, ease: "none"
+      });
+      for (const [bank, piece] of [["a", "Top"], ["b", "Bottom"]] as const)
+        expect(data.seams["Root" + name][bank]).toEqual({ piece, sections: [{ id: section, reverse: false }] });
+    }
+  }
+});
+
+it("resolves bag orientation at the shared station even when banks and traversal swap", async () => {
+  const swapped = splitBag.replace("a: [Top.b], b: [Bottom.b]", "a: [reverse(Bottom.b)], b: [reverse(Top.b)]");
+  const data = await plan(swapped);
+  expect(data.seams.RootB.a).toEqual({ piece: "Bottom", sections: [{ id: "b", reverse: true }] });
+  expect(data.inserts.PlaceB.root).toEqual({ seam: "RootB", reverse: true });
+  expect(data.inserts.PlaceA.root).toEqual({ seam: "RootA", reverse: false });
+});
+
+it.each([
+  ["[0, 7]", "[1, 8]", /PlaceB.*つなぎ目/],
+  ["root: RootB", "root: reverse(RootB)", /PlaceB.*つなぎ目/],
+  ["root: RootA", "root: RootB", /PlaceA.*異なる2区間/],
+  ["root: RootA", "root: ReturnSide", /PlaceA.*隣り合う/],
+  ["into: East", "into: West", /PlaceA.*別々の sew/],
+  ["into: East", "into: RootA", /主室の布/],
+  ["[0, 7]", "[0, 7], insetMm: 1", /PlaceB.*insetMm/],
+  ["  chamber Bag", "  insert Third(root: OuterSide, into: Rest, rangeMm: [0, 5])\n  chamber Bag", /異なる2区間/]
+] as const)("rejects invalid split bag %s → %s", async (from, to, message) => {
+  await expect(plan(splitBag.replace(from, to))).rejects.toThrow(message);
+});
+
 const dartInsert = readFileSync("examples/sewing-dart-insert.nui", "utf8");
 const dartEase = readFileSync("examples/sewing-dart-ease.nui", "utf8");
 

@@ -1,5 +1,6 @@
 import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
 import { resolveSeamPaths, seamGeometry, station, type Chain } from "./sewingMeasurements";
+import { contact, containsPoint, edges, lineEdge, type Edges } from "./sewingRingContact";
 import { sewingDiamonds } from "./sewingDiamonds";
 import { resolveInsertRoots, ringSuccessors, validateFold, type InsertRoot } from "./sewingInsertRoots";
 import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
@@ -44,7 +45,32 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const bend = (p: Piece) => field(p.fabric.declaration, "bend");
   const owners = new Map(plan.chambers.flatMap((ch) => ch.parts.map((p) => [p, ch] as const)));
   const legs = new Set<Path>();
-  const { diamonds, excluded } = sewingDiamonds(plan, panels, v);
+  const { diamonds, excluded, crosses } = sewingDiamonds(plan, panels, v);
+  const slits = new Map<Piece, Edges>();
+  function slitHost(m: Member, location: string) {
+    const { piece } = m;
+    const shape = panel(piece);
+    try {
+      const [line] = shape.internal(m.name, m.side, "slit");
+      const { start, end } = line.parts[0];
+      const segment = lineEdge(line.parts[0]);
+      const rim = edges(shape.paths);
+      if (!insidePanel(shape, start) || !insidePanel(shape, end) || !containsPoint(rim, start) || contact(segment, rim))
+        throw Error("全長を外周に触れないよう布の内側に置いてください。");
+      const previous = slits.get(piece) ?? [];
+      if (excluded(piece, start) || crosses(piece, segment) || contact(segment, previous))
+        throw Error("他の切り込みまたはひし形ダーツに接触・重複しています。");
+      previous.push(...segment);
+      slits.set(piece, previous);
+      return {
+        a: { piece, paths: [line], reverse: false, length: line.section.lengthMm },
+        matchMm: [],
+        slit: { piece: id(piece.name), slit: memberId(m), start, end }
+      };
+    } catch (e) {
+      throw Error(location + ` の切り込み「${piece.name}.${memberId(m)}」` + (e instanceof Error ? e.message : e), { cause: e });
+    }
+  }
   const dartHosts = new Map<Dart, { a: Chain; b: Chain; matchMm: XY[]; toleranceMm: number }>();
   const outerDarts = Object.fromEntries(
     plan.darts.map(dart => {
@@ -172,11 +198,13 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     if (mates.size !== panel(front).paths.length || new Set(mates.values()).size !== panel(back).paths.length)
       throw Error(where(source, "parts") + " の unfilled の外周が一致しません。");
   }
-  const intervals = new Map<Seam | Dart, XY[]>();
+  const intervals = new Map<Seam | Dart | Member, XY[]>();
   const shapedRoots = new Map<Piece, InsertRoot[]>();
   const inserts = Object.fromEntries(
     plan.inserts.map(({ source, name, root, into, center, reverseRoot }) => {
-      const target = "left" in into ? dartHosts.get(into)! : resolved.get(into)!;
+      const target = "piece" in into ? slitHost(into, where(source, "into")) :
+        "left" in into ? dartHosts.get(into)! : resolved.get(into)!;
+      const slit = "slit" in target ? target.slit : undefined;
       const { a: host, matchMm } = target;
       const dart = "toleranceMm" in target;
       if (dart && Math.abs(host.length - target.b.length) > target.toleranceMm + 1e-8)
@@ -187,6 +215,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       const straight = base.paths.length === 1 && base.paths[0].section.segments.length === 1 &&
         base.paths[0].section.segments[0].kind === "line";
       const pair = pairs.get(base.piece);
+      const bag = owners.get(base.piece);
+      const splitBag = bag?.splitRoot ? bag : undefined;
       if (pair && "a" in root) {
         const { a, b } = resolved.get(root)!;
         for (const side of [a, b]) {
@@ -234,6 +264,10 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       const insetMm = field(source, "insetMm", 0);
       if (pair && insetMm !== 0) throw invalid("unfilled の insetMm は 0 にしてください。");
       const chain = "piece" in root && (base.piece.shapedInsert || base.piece.pairedInsert || !straight);
+      if (slit && (!("piece" in root) || chain || insetMm !== 0))
+        throw invalid("切り込みには直線の根元が1本の単布を insetMm 0 で指定してください。");
+      if (splitBag && insetMm !== 0)
+        throw invalid("二つの根元を持つ先詰め袋の insetMm は 0 にしてください。");
       if (dart && (fold || chain || pair))
         throw invalid("外周ダーツには直線の根元が1本の単布または同形の先詰め袋を指定してください。");
       if ((fold || chain) && insetMm !== 0)
@@ -252,7 +286,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         q = at(base, pair ? base.paths[0].section.lengthMm : base.length);
       const dot = (w[0] - u[0]) * (q[0] - p[0]) + (w[1] - u[1]) * (q[1] - p[1]);
       const perpendicular = Math.abs(dot) < 1e-10;
-      if (!dart && perpendicular && !chain && !pair && !fold && !reverseRoot)
+      if (!slit && !splitBag && !dart && perpendicular && !chain && !pair && !fold && !reverseRoot)
         throw invalid("根元の向きが取付区間と直交しています。");
       const rootRef = "fold" in root
         ? { fold: root.fold.map(s => id(s.name)), reverse: !!reverseRoot }
@@ -260,12 +294,13 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
           ? {
               piece: id(root.piece.name),
               section: memberId(root),
-              reverse: dart || root.reverse ? base.reverse : base.reverse !== dot < 0
+              reverse: slit || dart || root.reverse ? base.reverse : base.reverse !== dot < 0
             }
           : { seam: id(root.name), reverse: !!reverseRoot || (!dart && dot < 0) };
-      if (pair && "a" in root && "a" in into) {
+      const layers = pair ?? splitBag;
+      if (layers && "a" in root && "a" in into) {
         const { a, b } = resolved.get(root)!;
-        const front = pair.parts[0];
+        const front = layers.parts[0];
         const side = a.piece === front ? a : b;
         // resolveInsertRoots works in ring order. A sewn root records
         // direction relative to the resolved seam instead.
@@ -292,7 +327,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         id(name),
         {
           root: rootRef,
-          into: dart ? { dart: id(into.name) } : id(into.name),
+          into: slit ?? (dart ? { dart: id(into.name) } : id(into.name)),
           ...(centerId ? { center: centerId, widthMm } : { rangeMm }),
           insetMm,
           ease

@@ -45,6 +45,20 @@ function rename(text: string, position: number, name: string) {
 }
 
 describe("sewing language queries", () => {
+  it("resolves the internal panel member as an insert target for completion and rename", () => {
+    const text = sample.replace("dot:item.lineA#end]", "dot:item.lineA#end], internal:[slot:Dup]")
+      .replace("assembly Sample", "panel Wing(outline:[foot:Dup,tip:Dup])\nassembly Sample")
+      .replace("  chamber Body", `  piece Tab(panel:Wing)
+  free [Tab.tip]
+  insert Pin(root:Tab.foot,into:B.slot,rangeMm:[1,3])
+  chamber Body`);
+    const position = text.indexOf("B.slot") + 2;
+    expect(rename(text, position, "cutLine")).toBe(text.replaceAll("slot", "cutLine"));
+    const labels = (at: number) => queryDslCompletion({ ...snapshot(text), position: at })?.candidates.map(c => c.label);
+    expect(labels(position)).toEqual(["slot"]);
+    expect(labels(position - 2)?.sort()).toEqual(["B", "Join"]);
+  });
+
   const folded = sample.replace("assembly Sample", `panel Arm(outline:[u: Dup, v: Dup, edge: Dup])
 assembly Sample`).replace("  chamber Body", `  piece Top(panel:Arm)
   piece Bottom(panel:Arm)
