@@ -1,6 +1,6 @@
 import { containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
 import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
-import type { ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic, ModuleRecordFieldSourceTarget } from "../dsl/moduleSemanticTypes";
+import type { ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic, ModuleRecordFieldSourceTarget, ModuleGeometryPropertyReference } from "../dsl/moduleSemanticTypes";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import type {
@@ -432,13 +432,24 @@ const ordinaryScalarRecordReceiverBlock = (
     ? null : "incompatible";
 };
 
+type AuthoredRecordFieldSource = {
+  readonly statementId: string;
+  readonly statementIndex: number;
+  readonly read: ModuleGeometryPropertyReference;
+};
+
+type AuthoredRecordFieldProof = Pick<Extract<ScalarExpressionAst, {kind: "geometryProperty"}>,
+  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & {
+  recordFieldSource?: AuthoredRecordFieldSource;
+};
+
 /** Join an already-resolved local ordinary Source receipt to the existing
  * field backing plan. The canonical nominal identities, not source spelling,
  * select storage. The proof stays outside the typed executable expression. */
-const resolveAuthoredRecordFieldBacking = ({node, proof, analysis, plan}: {
+const resolveAuthoredRecordFieldBacking = ({node, proof, authority, analysis, plan}: {
   node: Extract<ScalarExpressionAst, {kind: "geometryProperty"}>;
-  proof: Pick<Extract<ScalarExpressionAst, {kind: "geometryProperty"}>, "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> &
-    {recordField?: ModuleRecordFieldSourceTarget};
+  proof: AuthoredRecordFieldProof;
+  authority?: {statementId: string; statementIndex: number; read?: ModuleGeometryPropertyReference};
   analysis: RecordSemanticAnalysis;
   plan: RecordScalarLoweringPlan;
 }): AdditionalRecordScalarPropertyResolution => {
@@ -449,8 +460,16 @@ const resolveAuthoredRecordFieldBacking = ({node, proof, analysis, plan}: {
       presentation:{key:"diagnostic.record-field-unavailable",parameters:{target:`${node.elementName}.${node.property}`}}}
   });
   const same = (a:DslSpan,b:DslSpan) => a.start===b.start && a.end===b.end;
-  const target=proof.recordField;
-  if (!target || target.record.kind!=="recordValue" || target.record.identity || !target.type ||
+  const source=proof.recordFieldSource;
+  // The current initializer's canonical per-statement read is authoritative.
+  // Identical local token spans/names in sibling namespaces are not identity.
+  if(!source || !authority || source.read!==authority.read ||
+      source.statementId!==authority.statementId || source.statementIndex!==authority.statementIndex) return unavailable();
+  const target=source.read.target;
+  if(source.read.resolution!=="resolved"||!source.read.authoredOrdinaryMember||
+      !same(source.read.span,node.span)||!same(source.read.elementNameSpan,node.elementNameSpan)||
+      !same(source.read.propertySpan,node.propertySpan)||source.read.geometryName!==node.elementName||source.read.property!==node.property) return unavailable();
+  if (!target || target.kind!=="recordField" || target.record.kind!=="recordValue" || target.record.identity || !target.type ||
       target.property || target.collectionIndex!==undefined || target.collectionFieldPath ||
       !same(proof.span,node.span) || !same(proof.elementNameSpan,node.elementNameSpan) ||
       !same(proof.propertySpan,node.propertySpan) || proof.elementName!==node.elementName || proof.property!==node.property) return unavailable();
@@ -1779,7 +1798,7 @@ export const prepareRecordScalarExpression = ({
   collectionIndexResolutionSpanStarts,
   skipPropertySpanStarts,
   additionalPropertyResolver,
-  additionalOptionalMemberResolver, authoredOrdinaryMemberProof
+  additionalOptionalMemberResolver, authoredOrdinaryMemberProof, authoredOrdinaryMemberAuthority
 }: {
   ast: ScalarExpressionAst;
   statementIndex: number;
@@ -1790,7 +1809,8 @@ export const prepareRecordScalarExpression = ({
   collectionIndexResolutionSpanStarts?: ReadonlySet<number>;
   skipPropertySpanStarts?: ReadonlySet<number>;
   additionalPropertyResolver?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => AdditionalRecordScalarPropertyResolution | null;
-  authoredOrdinaryMemberProof?: (spanStart:number) => Parameters<typeof resolveAuthoredRecordFieldBacking>[0]["proof"] | undefined;
+  authoredOrdinaryMemberProof?: (spanStart:number) => AuthoredRecordFieldProof | undefined;
+  authoredOrdinaryMemberAuthority?: (spanStart:number) => Parameters<typeof resolveAuthoredRecordFieldBacking>[0]["authority"];
   additionalOptionalMemberResolver?: (node:Extract<ScalarExpressionAst,{kind:"optionalMember"}>)=>{property:Extract<ScalarExpressionAst,{kind:"geometryProperty"}>;resolution:AdditionalRecordScalarPropertyResolution}|null;
 }): PreparedRecordScalarExpression => {
   type PropertyNode = Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
@@ -1801,7 +1821,7 @@ export const prepareRecordScalarExpression = ({
   const scannedAdditionalProperties = new WeakMap<PropertyNode, AdditionalRecordScalarPropertyResolution>();
   const resolveOwnedProperty = (node:PropertyNode) => {
     const proof=authoredOrdinaryMemberProof?.(node.span.start);
-    return proof?.recordField ? resolveAuthoredRecordFieldBacking({node,proof,analysis,plan})
+    return proof?.recordFieldSource ? resolveAuthoredRecordFieldBacking({node,proof,authority:authoredOrdinaryMemberAuthority?.(node.span.start),analysis,plan})
       : additionalPropertyResolver?.(node) ?? null;
   };
   const propertyResolution = resolveRecordScalarProperties({

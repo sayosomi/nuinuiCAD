@@ -1495,6 +1495,23 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       }
     }
   }, 60_000);
+  it("#3417 keeps genuine same-spelling namespace owners independent in both engines",async()=>{
+    const fixture=fixtureFromSource(["nui 1","record Leaf(v:number)","record Box(next:Leaf)",
+      "namespace Left {","const O:Box=Box(next:Leaf(v:7))","const Read:number=O.next.v",
+      "const Again:number=O.next.v","point LeftValue=coordinate(x:Read,y:Again)","}",
+      "namespace Right {","const O:Box=Box(next:Leaf(v:17))","const Read:number=O.next.v",
+      "point RightValue=coordinate(x:Read,y:59)","}"].join("\n"),true,true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const options=optionsFor(fixture),wire=buildRustEvaluationInput(fixture.elements,options);
+    const ts=evaluateElementsReferencePayload(fixture.elements,options),native=await rustStdio!.evaluateInput(wire);
+    expect(normalizeParityPayload(native)).toEqual(normalizeParityPayload(ts));
+    for(const payload of [ts,native]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry).toContainEqual(expect.objectContaining({kind:"point",name:"LeftValue",x:7,y:7}));
+      expect(payload.computedGeometry).toContainEqual(expect.objectContaining({kind:"point",name:"RightValue",x:17,y:59}));
+    }
+  });
+
   it("#3417 preserves the ordinary receipt and all previously admitted acyclic consumer routes in both engines", async () => {
     const required=["record Leaf(v:number)","record Box(next:Leaf)","const O:Box=Box(next:Leaf(v:7))"];
     const optional=["record Leaf(v:number)","record Box(next:Leaf?)"];
