@@ -19,7 +19,7 @@ import {
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
 } from "../dsl/sourceLexicalNamespaceIndex";
-import { inlineRecordCollectionMemberId, parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "../dsl/recordSemanticAnalysis";
+import { inlineRecordCollectionMemberId, parseRecordConstructorFields, readableRecordFields, resolveRecordMember, requiredRecordNoneIssue, requiredRecordReferenceNeedsResolution } from "../dsl/recordSemanticAnalysis";
 import type { DslDiagnosticPresentation, DslSpan } from "../dsl/dslTypes";
 import type {
   BindingCatalog,
@@ -658,8 +658,9 @@ export const planRecordScalarLowering = ({
 
   const constructorFieldAtPath = (
     constructorFields: readonly RecordConstructorFieldSemantic[],
-    path: readonly RecordFieldIdentity[]
-  ): { field: RecordConstructorFieldSemantic; path: readonly RecordFieldIdentity[]; ast?: ScalarExpressionAst; selectedOperand?:true } | null => {
+    path: readonly RecordFieldIdentity[],
+    statementIndex: number
+  ): { field: RecordConstructorFieldSemantic; path: readonly RecordFieldIdentity[]; ast?: ScalarExpressionAst; selectedOperand?:true; invalid?: true } | null => {
     let fields = constructorFields;
     let inheritedDefaultOrigin: RecordConstructorFieldSemantic["defaultOrigin"];
     let current: RecordConstructorFieldSemantic | null = null;
@@ -672,7 +673,13 @@ export const planRecordScalarLowering = ({
         inheritedDefaultOrigin = origin;
       }
       if (index === path.length - 1) return { field: current, path };
-      if (current.value === "none") return { field: current, path, ast: { kind: "noneLiteral", span: current.valueSpan } };
+      if (current.value === "none") {
+        // The Record input semantic owner reports this exact source error.
+        // Do not construct a scalar leaf from an invalid required Record.
+        return requiredRecordNoneIssue(current.expectedType, current.valueSpan)
+          ? { field: current, path, invalid: true }
+          : { field: current, path, ast: { kind: "noneLiteral", span: current.valueSpan } };
+      }
       const recordType = dslRequiredValueTypeOf(current.expectedType);
       const definition = isDslRecordValueType(recordType)
         ? analysis.definitionsByStatementId.get(recordType.identity ?? "")
@@ -691,6 +698,18 @@ export const planRecordScalarLowering = ({
           return {field:current,path,selectedOperand:true};
         }
         if (parsed.ast?.kind !== "reference") return null;
+        // Do not re-express an invalid optional whole-Record input as a
+        // synthetic scalar property. Reuse the exact lexical owner only;
+        // foreign definition origins remain owned by their own semantic pass.
+        if (isDslRecordValueType(current.expectedType) && (!origin ||
+            analysis.definitionsByStatementIndex.get(origin.statementIndex)?.statementId === origin.recordStatementId)) {
+          const lookup = resolveSourceLexicalPath(sourceNamespace, origin?.statementIndex ?? statementIndex,
+            parseDslReferenceToken(parsed.ast.name));
+          const actual = lookup.kind === "resolved" && lookup.declaration.kind === "recordValue"
+            ? analysis.valuesByStatementId.get(lookup.declaration.statementId) : undefined;
+          if (requiredRecordReferenceNeedsResolution(actual?.declaredValueType, actual?.typeIdentity,
+              current.expectedType.identity, false)) return { field: current, path, invalid: true };
+        }
         const names = path.slice(index + 1).map(identity => analysis.definitionsByStatementId.get(identity.recordStatementId)
           ?.fields.find(candidate => candidate.fieldIndex === identity.fieldIndex)?.name);
         if (names.some(name => name === undefined)) return null;
@@ -883,8 +902,8 @@ export const planRecordScalarLowering = ({
       let complete = true;
       for (const { field, path, type: expectedType } of fields) {
         const member = computedMemberFor(field);
-        const constructorField = constructorFieldAtPath(value.constructor.fields, path);
-        if (!constructorField && !member) {
+        const constructorField = constructorFieldAtPath(value.constructor.fields, path, value.statementIndex);
+        if (constructorField?.invalid || !constructorField && !member) {
           complete = false;
           continue;
         }
