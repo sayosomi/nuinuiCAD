@@ -508,6 +508,27 @@ it("rejects a loop even when the last root stops a rounding error short of the f
   expect((await plan(loop.replace("94.24777960769377", "90"))).inserts.Return).toMatchObject({ rangeMm: [0, 90] });
 });
 
+it.each(["a", "b", "match"])("requires a surviving host interval after a cut from %s", async source => {
+  // 15π, 47.12388981 and 47.123889815 collapse to the first station.
+  // Only the last distance is more than 1e-8 mm beyond that retained cut.
+  const a = source === "a" ? "Face.right, Face.left" : "Face.top";
+  const b = source === "b" ? "Back.right, Back.left" : "Back.top";
+  const match = source === "match" ? ", match: [(Face.mid, Back.mid)]" : "";
+  const split = hair.replace("assembly BackHair", `arc Upper = arc(center: Center, radius: Radius, start: 0, end: 180)
+point Crown = coordinate(x: -3.5 * Radius, y: Radius)
+panel Smooth(outline: [top: Upper, jaw: Lower], marks: [mid: Crown])
+assembly BackHair`)
+    .replace("Face(panel: Head)", `Face(panel: ${source === "a" ? "Head" : "Smooth"})`)
+    .replace("Back(panel: Head)", `Back(panel: ${source === "b" ? "Head" : "Smooth"})`)
+    .replace(/sew Right.*\n +sew Left.*/, `sew Up(a: [${a}], b: [${b}]${match})`)
+    .replace("a: [Face.jaw], b: [Back.jaw]", "a: [reverse(Face.jaw)], b: [reverse(Back.jaw)]")
+    .replace("into: Right, rangeMm: [0, Root]", "into: Up, rangeMm: [0, 47.12388981]")
+    .replace("into: Left, rangeMm: [0, Root]", "into: Up, rangeMm: [47.123889815, 94.24777960769379]");
+  await expect(plan(split)).rejects.toThrow(/LeftRoot.*取付区間.*残りません/);
+  const control = await plan(split.replace("47.123889815", "47.12388981"));
+  expect(control.inserts.LeftRoot).toMatchObject({ rangeMm: [47.12388981, 94.24777960769379] });
+});
+
 it("sews one symmetric cut from temple to crown to temple without pressurizing its free tips", async () => {
   const result = await plan(hair, true);
   const json = JSON.parse(JSON.stringify(result)) as typeof result;
