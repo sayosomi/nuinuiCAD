@@ -385,6 +385,7 @@ pub(crate) struct ValidatedForGroupOwner {
     pub(crate) exit_source_order: usize,
     pub(crate) iteration_binding_id: String,
     pub(crate) module_execution_owner: bool,
+    pub(crate) required_direct_parent_owner_statement_id: Option<String>,
     pub(crate) record_projection: Option<ValidatedRecordIterationProjection>,
     pub(crate) whole_record_alias: Option<ValidatedWholeRecordIteration>,
 }
@@ -3284,6 +3285,7 @@ pub(crate) fn validate_binding_versions_for_inspection(
                 "exitSourceOrder",
                 "iterationBindingId",
                 "moduleExecutionOwner",
+                "requiredDirectParentOwnerStatementId",
             ],
             "forGroup mutation owner",
         )?;
@@ -3321,6 +3323,18 @@ pub(crate) fn validate_binding_versions_for_inspection(
             require_field(owner, "exitSourceOrder", "forGroup mutation owner")?,
             "forGroup exitSourceOrder",
         )?;
+        let required_direct_parent_owner_statement_id = owner
+            .get("requiredDirectParentOwnerStatementId")
+            .map(|value| {
+                string(value, "required direct parent execution owner").map(ToOwned::to_owned)
+            })
+            .transpose()?;
+        if required_direct_parent_owner_statement_id.is_some() && module_execution_owner {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "Module owner cannot claim root Record direct parent",
+            ));
+        }
         let Some(element) = elements_by_id
             .get(element_id.as_str())
             .filter(|element| element.get("type").and_then(Value::as_str) == Some("forGroup"))
@@ -3507,6 +3521,7 @@ pub(crate) fn validate_binding_versions_for_inspection(
                         exit_source_order,
                         iteration_binding_id,
                         module_execution_owner,
+                        required_direct_parent_owner_statement_id,
                         record_projection,
                         whole_record_alias,
                     },
@@ -3521,6 +3536,15 @@ pub(crate) fn validate_binding_versions_for_inspection(
         if module_execution_owner {
             module_execution_owner_ids.insert(owner_statement_id);
         }
+    }
+    if for_group_owners_by_element_id.values().any(|owner| {
+        owner.required_direct_parent_owner_statement_id.is_some()
+            && owner.record_projection.is_none()
+    }) {
+        return Err(issue(
+            Code::InvalidControlOwner,
+            "required direct parent owner is only valid for an ordered root Record carry",
+        ));
     }
     if !module_local_record_iterations.is_empty() {
         return Err(issue(
@@ -3628,6 +3652,39 @@ pub(crate) fn validate_binding_versions_for_inspection(
     }
     let mut generic_record_projections = HashMap::new();
     let mut nested_evidence = None;
+    let mut empty_root_intervals: Option<Vec<(usize, usize)>> = None;
+    let build_nested_evidence = || {
+        let mut non_leaf_loops = HashSet::new();
+        let mut visited_ancestors = HashSet::new();
+        let mut cyclic = false;
+        for (&child_id, child) in &elements_by_id {
+            if child.get("type").and_then(Value::as_str) != Some("forGroup") {
+                continue;
+            }
+            let mut path = HashSet::from([child_id]);
+            let mut cursor = *child;
+            while let Some(ancestor_id) = cursor.get("parentGroupId").and_then(Value::as_str) {
+                if path.contains(ancestor_id) {
+                    cyclic = true;
+                    break;
+                }
+                if visited_ancestors.contains(ancestor_id) {
+                    break;
+                }
+                path.insert(ancestor_id);
+                let Some(ancestor) = elements_by_id.get(ancestor_id) else {
+                    break;
+                };
+                if ancestor.get("type").and_then(Value::as_str) == Some("forGroup") {
+                    non_leaf_loops.insert(ancestor_id);
+                }
+                cursor = ancestor;
+            }
+            path.remove(child_id);
+            visited_ancestors.extend(path);
+        }
+        (non_leaf_loops, cyclic)
+    };
     let mut valid_nested_parents = HashMap::new();
     let direct_literal_frame = |element: &Value, frame: &Value| {
         let source = element
@@ -3695,6 +3752,141 @@ pub(crate) fn validate_binding_versions_for_inspection(
             });
         let raw_parent = element.get("parentGroupId").and_then(Value::as_str);
         let authored_parent = ordered_record_parents.get(id);
+        let claimed_parent = ordered_owner
+            .and_then(|owner| owner.required_direct_parent_owner_statement_id.as_deref());
+        // The bounded promoted lane is recognizable from its existing actual
+        // static frames and root empty ordered plan. It must not silently lose
+        // the compiler's direct-parent proof; the generic dispatcher remains
+        // unchanged outside this leaf lane.
+        let is_static_empty_parent = |parent_id: &str| {
+            elements_by_id.get(parent_id).is_some_and(|parent| {
+                parent.get("type").and_then(Value::as_str) == Some("forGroup")
+                    && parent.get("parentGroupId").is_none()
+                    && parent.get("carries").map_or(true, |value| {
+                        value.as_array().is_some_and(|carries| carries.is_empty())
+                    })
+                    && (parent.get("iterationSource").is_none()
+                        || parent
+                            .pointer("/iterationElementValueType/kind")
+                            .and_then(Value::as_str)
+                            == Some("record")
+                            && parent
+                                .get("recordIterationFrame")
+                                .is_some_and(|frame| direct_literal_frame(parent, frame)))
+            }) && for_group_owners_by_element_id
+                .get(parent_id)
+                .is_some_and(|owner| {
+                    !owner.module_execution_owner && owner.owner_statement_id == parent_id
+                })
+                && immutable_for_groups.get(parent_id).is_some_and(|plan| {
+                    plan.carries.is_empty()
+                        && plan.geometry_carries.is_empty()
+                        && plan.collection_carries.is_empty()
+                        && plan.geometry_collection_carries.is_empty()
+                })
+        };
+        if actual_carry
+            && claimed_parent.is_none()
+            && element
+                .get("recordIterationFrame")
+                .is_some_and(|frame| direct_literal_frame(element, frame))
+        {
+            let candidate_parent =
+                raw_parent.or_else(|| authored_parent.and_then(|parent| parent.as_deref()));
+            let is_bounded_parent = candidate_parent.is_some_and(is_static_empty_parent);
+            // A removed raw edge still cannot turn an enclosing empty
+            // ordered frame into a root child if its authored interval
+            // identifies that surrounding frame independently.
+            let enclosed_without_edge = candidate_parent.is_none()
+                && element_source_orders
+                    .get(id)
+                    .zip(ordered_owner)
+                    .is_some_and(|(start, child)| {
+                        // One sorted prefix-max index for the request, not a
+                        // full owner scan for each ordinary root Record loop.
+                        let intervals = empty_root_intervals.get_or_insert_with(|| {
+                            let mut intervals: Vec<_> = for_group_owners_by_element_id
+                                .iter()
+                                .filter_map(|(parent_id, parent)| {
+                                    if !is_static_empty_parent(parent_id) {
+                                        return None;
+                                    }
+                                    element_source_orders
+                                        .get(parent_id)
+                                        .map(|start| (*start, parent.exit_source_order))
+                                })
+                                .collect();
+                            intervals.sort_unstable_by_key(|(start, _)| *start);
+                            let mut furthest = 0;
+                            for (_, end) in &mut intervals {
+                                furthest = furthest.max(*end);
+                                *end = furthest;
+                            }
+                            intervals
+                        });
+                        let before = intervals.partition_point(|(entry, _)| entry < start);
+                        before > 0 && intervals[before - 1].1 >= child.exit_source_order
+                    });
+            if is_bounded_parent || enclosed_without_edge {
+                let (non_leaf_loops, cyclic) =
+                    nested_evidence.get_or_insert_with(build_nested_evidence);
+                if !*cyclic && !non_leaf_loops.contains(id) {
+                    return Err(issue(
+                        Code::InvalidControlOwner,
+                        "ordered Record carry is missing its required direct parent proof",
+                    ));
+                }
+            }
+        }
+        if let Some(required_parent) = claimed_parent {
+            let (non_leaf_loops, cyclic) =
+                nested_evidence.get_or_insert_with(build_nested_evidence);
+            if !actual_carry
+                || raw_parent != Some(required_parent)
+                || conflicting_record_parents.contains(id)
+                || authored_parent.is_some_and(|parent| parent.as_deref() != Some(required_parent))
+                || !is_static_empty_parent(required_parent)
+                || !element
+                    .get("recordIterationFrame")
+                    .is_some_and(|frame| direct_literal_frame(element, frame))
+                || *cyclic
+                || non_leaf_loops.contains(id)
+            {
+                return Err(issue(
+                    Code::InvalidControlOwner,
+                    "ordered Record carry disagrees with its required direct parent owner",
+                ));
+            }
+        }
+        // When both frames use the canonical ordered dispatcher, an actual
+        // carry cannot be reparented to a foreign ordered loop. Verify the
+        // existing authored event intervals, independently of whether its
+        // seed or next expression happens to consume the ancestor binder.
+        if actual_carry {
+            if let Some((parent_id, parent)) = raw_parent.and_then(|parent_id| {
+                for_group_owners_by_element_id
+                    .get(parent_id)
+                    .map(|parent| (parent_id, parent))
+            }) {
+                let child = ordered_owner.expect("actual root Record carry has an owner");
+                let valid_parent = !parent.module_execution_owner
+                    && parent.owner_statement_id == parent_id
+                    && element_source_orders
+                        .get(parent_id)
+                        .zip(element_source_orders.get(id))
+                        .is_some_and(|(parent_start, child_start)| {
+                            parent_start < child_start
+                                && *child_start <= child.exit_source_order
+                                && child.exit_source_order <= parent.exit_source_order
+                        });
+                if !valid_parent {
+                    return Err(issue(
+                        Code::InvalidControlOwner,
+                        "ordered Record carry has an incompatible enclosing execution owner",
+                    ));
+                }
+            }
+        }
         let ordered_local_child = ordered_root_record
             && !actual_carry
             && (element.get("parentGroupId").is_some()
@@ -3726,40 +3918,8 @@ pub(crate) fn validate_binding_versions_for_inspection(
             // Only prepare these indexes when a nested generic descriptor
             // is actually present. Every reachable ancestor edge is visited
             // once; the existing ID census remains the sole graph authority.
-            let (non_leaf_loops, cyclic) = nested_evidence.get_or_insert_with(|| {
-                let mut non_leaf_loops = HashSet::new();
-                let mut visited_ancestors = HashSet::new();
-                let mut cyclic = false;
-                for (&child_id, child) in &elements_by_id {
-                    if child.get("type").and_then(Value::as_str) != Some("forGroup") {
-                        continue;
-                    }
-                    let mut path = HashSet::from([child_id]);
-                    let mut cursor = *child;
-                    while let Some(ancestor_id) =
-                        cursor.get("parentGroupId").and_then(Value::as_str)
-                    {
-                        if path.contains(ancestor_id) {
-                            cyclic = true;
-                            break;
-                        }
-                        if visited_ancestors.contains(ancestor_id) {
-                            break;
-                        }
-                        path.insert(ancestor_id);
-                        let Some(ancestor) = elements_by_id.get(ancestor_id) else {
-                            break;
-                        };
-                        if ancestor.get("type").and_then(Value::as_str) == Some("forGroup") {
-                            non_leaf_loops.insert(ancestor_id);
-                        }
-                        cursor = ancestor;
-                    }
-                    path.remove(child_id);
-                    visited_ancestors.extend(path);
-                }
-                (non_leaf_loops, cyclic)
-            });
+            let (non_leaf_loops, cyclic) =
+                nested_evidence.get_or_insert_with(build_nested_evidence);
             let has_nested_loop = *cyclic || non_leaf_loops.contains(id);
             let valid_parent = parent_id.zip(parent).is_some_and(|(parent_id, parent)| {
                 parent_id != id

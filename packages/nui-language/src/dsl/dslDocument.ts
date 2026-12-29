@@ -3504,6 +3504,21 @@ const compileDslDocumentCore = (
   };
   let nestedRecordEvidence: ReturnType<typeof nestedRecordCensus> | undefined;
   const staticRootRecordParents = new Map<string, boolean>();
+  const staticRootLiteralRecordParent = (parent: ForGroupElement): boolean => {
+    if (!parent.iterationSource || parent.parentGroupId || !sourceLexicalNamespace) return false;
+    let valid = staticRootRecordParents.get(parent.id);
+    if (valid === undefined) {
+      const evidence = nestedRecordEvidence ??= nestedRecordCensus();
+      const parentIndex = evidence.statementIndexByElementId.get(parent.id);
+      const parsedParent = parseDslSourceReference(parent.iterationSource);
+      if (parentIndex === undefined || parsedParent.kind !== "valid" || parsedParent.reference.occurrenceIndex !== null) return false;
+      const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, parentIndex, parsedParent.reference.path);
+      const parentSource = lookup.kind === "resolved" ? rootCollectionAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) : undefined;
+      valid = parentSource?.value?.kind === "literal" && parentSource.valueType.elementType.kind === "record";
+      staticRootRecordParents.set(parent.id, valid);
+    }
+    return valid;
+  };
   const nestedLiteralRecordIteration = (element: ForGroupElement, sourceIndex: number): boolean => {
     if (!element.parentGroupId || element.carries?.length || !sourceLexicalNamespace) return false;
     const evidence = nestedRecordEvidence ??= nestedRecordCensus();
@@ -3511,19 +3526,7 @@ const compileDslDocumentCore = (
     if (parent?.type !== "forGroup" || parent.parentGroupId || evidence.cyclic || evidence.nonLeafLoops.has(element.id)) return false;
     // Stage 1 covers an ordinary numeric range or an existing required
     // static literal Record parent, not a selected/optional/geometry source.
-    if (parent.iterationSource) {
-      let valid = staticRootRecordParents.get(parent.id);
-      if (valid === undefined) {
-        const parentIndex = evidence.statementIndexByElementId.get(parent.id);
-        const parsedParent = parseDslSourceReference(parent.iterationSource);
-        if (parentIndex === undefined || parsedParent.kind !== "valid" || parsedParent.reference.occurrenceIndex !== null) return false;
-        const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, parentIndex, parsedParent.reference.path);
-        const parentSource = lookup.kind === "resolved" ? rootCollectionAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) : undefined;
-        valid = parentSource?.value?.kind === "literal" && parentSource.valueType.elementType.kind === "record";
-        staticRootRecordParents.set(parent.id, valid);
-      }
-      if (!valid) return false;
-    }
+    if (parent.iterationSource && !staticRootLiteralRecordParent(parent)) return false;
     const scopeId = sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(sourceIndex);
     return !!scopeId && !scopeChain(sourceLexicalNamespace.scopeIndex, scopeId)
       .some(id => sourceLexicalNamespace.scopeIndex.forGroupIterationSlots.has(id));
@@ -7719,6 +7722,7 @@ const compileDslDocumentCore = (
       ...(owner.iterationBindingId ? { iterationBindingId: owner.iterationBindingId } : {})
     });
   }
+  const orderedRecordCarryAncestorIds = new Set<string>();
   // An ordered immutable carry executes within all of its enclosing
   // lexical loop frames, including an otherwise ordinary outer range with
   // no local const/carry of its own. Publish those canonical owner scopes,
@@ -7732,21 +7736,64 @@ const compileDslDocumentCore = (
       const readBindings=new Set(scalarAnalysis?.bindingAnalysis.initializerReferences.flatMap(reference=>
         carryBindings.has(reference.fromBindingId)&&reference.resolution.kind==="resolved"?[reference.resolution.binding.id]:[])??[]);
       const loops:Extract<import("../scalars/bindingVersions").BindingControlOwner,{kind:"forGroup"}>[] = control.ownerChain.filter((owner:import("../scalars/bindingVersions").BindingControlOwner)=>owner.kind==="forGroup");
-      const first=loops.findIndex(owner=>readBindings.has(owner.iterationBindingId??`binding:iteration:${owner.ownerStatementId}`));
-      // Leave the established generic outer dispatcher alone when the
-      // carry's own seed/next doesn't read an ancestor binder (#2556).
+      let first=loops.findIndex(owner=>readBindings.has(owner.iterationBindingId??`binding:iteration:${owner.ownerStatementId}`));
+      let requiredParentId: string | undefined;
+      let promotedRecordParentId: string | undefined;
+      // A Record field in an ordered child requires the validated enclosing
+      // execution frame even if the carry seed/next does not directly read
+      // the outer binder. Restrict this to an authored required literal
+      // Record child of one root/Example static loop; preserve the existing
+      // generic dispatcher for the other #2556 lanes.
+      if(loops.length===2 && (plan.carries.length || plan.geometryCarries?.length ||
+        plan.collectionCarries?.length || plan.geometryCollectionCarries?.length) &&
+        iterationRecordProjections.has(plan.ownerStatementId) && !authoredOrderedRecordSources.has(plan.ownerStatementId)){
+        const [outer,inner]=loops;
+        const evidence=nestedRecordEvidence??=nestedRecordCensus();
+        const parent=evidence.elementsById.get(outer.ownerStatementId);
+        const child=evidence.elementsById.get(inner.ownerStatementId);
+        const parentScope=sourceLexicalNamespace.scopeIndex.scopes.get(outer.scopeId);
+        const childScope=sourceLexicalNamespace.scopeIndex.scopes.get(inner.scopeId);
+        // Use the same transparent lexical block kinds as compiler
+        // blockContextOf; a namespace/extract has no execution owner.
+        const executableParentScope=childScope&&scopeChain(sourceLexicalNamespace.scopeIndex,childScope.id)
+          .slice(1).map(id=>sourceLexicalNamespace.scopeIndex.scopes.get(id))
+          .find(scope=>scope?.kind!=="namespace"&&scope?.kind!=="extract");
+        if(inner.ownerStatementId===plan.ownerStatementId && parent?.type==="forGroup" && child?.type==="forGroup" &&
+          !parent.parentGroupId && !parent.carries?.length && child.parentGroupId===parent.id &&
+          parentScope && executableParentScope?.id===parentScope.id &&
+          !evidence.cyclic && !evidence.nonLeafLoops.has(child.id) &&
+          (!parent.iterationSource || staticRootLiteralRecordParent(parent))){
+          first=0;
+          requiredParentId=parent.id;
+          if(parent.iterationSource)promotedRecordParentId=parent.id;
+        }
+      }
       if(first<0)continue;
       for(const owner of loops.slice(first)){
         if(immutableForGroups.has(owner.ownerStatementId)||moduleForGroupExecutionOwnersByStatementId.has(owner.ownerStatementId))continue;
         const scope=sourceLexicalNamespace.scopeIndex.scopes.get(owner.scopeId),opening=scope?.openingStatementIndex;
         if(!scope||opening==null||stableStatementIdByIndex.get(opening)!==owner.ownerStatementId||
           compiled.elementIdsByStatementIndex?.get(opening)!==owner.ownerStatementId||
-          compiled.elements.find(element=>element.id===owner.ownerStatementId)?.type!=="forGroup")continue;
+          (nestedRecordEvidence??=nestedRecordCensus()).elementsById.get(owner.ownerStatementId)?.type!=="forGroup")continue;
         const entry=sourceOrderByStatementIndex.get(opening),exit=sourceOrderByStatementIndex.get(scope.exitStatementIndex);
         if(entry===undefined||exit===undefined||entry>exit||exit!==owner.exitSourceOrder)continue;
         immutableForGroups.set(owner.ownerStatementId,{ownerStatementId:owner.ownerStatementId,
           executionOwner:{scopeId:owner.scopeId,entrySourceOrder:entry,exitSourceOrder:exit,
             iterationBindingId:owner.iterationBindingId??`binding:iteration:${owner.ownerStatementId}`},carries:[]});
+      }
+      const admittedParent=requiredParentId&&immutableForGroups.get(requiredParentId);
+      if(requiredParentId && admittedParent && plan.executionOwner && admittedParent.executionOwner &&
+        !admittedParent.carries.length&&!admittedParent.geometryCarries?.length&&!admittedParent.collectionCarries?.length&&
+        !admittedParent.geometryCollectionCarries?.length &&
+        admittedParent.executionOwner.entrySourceOrder!==undefined && plan.executionOwner.entrySourceOrder!==undefined &&
+        admittedParent.executionOwner.entrySourceOrder<plan.executionOwner.entrySourceOrder &&
+        plan.executionOwner.exitSourceOrder<=admittedParent.executionOwner.exitSourceOrder){
+        immutableForGroups.set(plan.ownerStatementId,{...plan,executionOwner:{...plan.executionOwner,
+          requiredDirectParentOwnerStatementId:requiredParentId}});
+        if(promotedRecordParentId===requiredParentId){
+          orderedRecordCarryAncestorIds.add(requiredParentId);
+          nestedLiteralRecordParents.add(requiredParentId);
+        }
       }
     }
   }
@@ -7871,7 +7918,8 @@ const compileDslDocumentCore = (
         optionalGeometryIterationSourceFor(valueId, valueType.elementType.valueType.kind);
       }
       const hasLiteralRootRecordProjection = bindingVersionsBase && !element.carries?.length &&
-        !immutableForGroups.has(element.id) && !moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id) &&
+        (!immutableForGroups.has(element.id) || orderedRecordCarryAncestorIds.has(element.id)) &&
+        !moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id) &&
         literalRootIterationRecordProjections.has(element.id);
       const optionalProjection = optionalRootIterationRecordProjections.get(element.id);
       const optionalFields = optionalProjection?.fields.filter(field => readOptionalIterationFields.has(field.bindingId));
