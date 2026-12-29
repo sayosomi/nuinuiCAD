@@ -48,6 +48,7 @@ const migratedTargetFiles = [
   targetFile("test/issue3344OptionalRecordOrdinaryAccess.integration.test.ts"),
   targetFile("test/issue3392RecordGeometryMatch.integration.test.ts"),
   targetFile("test/issue3401RequiredRecordNone.integration.test.ts"),
+  targetFile("test/issue3401OptionalRecordReference.integration.test.ts"),
   targetFile("test/issue2094DynamicVisibleRust.integration.test.ts"),
   targetFile("test/issue3206ConditionalFramePreparation.integration.test.ts"),
   targetFile("mcp-server/test/documentEvaluation.test.ts")
