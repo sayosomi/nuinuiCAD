@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphDrawableEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphDrawableEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -17,7 +17,7 @@ import { computedReferencePathValue } from "../src/geometry/numericExpressionsRu
 import { runtimeDrawableAtStage } from "../src/geometry/runtimeDrawablePublication";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 import "./moduleLoopMaterializationCensusCases";
 
@@ -10628,12 +10628,16 @@ it.each([7,3])("#2203 S0 test-only direct local exported point and line identity
     expect(id).not.toBe(own);
     for(const delta of [0,entry.instance.length+1,token.length]){
       const caret={line:row,character:character+delta};
-      // Test-only carrier proof: do not admit source-use display in S0.
       expect(queryDslDrawableEvaluationResult(doc,caret)).toBeNull();
       expect(queryDslEvaluationResult(doc,caret)).toBeNull();
-      expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toBeNull();
+      expect(queryDslMaterializedPointOperandEvaluationResult(doc,caret)).toBeNull();
+      const selected=queryDslMaterializedGeometryOperandEvaluationResult(doc,caret);
+      if(entry.kind==="point"&&delta!==0)expect(selected).toMatchObject({elementId:id,modulePointId:own,role:"reference",token:{from:from+entry.instance.length+1,to:from+token.length}});
+      else expect(selected).toBeNull();
     }
-    return {...entry,id,own};
+    const selected=queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:row,character:character+entry.instance.length+1});
+    const publicationTarget=selected&&"modulePointId" in selected?selected:null;
+    return {...entry,id,own,publicationTarget};
   });
   expect(new Set(targets.flatMap(row=>[row.id,row.own])).size).toBe(12);
   const provided=inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -10645,8 +10649,11 @@ it.each([7,3])("#2203 S0 test-only direct local exported point and line identity
       expect(payload).not.toHaveProperty("inspectionResult");
       const result=evaluationPayloadToResult(payload);
       for(const row of targets){
-        if(row.number===null){expect(drawableEvaluationResultRows(result,row.own,["point"])).toBeNull();expect(drawableEvaluationResultRows(result,row.id,["point"])).toBeNull();continue;}
-        if(row.kind==="point")expect(runtimeDrawableAtStage(result,row.id,["base"])).toMatchObject({elementId:row.id,kind:"point",x:row.number,y:4});
+        if(row.number===null){expect(drawableEvaluationResultRows(result,row.own,["point"])).toBeNull();expect(drawableEvaluationResultRows(result,row.id,["point"])).toBeNull();expect(materializedPointOperandEvaluationResultRows(result,row.publicationTarget!)).toBeNull();continue;}
+        if(row.kind==="point"){
+          expect(runtimeDrawableAtStage(result,row.id,["base"])).toMatchObject({elementId:row.id,kind:"point",x:row.number,y:4});
+          expect(materializedPointOperandEvaluationResultRows(result,row.publicationTarget!)?.map(value=>value.value)).toEqual([[row.number,4],row.number,4]);
+        }
         for(const id of [row.own,row.id]){
           expect(result.computedGeometry.get(id)).toMatchObject(row.kind==="point"?{elementId:id,kind:"point",x:row.number,y:4}:
             {elementId:id,kind:"line",start:{x:0,y:0},end:{x:row.number,y:0},length:row.number});
@@ -10656,7 +10663,7 @@ it.each([7,3])("#2203 S0 test-only direct local exported point and line identity
     const limited={...options,evaluationLimitIndex:0};
     for(const payload of [evaluateElementsReferencePayload(fixture.elements,limited),await rust.evaluateInput(buildRustEvaluationInput(fixture.elements,limited))]){
       const result=evaluationPayloadToResult(payload);
-      for(const row of targets)expect(drawableEvaluationResultRows(result,row.own,[row.kind])).toBeNull();
+      for(const row of targets){expect(drawableEvaluationResultRows(result,row.own,[row.kind])).toBeNull();if(row.publicationTarget)expect(materializedPointOperandEvaluationResultRows(result,row.publicationTarget)).toBeNull();}
     }
   } finally {await rust.dispose();}
 },90000);
@@ -10702,7 +10709,13 @@ it("#2203 S0 test-only independent direct coordinate export stays final across a
     expect(doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId!.get(id)?.get("source")).toEqual(expected);
     expect(wire.geometryInputTargets?.find(row=>row.elementId===id)?.parameters).toContainEqual({parameterKey:"source",target:expected});
     const row=lines.findIndex(line=>line.startsWith(`point ${name}`)),char=lines[row]!.indexOf("Marker");
-    for(const offset of [0,1,"Marker".length])expect(queryDslDrawableEvaluationResult(doc,{line:row,character:char+offset})).toBeNull();
+    for(const offset of [0,1,"Marker".length]){
+      const caret={line:row,character:char+offset};
+      expect(queryDslDrawableEvaluationResult(doc,caret)).toBeNull();
+      expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toMatchObject({elementId:id,modulePointId:own,role:"reference"});
+    }
+    for(const token of ["First.","from(","source:"])expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:row,character:lines[row]!.indexOf(token)})).toBeNull();
+    expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:row,character:char-1})).toBeNull();
     return id;
   });
   expect(new Set([own,...targets]).size).toBe(3);
@@ -10741,4 +10754,88 @@ it("#2203 S0 test-only import without graph authority can compile provisionally 
   expect(compiled.doc.moduleRuntimeContext).toBeUndefined();
   expect(compiled.doc.statements.some(statement=>statement.kind==="import")).toBe(true);
   expect(queryDslMaterializedGeometryOperandEvaluationResult(compiled.doc,{line:7,character:lines[7]!.indexOf("Marker")})).toBeNull();
+});
+
+it("#2203 S1 rejects forged direct local point proof and preserves selected-owner bound", async ()=>{
+  const lines=["nui 1","module M(){","  point Marker=coordinate(x:3,y:4)","  export {Marker}","}","instance First=M()","instance Second=M()",
+    "point Read=from(source:First.Marker)","point Other=from(source:Second.Marker)"];
+  const fixture=fixtureFromSource(lines.join("\n"),true),doc=fixture.compiled!.doc,map=doc.statementMap!,semantic=doc.moduleSemanticAnalysis!,mat=doc.moduleMaterialization!;
+  const caret={line:7,character:lines[7]!.indexOf("Marker")};
+  const selected=queryDslMaterializedGeometryOperandEvaluationResult(doc,caret);
+  if(!selected||!("modulePointId" in selected))throw Error("expected proven point operand");
+  const other=queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:8,character:lines[8]!.indexOf("Marker")});
+  if(!other||!("modulePointId" in other))throw Error("expected distinct equal point operand");
+  const owner=selected.destinationStatementId,list=semantic.rootGeometryReferencesByStatementId.get(owner)!,site=list[0]!,ref=site.reference,target=ref.target;
+  if(target?.kind!=="deferredModuleExport")throw Error("expected authored local export use");
+  const instance=semantic.instancesByStatementId.get(target.instanceStatementId)!,definition=semantic.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const inputMap=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId!,lowered=inputMap.get(selected.elementId)!.get("source")!;
+  if(!("kind" in lowered)||lowered.kind!=="drawable")throw Error("expected point lower");
+  const withReference=(reference:typeof ref)=>({...doc,moduleSemanticAnalysis:{...semantic,rootGeometryReferencesByStatementId:new Map(semantic.rootGeometryReferencesByStatementId).set(owner,[{...site,reference}])}});
+  const withTarget=(next:typeof target)=>withReference({...ref,target:next});
+  const withDefinition=(def:typeof definition)=>({...doc,moduleSemanticAnalysis:{...semantic,definitionsByStatementId:new Map(semantic.definitionsByStatementId).set(definition.statementId,def)}});
+  const withLower=(value:typeof lowered)=>({...doc,moduleGeometryRuntime:{...doc.moduleGeometryRuntime!,geometryInputTargetsByRuntimeElementId:new Map(inputMap).set(selected.elementId,new Map(inputMap.get(selected.elementId)).set("source",value))}});
+  const wrongOrigin={...mat.originByRuntimeElementId.get(selected.modulePointId)!,sourceStatementId:"foreign"};
+  const wrongIdentity={...mat.runtimeIdentityByElementId.get(selected.modulePointId)!,path:["foreign"]};
+  const cases=[
+    withReference({...ref,source:"Second.Marker"}),withReference({...ref,span:{...ref.span,end:ref.span.end-1}}),
+    withTarget({...target,memberSpan:target.instanceSpan}),withTarget({...target,instanceStatementId:"foreign"}),
+    withTarget({...target,stagePath:["base"]}),withTarget({...target,pointKey:"start"}),
+    {...doc,moduleSemanticAnalysis:{...semantic,rootGeometryReferencesByStatementId:new Map(semantic.rootGeometryReferencesByStatementId).set(owner,[site,site])}},
+    {...doc,moduleSemanticAnalysis:{...semantic,rootGeometryReferencesByStatementId:new Map(semantic.rootGeometryReferencesByStatementId).set(owner,Array.from({length:20001},()=>site))}},
+    withDefinition({...definition,exports:[...definition.exports,...definition.exports]}),
+    withDefinition({...definition,exports:Array.from({length:20001},()=>definition.exports[0]!)}),
+    {...doc,statementMap:{...map,statementIndexByStatementId:new Map([...map.statementIndexByStatementId!].filter(([key])=>key!==instance.statementId))}},
+    {...doc,moduleMaterialization:{...mat,originByRuntimeElementId:new Map(mat.originByRuntimeElementId).set(selected.modulePointId,wrongOrigin)}},
+    {...doc,moduleMaterialization:{...mat,runtimeIdentityByElementId:new Map(mat.runtimeIdentityByElementId).set(selected.modulePointId,wrongIdentity)}},
+    {...doc,moduleMaterialization:{...mat,calculationOnlyInstanceIds:new Set([materializedRuntimeElementId("moduleInstance",[instance.statementId])])}},
+    withLower({...lowered,elementId:other.modulePointId}),withLower({...lowered,stagePath:["base"]}),withLower({...lowered,pointKey:"start"}),
+    withLower({...lowered,elementId:selected.elementId})
+  ];
+  for(const candidate of cases)expect(queryDslMaterializedGeometryOperandEvaluationResult(candidate,caret)).toBeNull();
+  const statementSome=vi.spyOn(doc.statements,"some"),statementEntries=vi.spyOn(doc.statements,"entries"),instanceScan=vi.spyOn(semantic.instances,"find"),
+    definitionScan=vi.spyOn(semantic.definitions,"find"),originScan=vi.spyOn(mat.originByRuntimeElementId,"values"),lexicalScan=vi.spyOn(doc.sourceLexicalNamespace!.allDeclarations,"find");
+  try{
+    expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:7,character:lines[7]!.indexOf("from")})).toBeNull();
+    expect(statementSome).toHaveBeenCalledTimes(1);statementSome.mockClear();
+    expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toEqual(selected);
+    expect(statementSome).toHaveBeenCalledTimes(1); // pre-existing bounded import guard only
+    for(const spy of [statementEntries,instanceScan,definitionScan,originScan,lexicalScan])expect(spy).not.toHaveBeenCalled();
+  }finally{for(const spy of [statementSome,statementEntries,instanceScan,definitionScan,originScan,lexicalScan])spy.mockRestore();}
+  const options=optionsFor(fixture),result=evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements,options));
+  const source=result.computedGeometry.get(selected.modulePointId)!,dest=result.computedGeometry.get(selected.elementId)!,base=result.preMutationGeometry!.get(selected.elementId)!;
+  if(source.kind!=="point"||dest.kind!=="point"||base.kind!=="point")throw Error("point proof fixture");
+  const expected=[[3,4],3,4];
+  expect(materializedPointOperandEvaluationResultRows(result,selected)?.map(row=>row.value)).toEqual(expected);
+  const corruptions=[
+    {...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>id!==selected.modulePointId))},
+    {...result,computedGeometry:new Map(result.computedGeometry).set(selected.modulePointId,result.computedGeometry.get(other.modulePointId)!)},
+    {...result,computedGeometry:new Map(result.computedGeometry).set(selected.modulePointId,{...source,x:99})},
+    {...result,computedGeometry:new Map(result.computedGeometry).set(selected.modulePointId,{...source,x:Infinity})},
+    {...result,computedGeometry:new Map(result.computedGeometry).set(selected.elementId,{...dest,y:99})},
+    {...result,preMutationGeometry:new Map(result.preMutationGeometry).set(selected.elementId,{...base,x:99})},
+    {...result,preMutationGeometry:new Map([...result.preMutationGeometry!].filter(([id])=>id!==selected.elementId))},
+    {...result,evaluatedElementIds:new Set([...result.evaluatedElementIds!].filter(id=>id!==selected.modulePointId))},
+    {...result,effectiveEnabledElementIds:new Set([...result.effectiveEnabledElementIds!].filter(id=>id!==selected.modulePointId))},
+    {...result,conditionInactiveElementIds:new Set([...result.conditionInactiveElementIds!,selected.modulePointId])},
+    {...result,effectiveEnabledElementIds:new Set([...result.effectiveEnabledElementIds!].filter(id=>id!==selected.elementId))},
+    {...result,errors:[...result.errors,{elementId:selected.modulePointId,elementName:"Marker",missingDependencyId:"bad",message:"failure"}]},
+    {...result,errors:[...result.errors,{elementId:selected.elementId,elementName:"Read",missingDependencyId:"bad",message:"failure"}]}
+  ];
+  for(const corrupt of corruptions)expect(materializedPointOperandEvaluationResultRows(corrupt,selected)).toBeNull();
+});
+
+it.each(["renamed","alias","derived","namespace","generated","conditional","definition"] as const)("#2203 S1 leaves actual %s public geometry use outside the narrow route", mode=>{
+  const exported=mode==="renamed"?"  export { Public: Marker }":mode==="alias"?"  const Alias:point=Marker\n  export {Alias}":"  export {Marker}";
+  const member=mode==="renamed"?"Public":mode==="alias"?"Alias":"Marker";
+  const declaration=mode==="derived"?"  point Base=coordinate(x:1,y:2)\n  point Marker=offset(from:Base,dx:2,dy:2)":"  point Marker=coordinate(x:3,y:4)";
+  const suffix=mode==="namespace"?["namespace N {","  instance First=M()",`  point Read=from(source:First.${member})`,"}"]:
+    mode==="generated"?["for i in range(min:0,max:0,step:1) {","  instance First=M()",`  point Read=from(source:First.${member})`,"}"]:
+    mode==="conditional"?["if (true) {","  instance First=M()",`  point Read=from(source:First.${member})`,"}"]:
+    mode==="definition"?["module Wrap(){","  instance First=M()",`  point Read=from(source:First.${member})`,"}","instance Outer=Wrap()"]:
+    ["instance First=M()",`point Read=from(source:First.${member})`];
+  const lines=["nui 1","module M(){",...declaration.split("\n"),...exported.split("\n"),"}",...suffix];
+  const fixture=fixtureFromSource(lines.join("\n"),true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const row=lines.findIndex(line=>line.includes(`source:First.${member}`));
+  expect(queryDslMaterializedGeometryOperandEvaluationResult(fixture.compiled!.doc,{line:row,character:lines[row]!.indexOf(`.${member}`)+1})).toBeNull();
 });
