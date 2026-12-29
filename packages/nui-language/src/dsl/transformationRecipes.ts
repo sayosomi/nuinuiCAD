@@ -157,10 +157,10 @@ export const ordinaryDirectLineTranslationRecipe=(recipe:TransformationRecipe,ow
 /** Reuse the existing anonymous recipe-id publication for an ordinary caller
  * translation colliding with its direct child's own stage. Both participants
  * require an independent checkpoint; raw authored stage names are local. */
-export const collisionSafeRootRecipeStage=(recipe:TransformationRecipe,ownerId:ElementId,ownerRecipes:readonly TransformationRecipe[]):string|undefined=>{
+export const collisionSafeRootRecipeStage=(recipe:TransformationRecipe,ownerId:ElementId,ownerRecipes:readonly TransformationRecipe[], admitDirectRootCollision=true):string|undefined=>{
   const existing=collidingChildRootStage(recipe,ownerId,ownerRecipes);
   if(existing)return existing;
-  if(!ordinaryDirectLineTranslationRecipe(recipe,ownerId)||ownerRecipes.some(candidate=>!ordinaryDirectLineTranslationRecipe(candidate,ownerId)))return undefined;
+  if(!admitDirectRootCollision||!ordinaryDirectLineTranslationRecipe(recipe,ownerId)||ownerRecipes.some(candidate=>!ordinaryDirectLineTranslationRecipe(candidate,ownerId)))return undefined;
   const caller=recipe.runtimeInstancePath===undefined;
   return ownerRecipes.some(other=>other!==recipe&&other.id!==recipe.id&&other.stageName===recipe.stageName&&
     ordinaryDirectLineTranslationRecipe(other,ownerId)&&

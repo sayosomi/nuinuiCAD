@@ -12913,3 +12913,44 @@ it.each(["calcOnly","definition","definitionMutation","conditional","generated",
   // A new recipe prefix must not appear in the excluded receipt.
   if(target&&"kind" in target&&target.kind==="drawable")expect(target.stagePath??["final"]).toEqual(["final"]);
 });
+
+it.each(["nonsegmentCollision","noReadCollision","forwardInstance","forwardBody"] as const)(
+  "#3485 S1 actual collision/forward boundary %s",async mode=>{
+  const provider=["nui 1","export module M(){",
+    ...(mode==="forwardBody"?["  line BeforeInternal=from(source:L)"]:[]),
+    mode==="nonsegmentCollision"?"  line L=polar(start:(0,0),angle:0,length:10)":"  line L=segment(start:(0,0),end:(10,0))",
+    ...(mode==="forwardBody"?[]:["  point Buffer=coordinate(x:1,y:2)"]),
+    "  const k:number=1","  move L(from:(0,0),to:(5,6))","  export {L}","}"].join("\n");
+  const body=mode==="forwardInstance"?["line Prior=from(source:I.L)","instance I=lib::M()","instance J=lib::M()"]:
+    ["instance I=lib::M()","instance J=lib::M()",mode==="noReadCollision"?"point Filler=coordinate(x:3,y:4)":"line Prior=from(source:I.L)"];
+  const source=["nui 1",'import "./provider.nui" as lib',...body,"move I.L(from:(0,0),to:(10,20))"].join("\n");
+  const root={kind:"root-current" as const,sourceRevision:48,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")},dep=documentIdFromHost("file:///proof/provider.nui");
+  const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture3485-boundary"),normalizedSource:provider}})}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  expect(graph.valid,JSON.stringify(graph.diagnostics)).toBe(true);
+  expect(context.valid,JSON.stringify(context.analysis.diagnostics)).toBe(true);
+  const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);if(!isLastGoodDslDocument(doc))throw Error("missing actual boundary compilation");
+  const recipes=doc.runtimeTransformationRecipes??[],caller=recipes.find(recipe=>recipe.runtimeInstancePath===undefined)!;
+  const owner=caller.targets[0]!.ownerId,providerRecipe=recipes.find(recipe=>recipe.runtimeInstancePath?.length===1&&recipe.targets.some(target=>target.ownerId===owner))!;
+  expect(providerRecipe.id).not.toBe(caller.id);expect(providerRecipe.stageName).toBe(caller.stageName);
+  const aliases=doc.typedDependencyGraph!.transformationPlans.flatMap(plan=>plan.outputStages.filter(stage=>stage.stagePath[0]?.startsWith("$recipe-prefix:")));
+  if(mode==="forwardBody"){
+    const reads=doc.moduleMaterialization!.executionStatements.filter(entry=>entry.statement.name==="BeforeInternal");
+    expect(reads).toHaveLength(2);
+    for(const read of reads){
+      const input=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(read.runtimeElementId)?.get("source");
+      expect(input).toMatchObject({kind:"drawable",geometryType:"line"});
+      expect(doc.moduleGeometryRuntime!.geometryInputTargetSourcesByRuntimeElementId.get(read.runtimeElementId)?.get("source")).toEqual(input);
+      expect(input&&"kind" in input&&input.kind==="drawable"?input.stagePath:undefined).toEqual(["base"]);
+    }
+    return;
+  }
+  expect(aliases).toEqual([]);
+  if(mode!=="noReadCollision"){
+    const read=doc.moduleMaterialization!.executionStatements.find(entry=>entry.statement.name==="Prior")!;
+    const input=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(read.runtimeElementId)?.get("source");
+    expect(input).toMatchObject({kind:"drawable",geometryType:"line"});
+    expect(input&&"kind" in input&&input.kind==="drawable"?input.stagePath:undefined).toBeUndefined();
+  }
+});
