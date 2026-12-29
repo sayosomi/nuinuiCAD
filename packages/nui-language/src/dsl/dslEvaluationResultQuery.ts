@@ -2622,7 +2622,7 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
   if(!identity)return null;
   const {statement,value,initializer,occurrence}=identity;
   const info=authority.map.statements[index];
-  if(statement.opensBlock||!info||info.range.startLine!==statement.line||info.range.endLine!==statement.line||
+  if(statement.opensBlock||!info?.range||info.range.startLine!==statement.line||info.range.endLine!==statement.line||
       info.openBraceLine!==statement.openBraceLine||info.closeBraceLine!==undefined)return null;
   const expected=kind==="line"?"segment":"polyline";
   const construction=value.construction;
@@ -2682,7 +2682,7 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
     const number=Number(parts.raw),ast=scalar.ast;
     const value=ast.kind==="numberLiteral"?ast.value:
       ast.kind==="unary"&&(ast.operator==="-"||ast.operator==="+")&&raw[0]===ast.operator&&
-      ast.operand.kind==="numberLiteral"&&sameSpan(ast.operand.span,{start:span.start+1,end:span.end})
+      ast.operand?.kind==="numberLiteral"&&!!ast.operand.span&&sameSpan(ast.operand.span,{start:span.start+1,end:span.end})
         ?(ast.operator==="-"?-ast.operand.value:ast.operand.value):NaN;
     return Number.isFinite(number)&&number===value?number:null;
   };
@@ -2693,7 +2693,7 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
     if(semantic.kind==="polyline"){
       const closed=semantic.closed;
       if(semantic.collection||!closed||!independent(closed)||closed.type?.kind!=="boolean"||
-          closed.ast?.kind!=="booleanLiteral"||closed.ast.value!==false||
+          closed.ast?.kind!=="booleanLiteral"||closed.ast.value!==false||!closed.ast.span||
           !sameSpan(closed.ast.span,closedSpan??{start:call.constructionSpan.end,end:call.constructionSpan.end+5}))return false;
     }
     let previous:readonly [number,number]|undefined;

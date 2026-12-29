@@ -12832,14 +12832,29 @@ it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration
       try{actual=query();}catch(error){thrown=error;}
       expect.soft(thrown).toBeUndefined();expect.soft(actual).toBeNull();
     };
-    const physical=st.payloadPhysicalSpans?.initializer!;
+    const physical=st.payloadPhysicalSpans?.initializer;
+    if(!physical)throw Error("missing actual physical initializer");
     const originalPhysical=st.payloadPhysicalSpans;
     for(const segments of [Array(physical.segments.length),
       physical.segments.map((part,i)=>i===0?null:part) as unknown as typeof physical.segments]){
       try{Object.assign(st,{payloadPhysicalSpans:{...originalPhysical,initializer:{...physical,segments}}});rejectsMalformed();}
       finally{Object.assign(st,{payloadPhysicalSpans:originalPhysical});}
     }
+    if(construction.kind==="segment"){
+      for(const operand of [undefined,{kind:"numberLiteral",value:3,span:undefined}]){
+        const ast={kind:"unary",operator:"-",span:scalar.ast.span,operand} as unknown as typeof scalar.ast;
+        const changed={...point,coordinate:{...coord,x:{...scalar,ast}}};
+        try{Object.assign(owner,{construction:{...construction,start:changed}});rejectsMalformed();}
+        finally{Object.assign(owner,{construction});}
+      }
+    }
+    const range=info.range;
+    try{Object.assign(info,{range:undefined});rejectsMalformed();}
+    finally{Object.assign(info,{range});}
     if(construction.kind==="polyline"){
+      const closed=construction.closed!;
+      try{Object.assign(owner,{construction:{...construction,closed:{...closed,ast:{...closed.ast,span:undefined}}}});rejectsMalformed();}
+      finally{Object.assign(owner,{construction});}
       for(const points of [Array(construction.points.length),
         construction.points.map((entry,i)=>i===0?null:entry) as unknown as typeof construction.points]){
         try{Object.assign(owner,{construction:{...construction,points}});rejectsMalformed();}
