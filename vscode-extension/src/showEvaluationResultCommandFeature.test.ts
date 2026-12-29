@@ -3724,6 +3724,41 @@ it("#2154 shows one record-field row and copies only its value on the registered
   expect(mocks.clipboard).toHaveBeenCalledTimes(7);
 });
 
+it("#2170 P1 displays and copies only the canonical definition-site slot through the registered native Source command", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const lines = ["nui 1", "record Config(amount: number = 5 + 7) {",
+    "  const doubled: number = self.amount * 2", "}", "const Actual: Config = Config()", "const Alias: Config = Actual"];
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [line, token, expression, value] of [
+      [1, "+", "5 + 7", "12"], [1, "5", "5", "5"], [1, "7", "7", "7"],
+      [2, "*", "self.amount * 2", "24"], [2, "amount", "self.amount", "12"], [2, "2", "2", "2"]
+    ] as const) {
+      fixture.editor.selection.active = {line,character:lines[line]!.lastIndexOf(token)};
+      await run();
+      const picker=pickers.at(-1)!;
+      expect(picker.items.map(item=>[item.label,item.description])).toEqual([[value,"= "+expression]]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+    }
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+    fixture.editor.selection.active={line:1,character:lines[1]!.indexOf("Config")};
+    await run();
+    expect(request).toHaveBeenCalledTimes(6);
+    const ambiguous=setup([...lines,"const Equal: Config = Config()"].join("\n"),"en",true,true,true);
+    ambiguous.request.mockImplementation(input=>rust.evaluateInput(input));
+    ambiguous.fixture.editor.selection.active={line:1,character:lines[1]!.indexOf("+")};
+    await ambiguous.run();
+    expect(ambiguous.request).not.toHaveBeenCalled();
+    expect(ambiguous.pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+  } finally { await rust.dispose(); }
+});
+
 it("#2152 shows and copies only the invoked legacy reduction through the registered real Rust command", async () => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
