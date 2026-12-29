@@ -11081,11 +11081,12 @@ it("#2203 S1 rejects forged direct local point proof and preserves selected-owne
   for(const corrupt of corruptions)expect(materializedPointOperandEvaluationResultRows(corrupt,selected)).toBeNull();
 });
 
-it.each(["renamed","alias","derived","namespace","generated","conditional","definition"] as const)("#2203 S1 leaves actual %s public geometry use outside the narrow route", mode=>{
-  const exported=mode==="renamed"?"  export { Public: Marker }":mode==="alias"?"  const Alias:point=Marker\n  export {Alias}":"  export {Marker}";
+it.each(["renamed","explicitSameName","alias","derived","namespace","example","generated","conditional","definition"] as const)("#2203 S1 leaves actual %s public geometry use outside the narrow route", mode=>{
+  const exported=mode==="renamed"?"  export { Public: Marker }":mode==="explicitSameName"?"  export { Marker: Marker }":mode==="alias"?"  const Alias:point=Marker\n  export {Alias}":"  export {Marker}";
   const member=mode==="renamed"?"Public":mode==="alias"?"Alias":"Marker";
   const declaration=mode==="derived"?"  point Base=coordinate(x:1,y:2)\n  point Marker=offset(from:Base,dx:2,dy:2)":"  point Marker=coordinate(x:3,y:4)";
   const suffix=mode==="namespace"?["namespace N {","  instance First=M()",`  point Read=from(source:First.${member})`,"}"]:
+    mode==="example"?["example {","  instance First=M()",`  point Read=from(source:First.${member})`,"}"]:
     mode==="generated"?["for i in range(min:0,max:0,step:1) {","  instance First=M()",`  point Read=from(source:First.${member})`,"}"]:
     mode==="conditional"?["if (true) {","  instance First=M()",`  point Read=from(source:First.${member})`,"}"]:
     mode==="definition"?["module Wrap(){","  instance First=M()",`  point Read=from(source:First.${member})`,"}","instance Outer=Wrap()"]:
