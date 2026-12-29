@@ -3,15 +3,13 @@
 import { accessSync, constants, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
+import { chromium, type BrowserContextOptions, type Page } from "playwright";
+import { createBrowserFixtureLifecycle } from "../test/browserFixtureLifecycle";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const stylesheet = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 const setupTimeout = 30_000;
-let browser: Browser | undefined;
-let browserOpening: Promise<Browser> | undefined;
-type PageScope = { retired: boolean; pending?: Promise<BrowserContext>; cleanup?: Promise<void> };
-let activeScope: PageScope | undefined;
+const browserFixtures = createBrowserFixtureLifecycle();
 
 // Browser preparation and teardown are suite-owned, not part of the timed
 // gesture callback. A timed-out callback must not leave a live context that
@@ -27,30 +25,11 @@ beforeAll(async () => {
     try { accessSync(path, constants.X_OK); return true; } catch { return false; }
   });
   if (!executablePath) throw new Error("Chromium is required for the native Canvas Layer regressions");
-  browserOpening = chromium.launch({ executablePath, headless: true, timeout: setupTimeout });
-  browser = await browserOpening;
+  await browserFixtures.launch(() => chromium.launch({ executablePath, headless: true, timeout: setupTimeout }));
 }, setupTimeout + 5_000);
 
-afterEach(async () => {
-  const scope = activeScope;
-  if (!scope) return;
-  scope.retired = true;
-  // Await ownership acquisition even if setup itself was interrupted.
-  // Closing the context aborts any outstanding Playwright operations.
-  // The close promise has one owner, including if a hook times out and
-  // another cleanup hook reaches this scope before it finishes.
-  scope.cleanup ??= (async () => {
-    const context = await scope.pending?.catch(() => undefined);
-    await context?.close();
-    if (activeScope === scope) activeScope = undefined;
-  })();
-  await scope.cleanup;
-}, setupTimeout);
-
-afterAll(async () => {
-  const ownedBrowser = await browserOpening?.catch(() => undefined);
-  await ownedBrowser?.close();
-}, setupTimeout);
+afterEach(browserFixtures.retireCase, setupTimeout);
+afterAll(browserFixtures.closeBrowser, setupTimeout);
 
 type Variant = {
   name: string;
@@ -71,9 +50,7 @@ const nativeCase = (
   for (const variant of variants) describe(name + variant.name, () => {
     let page: Page;
     beforeEach(async () => {
-      if (!browser || activeScope) throw new Error("Canvas Layer browser/context ownership is not ready");
-      const scope: PageScope = { retired: false };
-      activeScope = scope;
+      const scope = browserFixtures.beginCase();
       bundle ??= build({
         stdin: { contents: fixture, loader: "tsx", resolveDir: process.cwd() },
         bundle: true, jsx: "automatic", write: false
@@ -83,14 +60,7 @@ const nativeCase = (
         return output.text;
       });
       const code = await bundle;
-      if (scope.retired || activeScope !== scope) throw new Error("Canvas Layer fixture setup was retired");
-      scope.pending = browser.newContext(variant.options);
-      const context = await scope.pending;
-      // afterEach owns closing this acquired context even if this continuation
-      // resumes after its setup deadline. A second concurrent close can return
-      // before the actual close completes.
-      if (scope.retired) throw new Error("Canvas Layer fixture setup was retired");
-      page = await context.newPage();
+      page = await scope.newPage(variant.options);
       page.setDefaultTimeout(setupTimeout);
       await page.setContent(variant.html);
       await page.addScriptTag({ content: code });

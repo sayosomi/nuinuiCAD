@@ -7,7 +7,8 @@ import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createBrowserFixtureLifecycle } from "../src/test/browserFixtureLifecycle";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -810,7 +811,7 @@ declare global {
   }
 }
 
-let browser: Awaited<ReturnType<typeof chromium.launch>>;
+const browserFixtures = createBrowserFixtureLifecycle();
 let browserExecutableUsed = "";
 let fixtureBundle: string;
 let productionCss: string;
@@ -830,19 +831,19 @@ beforeAll(async () => {
   }
   browserExecutableUsed = executable.path;
   try {
-    browser = await chromium.launch({ headless: true, executablePath: executable.path });
+    const browser = await browserFixtures.launch(() => chromium.launch({ headless: true, executablePath: executable.path }));
+    console.info(`[Issue #1899] browser executable: ${browserExecutableUsed}; version: ${browser.version()}`);
   } catch (cause) {
     throw new Error(`Issue #1899 found ${executable.source} at ${executable.path}, but Playwright could not launch it. Verify that it is a usable Chromium browser.`, { cause });
   }
-  console.info(`[Issue #1899] browser executable: ${browserExecutableUsed}; version: ${browser.version()}`);
 }, 60_000);
 
-afterAll(async () => {
-  await browser?.close();
-});
+afterEach(browserFixtures.retireCase, 30_000);
+afterAll(browserFixtures.closeBrowser, 30_000);
 
 const mountCanvas = async (width = 320, height = 240) => {
-  const page = await browser.newPage({ viewport: { width: 640, height }, deviceScaleFactor: 1 });
+  const scope = browserFixtures.beginCase();
+  const page = await scope.newPage({ viewport: { width: 640, height }, deviceScaleFactor: 1 });
   page.setDefaultTimeout(5_000);
   const pageErrors: string[] = [];
   page.on("pageerror", error => pageErrors.push(error.stack ?? error.message));
