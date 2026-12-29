@@ -868,6 +868,9 @@ pub(super) fn parse_local_range_generated_pair(
         return None;
     }
     bounded_json_bytes(packet, MAX_BYTES - 256)?;
+    if elements.len() > MAX_WORK || versions.versions.len() > MAX_WORK {
+        return None;
+    }
     let pair = packet["selector"].as_object()?;
     if pair.len() != 2 {
         return None;
@@ -879,6 +882,7 @@ pub(super) fn parse_local_range_generated_pair(
         || local["requiresExecutionOrdering"] != true
         || selected["kind"] != "const-name"
         || selected["valueType"] != "number"
+        || selected.get("lexical").is_some()
         || !selected["targetPath"].as_array()?.is_empty()
         || selected["rootSpan"] != selected["targetSpan"]
     {
@@ -977,17 +981,17 @@ pub(super) fn parse_local_range_generated_pair(
     }
     let element = |id: &str| elements.iter().find(|e| e["id"].as_str() == Some(id));
     let producer = parent_group_id(element(template)?)?;
-    if producer == consumer
-        || element_type(element(template)?) != Some("freePoint")
-        || parent_group_id(element(&a.statement_id)?).is_some()
-    {
+    if producer == consumer || parent_group_id(element(&a.statement_id)?).is_some() {
         return None;
     }
     for owner_id in [consumer, producer.as_str()] {
-        let owner = versions.for_group_owners_by_element_id.get(owner_id)?;
+        let owner = versions.for_group_owners_by_element_id.get(owner_id);
         let header = element(owner_id)?;
-        if owner.owner_statement_id != owner_id
-            || owner.module_execution_owner
+        // A geometry-only producer in an ordered document has no scalar
+        // execution owner. Do not invent one; the committed generated roster
+        // below proves the actual direct root expansion.
+        if (owner_id == consumer && owner.is_none())
+            || owner.is_some_and(|o| o.owner_statement_id != owner_id || o.module_execution_owner)
             || element_type(header) != Some("forGroup")
             || parent_group_id(header).is_some()
             || header.get("iterationSource").is_some_and(|v| !v.is_null())

@@ -1,5 +1,6 @@
 import * as outputInspection from "../../src/output/outputCore";
 import * as outputScalarEvaluator from "../../src/scalars/expressionEvaluator";
+import { admitsLocalRangeGeneratedInputResult } from "../../src/geometry/generatedOccurrenceInputInspection";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { isAbsolute } from "node:path";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
@@ -99,7 +100,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     const wire = input?.inspectionSelector;
-    if (wire?.mode === "generatedOccurrenceInputs") throw Error("Unexpected selected Reveal inspection in scalar picker fixture");
+    if (wire?.mode === "generatedOccurrenceInputs" || wire?.mode === "localRangeGeneratedInput") throw Error("Unexpected selected Reveal inspection in scalar picker fixture");
     return evaluationResultToPayload(evaluateElementsReference(
       compiled.document.elements, wire?.mode === "localRange" ? { ...options, localLoopInspectionSelector: wire.selector }
         : wire?.mode === "moduleLoopBatch" ? {...options, moduleLoopInspectionBatchSelector:wire.selector}
@@ -254,7 +255,7 @@ const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Wi
     const options = buildEvaluationOptions({ compiledDocument: compiled,
       evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     const selector = input.inspectionSelector;
-    if (selector?.mode === "generatedOccurrenceInputs") throw Error("Unexpected selected Reveal inspection in scalar picker fixture");
+    if (selector?.mode === "generatedOccurrenceInputs" || selector?.mode === "localRangeGeneratedInput") throw Error("Unexpected selected Reveal inspection in scalar picker fixture");
     return evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,
       selector && selector.mode !== "localRange" && selector.mode !== "moduleLoopBatch" && selector.mode !== "generatedLegacyRange"
         ? { ...options, inspectionSelector: selector } : options));
@@ -4662,6 +4663,141 @@ it.each(["current", "stale"])("#2468 registered Source groups sibling sites in a
     else await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("132"));
     expect(ctx.request).toHaveBeenCalledOnce();
   } finally { rust.dispose(); }
+});
+
+describe("#2553 selected ordered const name joins the actual generated input", () => {
+  const lines = (read: string, consumerRange = "min: 0, max: 1, step: 1", extra = "") => [
+    "nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "for i in range(min: 0, max: 1, step: 1) {", "  point G = coordinate(x: 20*i, y: 0)", "}",
+    "for tick in range(min: 0, max: 1, step: 1) carry clock: number = 0 {", "  next clock = clock+1", "}",
+    "for j in range("+consumerRange+") {", "  const selected: number = "+read,
+    "  point Checked = coordinate(x: selected, y: j)", ...(extra ? [extra] : []), "}"
+  ];
+  it.each([
+    ["distance(G[j], Anchor)", "min: 0, max: 1, step: 1", ["0","20"]],
+    ["distance(G[j], Anchor)", "min: 1, max: 1, step: 1", ["20"]],
+    ["distance(G[j], Anchor)", "min: 0, max: 2, step: 1", []],
+    ["distance(G[j+2], Anchor)", "min: 0, max: 1, step: 1", []],
+    ["distance(Anchor, G[j])", "min: 0, max: 1, step: 1", []],
+  ] as const)("uses only a completely successful canonical request for %s / %s", async(read,range,values)=>{
+    const text=lines(read,range).join("\n");
+    const ctx=setup(text,"en",true,true,true);
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable native evaluator");
+    const rust=new RustEvaluationProcess(binary);
+    ctx.rust.get.mockReturnValue(rust as unknown as typeof ctx.sharedProcess);
+    const receipt=vi.spyOn(rust,"requestWithWireReceipt");
+    try {
+      ctx.fixture.editor.selection.active={line:9,character:10};
+      await ctx.run();
+      const picker=ctx.pickers[0]!;
+      const copies=picker.items.flatMap(row=>row.copy===undefined?[]:[row.copy]);
+      expect(copies).toEqual(values);
+      expect(receipt).toHaveBeenCalledTimes(read==="distance(G[j], Anchor)"?1:0);
+      if(values.length){
+        expect((receipt.mock.calls[0]![0] as EvaluateDocumentInput).inspectionSelector).toMatchObject({
+          mode:"localRangeGeneratedInput",selector:{localRange:{selected:{kind:"const-name"}},generatedInput:{addresses:[{parameterKey:'["geometryArg","0"]'}]}}
+        });
+        picker.select(values.length-1);picker.accept();
+        await vi.waitFor(()=>expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values.at(-1)));
+      }else expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{rust.dispose();}
+  });
+  it("compares full normal native output and terminal TS parity; rejects mismatched actual receipts",async()=>{
+    const ctx=setup(lines("distance(G[j], Anchor)").join("\n"),"en",true,true,true);
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable native evaluator");
+    const rust=new RustEvaluationProcess(binary);
+    ctx.rust.get.mockReturnValue(rust as unknown as typeof ctx.sharedProcess);
+    const received=vi.spyOn(rust,"requestWithWireReceipt");
+    try{
+      ctx.fixture.editor.selection.active={line:9,character:10};
+      await ctx.run();
+      expect(received).toHaveBeenCalledOnce();
+      const input=received.mock.calls[0]![0] as EvaluateDocumentInput;
+      const selector=input.inspectionSelector;
+      if(selector?.mode!=="localRangeGeneratedInput")throw Error("missing closed combined selector");
+      const genuine=(await received.mock.results[0]!.value).payload as EvaluationPayload;
+      const {localLoopInspectionResult,generatedOccurrenceInputInspectionResult,...normal}=genuine;
+      const {inspectionSelector:_,...ordinaryInput}=input;
+      expect(normal).toEqual(await rust.request(ordinaryInput));
+      expect(localLoopInspectionResult).toEqual(ctx.payload({...ordinaryInput,inspectionSelector:{mode:"localRange",selector:selector.selector.localRange}}).localLoopInspectionResult);
+      const observed=evaluationPayloadToResult(genuine);
+      const producer=observed.generatedOccurrenceInputInspectionResult?.rows[0];
+      if(producer?.status!=="resolved")throw Error("missing actual producer");
+      const producerId=producer.targetOccurrencePath[0]!.templateForGroupId;
+      expect(admitsLocalRangeGeneratedInputResult(observed,selector.selector,producerId)).toBe(true);
+      const other=observed.generatedOccurrenceInputInspectionResult!.rows[1]!;
+      if(other.status!=="resolved")throw Error("missing actual other ordinal");
+      const bad=structuredClone(observed);
+      const rows=bad.generatedOccurrenceInputInspectionResult!.rows as Array<typeof producer>;
+      rows[0]={...rows[0]!,generatedElementId:other.generatedElementId,targetOccurrencePath:other.targetOccurrencePath};
+      expect(admitsLocalRangeGeneratedInputResult(bad,selector.selector,producerId)).toBe(false);
+      const missing=structuredClone(observed);
+      missing.localLoopInspectionResult=undefined;
+      expect(admitsLocalRangeGeneratedInputResult(missing,selector.selector,producerId)).toBe(false);
+      const failed=structuredClone(observed);
+      failed.localLoopInspectionResult={...failed.localLoopInspectionResult!,failed:true};
+      expect(admitsLocalRangeGeneratedInputResult(failed,selector.selector,producerId)).toBe(false);
+      const wrong=structuredClone(input);
+      if(wrong.inspectionSelector?.mode!=="localRangeGeneratedInput")throw Error("missing pair");
+      wrong.inspectionSelector={...wrong.inspectionSelector,selector:{...wrong.inspectionSelector.selector,
+        generatedInput:{addresses:wrong.inspectionSelector.selector.generatedInput.addresses.map(a=>({...a,parameterKey:'["geometryArg","1"]'}))}}};
+      const rejected=await rust.request(wrong) as EvaluationPayload;
+      expect(rejected.localLoopInspectionResult).toBeUndefined();
+      expect(rejected.generatedOccurrenceInputInspectionResult).toBeUndefined();
+      expect(rejected).toEqual(normal);
+      expect(generatedOccurrenceInputInspectionResult).toBeDefined();
+    }finally{rust.dispose();}
+  });
+  it.each(["forged","foreign-invocation","cancelled"] as const)("rejects %s actual native receipt before publication",async fault=>{
+    const ctx=setup(lines("distance(G[j], Anchor)").join("\n"),"en",true,true,true);
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable native evaluator");
+    const rust=new RustEvaluationProcess(binary);
+    ctx.rust.get.mockReturnValue(rust as unknown as typeof ctx.sharedProcess);
+    const actual=rust.requestWithWireReceipt.bind(rust);
+    const receipt=vi.spyOn(rust,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const response=await actual(input,fault==="foreign-invocation"?{}:invocation);
+      if(fault==="forged"){
+        const payload=response.payload as EvaluationPayload;
+        const terminal=payload.localLoopInspectionResult!;
+        payload.localLoopInspectionResult={...terminal,failed:true};
+      }
+      if(fault==="cancelled")ctx.fixture.generation++;
+      return response;
+    });
+    try{
+      ctx.fixture.editor.selection.active={line:9,character:10};
+      await ctx.run();
+      expect(receipt).toHaveBeenCalledOnce();
+      expect(ctx.pickers.every(picker=>picker.items.every(row=>row.copy===undefined))).toBe(true);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{rust.dispose();}
+  });
+  it("does not admit the j-token, and stale selection cannot copy a completed value",async()=>{
+    const text=lines("distance(G[j], Anchor)").join("\n");
+    const ctx=setup(text,"en",true,true,true);
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable native evaluator");
+    const rust=new RustEvaluationProcess(binary);
+    ctx.rust.get.mockReturnValue(rust as unknown as typeof ctx.sharedProcess);
+    const receipt=vi.spyOn(rust,"requestWithWireReceipt");
+    try{
+      ctx.fixture.editor.selection.active={line:9,character:lines("distance(G[j], Anchor)")[9]!.indexOf("[j]")+1};
+      await ctx.run();
+      expect(receipt).not.toHaveBeenCalled();
+      expect(ctx.pickers.at(-1)!.items.every(row=>row.copy===undefined)).toBe(true);
+      ctx.fixture.editor.selection.active={line:9,character:10};
+      await ctx.run();
+      expect(receipt).toHaveBeenCalledOnce();
+      const picker=ctx.pickers.at(-1)!;
+      expect(picker.items.map(row=>row.copy)).toEqual(["0","20"]);
+      ctx.fixture.generation++;
+      picker.select(1);picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{rust.dispose();}
+  });
 });
 
 describe("#2159 S3a direct ordered declaration names for generated or finalized geometry", () => {
