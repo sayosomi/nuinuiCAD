@@ -42,7 +42,7 @@ import {
 } from "./evaluationParitySupport";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const runRustParity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
+const runRustParity = process.env.VITE_RUN_RUST_PARITY === "1";
 const fixtureNames = runRustParity ? parityFixtureNames(repoRoot) : [];
 const parityExecutionOptions = (key: "rustStdioParityBinaryPath" | "rustFixtureParityBinaryPath") => {
   const prebuiltBinaryPath = inject(key);

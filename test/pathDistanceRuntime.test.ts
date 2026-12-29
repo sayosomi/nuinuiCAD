@@ -10,7 +10,7 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateWithRustFixture, fixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const parity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
+const parity = process.env.VITE_RUN_RUST_PARITY === "1";
 const run = (source: string, stagedRootScalarReferenceRoles: true = true, runtimeDisabled?: string) => {
   const fixture = fixtureFromSource(source.startsWith("nui 1") ? source : `nui 1\n${source}`, stagedRootScalarReferenceRoles);
   expect(fixture.compiled!.diagnostics).toEqual([]);

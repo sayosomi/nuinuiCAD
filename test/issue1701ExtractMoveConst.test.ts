@@ -43,7 +43,7 @@ const rootCases = kinds.flatMap(kind => ["-45", "angle"].flatMap(expression => {
 
 let rust: ReturnType<typeof createRustStdioParityClient> | undefined;
 beforeAll(() => {
-  if (import.meta.env.VITE_RUN_RUST_PARITY === "1") {
+  if (process.env.VITE_RUN_RUST_PARITY === "1") {
     const prebuiltBinaryPath = inject("rustStdioParityBinaryPath");
     if (typeof prebuiltBinaryPath !== "string" || !isAbsolute(prebuiltBinaryPath)) {
       throw new Error("issue1701ExtractMoveConst parity requires the provided absolute rustStdioParityBinaryPath");
