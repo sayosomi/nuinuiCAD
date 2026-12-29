@@ -109,7 +109,7 @@ it("exports both sides of a saved ease example with updated notch stations", asy
       await invoke();
       expect(mocks.showErrorMessage.mock.calls).toEqual([]);
       const data = JSON.parse(await readFile(target, "utf8"));
-      expect(data).toMatchObject({ version: "0.2", simulation: { profile: "newton-style3d-2" } });
+      expect(data).toMatchObject({ version: "0.3", simulation: { profile: "newton-style3d-2" } });
       for (const side of ["L", "R"]) {
         const seam = data.seams["Rim." + side];
         expect(seam).toMatchObject({ ease: "aIntoB", matchMm: [[expect.closeTo(mark, 8), 30]] });

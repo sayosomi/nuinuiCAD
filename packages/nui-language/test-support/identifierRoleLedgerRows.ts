@@ -179,7 +179,7 @@ export const registryLedger = [
   ["generated.transformCopy.scale", "number"], ["generated.transformCopy.angleDeg", "number"],
   ["generated.transformCopy.mirrorX", "boolean"], ["generated.transformCopy.parts", "source"],
   ["generated.transformCopy.enabled", "boolean"], ["generated.transformCopy.visible", "boolean"],
-  ...["panel", "fabric", "assembly", "bothSides", "piece", "sew", "dart", "insert", "free", "chamber", "attach", "color", "texture",
+  ...["panel", "fabric", "assembly", "bothSides", "piece", "sew", "dart", "tuck", "unfilled", "insert", "free", "chamber", "attach", "color", "texture",
     "nui", "for", "place", "layer", "extract", "transformCopy", "layout", "print", "svg", "if", "const", "carry", "next",
     "reverse", "edge", "extend", "move", "mirrorMove", "point", "line", "path", "curve", "arc", "text", "image", "group", "namespace", "apply",
     "example", "module", "record", "style", "instance", "import", "export"].map(word => ["keyword." + word, "keyword"] as const)

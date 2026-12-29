@@ -84,9 +84,13 @@ Save the source and its imports before running **Export Sewing JSON**.
 The [easing example](../examples/sewing-ease.nui) uses `ease: @aIntoB`
 to fit the longer front to the back between matching notches. Use
 `@bIntoA` to ease the other side or `@stretchShorter` to stretch the
-shorter side. [Sewing JSON 0.2](dsl/en/output.md#choosing-how-to-fit-two-edges)
+shorter side. [Sewing JSON 0.3](dsl/en/output.md#choosing-how-to-fit-two-edges)
 allows the fabric to relax after sewing. Re-export existing `nui 1`
 sources for the matching Blender importer.
+
+The [tuck example](../examples/sewing-tuck.nui) folds only the front
+of an unfilled pair and fits the finished root across two seams.
+See [folding and securing a tuck](dsl/en/output.md#folding-and-securing-a-tuck).
 
 The [diamond dart example](../examples/sewing-diamond.nui) takes in the
 front waist while keeping the back and the perimeter unchanged. Name a

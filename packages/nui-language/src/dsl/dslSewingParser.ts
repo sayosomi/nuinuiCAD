@@ -100,9 +100,10 @@ export function parseSewingStatement(source: string, opensOnNextLine: boolean):
     statement.payloadSpans[key] = valueSpan;
     if (isPanelGroup(key)) {
       for (const entry of list(valueSpan)) member(key, entry);
-    } else if (["symmetry", "parts", "targets", "a", "b", "match", "layers", "order"].includes(key)) {
+    } else if (["symmetry", "parts", "stack", "targets", "a", "b", "match", "layers", "order"].includes(key)) {
       const items = list(valueSpan);
       for (const item of items) if (item.keySpan) error(`${key} の各要素に名前は付けられません。`, item.keySpan);
+      if (key === "stack" && items.length !== 3) error("stack には折る順に 3 点を指定してください。", valueSpan);
       if (key === "symmetry" && items.length !== 2) error("symmetry には軸の両端の 2 点が必要です。", valueSpan);
     }
   }

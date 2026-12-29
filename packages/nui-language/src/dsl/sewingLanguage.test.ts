@@ -316,3 +316,20 @@ it("resolves and renames a diamond through a published panel without exposing it
   expect(labels("A.waist", "A.waist, ")).toEqual(["toleranceMm", "bend"]);
   expect(labels("diamond:A.waist", "left:A.rim, ")).toEqual(["right", "toleranceMm", "bend"]);
 });
+
+it("binds marks in a tuck stack and follows both unfilled pieces on rename", () => {
+  const text = sample.replace("assembly Sample", `panel Skin(outline:[base:Dup, rim:Dup],marks:[p:Dup#start,m:Dup#end,q:Dup#end])
+assembly Sample`).replace("  chamber Body", `  piece InnerEar(panel:Skin)
+  piece OuterEar(panel:Skin)
+  unfilled Pair(parts:[InnerEar,OuterEar])
+  sew Base(a:[InnerEar.base],b:[OuterEar.base])
+  sew Rim(a:[InnerEar.rim],b:[OuterEar.rim])
+  tuck Pinch(edge:InnerEar.base,stack:[InnerEar.p,InnerEar.m,InnerEar.q],tip:InnerEar.q,layTo:InnerEar.p,stayMm:Pressure)
+  insert Mount(root:Base,into:Join,rangeMm:[0,8])
+  chamber Body`);
+  expect(rename(text, text.indexOf("InnerEar.m") + 9, "middle")).toContain("InnerEar.middle");
+  expect(rename(text, text.indexOf("parts:[InnerEar") + 7, "Lining")).toBe(text.replaceAll("InnerEar", "Lining"));
+  const position = text.indexOf("InnerEar.m") + 9;
+  const labels = queryDslCompletion({ ...snapshot(text), position })?.candidates.map(c => c.label);
+  expect(labels).toEqual(expect.arrayContaining(["p", "m", "q"]));
+});

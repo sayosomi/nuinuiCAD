@@ -1,0 +1,61 @@
+nui 1
+
+// 合成例。前布の 14 + 10 mm を 8 + 10 mm に畳む。綿を入れるのは主室だけ。
+const Crown: number = 15 * pi
+const EarStart: number = Crown - 8
+fabric Plush(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+
+point Center = coordinate(x: -105, y: 0)
+arc UpperRight = arc(center: Center, radius: 30, start: 0, end: 90)
+arc UpperLeft = arc(center: Center, radius: 30, start: 90, end: 180)
+arc Lower = arc(center: Center, radius: 30, start: 180, end: 360)
+point Notch = polar(from: Center, angle: 45, distance: 30)
+point JawNotch = polar(from: Center, angle: 300, distance: 30)
+panel Head(outline: [right: UpperRight, left: UpperLeft, jaw: Lower], marks: [notch: Notch, chin: JawNotch])
+line Across = segment(start: (-135,0), end: (-75,0))
+panel BackCut(outline: [right: UpperRight, left: UpperLeft, edge: Across], marks: [notch: Notch])
+panel ChinCut(outline: [jaw: Lower, edge: Across], marks: [chin: JawNotch])
+
+line FrontAY = segment(start: (0,0), end: (14,0))
+line FrontYC = segment(start: FrontAY#end, end: (24,0))
+point Tip = coordinate(x: 12, y: 14)
+point P = coordinate(x: 4, y: 0)
+point M = coordinate(x: 7, y: 0)
+point Q = coordinate(x: 10, y: 0)
+line FrontArc = polyline(points: [FrontYC#end, Tip, FrontAY#start], closed: false)
+panel Before(
+  outline: [ay: FrontAY, yc: FrontYC, rim: FrontArc],
+  marks: [A: FrontAY#start, Y: FrontAY#end, p: P, m: M, q: Q, t: Tip],
+)
+
+// 外周の片側は sqrt(12^2 + 14^2) mm。後ろ布も同じ長さにする。
+line BackAY = segment(start: (35,0), end: (43,0))
+line BackYC = segment(start: BackAY#end, end: (53,0))
+line BackArc = polyline(points: [BackYC#end, (44,sqrt(259)), BackAY#start], closed: false)
+panel After(outline: [ay: BackAY, yc: BackYC, rim: BackArc])
+
+assembly PlushToy(fabric: Plush, front: Face, pitchMm: 3) {
+  piece Face(panel: Head)
+  piece Back(panel: BackCut)
+  piece Chin(panel: ChinCut)
+  sew Right(a: [Face.right], b: [Back.right], match: [(Face.notch, Back.notch)])
+  sew Left(a: [Face.left], b: [Back.left])
+  sew Jaw(a: [Face.jaw], b: [Chin.jaw], match: [(Face.chin, Chin.chin)])
+  sew AcrossJoin(a: [Back.edge], b: [Chin.edge], bend: 0)
+  chamber Body(parts: [Face, Back, Chin], pressurePa: 150)
+
+  piece EarFront(panel: Before)
+  piece EarBack(panel: After)
+  unfilled Ear(parts: [EarFront, EarBack])
+  tuck Pinch(edge: EarFront.ay, stack: [EarFront.p, EarFront.m, EarFront.q],
+    tip: EarFront.t, layTo: EarFront.A, stayMm: 2)
+  sew Upper(a: [EarFront.ay], b: [EarBack.ay])
+  sew Lower(a: [EarFront.yc], b: [EarBack.yc])
+  sew Outside(a: [EarFront.rim], b: [EarBack.rim])
+  insert Above(root: Upper, into: Left, rangeMm: [EarStart, Crown], ease: @none)
+  insert Below(root: Lower, into: Jaw, rangeMm: [0, 10], ease: @none)
+  color Pink(targets: [EarFront], linearRGB: (0.97, 0.53, 0.45))
+}
