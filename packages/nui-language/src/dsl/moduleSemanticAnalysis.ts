@@ -2186,25 +2186,29 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     geometry?: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }>;
   };
   const geometryMatchScopes = new Map<number, readonly GeometryMatchLocalBinding[]>();
-  const withGeometryMatchBinding = <T>(
-    statementIndex: number, name: string, bindingId: string, required: DslValueType | null | undefined,
-    run: () => T, matchSource?: ModuleGeometryReferenceSemantic
+  const withGeometryMatchBindings = <T>(
+    statementIndex: number, bindings: readonly GeometryMatchLocalBinding[], run: () => T
   ): T => {
+    if (!bindings.length) return run();
     const previous = geometryMatchScopes.get(statementIndex);
-    geometryMatchScopes.set(statementIndex, [...(previous ?? []), {
-      name, bindingId, type: scalarTypeOfDslValueType(required),
-      ...(isDslGeometryValueType(required) ? { geometry: {
-        kind:"geometryValueForBinder" as const, binderId:bindingId,name,
-        statementId:statementIdAt(stableStatementIdByIndex,statementIndex),statementIndex,
-        sourceElementType:required.kind, ...(matchSource ? {matchSource} : {})
-      } } : {})
-    }]);
+    geometryMatchScopes.set(statementIndex, [...(previous ?? []), ...bindings]);
     try { return run(); }
     finally {
       if (previous) geometryMatchScopes.set(statementIndex,previous);
       else geometryMatchScopes.delete(statementIndex);
     }
   };
+  const withGeometryMatchBinding = <T>(
+    statementIndex: number, name: string, bindingId: string, required: DslValueType | null | undefined,
+    run: () => T, matchSource?: ModuleGeometryReferenceSemantic
+  ): T => withGeometryMatchBindings(statementIndex, [{
+    name, bindingId, type: scalarTypeOfDslValueType(required),
+    ...(isDslGeometryValueType(required) ? { geometry: {
+      kind:"geometryValueForBinder" as const, binderId:bindingId,name,
+      statementId:statementIdAt(stableStatementIdByIndex,statementIndex),statementIndex,
+      sourceElementType:required.kind, ...(matchSource ? {matchSource} : {})
+    } } : {})
+  }], run);
   const geometryMatchBindingForPath = (statementIndex: number, name: string) => {
     const bindings = geometryMatchScopes.get(statementIndex);
     if (!bindings?.length) return undefined;
@@ -8088,7 +8092,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return expression ? { kind: "scalar", expression } : null;
     }
 
-    if (isDslGeometryValueType(requiredExpectedType)) {
+    // The Record expression owns these already-typed arm bindings.
+    // Geometry analysis uses the same scoped stack as direct geometry
+    // matches, so nested geometry arms can still shadow these locals.
+    if (isDslGeometryValueType(requiredExpectedType)) return withGeometryMatchBindings(statementIndex, localBindings, () => {
       const source = input.logicalTextByStatementIndex?.get(statementIndex);
       const parsed = source
         ? parseScalarExpression(source, valueSpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles })
@@ -8145,7 +8152,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               return reference.resolution === "resolved" ? { kind: "reference" as const, span: valueSpan, reference } : null;
             })();
       return { kind: "geometry", expression: geometryExpression };
-    }
+    });
 
     if (isDslRecordValueType(requiredExpectedType)) {
       if (rawValue.trim() === "none") return { kind: "record", expression: { kind: "none", span: valueSpan, valueType: expectedType } };
