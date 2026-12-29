@@ -12360,14 +12360,20 @@ it("#2215 S0 independent exported coordinate point stays unchanged across a line
   }finally{await rust.dispose();}
 });
 
-it.each(["renamed","explicitSameName","derived","namespace","example","generated","conditional"] as const)("#2215 S1 rejects actual imported %s public point beyond the direct root lane",async mode=>{
-  const entry=mode==="renamed"?"Public":"Marker";
-  const provider=["nui 1","export module M(){",
-    ...(mode==="derived"?["  point Base=coordinate(x:1,y:2)","  point Marker=offset(from:Base,dx:2,dy:2)"]:["  point Marker=coordinate(x:3,y:4)"]),
-    mode==="renamed"?"  export {Public:Marker}":mode==="explicitSameName"?"  export {Marker:Marker}":"  export {Marker}","}"].join("\n");
-  const ordinary=["instance I=lib::M()",`point Read=from(source:I.${entry})`,`line Segment=segment(start:I.${entry},end:(0,0))`];
-  const opener=mode==="namespace"?"namespace N {":mode==="example"?"example {":mode==="generated"?"for i in range(min:0,max:0,step:1) {":mode==="conditional"?"if (true) {":null;
-  const lines=["nui 1",'import "./provider.nui" as lib',...(opener?[opener,...ordinary.map(line=>"  "+line),"}"]:ordinary)];
+it.each(["renamed","explicitSameName","derived","namespace","example","generated","conditional","rootLocal","calcOnly","definition","alias","immutable","forwarded"] as const)("#2215 S1 rejects actual imported %s public point beyond the direct root lane",async mode=>{
+  const entry=mode==="renamed"?"Public":mode==="alias"?"Alias":"Marker";
+  const provider=["nui 1",...(mode==="forwarded"?["module Child(){","  point Marker=coordinate(x:3,y:4)","  export {Marker}","}"]:[]),"export module M(){",
+    ...(mode==="derived"?["  point Base=coordinate(x:1,y:2)","  point Marker=offset(from:Base,dx:2,dy:2)"]:
+      mode==="immutable"?["  const Marker:point=coordinate(x:3,y:4)"]:
+      mode==="forwarded"?["  instance C=Child()","  const Forward:point=C.Marker"]:
+      ["  point Marker=coordinate(x:3,y:4)",...(mode==="alias"?["  const Alias:point=Marker"]:[])]),
+    mode==="renamed"?"  export {Public:Marker}":mode==="explicitSameName"?"  export {Marker:Marker}":
+      mode==="alias"?"  export {Alias}":mode==="forwarded"?"  export {Marker:Forward}":"  export {Marker}","}"].join("\n");
+  const ordinary=[mode==="calcOnly"?"const instance I=lib::M()":mode==="rootLocal"?"instance I=Local()":"instance I=lib::M()",`point Read=from(source:I.${entry})`,`line Segment=segment(start:I.${entry},end:(0,0))`];
+  const opener=mode==="namespace"?"namespace N {":mode==="example"?"example {":mode==="generated"?"for i in range(min:0,max:0,step:1) {":mode==="conditional"?"if (true) {":mode==="definition"?"module Wrap(){":null;
+  const lines=["nui 1",'import "./provider.nui" as lib',
+    ...(mode==="rootLocal"?["module Local(){","  point Marker=coordinate(x:3,y:4)","  export {Marker}","}"]:[]),
+    ...(opener?[opener,...ordinary.map(line=>"  "+line),"}",...(mode==="definition"?["instance Outer=Wrap()"]:[])]:ordinary)];
   const source=lines.join("\n"),dep=documentIdFromHost("file:///proof/provider.nui"),root={kind:"root-current" as const,sourceRevision:38,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")};
   const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2215-exclusion"),normalizedSource:provider}})}});
   const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
@@ -12375,6 +12381,14 @@ it.each(["renamed","explicitSameName","derived","namespace","example","generated
   const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
   expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
   expect(isLastGoodDslDocument(doc)).toBe(true);
+  expect(doc.moduleRuntimeContext).toBe(context);
+  if(mode==="rootLocal"||mode==="calcOnly"){
+    const instanceIndex=doc.statements.findIndex(st=>st.name==="I"),sid=artifact.statementIdByStatementIndex.get(instanceIndex)!;
+    const instance=context.analysisFor(root.documentId)!.instancesByStatementId.get(sid)!;
+    expect(instance.calleeResolution).toBe("resolved");
+    if(mode==="rootLocal")expect(instance.callee?.definitionIdentity?.documentId).toBe(root.documentId);
+    else expect(doc.moduleMaterialization?.calculationOnlyInstanceIds?.has(materializedRuntimeElementId("moduleInstance",context.runtimePathForInstance([],instance)))).toBe(true);
+  }
   for(const [construct,query] of [["from",queryDslGraphMaterializedModulePointOperandEvaluationResult],["segment",queryDslGraphOrdinaryPointOperandEvaluationResult]] as const){
     const line=lines.findIndex(text=>text.includes(construct+"(")),character=lines[line]!.indexOf("."+entry)+1;
     expect(query(doc,{line,character})).toBeNull();
