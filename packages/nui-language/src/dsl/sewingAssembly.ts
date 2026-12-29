@@ -279,17 +279,31 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   for (const row of rows) {
     switch (row.source.operation) {
       case "tuck": {
+        const before = diagnostics.length;
         const edge = section(row, "edge"), tip = mark(row, "tip"), layTo = mark(row, "layTo");
         const stack = list(row, "stack").flatMap(raw => member(row, "stack", raw, "marks") ?? []);
-        if (!edge || !tip || !layTo || stack.length !== 3) break;
-        if (pairs.get(edge.piece)?.parts[0] !== edge.piece || edge.reverse)
-          error(row, "edge", "unfilled の前布の区間を指定してください。");
-        if (plan.tucks.some(t => t.edge.piece === edge.piece))
-          error(row, "edge", "前布のタックは1本までです。");
-        for (const [key, items] of [["stack", stack], ["tip", [tip]], ["layTo", [layTo]]] as const) {
-          if (items.some(m => m.piece !== edge.piece)) error(row, key, "合印は edge と同じ前布に指定してください。");
+        if (!edge) break;
+        if (tip && layTo && stack.length === 3) {
+          if (pairs.get(edge.piece)?.parts[0] !== edge.piece || edge.reverse)
+            error(row, "edge", "unfilled の前布の区間を指定してください。");
+          if (plan.tucks.some(t => t.edge.piece === edge.piece))
+            error(row, "edge", "前布のタックは1本までです。");
+          for (const [key, items] of [["stack", stack], ["tip", [tip]], ["layTo", [layTo]]] as const) {
+            if (items.some(m => m.piece !== edge.piece)) error(row, key, "合印は edge と同じ前布に指定してください。");
+          }
+          plan.tucks.push({ ...row, edge, stack, tip, layTo });
         }
-        plan.tucks.push({ ...row, edge, stack, tip, layTo });
+        // A known edge still depends on the fold when a mark fails to bind.
+        // Never measure its unfolded length as the finished seam length.
+        if (diagnostics.length > before) {
+          const key = sectionKey(edge);
+          for (const sew of plan.seams) {
+            for (const bank of ["a", "b"] as const) {
+              if (sew[bank].some(m => sectionKey(m) === key))
+                (sew.bindingErrors ??= {})[bank] ??= diagnostics[before].message;
+            }
+          }
+        }
         break;
       }
       case "insert": {

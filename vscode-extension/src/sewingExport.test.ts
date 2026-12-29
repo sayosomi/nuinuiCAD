@@ -773,3 +773,28 @@ it("isolates a missing match coordinate to its intervals without losing either o
     }
   });
 });
+
+it.each(["q", "t", "A"])("keeps the finished length unknown until tuck mark %s resolves", async (mark) => {
+  const text = await readFile("examples/sewing-tuck.nui", "utf8");
+  await run(text.replace("EarFront." + mark, "EarFront.Missing"), async ({ doc, invoke }) => {
+    const panel = await showLengths();
+    try {
+      const first = await ready(panel);
+      const upper = first.rows!.find(row => row.name === "Upper")!;
+      expect(upper.total).toMatchObject({ a: undefined, b: 8, difference: undefined });
+      expect(upper.intervals).toBeUndefined();
+      expect(upper.issue).toMatch(/Pinch.*Missing/);
+      const lower = first.rows!.find(row => row.name === "Lower")!;
+      expect(lower.total).toMatchObject({ a: 10, b: 10, difference: 0 });
+      expect(lower.issue).toBeUndefined();
+      await invoke();
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      edit(doc, text);
+      const fixed = (await ready(panel, first.generation)).rows!.find(row => row.name === "Upper")!;
+      expect(fixed.total).toMatchObject({ a: 8, b: 8, difference: 0 });
+      expect(fixed.issue).toBeUndefined();
+    } finally {
+      panel.dispose();
+    }
+  });
+});
