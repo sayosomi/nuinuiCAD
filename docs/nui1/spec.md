@@ -2707,14 +2707,23 @@ independently of declaration order.
 - Each `sew` accepts nonempty section lists `a` and `b` with one piece per
   list. An explicit `reverse(section)` records traversal direction.
   `match` pairs name marks on the corresponding pieces, in a then b order.
-  A `dart` with `left` and `right` consumes two adjacent sections of equal length within tolerance
+  A `dart` with `left` and `right` consumes two adjacent sections
   on one main-chamber piece or one single-layer insert. The closed dart
   joins the two outer ends of its legs for seam traversal. Every section
   belongs exactly once to a seam, a dart, a single-layer insert root or
   `free [...]`.
+  With omitted `ease` or `@none`, require equal leg lengths within
+  `toleranceMm` (default 0.001 mm plus the numerical allowance below).
+  `@stretchShorter` fits to the longer leg. `@leftIntoRight` and
+  `@rightIntoLeft` fit to the receiving leg and reject a designated
+  donor shorter by more than tolerance. Preserve natural arc lengths.
+  Match mouth to mouth and the common tip to itself. Release temporary
+  lengths after stitching while retaining the join. Sewing JSON 0.3
+  records `legs` in argument order and optional `ease` without the @
+  prefix, independent of reflection and rim traversal.
 - Alternatively, `dart Fold(diamond: Front.waist)` selects one internal
-  path on one main-chamber piece. `diamond` excludes both `left` and
-  `right`. Internal paths are optional per cut and side. Each occurrence
+  path on one main-chamber piece. `diamond` excludes `left`,
+  `right` and `ease`. Internal paths are optional per cut and side. Each occurrence
   can be selected at most once. They cannot serve as sections or marks
   and do not change exterior seam traversal, match stations or chamber
   connectivity. Repetition and side selection follow the section rules,
@@ -2722,8 +2731,16 @@ independently of declaration order.
 - An `insert` joins a single-layer section, a bag's root seam or a folded
   opening to a body seam. Use `reverse(section)`, `reverse(seam)` or
   `reverse([First, Second])` to reverse the attachment.
-  Its center mark belongs to the a side. An explicit `rangeMm`
+  For a body seam the center mark belongs to the a side. An explicit `rangeMm`
   excludes both `center` and `width`. An `attach` relates two point marks.
+- A main-chamber exterior dart with equal legs within tolerance can
+  also receive one straight root of a plain single-layer cut or the
+  root seam of a congruent prefilled pair. Use the dart name in `into`.
+  Measure from mouth to tip. A center mark on either leg locates the
+  middle of the interval by arc length. The width defaults to the root
+  length. Check all intervals together on the closed dart. Reversing
+  the root only exchanges its endpoints. JSON encodes this target as
+  `{"dart":"name"}` in place of a seam name, without an additional seam.
 - A single-layer insert belongs to no chamber. Its `sew` pairs disjoint
   section lists on that same piece, traversing its outline in opposite
   directions. Such a seam cannot serve as an insert root or target or
@@ -2731,7 +2748,7 @@ independently of declaration order.
   distinct identities.
 - A single-layer insert must retain at least one `free` section. Each
   root is one named outline section with its own `insert` into a main
-  chamber seam. Lines, circular arcs, cubic Béziers and connected sequences
+  chamber seam or the exterior dart described above. Lines, circular arcs, cubic Béziers and connected sequences
   of those primitives use their full path length for the default width
   and the `@none` comparison. Only a single straight line on a plain cut
   with one root can use a positive inset. Otherwise `insetMm` must be zero.

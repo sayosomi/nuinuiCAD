@@ -8,7 +8,8 @@ type Side = "L" | "R";
 type Row = { source: SewingSource; index: number; side?: Side; name: string };
 type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true; pairedInsert?: true };
 type Member = { piece: Piece; name: string; side?: Side; reverse: boolean };
-type Seam = Row & { a: Member[]; b: Member[]; matches: [Member, Member][]; bend?: string };
+type Seam = Row & { a: Member[]; b: Member[]; matches: [Member, Member][]; bend?: string; bindingErrors?: Partial<Record<"a" | "b" | "match", string>> };
+type Dart = Row & { left: Member; right: Member };
 type Fill = "afterSewing" | "beforeInsert" | "beforeAttach";
 type Fold = { fold: [Seam, Seam] };
 type Chamber = Row & { parts: Piece[]; pressurePa: string; fill: Fill; foldedRoot?: Fold };
@@ -21,8 +22,8 @@ export type SewingAssembly = {
   unfilled: (Row & { parts: Piece[] })[];
   tucks: (Row & { edge: Member; stack: Member[]; tip: Member; layTo: Member })[];
   diamonds: (Row & { diamond: Member })[];
-  darts: (Row & { left: Member; right: Member })[];
-  inserts: (Row & { root: Seam | Member | Fold; reverseRoot?: boolean; into: Seam; center?: Member })[];
+  darts: Dart[];
+  inserts: (Row & { root: Seam | Member | Fold; reverseRoot?: boolean; into: Seam | Dart; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
   colors: (Row & { targets: Piece[] })[];
@@ -56,6 +57,7 @@ function adjacentSections(piece: Piece, roots: Member[]) {
 export function analyzeSewingAssemblies(compiled: SewingDocument) {
   const diagnostics: DslDiagnostic[] = [];
   const assemblies: SewingAssembly[] = [];
+  const inspection: SewingAssembly[] = [];
   const groups = new Map<number, Row[]>();
   const repeated = new Set<number>();
   compiled.statements.forEach((source, index) => {
@@ -76,9 +78,10 @@ export function analyzeSewingAssemblies(compiled: SewingDocument) {
     const source = compiled.statements[index] as SewingSource;
     const before = diagnostics.length;
     const plan = analyzeAssembly(compiled, { source, index, name: source.name }, rows, repeated, diagnostics);
+    if (plan) inspection.push(plan);
     if (plan && diagnostics.length === before) assemblies.push(plan);
   }
-  return { assemblies, diagnostics };
+  return { assemblies, diagnostics, inspection };
 }
 
 function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], repeated: Set<number>, diagnostics: DslDiagnostic[]): SewingAssembly | undefined {
@@ -110,7 +113,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   }
   // Resolve a reference at its authored use site. A header's front is a
   // forward reference into its own body, including when the first row repeats.
-  function selected(row: Row, key: string, raw: string, op: "piece" | "sew", many = false, member = false) {
+  function selected(row: Row, key: string, raw: string, op: "piece" | "sew" | "host", many = false, member = false) {
     const ref = sewingReference(raw);
     const name = ref?.path.segments[0];
     const lookup = namespace && name && ref?.path.segments.length === 1 && !ref.path.absolute
@@ -118,9 +121,11 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     const target = lookup?.kind === "resolved" ? lookup.declaration : undefined;
     const parts = ref?.members ?? [];
     const side = parts.length > (member ? 1 : 0) && isSide(parts[0]) ? parts[0] : undefined;
-    if (!name || target?.statement.kind !== "sewing" || target.statement.operation !== op ||
+    if (!name || target?.statement.kind !== "sewing" || (op === "host"
+          ? target.statement.operation !== "sew" && (target.statement.operation !== "dart" || arg(target.statement, "diamond") !== undefined)
+          : target.statement.operation !== op) ||
         parts.length !== Number(member) + Number(!!side)) {
-      error(row, key, `「${raw}」に対応する ${op} がありません。`);
+      error(row, key, `「${raw}」に対応する ${op === "host" ? "sew または外周ダーツ" : op} がありません。`);
       return [];
     }
     if (!repeated.has(target.statementIndex)) {
@@ -146,8 +151,14 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   const member = (row: Row, key: string, raw: string, group: SewingSource["members"][number]["group"]): Member | undefined => {
     const reversed = group === "outline" && /^reverse\s*\((.*)\)$/s.exec(raw);
     const item = selected(row, key, reversed ? reversed[1].trim() : raw, "piece", false, true)[0];
-    const piece = item && pieces.get(item.name);
-    if (!piece) return;
+    if (!item) return;
+    const piece = pieces.get(item.name);
+    if (!piece) {
+      // A declaration may exist without a resolved panel or fabric.
+      // Keep the failure on this operand so its bank cannot become a subtotal.
+      error(row, key, `「${raw}」の布「${item.name}」の型紙または生地を解決できません。`);
+      return;
+    }
     const panel = piece.panel.declaration;
     const name = item.field;
     if (!name || !panel.members.some(entry => entry.group === group && entry.name === name)) {
@@ -174,11 +185,17 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   const sections = (row: Row, key: string) => list(row, key).flatMap(raw => member(row, key, raw, "outline") ?? []);
   for (const row of rows) {
     if (row.source.operation !== "sew") continue;
-    const a = sections(row, "a"), b = sections(row, "b");
-    for (const [key, path] of [["a", a], ["b", b]] as const) {
+    const errors: Seam["bindingErrors"] = {};
+    const bank = (key: "a" | "b") => {
+      const offset = diagnostics.length;
+      const path = sections(row, key);
       if (path.some(s => s.piece !== path[0].piece)) error(row, key, "片側の区間は同じ 1 枚の布に指定してください。");
-    }
+      if (diagnostics.length > offset) errors[key] = diagnostics[offset].message;
+      return path;
+    };
+    const a = bank("a"), b = bank("b");
     const matches: [Member, Member][] = [];
+    const before = diagnostics.length;
     for (const pair of list(row, "match")) {
       const fields = pair.startsWith("(") && matchingDslDelimiter(pair, 0) === pair.length - 1
         ? operands(pair) : [];
@@ -193,7 +210,9 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         error(row, "match", "a 側と b 側の布に対応する合印を指定してください。");
       } else matches.push([left, right]);
     }
-    seams.set(row.name, { ...row, a, b, matches, bend: arg(row.source, "bend") });
+    if (diagnostics.length > before) errors.match = diagnostics[before].message;
+    seams.set(row.name, { ...row, a, b, matches, bend: arg(row.source, "bend"),
+      ...(Object.keys(errors).length ? { bindingErrors: errors } : {}) });
   }
   if (!front) return;
   const plan: SewingAssembly = { source: header.source, front, pieces: [...pieces.values()], seams: [...seams.values()],
@@ -209,6 +228,24 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     const pair = { ...row, parts };
     for (const p of parts) pairs.set(p, pair);
     plan.unfilled.push(pair);
+  }
+  // Bind each dart once, even when inserts precede their host.
+  const darts = new Map<string, Dart>();
+  for (const row of rows) {
+    if (row.source.operation !== "dart") continue;
+    const raw = arg(row.source, "diamond");
+    if (raw !== undefined) {
+      const diamond = member(row, "diamond", raw, "internal");
+      if (diamond) plan.diamonds.push({ ...row, diamond });
+      continue;
+    }
+    const left = section(row, "left"), right = section(row, "right");
+    if (left && right) {
+      if (left.piece !== right.piece) error(row, "right", "ダーツの両脚は同じ布に指定してください。");
+      const dart = { ...row, left, right };
+      darts.set(row.name, dart);
+      plan.darts.push(dart);
+    }
   }
   const roles = new Map<Piece, { owner: Row; fill: Fill }>();
   const mounts = new Set<Piece>();
@@ -242,37 +279,40 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   for (const row of rows) {
     switch (row.source.operation) {
       case "tuck": {
+        const before = diagnostics.length;
         const edge = section(row, "edge"), tip = mark(row, "tip"), layTo = mark(row, "layTo");
         const stack = list(row, "stack").flatMap(raw => member(row, "stack", raw, "marks") ?? []);
-        if (!edge || !tip || !layTo || stack.length !== 3) break;
-        if (pairs.get(edge.piece)?.parts[0] !== edge.piece || edge.reverse)
-          error(row, "edge", "unfilled の前布の区間を指定してください。");
-        if (plan.tucks.some(t => t.edge.piece === edge.piece))
-          error(row, "edge", "前布のタックは1本までです。");
-        for (const [key, items] of [["stack", stack], ["tip", [tip]], ["layTo", [layTo]]] as const) {
-          if (items.some(m => m.piece !== edge.piece)) error(row, key, "合印は edge と同じ前布に指定してください。");
+        if (!edge) break;
+        if (tip && layTo && stack.length === 3) {
+          if (pairs.get(edge.piece)?.parts[0] !== edge.piece || edge.reverse)
+            error(row, "edge", "unfilled の前布の区間を指定してください。");
+          if (plan.tucks.some(t => t.edge.piece === edge.piece))
+            error(row, "edge", "前布のタックは1本までです。");
+          for (const [key, items] of [["stack", stack], ["tip", [tip]], ["layTo", [layTo]]] as const) {
+            if (items.some(m => m.piece !== edge.piece)) error(row, key, "合印は edge と同じ前布に指定してください。");
+          }
+          plan.tucks.push({ ...row, edge, stack, tip, layTo });
         }
-        plan.tucks.push({ ...row, edge, stack, tip, layTo });
-        break;
-      }
-      case "dart": {
-        const raw = arg(row.source, "diamond");
-        if (raw !== undefined) {
-          const diamond = member(row, "diamond", raw, "internal");
-          if (diamond) plan.diamonds.push({ ...row, diamond });
-          break;
-        }
-        const left = section(row, "left"), right = section(row, "right");
-        if (left && right) {
-          if (left.piece !== right.piece) error(row, "right", "ダーツの両脚は同じ布に指定してください。");
-          plan.darts.push({ ...row, left, right });
+        // A known edge still depends on the fold when a mark fails to bind.
+        // Never measure its unfolded length as the finished seam length.
+        if (diagnostics.length > before) {
+          const key = sectionKey(edge);
+          for (const sew of plan.seams) {
+            for (const bank of ["a", "b"] as const) {
+              if (sew[bank].some(m => sectionKey(m) === key))
+                (sew.bindingErrors ??= {})[bank] ??= diagnostics[before].message;
+            }
+          }
         }
         break;
       }
       case "insert": {
-        const into = seam(row, "into");
+        const name = selected(row, "into", arg(row.source, "into") ?? "", "host")[0]?.name;
+        const into = seams.get(name) ?? darts.get(name);
+        const host = into && ("left" in into ? into.left.piece : into.a[0]?.piece);
         const center = arg(row.source, "center") ? mark(row, "center") : undefined;
-        if (center && into && center.piece !== into.a[0]?.piece) error(row, "center", "取付先の a 側にある合印を指定してください。");
+        if (center && into && center.piece !== host)
+          error(row, "center", "left" in into ? "取付先のダーツの合印を指定してください。" : "取付先の a 側にある合印を指定してください。");
         const raw = arg(row.source, "root") ?? "";
         const reversed = /^reverse\s*\((.*)\)$/s.exec(raw);
         const target = reversed ? reversed[1].trim() : raw;
@@ -291,7 +331,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
             folds.set(row, root);
             for (const s of root.fold) role(row, s.a[0].piece, "beforeInsert");
           } else for (const path of [root.a, root.b]) if (path.length && !pairs.has(path[0].piece)) role(row, path[0].piece, "beforeInsert");
-          if (into.a.length) mounts.add(into.a[0].piece);
+          if (host && "a" in into) mounts.add(host);
           plan.inserts.push({ ...row, root, into, center, ...(reversed ? { reverseRoot: true } : {}) });
         }
         break;
@@ -371,6 +411,10 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         if (!used.has(id)) error(piece, "panel", `区間「${id}」に縫い目または自由端が必要です。`, "unassigned-sewing-section");
       }
     }
+  }
+  for (const row of plan.inserts) {
+    if ("left" in row.into && owners.get(row.into.left.piece)?.fill !== "afterSewing")
+      error(row, "into", "取付先には主室の外周ダーツを指定してください。");
   }
   for (const piece of mounts) {
     if (owners.get(piece)?.fill !== "afterSewing") error(piece, "panel", "取付先には主室の布が必要です。");

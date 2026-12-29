@@ -6582,7 +6582,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Selection": "clearCanvasSelection selectParentGroup selectInstance",
     "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber copySourceGeometryReference",
     "Open/find": "openCanvas findUnusedItems",
-    "Output": "exportSewingJson openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
+    "Output": "exportSewingJson showSeamLengths openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
     "Canvas history/view/create": "zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasFills toggleCanvasDraggableTargets toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
     "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasFills webview.hideCanvasFills webview.showCanvasDraggableTargets webview.hideCanvasDraggableTargets webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
@@ -6592,8 +6592,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(68);
-  expect(new Set(manifestIds).size).toBe(68);
+  expect(manifestIds).toHaveLength(69);
+  expect(new Set(manifestIds).size).toBe(69);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));

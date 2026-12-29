@@ -650,6 +650,15 @@ Module instances. The Source command in
 the current saved root and dependency graph before the save dialog and
 before publishing a file. The single-file development CLI uses the same
 planner. Both paths use the production Rust evaluator.
+The read-only Source panel in `sewingLengthPanel.ts` uses the current
+root revision and saved dependency publication. Closing it releases its
+listeners and pending timer. Results and declaration navigation belong
+to a single document, assembly and update generation. With an incomplete
+sewing binding only the current drawing projection and inspection rows are
+available. The export planner still requires a complete assembly.
+`src/output/sewingMeasurements.ts` owns direction, finished length, marks,
+tolerance and easing for both inspection and export. Inspection can retain
+known totals and per-row diagnostics without guessing invalid intervals.
 `src/output/sewingJson.ts` joins results by declaration and instance
 identity, builds oriented outlines, resolves rim and internal darts, seams
 and chambers, checks directional ease between explicit matches and

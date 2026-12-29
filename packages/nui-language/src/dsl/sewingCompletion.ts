@@ -20,6 +20,7 @@ import { parseDslReferenceToken } from "./dslReferenceTokens";
 const choices = new Map<string, string[]>([
   ["fill", ["afterSewing", "beforeInsert", "beforeAttach"]],
   ["sew.ease", ["none", "stretchShorter", "aIntoB", "bIntoA"]],
+  ["dart.ease", ["none", "stretchShorter", "leftIntoRight", "rightIntoLeft"]],
   ["insert.ease", ["none", "stretchShorter"]],
   ["facing", ["front", "back"]],
   ["join", ["surfacePoint"]],
@@ -131,7 +132,7 @@ export function sewingCompletion(
       if (
         used.has(name) ||
         (operation === "dart" &&
-          (name === "diamond" ? used.has("left") || used.has("right") : (name === "left" || name === "right") && used.has("diamond"))) ||
+          (name === "diamond" ? used.has("left") || used.has("right") || used.has("ease") : ["left", "right", "ease"].includes(name) && used.has("diamond"))) ||
         (operation === "insert" &&
           (name === "rangeMm"
             ? used.has("center") || used.has("width")
@@ -206,7 +207,7 @@ export function sewingCompletion(
       return result();
     }
     const row = declaration.statement;
-    if (row.kind !== "sewing" || !acceptsAssemblyTarget(role, row.operation)) return result();
+    if (row.kind !== "sewing" || !acceptsAssemblyTarget(role, row)) return result();
     const panel = panelForPiece(doc, declaration);
     saved = !!panel?.documentId && panel.documentId !== doc.documentId;
     const pair = repeated(declaration.statementIndex);
@@ -275,8 +276,8 @@ export function sewingCompletion(
   }
   for (const d of ns.allDeclarations) {
     const row = d.statement;
-    if (role === "piece" || isPanelGroup(role) || role === "root" || role === "sew") {
-      if (chain || row.kind !== "sewing" || !acceptsAssemblyTarget(role, row.operation)) continue;
+    if (role === "piece" || isPanelGroup(role) || role === "root" || role === "sew" || role === "host") {
+      if (chain || row.kind !== "sewing" || !acceptsAssemblyTarget(role, row)) continue;
       const resolved = resolveSourceLexicalDeclaration(ns, lookup, d.name);
       if (resolved.kind !== "resolved" || resolved.declaration.statementId !== d.statementId) continue;
       add(d.name, row.operation);

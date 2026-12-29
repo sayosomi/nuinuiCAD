@@ -200,7 +200,7 @@ function requiredCut(
     if (!seam) return;
     owner = seam;
     seamSide = into?.members[0];
-    key = "a";
+    key = seam.operation === "dart" ? "left" : "a";
   } else if (source.operation !== "sew" || (key !== "a" && key !== "b")) return;
   for (const item of cells(owner, key)) {
     if (owner === source && item.start === slot.start) continue;
@@ -229,7 +229,7 @@ export function sewingPickOptions(
   const keys = panelDrawingKeys(compiled, ns);
   const panelOutline = (panel?: SewingBinding) =>
     panel?.declaration.members.flatMap((m) => (m.group === "outline" ? keys(panel, m.value) : []));
-  if (["outline", "internal", "marks", "root", "piece", "sew"].includes(role)) {
+  if (["outline", "internal", "marks", "root", "piece", "sew", "host"].includes(role)) {
     const repeated = (i: number) => {
       const owner = doc.statements[i].enclosing?.statementIndex;
       const parent = owner === undefined ? undefined : doc.statements[owner];
@@ -239,12 +239,12 @@ export function sewingPickOptions(
     const required = requiredCut(source, slot, (name) => {
       const found = resolveSourceLexicalDeclaration(ns, lookup, name);
       const row = found.kind === "resolved" ? found.declaration.statement : undefined;
-      return row?.kind === "sewing" && row.operation === "sew" ? row : undefined;
+      return row?.kind === "sewing" && acceptsAssemblyTarget("host", row) ? row : undefined;
     });
     const result: SewingPickOption[] = [];
     for (const d of ns.allDeclarations) {
       const row = d.statement;
-      if (row.kind !== "sewing" || !acceptsAssemblyTarget(role, row.operation)) continue;
+      if (row.kind !== "sewing" || !acceptsAssemblyTarget(role, row)) continue;
       const resolved = resolveSourceLexicalDeclaration(ns, lookup, d.name);
       if (resolved.kind !== "resolved" || resolved.declaration.statementId !== d.statementId) continue;
       if (required && required.piece !== d.name) continue;

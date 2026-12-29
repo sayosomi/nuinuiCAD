@@ -126,6 +126,7 @@ assembly Sample`).replace("  chamber Body", `  piece Top(panel:Arm)
   });
 
   it.each([
+    ["dart Fold(left:A.rim,right:A.base,ease:|)", ["@none", "@stretchShorter", "@leftIntoRight", "@rightIntoLeft"]],
     ["sew Side(a:[A.rim],b:[B.rim],ease:|)", ["@none", "@stretchShorter", "@aIntoB", "@bIntoA"]],
     ["sew Side(a:[A.rim],b:[B.rim],ease:@a|)", ["@aIntoB"]],
     ["insert Tab(root:A.rim,into:Join,rangeMm:[0,5],ease:@|)", ["@none", "@stretchShorter"]]
@@ -314,7 +315,7 @@ it("resolves and renames a diamond through a published panel without exposing it
   expect(labels("A.waist", "A.")).toEqual(["waist"]);
   expect(labels("A.rim", "A.")).toEqual(["rim"]);
   expect(labels("A.waist", "A.waist, ")).toEqual(["toleranceMm", "bend"]);
-  expect(labels("diamond:A.waist", "left:A.rim, ")).toEqual(["right", "toleranceMm", "bend"]);
+  expect(labels("diamond:A.waist", "left:A.rim, ")).toEqual(["right", "toleranceMm", "bend", "ease"]);
 });
 
 it("binds marks in a tuck stack and follows both unfilled pieces on rename", () => {
