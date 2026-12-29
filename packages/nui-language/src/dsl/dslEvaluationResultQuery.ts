@@ -6,6 +6,8 @@ import { scalarPublicSlotBackingMatches } from "./moduleDirectParameterExport";
 import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthority";
 import { runtimeElementPublicationContract, type RuntimeDrawablePublicationKind } from "../model/runtimeElementPublication";
 import type { DslStatement } from "./dslTypes";
+import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
+import type { GeometryValueProgramTarget } from "./moduleGeometryValueProgram";
 import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphPublicLengthRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
 import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
@@ -2515,9 +2517,9 @@ export type DslImmutablePointEvaluationResultTarget = Omit<DslPointEvaluationRes
   occurrence: GeometryValueOccurrence;
 };
 
-const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
+const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
   expectedScope?: string, spendWork?: (units: number) => boolean,
-  graphAuthority?:NonNullable<ReturnType<typeof graphRootSourceAuthority>>): GeometryValueOccurrence | null => {
+  graphAuthority?:NonNullable<ReturnType<typeof graphRootSourceAuthority>>) => {
   const statement = compiled.statements[index];
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
@@ -2542,11 +2544,9 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
   if (!value || analysis?.geometryValuesByStatementIndex.get(index) !== value || value.statementId !== statementId ||
       value.statementIndex !== index || value.name !== statement.name || value.declaredValueType?.kind !== kind ||
       value.declaredInterfaceType !== kind || value.ownerModuleDefinitionStatementId !== null ||
-      value.ownerModuleDefinitionStatementIndex !== null || value.exported || isInlineGeometryOperand(value) ||
-      !value.construction || value.initializer || (value.valueExpression && value.valueExpression.kind !== "construction")) return null;
+      value.ownerModuleDefinitionStatementIndex !== null || value.exported || isInlineGeometryOperand(value)) return null;
   const initializer = statement.payloadSpans.initializer;
-  if (!initializer || !sameSpan(value.construction.span, initializer) ||
-      (value.valueExpression && !sameSpan(value.valueExpression.span, initializer))) return null;
+  if (!initializer) return null;
 
   if(graphAuthority){
     const {runtime,root,artifact,map}=graphAuthority;
@@ -2562,17 +2562,17 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
       analysis!==runtime.analysisFor(root.documentId)||compiled.moduleSemanticAnalysis!==analysis||compiled.sourceSemanticAnalysis||
       materialization?.rootDocumentId!==root.documentId||mapping.elementIdByStatementIndex.has(index)||
       materialization.elementIdBySourceStatementIndex.has(index)||value.identity?.documentId!==root.documentId||
-      value.identity.localIdentity!==statementId||value.backingTarget!==null||
-      (value.construction.kind!=="coordinate"&&value.construction.kind!=="between"))return null;
+      value.identity.localIdentity!==statementId)return null;
     const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-    if(!logical||!spendWork(statement.initializer.length+logical.segments.length+1)||
-      logical.logicalText.slice(initializer.start,initializer.end)!==statement.initializer)return null;
-    const direct=parsePureGeometryConstructionInvocation(statement.initializer,"point",initializer.start);
-    if(!direct||direct.spec.construction!==value.construction.kind||direct.parsed.diagnostics.length||
-      direct.parsed.invocation?.callSpan.end!==initializer.end-1||
-      (value.valueExpression?.kind==="construction"&&
-        (value.valueExpression.construction.kind!==value.construction.kind||!sameSpan(value.valueExpression.construction.span,initializer)||
-          (value.valueExpression.valueType&&value.valueExpression.valueType.kind!=="point"))))return null;
+    if(!logical||!spendWork(statement.initializer.length+statement.name.length+logical.segments.length+1)||
+      logical.range.sourceRevision!==root.sourceRevision||
+      logical.logicalText.slice(initializer.start,initializer.end)!==statement.initializer||
+      logical.logicalText.slice(nameSpan.start,nameSpan.end)!==statement.name)return null;
+    const namePhysical=statement.namePhysicalSpan,projected=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,nameSpan);
+    if(namePhysical?.sourceRevision!==root.sourceRevision||projected?.sourceRevision!==root.sourceRevision||
+      namePhysical.segments.length!==1||projected.segments.length!==1||
+      namePhysical.segments[0]!.from!==projected.segments[0]!.from||namePhysical.segments[0]!.to!==projected.segments[0]!.to||
+      compiled.spans.sourceMap.source.slice(projected.segments[0]!.from,projected.segments[0]!.to)!==statement.name)return null;
   }
 
   const occurrence = { sourceStatementId: statementId, instancePath: [] };
@@ -2581,7 +2581,126 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
   const position = compiled.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(
     geometryValueOccurrenceKey(occurrence));
   if (position === undefined || !Number.isSafeInteger(position) || position < 0) return null;
+  return {statement,value,initializer,occurrence,scopeId,authored};
+};
+
+const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
+  expectedScope?: string, spendWork?: (units: number) => boolean,
+  graphAuthority?:NonNullable<ReturnType<typeof graphRootSourceAuthority>>): GeometryValueOccurrence | null => {
+  const identity=proveImmutableDeclarationIdentity(compiled,index,kind,expectedScope,spendWork,graphAuthority);
+  if(!identity)return null;
+  const {statement,value,initializer,occurrence}=identity;
+  if(!value.construction||value.initializer||(value.valueExpression&&value.valueExpression.kind!=="construction")||
+     !sameSpan(value.construction.span,initializer)||(value.valueExpression&&!sameSpan(value.valueExpression.span,initializer)))return null;
+  if(graphAuthority){
+    if(value.backingTarget!==null||(value.construction.kind!=="coordinate"&&value.construction.kind!=="between"))return null;
+    const direct=parsePureGeometryConstructionInvocation(statement.initializer,"point",initializer.start);
+    if(!direct||direct.spec.construction!==value.construction.kind||direct.parsed.diagnostics.length||
+      direct.parsed.invocation?.callSpan.end!==initializer.end-1||
+      (value.valueExpression?.kind==="construction"&&
+        (value.valueExpression.construction.kind!==value.construction.kind||!sameSpan(value.valueExpression.construction.span,initializer)||
+          (value.valueExpression.valueType&&value.valueExpression.valueType.kind!=="point"))))return null;
+  }
   return occurrence;
+};
+
+/** For graph-only alias declarations, identity is rooted in actual lexical
+ * links, not names or equal result values. The runtime may collapse multiple
+ * aliases to one terminal; each selected alias still has its own publication. */
+const proveGraphImmutablePointAlias=(compiled:CompiledDslDocument,index:number,scope:string,
+  spendWork:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):GeometryValueOccurrence|null=>{
+  const namespace=compiled.sourceLexicalNamespace,graph=compiled.typedDependencyGraph;
+  if(!namespace||!graph)return null;
+  const root=authority.root.documentId;
+  const sameDependency=(left:ModuleGeometrySourceTarget|null|undefined,right:ModuleGeometrySourceTarget|null|undefined,
+      requireIdentity=true)=>{
+    // Nested backing receipts are compiler-local IDs; the actual authored
+    // link at every hop must independently carry a qualified root identity.
+    const seen=new Set<string>();
+    let a=left,b=right,qualified=requireIdentity;
+    while(spendWork(1)){
+      if(!a||!b)return a===b;
+      if((a.kind!=="sourceGeometry"&&a.kind!=="geometryValue")||(b.kind!=="sourceGeometry"&&b.kind!=="geometryValue")||
+        a.statementId!==b.statementId||a.statementIndex!==b.statementIndex)return false;
+      const ai=a.identity,bi=b.identity;
+      if((qualified&&(!ai||!bi))||(ai&&(ai.documentId!==root||ai.localIdentity!==a.statementId))||
+        (bi&&(bi.documentId!==root||bi.localIdentity!==b.statementId))||seen.has(a.statementId))return false;
+      seen.add(a.statementId);
+      if(a.kind==="sourceGeometry"&&b.kind==="sourceGeometry")return a.category===b.category&&a.geometryKind===b.geometryKind&&
+        a.interfaceType===b.interfaceType&&a.pointKey===b.pointKey&&a.stagePath?.length===1&&b.stagePath?.length===1&&
+        a.stagePath[0]===b.stagePath[0];
+      if(a.kind!=="geometryValue"||b.kind!=="geometryValue"||a.declaredInterfaceType!==b.declaredInterfaceType||
+        a.ownerModuleDefinitionStatementId!==b.ownerModuleDefinitionStatementId||a.ownerModuleDefinitionStatementIndex!==b.ownerModuleDefinitionStatementIndex||
+        a.directRequiredRecordPathAlias!==b.directRequiredRecordPathAlias||a.pointKey!==b.pointKey||a.stagePath?.length||b.stagePath?.length)return false;
+      a=a.backingTarget;b=b.backingTarget;qualified=false;
+    }
+    return false;
+  };
+  const selected=proveImmutableDeclarationIdentity(compiled,index,"point",scope,spendWork,authority);
+  if(!selected?.value.initializer||selected.value.construction||selected.value.valueExpression)return null;
+  const visited=new Set<string>();
+  const receipts:Array<{edge:TypedDependencyEdge;target:GeometryValueProgramTarget}>=[];
+  let current=selected;
+  while(spendWork(1)){
+    const {statement,value,initializer,occurrence}=current;
+    if(visited.has(occurrence.sourceStatementId))return null;
+    visited.add(occurrence.sourceStatementId);
+    const ref=value.initializer,target=ref?.target;
+    if(!ref||!target||value.construction||value.valueExpression||!sameDependency(value.backingTarget,target)||
+      ref.role!=="pointReference"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.coordinate!==null||
+      !ref.nameSpan||!sameSpan(ref.nameSpan,initializer)||!sameSpan(ref.span,initializer)||ref.source!==statement.initializer||
+      !spendWork(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||
+      (target.kind!=="sourceGeometry"&&target.kind!=="geometryValue")||target.identity?.documentId!==root||
+      target.identity.localIdentity!==target.statementId)return null;
+    const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    if(!logical||!spendWork(logical.segments.length))return null;
+    const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,ref.span);
+    if(physical?.sourceRevision!==authority.root.sourceRevision||physical.segments.length!==1||
+      compiled.spans.sourceMap.source.slice(physical.segments[0]!.from,physical.segments[0]!.to)!==ref.source)return null;
+    const lookup=resolveSourceLexicalDeclaration(namespace,value.statementIndex,ref.source,spendWork);
+    if(lookup.kind!=="resolved"||lookup.declaration.scopeId!==scope||lookup.declaration.statementId!==target.statementId||
+      lookup.declaration.statementIndex!==target.statementIndex||lookup.declaration.statement!==compiled.statements[target.statementIndex]||
+      lookup.declaration.name!==ref.source)return null;
+    const key=geometryValueOccurrenceKey(occurrence),edges=graph.directByEndpointId.get("geometry-value:"+key);
+    if(!edges||!spendWork(edges.length))return null;
+    const valueEdges=edges.filter(edge=>edge.kind==="geometry");
+    if(valueEdges.length!==1)return null;
+    const edge=valueEdges[0]!,endpoint=edge.from;
+    if(edge.reason||edge.activation||edge.requiredness!=="required"||edge.moduleCompletion||
+      endpoint.kind!=="geometry-value"||endpoint.id!==key||endpoint.name!==occurrence.sourceStatementId||
+      endpoint.statementIndex!==value.statementIndex||endpoint.rootConstruction?.kind!=="reference"||
+      endpoint.sourceExecutionPosition===undefined||!ordinaryOrder(endpoint.sourceExecutionPosition))return null;
+    receipts.push({edge,target:endpoint.rootConstruction.target});
+    if(target.kind==="sourceGeometry"){
+      const terminal=proveOrdinaryDrawableOwnerInContext(compiled,target.statementIndex,"point",authority.root.sourceRevision,"coordinate",spendWork,authority);
+      if(!terminal||terminal.scope!==scope||terminal.statementId!==target.statementId||terminal.statement.name!==ref.source||
+        target.category!=="point"||target.geometryKind!=="point"||(target.interfaceType!==undefined&&target.interfaceType!=="point")||target.pointKey!==undefined||ref.valueType!==undefined||
+        target.stagePath?.length!==1||target.stagePath[0]!=="final"||lookup.declaration.kind!=="geometry")return null;
+      const stageKey=transformationStageKey(terminal.elementId,undefined,["final"]);
+      if(!spendWork(receipts.length))return null;
+      return receipts.every(({edge,target:lowered})=>
+        (lowered.kind===undefined||lowered.kind==="drawable")&&lowered.geometryType==="point"&&lowered.pointKey===undefined&&
+        lowered.statementId===terminal.statementId&&lowered.stagePath?.length===1&&lowered.stagePath[0]==="final"&&
+        edge.to.kind==="geometry-stage"&&edge.to.id===stageKey&&edge.to.ownerId===terminal.elementId&&
+        edge.to.statementIndex===target.statementIndex&&edge.to.stagePath?.length===1&&edge.to.stagePath[0]==="final"&&edge.to.occurrenceIndex===undefined)
+        ?selected.occurrence:null;
+    }
+    if(ref.valueType?.kind!=="point"||target.declaredInterfaceType!=="point"||target.ownerModuleDefinitionStatementId!==null||
+      target.ownerModuleDefinitionStatementIndex!==null||target.directRequiredRecordPathAlias||target.pointKey!==undefined||
+      target.stagePath?.length||lookup.declaration.kind!=="typedDeclaration")return null;
+    const next=proveImmutableDeclarationIdentity(compiled,target.statementIndex,"point",scope,spendWork,authority);
+    if(!next||next.occurrence.sourceStatementId!==target.statementId||!sameDependency(target.backingTarget,next.value.backingTarget,false))return null;
+    if(next.value.initializer){current=next;continue;}
+    if(next.value.construction?.kind!=="coordinate"||
+      !proveImmutableOccurrence(compiled,target.statementIndex,"point",scope,spendWork,authority))return null;
+    const terminalKey=geometryValueOccurrenceKey(next.occurrence);
+    if(!spendWork(receipts.length))return null;
+    return receipts.every(({edge,target:lowered})=>lowered.kind==="geometryValue"&&lowered.geometryType==="point"&&lowered.pointKey===undefined&&
+      !lowered.stagePath?.length&&lowered.statementId===target.statementId&&!!lowered.occurrence&&Array.isArray(lowered.occurrence.instancePath)&&ordinaryValueOccurrence(lowered.occurrence)&&
+      geometryValueOccurrenceKey(lowered.occurrence)===terminalKey&&edge.to.kind==="geometry-value"&&edge.to.id===terminalKey&&
+      edge.to.name===target.statementId&&edge.to.statementIndex===target.statementIndex)?selected.occurrence:null;
+  }
+  return null;
 };
 
 /** Only call with the exact current standalone Source compile established by
@@ -2622,7 +2741,8 @@ const queryDslImmutablePointEvaluationResultInContext = (
       physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
   const scope=authority?namespace.scopeIndex.scopeOfStatement.get(index):undefined;
   if(authority&&!scope)return null;
-  const occurrence = proveImmutableOccurrence(compiled,index,"point",scope,authority?spend:undefined,authority??undefined);
+  const occurrence = proveImmutableOccurrence(compiled,index,"point",scope,authority?spend:undefined,authority??undefined)??
+    (authority&&scope?proveGraphImmutablePointAlias(compiled,index,scope,spend,authority):null);
   if (!occurrence) return null;
   return { occurrence, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };
 };

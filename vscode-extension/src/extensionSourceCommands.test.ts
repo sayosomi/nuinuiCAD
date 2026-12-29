@@ -10825,15 +10825,16 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1 registered graph immutable coordinate/between names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2 registered graph immutable coordinate/between and alias names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
   const source=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
     "const Saved:point=coordinate(x:3,y:4)","const Twin:point=coordinate(x:3,y:4)",
     "point A=coordinate(x:0,y:0)","point B=coordinate(x:100,y:40)","const Mid:point=between(start:A,end:B,ratio:0.25)",
-    "namespace N {","  const Saved:point=coordinate(x:8,y:9)","}",
-    "const Alias:point=Saved","const Failed:point=coordinate(x:1/0,y:4)"].join("\n");
+    "namespace N {","  const Saved:point=coordinate(x:8,y:9)","  const NestedAlias:point=Saved","}",
+    "const Alias:point=Saved","const Deep:point=Alias","const DrawAlias:point=A","const Failed:point=coordinate(x:1/0,y:4)","const FailedAlias:point=Failed",
+    ...(ordered?["point Consumer=from(source:Deep)"]:[])].join("\n");
   const document=documentFor(path,`file://${path}`,source);document.languageId="nui";
   const editor=editorFor(document),binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
@@ -10864,9 +10865,10 @@ it.each([false,true])("#2213 S1 registered graph immutable coordinate/between na
     const show=async(offset:number)=>{const position=document.positionAt(offset);editor.selection={active:position,anchor:position,start:position,end:position};await run();return pickers.at(-1)!;};
     const close=async(offset:number)=>expect((await show(offset)).items.map(row=>row.label)).toEqual(["Close"]);
     const first=source.indexOf("const Saved:")+6,mid=source.indexOf("const Mid:")+6,nested=source.lastIndexOf("const Saved:")+6;
-    await close(source.indexOf("const Alias:")+6);
+    const alias=source.indexOf("const Alias:")+6,deep=source.indexOf("const Deep:")+6,drawAlias=source.indexOf("const DrawAlias:")+6,nestedAlias=source.indexOf("const NestedAlias:")+6;
+    await close(source.indexOf("=Saved",alias)+1);
     await close(source.indexOf("coordinate(x:3"));await close(first-1);expect(requests).not.toHaveBeenCalled();
-    for(const [offset,x,y] of [[first,3,4],[mid,25,10],[nested,8,9]] as const){
+    for(const [offset,x,y] of [[first,3,4],[mid,25,10],[nested,8,9],[alias,3,4],[deep,3,4],[drawAlias,0,0],[nestedAlias,8,9]] as const){
       for(const [index,value] of [`(${x}, ${y})`,String(x),String(y)].entries()){
         const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
         const picker=await show(offset+index);
@@ -10889,6 +10891,10 @@ it.each([false,true])("#2213 S1 registered graph immutable coordinate/between na
     await close(source.indexOf("const Failed:")+6);expect(requests).toHaveBeenCalledTimes(count+4);
     const cancelled=await show(mid);expect(cancelled.items[0]?.label).toBe("(25, 10)");await cancelled.dismiss?.();
     expect(requests).toHaveBeenCalledTimes(count+5);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    await close(source.indexOf("const FailedAlias:")+6);expect(requests).toHaveBeenCalledTimes(count+6);
+    const aliasStale=await show(nestedAlias);expect(aliasStale.items[0]?.label).toBe("(8, 9)");aliasStale.selectedItems=aliasStale.items.slice(0,1);
+    await writeFile(dependency,library+"// alias changed before accept\n");await aliasStale.accept?.();await writeFile(dependency,library);
+    expect(requests).toHaveBeenCalledTimes(count+7);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     expect(document.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);

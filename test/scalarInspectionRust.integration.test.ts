@@ -12519,7 +12519,7 @@ describe("#2213 S0 graph immutable computed occurrences",()=>{
       const row=lines.findIndex(line=>line.startsWith("const "+entry.name+":")),char=lines[row]!.indexOf(entry.name);
       expect(queryDslLocalImmutablePointEvaluationResult(doc,{line:row,character:char})).toBeNull();
       const selected=queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:char});
-      if(entry.construction==="between")expect(selected).toMatchObject({occurrence,statementIndex:i});
+      if(entry.construction==="between"||name==="root aliases and distinct declaration identity")expect(selected).toMatchObject({occurrence,statementIndex:i});
       else expect(selected).toBeNull();
       expect(queryDslGraphDrawableEvaluationResult(doc,{line:row,character:char})).toBeNull();
       return {...entry,occurrence,key};
@@ -12715,7 +12715,7 @@ it("#2213 S1 graph carry declaration and standalone graph query remain excluded"
 });
 
 
-it.each([false,true].flatMap(importedInstance=>[false,true].map(consumer=>({importedInstance,consumer}))))("#2213 S2 audit-only exact bare alias dependency ($importedInstance $consumer)",async({importedInstance,consumer})=>{
+it.each([false,true].flatMap(importedInstance=>[false,true].map(consumer=>({importedInstance,consumer}))))("#2213 S2 actual exact bare alias dependency ($importedInstance $consumer)",async({importedInstance,consumer})=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(importedInstance?["instance Part=lib::Mark()"]:[]),
     "point P=coordinate(x:3,y:4)","point Twin=coordinate(x:3,y:4)","const D:point=P","const C:point=coordinate(x:11,y:12)","const Alias:point=C","const Deep:point=Alias",
     "namespace N {","  point P=coordinate(x:7,y:8)","  const D:point=P","  const Alias:point=D","}",...(consumer?["point Read=from(source:Deep)","point ShadowRead=from(source:N::Alias)"]:[])];
@@ -12791,8 +12791,7 @@ it.each([false,true].flatMap(importedInstance=>[false,true].map(consumer=>({impo
       authorId=ref.target.statementId;authorIndex=ref.target.statementIndex;
     }
     const row=lines.indexOf(source),character=source.indexOf(statement.name!);
-    // S0 only, current S1 does not admit alias declarations.
-    expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character})).toBeNull();
+    for(const pos of [character,character+1,character+statement.name!.length])expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:pos})).toMatchObject({occurrence,statementIndex:index});
     expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:source.lastIndexOf("=")+1})).toBeNull();
     return {occurrence,x,y,key,terminalElementId,terminalKey,terminalId};
   });
@@ -12829,7 +12828,7 @@ it.each([false,true].flatMap(importedInstance=>[false,true].map(consumer=>({impo
 });
 
 it.each(["point Bad=coordinate(x:1/0,y:2)","const Bad:point=coordinate(x:1/0,y:2)"])(
-  "#2213 S2 audit-only failed root alias dependency %s",async bad=>{
+  "#2213 S2 actual failed root alias dependency %s",async bad=>{
   const lines=["nui 1",'import "./parts.nui" as lib',bad,"const Alias:point=Bad","const Deep:point=Alias","const Good:point=coordinate(x:3,y:4)","const GoodAlias:point=Good"];
   const {doc,artifact}=await compileSavedPointGraph(lines.join("\n"));
   const aliasIndex=doc.statements.findIndex(st=>st.name==="Alias"),deepIndex=doc.statements.findIndex(st=>st.name==="Deep"),goodIndex=doc.statements.findIndex(st=>st.name==="GoodAlias");
@@ -12849,6 +12848,100 @@ it.each(["point Bad=coordinate(x:1/0,y:2)","const Bad:point=coordinate(x:1/0,y:2
         expect(errors.length).toBeGreaterThan(0);
       }
       expect(immutablePointEvaluationResultRows(r,occurrence(goodIndex))?.map(row=>row.value)).toEqual([[3,4],3,4]);
+    }
+  }finally{await rust.dispose();}
+});
+
+it.each([
+  ["Ancestor",["const Base:point=coordinate(x:3,y:4)","namespace N {","  const Ancestor:point=Base","}"]],
+  ["Qualified",["namespace N {","  const Base:point=coordinate(x:3,y:4)","}","const Qualified:point=N::Base"]],
+  ["OtherTerminal",["point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:20)","const Mid:point=between(start:A,end:B,ratio:0.5)","const OtherTerminal:point=Mid"]],
+  ["Derived",["line L=segment(start:(0,0),end:(10,20))","const Derived:point=L#start"]],
+  ["Optional",["const Base:point=coordinate(x:3,y:4)","const Optional:point?=Base"]],
+  ["Inside",["module M(){","  const Base:point=coordinate(x:3,y:4)","  const Inside:point=Base","}","instance I=M()"]],
+] as const)("#2213 S2 actual legal excluded alias %s",async(name,body)=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...body];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  const line=lines.findIndex(text=>text.includes("const "+name+":")),character=lines[line]!.indexOf(name);
+  expect(queryDslGraphImmutablePointEvaluationResult(doc,{line,character})).toBeNull();
+});
+
+it("#2213 S2 rejects inconsistent actual alias chain and collapsed publication proof",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"point P=coordinate(x:3,y:4)","point Twin=coordinate(x:3,y:4)",
+    "const Direct:point=P","const Deep:point=Direct","const C:point=coordinate(x:9,y:8)","const Other:point=C"];
+  const {doc,root,context,artifact}=await compileSavedPointGraph(lines.join("\n"));
+  const caret={line:5,character:lines[5]!.indexOf("Deep")},query=(candidate=doc)=>queryDslGraphImmutablePointEvaluationResult(candidate,caret);
+  const selected=query();expect(selected).toBeTruthy();if(!selected)throw Error("missing alias acquisition");
+  const graph=doc.typedDependencyGraph!,semantic=context.analysisFor(root.documentId)!,map=doc.statementMap!,ns=doc.sourceLexicalNamespace!;
+  const {occurrence,statementIndex}=selected,key=geometryValueOccurrenceKey(occurrence),endpointKey="geometry-value:"+key;
+  const deep=semantic.geometryValuesByStatementIndex.get(statementIndex)!,directIndex=doc.statements.findIndex(st=>st.name==="Direct"),
+    direct=semantic.geometryValuesByStatementIndex.get(directIndex)!,twinIndex=doc.statements.findIndex(st=>st.name==="Twin"),
+    twinId=artifact.statementIdByStatementIndex.get(twinIndex)!,twinElement=map.elementIdByStatementIndex.get(twinIndex)!;
+  const owners=semantic.geometryValuesByStatementId as Map<string,typeof deep>,byIndex=semantic.geometryValuesByStatementIndex as Map<number,typeof deep>;
+  const corrupt=(owner:typeof deep,changed:typeof deep)=>{owners.set(owner.statementId,changed);byIndex.set(owner.statementIndex,changed);
+    try{expect(query()).toBeNull();}finally{owners.set(owner.statementId,owner);byIndex.set(owner.statementIndex,owner);}};
+  const directTarget=direct.initializer!.target!;
+  if(directTarget.kind!=="sourceGeometry")throw Error("missing independently selected terminal");
+  const badTerminal={...directTarget,statementId:twinId,statementIndex:twinIndex,identity:{documentId:root.documentId,localIdentity:twinId}};
+  corrupt(direct,{...direct,initializer:{...direct.initializer!,target:badTerminal},backingTarget:badTerminal});
+  corrupt(deep,{...deep,identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:deep.statementId}});
+  corrupt(deep,{...deep,backingTarget:badTerminal});
+  corrupt(deep,{...deep,initializer:{...deep.initializer!,span:{start:0,end:1}}});
+  const link=deep.initializer!.target!;
+  if(link.kind!=="geometryValue")throw Error("missing intermediate alias");
+  const cyclic={...link};cyclic.backingTarget=cyclic;
+  corrupt(deep,{...deep,initializer:{...deep.initializer!,target:cyclic},backingTarget:cyclic});
+  const edges=graph.directByEndpointId.get(endpointKey)!,edge=edges.find(e=>e.kind==="geometry")!;
+  if(edge.from.kind!=="geometry-value"||edge.from.rootConstruction?.kind!=="reference"||edge.to.kind!=="geometry-stage")throw Error("missing canonical graph receipt");
+  const from=edge.from,rootConstruction=from.rootConstruction!;
+  const withFrom=(changed:Partial<typeof from>)=>({...edge,from:{...from,rootConstruction,sourceExecutionPosition:from.sourceExecutionPosition,...changed}});
+  const withEdges=(replacement:typeof edges)=>({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(endpointKey,replacement)}});
+  const reject=(candidate:typeof doc)=>expect(query(candidate)).toBeNull();
+  reject(withEdges([]));reject(withEdges([edge,edge]));reject(withEdges([{...edge,requiredness:"conditional"}]));
+  reject(withEdges([withFrom({statementIndex:directIndex})]));reject(withEdges([withFrom({name:direct.statementId})]));
+  for(const bad of [NaN,-1,Infinity])reject(withEdges([withFrom({sourceExecutionPosition:bad})]));
+  reject(withEdges([withFrom({rootConstruction:undefined})]));
+  if(rootConstruction.kind!=="reference")throw Error("missing reference root");
+  const lowered=rootConstruction.target;
+  if(!(lowered.kind===undefined||lowered.kind==="drawable"))throw Error("missing legacy drawable target");
+  const wrongStage={...edge.to,ownerId:twinElement,id:transformationStageKey(twinElement,undefined,["final"]),statementIndex:twinIndex};
+  reject(withEdges([{...edge,to:wrongStage}]));
+  reject(withEdges([{...withFrom({rootConstruction:{kind:"reference",target:{...lowered,statementId:twinId}}}),to:wrongStage}]));
+  const directKey="geometry-value:"+geometryValueOccurrenceKey({sourceStatementId:direct.statementId,instancePath:[]});
+  reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(directKey,[])}});
+  for(const bad of [NaN,-1,0.5])reject({...doc,typedDependencyGraph:{...graph,
+    geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,bad)}});
+  reject({...doc,statementMap:{...map,sourceRevision:root.sourceRevision+1}});
+  const foreign=await compileSavedPointGraph(lines.join("\n")+"\n// foreign snapshot");
+  reject({...doc,moduleRuntimeContext:foreign.doc.moduleRuntimeContext});
+  const scope=ns.scopeIndex.rootScopeId,bucket=ns.declarationsByScopeAndName.get(scope)!;
+  reject({...doc,sourceLexicalNamespace:{...ns,declarationsByScopeAndName:new Map(ns.declarationsByScopeAndName).set(scope,
+    new Map(bucket).set("Direct",Array.from({length:20001},()=>bucket.get("Direct")![0]!)))}});
+  const noEnumeration=<K,V>(original:ReadonlyMap<K,V>)=>new Proxy(original,{get(m,property){
+    if(property==="get"||property==="has")return Reflect.get(m,property,m).bind(m);
+    if(property==="size")return m.size;throw Error("unexpected whole-map inspection");
+  }});
+  expect(query({...doc,geometryValueProgram:new Proxy(doc.geometryValueProgram!,{get(){throw Error("unexpected program scan");}}),
+    typedDependencyGraph:{...graph,directByEndpointId:noEnumeration(graph.directByEndpointId)},
+    sourceLexicalNamespace:{...ns,declarationsByScopeAndName:noEnumeration(ns.declarationsByScopeAndName)}})).toEqual(selected);
+  expect(query()).toEqual(selected);
+});
+
+it.each(["point Later=coordinate(x:3,y:4)","const Later:point=coordinate(x:3,y:4)"])(
+  "#2213 S2 actual same-scope authored forward alias %s",async terminal=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"const Alias:point=Later",terminal];
+  const {doc,artifact}=await compileSavedPointGraph(lines.join("\n"));
+  const index=doc.statements.findIndex(st=>st.name==="Alias"),sid=artifact.statementIdByStatementIndex.get(index)!;
+  const occurrence={sourceStatementId:sid,instancePath:[]};
+  expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:2,character:6})).toMatchObject({occurrence,statementIndex:index});
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+      expect(payload.errors).toEqual([]);
+      expect(immutablePointEvaluationResultRows(evaluationPayloadToResult(payload),occurrence)?.map(row=>row.value)).toEqual([[3,4],3,4]);
     }
   }finally{await rust.dispose();}
 });
