@@ -438,8 +438,11 @@ export const projectVscodeModuleDiagnostics = (
       if (projected) {
         // Preserve the aggregate code/severity policy, but never substitute
         // its structural statement envelope for the author's exact range.
+        const qualifiedRelated=diagnostic.relatedLocations?.filter(related=>sourceForLocation(related))
+          .map(location=>({message:diagnostic.message,location,presentation:diagnostic.presentation}))??[];
         add({...projected,severity:"error",code:diagnostic.code,message:diagnostic.message,
-          presentation:diagnostic.presentation??projected.presentation});
+          presentation:diagnostic.presentation??projected.presentation,
+          ...(qualifiedRelated.length?{relatedInformation:[...(projected.relatedInformation??[]),...qualifiedRelated]}:{})});
       }
       continue;
     }

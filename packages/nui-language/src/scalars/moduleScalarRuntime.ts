@@ -9,7 +9,7 @@ import { classifyScalarInitializer, createScalarSourceNameLookup, type ScalarSou
 import type { DslSpan } from "../dsl/dslTypes";
 import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, scalarExpressionChildren } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
-import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
+import { moduleRecordFieldExpressionFor, recordScalarFieldBindingIdFor, type RecordScalarFieldBindings } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { buildDslBindingAdapterSeeds } from "../dsl/bindingCatalogAdapter";
@@ -2709,6 +2709,7 @@ export const compileModuleScalarRuntime = ({
   moduleSemanticAnalysis,
   moduleMaterialization,
   documentBindingAnalysis,
+  documentRecordScalarFieldBindings,
   unavailableIterationRecordFields = [],
   documentScalarProgram,
   rootCarryScalarInitializers,
@@ -2735,6 +2736,7 @@ export const compileModuleScalarRuntime = ({
   moduleSemanticAnalysis: ModuleSemanticAnalysis;
   moduleMaterialization: ModuleMaterialization;
   documentBindingAnalysis?: BindingAnalysis;
+  documentRecordScalarFieldBindings?: RecordScalarFieldBindings;
   unavailableIterationRecordFields?: readonly BindingId[];
   documentScalarProgram?: ScalarProgram;
   rootCarryScalarInitializers?: ReadonlyMap<BindingId,TypedScalarExpression>;
@@ -3116,7 +3118,7 @@ export const compileModuleScalarRuntime = ({
       const arms = expression.arms.map((arm) => {
         const value = arm.expression ? recordFieldValueExpressionAt(arm.expression, fieldPath, geometryType) : null;
         return value?.kind === "geometry" && value.expression
-          ? { label: arm.label, labelSpan: arm.labelSpan, expression: value.expression }
+          ? { label: arm.label, labelSpan: arm.labelSpan, binder: arm.binder, binderSpan: arm.binderSpan, expression: value.expression }
           : null;
       });
       return arms.every((arm) => arm !== null)
@@ -3126,7 +3128,7 @@ export const compileModuleScalarRuntime = ({
               kind: "match",
               span: expression.span,
               scrutinee: expression.scrutinee,
-              arms: arms as { label: string; labelSpan: import("../dsl/dslTypes").DslSpan; expression: import("../dsl/moduleSemanticTypes").ModuleGeometryValueExpressionSemantic }[]
+              arms: arms as NonNullable<typeof arms[number]>[]
             }
           }
         : null;
@@ -5209,7 +5211,7 @@ export const compileModuleScalarRuntime = ({
             ).expression
           : lowerExpressionForRuntime(null,
               semantic,
-              (sourceTarget) => rootBindingForTarget(sourceTarget, semantic.ast.span.start),
+              rootBindingForTarget,
               bindingsById,
               rootGeometryPropertyFor,
               rootCollectionLengthFor,
@@ -5478,7 +5480,7 @@ export const compileModuleScalarRuntime = ({
             ).expression
           : lowerExpressionForRuntime(null,
               field.body,
-              (target) => rootBindingForTarget(target, field.body.ast.span.start),
+              rootBindingForTarget,
               bindingsById,
               rootGeometryPropertyFor,
               rootCollectionLengthFor,
@@ -5886,7 +5888,7 @@ export const compileModuleScalarRuntime = ({
       }
       const expressions = value.members.map(member => member.expression ? lowerExpressionForRuntime(context,
         member.expression,
-        target => context ? resolvedBindingForContext(target, context) : rootBindingForTarget(target, member.sourceSpan.start),
+        target => context ? resolvedBindingForContext(target, context) : rootBindingForTarget(target),
         bindingsById,
         target => context ? resolvedGeometryPropertyForContext(target, context) : rootGeometryPropertyFor(target),
         target => context ? collectionLengthForTargetContext(target, context) : rootCollectionLengthFor(target),
@@ -6132,7 +6134,7 @@ export const compileModuleScalarRuntime = ({
             undefined, capturedMatchBinderIds
           ).expression
         : semantic ? lowerExpressionForRuntime(null,semantic,
-            target => rootBindingForTarget(target, semantic.ast.span.start), bindingsById,
+            rootBindingForTarget, bindingsById,
             rootGeometryPropertyFor, rootCollectionLengthFor, resolvedGeometryBuiltinForRoot,
             id => collectionValueIdFor(id, null), order => order >= 0 ? executionPositionForValue([], order) : order,
             undefined, undefined, capturedMatchBinderIds
@@ -6495,8 +6497,7 @@ export const compileModuleScalarRuntime = ({
         }
         const condition = lowerExpressionForRuntime(null,
           value.condition,
-          (target) => rootBindingForTarget(target,
-            requiresCanonicalCondition ? sourceOrder : value.condition?.ast.span.start ?? sourceOrder),
+          rootBindingForTarget,
           bindingsById,
           rootGeometryPropertyFor,
           rootCollectionLengthFor,
@@ -6520,7 +6521,7 @@ export const compileModuleScalarRuntime = ({
         if (!value.scrutinee) return;
         const scrutinee = lowerExpressionForRuntime(null,
           value.scrutinee,
-          (target) => rootBindingForTarget(target, value.scrutinee?.ast.span.start ?? sourceOrder),
+          rootBindingForTarget,
           bindingsById,
           rootGeometryPropertyFor,
           rootCollectionLengthFor,
@@ -7281,7 +7282,7 @@ export const compileModuleScalarRuntime = ({
           valueId=>collectionValueIdFor(valueId,context),
           order=>order>=0?executionPositionForValue(context.path,order):order,
           target=>recordParameterCollectionForTargetContext(target,context),undefined,captures)
-      : lowerExpressionForRuntime(null,index,target=>rootBindingForTarget(target,sourceOrder),bindingsById,
+      : lowerExpressionForRuntime(null,index,rootBindingForTarget,bindingsById,
           rootGeometryPropertyFor,rootCollectionLengthFor,resolvedGeometryBuiltinForRoot,
           valueId=>collectionValueIdFor(valueId,null),
           order=>order>=0?executionPositionForValue([],order):order,undefined,undefined,captures);
@@ -7300,7 +7301,7 @@ export const compileModuleScalarRuntime = ({
     const target=source.target;
     const sourceOrder=target.targetSourceOrder;
     const index=lowerExpression(target.index,
-      candidate=>context?resolvedBindingForContext(candidate,context):rootBindingForTarget(candidate,sourceOrder),
+      candidate=>context?resolvedBindingForContext(candidate,context):rootBindingForTarget(candidate),
       bindingsById,
       candidate=>context?resolvedGeometryPropertyForContext(candidate,context):rootGeometryPropertyFor(candidate),
       candidate=>context?collectionLengthForTargetContext(candidate,context):rootCollectionLengthFor(candidate),
@@ -7714,7 +7715,7 @@ export const compileModuleScalarRuntime = ({
     if (sourceTarget.kind === "collectionIndex") {
       const loweredIndex = lowerExpressionForRuntime(null,
         sourceTarget.index,
-        (target) => rootBindingForTarget(target, sourceTarget.targetSourceOrder),
+        rootBindingForTarget,
         bindingsById,
         rootGeometryPropertyFor,
         rootCollectionLengthFor,
@@ -8434,7 +8435,7 @@ export const compileModuleScalarRuntime = ({
   const rootInputForStatement = (statementIndex: number): RootNumericInputSlotTargets | undefined =>
     numericConstructionInputs?.occurrenceTargetsForStatement(statementIndex, order=>executionPositionForValue([],order));
 
-  function rootBindingForTarget(target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined {
+  function rootBindingForTarget(target: ModuleScalarSourceTarget): Binding | undefined {
     if (target.kind === "valueForBinder") {
       const scopeId = baseScopeIndex.scopeOfStatement.get(target.statementIndex) ?? baseScopeIndex.rootScopeId;
       return {
@@ -8475,46 +8476,23 @@ export const compileModuleScalarRuntime = ({
           })
                 : record.kind === "recordValue"
           ? (() => {
-              // The Module-aware document pass may have supplied an external
-              // backing map for an ordinary record alias. Reuse that existing
-              // catalog resolver here when rematerializing the root program;
-              // this runtime layer must not resolve Module exports itself.
+              // The document planner already resolved this nominal Record
+              // value and any external alias to its actual field producer.
+              // Do not resolve the receiver's name again at the use site.
               const analysis = sourceNamespace?.recordSemanticAnalysis;
               const value = analysis?.valuesByStatementId.get(record.statementId);
-              const definition = value?.typeIdentity
-                ? analysis?.definitionsByStatementId.get(value.typeIdentity)
-                : undefined;
+              if (!value || value.statementIndex !== record.statementIndex || value.typeIdentity !== record.typeIdentity ||
+                  (record.identity && record.identity.localIdentity !== record.statementId)) return undefined;
+              const definition = analysis?.definitionsByStatementId.get(record.typeIdentity);
               const fieldPath = target.fieldPath ?? [target.field];
               const pathKey = recordFieldPathKey(fieldPath);
-              const leafIdentity = fieldPath.at(-1);
-              if (leafIdentity?.recordStatementId !== target.field.recordStatementId || leafIdentity.fieldIndex !== target.field.fieldIndex) return undefined;
-              const pathBinding = rootRecordPlan?.fieldBindingIdsByAccessPathByValueStatementId.get(record.statementId)?.get(pathKey);
-              if (pathBinding) return pathBinding;
-              // A nested leaf's ordinal is local to its own Record. Resolve
-              // the full nominal access path before asking the existing
-              // catalog for the frame-local alias binding.
               const leaf = fieldPath.at(-1);
               const field = definition && leaf?.recordStatementId === target.field.recordStatementId &&
                   leaf.fieldIndex === target.field.fieldIndex
                 ? scalarRecordFieldPaths(analysis, definition).find(candidate => recordFieldPathKey(candidate.path) === pathKey)
                 : undefined;
-              const names = field?.path.map(part => {
-                const owner = analysis?.definitionsByStatementId.get(part.recordStatementId);
-                return owner && readableRecordFields(owner).find(candidate => candidate.fieldIndex === part.fieldIndex)?.name;
-              });
-              const sourceResolution = value && names?.length && names.every(name => name !== undefined)
-                ? documentBindingAnalysis?.catalog.sourceNamespaceBindingResolver?.(
-                    `${value.name}.${names.join(".")}`,
-                    statementIndex,
-                    baseScopeIndex.scopeOfStatement.get(statementIndex) ?? baseScopeIndex.rootScopeId
-                  )
-                : undefined;
-              return sourceResolution?.kind === "resolved"
-                ? sourceResolution.bindingId
-                : (fieldPath.length > 1
-                  ? rootRecordPlan?.fieldBindingIdsByAccessPathByValueStatementId.get(record.statementId)?.get(pathKey)
-                  : rootRecordPlan?.fieldBindingIdsByValueStatementId.get(record.statementId)?.get(target.field.fieldIndex))
-                  ?? recordScalarBindingIdForPath(record.statementId, fieldPath);
+              if (!field) return undefined;
+              return recordScalarFieldBindingIdFor(documentRecordScalarFieldBindings ?? rootRecordPlan, record.statementId, fieldPath);
             })()
           : undefined;
       return bindingId ? bindingsById.get(bindingId) : undefined;
@@ -8538,7 +8516,7 @@ export const compileModuleScalarRuntime = ({
   for (const { semantic, statementIndex, ownerBindingId } of rootSuppliedScalarInitializers) {
     const lowered = lowerExpressionForRuntime(null,
       semantic,
-      target => rootBindingForTarget(target, statementIndex),
+      rootBindingForTarget,
       bindingsById,
       rootGeometryPropertyFor,
       rootCollectionLengthFor,
@@ -8604,7 +8582,7 @@ export const compileModuleScalarRuntime = ({
       if (moduleRuntimeContext && !site.publicReferenceName && !site.indexedRecordField &&
           !directOptionalRecordTextExpression(site.expression)) return [];
       const lowered = lowerExpressionForRuntime(null,site.expression,
-        target => rootBindingForTarget(target, statementIndex), bindingsById,
+        rootBindingForTarget, bindingsById,
         rootGeometryPropertyFor, rootCollectionLengthFor, resolvedGeometryBuiltinForRoot,
         valueId => collectionValueIdFor(valueId, null),
         order => order >= 0 ? executionPositionForValue([], order) : order,
@@ -8643,7 +8621,7 @@ export const compileModuleScalarRuntime = ({
       const optionalIterationOwnerId = element.parentGroupId;
       const lowered = lowerExpressionForRuntime(null,
         site.expression,
-        (target) => rootBindingForTarget(target, statementIndex),
+        rootBindingForTarget,
         bindingsById,
         rootGeometryPropertyFor,
         rootCollectionLengthFor,
@@ -8686,7 +8664,7 @@ export const compileModuleScalarRuntime = ({
               if(slot?.bindingId===id)return bindingsById.get(id);
             }
           }
-          return rootBindingForTarget(target, statementIndex);
+          return rootBindingForTarget(target);
         },
         lowered.expression
       );
@@ -8730,7 +8708,7 @@ export const compileModuleScalarRuntime = ({
       ).expression
     : lowerExpressionForRuntime(null,
         expression,
-        (target) => rootBindingForTarget(target, expression.ast.span.start),
+        rootBindingForTarget,
         bindingsById,
         rootGeometryPropertyFor,
         rootCollectionLengthFor,
@@ -8966,7 +8944,7 @@ export const compileModuleScalarRuntime = ({
         )
       : lowerExpressionForRuntime(null,
           source.target.index,
-          (target) => rootBindingForTarget(target, source.target.targetSourceOrder),
+          rootBindingForTarget,
           bindingsById,
           rootGeometryPropertyFor,
           rootCollectionLengthFor,
@@ -9085,7 +9063,7 @@ export const compileModuleScalarRuntime = ({
     }
     const lowered = lowerExpressionForRuntime(null,
       semantic,
-      target => rootBindingForTarget(target, slot.statementIndex),
+      rootBindingForTarget,
       bindingsById,
       rootGeometryPropertyFor,
       rootCollectionLengthFor,
@@ -9155,7 +9133,7 @@ export const compileModuleScalarRuntime = ({
     const semantic=matching[0]!.expression;
     if(!semantic.geometryProperties.some(property=>property.target?.kind==="deferredModuleExportProperty")&&
       !semantic.geometryBuiltinArguments.some(argument=>argument.reference.target?.kind==="deferredModuleExport"))continue;
-    const lowered=lowerExpressionForRuntime(null,semantic,target=>rootBindingForTarget(target,statementIndex),bindingsById,
+    const lowered=lowerExpressionForRuntime(null,semantic,rootBindingForTarget,bindingsById,
       rootGeometryPropertyFor,rootCollectionLengthFor,resolvedGeometryBuiltinForRoot,
       valueId=>collectionValueIdFor(valueId,null),
       sourceOrder=>sourceOrder>=0?executionPositionForValue([],sourceOrder):sourceOrder,
@@ -9192,7 +9170,7 @@ export const compileModuleScalarRuntime = ({
       ) {
         const lowered = lowerExpressionForRuntime(null,
           semanticSite.expression,
-          (target) => rootBindingForTarget(target, statementIndex),
+          rootBindingForTarget,
           bindingsById,
           rootGeometryPropertyFor,
           rootCollectionLengthFor,
@@ -9273,7 +9251,7 @@ export const compileModuleScalarRuntime = ({
         )
       : lowerExpressionForRuntime(null,
           semantic,
-          (target, name, statementIndex) => rootBindingForTarget(target, statementIndex),
+          rootBindingForTarget,
           bindingsById,
           rootGeometryPropertyFor,
           rootCollectionLengthFor,
