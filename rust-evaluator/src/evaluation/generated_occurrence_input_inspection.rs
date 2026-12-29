@@ -854,7 +854,7 @@ fn find_geometry_index_pointer(
     }
 }
 
-/// The closed #2553 request composes two existing observers. The intersection
+/// The closed request composes two existing observers. The intersection
 /// is proved from the already-validated execution identities; neither decoder
 /// is given authority to admit an unrelated selector or to change evaluation.
 pub(super) fn parse_local_range_generated_pair(
@@ -882,7 +882,6 @@ pub(super) fn parse_local_range_generated_pair(
         || local["requiresExecutionOrdering"] != true
         || selected["kind"] != "const-name"
         || selected["valueType"] != "number"
-        || selected.get("lexical").is_some()
         || !selected["targetPath"].as_array()?.is_empty()
         || selected["rootSpan"] != selected["targetSpan"]
     {
@@ -895,7 +894,13 @@ pub(super) fn parse_local_range_generated_pair(
     let consumer_version = selected["statementId"].as_str()?;
     let binder = local["iterationBindingId"].as_str()?;
     let template = address["targetTemplateId"].as_str()?;
-    if address["parameterKey"] != "[\"geometryArg\",\"0\"]"
+    let lexical = selected.get("lexical");
+    let parameter_key = if lexical.is_some() {
+        "[\"property\"]"
+    } else {
+        "[\"geometryArg\",\"0\"]"
+    };
+    if address["parameterKey"] != parameter_key
         || address["targetMemberIndex"] != 0
         || address["consumerTemplateId"] != consumer_version
         || address["scalarVersion"]["bindingId"] != selected["bindingId"]
@@ -928,61 +933,119 @@ pub(super) fn parse_local_range_generated_pair(
     {
         return None;
     }
-    let ValidatedBindingVersionKind::Declare {
-        initializer:
-            Some(Node::Call {
-                name,
-                target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
-                args,
-                r#type: Some(ScalarType::Number),
-                ..
-            }),
-    } = &version.kind
-    else {
-        return None;
-    };
-    let [TypedBuiltinArgument::GeometryReference {
-        expected_geometry_type: GeometryInterfaceType::Point,
-        target: Some(g),
-    }, TypedBuiltinArgument::GeometryReference {
-        expected_geometry_type: GeometryInterfaceType::Point,
-        target: Some(a),
-    }] = args.as_slice()
-    else {
-        return None;
-    };
-    if name != "distance"
-        || g.for_group_template_element_id.as_deref() != Some(template)
-        || g.geometry_type != GeometryInterfaceType::Point
-        || g.point_key.is_some()
-        || g.stage_path.is_some()
-        || a.geometry_type != GeometryInterfaceType::Point
-        || a.point_key.is_some()
-        || a.for_group_template_element_id.is_some()
-        || a.geometry_value_occurrence.is_some()
-        || a.geometry_value_binder_id.is_some()
-        || a.loop_member.is_some()
-        || a.stage_path
-            .as_ref()
-            .is_some_and(|p| p.as_slice() != ["final"])
-    {
-        return None;
-    }
-    let Some(Node::Reference {
-        binding_id: Some(id),
-        r#type: Some(ScalarType::Number),
-        ..
-    }) = g.for_group_index.as_deref()
-    else {
-        return None;
-    };
-    if id != binder {
-        return None;
-    }
     let element = |id: &str| elements.iter().find(|e| e["id"].as_str() == Some(id));
     let producer = parent_group_id(element(template)?)?;
-    if producer == consumer || parent_group_id(element(&a.statement_id)?).is_some() {
+    if producer == consumer {
         return None;
+    }
+    if let Some(lexical) = lexical {
+        // Lexical namespace identity is independent of the single actual
+        // iteration frame. Source owns the authored namespace ancestry.
+        let lex = lexical.as_object()?;
+        let ns = lex.get("ownerId")?.as_str()?;
+        if lex.len() != 3
+            || lex["kind"] != "namespace"
+            || lex["scopeId"] != format!("namespace:{ns}")
+            || version.control["scopeId"] != lex["scopeId"]
+            || version.control["kind"] != "forGroup"
+            || version.control["ownerChain"].as_array()?.len() != 1
+            || version.control["ownerChain"][0]["kind"] != "forGroup"
+            || version.control["ownerChain"][0]["ownerStatementId"] != local["ownerStatementId"]
+            || version.control["ownerChain"][0]["scopeId"] != local["scopeId"]
+            || element_type(element(template)?) != Some("line")
+        {
+            return None;
+        }
+        let ValidatedBindingVersionKind::Declare {
+            initializer:
+                Some(Node::GeometryProperty {
+                    element_id,
+                    collection_value_id: None,
+                    geometry_value_occurrence: None,
+                    geometry_value_binder_id: None,
+                    geometry_carry: false,
+                    geometry_value_point_key: None,
+                    for_group_template_element_id: Some(actual_template),
+                    for_group_index: Some(index),
+                    geometry_collection_property_argument: None,
+                    property,
+                    stage_path: None,
+                    r#type: ScalarType::Number,
+                    ..
+                }),
+        } = &version.kind
+        else {
+            return None;
+        };
+        if !element_id.is_empty() || actual_template != template || property != "length" {
+            return None;
+        }
+        let Node::Reference {
+            binding_id: Some(id),
+            r#type: Some(ScalarType::Number),
+            ..
+        } = index.as_ref()
+        else {
+            return None;
+        };
+        if id != binder {
+            return None;
+        }
+    } else {
+        let ValidatedBindingVersionKind::Declare {
+            initializer:
+                Some(Node::Call {
+                    name,
+                    target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
+                    args,
+                    r#type: Some(ScalarType::Number),
+                    ..
+                }),
+        } = &version.kind
+        else {
+            return None;
+        };
+        let [TypedBuiltinArgument::GeometryReference {
+            expected_geometry_type: GeometryInterfaceType::Point,
+            target: Some(g),
+        }, TypedBuiltinArgument::GeometryReference {
+            expected_geometry_type: GeometryInterfaceType::Point,
+            target: Some(a),
+        }] = args.as_slice()
+        else {
+            return None;
+        };
+        if name != "distance"
+            || g.for_group_template_element_id.as_deref() != Some(template)
+            || g.geometry_type != GeometryInterfaceType::Point
+            || g.point_key.is_some()
+            || g.stage_path.is_some()
+            || a.geometry_type != GeometryInterfaceType::Point
+            || a.point_key.is_some()
+            || a.for_group_template_element_id.is_some()
+            || a.geometry_value_occurrence.is_some()
+            || a.geometry_value_binder_id.is_some()
+            || a.loop_member.is_some()
+            || a.stage_path
+                .as_ref()
+                .is_some_and(|p| p.as_slice() != ["final"])
+        {
+            return None;
+        }
+        let Some(Node::Reference {
+            binding_id: Some(id),
+            r#type: Some(ScalarType::Number),
+            ..
+        }) = g.for_group_index.as_deref()
+        else {
+            return None;
+        };
+        if id != binder {
+            return None;
+        }
+        if parent_group_id(element(&a.statement_id)?).is_some() {
+            return None;
+        }
     }
     for owner_id in [consumer, producer.as_str()] {
         let owner = versions.for_group_owners_by_element_id.get(owner_id);

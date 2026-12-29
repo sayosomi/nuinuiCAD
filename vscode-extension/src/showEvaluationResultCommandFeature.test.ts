@@ -6622,3 +6622,146 @@ describe("#3343 registered Source direct static materialized point/strict line",
     }finally{producer.mockRestore();await rust.dispose();}
   });
 });
+
+describe("#2552 ordered namespace const-name joins the actual generated line property", () => {
+  const source = (read="H[j]#length", range="min:0,max:1,step:1", producer="10+20*i", later="j",
+    wrapper: "namespace" | "nested" | "conditional" = "namespace", neighbor=false) => [
+    "nui 1", "for tick in range(min:0,max:0,step:1) carry clock:number=0 {", "next clock=clock+1", "}",
+    "for i in range(min:0,max:1,step:1){", `line H=segment(start:(0,i*10),end:(${producer},i*10))`, "}",
+    ...(neighbor?["for k in range(min:0,max:1,step:1){","line K=segment(start:(100,k*10),end:(110+20*k,k*10))","}"]:[]),
+    `for j in range(${range}){`, "namespace W {",
+    ...(wrapper==="nested"?["namespace Nested {"]:wrapper==="conditional"?["if(j<0){"]:[]),
+    `const selected:number=${read}`, `point Reader=coordinate(x:selected,y:${later})`,
+    ...(wrapper==="namespace"?[]:["}"]), "}",
+    ...(neighbor?["namespace Neighbor {","const selected:number=K[j]#length","point Reader=coordinate(x:selected,y:j)","}"]:[]), "}"
+  ];
+  const nativeFor=()=>{
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable native evaluator");
+    return new RustEvaluationProcess(binary);
+  };
+  const nameCaret=(lines:readonly string[], occurrence=0)=>{
+    const matches=lines.flatMap((text,line)=>text.includes("const selected")?[line]:[]);
+    const line=matches[occurrence]!;
+    return {line,character:lines[line]!.indexOf("selected")};
+  };
+  it.each([
+    ["H[j]#length","min:0,max:1,step:1","10+20*i","j","namespace",["10","30"],1],
+    ["H[j]#length","min:1,max:1,step:1","10+20*i","j","namespace",["30"],1],
+    ["H[j]#length","min:0,max:2,step:1","10+20*i","j","namespace",[],1],
+    ["H[j+2]#length","min:0,max:1,step:1","10+20*i","j","namespace",[],0],
+    ["H[j+0]#length","min:0,max:1,step:1","10+20*i","j","namespace",[],0],
+    ["H[0]#length","min:0,max:1,step:1","10+20*i","j","namespace",[],0],
+    ["H[j]#length+0","min:0,max:1,step:1","10+20*i","j","namespace",[],0],
+    ["H[j]#length","min:0,max:1,step:1","(10+20*i)/(1-i)","j","namespace",[],1],
+    ["H[j]#length","min:0,max:1,step:1","10+20*i","1/(1-j)","namespace",[],1],
+    ["H[j]#length","min:0,max:1,step:1","10+20*i","j","nested",[],0],
+    ["H[j]#length","min:0,max:1,step:1","10+20*i","j","conditional",[],0]
+  ] as const)("admits only the exact namespace/property name and successful terminal (%s / %s / %s / %s / %s)",async(read,range,producer,later,wrapper,values,requests)=>{
+    const lines=source(read,range,producer,later,wrapper),ctx=setup(lines.join("\n"),"en",true,true,true);
+    const rust=nativeFor();ctx.rust.get.mockReturnValue(rust as unknown as typeof ctx.sharedProcess);
+    const receipt=vi.spyOn(rust,"requestWithWireReceipt");
+    try{
+      ctx.fixture.editor.selection.active=nameCaret(lines);
+      await ctx.run();
+      const picker=ctx.pickers.at(-1);
+      expect(picker?.items.flatMap(row=>row.copy===undefined?[]:[row.copy])??[]).toEqual(values);
+      expect(receipt).toHaveBeenCalledTimes(requests);
+      if(requests)expect((receipt.mock.calls[0]![0] as EvaluateDocumentInput).inspectionSelector).toMatchObject({
+        mode:"localRangeGeneratedInput",selector:{localRange:{selected:{kind:"const-name",lexical:{kind:"namespace"}}},generatedInput:{addresses:[{parameterKey:'["property"]',targetMemberIndex:0}]}}
+      });
+      if(values.length){
+        if(!picker)throw Error("missing result picker");
+        expect(picker.items).toMatchObject(values.map((label,index)=>({
+          label,description:`= ${read}`,copy:label,
+          ...(values.length>1?{detail:`Iteration ${index+1} (${index})`}:{})
+        })));
+        if(values.length===1)expect(picker.items[0]?.detail).toBeUndefined();
+        picker.select(values.length-1);picker.accept();
+        await vi.waitFor(()=>expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values.at(-1)));
+      }else expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{rust.dispose();}
+  });
+  it("preserves the ordinary payload and terminal parity; rejects genuine equal-valued sibling and altered selection receipts",async()=>{
+    const lines=source(undefined,undefined,undefined,undefined,undefined,true),ctx=setup(lines.join("\n"),"en",true,true,true);
+    const rust=nativeFor();ctx.rust.get.mockReturnValue(rust as unknown as typeof ctx.sharedProcess);
+    const receipt=vi.spyOn(rust,"requestWithWireReceipt");
+    try{
+      ctx.fixture.editor.selection.active=nameCaret(lines);await ctx.run();
+      ctx.fixture.editor.selection.active=nameCaret(lines,1);await ctx.run();
+      expect(receipt).toHaveBeenCalledTimes(2);
+      const first=receipt.mock.calls[0]![0] as EvaluateDocumentInput, second=receipt.mock.calls[1]![0] as EvaluateDocumentInput;
+      const selector=first.inspectionSelector, neighbor=second.inspectionSelector;
+      if(selector?.mode!=="localRangeGeneratedInput"||neighbor?.mode!=="localRangeGeneratedInput")throw Error("missing closed pair");
+      const firstPayload=(await receipt.mock.results[0]!.value).payload as EvaluationPayload;
+      const secondPayload=(await receipt.mock.results[1]!.value).payload as EvaluationPayload;
+      const {localLoopInspectionResult,generatedOccurrenceInputInspectionResult,...normal}=firstPayload;
+      const ordinaryInput={...first};delete ordinaryInput.inspectionSelector;
+      expect(normal).toEqual(await rust.request(ordinaryInput));
+      expect(localLoopInspectionResult).toEqual(ctx.payload({...ordinaryInput,inspectionSelector:{mode:"localRange",selector:selector.selector.localRange}}).localLoopInspectionResult);
+      const observed=evaluationPayloadToResult(firstPayload), foreign=evaluationPayloadToResult(secondPayload);
+      const a=observed.generatedOccurrenceInputInspectionResult?.rows[0], b=foreign.generatedOccurrenceInputInspectionResult?.rows[0];
+      if(a?.status!=="resolved"||b?.status!=="resolved")throw Error("missing actual selected line rows");
+      expect(a.generatedElementId).not.toBe(b.generatedElementId);
+      expect(observed.computedGeometry.get(a.generatedElementId)).toMatchObject({kind:"line",length:10});
+      expect(foreign.computedGeometry.get(b.generatedElementId)).toMatchObject({kind:"line",length:10});
+      const producerId=a.targetOccurrencePath[0]!.templateForGroupId;
+      expect(admitsLocalRangeGeneratedInputResult(observed,selector.selector,producerId)).toBe(true);
+      const wrong=structuredClone(observed);
+      const wrongRows=wrong.generatedOccurrenceInputInspectionResult!.rows as Array<typeof a>;
+      wrongRows[0]={...wrongRows[0]!,generatedElementId:b.generatedElementId,targetOccurrencePath:b.targetOccurrencePath};
+      expect(admitsLocalRangeGeneratedInputResult(wrong,selector.selector,producerId)).toBe(false);
+      const anotherOrdinal=observed.generatedOccurrenceInputInspectionResult?.rows[1];
+      if(anotherOrdinal?.status!=="resolved")throw Error("missing second actual line");
+      const ordinalMismatch=structuredClone(observed);
+      const ordinalRows=ordinalMismatch.generatedOccurrenceInputInspectionResult!.rows as Array<typeof a>;
+      ordinalRows[0]={...ordinalRows[0]!,generatedElementId:anotherOrdinal.generatedElementId,targetOccurrencePath:anotherOrdinal.targetOccurrencePath};
+      expect(admitsLocalRangeGeneratedInputResult(ordinalMismatch,selector.selector,producerId)).toBe(false);
+      const missing=structuredClone(observed);missing.localLoopInspectionResult=undefined;
+      expect(admitsLocalRangeGeneratedInputResult(missing,selector.selector,producerId)).toBe(false);
+      expect(generatedOccurrenceInputInspectionResult).toBeDefined();
+      const actualNeighbor=neighbor.selector.generatedInput.addresses[0]!;
+      const badTarget={...first,inspectionSelector:{...selector,selector:{...selector.selector,generatedInput:{addresses:selector.selector.generatedInput.addresses.map(address=>({...address,targetTemplateId:actualNeighbor.targetTemplateId}))}}}};
+      const badSlot={...first,inspectionSelector:{...selector,selector:{...selector.selector,generatedInput:{addresses:selector.selector.generatedInput.addresses.map(address=>({...address,parameterKey:'["geometryArg","0"]'}))}}}};
+      const local=selector.selector.localRange, otherLocal=neighbor.selector.localRange;
+      if(local.selected.kind!=="const-name"||otherLocal.selected.kind!=="const-name"||!local.selected.lexical||!otherLocal.selected.lexical)throw Error("missing actual namespace descriptors");
+      const foreignLexical=otherLocal.selected.lexical;
+      const badLexical={...first,inspectionSelector:{...selector,selector:{...selector.selector,localRange:{...local,selected:{...local.selected,lexical:foreignLexical}}}}};
+      const badVersion={...first,inspectionSelector:{...selector,selector:{...selector.selector,localRange:{...local,selected:{...local.selected,statementId:otherLocal.selected.statementId}}}}};
+      const wrongBinder={...first,inspectionSelector:{...selector,selector:{...selector.selector,localRange:{...local,iterationBindingId:"wrong-iteration-binding"}}}};
+      const badControl={...first,inspectionSelector:{...selector,selector:{...selector.selector,generatedInput:{addresses:selector.selector.generatedInput.addresses.map(address=>{
+        if(!address.scalarVersion?.localControl)throw Error("missing actual local control");
+        return {...address,scalarVersion:{...address.scalarVersion,localControl:{...address.scalarVersion.localControl,scopeId:foreignLexical.scopeId}}};
+      })}}}};
+      for(const input of [badTarget,badSlot,badLexical,badVersion,wrongBinder,badControl]){
+        const rejected=await rust.request(input as EvaluateDocumentInput) as EvaluationPayload;
+        expect(rejected.localLoopInspectionResult).toBeUndefined();expect(rejected.generatedOccurrenceInputInspectionResult).toBeUndefined();expect(rejected).toEqual(normal);
+      }
+    }finally{rust.dispose();}
+  });
+  it("does not dispatch a namespace child index or property token",async()=>{
+    const lines=source(),ctx=setup(lines.join("\n"),"en",true,true,true);
+    const {line}=nameCaret(lines),text=lines[line]!;
+    for(const character of [text.indexOf("[")+1,text.indexOf("#length")+1]){
+      ctx.fixture.editor.selection.active={line,character};await ctx.run();
+      expect(ctx.request).not.toHaveBeenCalled();
+    }
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+  it.each(["foreign","stale","cancel"] as const)("withholds namespace pair Copy after %s",async(fault)=>{
+    const lines=source(),ctx=setup(lines.join("\n"),"en",true,true,true),rust=nativeFor();
+    ctx.rust.get.mockReturnValue(rust as unknown as typeof ctx.sharedProcess);
+    const actual=rust.requestWithWireReceipt.bind(rust);
+    const receipt=vi.spyOn(rust,"requestWithWireReceipt").mockImplementation(async(input,invocation)=>{
+      const result=await actual(input,fault==="foreign"?{}:invocation);
+      if(fault==="stale")ctx.fixture.doc.version++;
+      if(fault==="cancel")ctx.fixture.generation++;
+      return result;
+    });
+    try{
+      ctx.fixture.editor.selection.active=nameCaret(lines);await ctx.run();expect(receipt).toHaveBeenCalledOnce();
+      expect(ctx.pickers.every(picker=>picker.items.every(row=>row.copy===undefined))).toBe(true);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{rust.dispose();}
+  });
+});
