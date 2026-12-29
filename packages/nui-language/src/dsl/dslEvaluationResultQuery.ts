@@ -2639,7 +2639,8 @@ const proveGraphImmutablePointAlias=(compiled:CompiledDslDocument,index:number,s
   const selected=proveImmutableDeclarationIdentity(compiled,index,"point",scope,spendWork,authority);
   if(!selected?.value.initializer||selected.value.construction||selected.value.valueExpression)return null;
   const visited=new Set<string>();
-  const receipts:Array<{edge:TypedDependencyEdge;target:GeometryValueProgramTarget}>=[];
+  const receipts:Array<{edge:TypedDependencyEdge;target:GeometryValueProgramTarget;immediateId:string}>=[];
+  const sourcePositions=new Map<string,number>();
   let current=selected;
   while(spendWork(1)){
     const {statement,value,initializer,occurrence}=current;
@@ -2670,17 +2671,23 @@ const proveGraphImmutablePointAlias=(compiled:CompiledDslDocument,index:number,s
       endpoint.kind!=="geometry-value"||endpoint.id!==key||endpoint.name!==occurrence.sourceStatementId||
       endpoint.statementIndex!==value.statementIndex||endpoint.rootConstruction?.kind!=="reference"||
       endpoint.sourceExecutionPosition===undefined||!ordinaryOrder(endpoint.sourceExecutionPosition))return null;
-    receipts.push({edge,target:endpoint.rootConstruction.target});
+    sourcePositions.set(occurrence.sourceStatementId,endpoint.sourceExecutionPosition);
+    receipts.push({edge,target:endpoint.rootConstruction.target,immediateId:target.statementId});
     if(target.kind==="sourceGeometry"){
       const terminal=proveOrdinaryDrawableOwnerInContext(compiled,target.statementIndex,"point",authority.root.sourceRevision,"coordinate",spendWork,authority);
       if(!terminal||terminal.scope!==scope||terminal.statementId!==target.statementId||terminal.statement.name!==ref.source||
         target.category!=="point"||target.geometryKind!=="point"||(target.interfaceType!==undefined&&target.interfaceType!=="point")||target.pointKey!==undefined||ref.valueType!==undefined||
         target.stagePath?.length!==1||target.stagePath[0]!=="final"||lookup.declaration.kind!=="geometry")return null;
       const stageKey=transformationStageKey(terminal.elementId,undefined,["final"]);
-      if(!spendWork(receipts.length))return null;
+      // Drawable references carry the actual terminal runtime element's
+      // scalar event position, not its authored statement index.
+      const terminalOrder=compiled.scalarExecutionPositionByRuntimeElementId?.get(terminal.elementId);
+      if(terminalOrder===undefined||!ordinaryOrder(terminalOrder)||
+        compiled.moduleMaterialization?.scalarExecutionPositionByRuntimeElementId?.get(terminal.elementId)!==terminalOrder||
+        !spendWork(receipts.length))return null;
       return receipts.every(({edge,target:lowered})=>
         (lowered.kind===undefined||lowered.kind==="drawable")&&lowered.geometryType==="point"&&lowered.pointKey===undefined&&
-        lowered.statementId===terminal.statementId&&lowered.stagePath?.length===1&&lowered.stagePath[0]==="final"&&
+        lowered.statementId===terminal.elementId&&lowered.statementIndex===terminalOrder&&lowered.stagePath?.length===1&&lowered.stagePath[0]==="final"&&
         edge.to.kind==="geometry-stage"&&edge.to.id===stageKey&&edge.to.ownerId===terminal.elementId&&
         edge.to.statementIndex===target.statementIndex&&edge.to.stagePath?.length===1&&edge.to.stagePath[0]==="final"&&edge.to.occurrenceIndex===undefined)
         ?selected.occurrence:null;
@@ -2693,12 +2700,20 @@ const proveGraphImmutablePointAlias=(compiled:CompiledDslDocument,index:number,s
     if(next.value.initializer){current=next;continue;}
     if(next.value.construction?.kind!=="coordinate"||
       !proveImmutableOccurrence(compiled,target.statementIndex,"point",scope,spendWork,authority))return null;
-    const terminalKey=geometryValueOccurrenceKey(next.occurrence);
-    if(!spendWork(receipts.length))return null;
-    return receipts.every(({edge,target:lowered})=>lowered.kind==="geometryValue"&&lowered.geometryType==="point"&&lowered.pointKey===undefined&&
-      !lowered.stagePath?.length&&lowered.statementId===target.statementId&&!!lowered.occurrence&&Array.isArray(lowered.occurrence.instancePath)&&ordinaryValueOccurrence(lowered.occurrence)&&
+    const terminalKey=geometryValueOccurrenceKey(next.occurrence),terminalEndpoint=edge.to;
+    if(terminalEndpoint.kind!=="geometry-value"||terminalEndpoint.id!==terminalKey||
+      terminalEndpoint.rootConstruction?.kind!=="coordinate"||terminalEndpoint.sourceExecutionPosition===undefined||
+      !ordinaryOrder(terminalEndpoint.sourceExecutionPosition)||!spendWork(receipts.length))return null;
+    sourcePositions.set(target.statementId,terminalEndpoint.sourceExecutionPosition);
+    // A collapsed immutable reference carries the *immediate authored
+    // referent's* scalar event position. The canonical terminal ID remains
+    // independent. Both clocks are already published by existing endpoints.
+    return receipts.every(({edge,target:lowered,immediateId})=>lowered.kind==="geometryValue"&&lowered.geometryType==="point"&&lowered.pointKey===undefined&&
+      !lowered.stagePath?.length&&lowered.statementId===target.statementId&&
+      sourcePositions.has(immediateId)&&lowered.statementIndex===sourcePositions.get(immediateId)&&!!lowered.occurrence&&Array.isArray(lowered.occurrence.instancePath)&&ordinaryValueOccurrence(lowered.occurrence)&&
       geometryValueOccurrenceKey(lowered.occurrence)===terminalKey&&edge.to.kind==="geometry-value"&&edge.to.id===terminalKey&&
-      edge.to.name===target.statementId&&edge.to.statementIndex===target.statementIndex)?selected.occurrence:null;
+      edge.to.name===target.statementId&&edge.to.statementIndex===target.statementIndex&&
+      edge.to.sourceExecutionPosition===terminalEndpoint.sourceExecutionPosition&&edge.to.rootConstruction===terminalEndpoint.rootConstruction)?selected.occurrence:null;
   }
   return null;
 };

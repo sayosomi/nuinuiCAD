@@ -12907,6 +12907,11 @@ it("#2213 S2 rejects inconsistent actual alias chain and collapsed publication p
   const wrongStage={...edge.to,ownerId:twinElement,id:transformationStageKey(twinElement,undefined,["final"]),statementIndex:twinIndex};
   reject(withEdges([{...edge,to:wrongStage}]));
   reject(withEdges([{...withFrom({rootConstruction:{kind:"reference",target:{...lowered,statementId:twinId}}}),to:wrongStage}]));
+  const runtimeOrder=doc.scalarExecutionPositionByRuntimeElementId!.get(edge.to.ownerId)!,
+    twinOrder=doc.scalarExecutionPositionByRuntimeElementId!.get(twinElement)!;
+  expect(lowered.statementIndex).toBe(runtimeOrder);expect(twinOrder).not.toBe(runtimeOrder);
+  reject(withEdges([withFrom({rootConstruction:{kind:"reference",target:{...lowered,statementIndex:twinOrder}}})]));
+
   const directKey="geometry-value:"+geometryValueOccurrenceKey({sourceStatementId:direct.statementId,instancePath:[]});
   reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(directKey,[])}});
   for(const bad of [NaN,-1,0.5])reject({...doc,typedDependencyGraph:{...graph,
@@ -12942,6 +12947,42 @@ it.each(["point Later=coordinate(x:3,y:4)","const Later:point=coordinate(x:3,y:4
     for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
       expect(payload.errors).toEqual([]);
       expect(immutablePointEvaluationResultRows(evaluationPayloadToResult(payload),occurrence)?.map(row=>row.value)).toEqual([[3,4],3,4]);
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#2213 S2 exact immutable alias immediate scalar clock differs from collapsed terminal",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"const C:point=coordinate(x:3,y:4)",
+    "point Barrier=coordinate(x:10,y:20)","const Inner:point=C",
+    "point Barrier2=coordinate(x:30,y:40)","const Deep:point=Inner"];
+  const {doc,artifact}=await compileSavedPointGraph(lines.join("\n"));
+  const index=(name:string)=>doc.statements.findIndex(st=>st.name===name);
+  const key=(name:string)=>"geometry-value:"+geometryValueOccurrenceKey({sourceStatementId:artifact.statementIdByStatementIndex.get(index(name))!,instancePath:[]});
+  const graph=doc.typedDependencyGraph!,deepKey=key("Deep"),edges=graph.directByEndpointId.get(deepKey)!,
+    edge=edges.find(e=>e.kind==="geometry")!,inner=graph.directByEndpointId.get(key("Inner"))!.find(e=>e.kind==="geometry")!;
+  if(edge.from.kind!=="geometry-value"||edge.from.rootConstruction?.kind!=="reference"||
+    edge.from.rootConstruction.target.kind!=="geometryValue"||edge.to.kind!=="geometry-value"||inner.from.kind!=="geometry-value")
+    throw Error("missing actual clock receipts");
+  const target=edge.from.rootConstruction.target;
+  expect(target.statementId).toBe(artifact.statementIdByStatementIndex.get(index("C")));
+  const innerClock=inner.from.sourceExecutionPosition!,terminalClock=edge.to.sourceExecutionPosition!;
+  expect(Number.isFinite(innerClock)).toBe(true);expect(Number.isFinite(terminalClock)).toBe(true);
+  expect(innerClock).not.toBe(terminalClock);expect(target.statementIndex).toBe(innerClock);
+  const caret={line:6,character:6};
+  const selected=queryDslGraphImmutablePointEvaluationResult(doc,caret);
+  expect(selected).toMatchObject({occurrence:{sourceStatementId:artifact.statementIdByStatementIndex.get(index("Deep"))!,instancePath:[]}});
+  for(const wrong of [terminalClock,index("Inner"),NaN]){
+    const changed={...edge,from:{...edge.from,sourceExecutionPosition:edge.from.sourceExecutionPosition,rootConstruction:{kind:"reference" as const,target:{...target,statementIndex:wrong}}}};
+    expect(queryDslGraphImmutablePointEvaluationResult({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(deepKey,[changed])}},caret)).toBeNull();
+  }
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+      expect(payload.errors).toEqual([]);
+      expect(immutablePointEvaluationResultRows(evaluationPayloadToResult(payload),selected!.occurrence)?.map(row=>row.value)).toEqual([[3,4],3,4]);
     }
   }finally{await rust.dispose();}
 });
