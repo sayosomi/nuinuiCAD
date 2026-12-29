@@ -1,5 +1,7 @@
+import { prepareLocalRangeGeneratedInputInspection, admitsLocalRangeGeneratedInputResult } from "../../src/geometry/generatedOccurrenceInputInspection";
+import type { DslLocalRangeInspectionSite } from "@nuinuicad/nui-language";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
-import { isRuntimePublicationData } from "../../src/geometry/runtimePublicationEquality";
+import { equalFinite, isRuntimePublicationData } from "../../src/geometry/runtimePublicationEquality";
 import {calculationOnlyInspectionEndpoint,calculationOnlyLoopEndpoints} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, parseGeneratedLegacyRangeSelector, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
@@ -85,6 +87,7 @@ type CapturedDocument = {
   graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
   graphIndexedInspection?: true;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
+  localRangeGeneratedInput?: NonNullable<DslLocalRangeInspectionSite["generatedInput"]>;
   generatedLegacyRangeSelector?: GeneratedLegacyRangeSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   selectedModuleInstanceIds?: readonly string[];
@@ -108,7 +111,7 @@ type EvaluationAttempt = Pick<
 >;
 
 /** One fresh native invocation with exact wire custody, shared by explicit
- * graph reads. The caller owns current-source and operation-specific proof. */
+ * graph and selected generated-input reads. The caller owns current-source and operation-specific proof. */
 export const requestCorrelatedNativeEvaluation = async (process: unknown,input: unknown):Promise<EvaluationPayload>=>{
   if (!(process instanceof RustEvaluationProcess)) throw new Error("Native graph publication unavailable");
   const invocation={};
@@ -139,6 +142,8 @@ const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): 
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
   sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
+  (!left.localRangeGeneratedInput && !right.localRangeGeneratedInput ||
+    equalFinite(left.localRangeGeneratedInput,right.localRangeGeneratedInput)) &&
   sameGeneratedLegacyRangeSelector(left.generatedLegacyRangeSelector, right.generatedLegacyRangeSelector) &&
   sameModuleLoopInspectionBatchSelector(left.moduleLoopInspectionBatchSelector, right.moduleLoopInspectionBatchSelector);
 
@@ -233,12 +238,14 @@ export class NuiRuntimeEvaluationService {
     if (!compiled) return undefined;
     const loopRequest = request.localLoopInspection;
     let localLoopInspectionSelector: LocalLoopInspectionSelector | undefined;
+    let localRangeGeneratedInput: CapturedDocument["localRangeGeneratedInput"];
     if (loopRequest) {
       if (graph || request.inspectionSelector || request.selectedModuleInstanceIds) return undefined;
       const selector = parseLocalLoopInspectionSelector(loopRequest.selector);
       const site = selector && queryDslLocalRangeInspectionSite(compiled, loopRequest.caret);
       if (!site || !sameLocalLoopInspectionSelector(selector, localLoopInspectionSelectorFor(site))) return undefined;
       localLoopInspectionSelector = selector;
+      localRangeGeneratedInput = site.generatedInput;
     }
     const batchRequest = request.moduleLoopInspection;
     let moduleLoopInspectionBatchSelector: ModuleLoopInspectionBatchSelector | undefined;
@@ -355,8 +362,9 @@ export class NuiRuntimeEvaluationService {
       },
       compiled,
       session: request.session,
-      allowRustFallback: !graph && !generatedLegacyRangeSelector && request.allowRustFallback !== false && !request.requireNativeWireReceipt,
-      requireNativeWireReceipt: request.requireNativeWireReceipt === true,
+      allowRustFallback: !graph && !localRangeGeneratedInput && !generatedLegacyRangeSelector && request.allowRustFallback !== false && !request.requireNativeWireReceipt,
+      requireNativeWireReceipt: request.requireNativeWireReceipt === true || !!localRangeGeneratedInput,
+      ...(localRangeGeneratedInput ? {localRangeGeneratedInput} : {}),
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
       calculationOnlyQueryEndpointIds,
       ...(graphLineInspection ? { graphLineInspection } : {}),
@@ -406,11 +414,19 @@ export class NuiRuntimeEvaluationService {
     const transformation = selector?.mode === "transformation";
     if (transformation && (!options.transformationRecipes?.length || !options.transformationNumericBindingEntries?.length ||
         options.moduleMaterialization)) return undefined;
-    const prepared = prepareRustEvaluation(elements, options);
+    let prepared = prepareRustEvaluation(elements, options);
+    const generatedInput=captured.localRangeGeneratedInput;
+    if(generatedInput){
+      const input=prepared.rustEligible && prepareLocalRangeGeneratedInputInspection(generatedInput,prepared.input);
+      if(!input || input.inspectionSelector?.mode!=="localRangeGeneratedInput") return undefined;
+      prepared={...prepared,input};
+    }
+    const paired=prepared.input.inspectionSelector?.mode==="localRangeGeneratedInput" ? prepared.input.inspectionSelector.selector : undefined;
     const selected = captured.selectedModuleInstanceIds;
     const accepts = (evaluation: EvaluationResult) => (!selector ||
       sameScalarInspectionSelector(selector, evaluation.inspectionResult?.selector)) &&
       (!loop || sameLocalLoopInspectionSelector(loop, evaluation.localLoopInspectionResult?.selector)) &&
+      (!generatedInput || !!paired && admitsLocalRangeGeneratedInputResult(evaluation,paired,generatedInput.producerId)) &&
       (!batch || sameModuleLoopInspectionBatchSelector(batch, evaluation.moduleLoopInspectionBatchResult?.selector)) &&
       (!generated || !evaluation.localLoopInspectionResult &&
         sameGeneratedLegacyRangeSelector(generated, evaluation.generatedLegacyRangeInspectionResult?.selector) &&
@@ -451,9 +467,10 @@ export class NuiRuntimeEvaluationService {
     }
     if (captured.graphLineInspection && !prepared.input.moduleMaterialization?.selectedGraphLineProof) return undefined;
     const wire = prepared.input.inspectionSelector;
-    if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" || wire?.mode === "moduleLoopBatch" || wire?.mode === "generatedLegacyRange" || wire?.mode === "generatedOccurrenceInputs" ||
+    if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" || wire?.mode === "moduleLoopBatch" || wire?.mode === "generatedLegacyRange" || wire?.mode === "generatedOccurrenceInputs" || wire?.mode === "localRangeGeneratedInput" ||
         !sameScalarInspectionSelector(selector, wire))) return undefined;
-    if (loop && (wire?.mode !== "localRange" || !sameLocalLoopInspectionSelector(loop, wire.selector))) return undefined;
+    if (loop && (generatedInput ? !paired || !sameLocalLoopInspectionSelector(loop,paired.localRange) :
+      wire?.mode !== "localRange" || !sameLocalLoopInspectionSelector(loop, wire.selector))) return undefined;
     if (batch && (wire?.mode !== "moduleLoopBatch" || !sameModuleLoopInspectionBatchSelector(batch, wire.selector))) return undefined;
     if (generated && (wire?.mode !== "generatedLegacyRange" || !sameGeneratedLegacyRangeSelector(generated, wire.selector))) return undefined;
     const transport: RustEvaluationTransport = async (input) => {

@@ -1,3 +1,5 @@
+import { queryDslCanvasRevealSourceTarget } from "./dslCanvasRevealQuery";
+import { proveGeneratedOccurrenceInputSite, type GeneratedOccurrenceInputProof } from "./dslGeneratedOccurrenceInputProof";
 import {sameAuthoredScalarTree} from "../scalars/authoredScalarTree";
 import { scalarPublicSlotBackingMatches } from "./moduleDirectParameterExport";
 import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthority";
@@ -3315,6 +3317,8 @@ export type DslLocalRangeInspectionSite = {
   sourceRevision: number;
   token: { from: number; to: number };
   expression: string;
+  /** One authored generated distance operand, for const-name terminal composition only. */
+  generatedInput?: { proof: GeneratedOccurrenceInputProof; producerId: string };
   /** Initial #1947 proof: one required scalar carry in one root range. */
   carryPhase?: { kind: "seed" | "local" | "next"; carryBindingId: string; nextBindingId: string; nextSourceOrder: number };
   /** Physical Source identity; the next phase's runtime address is its synthetic binding slot. */
@@ -3737,6 +3741,67 @@ const querySingleCarryPhase = (compiled: CompiledDslDocument, site: NonNullable<
       sourceOrder,valueType:"number",rootSpan:root.span,targetSpan:root.span,targetPath:[]}};
 };
 
+/** The selected declaration is not a selection of its index token. Prove the
+ * actual authored slot with Reveal's canonical Source authority, independently
+ * of the terminal scalar value. Only the direct, two-root-range lane is admitted. */
+const directGeneratedDistanceInput = (
+  compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
+  root: TypedScalarCallExpressionNode, owner: string, iterationBindingId: string, statementId: string,
+  scopeId: string, headerIndex: number
+): DslLocalRangeInspectionSite["generatedInput"] | undefined => {
+  const [generated, anchor] = root.args;
+  const target = generated?.kind === "geometryReference" ? generated.target : null;
+  const fixed = anchor?.kind === "geometryReference" ? anchor.target : null;
+  if (root.name !== "distance" || root.args.length !== 2 || !target || target.kind !== "forGroupOccurrence" ||
+      target.geometryType !== "point" || target.pointKey !== undefined || target.stagePath !== undefined ||
+      target.index?.kind !== "reference" || target.index.bindingId !== iterationBindingId ||
+      target.index.type?.kind !== "number" || !fixed || (fixed.kind !== undefined && fixed.kind !== "drawable") ||
+      fixed.geometryType !== "point" || fixed.pointKey !== undefined || !ordinaryStage(fixed.stagePath)) return undefined;
+  const statements = compiled.statements, mapping = compiled.statementMap;
+  const producer = statements[target.statementIndex];
+  const producerIndex = producer?.enclosing?.statementIndex;
+  const producerHeader = producerIndex === undefined ? undefined : statements[producerIndex];
+  const producerId = producerIndex === undefined ? undefined : mapping?.elementIdByStatementIndex.get(producerIndex);
+  const producerElement = producerIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(producerIndex);
+  const producerTemplate = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
+  const fixedIndex = mapping?.byElementId.get(fixed.statementId)?.statementIndex;
+  const fixedElement = fixedIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(fixedIndex);
+  const consumerHeader = statements[headerIndex];
+  const noCarries = (id: string) => {
+    const plan = compiled.bindingVersions?.immutableForGroups?.get(id);
+    return !plan?.carries.length && !plan?.geometryCarries?.length && !plan?.collectionCarries?.length && !plan?.geometryCollectionCarries?.length;
+  };
+  if (producerIndex === undefined || !producerId || producerId === owner || producerIndex >= headerIndex ||
+      producerHeader?.kind !== "element" || producerHeader.type !== "forGroup" || producerHeader.enclosing ||
+      producerHeader.forSource !== undefined || producerHeader.forCarries?.length || !noCarries(producerId) ||
+      producerElement?.type !== "forGroup" || producerElement.id !== producerId || producerElement.parentGroupId != null ||
+      mapping?.statementIdByStatementIndex?.get(producerIndex) !== producerId ||
+      producer?.kind !== "element" || producer.category !== "point" || producer.enclosing?.branch !== "then" ||
+      producerTemplate?.id !== target.templateElementId || producerTemplate.parentGroupId !== producerId ||
+      mapping?.elementIdByStatementIndex.get(target.statementIndex) !== target.templateElementId ||
+      consumerHeader?.kind !== "element" || consumerHeader.enclosing || consumerHeader.forSource !== undefined ||
+      consumerHeader.forCarries?.length || !noCarries(owner) ||
+      fixedElement?.id !== fixed.statementId || fixedElement.parentGroupId != null ||
+      fixedIndex === undefined || statements[fixedIndex]?.enclosing || fixedIndex >= headerIndex ||
+      !sourceCollectionInspectionProof(compiled, statementId, {statementIndex:site.start, ownerStatementId:owner, scopeId})?.generatedCall(root)) return undefined;
+  const semantic = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.rootScalarExpressionsByStatementId.get(statementId)?.expression;
+  if (!semantic || semantic.geometryBuiltinArguments.length !== 2) return undefined;
+  const slot = semantic.geometryBuiltinArguments.find(arg=>arg.builtinName==="distance" && arg.argumentIndex===0 && sameSpan(arg.callSpan,root.span));
+  if (!slot || slot.reference.target?.kind!=="forGroupOccurrence" || slot.reference.target.statementId!==target.templateElementId) return undefined;
+  const physical = physicalSpanForLogicalRange(site.map,site.logical,slot.reference.span);
+  if (physical?.segments.length!==1) return undefined;
+  const source = {normalizedSource:site.map.source,sourceRevision:site.map.sourceRevision};
+  const selection = queryDslCanvasRevealSourceTarget({source,compiled,position:physical.segments[0]!.from});
+  if(selection.status!=="resolved") return undefined;
+  const proof=proveGeneratedOccurrenceInputSite(source,compiled,selection.target);
+  const address=proof?.addresses[0];
+  return proof?.addresses.length===1 && proof.site.statementId===statementId && proof.role==="pointReference" &&
+    address?.consumerTemplateId===statementId && address.parameterKey==='["geometryArg","0"]' &&
+    address.targetTemplateId===target.templateElementId && address.targetMemberIndex===0 &&
+    address.expectedTarget.index?.kind==="reference" && address.expectedTarget.index.bindingId===iterationBindingId
+    ? {proof,producerId}:undefined;
+};
+
 /** A root numeric range or compiler-resolved primitive collection, plus its
  * direct required scalar consts. Execution route is proved by the evaluator. */
 export const queryDslLocalRangeInspectionSite = (
@@ -3990,6 +4055,8 @@ export const queryDslLocalRangeInspectionSite = (
     arg.kind !== "scalar" && arg.target?.kind === "forGroupOccurrence" ? [arg.target] : []) ?? [];
   const fixedGeneratedCall = generatedArguments.length > 0 && generatedArguments.every(({ index }) =>
     index?.kind === "numberLiteral" && Number.isSafeInteger(index.value) && index.value >= 0);
+  const generatedInput = onName && directCall && generatedArguments.length===1 && !fixedGeneratedCall &&
+    !conditionOwner ? directGeneratedDistanceInput(compiled,site,directCall,ownerStatementId,iterationBindingId,statementId,scopeId,headerIndex) : undefined;
   const finalizedCarryCall = generatedArguments.length === 0 && directCall?.args.some(
     arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCarry");
   const geometryProof = boundedDirect && (root.kind === "geometryProperty" || fixedGeneratedCall || finalizedCarryCall)
@@ -4070,7 +4137,7 @@ export const queryDslLocalRangeInspectionSite = (
       member.occurrence.instancePath.length === 0 && member.occurrence.mappedMemberIndex === indexed.index.value &&
       member.occurrence.runtimeGeneration === undefined;
   } : admitsMemberNode;
-  const selection = provedName ? { node: root, tokenSpan: statement.nameSpan, path: [] }
+  const selection = provedName || generatedInput ? { node: root, tokenSpan: statement.nameSpan, path: [] }
     : selectionForInitializer(compiled, site.logical.logicalText, initializer, root,
       onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
       callProof ? sourceDrawableProof(compiled) : undefined, false, admitsNode, undefined,
@@ -4090,6 +4157,7 @@ export const queryDslLocalRangeInspectionSite = (
   return {
     ...identity,
     token,
+    ...(generatedInput ? {generatedInput} : {}),
     expression: site.logical.logicalText.slice(selection.node.span.start, selection.node.span.end),
     selected: {
       kind: onName ? "const-name" : "const-expression",

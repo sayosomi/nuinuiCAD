@@ -11,12 +11,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::local_loop_inspection::bounded_json_bytes;
+use super::local_loop_inspection::{bounded_json_bytes, LocalLoopInspection};
 use super::numeric_binding_runtime::ValidatedNumericBinding;
 use super::scalars::{
-    ScalarDocumentBindingResolver, ScalarEvaluation, TypedBuiltinArgument,
-    TypedScalarExpression as Node, ValidatedBindingVersion, ValidatedBindingVersionKind,
-    ValidatedBindingVersions,
+    BuiltinFunctionName, GeometryInterfaceType, ScalarDocumentBindingResolver, ScalarEvaluation,
+    ScalarType, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression as Node,
+    ValidatedBindingVersion, ValidatedBindingVersionKind, ValidatedBindingVersions,
 };
 use super::types::{
     element_id, element_type, parent_group_id, EvaluationState, ForGroupGeneratedOccurrenceStep,
@@ -852,6 +852,178 @@ fn find_geometry_index_pointer(
             _ => return None,
         };
     }
+}
+
+/// The closed #2553 request composes two existing observers. The intersection
+/// is proved from the already-validated execution identities; neither decoder
+/// is given authority to admit an unrelated selector or to change evaluation.
+pub(super) fn parse_local_range_generated_pair(
+    packet: &Value,
+    elements: &[Value],
+    versions: &ValidatedBindingVersions,
+    inputs: &HashMap<String, HashMap<String, Vec<GeometryInputTarget>>>,
+) -> Option<(GeneratedOccurrenceInputInspection, LocalLoopInspection)> {
+    let fields = packet.as_object()?;
+    if fields.len() != 2 || packet["mode"] != "localRangeGeneratedInput" {
+        return None;
+    }
+    bounded_json_bytes(packet, MAX_BYTES - 256)?;
+    if elements.len() > MAX_WORK || versions.versions.len() > MAX_WORK {
+        return None;
+    }
+    let pair = packet["selector"].as_object()?;
+    if pair.len() != 2 {
+        return None;
+    }
+    let local = pair.get("localRange")?;
+    let generated = pair.get("generatedInput")?;
+    let selected = local.get("selected")?;
+    if local.as_object()?.len() != 6
+        || local["requiresExecutionOrdering"] != true
+        || selected["kind"] != "const-name"
+        || selected["valueType"] != "number"
+        || selected.get("lexical").is_some()
+        || !selected["targetPath"].as_array()?.is_empty()
+        || selected["rootSpan"] != selected["targetSpan"]
+    {
+        return None;
+    }
+    let [address] = generated["addresses"].as_array()?.as_slice() else {
+        return None;
+    };
+    let consumer = local["ownerElementId"].as_str()?;
+    let consumer_version = selected["statementId"].as_str()?;
+    let binder = local["iterationBindingId"].as_str()?;
+    let template = address["targetTemplateId"].as_str()?;
+    if address["parameterKey"] != "[\"geometryArg\",\"0\"]"
+        || address["targetMemberIndex"] != 0
+        || address["consumerTemplateId"] != consumer_version
+        || address["scalarVersion"]["bindingId"] != selected["bindingId"]
+        || address["scalarVersion"]["sourceOrder"] != selected["sourceOrder"]
+    {
+        return None;
+    }
+    let [frame] = address["scalarVersion"]["loopOwners"]
+        .as_array()?
+        .as_slice()
+    else {
+        return None;
+    };
+    if frame["templateForGroupId"] != consumer
+        || frame["ownerStatementId"] != local["ownerStatementId"]
+        || frame["scopeId"] != local["scopeId"]
+        || frame["iterationBindingId"] != binder
+        || frame.get("generic").is_some()
+    {
+        return None;
+    }
+    let version = versions
+        .versions
+        .iter()
+        .find(|v| v.version_id == consumer_version)?;
+    if version.statement_id != consumer_version
+        || version.binding_id != selected["bindingId"].as_str()?
+        || version.source_order as u64 != selected["sourceOrder"].as_u64()?
+        || version.declared_type != ScalarType::Number
+    {
+        return None;
+    }
+    let ValidatedBindingVersionKind::Declare {
+        initializer:
+            Some(Node::Call {
+                name,
+                target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
+                args,
+                r#type: Some(ScalarType::Number),
+                ..
+            }),
+    } = &version.kind
+    else {
+        return None;
+    };
+    let [TypedBuiltinArgument::GeometryReference {
+        expected_geometry_type: GeometryInterfaceType::Point,
+        target: Some(g),
+    }, TypedBuiltinArgument::GeometryReference {
+        expected_geometry_type: GeometryInterfaceType::Point,
+        target: Some(a),
+    }] = args.as_slice()
+    else {
+        return None;
+    };
+    if name != "distance"
+        || g.for_group_template_element_id.as_deref() != Some(template)
+        || g.geometry_type != GeometryInterfaceType::Point
+        || g.point_key.is_some()
+        || g.stage_path.is_some()
+        || a.geometry_type != GeometryInterfaceType::Point
+        || a.point_key.is_some()
+        || a.for_group_template_element_id.is_some()
+        || a.geometry_value_occurrence.is_some()
+        || a.geometry_value_binder_id.is_some()
+        || a.loop_member.is_some()
+        || a.stage_path
+            .as_ref()
+            .is_some_and(|p| p.as_slice() != ["final"])
+    {
+        return None;
+    }
+    let Some(Node::Reference {
+        binding_id: Some(id),
+        r#type: Some(ScalarType::Number),
+        ..
+    }) = g.for_group_index.as_deref()
+    else {
+        return None;
+    };
+    if id != binder {
+        return None;
+    }
+    let element = |id: &str| elements.iter().find(|e| e["id"].as_str() == Some(id));
+    let producer = parent_group_id(element(template)?)?;
+    if producer == consumer || parent_group_id(element(&a.statement_id)?).is_some() {
+        return None;
+    }
+    for owner_id in [consumer, producer.as_str()] {
+        let owner = versions.for_group_owners_by_element_id.get(owner_id);
+        let header = element(owner_id)?;
+        // A geometry-only producer in an ordered document has no scalar
+        // execution owner. Do not invent one; the committed generated roster
+        // below proves the actual direct root expansion.
+        if (owner_id == consumer && owner.is_none())
+            || owner.is_some_and(|o| o.owner_statement_id != owner_id || o.module_execution_owner)
+            || element_type(header) != Some("forGroup")
+            || parent_group_id(header).is_some()
+            || header.get("iterationSource").is_some_and(|v| !v.is_null())
+            || header
+                .get("carries")
+                .and_then(Value::as_array)
+                .is_some_and(|v| !v.is_empty())
+            || versions
+                .immutable_for_groups
+                .get(owner_id)
+                .is_some_and(|p| {
+                    !p.carries.is_empty()
+                        || !p.geometry_carries.is_empty()
+                        || !p.collection_carries.is_empty()
+                        || !p.geometry_collection_carries.is_empty()
+                })
+        {
+            return None;
+        }
+    }
+    let terminal =
+        LocalLoopInspection::parse(&json!({"mode":"localRange","selector":local}), true)?;
+    let input = GeneratedOccurrenceInputInspection::parse(
+        &json!({"mode":"generatedOccurrenceInputs","selector":generated}),
+        inputs,
+        elements,
+        Some(versions),
+        None,
+        None,
+        None,
+    )?;
+    Some((input, terminal))
 }
 
 impl GeneratedOccurrenceInputInspection {
@@ -2182,6 +2354,39 @@ impl GeneratedOccurrenceInputInspection {
             .entry((ordinal, runtime_consumer_id.to_owned()))
             .and_modify(|old| *old = None)
             .or_insert(chosen);
+    }
+
+    pub(super) fn complete_root_producer(&self, state: &EvaluationState) -> bool {
+        let [address] = self.selector.addresses.as_slice() else {
+            return false;
+        };
+        let Some(count) = state
+            .for_group_expected_occurrence_count_by_template_id
+            .get(&address.target_template_id)
+            .copied()
+        else {
+            return false;
+        };
+        if count == 0 || count > MAX_WORK || state.for_group_generated_rows.len() > MAX_WORK {
+            return false;
+        }
+        let mut ordinals = HashSet::new();
+        for row in state
+            .for_group_generated_rows
+            .iter()
+            .filter(|r| r.template_element_id == address.target_template_id)
+        {
+            if row.occurrence_path.len() != 1
+                || row.iteration_index >= count
+                || !ordinals.insert(row.iteration_index)
+                || !state
+                    .computed_geometry
+                    .contains_key(&row.generated_element_id)
+            {
+                return false;
+            }
+        }
+        ordinals.len() == count
     }
 
     pub(super) fn result(
