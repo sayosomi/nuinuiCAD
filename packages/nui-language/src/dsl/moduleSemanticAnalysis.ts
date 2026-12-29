@@ -247,6 +247,121 @@ const issue = (code: string, span: DslSpan, message: string, extra: Partial<Loca
   ...extra
 });
 
+type RecordSourceLookup =
+  | {
+      kind: "record";
+      optionalMatchBinder?: true;
+      valueType?: DslValueType;
+      target: ModuleRecordSourceTarget;
+      typeIdentity: RecordTypeIdentity;
+      definition: RecordDefinitionSemantic;
+      documentId?: import("../document/multiDocumentPrimitives").DocumentId;
+    }
+  | {
+      kind: "blocked";
+      resolution: "undefined" | "forward" | "ambiguous" | "invalid" | "outerCapture";
+      diagnostic?: LocalDiagnostic;
+    }
+  | { kind: "notRecord" };
+
+const resolveRecordSourceFieldTarget = (
+  record: Extract<RecordSourceLookup, { kind: "record" }>,
+  definitionFor: (identity: RecordTypeIdentity) => RecordDefinitionSemantic | null | undefined,
+  reference: ModuleGeometryPropertyReferenceInput,
+  allowOptionalTraversal = reference.allowOptionalTraversal ?? false
+): ModuleRecordFieldSourceTarget | null => {
+  const member = resolveRecordMember(record.definition, definitionFor, reference.property, allowOptionalTraversal);
+  if (!member) return null;
+  return {
+    kind: "recordField",
+    record: record.target,
+    field: member.field.identity,
+    fieldName: member.field.name,
+    valueType: member.valueType,
+    type: member.type,
+    ...(member.fieldPath.length > 1 ? { fieldPath: member.fieldPath } : {}),
+    ...(member.collectionIndex !== undefined ? { collectionIndex: member.collectionIndex, collectionFieldPath: member.collectionFieldPath } : {}),
+    ...(member.property ? { property: member.property } : {})
+  };
+};
+
+// Once lexical/export precedence has established the Record declaration, the
+// nominal field and optional-receiver decision needs only Source facts. Keep
+// the authored reference spans and canonical field target unchanged.
+const resolveRecordSourceMember = (
+  record: Extract<RecordSourceLookup, { kind: "record" }>,
+  definitionFor: (identity: RecordTypeIdentity) => RecordDefinitionSemantic | null | undefined,
+  reference: ModuleGeometryPropertyReferenceInput,
+  parameterFacts: () => { isOptional: () => boolean; relatedSources: () => readonly DiagnosticRelatedSource[] }
+): ModuleGeometryPropertyReferenceResolution => {
+  const fieldTarget = resolveRecordSourceFieldTarget(record, definitionFor, reference);
+  if (!fieldTarget) {
+    return {
+      target: null,
+      type: null,
+      resolution: "invalid",
+      diagnostic: issue(
+        "module-record-field-unknown",
+        reference.propertySpan,
+        `record「${record.definition.name}」に field「${reference.property}」はありません。`,
+        { authoredSourceProof:true,presentation: { key: "diagnostic.module-record-field-unknown", parameters: { record: record.definition.name, field: reference.property } } }
+      )
+    };
+  }
+  const parameter = parameterFacts();
+  if (
+    !record.optionalMatchBinder &&
+    (isDslOptionalValueType(record.valueType) ||
+      parameter.isOptional()) &&
+    !reference.allowOptionalTraversal
+  ) {
+    return {
+      target: fieldTarget,
+      type: null,
+      resolution: "invalid",
+      diagnostic: issue(
+        "module-optional-value-required",
+        reference.elementNameSpan,
+        `optional module parameter「${reference.elementName}」は optional member access または明示的な optional 解決が必要です。`,
+        {
+          relatedSources: parameter.relatedSources(),
+          presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: reference.elementName } }
+        }
+      )
+    };
+  }
+  return { target: fieldTarget, type: fieldTarget.type, resolution: fieldTarget.type ? "resolved" : "invalid" };
+};
+
+const recordMemberPrefixAllowsGuard = (
+  container: DslValueType | null,
+  reference: ModuleOptionalMemberReferenceInput & { receiver: Extract<ScalarExpressionAst, { kind: "geometryProperty" }> }
+): boolean => {
+  if (reference.authoredOperator?.role === "geometry") {
+    // A required Record can expose an optional geometry field. The
+    // geometry guard does not also unwrap an optional Record receiver.
+    if (!isDslRecordValueType(container)) return false;
+  } else if (reference.authoredOperator?.role === "member") {
+    // The ordinary prefix cannot implicitly unwrap its root receiver.
+    // A guard on a later member cannot supply a missing earlier guard.
+    if (isDslOptionalValueType(container) ||
+        (reference.receiver.occurrenceIndex && isDslArrayValueType(container) &&
+          isDslOptionalValueType(container.elementType))) return false;
+  }
+  return true;
+};
+
+const guardedMemberRoleAllowsType = (
+  operator: NonNullable<ModuleOptionalMemberReferenceInput["authoredOperator"]>,
+  required: DslValueType | null
+): boolean => {
+  return operator.role === "geometry"
+    ? isDslGeometryValueType(required) && (!operator.endpoint || Boolean(sourceNumericGeometryPropertyForStaticTarget(
+        numericGeometryStaticTargetForModuleInterface(required.kind), [operator.endpoint.name, operator.endpoint.axis]
+      )))
+    : isDslRecordValueType(required) || isDslArrayValueType(required);
+};
+
 export const EXAMPLE_OCCURRENCE_INACCESSIBLE = "example-occurrence-inaccessible";
 
 export const moduleOwnerIndexOf = (statements: readonly DslStatement[], statementIndex: number): number | null => {
@@ -3024,23 +3139,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       : null;
   };
 
-  type RecordSourceLookup =
-    | {
-        kind: "record";
-        optionalMatchBinder?: true;
-        valueType?: DslValueType;
-        target: ModuleRecordSourceTarget;
-        typeIdentity: RecordTypeIdentity;
-        definition: RecordDefinitionSemantic;
-        documentId?: import("../document/multiDocumentPrimitives").DocumentId;
-      }
-    | {
-        kind: "blocked";
-        resolution: "undefined" | "forward" | "ambiguous" | "invalid" | "outerCapture";
-        diagnostic?: LocalDiagnostic;
-      }
-    | { kind: "notRecord" };
-
   function recordDefinitionFor(typeIdentity: RecordTypeIdentity | null) {
     return typeIdentity ? recordAnalysis?.definitionsByStatementId.get(typeIdentity) ?? null : null;
   }
@@ -3238,30 +3336,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return { kind: "notRecord" };
   }
 
-  const recordMemberFor = (record: Extract<RecordSourceLookup, { kind: "record" }>, property: string, allowOptionalTraversal = false) =>
-    resolveRecordMember(record.definition, identity => record.documentId
+  const recordMemberDefinitionFor = (record: Extract<RecordSourceLookup, { kind: "record" }>) =>
+    (identity: RecordTypeIdentity) => record.documentId
       ? input.externalRecordDefinitionResolver?.(record.documentId, identity)
-      : recordDefinitionFor(identity), property, allowOptionalTraversal);
+      : recordDefinitionFor(identity);
+
+  const recordMemberFor = (record: Extract<RecordSourceLookup, { kind: "record" }>, property: string, allowOptionalTraversal = false) =>
+    resolveRecordMember(record.definition, recordMemberDefinitionFor(record), property, allowOptionalTraversal);
 
   const recordFieldTargetFor = (
     record: Extract<RecordSourceLookup, { kind: "record" }>,
     reference: ModuleGeometryPropertyReferenceInput,
     allowOptionalTraversal = reference.allowOptionalTraversal ?? false
-  ): ModuleRecordFieldSourceTarget | null => {
-    const member = recordMemberFor(record, reference.property, allowOptionalTraversal);
-    if (!member) return null;
-    return {
-      kind: "recordField",
-      record: record.target,
-      field: member.field.identity,
-      fieldName: member.field.name,
-      valueType: member.valueType,
-      type: member.type,
-      ...(member.fieldPath.length > 1 ? { fieldPath: member.fieldPath } : {}),
-      ...(member.collectionIndex !== undefined ? { collectionIndex: member.collectionIndex, collectionFieldPath: member.collectionFieldPath } : {}),
-      ...(member.property ? { property: member.property } : {})
-    };
-  };
+  ): ModuleRecordFieldSourceTarget | null =>
+    resolveRecordSourceFieldTarget(record, recordMemberDefinitionFor(record), reference, allowOptionalTraversal);
 
   function qualifiedRecordExportFor(
     qualified: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
@@ -6778,46 +6866,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       !reference.property.includes(".") && reference.occurrenceIndex == null ? reference.property : undefined;
     const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan, undefined, directNumericIterationField, optionalIterationField);
     if (record.kind === "record") {
-      const fieldTarget = recordFieldTargetFor(record, reference);
-      if (!fieldTarget) {
+      return resolveRecordSourceMember(record, recordMemberDefinitionFor(record), reference, () => {
+        const recordParameterTarget = record.target.kind === "recordParameter" ? record.target : null;
+        const parameterDefinition = recordParameterTarget
+          ? definitionStates.find((candidate) => candidate.statementId === recordParameterTarget.definitionStatementId)
+          : undefined;
         return {
-          target: null,
-          type: null,
-          resolution: "invalid",
-          diagnostic: issue(
-            "module-record-field-unknown",
-            reference.propertySpan,
-            `record「${record.definition.name}」に field「${reference.property}」はありません。`,
-            { authoredSourceProof:true,presentation: { key: "diagnostic.module-record-field-unknown", parameters: { record: record.definition.name, field: reference.property } } }
-          )
+          isOptional: () => Boolean(recordParameterTarget && isDslOptionalValueType(parameterDefinition?.parameters[recordParameterTarget.parameterIndex]?.valueType)),
+          relatedSources: () => parameterDefinition && recordParameterTarget ? relatedForParameter(parameterDefinition, recordParameterTarget.parameterIndex) : []
         };
-      }
-      const recordParameterTarget = record.target.kind === "recordParameter" ? record.target : null;
-      const parameterDefinition = recordParameterTarget
-        ? definitionStates.find((candidate) => candidate.statementId === recordParameterTarget.definitionStatementId)
-        : undefined;
-      if (
-        !record.optionalMatchBinder &&
-        (isDslOptionalValueType(record.valueType) ||
-          Boolean(recordParameterTarget && isDslOptionalValueType(parameterDefinition?.parameters[recordParameterTarget.parameterIndex]?.valueType))) &&
-        !reference.allowOptionalTraversal
-      ) {
-        return {
-          target: fieldTarget,
-          type: null,
-          resolution: "invalid",
-          diagnostic: issue(
-            "module-optional-value-required",
-            reference.elementNameSpan,
-            `optional module parameter「${reference.elementName}」は optional member access または明示的な optional 解決が必要です。`,
-            {
-              relatedSources: parameterDefinition && recordParameterTarget ? relatedForParameter(parameterDefinition, recordParameterTarget.parameterIndex) : [],
-              presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: reference.elementName } }
-            }
-          )
-        };
-      }
-      return { target: fieldTarget, type: fieldTarget.type, resolution: fieldTarget.type ? "resolved" : "invalid" };
+      });
     }
     if (record.kind === "blocked") {
       return {
@@ -7312,17 +7370,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       : reference.receiver.kind === "geometryProperty"
       ? (() => {
           const container = valueTypeForName(reference.receiver.elementName, reference.receiver.elementNameSpan);
-          if (reference.authoredOperator?.role === "geometry") {
-            // A required Record can expose an optional geometry field. The
-            // geometry guard does not also unwrap an optional Record receiver.
-            if (!isDslRecordValueType(container)) return null;
-          } else if (reference.authoredOperator?.role === "member") {
-            // The ordinary prefix cannot implicitly unwrap its root receiver.
-            // A guard on a later member cannot supply a missing earlier guard.
-            if (isDslOptionalValueType(container) ||
-                (reference.receiver.occurrenceIndex && isDslArrayValueType(container) &&
-                  isDslOptionalValueType(container.elementType))) return null;
-          }
+          if (!recordMemberPrefixAllowsGuard(container, { ...reference, receiver: reference.receiver })) return null;
           const base = resolveGeometryProperty(statementIndex, ownerIndex, {
             elementName: reference.receiver.elementName,
             property: ordinaryReceiverProperty!,
@@ -7359,7 +7407,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
     if (reference.authoredOperator && receiverType && isDslOptionalValueType(receiverType)) {
       const required = dslRequiredValueTypeOf(receiverType);
-      const { endpoint, recordGeometry } = reference.authoredOperator;
+      const { recordGeometry } = reference.authoredOperator;
       let admitted: boolean;
       if (recordGeometry) {
         admitted = false;
@@ -7383,11 +7431,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           }
         }
       } else {
-        admitted = reference.authoredOperator.role === "geometry"
-          ? isDslGeometryValueType(required) && (!endpoint || Boolean(sourceNumericGeometryPropertyForStaticTarget(
-              numericGeometryStaticTargetForModuleInterface(required.kind), [endpoint.name, endpoint.axis]
-            )))
-          : isDslRecordValueType(required) || isDslArrayValueType(required);
+        admitted = guardedMemberRoleAllowsType(reference.authoredOperator, required);
       }
       if (!admitted) {
         addLocal(statementIndex, issue(
