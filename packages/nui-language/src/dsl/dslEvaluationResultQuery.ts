@@ -3885,13 +3885,26 @@ const resolveOrdinaryOperandDeclaration = (
         scopeIndex.scopeOfStatement.get(member.statementIndex) !== childId) return null;
     // Graph-qualified ordinary operands require actual authored namespace
     // prefixes, not merely a resolved terminal or same-spelled declaration.
-    if(graphAuthority&&(!graphFacts||group.kind!=="namespace"||opener.kind!=="namespace"||
-        group.name!==path.segments[part]||member.statement.enclosing?.branch!=="then"||
-        graphAuthority.artifact.statementIdByStatementIndex.get(group.statementIndex)!==group.statementId||
-        !graphFacts.exact(group.statementIndex,group.statementId)||
-        !graphFacts.declaration(group.scopeId,group.name,group.statementIndex,group.statementId,"namespace")||
-        !exactModuleSourceName(compiled,group.statementIndex,group.name,revision,spendWork)||
-        provenOrdinaryScope(compiled,group.statementIndex,revision,spendWork)!==group.scopeId))return null;
+    if(graphAuthority){
+      if(!graphFacts||group.kind!=="namespace"||opener.kind!=="namespace"||
+          group.name!==path.segments[part]||member.statement.enclosing?.branch!=="then"||
+          graphAuthority.artifact.statementIdByStatementIndex.get(group.statementIndex)!==group.statementId||
+          !graphFacts.exact(group.statementIndex,group.statementId)||
+          !graphFacts.declaration(group.scopeId,group.name,group.statementIndex,group.statementId,"namespace")||
+          !exactModuleSourceName(compiled,group.statementIndex,group.name,revision,spendWork)||
+          provenOrdinaryScope(compiled,group.statementIndex,revision,spendWork)!==group.scopeId)return null;
+      // The current map extent and the actual lexical closer must agree. A
+      // forged header range cannot identify a different namespace subtree.
+      const info=graphAuthority.map.statements[group.statementIndex]!;
+      const closer=compiled.statements[child.exitStatementIndex];
+      const closeCode=closer&&compiled.spans.sourceMap.lexicalLines[closer.line-1]?.code;
+      if(closer?.kind!=="blockEnd"||closer.sourceRevision!==revision||
+          closer.enclosing?.statementIndex!==group.statementIndex||closer.enclosing.branch!=="then"||
+          scopeIndex.scopeOfStatement.get(child.exitStatementIndex)!==childId||
+          closer.documentRange.startLine!==closer.line||info.closeBraceLine!==closer.line||
+          info.range.endLine!==closer.line||closeCode===undefined||!spendWork(closeCode.length+1)||
+          closeCode.trim()!=="}")return null;
+    }
   }
   return lookup.declaration.kind === "geometry" ? lookup.declaration : null;
 };

@@ -12005,6 +12005,15 @@ it.each([[false,false],[true,false],[false,true],[true,true]] as const)("#2214 S
       }finally{Object.assign(ns,{namePhysicalSpan:physical});}
       const child=[...scopeIndex.scopes.values()].find(cell=>cell.openingStatementIndex===ni)!;
       expect(child.kind).toBe("namespace");
+      const info=map.statements[ni]!;
+      const close=info.closeBraceLine!;
+      const endLine=info.range.endLine;
+      try {info.range.endLine=lines.length;expect(query()).toBeNull();}
+      finally {info.range.endLine=endLine;}
+      try {info.closeBraceLine=lines.length;expect(query()).toBeNull();}
+      finally {info.closeBraceLine=close;}
+      reject({...doc,sourceLexicalNamespace:{...namespace,scopeIndex:{...scopeIndex,
+        scopes:new Map(scopeIndex.scopes).set(child.id,{...child,exitStatementIndex:ci})}}});
       reject({...doc,sourceLexicalNamespace:{...namespace,scopeIndex:{...scopeIndex,
         scopes:new Map(scopeIndex.scopes).set(child.id,{...child,openingStatementIndex:pi})}}});
       reject({...doc,sourceLexicalNamespace:{...namespace,scopeIndex:{...scopeIndex,
