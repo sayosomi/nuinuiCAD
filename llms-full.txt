@@ -3656,7 +3656,8 @@ panel Pocket(
 )
 ```
 
-Pick a path for an outline section, or a point or path endpoint for a mark
+Pick a path for an outline section or an internal path,
+or a point or path endpoint for a mark
 or symmetry axis. When picking a section of a seam, pick the underlying
 line. If both cuts use that line, choose the intended cut, for example
 `Front.top` or `Back.top`. The same applies to matching marks. Picking
@@ -3736,7 +3737,7 @@ Declaring a separate `piece Back` inside the block makes two backs.
 Outside, `parts: [Front, Back]` includes all three pieces. A seam can name
 the backs individually with `Back.L.center` and `Back.R.center`.
 
-Use `dart` for the two legs of a dart. Use `insert` with the finished root
+Use `dart(left: …, right: …)` for an exterior dart. Use `insert` with the finished root
 and a center mark for a flat insert or a separate bag. List the flat
 piece's unsewn sections in `free [...]`. Give each bag its own `chamber`.
 Use `attach` for an external bag. The compiler infers when to fill the bag
@@ -3745,7 +3746,7 @@ artwork on one side of a piece.
 
 An outline follows one closed ring of straight lines, circular arcs,
 cubic Béziers or composite paths. For a symmetric half, list the sections
-between the two axis points. Section endpoints must meet. Darts consume
+between the two axis points. Section endpoints must meet. Exterior darts consume
 adjacent legs of equal length (default tolerance 0.001 mm). The two sides
 of a seam can have different subdivision points. Only explicit pairs in
 `match: [(Front.notch, Back.notch)]` divide the seam into intervals to
@@ -3756,7 +3757,7 @@ write `reverse(Back.top)` in a section list.
 An assembly needs at least one seam declared with `sew`.
 The main chamber includes the front piece. Seams must connect all the
 pieces in a chamber, directly or through other pieces. A dart closes a
-fold in one piece and cannot connect it to another. You can use darts on
+fold in one piece and cannot connect it to another. You can use exterior darts on
 main chamber pieces and on single-layer inserts.
 
 Each prefilled bag uses two cuts with identical outlines,
@@ -3780,6 +3781,54 @@ endpoint on its first piece and a point strictly inside a main chamber
 piece. Use `join: @surfacePoint` and `side: @outside`.
 The angle and bend length control its direction at the
 attachment. All chambers require a positive `pressurePa`.
+
+### Diamond darts
+
+To take in the waist without splitting the panel, draw one closed path
+inside the finished outline. Start at a tip, pass through one waist point,
+the opposite tip and the other waist point, then return to the start.
+Either direction works. The [complete example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-diamond.nui)
+cuts the front and back from the same panel and sews only the front.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+line Waist = polyline(points: [TipA, Inner, TipB, Outer], closed: true)
+panel Shape(
+  symmetry: [Top, Bottom],
+  outline: [upper: EdgeTop, side: EdgeSide, lower: EdgeBottom],
+  internal: [waist: Waist],
+)
+```
+
+Inside the assembly, place `dart Fold(diamond: Front.waist)` in
+`bothSides` for two mirrored darts. For just one, write
+`dart Fold(diamond: Front.L.waist)` outside the block. Pick the path on
+the Canvas or complete `Front.` in the `diamond` field. Only internal
+paths are eligible. Each cut and side can use the path once. No marks
+are required. Leave `left` and `right` out of the same declaration.
+
+For a curved waist, replace the example's `line Waist` with these lines.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+curve A = bezier(start: TipA, end: Inner, startAngle: -85, startLength: 9, endAngle: -70, endLength: 9)
+curve B = bezier(start: Inner, end: TipB, startAngle: -105, startLength: 12, endAngle: -95, endLength: 12)
+curve C = bezier(start: TipB, end: Outer, startAngle: 95, startLength: 12, endAngle: 105, endLength: 12)
+curve D = bezier(start: Outer, end: TipA, startAngle: 70, startLength: 9, endAngle: 85, endLength: 9)
+line Waist = join(paths: [A, B, C, D], closed: true)
+```
+
+Use exactly four straight lines, circular arcs or cubic Béziers. The
+four corners must form a convex quadrilateral. Keep the entire path
+inside the outline, clear of itself, other openings and attachment
+points. At each tip the two legs must match in length within
+`toleranceMm` (default 0.001 mm). The upper pair can be shorter than
+the lower pair. To override fabric stiffness at the fold, set `bend`.
+If the subdivision limit is exceeded, increase `pitchMm`.
+
+Diamond darts require a main-chamber piece and a Blender importer that
+supports `diamond` in sewing JSON 0.1. The importer removes the opening
+and stitches the waist points together. It omits the folded fabric bulk.
 
 ### Shaping a single-layer insert
 

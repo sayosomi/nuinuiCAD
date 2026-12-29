@@ -252,7 +252,7 @@ it("measures both curved dart legs before closing the mouth", async () => {
   expect(right.segments[0].kind).toBe("cubic");
   expect(left.lengthMm).toBeGreaterThan(5);
   expect(right.lengthMm).toBeCloseTo(left.lengthMm, 9);
-  expect(result.darts.First.legs).toEqual(["L", "R"]);
+  expect(result.darts.First).toMatchObject({ legs: ["L", "R"] });
   expect(result.seams.Top.a.sections.map(section => section.id)).toEqual(["A", "B"]);
   await expect(plan(curved.replace("endLength:2", "endLength:3"))).rejects.toThrow(/First.*等長/);
 });
@@ -760,4 +760,160 @@ it("keeps the whole line and both endpoints available when the Module exports th
   const published = await plan(exportedOperand("PrivateBase", "part.Public", "part.Public#end"));
   expect(published.pieces.Face.outline).toEqual((await plan(pouch)).pieces.Face.outline);
   expect(published.pieces.Face.marks).toEqual({ tip: [20, 0] });
+});
+
+const diamond = readFileSync("examples/sewing-diamond.nui", "utf8");
+const waistPath = (definition: string) => diamond.replace(/^line Waist = .*/m, definition);
+const bezierWaist = waistPath(`curve A = bezier(start:TipA,end:Inner,startAngle:-85,startLength:9,endAngle:-70,endLength:9)
+curve B = bezier(start:Inner,end:TipB,startAngle:-105,startLength:12,endAngle:-95,endLength:12)
+curve C = bezier(start:TipB,end:Outer,startAngle:95,startLength:12,endAngle:105,endLength:12)
+curve D = bezier(start:Outer,end:TipA,startAngle:70,startLength:9,endAngle:85,endLength:9)
+line Waist = join(paths:[A,B,C,D],closed:true)`);
+const arcWaist = waistPath(`arc A = arc(center:(34.75,32),radius:63.75,start:180,end:205.05761541830302)
+line B = segment(start:Inner,end:TipB)
+line C = segment(start:TipB,end:Outer)
+arc D = arc(center:(-92.75,32),radius:63.75,start:-25.057615418303023,end:0)
+line Waist = join(paths:[A,B,C,D],closed:true)`);
+
+it("exports only the two selected openings, leaving the rim, marks and assembly unchanged", async () => {
+  const base = await plan(diamond.replace(/dart Fold.*/, ""));
+  const result = await plan(diamond, true);
+  expect({ ...result, darts: {} }).toEqual(base);
+  const fold = (sign: number) => ({
+    piece: "Front", toleranceMm: 0.001, bend: 0.00003,
+    diamond: {
+      start: [sign * 29, 32],
+      segments: [[23, 5], [29, -32], [35, 5], [29, 32]].map(([x,y]) => ({ kind: "line", to: [sign*x, y] }))
+    }
+  });
+  expect(result.darts).toEqual({ "Fold.L": fold(-1), "Fold.R": fold(1) });
+  const explicit = diamond.replace(/dart Fold.*/, "").replace("  chamber", `  dart One(diamond: Front.L.waist)
+  dart Two(diamond: Front.R.waist)
+  chamber`);
+  expect((await plan(explicit)).darts).toEqual({ One: fold(-1), Two: fold(1) });
+  const edited = await plan(diamond.replace("-23,", "-21,").replace("-35,", "-37,"));
+  expect(edited.darts["Fold.R"]).toMatchObject({ diamond: { segments: [
+    {to:[21,5]}, {to:[29,-32]}, {to:[37,5]}, {to:[29,32]}
+  ] } });
+  const formatted = formatSewingSource(diamond);
+  expect(formatted).toContain("internal: [waist: Waist]");
+  expect(await plan(formatted)).toEqual(result);
+});
+
+it("preserves cubic controls and reflects signed circular sweeps without reversing tip order", async () => {
+  const cubic = await plan(bezierWaist);
+  const circular = await plan(arcWaist);
+  for (const [key, sign] of [["Fold.L", -1], ["Fold.R", 1]] as const) {
+    const fold = cubic.darts[key];
+    if (!("diamond" in fold)) throw Error("missing diamond");
+    const parts = fold.diamond.segments;
+    expect(parts.map(p => p.kind)).toEqual(["cubic", "cubic", "cubic", "cubic"]);
+    expect(parts[0]).toMatchObject({
+      c1: [expect.closeTo(sign * 28.215598315, 7), expect.closeTo(23.034247717, 7)],
+      c2: [expect.closeTo(sign * 26.07818129, 7), expect.closeTo(13.457233587, 7)],
+      to: [sign * 23, 5]
+    });
+    const sweepDeg = expect.closeTo(-sign * 2 * Math.atan(6 / 27) * 180 / Math.PI, 8);
+    expect(circular.darts[key]).toMatchObject({ diamond: {
+      start: [expect.closeTo(sign * 29), expect.closeTo(32)],
+      segments: [
+        { kind: "arc", center: [-sign * 34.75, 32], sweepDeg },
+        { kind: "line", to: [sign * 29, -32] },
+        { kind: "line", to: [sign * 35, 5] },
+        { kind: "arc", center: [sign * 92.75, 32], sweepDeg }
+      ]
+    } });
+  }
+  await expect(plan(bezierWaist.replace("startLength:9", "startLength:22"))).rejects.toThrow(/Fold.*先端1/);
+});
+
+it("checks each tip independently, including the tolerance boundary and bend override", async () => {
+  const shifted = diamond.replace("-35, y: 5", "-35, y: -5");
+  const delta = Math.hypot(37, 6) - Math.hypot(27, 6);
+  const withGap = (n: number) => shifted.replace("diamond:", "bend:0, toleranceMm:" + n + ", diamond:");
+  await expect(plan(shifted)).rejects.toThrow(/Fold.*先端1/);
+  await expect(plan(withGap(delta - 0.00001))).rejects.toThrow(/Fold.*先端1/);
+  expect((await plan(withGap(delta))).darts["Fold.L"]).toMatchObject({ toleranceMm: delta, bend: 0 });
+});
+
+it.each([
+  [diamond.replace("closed: true", "closed: false"), /4辺/],
+  [diamond.replace("TipB, Outer]", "TipB]"), /4辺/],
+  [diamond.replace("TipB, Outer]", "TipB, TipB]"), /長さ/],
+  [diamond.replace("Inner, TipB, Outer", "TipB, Inner, Outer"), /凸四角形/],
+  [diamond.replace("-23, y: 5", "-29, y: 5"), /凸四角形/],
+  [diamond.replaceAll("-72", "-35"), /外周/],
+  [diamond.replaceAll("-72", "-34"), /外周/],
+  [bezierWaist.replace("join(paths:[A,B,C,D]", "join(paths:[A,C,B,D]"), /接続|連続|join/],
+  [bezierWaist.replace("startAngle:-85,startLength:9", "startAngle:180,startLength:20")
+    .replace("diamond:", "toleranceMm:100,diamond:"), /自己交差/],
+  [bezierWaist.replace("startAngle:-85,startLength:9", "startAngle:90,startLength:90")
+    .replace("diamond:", "toleranceMm:100,diamond:"), /外周/]
+] as const)("rejects invalid internal path %#", async (source, reason) => {
+  await expect(plan(source)).rejects.toThrow(reason);
+});
+
+it("rejects touching, crossing and nested diamonds in either order on one cut", async () => {
+  for (const points of [
+    "(-41,32),(-35,5),(-41,-32),(-47,5)",
+    "(-40,32),(-34,5),(-40,-32),(-46,5)",
+    "(-29,12),(-28,5),(-29,1),(-30,5)",
+    "(-29,40),(-20,5),(-29,-40),(-38,5)"
+  ]) {
+    const source = diamond.replace("panel Shape", `line Other=polyline(points:[${points}],closed:true)
+panel Shape`).replace("waist: Waist", "waist: Waist, next: Other")
+      .replace("    sew Side", "    dart Clash(diamond:Front.next)\n    sew Side");
+    await expect(plan(source)).rejects.toThrow(/Clash.*重複/);
+  }
+});
+
+it("keeps a rim dart and an internal dart distinct on the same cut", async () => {
+  const text = dartBag.replace("panel OneCut(", `line Pocket=polyline(points:[(24,-4),(26,-9),(24,-16),(22,-9)],closed:true)
+panel OneCut(internal:[inner:Pocket],`).replace("  dart First", "  dart Waist(diamond:Front.inner)\n  dart First");
+  const data = await plan(text);
+  expect(data.darts.Waist).toHaveProperty("diamond");
+  expect(data.darts.First).toEqual((await plan(dartBag)).darts.First);
+});
+
+it("excludes the entire opening including its boundary from attachment sites", async () => {
+  const text = accessory.replace("panel Bag(", `line Fold=polyline(points:[(0,14),(3,10),(0,6),(-3,10)],closed:true)
+panel Bag(internal:[cut:Fold],`).replace("  attach Pin", "  dart Waist(diamond:Back.cut)\n  attach Pin");
+  const at = (x: number) => plan(text.replace("x:0,y:10", "x:" + x + ",y:10"));
+  await expect(at(0)).rejects.toThrow(/Pin.*ひし形/);
+  await expect(at(3)).rejects.toThrow(/Pin.*ひし形/);
+  expect((await at(4)).attachments.Pin.to.xyMm).toEqual([4, 10]);
+});
+
+it("counts all four edges per expanded diamond towards the shared 4096 primitive limit", async () => {
+  // 2 pieces × 2 sides × (1020 side segments + 2 end segments) + 2 × 4 = 4096.
+  function many(n: number) {
+    const points = Array.from({length:n + 1}, (_,i) => `(${i < n && i % 2 ? -71.99 : -72},${49 - 98*i/n})`).join(",");
+    return diamond.replace(/^line EdgeSide = .*/m, `line EdgeSide = polyline(points:[${points}],closed:false)`);
+  }
+  expect(Object.keys((await plan(many(1020))).darts)).toHaveLength(2);
+  await expect(plan(many(1021))).rejects.toThrow(/4096/);
+});
+
+it("enforces the receiver's cumulative vertex budget across cuts", async () => {
+  // Thin panels keep the ordinary area and rim limits satisfied at pitch 1.
+  // Each opening contributes 999 + 1000 intervals and one starting vertex.
+  const text = diamond.replace("front: Front", "front: Front, pitchMm: 1")
+    .replaceAll("51)", "1005)").replaceAll("49)", "1004)").replaceAll("-72", "-6")
+    .replaceAll("-29,", "-3,").replaceAll("32)", "999.5)")
+    .replace("-23, y: 5", "-2, y: 0.5").replace("-35, y: 5", "-4, y: 0.5")
+    .replace("  chamber", "  dart Third(diamond:Back.L.waist)\n  chamber");
+  expect(Object.keys((await plan(text)).darts)).toHaveLength(3);
+  await expect(plan(text.replace("  chamber", "  dart Fourth(diamond:Back.R.waist)\n  chamber"))).rejects.toThrow(/Fourth.*6000/);
+});
+
+it("detects a tangency between sample stations and accepts a clear gap", async () => {
+  // D has x controls [-35,-59,-37,-29]. Its leftmost point is at
+  // t=1/3, between adjacent 1/2048 stations, at x=-35-294/27.
+  const x = -(8*35 + 12*59 + 6*37 + 29) / 27;
+  const tangent = bezierWaist
+    .replace("startAngle:70,startLength:9,endAngle:85,endLength:9",
+      "startAngle:180,startLength:24,endAngle:0,endLength:8")
+    .replace("diamond:", "toleranceMm:100,diamond:");
+  await expect(plan(tangent.replaceAll("-72", String(x)))).rejects.toThrow(/外周/);
+  expect((await plan(tangent.replaceAll("-72", String(x-0.0001)))).darts).toHaveProperty(["Fold.L"]);
 });

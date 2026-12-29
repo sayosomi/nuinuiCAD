@@ -1,4 +1,5 @@
 import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
+import { sewingDiamonds } from "./sewingDiamonds";
 import { resolveInsertRoots, type InsertRoot } from "./sewingInsertRoots";
 import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
 
@@ -84,7 +85,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const bend = (p: Piece) => field(p.fabric.declaration, "bend");
   const owners = new Map(plan.chambers.flatMap((ch) => ch.parts.map((p) => [p, ch] as const)));
   const legs = new Set<Path>();
-  const darts = Object.fromEntries(
+  const { diamonds, excluded } = sewingDiamonds(plan, panels, v);
+  const outerDarts = Object.fromEntries(
     plan.darts.map(({ name, left, right, source }) => {
       if (!left.piece.shapedInsert && owners.get(left.piece)?.fill !== "afterSewing")
         throw Error(where(source) + " のダーツは主室の布または挟み込む単布に指定してください。");
@@ -108,6 +110,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       ] as const;
     })
   );
+
+  const darts = { ...outerDarts, ...diamonds };
 
   // Closed dart mouths are adjacent in the sewing ring. Subdivision
   // endpoints are not match marks. Only explicit pairs split the metric.
@@ -354,6 +358,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       const target = site(to);
       if (!insidePanel(panel(to.piece), target.xyMm))
         throw Error(where(source, "to") + " の取付先は主室の布の内側に置いてください。");
+      if (excluded(to.piece, target.xyMm))
+        throw Error(where(source, "to") + " の取付先はひし形ダーツの外側に置いてください。");
       const from = site(part);
       if (!panel(part.piece).paths.some((p) => p.ends.some((q) => gap(q, from.xyMm) < eps)))
         throw Error(where(source, "part") + " の取付点は区間の端点に置いてください。");
