@@ -265,9 +265,9 @@ const evaluatedSourceEndpoint = (
   return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
 };
 
-/** An imported public point is usable only after its exact current instance
+/** A public member is usable only after its exact current instance
  * published atomically; a seemingly successful child alone is insufficient. */
-const currentGraphModulePointInstance=(evaluation:EvaluationResult,instanceId:string):boolean=>
+const currentModuleDrawableInstance=(evaluation:EvaluationResult,instanceId:string):boolean=>
   !!instanceId&&!!evaluation.evaluatedElementIds?.has(instanceId)&&!!evaluation.effectiveEnabledElementIds?.has(instanceId)&&
   !!evaluation.conditionInactiveElementIds&&!evaluation.conditionInactiveElementIds.has(instanceId)&&
   evaluation.errors.length<=maximumErrors&&!evaluation.errors.some(error=>error.elementId===instanceId)&&
@@ -278,7 +278,7 @@ const currentGraphModulePointInstance=(evaluation:EvaluationResult,instanceId:st
 export const segmentPointOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslSegmentPointOperandEvaluationResultTarget
 ): readonly PointResultRow[] | null => {
-  if("graphInstanceId" in target&&target.graphInstanceId!==undefined&&!currentGraphModulePointInstance(evaluation,target.graphInstanceId))return null;
+  if("graphInstanceId" in target&&target.graphInstanceId!==undefined&&!currentModuleDrawableInstance(evaluation,target.graphInstanceId))return null;
   if (target.consumerForm === "onLine-endpoint") {
     if (!successfulPointConstruction(evaluation, target.elementId)) return null;
     const point = evaluatedSourceEndpoint(evaluation, target.derived);
@@ -384,7 +384,7 @@ export const materializedPointOperandEvaluationResultRows = (
   const final = currentDrawable(evaluation, target.elementId, ["point"]);
   if (final?.kind !== "point" || !Number.isFinite(final.x) || !Number.isFinite(final.y)) return null;
   if ("modulePointId" in target) {
-    if(target.graphInstanceId!==undefined&&!currentGraphModulePointInstance(evaluation,target.graphInstanceId))return null;
+    if(target.graphInstanceId!==undefined&&!currentModuleDrawableInstance(evaluation,target.graphInstanceId))return null;
     const source=currentDrawable(evaluation,target.modulePointId,["point"]);
     const base=runtimeDrawableAtStage(evaluation,target.elementId,["base"]);
     return source?.kind==="point"&&source.elementId!==target.elementId&&base?.kind==="point"&&base.elementId===target.elementId&&
@@ -426,9 +426,20 @@ export const materializedLinearOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslMaterializedLinearOperandEvaluationResultTarget
 ): readonly DrawableResultRow[] | null => {
   const { elementId, role, source } = target;
-  if (!currentDrawable(evaluation, elementId, pathPublicationKinds)) return null;
+  const destination=currentDrawable(evaluation,elementId,pathPublicationKinds);
+  if (!destination) return null;
   const construction = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   if (!construction || construction.elementId !== elementId || !isPathPublication(construction)) return null;
+  if(source.kind==="moduleDrawable"){
+    if(role!=="reference"||source.elementId===elementId||source.stagePath.length!==1||source.stagePath[0]!=="final"||
+      !currentModuleDrawableInstance(evaluation,source.instanceId)||construction.kind!=="line"||
+      destination.kind!=="line"||!projectedRows(destination))return null;
+    const current=currentDrawable(evaluation,source.elementId,["line"]);
+    const base=runtimeDrawableAtStage(evaluation,source.elementId,["base"]);
+    if(current?.kind!=="line"||base?.kind!=="line"||base.elementId!==source.elementId)return null;
+    const rows=projectedRows(current);
+    return rows?.length===5&&sameProjectedRows(rows,projectedRows(base))&&sameProjectedRows(rows,projectedRows(construction))?rows:null;
+  }
   if (source.kind === "drawable") {
     if (!source.elementId || source.elementId === elementId || source.stagePath.length !== 1) return null;
     const rows = projectedRows(construction);
