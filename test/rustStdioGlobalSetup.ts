@@ -165,6 +165,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3186LazyGuard.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3181NestedRecordScalarBindings.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3210ComputedRecordOwner.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3212ComputedRecordSelection.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3191SelectedRecordConstructor.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3190SavedRecordGeometryField.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3209RecordCoalesceGeometry.integration.test.ts"),
@@ -238,6 +239,7 @@ const isStdioTargetSpecification = (specification: TestSpecification) =>
 
 const conditionalFixtureTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/extractDeclarationRuntime.test.ts"),
+  resolve(repositoryRoot, "test/extractIntervalRuntime.test.ts"),
   resolve(repositoryRoot, "test/transformCopyDeclarationRuntime.test.ts"),
   resolve(repositoryRoot, "test/tangentAngleRuntime.test.ts")
 ]);
