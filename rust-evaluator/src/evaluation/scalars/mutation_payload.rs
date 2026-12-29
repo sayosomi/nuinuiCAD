@@ -63,6 +63,8 @@ pub(crate) struct ValidatedBindingVersion {
 
 #[derive(Debug)]
 pub(crate) struct ValidatedBindingVersions {
+    /// Request-local proof for the exact selected ordered initializer only.
+    pub(super) record_collection_inspection: Option<(HashSet<usize>, usize)>,
     pub(crate) versions: Vec<ValidatedBindingVersion>,
     pub(crate) binding_ids: HashSet<BindingId>,
     pub(crate) declared_types: HashMap<BindingId, ScalarType>,
@@ -2365,6 +2367,16 @@ pub(crate) fn validate_binding_versions_payload(
     json: &Value,
     elements: &[Value],
 ) -> Result<ValidatedBindingVersions, ScalarPayloadIssue> {
+    validate_binding_versions_for_inspection(json, elements, None)
+}
+
+pub(crate) fn validate_binding_versions_for_inspection(
+    json: &Value,
+    elements: &[Value],
+    inspection: Option<&Value>,
+) -> Result<ValidatedBindingVersions, ScalarPayloadIssue> {
+    let selected = inspection.and_then(super::inspection::InspectionSelector::parse);
+    let mut selected_version = None;
     let object = as_object(json, "binding versions payload")?;
     reject_unexpected_fields(
         object,
@@ -2428,6 +2440,12 @@ pub(crate) fn validate_binding_versions_payload(
             }
         }
         current_by_binding.insert(version.binding_id.clone(), version.version_id.clone());
+        if selected
+            .as_ref()
+            .is_some_and(|selector| selector.owns_record_collection_declaration(&version))
+        {
+            selected_version = Some(versions.len());
+        }
         versions.push(version);
     }
     let collection_values = object
@@ -4279,7 +4297,18 @@ pub(crate) fn validate_binding_versions_payload(
     if !source_authorities.is_empty() {
         return Err(invalid_frame());
     }
+    let record_collection_inspection = selected_version.and_then(|index| {
+        let ValidatedBindingVersionKind::Declare {
+            initializer: Some(root),
+        } = &versions.get(index)?.kind
+        else {
+            return None;
+        };
+        super::inspection::prove_record_collection_sentinels(root, &collection_nodes)
+            .filter(|(nodes, _)| !nodes.is_empty())
+    });
     Ok(ValidatedBindingVersions {
+        record_collection_inspection,
         versions,
         binding_ids,
         declared_types,

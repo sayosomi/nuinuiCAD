@@ -7,7 +7,7 @@ import { createRustStdioParityClient } from "../../test/evaluationParitySupport"
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, queryDslGraphPublicValueEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, recordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor, queryDslEvaluationResult, queryDslGraphPublicValueEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -6176,6 +6176,101 @@ describe.each(["TS","Rust"] as const)("#2151 %s registered raw text operator",en
   });
 });
 
+it.each(["TS", "Rust"] as const)("#2158 E2/E4b %s registered Source command selects only actual authored record read/index", async engine => {
+  const lines=["nui 1","record Pair(value:number)","const pairs:Pair[]=[Pair(value:42),Pair(value:23)]",
+    "const chosen:Pair=pairs[1]","const observed:number=chosen.value","const folded:number=pairs[0].value",
+    "const maybe:Pair?=chosen","const selected:Pair=maybe ?? Pair(value:1/0)","const synthetic:number=selected.value",
+    "record Packet(xs:number[])","const packet:Packet=Packet(xs:[7,19])","const retained:number=packet.xs[0+1]",
+    "const count:number=packet.xs.length","const invalid:number=packet.xs[2]","const alias:Packet=packet","const aliasResult:number=alias.xs[1]"];
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try {
+    const {fixture,run,pickers,request}=setup(lines.join("\r\n"),"en",true,true, true);
+    if(rust)request.mockImplementation(input=>rust.evaluateInput(input));
+    for(const [line,token,expr,copied] of [[4,"value","chosen.value","23"],[5,"value","pairs[0].value","42"],
+      [8,"value","selected.value","23"],[11,"xs","packet.xs[0+1]","19"],[11,"+","0+1","1"],
+      [12,"length","Array length (packet.xs.length)","2"],[15,"xs","alias.xs[1]","19"]] as const){
+      fixture.editor.selection.active={line,character:lines[line]!.indexOf(token)};
+      await run(); const picker=pickers.at(-1)!;
+      expect(picker.items).toEqual([{label:copied,description:"= "+expr,copy:copied}]);
+      picker.select(0);picker.accept();expect(mocks.clipboard).toHaveBeenLastCalledWith(copied);
+    }
+    expect(request).toHaveBeenCalledTimes(7);
+    fixture.editor.selection.active={line:5,character:lines[5]!.indexOf("[0]")+1};await run();
+    expect(request).toHaveBeenCalledTimes(7);expect(mocks.clipboard).toHaveBeenCalledTimes(7);
+    fixture.editor.selection.active={line:13,character:lines[13]!.indexOf("xs")};await run();
+    expect(request).toHaveBeenCalledTimes(8);expect(pickers.at(-1)!.items[0]?.label).toBe("Close");
+    fixture.editor.selection.active={line:8,character:lines[8]!.indexOf("value")};await run();
+    const stale=pickers.at(-1)!;stale.select(0);fixture.doc.version++;stale.accept();expect(mocks.clipboard).toHaveBeenCalledTimes(7);
+  } finally {await rust?.dispose();}
+});
+
+it.each(["TS","Rust"] as const)("#2158 E2/E4b %s registered paired alias rejects a coherent foreign owner before dispatch",async engine=>{
+  const lines=["nui 1","record Packet(xs:number[])","const p:Packet=Packet(xs:[11,37])",
+    "const foreign:Packet=Packet(xs:[41,97,109])","const alias:Packet=p","const second:Packet=alias","const i:number=1",
+    "const directIndex:number=alias.xs[i]","const chainedLength:number=second.xs.length"];
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const native=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try{
+    const {fixture,run,pickers,request,rust,authority}=setup(lines.join("\n"),"en",true,true,true);
+    if(native)request.mockImplementation(input=>native.evaluateInput(input));
+    for(const [line,token,expected] of [[7,"xs","37"],[8,"length","2"]] as const){
+      fixture.editor.selection.active={line,character:lines[line]!.indexOf(token)};
+      await run();expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual([expected]);
+      pickers.at(-1)!.select(0);pickers.at(-1)!.accept();expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+    const session=authority()!.session,snapshot=session.runtimeEvaluationSnapshot()!,doc=snapshot.compiled;
+    const id=(line:number)=>recordValueCollectionIdFor([],doc.statementMap!.statementIdByStatementIndex!.get(line)!);
+    const field=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(1)!.fields[0]!.identity;
+    const contents=(line:number)=>recordFieldContentsCollectionValueIdFor(id(line),[field]);
+    const values=doc.scalarProgram!.collectionValues!,owner=values.find(row=>row.valueId===id(4)),member=values.find(row=>row.valueId===contents(4));
+    if(owner?.kind!=="alias"||member?.kind!=="alias")throw Error("missing actual paired aliases");
+    const changed=values.map(row=>row===owner?{...owner,targetValueId:id(3)}:row===member?{...member,targetValueId:contents(3)}:row);
+    const fieldOnly=values.map(row=>row.valueId===contents(2)?{valueId:contents(2),kind:"alias" as const,targetValueId:contents(3)}:row);
+    const spy=vi.spyOn(session,"runtimeEvaluationSnapshot");
+    try{
+      const acquired=rust.get.mock.calls.length;
+      for(const collectionValues of [changed,fieldOnly]){
+        spy.mockReturnValue({...snapshot,compiled:{...doc,scalarProgram:{...doc.scalarProgram!,collectionValues}}});
+        for(const [line,token] of [[7,"xs"],[8,"length"]] as const){
+          fixture.editor.selection.active={line,character:lines[line]!.indexOf(token)};
+          await run();expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+          expect(request).toHaveBeenCalledTimes(2);expect(rust.get).toHaveBeenCalledTimes(acquired);
+          expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+        }
+      }
+    }finally{spy.mockRestore();}
+  }finally{await native?.dispose();}
+});
+
+it("#2158 E2/E4b registered selected-record and branch field contents do not dispatch or copy",async()=>{
+  for(const producer of ["arr[0]","if(true){p}else{Packet(xs:[97])}"]){
+    const lines=["nui 1","record Packet(xs:number[])","const arr:Packet[]=[Packet(xs:[11,37]),Packet(xs:[97])]",
+      "const p:Packet=Packet(xs:[11,37])","const selected:Packet="+producer,"const alias:Packet=selected","const i:number=1",
+      "const observed:number=selected.xs.length","const indexed:number=alias.xs[i]","const wrapped:number=selected.xs.length + 3"];
+    const h=setup(lines.join("\n"),"en",true);
+    const acquired=h.rust.get.mock.calls.length;
+    for(const [line,token] of [[7,"length"],[8,"xs"],[8,"["],[8,"]"],[8,"i]"],[9,"length"],[9,"+"]] as const){
+      h.fixture.editor.selection.active={line,character:lines[line]!.lastIndexOf(token)};
+      await h.run();
+      expect(h.pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+      expect(h.request).not.toHaveBeenCalled();
+      expect(h.rust.get).toHaveBeenCalledTimes(acquired);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }
+  }
+});
+
+it("#2158 E2/E4b graph Source excludes the new standalone record projection", async () => {
+  const lines=["nui 1",'import "./parts.nui" as lib',"record Packet(xs:number[])","const packet:Packet=Packet(xs:[7,19])","const observed:number=packet.xs[1]"];
+  const harness=await graphSetup(lines.join("\n"));
+  harness.fixture.editor.selection.active={line:4,character:lines[4]!.indexOf("xs")};
+  await harness.run();expect(harness.request).not.toHaveBeenCalled();expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
 describe("#3343 registered Source generated output numeric inspection",()=>{
   const lines=["nui 1","const k:number=0","for i in range(min:0,max:1,step:1) {",
     "point A=coordinate(x:2+5*i,y:i)","}","namespace G {","line AB=segment(start:(0,0),end:(10,0))","}",
@@ -6419,4 +6514,31 @@ describe.each(["TS","Rust"] as const)("#1947 %s registered Source seed invocatio
       expect(mocks.clipboard).toHaveBeenCalledTimes(cell.expected===null?0:1);
     }finally{await rust?.dispose();}
   });
+});
+
+it("#2158 E2c registered Record literal member donor rejected before dispatch",async()=>{
+  const lines=["nui 1","record Row(x:number)","record Bag(rows:Row[])","const p:Bag=Bag(rows:[Row(x:37)])",
+    "const foreign:Bag=Bag(rows:[Row(x:97)])","const observed:number=p.rows[0].x"];
+  const {fixture,run,pickers,request,rust,authority}=setup(lines.join("\n"),"en",true);
+  fixture.editor.selection.active={line:5,character:lines[5]!.lastIndexOf("x")};
+  await run();
+  expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual(["37"]);
+  pickers.at(-1)!.select(0);pickers.at(-1)!.accept();
+  expect(mocks.clipboard).toHaveBeenLastCalledWith("37");
+  expect(request).toHaveBeenCalledTimes(1);
+  const session=authority()!.session,snapshot=session.runtimeEvaluationSnapshot()!,doc=snapshot.compiled;
+  const field=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(2)!.fields[0]!.identity;
+  const contents=(index:number)=>recordFieldContentsCollectionValueIdFor(recordValueCollectionIdFor([],doc.statementMap!.statementIdByStatementIndex!.get(index)!),[field]);
+  const values=doc.scalarProgram!.collectionValues!,p=values.find(row=>row.valueId===contents(3)),foreign=values.find(row=>row.valueId===contents(4));
+  if(p?.kind!=="literal"||foreign?.kind!=="literal")throw Error("missing actual Record literal descriptors");
+  const spy=vi.spyOn(session,"runtimeEvaluationSnapshot");
+  try{
+    const acquired=rust.get.mock.calls.length;
+    const changed=values.map(row=>row===p?{...p,members:foreign.members}:row);
+    spy.mockReturnValue({...snapshot,compiled:{...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:changed}}});
+    await run();
+    expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+    expect(request).toHaveBeenCalledTimes(1);expect(rust.get).toHaveBeenCalledTimes(acquired);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(1);
+  }finally{spy.mockRestore();}
 });

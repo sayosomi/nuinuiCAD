@@ -78,6 +78,7 @@ fn binding_versions(
 ) -> ValidatedBindingVersions {
     let binding_ids = ["field:x".to_owned()].into_iter().collect();
     ValidatedBindingVersions {
+        record_collection_inspection: None,
         versions: Vec::new(),
         binding_ids,
         declared_types: HashMap::new(),
@@ -1154,6 +1155,7 @@ fn dependency_scheduled_module_exports_remain_available_through_nested_forwardin
         .map(|binding_id| ((*binding_id).to_owned(), ScalarType::Number))
         .collect();
     let program = ValidatedBindingVersions {
+        record_collection_inspection: None,
         versions,
         binding_ids: binding_ids
             .iter()
@@ -1329,6 +1331,7 @@ fn mutation_geometry_property_stage_selection_uses_selected_snapshot() {
         .map(|(binding_id, _, _, _)| ((*binding_id).to_owned(), ScalarType::Number))
         .collect();
     let program = ValidatedBindingVersions {
+        record_collection_inspection: None,
         versions,
         binding_ids,
         declared_types,
@@ -1751,6 +1754,7 @@ fn ordered_inspection_requires_executed_selected_version_and_captures_early_only
             owner.initial_state = InitialState::Poisoned;
         }
         let program = ValidatedBindingVersions {
+            record_collection_inspection: None,
             versions: vec![
                 mutation_version(
                     "seed",

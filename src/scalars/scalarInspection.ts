@@ -1,8 +1,8 @@
 import type {
-  CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
+  CadElement, ScalarProgramCollection, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarExpressionResolvedGeometryTarget, ScalarInspectionSelector, OutputNumericInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { rawTextArithmeticInput, isNumericArithmeticOperator, sameTextRawNumericInspectionSelector, canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isDrawablePropertyInspectionKey, drawablePropertyInspectionType, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isOutputNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { recordFieldCollectionValueIdFor, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, rawTextArithmeticInput, isNumericArithmeticOperator, sameTextRawNumericInspectionSelector, canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isDrawablePropertyInspectionKey, drawablePropertyInspectionType, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isOutputNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 import type { GeometryBuiltinTargetLookupResult } from "./expressionEvaluator";
 
@@ -221,11 +221,68 @@ const runtimeGeneratedTemplateProof = (
   };
 };
 
+/** Request-local -1 sentinel proof, only on the exact ordered declaration.
+ * The runtime descriptor owns a collection, not an authored field ordinal.
+ * The Source reader separately joins the nominal declaration and field path. */
+const recordCollectionSentinelProof = (node: TypedScalarExpression,
+  get: (id: string) => ScalarProgramCollection | undefined, charge: () => boolean): boolean => {
+  if (node.kind !== "collectionIndex" || node.targetSourceOrder !== -1 || !node.collectionValueId ||
+      node.collectionSelection || node.index.type?.kind !== "number" ||
+      !["number","boolean","string"].includes(node.type?.kind ?? "") || !charge()) return false;
+  const descriptor = get(node.collectionValueId);
+  const jsonParts = (id:string,prefix:string): unknown[] | undefined => {
+    if (!charge() || !id.startsWith(prefix) || id.length > MAX_BYTES) return undefined;
+    try { const parts: unknown = JSON.parse(id.slice(prefix.length)); return Array.isArray(parts) ? parts : undefined; }
+    catch { return undefined; }
+  };
+  const rootRecord = (id:string) => {
+    const parts = jsonParts(id,"record-value:");
+    return parts?.length === 2 && Array.isArray(parts[0]) && !parts[0].length && typeof parts[1] === "string" && !!parts[1] &&
+      recordValueCollectionIdFor([],parts[1]) === id && charge() ? get(id) : undefined;
+  };
+  const fieldContents = (id:string) => {
+    const parts = jsonParts(id,"record-field-contents:");
+    if (parts?.length !== 2 || typeof parts[0] !== "string" || !Array.isArray(parts[1]) || !parts[1].length) return false;
+    const path: {recordStatementId:string;fieldIndex:number}[] = [];
+    for (const field of parts[1]) {
+      if (!charge() || !Array.isArray(field) || field.length !== 2 || typeof field[0] !== "string" || !field[0] || !natural(field[1])) return false;
+      path.push({recordStatementId:field[0],fieldIndex:field[1] as number});
+    }
+    // An alias of a Record field is not an arbitrary collection alias. The
+    // field-contents and owning whole-Record descriptors must advance through
+    // the same canonical owner edge with exactly the same nominal field path.
+    let ownerId=parts[0], fieldId=id;
+    const seen=new Set<string>();
+    while (charge()) {
+      if (seen.has(ownerId) || !path.every(()=>charge()) || recordFieldContentsCollectionValueIdFor(ownerId,path)!==fieldId) return false;
+      seen.add(ownerId);
+      const owner=rootRecord(ownerId), field=get(fieldId);
+      if (owner?.kind === "literal") return field?.kind === "literal" && owner.members.length === 1 &&
+        owner.members[0]?.kind === "record" && owner.members[0].typeIdentity === path[0]!.recordStatementId;
+      if (owner?.kind !== "alias" || owner.geometryMapCardinality || field?.kind !== "alias" || field.geometryMapCardinality || !path.every(()=>charge()) ||
+          recordFieldContentsCollectionValueIdFor(owner.targetValueId,path)!==field.targetValueId) return false;
+      ownerId=owner.targetValueId; fieldId=field.targetValueId;
+    }
+    return false;
+  };
+  if (descriptor?.kind === "literal" || descriptor?.kind === "alias") {
+    // The actual scalar lookup proves the reached member's type; inspecting
+    // must not eagerly visit all the other members of this field.
+    return node.collectionLength === null && node.index.span.start > node.span.start && node.index.span.end < node.span.end && fieldContents(descriptor.valueId);
+  }
+  if (descriptor?.kind !== "recordField" || descriptor.field.type.kind !== node.type?.kind ||
+      recordFieldCollectionValueIdFor(descriptor.sourceValueId,descriptor.field,descriptor.field.fieldPath) !== descriptor.valueId ||
+      node.index.kind !== "numberLiteral" || !sameSpan(node.index.span,node.span) || !natural(node.index.value)) return false;
+  const owner = rootRecord(descriptor.sourceValueId);
+  if (owner) return node.collectionLength === 1 && node.index.value === 0 && (owner.kind === "coalesce" || owner.kind === "match");
+  return node.collectionLength === null && fieldContents(descriptor.sourceValueId);
+};
+
 const childrenFor = (
   node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean,
   allowIndexedGeometry: boolean, allowIndexedProperty: boolean, proveCarry?: (id: string) => boolean,
   proveGenerated?: DrawableProof,
-  graphArgument?: { slot: number; elementId: string }
+  graphArgument?: { slot: number; elementId: string }, proveRecordIndex?: (node: TypedScalarExpression) => boolean
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -266,7 +323,7 @@ const childrenFor = (
       return children;
     }
     case "collectionIndex":
-      return allowCollection && isPrimitiveInspectionCollectionIndex(node)
+      return allowCollection && (isPrimitiveInspectionCollectionIndex(node) || proveRecordIndex?.(node))
         ? [{ role: { role: "index" }, node: node.index }] : null;
     case "geometryProperty":
       if (allowCollection && isInspectionCollectionLength(node)) return [];
@@ -330,7 +387,7 @@ export type ScalarInspectionFrame<S extends CaptureSelector = ScalarInspectionSe
   targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
 };
 
-type ScalarFrameOwner = { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string } |
+type ScalarFrameOwner = { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string; collectionDescriptor?: (id: string) => ScalarProgramCollection | undefined } |
   { elementId: string; parameterKey: string } | { recipeId: string; parameterKey: string };
 type OutputFrameOwner = { statementIndex: number; statementId: string; parameterKey: string; generatedProperties?: ReadonlySet<TypedScalarExpression> };
 export type ScalarInspectionCapture<S extends CaptureSelector = ScalarInspectionSelector> = {
@@ -459,6 +516,8 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
         ? (bindingId: string) => bindingId === graphLine.carryBindingId
         : allowOptional && !limits && publishedEscapedCarry && selector.mode === "ordered"
           ? (bindingId: string) => publishedEscapedCarry(bindingId, selector.sourceOrder, chargeProof) : undefined;
+      const proveRecordIndex = allowOptional && selector.ownerKind === undefined && !selector.graphLineCallerId && !limits && "bindingId" in owner && owner.collectionDescriptor
+        ? (node: TypedScalarExpression) => recordCollectionSentinelProof(node,owner.collectionDescriptor!,chargeProof) : undefined;
       const generatedIndices = new Map<ScalarExpressionResolvedGeometryTarget, TypedScalarExpression>();
       const pending = [root];
       const boundedGeneratedRoot = limits?.borrowedGeometryRoot === root;
@@ -492,7 +551,7 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
           ? { elementId: graphLine.elementId, slot: graphLine.argumentSlot } : undefined;
         const children = choiceComparison || geometryField || graphProperty ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
           indexedProperty || selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
-          outputGenerated ? id=>id===node.forGroupOccurrenceTemplateElementId : boundedGeneratedRoot && node !== root ? undefined : proveGenerated, graphArgument);
+          outputGenerated ? id=>id===node.forGroupOccurrenceTemplateElementId : boundedGeneratedRoot && node !== root ? undefined : proveGenerated, graphArgument, proveRecordIndex);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witnesses = choiceComparison && node.kind === "binary" ? [node.left, node.right]

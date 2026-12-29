@@ -1500,6 +1500,7 @@ impl<'a> ScalarMutationResolver<'a> {
                                 }
                                 matched
                             },
+                            self.program.record_collection_inspection.as_ref(),
                         )
                     });
                 if let Some(capture) = capture.as_mut() {

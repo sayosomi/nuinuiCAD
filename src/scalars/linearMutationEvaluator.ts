@@ -405,7 +405,7 @@ export const createIncrementalLinearMutationEvaluator = (
     }
     const capture = inspection && version.kind === "declare" && !version.control.ownerChain.length &&
       version.initialState.kind !== "poisoned" && version.initializer
-      ? inspection.frame({ bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version) }, version.initializer)
+      ? inspection.frame({ bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version), collectionDescriptor: id => collectionValuesById.size === collectionValues?.length ? collectionValuesById.get(id) : undefined }, version.initializer)
       : undefined;
     const observeGeometryProperty = capture?.geometryPropertyLookup;
     const observeGeneratedTarget = capture?.generatedTargetLookup;

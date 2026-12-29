@@ -1404,6 +1404,26 @@ impl InspectionSelector {
         (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
     }
 
+    pub(super) fn owns_record_collection_declaration(
+        &self,
+        version: &super::mutation_payload::ValidatedBindingVersion,
+    ) -> bool {
+        self.mode == InspectionMode::Ordered
+            && self.graph_line_caller_id.is_none()
+            && self.binding_id == version.binding_id
+            && self.source_order == version.source_order
+            && self.version_id.as_deref() == Some(version.version_id.as_str())
+            && self.statement_id.as_deref() == Some(version.statement_id.as_str())
+            && version.version_id == version.statement_id
+            && self.binding_id.strip_prefix("binding:") == Some(version.statement_id.as_str())
+            && version
+                .control
+                .get("ownerChain")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && matches!(&version.kind,super::mutation_payload::ValidatedBindingVersionKind::Declare{initializer:Some(root)} if self.matches_root(root))
+    }
+
     pub(crate) fn bind_graph_line_proof(&mut self, raw: Option<&Value>) {
         let Some(caller) = self.graph_line_caller_id.as_deref() else {
             return;
@@ -1557,11 +1577,13 @@ impl InspectionSelector {
         // Resolve the exact source path before allowing an absent trace edge to
         // mean unreachable. No condition expression is evaluated here.
         fn child_for(node: &Node, role: Role) -> Option<&Node> {
-            shape(node, false, true, true, false, false, false, None, false)?
-                .2
-                .into_iter()
-                .find(|(step, _)| *step == role)
-                .map(|(_, child)| child)
+            shape(
+                node, false, true, true, false, false, false, None, false, false,
+            )?
+            .2
+            .into_iter()
+            .find(|(step, _)| *step == role)
+            .map(|(_, child)| child)
         }
         for &role in &self.target_path {
             let Some(child) = child_for(target, role) else {
@@ -2366,6 +2388,225 @@ pub(crate) fn exact_loop_geometry_property(
     .then_some(*span)
 }
 
+/// Only the selected declaration may use a -1 record projection sentinel.
+/// The decoder already has the collection graph indexed. Borrow that map for
+/// request-local proof, never rebuild it or evaluate a producer.
+pub(super) fn prove_record_collection_sentinels(
+    root: &Node,
+    collections: &HashMap<&str, &super::program_payload::ValidatedScalarProgramCollectionValue>,
+) -> Option<(HashSet<usize>, usize)> {
+    use super::program_payload::{
+        ValidatedScalarProgramCollectionMember as Member,
+        ValidatedScalarProgramCollectionValue as Collection,
+    };
+    let work = Cell::new(0usize);
+    let charge = || {
+        let next = work.get() + 1;
+        work.set(next);
+        next <= MAX_NODES
+    };
+    let parts = |id: &str, prefix: &str| -> Option<Vec<Value>> {
+        if !charge() || id.len() > MAX_BYTES {
+            return None;
+        }
+        serde_json::from_str(id.strip_prefix(prefix)?).ok()
+    };
+    let root_record = |id: &str| -> Option<&Collection> {
+        let p = parts(id, "record-value:")?;
+        let [path, owner] = p.as_slice() else {
+            return None;
+        };
+        if !path.as_array()?.is_empty()
+            || owner.as_str()?.is_empty()
+            || format!("record-value:{}", json!([path, owner])) != id
+            || !charge()
+        {
+            return None;
+        }
+        collections.get(id).copied()
+    };
+    let field_contents = |id: &str| -> Option<()> {
+        let p = parts(id, "record-field-contents:")?;
+        let [owner, path] = p.as_slice() else {
+            return None;
+        };
+        let path = path.as_array()?;
+        let mut nominal = None;
+        for (i, field) in path.iter().enumerate() {
+            if !charge() {
+                return None;
+            }
+            let [record, ordinal] = field.as_array()?.as_slice() else {
+                return None;
+            };
+            if record.as_str()?.is_empty() || ordinal.as_u64()? > 9_007_199_254_740_991 {
+                return None;
+            }
+            if i == 0 {
+                nominal = record.as_str();
+            }
+        }
+        // An alias of a Record field must follow the same canonical edge as
+        // its owning whole-Record descriptor, preserving the entire field path.
+        let mut owner_id = owner.as_str()?;
+        let mut field_id = id;
+        let mut seen = HashSet::new();
+        while charge() {
+            if !seen.insert(owner_id)
+                || path.iter().any(|_| !charge())
+                || format!("record-field-contents:{}", json!([owner_id, path])) != field_id
+            {
+                return None;
+            }
+            match (root_record(owner_id)?, collections.get(field_id).copied()?) {
+                (Collection::Literal(members), Collection::Literal(_)) => {
+                    match members.as_slice() {
+                        [Member::Record { type_identity, .. }]
+                            if Some(type_identity.as_str()) == nominal =>
+                        {
+                            return Some(())
+                        }
+                        _ => return None,
+                    }
+                }
+                (Collection::Alias(next_owner), Collection::Alias(next_field)) => {
+                    if path.iter().any(|_| !charge())
+                        || format!("record-field-contents:{}", json!([next_owner, path]))
+                            != *next_field
+                    {
+                        return None;
+                    }
+                    owner_id = next_owner;
+                    field_id = next_field;
+                }
+                _ => return None,
+            }
+        }
+        None
+    };
+    let prove = |node: &Node| -> Option<()> {
+        let Node::CollectionIndex {
+            collection_value_id: Some(id),
+            target_source_order: Some(order),
+            collection_length,
+            index,
+            r#type: Some(ty),
+            span,
+            collection_selection: None,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if *order != -1.0
+            || !charge()
+            || super::expression_evaluator::static_expression_type(index)
+                != Some(ScalarType::Number)
+            || !matches!(
+                ty,
+                ScalarType::Number | ScalarType::Boolean | ScalarType::String
+            )
+        {
+            return None;
+        }
+        match collections.get(id.as_str()).copied()? {
+            Collection::Literal(_) | Collection::Alias(_) if collection_length.is_none() => {
+                let (start, end) = super::condition_evaluation_trace::node_span(index);
+                if start <= span.start || end >= span.end {
+                    return None;
+                }
+                field_contents(id)
+            }
+            Collection::RecordField {
+                source_value_id,
+                field,
+            } if &field.r#type == ty => {
+                let path = field.field_path.as_ref();
+                let expected = if path.map_or(true, |path| path.len() == 1) {
+                    format!(
+                        "record-field-collection:{}",
+                        json!([
+                            source_value_id,
+                            field.record_statement_id,
+                            field.field_index
+                        ])
+                    )
+                } else {
+                    let path = path?;
+                    if path.iter().any(|_| !charge()) {
+                        return None;
+                    }
+                    let path: Vec<_> = path
+                        .iter()
+                        .map(|p| json!([p.record_statement_id, p.field_index]))
+                        .collect();
+                    format!(
+                        "record-field-collection:{}",
+                        json!([source_value_id, "path", path])
+                    )
+                };
+                if expected != *id {
+                    return None;
+                }
+                let Node::NumberLiteral {
+                    value,
+                    span: index_span,
+                    ..
+                } = index.as_ref()
+                else {
+                    return None;
+                };
+                if !value.is_finite()
+                    || *value < 0.0
+                    || value.fract() != 0.0
+                    || *value > 9_007_199_254_740_991.0
+                    || Span::from(*span) != Span::from(*index_span)
+                {
+                    return None;
+                }
+                if let Some(owner) = root_record(source_value_id) {
+                    return (collection_length == &Some(1.0)
+                        && *value == 0.0
+                        && matches!(
+                            owner,
+                            Collection::Coalesce { .. } | Collection::Match { .. }
+                        ))
+                    .then_some(());
+                }
+                if collection_length.is_some() {
+                    return None;
+                }
+                field_contents(source_value_id)
+            }
+            _ => None,
+        }
+    };
+    let mut proof = HashSet::new();
+    let mut pending = vec![root];
+    let mut visited = 0usize;
+    while let Some(node) = pending.pop() {
+        visited += 1;
+        if visited + work.get() + pending.len() > MAX_NODES {
+            return None;
+        }
+        let sentinel = matches!(node,Node::CollectionIndex{target_source_order:Some(order),..} if *order==-1.0);
+        if sentinel {
+            prove(node)?;
+            proof.insert(identity(node));
+        }
+        // Reuse capture's existing bounded raw-child projection. Other
+        // unsupported shapes still fail closed in the actual frame.
+        let (_, _, children) = shape(
+            node, true, true, true, true, true, true, None, true, sentinel,
+        )?;
+        if visited + work.get() + pending.len() + children.len() > MAX_NODES {
+            return None;
+        }
+        pending.extend(children.into_iter().map(|(_, child)| child));
+    }
+    Some((proof, work.get()))
+}
+
 #[allow(clippy::too_many_arguments)] // Closed lane flags and independently proved borrowed child.
 fn shape<'node>(
     node: &'node Node,
@@ -2377,6 +2618,7 @@ fn shape<'node>(
     allow_carry: bool,
     generated_index: Option<&'node Node>,
     allow_generated: bool,
+    allow_record_sentinel: bool,
 ) -> Option<NodeShape<'node>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -2459,7 +2701,7 @@ fn shape<'node>(
             ..
         } if allow_collection
             && !id.is_empty()
-            && ordinary_order(*order)
+            && (ordinary_order(*order) || allow_record_sentinel && *order == -1.0)
             && valid_collection_length(*collection_length)
             && super::expression_evaluator::static_expression_type(index)
                 == Some(ScalarType::Number) =>
@@ -2760,6 +3002,7 @@ impl InspectionFrame {
             drawable_provenance(state),
             None,
             Some(state),
+            None,
         )
     }
 
@@ -2769,7 +3012,7 @@ impl InspectionFrame {
         root: &Node,
         prove_drawable: impl FnMut(&str) -> bool,
     ) -> Option<Self> {
-        Self::with_declaration_proofs(selector, root, prove_drawable, None, None)
+        Self::with_declaration_proofs(selector, root, prove_drawable, None, None, None)
     }
 
     pub(super) fn with_escaped_carry_proof(
@@ -2777,6 +3020,7 @@ impl InspectionFrame {
         root: &Node,
         state: &EvaluationState,
         prove_carry: &CarryProvenanceProof<'_>,
+        record_sentinels: Option<&(HashSet<usize>, usize)>,
     ) -> Option<Self> {
         Self::with_declaration_proofs(
             selector,
@@ -2784,6 +3028,7 @@ impl InspectionFrame {
             drawable_provenance(state),
             Some(prove_carry),
             Some(state),
+            record_sentinels,
         )
     }
 
@@ -2793,6 +3038,7 @@ impl InspectionFrame {
         mut prove_drawable: impl FnMut(&str) -> bool,
         prove_carry: Option<&CarryProvenanceProof<'_>>,
         generated_state: Option<&EvaluationState>,
+        record_sentinels: Option<&(HashSet<usize>, usize)>,
     ) -> Option<Self> {
         let scoped_backing = if selector.graph_line_caller_id.is_some() {
             let proof = selector.graph_line_proof.as_ref()?;
@@ -2835,6 +3081,7 @@ impl InspectionFrame {
             lane,
             MAX_NODES,
             None,
+            record_sentinels,
         )
     }
 
@@ -2859,6 +3106,7 @@ impl InspectionFrame {
             None,
             InspectionLane::Drawable,
             MAX_NODES,
+            None,
             None,
         )
     }
@@ -2887,6 +3135,7 @@ impl InspectionFrame {
             InspectionLane::Drawable,
             MAX_NODES,
             None,
+            None,
         )
     }
 
@@ -2908,6 +3157,7 @@ impl InspectionFrame {
             None,
             InspectionLane::Transformation,
             MAX_NODES.checked_sub(selector.targets.len())?,
+            None,
             None,
         )
     }
@@ -2947,6 +3197,7 @@ impl InspectionFrame {
             lane,
             budget.nodes,
             Some(budget),
+            None,
         )
     }
 
@@ -2963,12 +3214,13 @@ impl InspectionFrame {
         lane: InspectionLane,
         node_budget: usize,
         budget: Option<&OccurrenceBudget<'_>>,
+        record_sentinels: Option<&(HashSet<usize>, usize)>,
     ) -> Option<Self> {
         let static_drawable_only = matches!(lane, InspectionLane::Drawable);
         let allow_collection =
             matches!(lane, InspectionLane::Ordered | InspectionLane::OrderedLocal);
         let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
-        let provenance_nodes = Cell::new(0usize);
+        let provenance_nodes = Cell::new(record_sentinels.map_or(0, |(_, work)| *work));
         let occurrence_work = budget.filter(|_| generated_state.is_some());
         let charge_occurrence_work = || {
             if let Some(work) = occurrence_work {
@@ -3097,6 +3349,10 @@ impl InspectionFrame {
                     prove_carry.is_some(),
                     generated_index,
                     generated_here && prove_generated.is_some(),
+                    allow_optional
+                        && budget.is_none()
+                        && record_sentinels
+                            .is_some_and(|(nodes, _)| nodes.contains(&identity(node))),
                 )?
             };
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
