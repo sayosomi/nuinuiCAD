@@ -4267,7 +4267,7 @@ describe("#2199 materialized line and path destinations", () => {
 
   it("#2202 S3b fails closed on incomplete or foreign authored and runtime member proof without enumerating unrelated source", async () => {
     const lines=["nui 1",'import "./parts.nui" as lib',"line Seed = segment(start: (0,0), end: (10,0))",
-      "transformCopy Copies(startPoint: (0,0), parts: [Good: Seed, Peer: Seed])", "point Unrelated=coordinate(x:5,y:5)",
+      "transformCopy Copies(startPoint: (0,0), parts: [Good: Seed, Peer: Seed])", "point Peer=coordinate(x:5,y:5) // Copies",
       "instance Saved=lib::Mark()"];
     const {artifact,root,doc}=await compileSavedPointGraph(lines.join("\n"));
     const caret={line:3,character:lines[3]!.indexOf("Good:")};
@@ -4344,6 +4344,24 @@ describe("#2199 materialized line and path destinations", () => {
         expect(selectedIds).not.toHaveBeenCalled(); // exact physical hit tie precedes identity admission
       } finally {selectedIds.mockRestore();}
     } finally {Object.assign(peer,originalPeer);Object.assign(part,{namePhysicalSpan:originalPartPhysical});}
+    // Same-spelling but physically unrelated occurrence: both persisted
+    // sibling spans agree with each other and bytes, yet neither agrees with
+    // the own logical name. Genuine array/map/reference/semantic identities
+    // are retained. A correct selected Good must not accept this roster.
+    const otherPhysical=lines.slice(0,4).join("\n").length+1+lines[4]!.indexOf("Peer");
+    const displaced={sourceRevision:root.sourceRevision,segments:[{from:otherPhysical,to:otherPhysical+4}]};
+    try {
+      Object.assign(peer,{namePhysicalSpan:displaced});Object.assign(part,{namePhysicalSpan:displaced});
+      expect(doc.spans.sourceMap.source.slice(otherPhysical,otherPhysical+4)).toBe("Peer");
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+    } finally{Object.assign(peer,originalPeer);Object.assign(part,{namePhysicalSpan:originalPartPhysical});}
+    const originalHeadPhysical=parsedHead.namePhysicalSpan;
+    const otherHead=lines.slice(0,4).join("\n").length+1+lines[4]!.indexOf("Copies");
+    try {
+      Object.assign(parsedHead,{namePhysicalSpan:{sourceRevision:root.sourceRevision,segments:[{from:otherHead,to:otherHead+6}]}});
+      expect(doc.spans.sourceMap.source.slice(otherHead,otherHead+6)).toBe("Copies");
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+    } finally{Object.assign(parsedHead,{namePhysicalSpan:originalHeadPhysical});}
     expect(doc.statements).toBe(artifact.parsed.statements);
     expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toMatchObject({elementId:id});
     expect(artifact.source.documentId).toBe(root.documentId);

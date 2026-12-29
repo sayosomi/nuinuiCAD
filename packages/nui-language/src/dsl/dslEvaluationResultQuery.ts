@@ -2299,16 +2299,30 @@ const graphRootSourceAuthority = (compiled: CompiledDslDocument) => {
  * sibling, but only the selected member needs a valid semantic construction
  * and backing publication. The ordinary graph publication proof follows. */
 const proveGraphMemberDeclaration=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
-    site:NonNullable<ReturnType<typeof locateCaret>>,index:number,spend:InspectionWorkCharge)=>{
+    site:NonNullable<ReturnType<typeof locateCaret>>,index:number,projections:readonly {index:number;span:{from:number;to:number}}[],spend:InspectionWorkCharge)=>{
   const {artifact,root,runtime}=authority;
-  const {start,end,map}=site;
+  const {start,end,map,logical}=site;
   const namespace=compiled.sourceLexicalNamespace,head=compiled.statements[start],member=compiled.statements[index];
   if(!namespace||head?.kind!=="extract"||!head.name||!head.nameSpan||member?.kind!=="element"||
     member.type!=="materializedPath"||member.category!=="path"||member.extractPart?.declarationIndex!==start||
     !compiled.moduleMaterialization||!spend(1))return null;
   const census=generatedMemberCensusForCanonicalWindow(compiled,artifact,start,end,spend);
   const selected=census?.members.get(member.extractPart.partIndex);
-  if(!census||!selected||selected.index!==index)return null;
+  if(!census||!selected||selected.index!==index||projections.length!==census.members.size||!spend(projections.length))return null;
+  // The caret pass already projected every eligible member's own logical
+  // name. Reuse those bounded canonical physical ranges, including siblings
+  // not hit by the caret. Equal spelling at another source position is not
+  // a valid substitute. The head itself has no drawable caret candidate.
+  const projectedMembers=new Map(projections.map(entry=>[entry.index,entry.span]));
+  if(projectedMembers.size!==census.members.size||compiled.spans.logicalStatementByRangeFrom.get(head.documentRange.from)!==logical||
+    !spend(logical.segments.length+head.name.length+Math.max(0,head.nameSpan.end-head.nameSpan.start)+1)||
+    logical.logicalText.slice(head.nameSpan.start,head.nameSpan.end)!==head.name)return null;
+  const headProjected=physicalSpanForLogicalRange(map,logical,head.nameSpan);
+  const headPhysical=head.namePhysicalSpan;
+  const headSegment=headProjected?.segments.length===1?headProjected.segments[0]:undefined;
+  if(!headSegment||headProjected?.sourceRevision!==map.sourceRevision||!headPhysical||headPhysical.sourceRevision!==map.sourceRevision||
+    headPhysical.segments.length!==1||headPhysical.segments[0]!.from!==headSegment.from||headPhysical.segments[0]!.to!==headSegment.to||
+    map.source.slice(headSegment.from,headSegment.to)!==head.name)return null;
   const parent=provenOrdinaryScope(compiled,start,map.sourceRevision,spend);
   const headCell=parent&&namespace.declarationsByScopeAndName.get(parent)?.get(head.name);
   if(!parent||!headCell||headCell.length!==1)return null;
@@ -2327,10 +2341,11 @@ const proveGraphMemberDeclaration=(compiled:CompiledDslDocument,authority:NonNul
     if(statement?.kind!=="element"||!authored?.nameSpan||!statement.nameSpan||!sameSpan(statement.nameSpan,authored.nameSpan)||
       namespace.scopeIndex.scopeOfStatement.get(part.index)!==scopeId||part.index<scope.entryStatementIndex||part.index>=scope.exitStatementIndex||
       !cell||cell.length!==1||!spend(1+part.name.length))return null;
-    const physical=authored.namePhysicalSpan,memberPhysical=statement.namePhysicalSpan;
-    if(!physical||physical.sourceRevision!==map.sourceRevision||physical.segments.length!==1||!memberPhysical||
+    const physical=authored.namePhysicalSpan,memberPhysical=statement.namePhysicalSpan,canonical=projectedMembers.get(part.index);
+    if(!canonical||!physical||physical.sourceRevision!==map.sourceRevision||physical.segments.length!==1||!memberPhysical||
       memberPhysical.sourceRevision!==physical.sourceRevision||memberPhysical.segments.length!==1||
       memberPhysical.segments[0]!.from!==physical.segments[0]!.from||memberPhysical.segments[0]!.to!==physical.segments[0]!.to||
+      physical.segments[0]!.from!==canonical.from||physical.segments[0]!.to!==canonical.to||
       map.source.slice(physical.segments[0]!.from,physical.segments[0]!.to)!==part.name)return null;
     const resolved=resolveSourceGeneratedPart(namespace,receiver,part.name);
     const declared=cell[0]!;
@@ -2392,7 +2407,7 @@ const queryDslNamedDrawable = (
   if (!physical || physical.sourceRevision !== map.sourceRevision || physical.segments.length !== 1 ||
       physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
   const namespace = compiled.sourceLexicalNamespace;
-  const member = memberSpend&&graphAuthority ? proveGraphMemberDeclaration(compiled,graphAuthority,site,index,memberSpend):null;
+  const member = memberSpend&&graphAuthority ? proveGraphMemberDeclaration(compiled,graphAuthority,site,index,hits,memberSpend):null;
   if(memberSpend&&!member)return null;
   const scope = member?.scopeId ?? namespace?.scopeIndex.scopeOfStatement.get(index);
   const sameName = member ? [member.declaration] : scope && statement.name && namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name);
