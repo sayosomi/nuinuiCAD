@@ -6542,3 +6542,48 @@ it("#2158 E2c registered Record literal member donor rejected before dispatch",a
     expect(mocks.clipboard).toHaveBeenCalledTimes(1);
   }finally{spy.mockRestore();}
 });
+
+describe("#3343 registered Source direct static materialized point/strict line",()=>{
+  const sourceFor=(kind:"point"|"line")=>{
+    const ctor=kind==="point"?"coordinate(x:7,y:-3)":"segment(start:(1,2),end:(7,10))";
+    const ref=kind==="point"?"A[1]#x":"A[1]#end#y";
+    return ["nui 1",`const Under:${kind}=${ctor}`,`const X:${kind}=Under`,"for i in range(min:0,max:1,step:1){",`${kind} A=from(source:X)`,"}",
+      "namespace G {","line AB=segment(start:(0,0),end:(10,0))","}","group GSet=G::*",`layout L(scale:${ref} + 500){`,"place GSet(at:(0,0))","}","svg S(layout:L,layers:[default],margin:1)"];
+  };
+  const line=10;
+  it.each([["point","x","7"],["point","+","507"],["line","y","10"],["line","+","510"]] as const)("copies exact %s %s raw value through single native producer",async(kind,token,value)=>{
+    const source=sourceFor(kind),binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    const producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection"),expression=vi.spyOn(outputScalarEvaluator,"evaluateTypedExpression");
+    const plan=vi.spyOn(outputInspection,"buildOutputPlan"),evaluatePlan=vi.spyOn(outputInspection,"evaluateOutputPlan");
+    try{
+      const {fixture,run,request,pickers}=setup(source.join("\n"),"en",true,true,true);
+      request.mockImplementation(input=>rust.evaluateInput(input));
+      fixture.editor.selection.active={line,character:source[line]!.indexOf(token,source[line]!.lastIndexOf("#"))};
+      await run();expect(request).toHaveBeenCalledOnce();expect(request.mock.calls[0]?.[0]).not.toHaveProperty("inspectionSelector");
+      expect(producer).toHaveBeenCalledOnce();expect(expression).toHaveBeenCalledTimes(2);
+      expect(plan).not.toHaveBeenCalled();expect(evaluatePlan).not.toHaveBeenCalled();
+      expect(pickers[0]!.items).toHaveLength(1);expect(pickers[0]!.items[0]).toMatchObject({label:value});
+      pickers[0]!.select(0);pickers[0]!.accept();expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(value);
+    }finally{producer.mockRestore();expression.mockRestore();plan.mockRestore();evaluatePlan.mockRestore();await rust.dispose();}
+  });
+  it.each(["point","line"] as const)("does not dispatch from %s hidden index or partial property",async(kind)=>{
+    const source=sourceFor(kind),{fixture,run,request}=setup(source.join("\n"),"en",true,true,true),text=source[line]!;
+    for(const character of [text.indexOf("A["),text.indexOf("["),text.indexOf("[")+1,text.indexOf("]"),text.indexOf("#"),...(kind==="line"?[text.indexOf("end"),text.lastIndexOf("#")]:[])]){
+      fixture.editor.selection.active={line,character};await run();expect(request).not.toHaveBeenCalled();
+    }
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+  it.each([["point","stale"],["line","cancel"]] as const)("withholds direct %s source result after %s",async(kind,fault)=>{
+    const source=sourceFor(kind),binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio binary");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}),producer=vi.spyOn(outputInspection,"evaluateOutputNumericInspection");
+    try{
+      const {fixture,run,request,pickers}=setup(source.join("\n"),"en",true,true,true);
+      request.mockImplementation(async input=>{const result=await rust.evaluateInput(input);if(fault==="stale")fixture.doc.version++;else pickers[0]!.hide();return result;});
+      fixture.editor.selection.active={line,character:source[line]!.lastIndexOf("#")+1};
+      await run();expect(request).toHaveBeenCalledOnce();expect(producer).not.toHaveBeenCalled();expect(mocks.clipboard).not.toHaveBeenCalled();
+    }finally{producer.mockRestore();await rust.dispose();}
+  });
+});
