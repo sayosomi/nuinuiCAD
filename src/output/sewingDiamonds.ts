@@ -1,6 +1,6 @@
 import { eps, gap, insidePanel, type Panel, type Path, type XY } from "./sewingOutline";
 import { id, type Assembly, type Piece, type Values } from "./sewingSource";
-import { contact, edges, touchesPoint, turn, type Edges } from "./sewingRingContact";
+import { contact, edges, containsPoint, turn, type Edges } from "./sewingRingContact";
 
 function opening(paths: Path[], pitch: number, tolerance: number) {
   const corners = paths.map((p) => p.section.start);
@@ -9,7 +9,8 @@ function opening(paths: Path[], pitch: number, tolerance: number) {
   const last = paths[3].points;
   last[last.length - 1] = corners[0];
   const turns = corners.map((p, i) => turn(p, corners[(i + 1) % 4], corners[(i + 2) % 4]));
-  if (!turns.every((t) => t > 0) && !turns.every((t) => t < 0))
+  const cornerArea = Math.abs(turns[0] + turns[2]) / 2;
+  if (!(cornerArea > eps ** 2) || (!turns.every((t) => t > 0) && !turns.every((t) => t < 0)))
     throw Error("異なる4頂点を凸四角形になる順に指定してください。");
 
   const boundary = edges(paths);
@@ -33,11 +34,14 @@ function opening(paths: Path[], pitch: number, tolerance: number) {
   return { paths, boundary, vertices, start: corners[0], segments: paths.map((p) => p.section.segments[0]) };
 }
 
+function contains(o: ReturnType<typeof opening>, point: XY) {
+  return insidePanel(o, point, true) || containsPoint(o.boundary, point);
+}
+
 export function sewingDiamonds(plan: Assembly, panels: Map<Piece, Panel>, v: Values) {
   const byPiece = new Map<Piece, ReturnType<typeof opening>[]>();
   const rims = new Map<Piece, Edges>();
-  const excluded = (piece: Piece, point: XY) =>
-    byPiece.get(piece)?.some((o) => insidePanel(o, point, true) || touchesPoint(o.boundary, point));
+  const excluded = (piece: Piece, point: XY) => byPiece.get(piece)?.some((o) => contains(o, point));
   let vertices = 0;
   const diamonds = Object.fromEntries(
     plan.diamonds.map(({ diamond, source, name }) => {
@@ -52,14 +56,11 @@ export function sewingDiamonds(plan: Assembly, panels: Map<Piece, Panel>, v: Val
         const rim = rims.get(piece) ?? edges(panel.paths);
         rims.set(piece, rim);
         const siblings = byPiece.get(piece) ?? [];
-        if (!insidePanel(panel, hole.start) || contact(hole.boundary, rim))
+        if (!insidePanel(panel, hole.start) || !containsPoint(rim, hole.start) || contact(hole.boundary, rim))
           throw Error("全ての辺を外周に触れないよう布の内側に置いてください。");
         if (
           siblings.some(
-            (o) =>
-              insidePanel(o, hole.start, true) ||
-              insidePanel(hole, o.start, true) ||
-              contact(hole.boundary, o.boundary)
+            (o) => contains(o, hole.start) || contains(hole, o.start) || contact(hole.boundary, o.boundary)
           )
         )
           throw Error("他のひし形ダーツに接触または重複しています。");

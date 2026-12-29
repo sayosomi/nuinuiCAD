@@ -2760,8 +2760,9 @@ nondegenerate primitives (lines, circular arcs or cubic Béziers). The
 vertices in traversal order are the first tip, one waist point, the
 second tip and the other waist point. Both windings are valid. The
 vertices must form a strictly convex quadrilateral. The actual boundary
-must be simple, have positive enclosed area and lie strictly inside the
-outline. Openings on a cut must be disjoint, with no contact or nesting.
+must be simple and lie strictly inside the outline. Both the quadrilateral
+and the opening sampled as described below must enclose more than
+1e-10 mm² each. Openings on a cut must be disjoint, with no contact or nesting.
 An attachment target cannot be on or inside an opening.
 
 Each endpoint gap must be less than 0.00001 mm. Compare lengths of legs

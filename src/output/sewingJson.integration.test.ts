@@ -917,3 +917,60 @@ it("detects a tangency between sample stations and accepts a clear gap", async (
   await expect(plan(tangent.replaceAll("-72", String(x)))).rejects.toThrow(/外周/);
   expect((await plan(tangent.replaceAll("-72", String(x-0.0001)))).darts).toHaveProperty(["Fold.L"]);
 });
+
+it("checks for a second crossing inside the two chords meeting at a tip", async () => {
+  const tip = (angle: number) => bezierWaist
+    .replace("startAngle:-85,startLength:9,endAngle:-70,endLength:9",
+      `startAngle:-${angle},startLength:9,endAngle:-150,endLength:40`)
+    .replace("startAngle:70,startLength:9,endAngle:85,endLength:9",
+      `startAngle:150,startLength:40,endAngle:${angle},endLength:9`);
+  // The two legs have identical y(t) from the tip. Their x order changes
+  // between t=1/5000 and the first receiver station at t=1/2048.
+  expect(Object.keys((await plan(tip(89.89))).darts)).toHaveLength(2);
+  expect(Object.keys((await plan(tip(90))).darts)).toHaveLength(2);
+  await expect(plan(tip(90.11))).rejects.toThrow(/Fold.*自己交差/);
+});
+
+it("rejects attachment points in the circular segment beyond a sampled chord", async () => {
+  const text = accessory.replace("Radius:number = 20", "Radius:number = 1000")
+    .replace("x:20,y:0", "x:1000,y:0").replace("front:Face", "front:Face,pitchMm:20")
+    .replace("panel Bag(", `arc A=arc(center:(0,500),radius:400,start:0,end:90)
+arc B=arc(center:(0,500),radius:400,start:90,end:180)
+arc C=arc(center:(0,500),radius:400,start:180,end:270)
+arc D=arc(center:(0,500),radius:400,start:270,end:360)
+line Circle=join(paths:[A,B,C,D],closed:true)
+panel Bag(internal:[opening:Circle],`).replace("  attach Pin", "  dart Waist(diamond:Back.opening)\n  attach Pin");
+  const angle = Math.PI / 8192;
+  const at = (r: number) => plan(text.replace("x:0,y:10", `x:${r*Math.cos(angle)},y:${500+r*Math.sin(angle)}`));
+  expect((await at(400.000015)).attachments.Pin.to.piece).toBe("Back");
+  await expect(at(400)).rejects.toThrow(/Pin.*ひし形/);
+  await expect(at(399.999985)).rejects.toThrow(/Pin.*ひし形/);
+});
+
+it("checks the area of the four corners independently of the curved opening", async () => {
+  const tiny = (r: number) => waistPath(`curve A=bezier(start:(-29,${r}),end:(${-29+r},0),startAngle:45,startLength:0.0001,endAngle:225,endLength:0.0001)
+curve B=bezier(start:(${-29+r},0),end:(-29,-${r}),startAngle:-45,startLength:0.0001,endAngle:135,endLength:0.0001)
+curve C=bezier(start:(-29,-${r}),end:(${-29-r},0),startAngle:-135,startLength:0.0001,endAngle:45,endLength:0.0001)
+curve D=bezier(start:(${-29-r},0),end:(-29,${r}),startAngle:135,startLength:0.0001,endAngle:-45,endLength:0.0001)
+line Waist=join(paths:[A,B,C,D],closed:true)`);
+  // The inscribed quadrilateral has area 2*r². Both curved areas exceed 1e-10.
+  expect(Object.keys((await plan(tiny(0.00004))).darts)).toHaveLength(2);
+  await expect(plan(tiny(0.000004))).rejects.toThrow(/Fold.*凸四角形/);
+});
+
+it("checks for a complete cubic loop within one receiver interval", async () => {
+  const first = (params: string) => waistPath(`curve A=bezier(start:TipA,end:Inner,${params})
+line B=segment(start:Inner,end:TipB)
+line C=segment(start:TipB,end:Outer)
+line D=segment(start:Outer,end:TipA)
+line Waist=join(paths:[A,B,C,D],closed:true)`)
+    .replace("-35, y: 5", "-55, y: 5").replace("diamond:", "toleranceMm:100,diamond:");
+  // Put m = 400.5/2048 and q = t(t-2m)/(1-2m). Relative to TipA the
+  // cubic is (6-40k,-27)q + (40,0)((t-1)(t²-2mt+k)+k). Equal y needs
+  // t+s = 2m, then equal x needs ts = k. Only the second has real roots,
+  // m ± sqrt(3e-8), both strictly between stations 400 and 401.
+  const clear = first("startAngle:50.48796184148159,startLength:7.4933799063145665,endAngle:-62.14836037431057,endLength:26.89679165251343");
+  const loop = first("startAngle:50.487978634215025,startLength:7.493378095113336,endAngle:-62.14835501265741,endLength:26.89679298245731");
+  expect(Object.keys((await plan(clear)).darts)).toHaveLength(2);
+  await expect(plan(loop)).rejects.toThrow(/Fold.*自己交差/);
+});

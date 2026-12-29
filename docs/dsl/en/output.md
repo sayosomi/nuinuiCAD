@@ -221,7 +221,8 @@ line Waist = join(paths: [A, B, C, D], closed: true)
 ```
 
 Use exactly four straight lines, circular arcs or cubic Béziers. The
-four corners must form a convex quadrilateral. Keep the entire path
+four corners must form a convex quadrilateral. Both this quadrilateral
+and the sampled opening must have an area above 1e-10 mm². Keep the entire path
 inside the outline, clear of itself, other openings and attachment
 points. At each tip the two legs must match in length within
 `toleranceMm` (default 0.001 mm). The upper pair can be shorter than
