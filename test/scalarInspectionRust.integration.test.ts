@@ -1,6 +1,6 @@
 import { resolveSourceLexicalDeclaration, materializedRuntimeElementId, sourceNamespaceScopeIdForDeclaration, resolveSourceGeneratedPart, queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
-import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, directModuleLineUseStage, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, directModuleLineUseStage, ordinaryDirectLineTranslationRecipe, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -13012,7 +13012,8 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
   const samePath=(a:readonly string[]|undefined,b:readonly string[])=>!!a&&a.length===b.length&&a.every((item,index)=>item===b[index]);
   const pathI=instancePath("I"),pathJ=instancePath("J"),ownerI=materializedRuntimeElementId("moduleBody",[...pathI,bodyStatementId("L")]),ownerJ=materializedRuntimeElementId("moduleBody",[...pathJ,bodyStatementId("L")]);
   const ownerRecipes=(ownerId:string)=>recipes.filter(recipe=>recipe.targets.some(target=>target.ownerId===ownerId&&target.stagePath.length===0&&target.occurrenceIndex===undefined));
-  const reads:Array<{id:string;owner:string;stage:string;expected:readonly number[]}>=[];
+  const reads:Array<{id:string;owner:string;stage:string;expected:readonly number[]}>= [];
+  const rootReceipts:Array<{id:string;owner:string;stage:string;selectedRecipeId:string|undefined;instanceId:string;statementId:string;ownerRecipeIds:string[]}>=[];
   const providerX=providerMove?5:0,providerY=providerMove?6:0;
   const expectedLine=(dx:number,dy:number)=>[providerX+dx,providerY+dy,providerX+dx+10,providerY+dy];
   const exactProviderI=ownerRecipes(ownerI).filter(recipe=>samePath(recipe.runtimeInstancePath,pathI)),exactProviderJ=ownerRecipes(ownerJ).filter(recipe=>samePath(recipe.runtimeInstancePath,pathJ));
@@ -13052,6 +13053,31 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
     const collision=selected&&ownerRecipes(owner).some(recipe=>recipe.id!==selected.id&&recipe.stageName===selected.stageName);
     const stage=selected?(collision?"$recipe-prefix:"+selected.id:selected.stageName):caller.length?"base":"final";
     expect(stage).toBe(expectedStage);
+    // S0-R capability: the actual finalizer's owner grouping and source-role
+    // proofs can support a source-only receipt. Restrict to at least one,
+    // at most one provider and caller recipe each for this independently
+    // admitted display slice. No product output/plan is modified.
+    const all=ownerRecipes(owner);
+    if(all.length>0&&caller.length<=1&&own.length<=1){
+      expect(all.length).toBe(caller.length+own.length);
+      expect(recipes.filter(recipe=>recipe.targets.some(target=>target.ownerId===owner))).toEqual(all);
+      for(const recipe of all){
+        expect(ordinaryDirectLineTranslationRecipe(recipe,owner)).toBe(true);
+        const providerRecipe=recipe.runtimeInstancePath!==undefined;
+        const authored=(providerRecipe?bodyDocument:doc.statements)[recipe.sourceStatementIndex];
+        expect(authored).toMatchObject({kind:"transformation",construction:"move",stageName:null});
+        if(authored?.kind!=="transformation")throw Error("missing authored recipe");
+        expect(authored.targets).toHaveLength(1);expect(authored.targets[0]?.source).toBe(providerRecipe?"L":instanceName+".L");
+        expect(authored.attrs.find(attr=>attr.key==="from")?.value).toBe("(0,0)");
+        expect(authored.attrs.find(attr=>attr.key==="to")?.value).toBe(providerRecipe?"(5,6)":"(10,20)");
+        const recipeSourceId=providerRecipe?(imported?graph!.nodes.get(dep)!.artifact.statementIdByStatementIndex.get(recipe.sourceStatementIndex):
+          map.statementIdByStatementIndex!.get(recipe.sourceStatementIndex)):map.statementIdByStatementIndex!.get(recipe.sourceStatementIndex);
+        expect(recipe.sourceStatementId).toBe(recipeSourceId);
+      }
+      const actualProducer=selected??(!caller.length?own.at(-1):undefined);
+      rootReceipts.push({id:useId,owner,stage:stage!,selectedRecipeId:actualProducer?.id,
+        instanceId:materializedRuntimeElementId("moduleInstance",path),statementId:sid(name),ownerRecipeIds:all.map(recipe=>recipe.id)});
+    }
     reads.push({id:useId,owner,stage:stage!,expected:expectedLine(name==="Mid"?10:name==="Later"?callerMoves===2?110:callerMoves===1?10:0:0,name==="Mid"||name==="Later"&&callerMoves?20:0)});
   };
   const first=exactCallerI[0],last=exactCallerI.at(-1),own=exactProviderI[0];
@@ -13102,6 +13128,70 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
     return {id:read.id,stage,expected:[read.stage],sourceMatches:JSON.stringify(sourceTarget)===JSON.stringify(runtimeTarget),wireMatches:JSON.stringify(wireTarget)===JSON.stringify(runtimeTarget),
       edgeMatches:dependencies?.length===1&&dependencies[0]?.to.id===expectedKey&&dependencies[0].requiredness==="required"&&!dependencies[0].activation};
   });
+  for(const receipt of rootReceipts){
+    const finalKey="geometry-stage:"+transformationStageKey(receipt.owner,undefined,["final"]);
+    const stageKey="geometry-stage:"+transformationStageKey(receipt.owner,undefined,[receipt.stage]);
+    const finalEdges=original.directByEndpointId.get(finalKey)!;
+    expect(finalEdges.filter(edge=>edge.to.kind==="transformation-recipe").map(edge=>edge.to.id).sort()).toEqual(receipt.ownerRecipeIds.map(id=>"recipe:"+id).sort());
+    expect(finalEdges).toHaveLength(receipt.ownerRecipeIds.length);
+    const selectedEdges=original.directByEndpointId.get(stageKey)!;
+    if(receipt.stage==="base"){
+      expect(receipt.selectedRecipeId).toBeUndefined();
+      expect(selectedEdges).toEqual([expect.objectContaining({kind:"geometry",requiredness:"required",to:expect.objectContaining({kind:"element",id:receipt.owner})})]);
+    }else{
+      expect(receipt.selectedRecipeId).toBeTruthy();
+      expect(selectedEdges).toEqual([expect.objectContaining({kind:"geometry",requiredness:"required",to:expect.objectContaining({kind:"transformation-recipe",id:"recipe:"+receipt.selectedRecipeId})})]);
+      expect(original.transformationPlans.find(p=>p.recipeId===receipt.selectedRecipeId)?.outputStages).toContainEqual(
+        expect.objectContaining({ownerId:receipt.owner,stagePath:[receipt.stage]}));
+    }
+    const edges=original.directByEndpointId.get("element:"+receipt.id)!;
+    expect(edges.filter(edge=>edge.to.kind==="module-occurrence"&&edge.to.id==="module-occurrence:"+receipt.instanceId))
+      .toEqual([expect.objectContaining({kind:"geometry",requiredness:"required",moduleCompletion:"snapshot-reader"})]);
+    expect(map.statements[map.statementIndexByStatementId!.get(receipt.statementId)!]?.statementIndex)
+      .toBe(map.byElementId.get(receipt.id)?.statementIndex);
+  }
+  expect(rootReceipts.filter(receipt=>receipt.owner===ownerI)).toHaveLength(callerMoves<=1&&(callerMoves>0||providerMove)?2:0);
+  expect(rootReceipts.filter(receipt=>receipt.owner===ownerJ)).toHaveLength(providerMove?1:0);
+  if(callerMoves===2)expect(rootReceipts.every(receipt=>receipt.owner===ownerJ)).toBe(true);
+  const compiledReceipts=rt.directPublicLineSourceStageReceipts;
+  expect(compiledReceipts?.size??0).toBe(rootReceipts.length);
+  const ownerObjects=new Map<string,unknown>();
+  for(const receipt of rootReceipts){
+    const current=compiledReceipts!.get(receipt.id)!;
+    const index=map.statementIndexByStatementId!.get(receipt.statementId)!;
+    const use=doc.statements[index]!;
+    if(use.kind!=="element")throw Error("missing actual consumer source");
+    const path=receipt.owner===ownerI?pathI:pathJ,instanceName=receipt.owner===ownerI?"I":"J";
+    const exportFacts=rt.compiledLineExport!(path,"L")!.exported,sourceSlot=exportFacts.sourceSlot!;
+    const physical=use.payloadPhysicalSpans?.source?.segments[0];
+    if(!physical)throw Error("missing actual physical consumer span");
+    expect(current).toMatchObject({consumerRuntimeElementId:receipt.id,consumerStatementId:receipt.statementId,consumerStatementIndex:index,
+      sourceRevision:doc.spans.sourceMap.sourceRevision,parameterKey:"source",sourceText:instanceName+".L",sourceSpan:use.payloadSpans.source,
+      physicalSpan:physical,stagePath:[receipt.stage],owner:{sourceDrawableId:receipt.owner,sourceStatementId:bodyStatementId("L"),
+        sourceStatementIndex:bodyDocument.findIndex(st=>st.name==="L"),providerInstanceId:receipt.instanceId,providerInstanceStatementId:sid(instanceName),
+        providerInstanceStatementIndex:sourceIndex(instanceName),providerPath:path,exportName:"L",exportBlockStatementId:sourceSlot.blockStatementId,
+        exportEntryIndex:sourceSlot.entryIndex}});
+    expect(current.selectedRecipeId).toBe(receipt.selectedRecipeId);
+    expect(current.rootDocumentId).toBe(imported?root.documentId:undefined);
+    expect(current.owner.definitionDocumentId).toBe(imported?dep:undefined);
+    expect(current.owner.definitionStatementId).toBe(exportFacts.ownerModuleDefinitionStatementId);
+    expect(source.slice(physical.from,physical.to)).toBe(current.sourceText);
+    const records=[current.owner.providerRecipe,current.owner.callerRecipe].filter(record=>record!==undefined);
+    expect(records.map(record=>record!.recipeId).sort()).toEqual([...receipt.ownerRecipeIds].sort());
+    for(const record of records){
+      const actual=recipes.find(recipe=>recipe.id===record!.recipeId)!;
+      expect(record).toMatchObject({sourceStatementId:actual.sourceStatementId,sourceStatementIndex:actual.sourceStatementIndex});
+      expect(record!.runtimeInstancePath).toEqual(actual.runtimeInstancePath);
+      expect(record!.documentId).toBe(imported?(actual.runtimeInstancePath?dep:root.documentId):undefined);
+    }
+    if(ownerObjects.has(receipt.owner))expect(current.owner).toBe(ownerObjects.get(receipt.owner));
+    else ownerObjects.set(receipt.owner,current.owner);
+    expect(Object.isFrozen(current)).toBe(true);expect(Object.isFrozen(current.owner)).toBe(true);
+  }
+  expect(wire).not.toHaveProperty("directPublicLineSourceStageReceipts");
+  const withoutReceipt={...doc,moduleGeometryRuntime:{...rt,directPublicLineSourceStageReceipts:undefined}};
+  expect(buildRustEvaluationInput(doc.document.elements,buildEvaluationOptions({compiledDocument:withoutReceipt,
+    evaluationLimitIndex:doc.document.evaluationLimitIndex}))).toEqual(wire);
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
   try{
@@ -13109,6 +13199,18 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
     for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
       expect(payload.errors).toEqual([]);
       const r=evaluationPayloadToResult(payload);
+      for(const receipt of rootReceipts){
+        const oracle=reads.find(read=>read.id===receipt.id)!;
+        const selected=receipt.stage==="final"?r.computedGeometry.get(receipt.owner):receipt.stage==="base"?
+          r.preMutationGeometry?.get(receipt.owner):r.transformationStageGeometry?.get(transformationStageKey(receipt.owner,undefined,[receipt.stage]));
+        const base=r.preMutationGeometry?.get(receipt.id);
+        for(const [value,owner] of [[selected,receipt.owner],[base,receipt.id]] as const){
+          expect(value).toMatchObject({kind:"line",elementId:owner,length:10});
+          if(value?.kind!=="line")throw Error("missing actual stage");
+          expect([value.start.x,value.start.y,value.end.x,value.end.y]).toEqual(oracle.expected);
+        }
+        expect(r.instanceBaseGeometry?.has(receipt.instanceId)).toBe(true);
+      }
       result.push(reads.map(read=>{const value=r.computedGeometry.get(read.id);return value?.kind==="line"?[value.start.x,value.start.y,value.end.x,value.end.y]:null;}));
     }
     expect(result).toEqual([reads.map(read=>read.expected),reads.map(read=>read.expected)]);
@@ -13119,6 +13221,48 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
       const stageId=transformationStageKey(read.owner,undefined,[read.stage]);
       expect(original.transformationPlans.find(plan=>plan.recipeId===selected.id)?.outputStages).toContainEqual(expect.objectContaining({ownerId:read.owner,stagePath:[read.stage]}));
       expect(original.directByEndpointId.get("geometry-stage:"+stageId)).toEqual([expect.objectContaining({to:expect.objectContaining({kind:"transformation-recipe",id:"recipe:"+selected.id})})]);
+    }
+  }finally{await rust.dispose();}
+});
+
+it.each([false,true])("#3491 literal signed fractional source and move receipt (%s)",async imported=>{
+  const provider=["nui 1","export module M(){","  line L=segment(start:(-1.5,2.25),end:(8.5,2.25))",
+    "  move L(from:(0,0),to:(2.5,-1.25))","  export {L}","}"];
+  const tail=["instance I=lib::M()","line Prior=from(source:I.L)",
+    "move I.L(from:(0,0),to:(-3.75,4.5))","line Later=from(source:I.L)"];
+  const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
+    [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M()","M()"))]).join("\n");
+  const root={kind:"root-current" as const,sourceRevision:45,normalizedSource:source,documentId:documentIdFromHost("file:///audit/root.nui")},
+    dep=documentIdFromHost("file:///audit/provider.nui");
+  const graph=imported?await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,
+      savedSourceFingerprint:savedSourceFingerprintFromHost("fixture3491-fractional"),normalizedSource:provider.join("\n")}})}}):undefined;
+  const artifact=graph?.nodes.get(root.documentId)?.artifact,context=graph?createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph)):undefined;
+  if(graph){expect(graph.valid).toBe(true);expect(context!.valid).toBe(true);}
+  const doc=artifact?compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,
+    sourceRevision:root.sourceRevision,moduleRuntimeContext:context}):fixtureFromSource(source,true).compiled!.doc;
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(doc))throw Error("missing actual compiler");
+  const receipts=doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts!;
+  expect(receipts.size).toBe(2);
+  const id=(name:string)=>doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name===name))!;
+  const prior=receipts.get(id("Prior"))!,later=receipts.get(id("Later"))!;
+  expect(prior.owner).toBe(later.owner);
+  expect(prior.selectedRecipeId).toBe(prior.owner.providerRecipe!.recipeId);
+  expect(later.selectedRecipeId).toBe(later.owner.callerRecipe!.recipeId);
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+      expect(payload.errors).toEqual([]);
+      const result=evaluationPayloadToResult(payload);
+      for(const [receipt,expected] of [[prior,[1,1,11,1]],[later,[-2.75,5.5,7.25,5.5]]] as const){
+        const base=result.preMutationGeometry?.get(receipt.consumerRuntimeElementId);
+        expect(base?.kind==="line"?[base.start.x,base.start.y,base.end.x,base.end.y]:null).toEqual(expected);
+      }
     }
   }finally{await rust.dispose();}
 });
@@ -13145,6 +13289,7 @@ it.each(["renamed","immutable","nonsegment","path","namespace","dynamic","revers
   const id=doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name==="Prior"))!;
   const targetReceipt=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(id)?.get("source");
   const sourceReceipt=doc.moduleGeometryRuntime!.geometryInputTargetSourcesByRuntimeElementId.get(id)?.get("source");
+  expect(doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts?.has(id)??false).toBe(false);
   expect(sourceReceipt).toEqual(targetReceipt);
   if(mode==="immutable"){
     expect(targetReceipt).toMatchObject({kind:"drawable",geometryType:"line",stagePath:["final"]});
@@ -13183,6 +13328,7 @@ it.each(["calcOnly","definition","definitionMutation","conditional","generated",
   }else if(mode==="definition"||mode==="conditional"||mode==="generated")expect(prior.statement.enclosing).not.toBeNull();
   const sourceReceipt=doc.moduleGeometryRuntime!.geometryInputTargetSourcesByRuntimeElementId.get(prior.runtimeElementId)?.get("source");
   const target=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(prior.runtimeElementId)?.get("source");
+  expect(doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts?.has(prior.runtimeElementId)??false).toBe(false);
   expect(sourceReceipt).toEqual(target);
   expect(target).toBeTruthy();
   // A new recipe prefix must not appear in the excluded receipt.
@@ -13228,6 +13374,68 @@ it.each(["nonsegmentCollision","noReadCollision","forwardInstance","forwardBody"
     expect(input).toMatchObject({kind:"drawable",geometryType:"line"});
     expect(input&&"kind" in input&&input.kind==="drawable"?input.stagePath:undefined).toBeUndefined();
   }
+});
+
+it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotation","coupled","endpoint","named","nonsegment","providerTwo","angleExpr","scaleExpr","literalOverride","disabled","paramSegment","arithmeticTuple"].map(mode=>({imported,mode}))))(
+  "#2203/#2215 S0-R actual admission receipt excluded ($imported $mode)",async({imported,mode})=>{
+  const provider=["nui 1","export module M(k:number=5){",mode==="nonsegment"?"  line Rail=polar(start:(0,0),angle:0,length:10)":mode==="paramSegment"?"  line Rail=segment(start:(0,0),end:(k,0))":"  line Rail=segment(start:(0,0),end:(10,0))",
+    ...(mode==="providerDynamic"?["  move Rail(from:(0,0),to:(k,6))"]:
+      mode==="rotation"?["  move Rail(from:(0,0),to:(5,6),angleDeg:90)"]:
+      mode==="providerTwo"?["  move Rail(from:(0,0),to:(5,6))","  move Rail(from:(0,0),to:(2,3))"]:[]),
+    "  export {Rail}","}"];
+  const mutation=mode==="rootDynamic"?["const Shift:number=10","move I.Rail(from:(0,0),to:(Shift,20))"]:
+    mode==="coupled"?["move [I.Rail,J.Rail](from:(0,0),to:(10,20))"]:
+    mode==="endpoint"?["extend I.Rail#end(to:(20,0))"]:
+    mode==="named"?["move I.Rail as saved(from:(0,0),to:(10,20))"]:
+    mode==="nonsegment"||mode==="paramSegment"?["move I.Rail(from:(0,0),to:(10,20))"]:
+    mode==="angleExpr"?["move I.Rail(from:(0,0),to:(10,20),angleDeg:1-1)"]:
+    mode==="scaleExpr"?["move I.Rail(from:(0,0),to:(10,20),scale:2-1)"]:
+    mode==="literalOverride"?["move I.Rail(from:(0,0),to:(10,20),angleDeg:0)"]:
+    mode==="disabled"?["move I.Rail(from:(0,0),to:(10,20),enabled:false)"]:
+    mode==="arithmeticTuple"?["move I.Rail(from:(0,0),to:(5+5,20))"]:[];
+  const tail=["instance I=lib::M()","instance J=lib::M()",...mutation,"line Read=from(source:I.Rail)"];
+  const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
+    [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M","M"))]).join("\n");
+  const root={kind:"root-current" as const,sourceRevision:55,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")},dep=documentIdFromHost("file:///proof/provider.nui");
+  const graph=imported?await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2203-2215-receipt-negative"),normalizedSource:provider.join("\n")}})}}):undefined;
+  const artifact=graph?.nodes.get(root.documentId)?.artifact,ctx=graph?createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph)):undefined;
+  const doc=artifact?compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:ctx}):(mode==="named"||mode==="disabled")?compileDslDocument(source):fixtureFromSource(source,true).compiled!.doc;
+  if(mode==="named"||mode==="disabled"){
+    expect(doc.diagnostics).toContainEqual(expect.objectContaining({severity:"error",code:mode==="named"?"malformed-transformation-target":"retired-activity-transformation-enabled"}));
+    expect(isLastGoodDslDocument(doc)).toBe(false);return;
+  }
+  if(graph){expect(graph.valid).toBe(true);expect(ctx!.valid).toBe(true);}
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);if(!isLastGoodDslDocument(doc))throw Error("missing legal exclusion compile");
+  const readIndex=doc.statements.findIndex(st=>st.name==="Read"),id=doc.statementMap!.elementIdByStatementIndex.get(readIndex)!;
+  const receipt=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(id)?.get("source");
+  expect(doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts?.has(id)??false).toBe(false);
+  if(!receipt||!("kind" in receipt)||receipt.kind!=="drawable")throw Error("missing actual source target");
+  const owner=receipt.elementId,recipes=doc.runtimeTransformationRecipes!.filter(recipe=>recipe.targets.some(t=>t.ownerId===owner));
+  expect(recipes.length).toBeGreaterThan(0);
+  const body=imported?graph!.nodes.get(dep)!.artifact.parsed.statements:doc.statements;
+  const origins=doc.moduleMaterialization!.originByRuntimeElementId;
+  const origin=origins.get(owner)!;expect(origin.kind).toBe("moduleBody");
+  if(origin.kind!=="moduleBody")throw Error("missing source origin");
+  const bodyStatement=body[origin.sourceStatementIndex];
+  expect(bodyStatement).toMatchObject({kind:"element",name:"Rail"});
+  const providerRecipes=recipes.filter(recipe=>recipe.runtimeInstancePath!==undefined),callerRecipes=recipes.filter(recipe=>recipe.runtimeInstancePath===undefined);
+  const literalAuthored=recipes.every(recipe=>{
+    const statement=(recipe.runtimeInstancePath===undefined?doc.statements:body)[recipe.sourceStatementIndex];
+    return statement?.kind==="transformation"&&statement.construction==="move"&&statement.stageName===null&&statement.targets.length===1&&statement.attrs.length===2&&
+      /^\([+-]?\d+,[+-]?\d+\)$/.test(statement.attrs.find(attr=>attr.key==="from")?.value??"")&&
+      /^\([+-]?\d+,[+-]?\d+\)$/.test(statement.attrs.find(attr=>attr.key==="to")?.value??"");
+  });
+  const ordinary=recipes.every(recipe=>ordinaryDirectLineTranslationRecipe(recipe,owner));
+  const directSegment=bodyStatement?.kind==="element"&&bodyStatement.type==="line"&&bodyStatement.construction==="segment";
+  // This is an explicit test-only product admission witness, not a compiled
+  // receipt. All facts come from the actual canonical compiler.
+  const literalSegment=directSegment&&bodyStatement.attrs.every(attr=>/^\([+-]?\d+,[+-]?\d+\)$/.test(attr.value));
+  expect(literalSegment&&literalAuthored&&ordinary&&providerRecipes.length<=1&&callerRecipes.length<=1).toBe(false);
+  if(mode==="providerTwo")expect(providerRecipes).toHaveLength(2);
+  if(mode==="nonsegment")expect(directSegment).toBe(false);
+  if(mode==="providerDynamic"||mode==="rootDynamic")expect(literalAuthored).toBe(false);
+  if(mode==="rotation"||mode==="coupled"||mode==="endpoint")expect(ordinary).toBe(false);
 });
 
 it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false,true].map(callerMove=>({imported,providerMove,callerMove})))))(
