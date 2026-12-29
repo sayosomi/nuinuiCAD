@@ -13225,11 +13225,11 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
   }finally{await rust.dispose();}
 });
 
-it.each([false,true])("#3491 literal signed fractional source and move receipt (%s)",async imported=>{
+it.each([false,true].flatMap(imported=>[false,true].map(consumerMoved=>({imported,consumerMoved}))))("#3491 literal signed fractional source and move receipt ($imported $consumerMoved)",async({imported,consumerMoved})=>{
   const provider=["nui 1","export module M(){","  line L=segment(start:(-1.5,2.25),end:(8.5,2.25))",
     "  move L(from:(0,0),to:(2.5,-1.25))","  export {L}","}"];
   const tail=["instance I=lib::M()","line Prior=from(source:I.L)",
-    "move I.L(from:(0,0),to:(-3.75,4.5))","line Later=from(source:I.L)"];
+    "move I.L(from:(0,0),to:(-3.75,4.5))","line Later=from(source:I.L)",...(consumerMoved?["move Prior(from:(0,0),to:(100,50))"]:[])];
   const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
     [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M()","M()"))]).join("\n");
   const root={kind:"root-current" as const,sourceRevision:45,normalizedSource:source,documentId:documentIdFromHost("file:///audit/root.nui")},
@@ -13260,8 +13260,22 @@ it.each([false,true])("#3491 literal signed fractional source and move receipt (
       expect(payload.errors).toEqual([]);
       const result=evaluationPayloadToResult(payload);
       for(const [receipt,expected] of [[prior,[1,1,11,1]],[later,[-2.75,5.5,7.25,5.5]]] as const){
+        const coordinates=(line:ReturnType<typeof result.computedGeometry.get>)=>line?.kind==="line"?[line.start.x,line.start.y,line.end.x,line.end.y]:null;
         const base=result.preMutationGeometry?.get(receipt.consumerRuntimeElementId);
-        expect(base?.kind==="line"?[base.start.x,base.start.y,base.end.x,base.end.y]:null).toEqual(expected);
+        expect(coordinates(base)).toEqual(expected);
+        // S2 feasibility, actual native publications only. A later mutation of
+        // either source or consumer must not replace the authored read stage.
+        const sourceId=receipt.owner.sourceDrawableId,consumerId=receipt.consumerRuntimeElementId,instanceId=receipt.owner.providerInstanceId;
+        for(const exactId of [sourceId,consumerId,instanceId]){
+          expect(result.evaluatedElementIds?.has(exactId)).toBe(true);
+          expect(result.effectiveEnabledElementIds?.has(exactId)).toBe(true);
+          expect(result.conditionInactiveElementIds?.has(exactId)).toBe(false);
+        }
+        expect(result.instanceBaseGeometry?.has(instanceId)).toBe(true);
+        expect(coordinates(result.preMutationGeometry?.get(sourceId))).toEqual([-1.5,2.25,8.5,2.25]);
+        expect(coordinates(result.computedGeometry.get(sourceId))).toEqual([-2.75,5.5,7.25,5.5]);
+        expect(coordinates(result.transformationStageGeometry?.get(transformationStageKey(sourceId,undefined,receipt.stagePath)))).toEqual(expected);
+        expect(coordinates(result.computedGeometry.get(consumerId))).toEqual(consumerMoved&&receipt===prior?[101,51,111,51]:expected);
       }
     }
   }finally{await rust.dispose();}
