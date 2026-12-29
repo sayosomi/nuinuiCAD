@@ -2354,7 +2354,7 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
   }
 );
 
-it("#2197 does not acquire evaluation for an import-backed point or a non-name token", async () => {
+it("#2197 local query remains standalone; #2213 explicit graph name acquires one result, non-name tokens acquire none", async () => {
   const line = "const Saved: point = coordinate(x: 3, y: 4)";
   const graph = await graphSetup(['nui 1', 'import "./parts.nui" as lib', line].join("\n"));
   graph.fixture.editor.selection.active = { line: 2, character: 6 };
@@ -2362,10 +2362,17 @@ it("#2197 does not acquire evaluation for an import-backed point or a non-name t
   expect(graphCompile?.moduleRuntimeContext).toBeDefined();
   expect(queryDslLocalImmutablePointEvaluationResult(graphCompile!, graph.fixture.editor.selection.active)).toBeNull();
   await graph.run();
-  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
-  expect(graph.request).not.toHaveBeenCalled();
-  expect(graph.rust.get).not.toHaveBeenCalled();
-  expect(graph.verifySaved).not.toHaveBeenCalled();
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["(3, 4)","3","4"]);
+  expect(graph.request).toHaveBeenCalledTimes(1);
+  expect(graph.request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+  expect(graph.verifySaved).toHaveBeenCalledTimes(2);
+  const nativeCalls=graph.rust.get.mock.calls.length;
+  graph.fixture.editor.selection.active={line:2,character:line.indexOf("coordinate")};
+  await graph.run();
+  expect(graph.pickers.at(-1)?.items.map(row=>row.label)).toEqual(["Close"]);
+  expect(graph.request).toHaveBeenCalledTimes(1);
+  expect(graph.rust.get).toHaveBeenCalledTimes(nativeCalls);
+  expect(graph.verifySaved).toHaveBeenCalledTimes(2);
   const local = setup("nui 1\n" + line, "en", true);
   local.fixture.editor.selection.active = { line: 1, character: line.indexOf("coordinate") };
   await local.run();

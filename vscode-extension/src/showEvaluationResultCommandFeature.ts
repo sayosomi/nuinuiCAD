@@ -28,6 +28,7 @@ import {
   queryDslGraphMaterializedModulePointOperandEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
+  queryDslGraphImmutablePointEvaluationResult,
   selectDslEvaluationResultCandidate,
   selectModuleDocumentationMarkdown,
   readDslConditionEvaluationResult,
@@ -579,8 +580,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
       : transformation ? { kind: "transformationNumeric" as const, value: transformation } : null;
     const namedDrawable = graph ? (!selectedRoot ? queryDslGraphDrawableEvaluationResult(semantic, caret) : null)
       : queryDslDrawableEvaluationResult(semantic, caret);
-    // Only the current local diagnostics owner can supply standalone Source.
-    const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
+    // Graph and standalone immutable name admissions retain separate authority.
+    const immutable = graph ? (!selectedRoot?queryDslGraphImmutablePointEvaluationResult(semantic,caret):null) : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
     const materialized = graph ? (!selectedRoot?queryDslGraphMaterializedModulePointOperandEvaluationResult(semantic,caret):null) : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
     const ordinaryOperand = graph ? (!selectedRoot ? queryDslGraphOrdinaryPointOperandEvaluationResult(semantic,caret) : null) : queryDslOrdinaryConstructionOperandEvaluationResult(semantic, caret);
@@ -635,7 +636,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
-    const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && (target.kind === "namedDrawable" || target.kind === "ordinaryOperand")) ||
+    const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && (target.kind === "namedDrawable" || target.kind === "ordinaryOperand" || target.kind==="immutablePoint")) ||
       (target.kind==="materializedOperand" && "modulePointId" in target.value)
       ? undefined
       : target.kind==="immutablePoint"
