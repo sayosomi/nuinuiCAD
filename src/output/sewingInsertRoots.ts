@@ -1,10 +1,66 @@
-import type { Path, XY } from "./sewingOutline";
-import type { Assembly, Piece } from "./sewingSource";
+import { eps, type Path, type XY } from "./sewingOutline";
+import type { Assembly, Piece, Values } from "./sewingSource";
 
 type Seam = Assembly["seams"][number];
 type Chain = { paths: Path[]; reverse: boolean; length: number };
 type ResolvedSeam = { a: Chain; b: Chain; matchMm: XY[] };
 type Station = Path | { distanceMm: number };
+
+// Paths identify material vertices by their starting point on the ring.
+function endPath(side: Chain, end: boolean, next: Map<Path, Path>) {
+  const path = end ? side.paths.at(-1)! : side.paths[0];
+  return end !== side.reverse ? next.get(path)! : path;
+}
+
+export function ringSuccessors(rings: Map<Piece, Path[]>) {
+  const next = new Map<Path, Path>();
+  for (const ring of rings.values())
+    ring.forEach((p, i) => next.set(p, ring[(i + 1) % ring.length]));
+  return next;
+}
+
+/** Check the two lips before welding. Welding first would erase the
+ * distinction between a→a, d→d and a twisted a→d, d→a perimeter. */
+export function validateFold(
+  fold: [Seam, Seam],
+  resolved: Map<Seam, ResolvedSeam & { ease: string }>,
+  next: Map<Path, Path>,
+  where: Values["where"]
+) {
+  const pieces = fold.map(s => s.a[0].piece);
+  const joints = fold.map((s, i) => {
+    const { a, b } = resolved.get(s)!;
+    const tip = i === 1;
+    const left = endPath(a, !tip, next), right = endPath(b, !tip, next);
+    if (endPath(a, tip, next) !== endPath(b, tip, next) || left === right)
+      throw Error(where(s.source, "a") + " の折り位置が一致しません。肩口の順序と reverse を確認してください。");
+    return [left, right];
+  });
+  const pairs = new Map<Path, Path>();
+  for (const [s, { a, b, ease }] of resolved) {
+    if (!pieces.includes(s.a[0].piece)) continue;
+    if (ease !== "none") throw Error(where(s.source, "ease") + " 肩口を折る袋の縫い目は等長にしてください。");
+    if (fold.includes(s)) continue;
+    if (s.a[0].piece === s.b[0].piece)
+      throw Error(where(s.source, "b") + " 袋の外周は2枚の布の間で縫い合わせてください。");
+    for (const end of [false, true]) {
+      const x = endPath(a, end, next), y = endPath(b, end, next);
+      pairs.set(x, y);
+      pairs.set(y, x);
+    }
+  }
+  if (joints[0].some((p, i) => pairs.get(p) !== joints[1][i]))
+    throw Error(where(fold[1].source, "a") + " 肩口の合印が外周の縫い合わせと一致しません。");
+}
+
+// A split flat root stays flat if a straight segment is subdivided.
+function collinear(a: Path, b: Path) {
+  const [x, y] = a.points[0], [u, v] = b.points.at(-1)!;
+  const dx = u - x, dy = v - y;
+  const length = Math.hypot(dx, dy);
+  return length > eps && [a, b].every(path =>
+    path.points.every(([p, q]) => Math.abs((p - x) * dy - (q - y) * dx) < eps * length));
+}
 // The importer coalesces partition cuts at this distance. This is
 // much smaller than the tolerance for snapping a centred insert to a mark.
 const partitionToleranceMm = 1e-8;
@@ -48,15 +104,11 @@ function hostPartition({ a, b, matchMm }: ResolvedSeam, ranges: XY[]) {
  * Two flat coordinates alone say nothing about a join after sewing. */
 export function resolveInsertRoots(
   roots: Map<Piece, InsertRoot[]>,
-  rings: Map<Piece, Path[]>,
+  next: Map<Path, Path>,
   seams: Map<Seam, ResolvedSeam>,
   intervals: Map<Seam, XY[]>
 ) {
   if (!roots.size) return;
-  const next = new Map<Path, Path>();
-  for (const ring of rings.values()) {
-    ring.forEach((p, i) => next.set(p, ring[(i + 1) % ring.length]));
-  }
   const parent = new Map<Path, Path>();
   function vertex(p: Path) {
     while (parent.has(p)) {
@@ -67,8 +119,7 @@ export function resolveInsertRoots(
     return p;
   }
   function endpoint(side: Chain, end: boolean) {
-    const path = end ? side.paths.at(-1)! : side.paths[0];
-    return vertex(end !== side.reverse ? next.get(path)! : path);
+    return vertex(endPath(side, end, next));
   }
   for (const { a, b } of seams.values()) {
     for (const end of [false, true]) {
@@ -100,7 +151,7 @@ export function resolveInsertRoots(
       throw Error(location + " の根元に対応する取付区間が分割後に残りません。範囲と合印を確認してください。");
     return [stations[first], stations[last]];
   }
-  for (const group of roots.values()) {
+  for (const [piece, group] of roots) {
     const forward = new Map<Path, InsertRoot>();
     const incoming = new Set<Path>();
     for (const root of group) {
@@ -122,6 +173,8 @@ export function resolveInsertRoots(
     }
     if (ordered.length !== group.length)
       throw Error(group[0].location + " の根元は縫い合わせ後に一本の開いた線につなげてください。");
+    if (piece.pairedInsert && ordered[0].host === ordered[1].host && collinear(ordered[0].path, ordered[1].path))
+      throw Error(ordered[1].location + " 直線を分けた根元には別々の縫い目を指定してください。");
 
     // A shared station fixes the direction independently of how the
     // pattern was laid out. Keep the existing direction rule for one root.

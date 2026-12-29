@@ -1,0 +1,95 @@
+nui 1
+
+// 合成例。顔側の前髪と平たい耳は各1枚、腕は上下2枚を縫って先に詰める。
+// 耳の上側を 7 から 9 に変えると、幅 18 mm のまま合印が中央に移る。
+const EarTop: number = 7
+const Crown: number = 15 * pi
+const FringeSpan: number = Crown - 10
+const EarStart: number = Crown - EarTop
+const EarBottom: number = 18 - EarTop
+const ShoulderEnd: number = 25 + 2 * sqrt(117)
+fabric Plush(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+
+point Center = coordinate(x: -105, y: 0)
+arc UpperRight = arc(center: Center, radius: 30, start: 0, end: 90)
+arc UpperLeft = arc(center: Center, radius: 30, start: 90, end: 180)
+arc Lower = arc(center: Center, radius: 30, start: 180, end: 360)
+point Notch = polar(from: Center, angle: 45, distance: 30)
+point JawNotch = polar(from: Center, angle: 300, distance: 30)
+panel Head(outline: [right: UpperRight, left: UpperLeft, jaw: Lower], marks: [notch: Notch, chin: JawNotch])
+line Across = segment(start: (-135,0), end: (-75,0))
+panel BackCut(outline: [right: UpperRight, left: UpperLeft, edge: Across], marks: [notch: Notch])
+panel ChinCut(outline: [jaw: Lower, edge: Across], marks: [chin: JawNotch])
+
+// 頭頂でつながる左右の曲線。毛先だけを縫い残す。
+curve RightHair = bezier(start: (28,10), end: (0,30), startAngle: atan2(13,-4), startLength: sqrt(185), endAngle: 180, endLength: 12)
+curve LeftHair = bezier(start: (0,30), end: (-28,10), startAngle: 180, startLength: 12, endAngle: atan2(-13,-4), endLength: sqrt(185))
+line Fringe = polyline(points: [LeftHair#end, (-10,1), (10,1), RightHair#start], closed: false)
+panel HairCut(outline: [r: RightHair, l: LeftHair, ends: Fringe])
+
+line EarU = segment(start: (40,0), end: (40 + EarTop,0))
+line EarV = segment(start: EarU#end, end: (58,0))
+line Edge = polyline(points: [EarV#end, (56,9), (49,12), (42,9), EarU#start], closed: false)
+panel EarCut(outline: [u: EarU, v: EarV, edge: Edge], marks: [split: EarU#end])
+
+// 上面の肩口は山形、下面は切り込み。親指の円弧と折れ線は同じ長さにする。
+const R: number = sqrt(20.5)
+const Angle: number = atan2(9,1)
+const Rise: number = sqrt((R * pi / 4)^2 - 41 / 4) / sqrt(41)
+line YA = segment(start: (0,-14), end: (-9,-20))
+line SideA = segment(start: YA#end, end: (-9,-49))
+arc ThumbA = arc(center: (-9.5,-53.5), radius: R, start: Angle, end: Angle + 90)
+line PalmA = polyline(points: [(-14,-53), (-9,-58), (-7,-67), (0,-70), (7,-67), (9,-58), (9,-20)], closed: false)
+line DY = segment(start: PalmA#end, end: YA#start)
+panel UpperArm(
+  outline: [ya: YA, side: SideA, thumb: ThumbA, palm: PalmA, dy: DY],
+  marks: [tip: YA#start, a: YA#end, d: DY#start, nail: PalmA#start],
+)
+
+line EA = segment(start: (45,-26), end: (36,-20))
+line SideB = segment(start: EA#end, end: (36,-49))
+line ThumbB = polyline(points: [SideB#end, (33.5 - 4 * Rise,-51 + 5 * Rise), (31,-53)], closed: false)
+line PalmB = polyline(points: [ThumbB#end, (36,-58), (38,-67), (45,-70), (52,-67), (54,-58), (54,-20)], closed: false)
+line DE = segment(start: PalmB#end, end: EA#start)
+panel LowerArm(
+  outline: [ea: EA, side: SideB, thumb: ThumbB, palm: PalmB, de: DE],
+  marks: [tip: EA#start, a: EA#end, d: DE#start, nail: PalmB#start],
+)
+
+assembly PlushToy(fabric: Plush, front: Face) {
+  piece Face(panel: Head)
+  piece Back(panel: BackCut)
+  piece Chin(panel: ChinCut)
+  sew Right(a: [Face.right], b: [Back.right], match: [(Face.notch, Back.notch)])
+  sew Left(a: [Face.left], b: [Back.left])
+  sew Jaw(a: [Face.jaw], b: [Chin.jaw], match: [(Face.chin, Chin.chin)])
+  sew AcrossJoin(a: [Back.edge], b: [Chin.edge], bend: 0)
+  chamber Body(parts: [Face, Back, Chin], pressurePa: 180)
+
+  piece Bang(panel: HairCut, facing: @front)
+  insert RightRoot(root: Bang.r, into: Right, rangeMm: [10, Crown])
+  insert LeftRoot(root: Bang.l, into: Left, rangeMm: [0, FringeSpan])
+  free [Bang.ends]
+
+  piece Ear(panel: EarCut)
+  insert Above(root: Ear.u, into: Left, rangeMm: [EarStart, Crown], ease: @none)
+  insert Below(root: Ear.v, into: Jaw, rangeMm: [0, EarBottom], ease: @none)
+  free [Ear.edge]
+
+  piece Top(panel: UpperArm)
+  piece Under(panel: LowerArm)
+  sew Outside(
+    a: [Top.side, Top.thumb, Top.palm], b: [Under.side, Under.thumb, Under.palm],
+    match: [(Top.nail, Under.nail)], toleranceMm: 0.001,
+  )
+  // Y → a と Y → d、a → e と d → e を重ねる。折った肩口は Y → e の1本になる。
+  sew YFold(a: [Top.ya], b: [reverse(Top.dy)])
+  sew EFold(a: [reverse(Under.ea)], b: [Under.de])
+  insert Shoulder(root: [YFold, EFold], into: Jaw, rangeMm: [25, ShoulderEnd], ease: @none)
+  chamber Arm(parts: [Top, Under], pressurePa: 150, fill: @beforeInsert)
+  color Skin(targets: [Face, Back, Chin, Ear, Top, Under], linearRGB: (0.98, 0.85, 0.75))
+  color Gold(targets: [Bang], linearRGB: (0.96, 0.55, 0.16))
+}
