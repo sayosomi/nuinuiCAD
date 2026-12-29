@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { buildRecordImport } from "./issue1439Support";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
@@ -147,5 +150,150 @@ describe("#3331 ordered selected Record array frames",()=>{
       await alter(input=>{owner(input).recordIterationFrame!.typeIdentity="foreign";});
       await alter(input=>{input.bindingVersions!.recordIterationSourceAuthority![0]!.memberSources=[];});
     }finally{native.dispose();}
+  });
+});
+
+describe("#3397 required static Record array aliases", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>, binary: string;
+  beforeAll(() => {
+    const supplied = inject("rustStdioParityBinaryPath");
+    if (typeof supplied !== "string" || !supplied) throw Error("missing immutable Rust evaluator");
+    binary = supplied;
+    rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  });
+  afterAll(() => rust.dispose());
+  const header = ["nui 1", "record Field(v:number)", "record R(left:Field,right:Field)"];
+  const body = (mode: "literal" | "alias" | "chain" | "selected" | "empty", carry: boolean) => [
+    `const A:R[]=${mode === "empty" ? "[]" : "[R(left:Field(v:N+3),right:Field(v:100)),R(left:Field(v:N+7),right:Field(v:200))]"}`,
+    ...(mode === "literal" ? [] : [mode === "selected" ? "const B:R[]=if(false){[R(left:Field(v:1/0),right:Field(v:9))]}else{A}" : "const B:R[]=A"]),
+    ...(mode === "chain" ? ["const C:R[]=B"] : []),
+    `for j in ${mode === "literal" ? "A" : mode === "chain" ? "C" : "B"}${carry?" carry sum:number=0":""} {`,
+    "const Copy:R=j",
+    `point Read=coordinate(x:Copy.left.v,y:Copy.right.v${carry?"+sum":""})`,
+    ...(carry?["next sum=sum+Copy.left.v"]:[]),
+    "}",
+    ...(carry?["point Final=coordinate(x:sum,y:0)"]:[])
+  ];
+  const verify = async (
+    elements: ReturnType<typeof fixtureFromSource>["elements"], opts: ReturnType<typeof optionsFor>,
+    values: readonly number[], mode: "literal" | "alias" | "chain" | "selected" | "empty", carry: boolean
+  ) => {
+    const prepared = prepareRustEvaluation(elements, opts);
+    expect(prepared.rustEligible).toBe(true);
+    const loops = elements.filter(element => element.type === "forGroup");
+    expect(loops).toHaveLength(values.length);
+    const frames = loops.map(owner => {
+      const frame = owner.recordIterationFrame;
+      expect(frame).toBeDefined();
+      if (!frame) throw Error("missing actual Record frame");
+      expect(frame.sourceValueId).toBe(owner.iterationSourceValueId);
+      expect(frame.typeIdentity).toBe(owner.iterationElementValueType?.kind === "record" ? owner.iterationElementValueType.identity : null);
+      if (mode === "selected") expect(frame.selectedLeaves?.length).toBeGreaterThan(0);
+      else {
+        expect(frame.selectedLeaves).toBeUndefined();
+        expect(frame.literalValueId).toBeDefined();
+        if (mode !== "literal") expect(frame.literalValueId).not.toBe(frame.sourceValueId);
+        const source = opts.scalarProgram?.collectionValues?.find(row => row.valueId === frame.literalValueId);
+        if (source?.kind !== "literal") throw Error("missing canonical literal roster");
+        expect(source.members.map(member => member.kind === "recordReference" ? member.targetValueId : null))
+          .toEqual(frame.memberValueIds);
+        expect(frame.memberOrigins).toEqual(mode === "empty" ? [] : ["inline","inline"]);
+      }
+      const authority = prepared.input.bindingVersions?.recordIterationSourceAuthority?.find(a => a.ownerElementId === owner.id);
+      expect(authority).toMatchObject({ sourceValueId: frame.sourceValueId, typeIdentity:frame.typeIdentity,
+        memberValueIds:frame.memberValueIds, memberOrigins:frame.memberOrigins });
+      return frame;
+    });
+    expect(new Set(frames.map(frame => frame.sourceValueId)).size).toBe(frames.length);
+    for (const result of [evaluateElementsReferencePayload(elements, opts), await rust.evaluateInput(prepared.input)]) {
+      expect(result.errors).toEqual([]);
+      const expected = mode === "empty" ? [] : values.flatMap(n => [[n+3,100],[n+7,200+(carry?n+3:0)]]);
+      expect(point(result,"Read")).toEqual(expected);
+      expect(point(result,"Final")).toEqual(carry ? values.map(n => [mode === "empty" ? 0 : 2*n+10,0]) : []);
+    }
+    return prepared;
+  };
+  for (const scope of ["root", "example", "local", "saved"] as const) {
+    for (const mode of ["literal","alias","chain","empty"] as const) for (const carry of [false,true]) {
+      it(`${scope}: ${mode} carry=${carry} uses actual full nominal Record fields`, async () => {
+        if (scope === "saved") {
+          const definition = [...header,"export module M(N:number){",...body(mode,carry),"}"].join("\n");
+          const {compiled,errors}=await buildRecordImport([
+            "nui 1",'import "./a.nui" as a','import "./b.nui" as b',
+            "instance One=a::M(N:0)","instance Two=b::M(N:100)"
+          ].join("\n"),{"a.nui":definition,"b.nui":definition},undefined,true);
+          expect(errors).toEqual([]);
+          if(!isLastGoodDslDocument(compiled))throw Error("missing saved graph");
+          await verify(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}),[0,100],mode,carry);
+        } else {
+          const statements=scope==="root"?["const N:number=0",...body(mode,carry)]
+            :scope==="example"?["example {","const N:number=0",...body(mode,carry),"}"]
+            :["module M(N:number){",...body(mode,carry),"}","instance One=M(N:0)","instance Two=M(N:100)"];
+          const fixture=fixtureFromSource([...header,...statements].join("\n"),true,true);
+          expect(fixture.compiled?.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+          await verify(fixture.elements,optionsFor(fixture),scope==="local"?[0,100]:[0],mode,carry);
+        }
+      });
+    }
+  }
+  it("preserves a genuinely selected source, including an unselected invalid expression",async()=>{
+    const fixture=fixtureFromSource([...header,"const N:number=0",...body("selected",false)].join("\n"),true,true);
+    await verify(fixture.elements,optionsFor(fixture),[0],"selected",false);
+  });
+  it("takes the exact namespace-owned source, never the same-spelled outer array",async()=>{
+    const fixture=fixtureFromSource([
+      ...header,"const N:number=0","const A:R[]=[R(left:Field(v:999),right:Field(v:999))]",
+      "namespace Data {",...body("chain",false),"}"
+    ].join("\n"),true,true);
+    await verify(fixture.elements,optionsFor(fixture),[0],"chain",false);
+  });
+  it("retains same-valued named members, their distinct owners, and duplicate ordinals",async()=>{
+    const fixture=fixtureFromSource([
+      ...header,"const P:R=R(left:Field(v:3),right:Field(v:7))","const Q:R=R(left:Field(v:3),right:Field(v:7))",
+      "const A:R[]=[P,Q,P]","const B:R[]=A","const C:R[]=B",
+      "for j in C {","point Read=coordinate(x:j.left.v,y:j.right.v)","}"
+    ].join("\n"),true,true);
+    const opts=optionsFor(fixture),prepared=prepareRustEvaluation(fixture.elements,opts);
+    const owner=fixture.elements.find(element=>element.type==="forGroup");
+    if(owner?.type!=="forGroup"||!owner.recordIterationFrame) throw Error("missing static frame");
+    const frame=owner.recordIterationFrame;
+    expect(frame.selectedLeaves).toBeUndefined();
+    expect(frame.memberOrigins).toEqual(["named","named","named"]);
+    expect(frame.memberValueIds[0]).toBe(frame.memberValueIds[2]);
+    expect(frame.memberValueIds[0]).not.toBe(frame.memberValueIds[1]);
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,opts),await rust.evaluateInput(prepared.input)]){
+      expect(payload.errors).toEqual([]);
+      expect(point(payload,"Read")).toEqual([[3,7],[3,7],[3,7]]);
+    }
+  });
+  it("native rejects a forged generic alias frame source or roster",async()=>{
+    const fixture=fixtureFromSource([...header,"const N:number=0",...body("chain",false)].join("\n"),true,true);
+    const opts=optionsFor(fixture),prepared=prepareRustEvaluation(fixture.elements,opts);
+    const native=new RustEvaluationProcess(binary,{scheduleReceipt:true});
+    try{
+      expect((await native.requestWithWireReceipt(prepared.input,{})).payload.errors).toEqual([]);
+      for(const change of ["roster","source","missing"] as const){
+        const input=structuredClone(prepared.input),owner=input.elements.find(element=>element.type==="forGroup");
+        if(owner?.type!=="forGroup"||!owner.recordIterationFrame) throw Error("missing static frame");
+        if(change==="roster") owner.recordIterationFrame.memberValueIds=[...owner.recordIterationFrame.memberValueIds].reverse();
+        else if(change==="source") owner.recordIterationFrame.sourceValueId=owner.recordIterationFrame.literalValueId!;
+        else {delete owner.recordIterationFrame;input.bindingVersions!.recordIterationSourceAuthority=[];}
+        await expect(native.requestWithWireReceipt(input,{})).rejects.toThrow(/Record iteration frame|binding-version|binding-versions|payload-invalid/);
+      }
+    }finally{native.dispose();}
+  });
+  it("rejects implicit optional-array unwrap and missing lexical source",()=>{
+    const suffix=["for j in B {","point Read=coordinate(x:j.left.v,y:0)","}"];
+    for(const declaration of [
+      ["const A:R[]?=none","const B:R[]=A"],
+      ["namespace Hidden {","const A:R[]=[]","}","const B:R[]=A"]
+    ]) expect(()=>fixtureFromSource([...header,...declaration,...suffix].join("\n"),true,true)).toThrow();
+  });
+  it("rejects an array alias with a different nominal element type",()=>{
+    expect(()=>fixtureFromSource([
+      ...header,"record Other(left:Field,right:Field)",
+      "const A:Other[]=[Other(left:Field(v:3),right:Field(v:7))]",
+      "const B:R[]=A","for j in B {","point Read=coordinate(x:j.left.v,y:0)","}"
+    ].join("\n"),true,true)).toThrow("array-assignability-mismatch");
   });
 });

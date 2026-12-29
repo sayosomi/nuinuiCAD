@@ -87,3 +87,129 @@ describe("#3186 optional nested Record field selection",()=>{
    }
  });
 });
+
+describe("#3197 authored Record member chains preserve the nominal path and optional lift", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => {
+    const binary = inject("rustStdioParityBinaryPath");
+    if (typeof binary !== "string" || !binary) throw Error("missing native evaluator");
+    rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  });
+  afterAll(() => rust.dispose());
+
+  const header = ["record Q(n:number)", "record Mid(q:Q?,plain:Q)", "record P(m:Mid,opt:Mid?)"];
+  const declarations = [
+    "const Present:Q?=Q(n:N)", "const Absent:Q?=none",
+    "const A:P=P(m:Mid(q:Q(n:N),plain:Q(n:N+1)),opt:Mid(q:Q(n:N+2),plain:Q(n:N+3)))",
+    "const B:P=P(m:Mid(q:none,plain:Q(n:N+1)),opt:none)",
+    "const D:P=P(m:Mid(q:none,plain:Q(n:N+1)),opt:Mid(q:none,plain:Q(n:N+4)))",
+    "const Alias:P=A", "const Empty:P=B",
+    "const C:P[]=[A,B,D]", "const Copy:P[]=C", "const I:number=0", "const J:number=1"
+  ];
+  for (const scope of ["root", "example", "local", "saved"] as const) {
+    for (const cell of [
+      { label: "required prefix", present: "Alias.m.q?.n", absent: "Empty.m.q?.n", path: [0,0,0], dx: 0 },
+      { label: "two guards", present: "A.opt?.q?.n", absent: "B.opt?.q?.n", path: [1,0,0], dx: 2 },
+      { label: "indexed guards", present: "Copy[I].opt?.q?.n", absent: "Copy[J].opt?.q?.n", path: [1,0,0], dx: 2 },
+      { label: "required field lifted by prior guard", present: "A.opt?.plain?.n", absent: "B.opt?.plain?.n", path: [1,1,0], dx: 3 },
+      { label: "single guard control", present: "Present?.n", absent: "Absent?.n", path: [0], dx: 0 },
+      { label: "indexed required prefix control", present: "C[I].m.q?.n", absent: "C[J].m.q?.n", path: [0,0,0], dx: 0 }
+    ]) {
+      it(`${scope}: ${cell.label}`, async () => {
+        // A present read must never execute a poisoned fallback. The absent
+        // cases use a distinct ordinary fallback; Inner tests an absent
+        // intermediate inside a present outer record.
+        const body = [
+          ...declarations,
+          `point R=coordinate(x:${cell.present} ?? (1/0),y:${cell.absent} ?? 71)`,
+          "point Ordinary=coordinate(x:A.m.plain.n,y:B.m.plain.n)",
+          "point Inner=coordinate(x:D.opt?.q?.n ?? 73,y:D.opt?.plain?.n ?? 71)"
+        ];
+        const verify = async (elements: ReturnType<typeof fixtureFromSource>["elements"], opts: ReturnType<typeof optionsFor>, values: number[]) => {
+          const ids = new Set(elements.filter(element => element.name === "R").map(element => element.id));
+          const typed = (opts.numericBindingEntries ?? []).filter(row => ids.has(row.elementId));
+          expect(typed).toHaveLength(values.length * 2);
+          const collectionIds = new Set<string>();
+          for (const entry of typed) {
+            const node = entry.typedExpression;
+            if (node?.kind !== "binary" || node.left.kind !== "optionalMember" || node.left.target?.kind !== "recordField") {
+              throw Error("missing typed nominal guarded field target");
+            }
+            const target = node.left.target, fieldPath = target.field.fieldPath ?? [target.field];
+            expect(fieldPath.map(field => field.fieldIndex)).toEqual(cell.path);
+            expect(new Set(fieldPath.map(field => field.recordStatementId)).size).toBe(cell.path.length);
+            expect(node.left.type).toEqual({ kind: "optional", valueType: { kind: "number" } });
+            collectionIds.add(target.collectionValueId);
+          }
+          expect(collectionIds.size).toBe(typed.length);
+          for (const payload of [evaluateElementsReferencePayload(elements, opts), await rust.evaluate(elements, opts)]) {
+            expect(payload.errors).toEqual([]);
+            const rowsFor = (name: string) => payload.computedGeometry.flatMap(row =>
+              row.kind === "point" && row.name === name ? [[row.x, row.y]] : []);
+            expect(rowsFor("R")).toEqual(values.map(n => [n+cell.dx,71]));
+            expect(rowsFor("Ordinary")).toEqual(values.map(n => [n+1,n+1]));
+            expect(rowsFor("Inner")).toEqual(values.map(n => [73,n+4]));
+          }
+        };
+        if (scope === "saved") {
+          const {compiled, errors} = await buildRecordImport([
+            "nui 1", 'import "./lib.nui" as lib', "instance One=lib::M(N:23)", "instance Two=lib::M(N:67)"
+          ].join("\n"), {"lib.nui": ["nui 1", ...header, "export module M(N:number){", ...body, "}"].join("\n")}, undefined, true);
+          expect(errors).toEqual([]);
+          if (!isLastGoodDslDocument(compiled)) throw Error("missing saved graph");
+          await verify(compiled.document.elements, buildEvaluationOptions({compiledDocument:compiled}), [23,67]);
+        } else {
+          const rows = scope === "root" ? ["const N:number=23", ...body]
+            : scope === "example" ? ["example {", "const N:number=23", ...body, "}"]
+            : ["module M(N:number){", ...body, "}", "instance One=M(N:23)", "instance Two=M(N:67)"];
+          const fixture = fixtureFromSource(["nui 1", ...header, ...rows].join("\n"), true, true);
+          expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+          await verify(fixture.elements, optionsFor(fixture), scope === "local" ? [23,67] : [23]);
+        }
+      });
+    }
+  }
+  it("resolves the same guarded path through a proven public Record export", async () => {
+    const lib = ["nui 1", ...header, "export module M(N:number){", ...declarations.slice(0,5), "export { Value:A }", "}"].join("\n");
+    const {compiled, errors} = await buildRecordImport([
+      "nui 1", 'import "./lib.nui" as lib',
+      "instance First=lib::M(N:23)", "instance Second=lib::M(N:67)",
+      "point Required=coordinate(x:First.Value.m.q?.n ?? 71,y:Second.Value.m.q?.n ?? 71)",
+      "point Multiple=coordinate(x:First.Value.opt?.q?.n ?? 71,y:Second.Value.opt?.q?.n ?? 71)",
+      "point Lifted=coordinate(x:First.Value.opt?.plain?.n ?? 71,y:Second.Value.opt?.plain?.n ?? 71)"
+    ].join("\n"), {"lib.nui":lib}, undefined, true);
+    expect(errors).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw Error("missing saved graph");
+    const opts = buildEvaluationOptions({compiledDocument:compiled});
+    for (const payload of [evaluateElementsReferencePayload(compiled.document.elements, opts), await rust.evaluate(compiled.document.elements,opts)]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.flatMap(row => row.kind === "point" ? [[row.name,row.x,row.y]] : [])).toEqual([
+        ["Required",23,67], ["Multiple",25,69], ["Lifted",26,70]
+      ]);
+    }
+  });
+  it("accepts an optional root only when it is also guarded", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", ...header, "const N:number=23", ...declarations,
+      "const Optional:P?=A", "const Missing:P?=none",
+      "point R=coordinate(x:Optional?.opt?.q?.n ?? (1/0),y:Missing?.opt?.q?.n ?? 71)"
+    ].join("\n"), true, true);
+    const opts = optionsFor(fixture);
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements,opts), await rust.evaluate(fixture.elements,opts)]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.find(row => row.name === "R")).toMatchObject({x:25,y:71});
+    }
+  });
+
+  it.each([
+    "A.opt?.plain.n", "A.m.q.n", "A.m?.q?.n", "A.m.plain?.n",
+    "A.opt?.q?.missing", "C[true].opt?.q?.n", "A.opt?.plain?.n?.x",
+    "Optional.opt?.q?.n", "Optional.m.q?.n", "OptionalItems[I].m.q?.n"
+  ])("rejects a chain with invalid guard, field or index: %s", access => {
+    expect(() => fixtureFromSource([
+      "nui 1", ...header, "const N:number=23", ...declarations,
+      "const Optional:P?=A", "const OptionalItems:P?[]=[A,none]",
+      `point R=coordinate(x:${access} ?? 71,y:0)`
+    ].join("\n"), true, true)).toThrow();
+  });
+});

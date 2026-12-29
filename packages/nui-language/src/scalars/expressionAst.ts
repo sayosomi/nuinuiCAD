@@ -406,21 +406,10 @@ export const projectAuthoredGuardedScalarAccess = (
 ): { access: ScalarOptionalMemberExpressionNode; role: "member" | "geometry";
   endpoint?: { name: "start" | "end"; axis: "x" | "y" };
   recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string };
-  publicRecordPath?: readonly string[] } | null => {
+  requiredMemberTail?: readonly string[] } | null => {
   const [first, second] = node.postfix;
-  if (node.postfix.length === 2 && first?.kind === "index" && second?.kind === "member" && second.optional) {
-    const receiver = projectAuthoredCollectionIndex({
-      ...node,
-      span: { start: node.span.start, end: first.range.end },
-      postfix: [first]
-    });
-    if (receiver) return { role: "member", access: {
-      kind: "optionalMember", span: node.span, receiver,
-      operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
-    } };
-  }
   if (node.postfix.length === 2 && first?.kind === "member" && !first.optional &&
-      second && second.kind !== "index" && second.optional && node.receiver.kind === "reference" &&
+      second?.kind === "geometry" && second.optional && node.receiver.kind === "reference" &&
       !node.receiver.localArgumentDotSpan) {
     return { role: second.kind, access: {
       kind: "optionalMember", span: node.span,
@@ -432,33 +421,56 @@ export const projectAuthoredGuardedScalarAccess = (
       operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
     } };
   }
-  // Preserve the selected Record identity while projecting a guarded
-  // nested member. The required prefix is resolved by the ordinary
-  // nominal member resolver; the optional receiver is its final field.
-  const guard = node.postfix.at(-1);
-  const prefix = node.postfix.slice(0, -1);
-  if (first?.kind === "index" && prefix.length >= 2 && guard?.kind === "member" && guard.optional) {
+  // A Record access has an ordinary prefix followed by guarded members.
+  // The first guard checks the selected prefix's type; every subsequent
+  // member consumes the optional lift of its predecessor. Do not fold an
+  // ordinary dot into that guarded suffix.
+  const firstGuardIndex = node.postfix.findIndex(part => part.kind !== "index" && part.optional);
+  const prefix = node.postfix.slice(0, firstGuardIndex);
+  const guarded = node.postfix.slice(firstGuardIndex);
+  const firstGuard = guarded[0];
+  const lastGuard = guarded.at(-1);
+  if (firstGuardIndex >= 0 && firstGuard?.kind === "member" && lastGuard?.kind === "member" &&
+      guarded.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
+        part.kind === "member" && part.optional)) {
+    if (!prefix.length) {
+      let receiver = node.receiver;
+      while (receiver.kind === "group") receiver = receiver.expression;
+      return { role: "member", access: {
+        kind: "optionalMember", span: node.span,
+        receiver: receiver === node.receiver ? receiver : { ...receiver, span: node.receiver.span },
+        operatorSpan: firstGuard.markerRange,
+        memberSpan: { start: firstGuard.nameRange.start, end: lastGuard.nameRange.end },
+        member: guarded.map(part => part.name).join(".")
+      } };
+    }
     const last = prefix.at(-1)!;
     const end = last.kind === "index" ? last.range.end : last.nameRange.end;
-    const receiver = projectAuthoredOrdinaryMember({ ...node, span: { start: node.span.start, end }, postfix: prefix });
+    const prefixNode = { ...node, span: { start: node.span.start, end }, postfix: prefix };
+    // Keep a candidate instance-public first member separate from the
+    // required field tail. Only semantic resolution can prove that owner.
+    if (prefix.length >= 2 && first?.kind === "member" &&
+        prefix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
+          part.kind === "member" && !part.optional) &&
+        node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan) {
+      return { role: "member", requiredMemberTail: prefix.slice(1).map(part => part.name), access: {
+        kind: "optionalMember", span: node.span,
+        receiver: {
+          kind: "geometryProperty", span: prefixNode.span,
+          elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+          property: first.name, propertySpan: first.nameRange
+        },
+        operatorSpan: firstGuard.markerRange,
+        memberSpan: { start: firstGuard.nameRange.start, end: lastGuard.nameRange.end },
+        member: guarded.map(part => part.name).join(".")
+      } };
+    }
+    const receiver = projectAuthoredOrdinaryMember(prefixNode) ?? projectAuthoredCollectionIndex(prefixNode);
     if (receiver) return { role: "member", access: {
       kind: "optionalMember", span: node.span, receiver,
-      operatorSpan: guard.markerRange, memberSpan: guard.nameRange, member: guard.name
-    } };
-  }
-  // Keep the public member span separate from the required Record path.
-  if (prefix.length >= 2 && guard?.kind === "member" && guard.optional &&
-      node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan &&
-      prefix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> => part.kind === "member" && !part.optional) &&
-      first?.kind === "member") {
-    return { role: "member", publicRecordPath: prefix.slice(1).map(part => part.name), access: {
-      kind: "optionalMember", span: node.span,
-      receiver: {
-        kind: "geometryProperty", span: { start: node.receiver.span.start, end: prefix.at(-1)!.nameRange.end },
-        elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
-        property: first.name, propertySpan: first.nameRange
-      },
-      operatorSpan: guard.markerRange, memberSpan: guard.nameRange, member: guard.name
+      operatorSpan: firstGuard.markerRange,
+      memberSpan: { start: firstGuard.nameRange.start, end: lastGuard.nameRange.end },
+      member: guarded.map(part => part.name).join(".")
     } };
   }
   if (!first || first.kind === "index" || !first.optional) return null;
@@ -472,21 +484,6 @@ export const projectAuthoredGuardedScalarAccess = (
     operatorSpan: first.markerRange, memberSpan: first.nameRange, member: first.name
   };
   if (node.postfix.length === 1) return { access, role: first.kind };
-  // A guarded Record chain lowers through the existing nominal field path.
-  // Every step must be guarded: a plain dot cannot consume the lift from
-  // the preceding optional read. The nominal resolver proves the path.
-  if (node.postfix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
-      part.kind === "member" && part.optional)) {
-    const last = node.postfix[node.postfix.length - 1]!;
-    return {
-      access: {
-        ...access,
-        memberSpan: { start: first.nameRange.start, end: last.nameRange.end },
-        member: node.postfix.map(part => part.name).join(".")
-      },
-      role: "member"
-    };
-  }
   if (node.postfix.length === 2 && first.kind === "geometry" && (first.name === "start" || first.name === "end") &&
       second?.kind === "geometry" && second.optional && (second.name === "x" || second.name === "y")) {
     return {

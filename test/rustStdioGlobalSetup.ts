@@ -176,6 +176,8 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3401RequiredRecordNone.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3401OptionalRecordReference.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3213RecordAliasCycle.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3216ModuleRecordAliasCycle.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3216NestedModuleRecordAliasCycle.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3386RecordScalarOwner.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3156RecordCoalesceMap.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3162OptionalRecordMapSource.integration.test.ts"),
