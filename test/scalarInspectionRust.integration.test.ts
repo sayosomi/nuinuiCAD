@@ -12867,6 +12867,136 @@ it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration
   }
 });
 
+it.each(["local","graph","instance"].flatMap(mode=>[false,true].map(consumer=>({mode,consumer}))))("#2201/#2213 next literal point if and optional selected own occurrence ($mode consumer=$consumer)",async({mode,consumer})=>{
+  const cases=[
+    ["Chosen","point","if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",[1,2]],
+    ["Other","point","if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",[-7,8]],
+    ["Twin","point","if(false){coordinate(x:7,y:8)}else{coordinate(x:1,y:2)}",[1,2]],
+    ["Some","point?","if(true){coordinate(x:3,y:4)}else{none}",[3,4]],
+    ["None","point?","if(false){coordinate(x:3,y:4)}else{none}",null],
+    ["OmitSome","point?","if(true){coordinate(x:5,y:6)}",[5,6]],
+    ["OmitNone","point?","if(false){coordinate(x:5,y:6)}",null]
+  ] as const;
+  const lines=["nui 1",...(mode!=="local"?['import "./parts.nui" as lib']:[]),
+    ...(mode==="instance"?["instance Part=lib::Mark()"]:[]),
+    ...cases.map(([name,type,initializer])=>"const "+name+":"+type+"="+initializer),
+    ...(consumer?["point Read=from(source:Chosen)","point ReadOther=from(source:Other)"]:[])];
+  const source=lines.join("\n");
+  const saved=mode==="local"?null:await compileSavedPointGraph(source);
+  const local=mode==="local"?fixtureFromSource(source,true):null;
+  if(local)expect(local.compiled!.diagnostics).toEqual([]);
+  const doc=saved?.doc??local!.compiled!.doc,map=doc.statementMap!,ns=doc.sourceLexicalNamespace!,
+    analysis=doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis!,program=doc.geometryValueProgram!;
+  const rows=cases.map(([name,type,initializer,expected])=>{
+    const i=doc.statements.findIndex(st=>st.name===name),st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration"||!st.nameSpan)throw Error("missing exact typed source");
+    const sid=map.statementIdByStatementIndex!.get(i)!,owner=analysis.geometryValuesByStatementId.get(sid)!;
+    expect(analysis.geometryValuesByStatementIndex.get(i)).toBe(owner);
+    expect(owner).toMatchObject({statementId:sid,statementIndex:i,name,declaredInterfaceType:"point",ownerModuleDefinitionStatementId:null,
+      ownerModuleDefinitionStatementIndex:null,initializer:null,construction:null,backingTarget:null});
+    expect(owner.declaredValueType).toEqual(type==="point"?{kind:"point"}:{kind:"optional",valueType:{kind:"point"}});
+    expect(st.valueType).toEqual(owner.declaredValueType);
+    expect(st.bindingKind).toBe("const");expect(st.exported).toBe(false);
+    expect(map.statementIndexByStatementId!.get(sid)).toBe(i);expect(map.statementRangeById.get(sid)).toBe(map.statements[i]);
+    expect(map.elementIdByStatementIndex.has(i)).toBe(false);
+    expect(doc.moduleMaterialization?.elementIdBySourceStatementIndex.has(i)??false).toBe(false);
+    if(saved){
+      expect(saved.artifact.statementIdByStatementIndex.get(i)).toBe(sid);
+      expect(owner.identity).toEqual({documentId:saved.root.documentId,localIdentity:sid});
+      expect(doc.moduleMaterialization?.rootDocumentId).toBe(saved.root.documentId);
+    }
+    const scope=ns.scopeIndex.scopeOfStatement.get(i)!;
+    expect(scope).toBe(ns.scopeIndex.rootScopeId);
+    const cell=ns.declarationsByScopeAndName.get(scope)?.get(name);
+    expect(cell).toHaveLength(1);expect(cell![0]).toMatchObject({kind:"typedDeclaration",statementId:sid,statementIndex:i,name,scopeId:scope,nameSpan:st.nameSpan});
+    expect(cell![0]!.statement).toBe(st);
+    const logical=doc.spans.logicalStatementByRangeFrom.get(st.documentRange.from)!;
+    expect(st.initializer).toBe(initializer);
+    const initSpan=st.payloadSpans.initializer!;
+    expect(logical.logicalText.slice(initSpan.start,initSpan.end)).toBe(initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,initSpan)).toEqual(st.payloadPhysicalSpans?.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,st.nameSpan)).toEqual(st.namePhysicalSpan);
+    const expr=owner.valueExpression;
+    if(expr?.kind!=="if")throw Error("missing exact canonical if expression");
+    expect(expr.span).toEqual(initSpan);expect(expr.valueType).toEqual(owner.declaredValueType);
+    expect(expr.condition?.type?.kind).toBe("boolean");
+    expect(expr.condition?.references).toEqual([]);expect(expr.condition?.geometryProperties).toEqual([]);expect(expr.condition?.geometryBuiltinArguments).toEqual([]);
+    expect(expr.condition?.ast).toMatchObject({kind:"booleanLiteral",value:initializer.startsWith("if(true)")});
+    expect(logical.logicalText.slice(expr.condition!.ast.span.start,expr.condition!.ast.span.end)).toBe(initializer.startsWith("if(true)")?"true":"false");
+    expect(expr.thenBranch?.kind).toBe("construction");
+    if(expr.thenBranch?.kind!=="construction")throw Error("missing actual coordinate branch");
+    expect(expr.thenBranch.construction?.kind).toBe("coordinate");
+    expect(expr.thenBranch.construction?.span).toEqual(expr.thenBranch.span);
+    expect(logical.logicalText.slice(expr.thenBranch.span.start,expr.thenBranch.span.end)).toBe(initializer.slice(initializer.indexOf("{")+1,initializer.indexOf("}")));
+    if(initializer.endsWith("else{none}")){
+      expect(expr.elseBranch?.kind).toBe("none");
+      expect(logical.logicalText.slice(expr.elseBranch!.span.start,expr.elseBranch!.span.end)).toBe("none");
+    }else if(!initializer.includes("else")){
+      expect(expr.elseBranch).toMatchObject({kind:"none",span:{start:expr.span.end,end:expr.span.end}});
+    }else{
+      expect(expr.elseBranch?.kind).toBe("construction");
+      if(expr.elseBranch?.kind!=="construction")throw Error("missing actual alternate coordinate branch");
+      expect(expr.elseBranch.construction.kind).toBe("coordinate");
+      expect(expr.elseBranch.construction.span).toEqual(expr.elseBranch.span);
+      expect(logical.logicalText.slice(expr.elseBranch.span.start,expr.elseBranch.span.end)).toBe(initializer.slice(initializer.lastIndexOf("{")+1,initializer.lastIndexOf("}")));
+    }
+    for(const branch of [expr.thenBranch,expr.elseBranch]){
+      if(branch?.kind!=="construction")continue;
+      const construction=branch.construction;
+      if(construction.kind!=="coordinate")throw Error("missing literal coordinate semantic");
+      for(const scalar of [construction.x,construction.y]){
+        expect(scalar?.type?.kind).toBe("number");expect(scalar?.references).toEqual([]);
+        expect(scalar?.geometryProperties).toEqual([]);expect(scalar?.geometryBuiltinArguments).toEqual([]);
+        const ast=scalar!.ast,raw=logical.logicalText.slice(ast.span.start,ast.span.end);
+        if(ast.kind==="numberLiteral")expect(ast.value).toBe(Number(raw));
+        else if(ast.kind==="unary"&&ast.operator==="-"&&ast.operand.kind==="numberLiteral")expect(-ast.operand.value).toBe(Number(raw));
+        else throw Error("not a literal coordinate AST");
+      }
+    }
+    const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence);
+    const entries=program.filter(item=>item.sourceStatementId===sid);
+    expect(entries).toEqual([expect.objectContaining({sourceStatementId:sid,sourceStatementIndex:i,declaredInterfaceType:"point",occurrence,
+      construction:expect.objectContaining({kind:"if",thenBranch:expect.objectContaining({kind:"coordinate"}),
+        elseBranch:expect.objectContaining({kind:expr.elseBranch!.kind==="construction"?"coordinate":"none"})})})]);
+    expect(doc.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entries[0]!.executionPosition);
+    expect(Number.isSafeInteger(entries[0]!.executionPosition)).toBe(true);
+    const caret={line:st.line-1,character:lines[st.line-1]!.indexOf(name)};
+    expect(mode==="local"?queryDslLocalImmutablePointEvaluationResult(doc,caret):queryDslGraphImmutablePointEvaluationResult(doc,caret)).toBeNull();
+    return {occurrence,key,expected};
+  });
+  expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const limit of [undefined,0,...(consumer?[1]:[]),undefined]){
+      const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});
+      expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+      const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.geometryValueProgram).toEqual(program);
+      for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+        expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+        for(const row of rows){
+          expect(result.geometryValueErrors?.filter(error=>geometryValueOccurrenceKey(error.occurrence)===row.key)??[]).toEqual([]);
+          if(row.expected){
+            const [x,y]=row.expected;
+            expect(result.computedGeometryValues?.get(row.key)).toEqual({occurrence:row.occurrence,value:{kind:"point",x,y}});
+            expect(immutablePointEvaluationResultRows(result,row.occurrence)).toEqual([{field:"coordinates",value:[x,y]},{field:"x",value:x},{field:"y",value:y}]);
+            const entry=result.computedGeometryValues!.get(row.key)!;
+            const twin=rows.find(other=>other.key!==row.key&&other.expected?.[0]===x&&other.expected?.[1]===y);
+            if(twin)expect(immutablePointEvaluationResultRows({...result,computedGeometryValues:new Map(result.computedGeometryValues).set(row.key,{...entry,occurrence:twin.occurrence})},row.occurrence)).toBeNull();
+            const missing=new Map(result.computedGeometryValues);missing.delete(row.key);
+            expect(immutablePointEvaluationResultRows({...result,computedGeometryValues:missing},row.occurrence)).toBeNull();
+            expect(immutablePointEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"own failure"}]},row.occurrence)).toBeNull();
+          }else{
+            expect(result.computedGeometryValues?.has(row.key)).toBe(false);
+            expect(immutablePointEvaluationResultRows(result,row.occurrence)).toBeNull();
+          }
+        }
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
 it("#2213 S0 same-named saved Module value and root immutable are distinct occurrences in two real graph roots",async()=>{
   const lines=["nui 1",'import "./provider.nui" as lib',"const Saved:point=coordinate(x:3,y:4)","instance I=lib::Mark()",
     "point RootRead=from(source:Saved)","point ImportedRead=from(source:I.Saved)"];
