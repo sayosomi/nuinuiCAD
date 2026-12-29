@@ -1,4 +1,4 @@
-import { queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
+import { materializedRuntimeElementId, queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -10377,3 +10377,116 @@ it.each(["TS","Rust"] as const)("#2158 E2c %s dynamic Record literal index valid
     expect(readDslScalarInspectionRows(semanticChanged,target,inspectionResult,received!)).toBeNull();
   }finally{await rust?.dispose();}
 },90_000);
+
+it.each([7,3])("#2203 S0 test-only direct local exported point and line identity (second=%s)", async second => {
+  // Current normative instance export spelling is First.P, not a namespace
+  // separator. Use ordinary authored Module exports only (no alias/graph).
+  const lines=["nui 1","module M(x: number) {","  point P = coordinate(x: x, y: 4)","  point Private = coordinate(x: 99, y: 99)","  export { P }","}",
+    "module Rail(n: number) {","  line L=segment(start:(0,0),end:(n,0))","  export { L }","}",
+    "instance First = M(x: 3)",`instance Second = M(x: ${second})`,"instance Failed = M(x: 1/0)",
+    "instance I=Rail(n:15)","instance R1=Rail(n:5)","instance R2=Rail(n:13)",
+    "point A = from(source: First.P)","point B = from(source: Second.P)","point Invalid = from(source: Failed.P)",
+    "line LineI=from(source:I.L)","line Line1=from(source:R1.L)","line Line2=from(source:R2.L)"];
+  const source=lines.join("\n"),fixture=fixtureFromSource(source,true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc=fixture.compiled!.doc;
+  expect(doc.moduleRuntimeContext).toBeUndefined();
+  const analysis=doc.moduleSemanticAnalysis!,materialization=doc.moduleMaterialization!,map=doc.statementMap!;
+  expect(analysis).toBeTruthy();expect(materialization).toBeTruthy();
+  expect(materialization.rootDocumentId).toBeUndefined();
+  const options=optionsFor(fixture),input=buildRustEvaluationInput(fixture.elements,options);
+  expect(canUseRustEvaluationForElements(fixture.elements,options)).toBe(true);
+  expect(input).not.toHaveProperty("inspectionSelector");
+  const identity=(name:string)=>{
+    const index=doc.statements.findIndex(st=>st.name===name),sid=map.statementIdByStatementIndex!.get(index)!;
+    expect(index).toBeGreaterThan(0);expect(sid).toBeTruthy();expect(map.statementIndexByStatementId!.get(sid)).toBe(index);
+    return {index,sid};
+  };
+  const rows=[
+    {consumer:"A",instance:"First",definition:"M",body:"P",kind:"point",number:3},
+    {consumer:"B",instance:"Second",definition:"M",body:"P",kind:"point",number:second},
+    {consumer:"Invalid",instance:"Failed",definition:"M",body:"P",kind:"point",number:null},
+    {consumer:"LineI",instance:"I",definition:"Rail",body:"L",kind:"line",number:15},
+    {consumer:"Line1",instance:"R1",definition:"Rail",body:"L",kind:"line",number:5},
+    {consumer:"Line2",instance:"R2",definition:"Rail",body:"L",kind:"line",number:13}
+  ] as const;
+  const targets=rows.map(entry=>{
+    const consumer=identity(entry.consumer),instance=identity(entry.instance),definition=identity(entry.definition),body=identity(entry.body);
+    const id=map.elementIdByStatementIndex.get(consumer.index)!;
+    expect(id).toBeTruthy();expect(map.byElementId.get(id)?.statementIndex).toBe(consumer.index);
+    const declared=analysis.definitionsByStatementId.get(definition.sid)!;
+    expect(declared).toMatchObject({statementId:definition.sid,statementIndex:definition.index,name:entry.definition});
+    expect(declared.exports).toEqual([expect.objectContaining({kind:"geometry",name:entry.body,ownerModuleDefinitionStatementId:definition.sid,
+      exportedStatementId:body.sid,exportedStatementIndex:body.index,category:entry.kind,interfaceType:entry.kind,sourceSlot:expect.objectContaining({shorthand:true,targetStatementId:body.sid})})]);
+    expect(analysis.instancesByStatementId.get(instance.sid)).toMatchObject({statementId:instance.sid,statementIndex:instance.index,name:entry.instance,
+      callerModuleDefinitionStatementId:null,calleeResolution:"resolved",callee:{definitionStatementId:definition.sid,definitionStatementIndex:definition.index,name:entry.definition}});
+    const refs=analysis.rootGeometryReferencesByStatementId.get(consumer.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey==="source");
+    expect(refs).toHaveLength(1);
+    const ref=refs![0]!.reference,token=`${entry.instance}.${entry.body}`;
+    expect(ref).toMatchObject({source:token,resolution:"deferred",target:{kind:"deferredModuleExport",instanceStatementId:instance.sid,
+      instanceStatementIndex:instance.index,instanceName:entry.instance,exportName:entry.body,expectedGeometryKind:entry.kind,expectedInterfaceType:entry.kind}});
+    const target=ref.target;
+    if(target?.kind!=="deferredModuleExport")throw Error("missing actual exported reference");
+    const row=lines.findIndex(line=>line.includes(`source:${token}`)||line.includes(`source: ${token}`));
+    const character=lines[row]!.indexOf(token),from=lines.slice(0,row).join("\n").length+1+character;
+    const logical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===row+1)!;
+    for(const [span,start,end] of [[target.referenceSpan,from,from+token.length],[target.instanceSpan,from,from+entry.instance.length],
+      [target.memberSpan,from+entry.instance.length+1,from+token.length]] as const){
+      expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,span)?.segments).toEqual([{from:start,to:end}]);
+    }
+    const own=materializedRuntimeElementId("moduleBody",[instance.sid,body.sid]);
+    const runtime=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId!.get(id)?.get("source");
+    expect(runtime).toMatchObject({kind:"drawable",elementId:own,geometryType:entry.kind});
+    expect(runtime).not.toHaveProperty("pointKey");
+    expect(input.geometryInputTargets?.find(row=>row.elementId===id)?.parameters).toContainEqual({parameterKey:"source",target:runtime});
+    expect(materialization.originByRuntimeElementId.get(own)).toMatchObject({kind:"moduleBody",sourceStatementId:body.sid,sourceStatementIndex:body.index,
+      moduleDefinitionStatementId:definition.sid,callerModuleDefinitionStatementId:null,instancePath:[instance.sid],runtimeInstancePath:[instance.sid]});
+    expect(materialization.runtimeIdentityByElementId.get(own)).toMatchObject({kind:"moduleBody",path:[instance.sid,body.sid]});
+    expect(materialization.originByRuntimeElementId.get(materializedRuntimeElementId("moduleInstance",[instance.sid]))).toMatchObject({
+      kind:"moduleInstance",sourceStatementId:instance.sid,sourceStatementIndex:instance.index,moduleDefinitionStatementId:definition.sid,instancePath:[instance.sid]});
+    expect(materialization.elementIdBySourceStatementIndex.get(consumer.index)).toBe(id);
+    expect(id).not.toBe(own);
+    for(const delta of [0,entry.instance.length+1,token.length]){
+      const caret={line:row,character:character+delta};
+      // Test-only carrier proof: do not admit source-use display in S0.
+      expect(queryDslDrawableEvaluationResult(doc,caret)).toBeNull();
+      expect(queryDslEvaluationResult(doc,caret)).toBeNull();
+      expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toBeNull();
+    }
+    return {...entry,id,own};
+  });
+  expect(new Set(targets.flatMap(row=>[row.id,row.own])).size).toBe(12);
+  const provided=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof provided!=="string"||!isAbsolute(provided))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:provided});
+  try {
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluateInput(input)]){
+      expect(payload.errors.length).toBeGreaterThan(0);
+      expect(payload).not.toHaveProperty("inspectionResult");
+      const result=evaluationPayloadToResult(payload);
+      for(const row of targets){
+        if(row.number===null){expect(drawableEvaluationResultRows(result,row.own,["point"])).toBeNull();expect(drawableEvaluationResultRows(result,row.id,["point"])).toBeNull();continue;}
+        for(const id of [row.own,row.id]){
+          expect(result.computedGeometry.get(id)).toMatchObject(row.kind==="point"?{elementId:id,kind:"point",x:row.number,y:4}:
+            {elementId:id,kind:"line",start:{x:0,y:0},end:{x:row.number,y:0},length:row.number});
+        }
+      }
+    }
+    const limited={...options,evaluationLimitIndex:0};
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,limited),await rust.evaluateInput(buildRustEvaluationInput(fixture.elements,limited))]){
+      const result=evaluationPayloadToResult(payload);
+      for(const row of targets)expect(drawableEvaluationResultRows(result,row.own,[row.kind])).toBeNull();
+    }
+  } finally {await rust.dispose();}
+},90000);
+
+it.each(["Private","Missing"])("#2203 S0 test-only denies nonexported and missing local member %s", member=>{
+  const lines=["nui 1","module M(x: number) {","  point P=coordinate(x:x,y:4)","  point Private=coordinate(x:99,y:99)","  export { P }","}",
+    "instance First=M(x:3)",`point A=from(source:First.${member})`];
+  const compiled=compileFreshCanonicalText(lines.join("\n"),true);
+  expect(compiled.status).toBe("fatal");
+  expect(compiled.diagnostics).toContainEqual(expect.objectContaining({severity:"error",line:8,
+    code:member==="Private"?"module-private-member":"module-undefined-export"}));
+  // No valid canonical fixture or Rust request can be constructed.
+
+});
