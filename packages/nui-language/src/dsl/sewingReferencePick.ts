@@ -20,6 +20,7 @@ import {
   panelForPiece,
   sewingDocument,
   sewingLookupIndex,
+  sewingMemberGroup,
   visitSewingOperands,
   type SewingRole,
 } from "./sewingLanguage";
@@ -82,7 +83,7 @@ export function sewingPickSlotAt(compiled: CompiledDslDocument, index: number, p
       const geometry =
         role === "point" || role === "marks"
           ? "point"
-          : ["geometry", "outline", "internal", "root", "panel", "piece", "order"].includes(role)
+          : ["geometry", "outline", "internal", "root", "host", "panel", "piece", "order"].includes(role)
             ? "path"
             : undefined;
       slots.push({
@@ -248,6 +249,7 @@ export function sewingPickOptions(
       const resolved = resolveSourceLexicalDeclaration(ns, lookup, d.name);
       if (resolved.kind !== "resolved" || resolved.declaration.statementId !== d.statementId) continue;
       if (required && required.piece !== d.name) continue;
+      if (role === "host" && row.operation === "piece" && !source.attrs.some(a => a.key === "rangeMm")) continue;
       const pair = repeated(d.statementIndex);
       const panel = row.operation === "piece" ? panelForPiece(doc, d) : undefined;
       const member = row.operation === "piece" && role !== "piece";
@@ -263,7 +265,7 @@ export function sewingPickOptions(
         if (!member) result.push({ text: name, geometry: panelOutline(panel) });
         else if (panel)
           for (const field of panel.declaration.members) {
-            if (field.group !== (role === "root" ? "outline" : role)) continue;
+            if (field.group !== sewingMemberGroup(role)) continue;
             result.push({ text: name + "." + field.name, geometry: keys(panel, field.value) });
           }
       }

@@ -3795,7 +3795,7 @@ Outside, `parts: [Front, Back]` includes all three pieces. A seam can name
 the backs individually with `Back.L.center` and `Back.R.center`.
 
 Use `dart(left: …, right: …)` for an exterior dart. Use `insert` with the finished root
-and a center mark for a flat insert or a separate bag. List the flat
+and a range or center mark for a flat insert or a separate bag. List the flat
 piece's unsewn sections in `free [...]`. Give each bag its own `chamber`.
 Use `attach` for an external bag. The compiler infers when to fill the bag
 from those connections. Use `color` for a list of pieces and `texture` for
@@ -3818,7 +3818,7 @@ main chamber pieces and on single-layer inserts.
 
 Except for a folded opening, each prefilled bag uses two cuts with identical outlines,
 grain, corresponding sections, travel directions and match stations.
-Use one bend value around the perimeter, excluding the root seam of an
+Use one bend value around the perimeter, excluding the root seams of an
 inserted bag. The seams of an inserted bag default to zero bend. Ordinary
 seams inherit fabric bend. Use `bend` to override either default. For
 `insert Mount(root: BaseSeam, into: Top, center: Front.middle)` the
@@ -3895,6 +3895,43 @@ swap endpoints. A main-chamber dart can receive a plain flat piece
 with one straight root or the root seam of an identical two-layer
 prefilled bag. Leave the legs out of `sew`. Use Blender importer 0.8.0
 or later for these dart options.
+
+### Interior slits and prefilled bags across two seams
+
+Use Blender importer 0.9.0 or later with these two examples.
+
+In the [slit example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-slit.nui), name the line
+on the panel with `internal: [Slot: Cut]`. Select the cut piece in
+`into`. The back uses the same panel and stays intact.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+insert Center(root: Tab.root, into: Face.Slot, rangeMm: [5, 15], ease: @none)
+```
+
+The entire 20 mm slit closes. Its middle 10 mm hold the tab. Measure
+from the start of the drawn line even on a reflected piece. To exchange
+the tab ends, write `reverse(Tab.root)`. Use one straight line wholly
+inside the piece, a single flat tab with one straight root and zero inset.
+Specify `rangeMm` explicitly. To stretch a shorter root to that width,
+use `ease: @stretchShorter`. Each slit can hold one insert.
+
+In the [split bag example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-split-bag.nui),
+sew the same two cuts together along their whole outline. Split the
+root on both cuts at the notch. Give each straight section its own
+seam and place the two seams separately.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+insert PlaceA(root: RootA, into: West, rangeMm: [22, 25], ease: @none)
+insert PlaceB(root: RootB, into: East, rangeMm: [0, 7], ease: @none)
+chamber Bag(parts: [Top, Bottom], pressurePa: 80)
+```
+
+The last 3 mm of West and the first 7 mm of East meet at the notch.
+These two distinct body seams must meet after sewing. The root may be
+straight or turn at the notch. Leave `insetMm` at zero on both parts.
+Blender fills the bag once and keeps it separate from the main chamber.
 
 ### Diamond darts
 

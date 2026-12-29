@@ -50,7 +50,7 @@ export function sewingDiamonds(plan: Assembly, panels: Map<Piece, Panel>, v: Val
       const toleranceMm = v.field(source, "toleranceMm", 0.001);
       const bend = v.field(source, "bend", v.field(piece.fabric.declaration, "bend"));
       try {
-        const hole = opening(panel.internal(diamond.name, diamond.side), panel.pitch, toleranceMm);
+        const hole = opening(panel.internal(diamond.name, diamond.side, "diamond"), panel.pitch, toleranceMm);
         vertices += hole.vertices;
         if (vertices > 6000) throw Error("ひし形ダーツの分割後の頂点数が全体で 6000 を超えました。");
         const rim = rims.get(piece) ?? edges(panel.paths);
@@ -75,5 +75,6 @@ export function sewingDiamonds(plan: Assembly, panels: Map<Piece, Panel>, v: Val
       }
     })
   );
-  return { diamonds, excluded };
+  const crosses = (piece: Piece, line: Edges) => byPiece.get(piece)?.some(o => contact(line, o.boundary));
+  return { diamonds, excluded, crosses };
 }

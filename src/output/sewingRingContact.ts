@@ -31,6 +31,11 @@ function chord(a: XY, b: XY, margin: number, span: Span, t: number, h: number) {
 type Edge = ReturnType<typeof chord>;
 export type Edges = Edge[];
 
+// A slit is open. Closing a one-span ring would collapse it to a point.
+export function lineEdge(span: Span): Edges {
+  return [chord(span.start, span.end, 0, span, 0, 1)];
+}
+
 // The receiver closes each section against the start of the next section.
 export function edges(paths: Path[]) {
   const result: Edges = [];
