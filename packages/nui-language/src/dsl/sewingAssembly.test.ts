@@ -233,3 +233,45 @@ describe("#3325 sewing source", () => {
     expect(parseDsl("nui 1\n" + source).diagnostics.map(d => d.code)).toContain("invalid-sewing-placement");
   });
 });
+
+const pairedWaist = bag
+  .replace("panel FrontPanel(", "panel FrontPanel(internal:[waist:Upper],")
+  .replace("    sew Edge", "    dart Fold(diamond:Front.waist)\n    sew Edge");
+
+it("keeps internal paths out of outline ownership and selects each half per piece", () => {
+  const doc = compileDslDocument(pairedWaist);
+  expect(doc.diagnostics).toEqual([]);
+  const plan = doc.sewingAssemblies![0];
+  expect(plan.darts).toEqual([]);
+  expect(plan.diamonds.map(d => [d.name, d.diamond.piece.name, d.diamond.side])).toEqual([
+    ["Fold.L", "Front", "L"], ["Fold.R", "Front", "R"]
+  ]);
+});
+
+it.each([
+  ["diamond:Front.waist,left:Front.A,right:Front.B", /併用/],
+  ["left:Front.A", /left.*right.*diamond/],
+  ["bend:0", /left.*right.*diamond/],
+  ["diamond:Front.middle", /internal/],
+  ["diamond:Front.A", /internal/],
+  ["diamond:Front.waist,diamond:Front.waist", /重複/],
+  ["left:Front.waist,right:Front.B", /outline/]
+])("rejects incompatible dart fields %s", (fields, diagnostic) => {
+  expect(compileDslDocument(pairedWaist.replace("diamond:Front.waist", fields))
+    .diagnostics.map(d => d.message).join("\n")).toMatch(diagnostic);
+});
+
+it("checks member names, repeated uses, side selectors, chamber and member roles", () => {
+  for (const [source, error] of [
+    [pairedWaist.replace("waist:Upper", "A:Upper"), /重複/],
+    [pairedWaist.replace("waist:Upper", "middle:Upper"), /重複/],
+    [pairedWaist.replace("    sew Edge", "    dart Again(diamond:Front.waist)\n    sew Edge"), /二重/],
+    [pairedWaist.replace("Front.waist", "Front.L.waist"), /二重/],
+    [pairedWaist.replace("  bothSides {", "  dart Missing(diamond:Front.waist)\n  bothSides {"), /左右/],
+    [pairedWaist.replace("Front.A,", "Front.waist,"), /outline/],
+    [pairedWaist.replace("    sew Edge", "    free [Front.waist]\n    sew Edge"), /outline/],
+    [pairedWaist.replace("panel Cut(", "panel Cut(internal:[waist:Root],").replace("Front.waist", "One.waist"), /主室/],
+  ] as const) {
+    expect(compileDslDocument(source).diagnostics.map(d => d.message).join("\n")).toMatch(error);
+  }
+});

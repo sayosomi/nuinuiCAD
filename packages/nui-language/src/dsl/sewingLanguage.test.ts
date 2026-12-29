@@ -255,3 +255,24 @@ it("limits panel paths, endpoints and artwork order to compatible geometry", () 
   expect(order).toContain("Dup");
   for (const name of ["Tip", "Label", "Used", "Route"]) expect(order).not.toContain(name);
 });
+
+it("resolves and renames a diamond through a published panel without exposing its private line", () => {
+  const text = sample
+    .replace("panel Inner(", "panel Inner(internal:[waist:Edge],")
+    .replace("  sew Join", "  dart Fold(diamond:A.waist)\n  sew Join");
+  const position = text.lastIndexOf("waist");
+  const q = { ...snapshot(text), position };
+  const from = text.indexOf("waist");
+  expect(queryDslDefinition(q)?.declarationRange).toEqual({ from, to: from + 5 });
+  expect(queryDslReferences(q)?.referenceRanges).toEqual([{ from: position, to: position + 5 }]);
+  expect(rename(text, position, "腰")).toBe(text.replaceAll("waist", "腰"));
+  expect(rename(text, text.indexOf("waist:Edge") + 6, "輪")).toContain("waist:輪");
+  function labels(before: string, after: string) {
+    const partial = text.replace(before, after);
+    return queryDslCompletion({ ...snapshot(partial), position: text.indexOf(before) + after.length })?.candidates.map(c => c.label);
+  }
+  expect(labels("A.waist", "A.")).toEqual(["waist"]);
+  expect(labels("A.rim", "A.")).toEqual(["rim"]);
+  expect(labels("A.waist", "A.waist, ")).toEqual(["toleranceMm", "bend"]);
+  expect(labels("diamond:A.waist", "left:A.rim, ")).toEqual(["right", "toleranceMm", "bend"]);
+});

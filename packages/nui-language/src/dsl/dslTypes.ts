@@ -370,7 +370,7 @@ export type DslStatement =
       operation: SewingOperation;
       exported: boolean;
       exportSpan: DslSpan | null;
-      members: { group: "outline" | "marks"; name: string; nameSpan: DslSpan; namePhysicalSpan?: DslPhysicalSpan | null; value: string; valueSpan: DslSpan }[];
+      members: { group: "outline" | "marks" | "internal"; name: string; nameSpan: DslSpan; namePhysicalSpan?: DslPhysicalSpan | null; value: string; valueSpan: DslSpan }[];
     })
   | (DslStatementBase & { kind: "layout" })
   | (DslStatementBase & { kind: "print" })

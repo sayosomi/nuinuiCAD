@@ -258,3 +258,16 @@ assembly Toy(fabric: Cloth,front: Front) {
     ]);
   });
 });
+
+it("picks a path in internal and only internal member names in diamond", () => {
+  const text = program.replace("  marks:", "  internal: [waist: Rim],\n  marks:")
+    .replace("EXTRA", "dart Fold(diamond: <?>)");
+  const { compiled, query } = input(text);
+  const slot = query(text.lastIndexOf("<?>"))!;
+  expect(sewingPickOptions(compiled, slot).map(option => option.text).sort()).toEqual(["Back.waist", "Front.waist"]);
+  expect(sewingPickSpellings(compiled, slot)("Rim")).toEqual(["Front.waist", "Back.waist"]);
+  const path = sewingPickSpellings(compiled, query(text.indexOf("waist: Rim") + 7)!);
+  expect(path("Rim")).toEqual(["Rim"]);
+  expect(query(text.indexOf("waist: Rim") + 7)?.expectedGeometryInterface).toBe("path");
+  expect(path("Rim#start")).toEqual([]);
+});

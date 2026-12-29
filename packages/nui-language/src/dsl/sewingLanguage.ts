@@ -2,6 +2,7 @@ import { scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
+import { isPanelGroup } from "./dslSewingSyntax";
 import type { CompiledDslDocument } from "./dslDocument";
 import { parseDslSourceReferenceAt, readDslReferencePathSegments } from "./dslReferenceTokens";
 import type { DslSemanticIdentity } from "./dslSemanticOccurrenceIndex";
@@ -21,6 +22,7 @@ export type SewingRole =
   | "fabric"
   | "piece"
   | "sew"
+  | "internal"
   | "outline"
   | "marks"
   | "root"
@@ -40,6 +42,8 @@ const roles: ReadonlyMap<string, SewingRole> = new Map([
   ["targets", "piece"],
   ["into", "sew"],
   ["root", "root"],
+  ["internal", "geometry"],
+  ["diamond", "internal"],
   ["left", "outline"],
   ["right", "outline"],
   ["a", "outline"],
@@ -65,7 +69,7 @@ const roles: ReadonlyMap<string, SewingRole> = new Map([
 ]);
 export const sewingRole = (key: string) => roles.get(key) ?? "number";
 export function acceptsAssemblyTarget(role: SewingRole, operation: SewingSource["operation"]) {
-  if (operation === "piece") return ["piece", "outline", "marks", "root"].includes(role);
+  if (operation === "piece") return role === "piece" || isPanelGroup(role) || role === "root";
   return operation === "sew" && (role === "sew" || role === "root");
 }
 
@@ -114,7 +118,7 @@ export function visitSewingOperands(source: SewingSource, visit: Visit, includeC
   for (const member of source.members) visit(member.value, member.valueSpan.start, sewingRole(member.group), member.group);
   for (const attr of source.attrs) {
     const role = sewingRole(attr.key);
-    if ((!includeChoices && role === "choice") || attr.key === "marks" || attr.key === "outline") continue;
+    if ((!includeChoices && role === "choice") || isPanelGroup(attr.key)) continue;
     const operand = (value: string, start: number) => {
       const reverse = (role === "outline" || role === "root") && /^reverse\s*\(\s*/u.exec(value);
       if (reverse && value.endsWith(")"))
@@ -177,7 +181,7 @@ export function addSewingOccurrences(
       const read = (span: DslSpan, identity: DslSemanticIdentity | null) =>
         emit(index, { start: start + span.start, end: start + span.end }, identity);
       const members = (ref.postfix ?? []).flatMap((p) => (p.kind === "member" && !p.optional ? [p] : []));
-      if (role === "piece" || role === "sew" || role === "outline" || role === "marks" || role === "root") {
+      if (role === "piece" || role === "sew" || isPanelGroup(role) || role === "root") {
         if (segments.segments.length !== 1 || ref.path.absolute) return;
         const resolved = resolveSourceLexicalDeclaration(namespace, lookupIndex, ref.path.segments[0]);
         if (resolved.kind !== "resolved") return;
