@@ -22,6 +22,7 @@ export type SewingRole =
   | "fabric"
   | "piece"
   | "sew"
+  | "host"
   | "internal"
   | "outline"
   | "marks"
@@ -40,7 +41,7 @@ const roles: ReadonlyMap<string, SewingRole> = new Map([
   ["target", "piece"],
   ["parts", "piece"],
   ["targets", "piece"],
-  ["into", "sew"],
+  ["into", "host"],
   ["root", "root"],
   ["internal", "geometry"],
   ["diamond", "internal"],
@@ -72,7 +73,8 @@ const roles: ReadonlyMap<string, SewingRole> = new Map([
   ["ease", "choice"]
 ]);
 export const sewingRole = (key: string) => roles.get(key) ?? "number";
-export function acceptsAssemblyTarget(role: SewingRole, operation: SewingSource["operation"]) {
+export function acceptsAssemblyTarget(role: SewingRole, { operation, attrs }: SewingSource) {
+  if (role === "host") return operation === "sew" || (operation === "dart" && !attrs.some(a => a.key === "diamond"));
   if (operation === "piece") return role === "piece" || isPanelGroup(role) || role === "root";
   return operation === "sew" && (role === "sew" || role === "root");
 }
@@ -188,12 +190,12 @@ export function addSewingOccurrences(
       const read = (span: DslSpan, identity: DslSemanticIdentity | null) =>
         emit(index, { start: start + span.start, end: start + span.end }, identity);
       const members = (ref.postfix ?? []).flatMap((p) => (p.kind === "member" && !p.optional ? [p] : []));
-      if (role === "piece" || role === "sew" || isPanelGroup(role) || role === "root") {
+      if (role === "piece" || role === "host" || role === "sew" || isPanelGroup(role) || role === "root") {
         if (segments.segments.length !== 1 || ref.path.absolute) return;
         const resolved = resolveSourceLexicalDeclaration(namespace, lookupIndex, ref.path.segments[0]);
         if (resolved.kind !== "resolved") return;
         const target = resolved.declaration;
-        if (target.statement.kind !== "sewing" || !acceptsAssemblyTarget(role, target.statement.operation)) return;
+        if (target.statement.kind !== "sewing" || !acceptsAssemblyTarget(role, target.statement)) return;
         read(segments.segments[0], local(target.statementId));
         if (role === "piece" || role === "sew" || target.statement.operation !== "piece") return;
         const field = members.at(-1);

@@ -18,7 +18,7 @@ export const sewingArguments: Record<Exclude<SewingOperation, "bothSides" | "fre
   assembly: { required: ["fabric", "front"], optional: ["pitchMm"] },
   piece: { required: ["panel"], optional: ["fabric", "facing"] },
   sew: { required: ["a", "b"], optional: ["match", "toleranceMm", "bend", "ease"] },
-  dart: { required: [], optional: ["left", "right", "diamond", "toleranceMm", "bend"] },
+  dart: { required: [], optional: ["left", "right", "diamond", "toleranceMm", "bend", "ease"] },
   unfilled: { required: ["parts"] },
   tuck: { required: ["edge", "stack", "tip", "layTo", "stayMm"] },
   insert: { required: ["root", "into"], optional: ["center", "rangeMm", "width", "ease", "insetMm"] },

@@ -110,6 +110,7 @@ export function parseSewingStatement(source: string, opensOnNextLine: boolean):
   for (const key of required) if (!seen.has(key)) error(`${operation} に「${key}」が必要です。`, keywordSpan, "missing-sewing-argument");
   if (operation === "dart") {
     if (seen.has("diamond")) {
+      if (seen.has("ease")) error("ひし形ダーツには ease を指定できません。", statement.payloadSpans.ease);
       if (seen.has("left") || seen.has("right")) error("dart の diamond と left・right は併用できません。", statement.payloadSpans.diamond);
     } else if (!seen.has("left") || !seen.has("right")) {
       error("dart には left と right の組、または diamond が必要です。", keywordSpan, "missing-sewing-argument");
