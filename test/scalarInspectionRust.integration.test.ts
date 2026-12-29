@@ -13161,7 +13161,8 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
     if(use.kind!=="element")throw Error("missing actual consumer source");
     const path=receipt.owner===ownerI?pathI:pathJ,instanceName=receipt.owner===ownerI?"I":"J";
     const exportFacts=rt.compiledLineExport!(path,"L")!.exported,sourceSlot=exportFacts.sourceSlot!;
-    const physical=use.payloadPhysicalSpans?.source?.segments[0]!;
+    const physical=use.payloadPhysicalSpans?.source?.segments[0];
+    if(!physical)throw Error("missing actual physical consumer span");
     expect(current).toMatchObject({consumerRuntimeElementId:receipt.id,consumerStatementId:receipt.statementId,consumerStatementIndex:index,
       sourceRevision:doc.spans.sourceMap.sourceRevision,parameterKey:"source",sourceText:instanceName+".L",sourceSpan:use.payloadSpans.source,
       physicalSpan:physical,stagePath:[receipt.stage],owner:{sourceDrawableId:receipt.owner,sourceStatementId:bodyStatementId("L"),
