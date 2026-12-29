@@ -1,10 +1,12 @@
 import { directGeometryParameterForExport } from "./moduleDirectParameterExport";
 import { referenceAnchor } from "../model/pointAnchors";
 import type { CadElement, ElementId, GeometryInputCollectionNode, GeometryInputTarget, GeometryValueOccurrence, PointAnchor } from "../types/geometry";
-import type { DslDiagnostic, DslStatement } from "./dslTypes";
+import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
+import type { DocumentId } from "../document/multiDocumentPrimitives";
+import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import type { DslGeometryResolverOverrides } from "./dslApplyArgs";
 import { materializedRuntimeElementId, materializedRuntimeIdentityKey, type MaterializedExecutionStatement, type ModuleMaterialization } from "./moduleMaterialization";
-import { directModuleLineUseStage, ordinaryDirectLineTranslationRecipe, transformationRecipesByOwner, type TransformationRecipe } from "./transformationRecipes";
+import { collisionSafeRootRecipeStage, directModuleLineUseStage, ordinaryDirectLineTranslationRecipe, transformationRecipesByOwner, type TransformationRecipe } from "./transformationRecipes";
 import {
   isModuleGeometryInterfaceAssignable,
   moduleRuntimeGeometryKindOf,
@@ -102,6 +104,28 @@ export type OptionalGeometryIterationSource = {
   )[];
 };
 
+/** Compiler-only evidence for the intentionally narrow direct public line
+ * display lane. Shared owner evidence is allocated once per admitted owner;
+ * it is not a runtime recipe index or an evaluation/wire input. */
+export type DirectPublicLineRecipeIdentity = Readonly<{
+  recipeId:string; sourceStatementId:string; sourceStatementIndex:number;
+  documentId?:DocumentId; runtimeInstancePath?:readonly string[];
+}>;
+export type DirectPublicLineRecipeOwnerReceipt = Readonly<{
+  sourceDrawableId:ElementId; sourceStatementId:string; sourceStatementIndex:number;
+  providerInstanceId:ElementId; providerInstanceStatementId:string; providerInstanceStatementIndex:number;
+  providerPath:readonly string[]; definitionStatementId:string; definitionDocumentId?:DocumentId;
+  exportName:string; exportBlockStatementId:string; exportEntryIndex:number;
+  providerRecipe?:DirectPublicLineRecipeIdentity; callerRecipe?:DirectPublicLineRecipeIdentity;
+}>;
+export type DirectPublicLineSourceStageReceipt = Readonly<{
+  consumerRuntimeElementId:ElementId; consumerStatementId:string; consumerStatementIndex:number;
+  rootDocumentId?:DocumentId; sourceRevision:number; parameterKey:"source"; sourceText:string;
+  sourceSpan:Readonly<DslSpan>; physicalSpan:Readonly<{from:number;to:number}>;
+  owner:DirectPublicLineRecipeOwnerReceipt;
+  stagePath:readonly string[]; selectedRecipeId?:string;
+}>;
+
 export type ModuleGeometryRuntimeCompilation = {
   diagnostics: readonly DslDiagnostic[];
   resolversByRuntimeElementId: ReadonlyMap<ElementId, DslGeometryResolverOverrides>;
@@ -110,6 +134,7 @@ export type ModuleGeometryRuntimeCompilation = {
   /** Complete selected authored geometry read stages after the canonical
    * runtime recipe order is available, before scalar/graph lowering. */
   finalizeDirectModuleLineReadStages?: (recipes:readonly TransformationRecipe[])=>readonly DslDiagnostic[];
+  directPublicLineSourceStageReceipts?: ReadonlyMap<ElementId,DirectPublicLineSourceStageReceipt>;
   /** Exact authored sites carried through successful scalar lowering by runtime singleton slot. */
   geometryInputAuthoredOccurrenceSitesByRuntimeElementId?: ReadonlyMap<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>;
   lowerSelectedGeneratedExportInput?: (source:RuntimeGeometryInputTarget,statementIndex:number)=>{target:Extract<GeometryInputTarget,{kind:"forGroupOccurrence"}>;sourceOrder:number}|null;
@@ -670,6 +695,7 @@ export const buildModuleGeometryRuntime = ({
     return body?.geometryReferences ?? moduleSemanticAnalysis.rootGeometryReferencesByStatementId.get(entry.sourceStatementId) ?? [];
   };
   const directLineReadSites:Array<{entry:MaterializedExecutionStatement;site:ModuleGeometryReferenceSite}>=[];
+  const directPublicLineSourceStageReceipts=new Map<ElementId,DirectPublicLineSourceStageReceipt>();
   for (const entry of moduleMaterialization.executionStatements) {
     if (entry.type === "moduleInstance") continue;
     const sites = entrySites(entry);
@@ -1052,6 +1078,19 @@ export const buildModuleGeometryRuntime = ({
     const samePath=(a:readonly string[]|undefined,b:readonly string[])=>!!a&&a.length===b.length&&a.every((part,i)=>part===b[i]);
     const sameSpan=(a:{start:number;end:number}|undefined|null,b:{start:number;end:number}|undefined|null)=>
       !!a&&!!b&&a.start===b.start&&a.end===b.end;
+    // This is an admission restriction on already parsed authored tuples.
+    // Reuse the canonical numeric literal grammar; expressions or metadata
+    // that happen to evaluate to the same coordinate are not literals.
+    const literalTuple=(raw:string|undefined):readonly [number,number]|null=>{
+      const text=raw?.trim();
+      if(!text?.startsWith("(")||!text.endsWith(")"))return null;
+      const parts=text.slice(1,-1).split(",").map(part=>authoredNumericLiteralParts(part.trim()));
+      if(parts.length!==2||!parts[0]||!parts[1]||parts[0].metadata||parts[1].metadata)return null;
+      const x=Number(parts[0].raw),y=Number(parts[1].raw);
+      return Number.isFinite(x)&&Number.isFinite(y)?[x,y]:null;
+    };
+    const ownerReceipts=new Map<ElementId,DirectPublicLineRecipeOwnerReceipt|null>();
+    const seenReceiptSites=new Set<ElementId>(),ambiguousReceipts=new Set<ElementId>();
     const sourceOf=(provider:InstanceContext)=>{
       const document=moduleRuntimeContext?.documentFor(provider.definitionDocumentId);
       if(moduleRuntimeContext&&!document)return null;
@@ -1107,6 +1146,44 @@ export const buildModuleGeometryRuntime = ({
       return authored?.shorthand&&authored.name===exported.name&&sameSpan(authored.targetSpan,slot.targetSpan)&&sameSpan(authored.nameSpan,slot.nameSpan)
         ?body:null;
     };
+    const receiptOwnerFor=(provider:InstanceContext,exported:ExportEntry["exported"],ownerId:ElementId,
+        owner:DslStatement,ownerRecipes:readonly TransformationRecipe[]):DirectPublicLineRecipeOwnerReceipt|null=>{
+      if(ownerReceipts.has(ownerId))return ownerReceipts.get(ownerId)??null;
+      const build=():DirectPublicLineRecipeOwnerReceipt|null=>{
+        // Initially admit only a literal authored segment and at most one
+        // ordinary literal move in each frame. No receipt for no recipes.
+        if(owner.kind!=="element"||owner.attrs.length!==2||!literalTuple(owner.attrs.find(attr=>attr.key==="start")?.value)||
+          !literalTuple(owner.attrs.find(attr=>attr.key==="end")?.value)||!ownerRecipes.length||ownerRecipes.length>2||!exported.sourceSlot)return null;
+        const source=sourceOf(provider)!;
+        let providerRecipe:DirectPublicLineRecipeIdentity|undefined,callerRecipe:DirectPublicLineRecipeIdentity|undefined;
+        for(const recipe of ownerRecipes){
+          const root=recipe.runtimeInstancePath===undefined;
+          const authored=(root?statements:source.statements)[recipe.sourceStatementIndex];
+          if(authored?.kind!=="transformation"||authored.stageName!==null||authored.attrs.length!==2||
+            recipe.operation.kind!=="move")return null;
+          const from=literalTuple(authored.attrs.find(attr=>attr.key==="from")?.value),
+            to=literalTuple(authored.attrs.find(attr=>attr.key==="to")?.value);
+          const start=recipe.operation.startPoint,end=recipe.operation.endPoint;
+          if(!from||!to||start?.mode!=="coordinate"||end?.mode!=="coordinate"||
+            from[0]!==start.x||from[1]!==start.y||to[0]!==end.x||to[1]!==end.y)return null;
+          const documentId=root?moduleRuntimeContext?.rootDocumentId:provider.definitionDocumentId;
+          if(!recipe.sourceStatementId)return null;
+          const evidence=Object.freeze({recipeId:recipe.id,sourceStatementId:recipe.sourceStatementId,
+            sourceStatementIndex:recipe.sourceStatementIndex,...(documentId?{documentId}:{}),
+            ...(recipe.runtimeInstancePath?{runtimeInstancePath:Object.freeze([...recipe.runtimeInstancePath])}:{})});
+          if(root){if(callerRecipe)return null;callerRecipe=evidence;}
+          else {if(providerRecipe)return null;providerRecipe=evidence;}
+        }
+        return Object.freeze({sourceDrawableId:ownerId,sourceStatementId:exported.exportedStatementId,
+          sourceStatementIndex:exported.exportedStatementIndex,providerInstanceId:materializedRuntimeElementId("moduleInstance",provider.path),
+          providerInstanceStatementId:provider.instance.statementId,providerInstanceStatementIndex:provider.instance.statementIndex,
+          providerPath:Object.freeze([...provider.path]),definitionStatementId:provider.definitionStatementId,
+          ...(provider.definitionDocumentId?{definitionDocumentId:provider.definitionDocumentId}:{}),
+          exportName:exported.name,exportBlockStatementId:exported.sourceSlot.blockStatementId,exportEntryIndex:exported.sourceSlot.entryIndex,
+          ...(providerRecipe?{providerRecipe}:{}),...(callerRecipe?{callerRecipe}:{})});
+      };
+      const receipt=build();ownerReceipts.set(ownerId,receipt);return receipt;
+    };
     const refuse=(entry:MaterializedExecutionStatement,site:ModuleGeometryReferenceSite):void=>{
       const physical=entry.statement.kind==="element"?entry.statement.payloadPhysicalSpans?.source:undefined;
       const range=physical?.segments.length===1?physical.segments[0]:undefined;
@@ -1118,6 +1195,9 @@ export const buildModuleGeometryRuntime = ({
         ...(rootIndex!==undefined?{statementIndex:rootIndex,logicalSpan:site.span}:source&&range?{location:{source,range},exactSpanOnly:true}: {})});
     };
     for(const {entry,site} of directLineReadSites){
+      if(seenReceiptSites.has(entry.runtimeElementId)){
+        directPublicLineSourceStageReceipts.delete(entry.runtimeElementId);ambiguousReceipts.add(entry.runtimeElementId);
+      }else seenReceiptSites.add(entry.runtimeElementId);
       const statement=entry.statement,ref=site.reference,target=ref.target;
       if(statement.kind!=="element"||statement.category!=="line"||!statement.name||statement.exported||statement.extractPart||
         ref.expectedGeometryKind!=="line"||ref.role!=="lineReference"||ref.coordinate!==null||!target)continue;
@@ -1159,8 +1239,8 @@ export const buildModuleGeometryRuntime = ({
       const owner=directOwnedLine(provider,exported,ownerId);
       if(!owner)continue;
       const ownerRecipes=byOwner.get(ownerId)??[];
-      if(!ownerRecipes.some(recipe=>recipe.runtimeInstancePath===undefined)||
-        ownerRecipes.some(recipe=>!ordinaryDirectLineTranslationRecipe(recipe,ownerId)||
+      const hasCaller=ownerRecipes.some(recipe=>recipe.runtimeInstancePath===undefined);
+      if(!ownerRecipes.length||ownerRecipes.some(recipe=>!ordinaryDirectLineTranslationRecipe(recipe,ownerId)||
           (recipe.runtimeInstancePath!==undefined&&!samePath(recipe.runtimeInstancePath,provider.path))))continue;
       // Check the recipe's own authored document and scope independently of
       // its runtime ID. Never compare a provider-local index with the caller.
@@ -1173,23 +1253,46 @@ export const buildModuleGeometryRuntime = ({
           recipe.targets[0]?.source!==expected||(root?authored.enclosing!==null:authored.enclosing?.statementIndex!==provider.definition.statementIndex||authored.enclosing.branch!=="then");
       }))continue;
       if(ownerRecipes.some(recipe=>(recipe.runtimeInstancePath===undefined?stableStatementIdByIndex:source.ids).get(recipe.sourceStatementIndex)!==recipe.sourceStatementId)){
-        refuse(entry,site);continue;
+        if(hasCaller)refuse(entry,site);continue;
       }
-      const stage=directModuleLineUseStage({ownerId,ownerRecipes,providerPath:provider.path,usePath,useStatementIndex:entry.sourceStatementIndex});
-      if(!stage){refuse(entry,site);continue;}
+      // Provider-only root reads already use the completed child publication.
+      // Observing that receipt must not change inputs or issue diagnostics.
+      if(!hasCaller&&usePath.length!==0)continue;
+      const stage=hasCaller?directModuleLineUseStage({ownerId,ownerRecipes,providerPath:provider.path,usePath,useStatementIndex:entry.sourceStatementIndex}):["final"];
+      if(!stage){if(hasCaller)refuse(entry,site);continue;}
       const inputs=geometryInputTargetsByRuntimeElementId.get(entry.runtimeElementId),sources=geometryInputTargetSourcesByRuntimeElementId.get(entry.runtimeElementId);
       const input=inputs?.get("source"),sourceTarget=sources?.get("source");
       if(!input||!sourceTarget||!("kind" in input)||!("kind" in sourceTarget)||input.kind!=="drawable"||sourceTarget.kind!=="drawable"||
         input.elementId!==ownerId||sourceTarget.elementId!==ownerId||input.geometryType!=="line"||sourceTarget.geometryType!=="line"||
         input.pointKey!==undefined||sourceTarget.pointKey!==undefined||input.sourceText!==sourceTarget.sourceText||
         !samePath(input.stagePath??["final"],sourceTarget.stagePath??["final"])){
-        refuse(entry,site);continue;
+        if(hasCaller)refuse(entry,site);continue;
       }
-      if(samePath(input.stagePath,stage))continue;
-      const selected={...sourceTarget,stagePath:stage};
-      // The scalar lowering consumes the authored source map first. Both
-      // maps must carry the identical selected receipt.
-      sources!.set("source",selected);inputs!.set("source",selected);
+      if(hasCaller&&!samePath(input.stagePath,stage)){
+        const selected={...sourceTarget,stagePath:stage};
+        // The scalar lowering consumes the authored source map first. Both
+        // maps must carry the identical selected receipt.
+        sources!.set("source",selected);inputs!.set("source",selected);
+      }
+      if(usePath.length!==0||(!hasCaller&&!samePath(input.stagePath??["final"],stage)))continue;
+      const ownerReceipt=receiptOwnerFor(provider,exported,ownerId,owner,ownerRecipes);
+      const physical=statement.payloadPhysicalSpans?.source;
+      const segment=physical?.segments.length===1?physical.segments[0]:undefined;
+      if(!ownerReceipt||!sourceSpan||!segment||physical?.sourceRevision!==statement.sourceRevision||
+        segment.to-segment.from!==ref.source.length||ambiguousReceipts.has(entry.runtimeElementId))continue;
+      const checkpoint=stage[0];
+      const selectedRecipes=checkpoint==="base"?[]:checkpoint==="final"&&!hasCaller?
+        ownerRecipes.filter(recipe=>recipe.runtimeInstancePath!==undefined):
+        ownerRecipes.filter(recipe=>(collisionSafeRootRecipeStage(recipe,ownerId,ownerRecipes)??recipe.stageName)===checkpoint);
+      if(stage.length!==1||(checkpoint!=="base"&&selectedRecipes.length!==1))continue;
+      const selectedRecipeId=selectedRecipes[0]?.id;
+      directPublicLineSourceStageReceipts.set(entry.runtimeElementId,Object.freeze({
+        consumerRuntimeElementId:entry.runtimeElementId,consumerStatementId:entry.sourceStatementId,
+        consumerStatementIndex:entry.sourceStatementIndex,...(moduleRuntimeContext?{rootDocumentId:moduleRuntimeContext.rootDocumentId}:{}),
+        sourceRevision:statement.sourceRevision,parameterKey:"source",sourceText:ref.source,sourceSpan:Object.freeze({...sourceSpan}),
+        physicalSpan:Object.freeze({...segment}),owner:ownerReceipt,stagePath:Object.freeze([...stage]),
+        ...(selectedRecipeId?{selectedRecipeId}:{})}));
+
     }
     directLineReadSites.length=0;
     return issues;
@@ -1201,6 +1304,7 @@ export const buildModuleGeometryRuntime = ({
     geometryInputTargetsByRuntimeElementId,
     geometryInputTargetSourcesByRuntimeElementId,
     finalizeDirectModuleLineReadStages,
+    ...(directLineReadSites.length?{directPublicLineSourceStageReceipts}:{}),
     parameterBindingsByDrawableId,
     ...(parameterOccurrenceSources.length ? { parameterOccurrenceSources } : {}),
     compiledLineExport: (path, name) => {

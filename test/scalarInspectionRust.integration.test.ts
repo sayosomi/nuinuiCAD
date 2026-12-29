@@ -13151,6 +13151,44 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
   expect(rootReceipts.filter(receipt=>receipt.owner===ownerI)).toHaveLength(callerMoves<=1&&(callerMoves>0||providerMove)?2:0);
   expect(rootReceipts.filter(receipt=>receipt.owner===ownerJ)).toHaveLength(providerMove?1:0);
   if(callerMoves===2)expect(rootReceipts.every(receipt=>receipt.owner===ownerJ)).toBe(true);
+  const compiledReceipts=rt.directPublicLineSourceStageReceipts;
+  expect(compiledReceipts?.size??0).toBe(rootReceipts.length);
+  const ownerObjects=new Map<string,unknown>();
+  for(const receipt of rootReceipts){
+    const current=compiledReceipts!.get(receipt.id)!;
+    const index=map.statementIndexByStatementId!.get(receipt.statementId)!;
+    const use=doc.statements[index]!;
+    if(use.kind!=="element")throw Error("missing actual consumer source");
+    const path=receipt.owner===ownerI?pathI:pathJ,instanceName=receipt.owner===ownerI?"I":"J";
+    const exportFacts=rt.compiledLineExport!(path,"L")!.exported,sourceSlot=exportFacts.sourceSlot!;
+    const physical=use.payloadPhysicalSpans?.source?.segments[0]!;
+    expect(current).toMatchObject({consumerRuntimeElementId:receipt.id,consumerStatementId:receipt.statementId,consumerStatementIndex:index,
+      sourceRevision:doc.spans.sourceMap.sourceRevision,parameterKey:"source",sourceText:instanceName+".L",sourceSpan:use.payloadSpans.source,
+      physicalSpan:physical,stagePath:[receipt.stage],owner:{sourceDrawableId:receipt.owner,sourceStatementId:bodyStatementId("L"),
+        sourceStatementIndex:bodyDocument.findIndex(st=>st.name==="L"),providerInstanceId:receipt.instanceId,providerInstanceStatementId:sid(instanceName),
+        providerInstanceStatementIndex:sourceIndex(instanceName),providerPath:path,exportName:"L",exportBlockStatementId:sourceSlot.blockStatementId,
+        exportEntryIndex:sourceSlot.entryIndex}});
+    expect(current.selectedRecipeId).toBe(receipt.selectedRecipeId);
+    expect(current.rootDocumentId).toBe(imported?root.documentId:undefined);
+    expect(current.owner.definitionDocumentId).toBe(imported?dep:undefined);
+    expect(current.owner.definitionStatementId).toBe(exportFacts.ownerModuleDefinitionStatementId);
+    expect(source.slice(physical.from,physical.to)).toBe(current.sourceText);
+    const records=[current.owner.providerRecipe,current.owner.callerRecipe].filter(record=>record!==undefined);
+    expect(records.map(record=>record!.recipeId).sort()).toEqual([...receipt.ownerRecipeIds].sort());
+    for(const record of records){
+      const actual=recipes.find(recipe=>recipe.id===record!.recipeId)!;
+      expect(record).toMatchObject({sourceStatementId:actual.sourceStatementId,sourceStatementIndex:actual.sourceStatementIndex});
+      expect(record!.runtimeInstancePath).toEqual(actual.runtimeInstancePath);
+      expect(record!.documentId).toBe(imported?(actual.runtimeInstancePath?dep:root.documentId):undefined);
+    }
+    if(ownerObjects.has(receipt.owner))expect(current.owner).toBe(ownerObjects.get(receipt.owner));
+    else ownerObjects.set(receipt.owner,current.owner);
+    expect(Object.isFrozen(current)).toBe(true);expect(Object.isFrozen(current.owner)).toBe(true);
+  }
+  expect(wire).not.toHaveProperty("directPublicLineSourceStageReceipts");
+  const withoutReceipt={...doc,moduleGeometryRuntime:{...rt,directPublicLineSourceStageReceipts:undefined}};
+  expect(buildRustEvaluationInput(doc.document.elements,buildEvaluationOptions({compiledDocument:withoutReceipt,
+    evaluationLimitIndex:doc.document.evaluationLimitIndex}))).toEqual(wire);
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
   try{
@@ -13184,6 +13222,48 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
   }finally{await rust.dispose();}
 });
 
+it.each([false,true])("#3491 literal signed fractional source and move receipt (%s)",async imported=>{
+  const provider=["nui 1","export module M(){","  line L=segment(start:(-1.5,2.25),end:(8.5,2.25))",
+    "  move L(from:(0,0),to:(2.5,-1.25))","  export {L}","}"];
+  const tail=["instance I=lib::M()","line Prior=from(source:I.L)",
+    "move I.L(from:(0,0),to:(-3.75,4.5))","line Later=from(source:I.L)"];
+  const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
+    [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M()","M()"))]).join("\n");
+  const root={kind:"root-current" as const,sourceRevision:45,normalizedSource:source,documentId:documentIdFromHost("file:///audit/root.nui")},
+    dep=documentIdFromHost("file:///audit/provider.nui");
+  const graph=imported?await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,
+      savedSourceFingerprint:savedSourceFingerprintFromHost("fixture3491-fractional"),normalizedSource:provider.join("\n")}})}}):undefined;
+  const artifact=graph?.nodes.get(root.documentId)?.artifact,context=graph?createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph)):undefined;
+  if(graph){expect(graph.valid).toBe(true);expect(context!.valid).toBe(true);}
+  const doc=artifact?compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,
+    sourceRevision:root.sourceRevision,moduleRuntimeContext:context}):fixtureFromSource(source,true).compiled!.doc;
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(doc))throw Error("missing actual compiler");
+  const receipts=doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts!;
+  expect(receipts.size).toBe(2);
+  const id=(name:string)=>doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name===name))!;
+  const prior=receipts.get(id("Prior"))!,later=receipts.get(id("Later"))!;
+  expect(prior.owner).toBe(later.owner);
+  expect(prior.selectedRecipeId).toBe(prior.owner.providerRecipe!.recipeId);
+  expect(later.selectedRecipeId).toBe(later.owner.callerRecipe!.recipeId);
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+      expect(payload.errors).toEqual([]);
+      const result=evaluationPayloadToResult(payload);
+      for(const [receipt,expected] of [[prior,[1,1,11,1]],[later,[-2.75,5.5,7.25,5.5]]] as const){
+        const base=result.preMutationGeometry?.get(receipt.consumerRuntimeElementId);
+        expect(base?.kind==="line"?[base.start.x,base.start.y,base.end.x,base.end.y]:null).toEqual(expected);
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
 it.each(["renamed","immutable","nonsegment","path","namespace","dynamic","reverse","rotation","coupled"] as const)(
   "#3485 S1 leaves out-of-scope actual %s source-use lane unchanged",async mode=>{
   const provider=["nui 1","export module M(){",
@@ -13206,6 +13286,7 @@ it.each(["renamed","immutable","nonsegment","path","namespace","dynamic","revers
   const id=doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name==="Prior"))!;
   const targetReceipt=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(id)?.get("source");
   const sourceReceipt=doc.moduleGeometryRuntime!.geometryInputTargetSourcesByRuntimeElementId.get(id)?.get("source");
+  expect(doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts?.has(id)??false).toBe(false);
   expect(sourceReceipt).toEqual(targetReceipt);
   if(mode==="immutable"){
     expect(targetReceipt).toMatchObject({kind:"drawable",geometryType:"line",stagePath:["final"]});
@@ -13244,6 +13325,7 @@ it.each(["calcOnly","definition","definitionMutation","conditional","generated",
   }else if(mode==="definition"||mode==="conditional"||mode==="generated")expect(prior.statement.enclosing).not.toBeNull();
   const sourceReceipt=doc.moduleGeometryRuntime!.geometryInputTargetSourcesByRuntimeElementId.get(prior.runtimeElementId)?.get("source");
   const target=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(prior.runtimeElementId)?.get("source");
+  expect(doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts?.has(prior.runtimeElementId)??false).toBe(false);
   expect(sourceReceipt).toEqual(target);
   expect(target).toBeTruthy();
   // A new recipe prefix must not appear in the excluded receipt.
@@ -13291,9 +13373,9 @@ it.each(["nonsegmentCollision","noReadCollision","forwardInstance","forwardBody"
   }
 });
 
-it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotation","coupled","endpoint","named","nonsegment","providerTwo"].map(mode=>({imported,mode}))))(
+it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotation","coupled","endpoint","named","nonsegment","providerTwo","angleExpr","scaleExpr","literalOverride","disabled","paramSegment","arithmeticTuple"].map(mode=>({imported,mode}))))(
   "#2203/#2215 S0-R actual admission receipt excluded ($imported $mode)",async({imported,mode})=>{
-  const provider=["nui 1","export module M(k:number=5){",mode==="nonsegment"?"  line Rail=polar(start:(0,0),angle:0,length:10)":"  line Rail=segment(start:(0,0),end:(10,0))",
+  const provider=["nui 1","export module M(k:number=5){",mode==="nonsegment"?"  line Rail=polar(start:(0,0),angle:0,length:10)":mode==="paramSegment"?"  line Rail=segment(start:(0,0),end:(k,0))":"  line Rail=segment(start:(0,0),end:(10,0))",
     ...(mode==="providerDynamic"?["  move Rail(from:(0,0),to:(k,6))"]:
       mode==="rotation"?["  move Rail(from:(0,0),to:(5,6),angleDeg:90)"]:
       mode==="providerTwo"?["  move Rail(from:(0,0),to:(5,6))","  move Rail(from:(0,0),to:(2,3))"]:[]),
@@ -13302,7 +13384,12 @@ it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotatio
     mode==="coupled"?["move [I.Rail,J.Rail](from:(0,0),to:(10,20))"]:
     mode==="endpoint"?["extend I.Rail#end(to:(20,0))"]:
     mode==="named"?["move I.Rail as saved(from:(0,0),to:(10,20))"]:
-    mode==="nonsegment"?["move I.Rail(from:(0,0),to:(10,20))"]:[];
+    mode==="nonsegment"||mode==="paramSegment"?["move I.Rail(from:(0,0),to:(10,20))"]:
+    mode==="angleExpr"?["move I.Rail(from:(0,0),to:(10,20),angleDeg:1-1)"]:
+    mode==="scaleExpr"?["move I.Rail(from:(0,0),to:(10,20),scale:2-1)"]:
+    mode==="literalOverride"?["move I.Rail(from:(0,0),to:(10,20),angleDeg:0)"]:
+    mode==="disabled"?["move I.Rail(from:(0,0),to:(10,20),enabled:false)"]:
+    mode==="arithmeticTuple"?["move I.Rail(from:(0,0),to:(5+5,20))"]:[];
   const tail=["instance I=lib::M()","instance J=lib::M()",...mutation,"line Read=from(source:I.Rail)"];
   const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
     [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M","M"))]).join("\n");
@@ -13310,15 +13397,16 @@ it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotatio
   const graph=imported?await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],
     loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2203-2215-receipt-negative"),normalizedSource:provider.join("\n")}})}}):undefined;
   const artifact=graph?.nodes.get(root.documentId)?.artifact,ctx=graph?createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph)):undefined;
-  const doc=artifact?compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:ctx}):mode==="named"?compileDslDocument(source):fixtureFromSource(source,true).compiled!.doc;
-  if(mode==="named"){
-    expect(doc.diagnostics).toContainEqual(expect.objectContaining({severity:"error",code:"malformed-transformation-target"}));
+  const doc=artifact?compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:ctx}):(mode==="named"||mode==="disabled")?compileDslDocument(source):fixtureFromSource(source,true).compiled!.doc;
+  if(mode==="named"||mode==="disabled"){
+    expect(doc.diagnostics).toContainEqual(expect.objectContaining({severity:"error",code:mode==="named"?"malformed-transformation-target":"retired-activity-transformation-enabled"}));
     expect(isLastGoodDslDocument(doc)).toBe(false);return;
   }
   if(graph){expect(graph.valid).toBe(true);expect(ctx!.valid).toBe(true);}
   expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);if(!isLastGoodDslDocument(doc))throw Error("missing legal exclusion compile");
   const readIndex=doc.statements.findIndex(st=>st.name==="Read"),id=doc.statementMap!.elementIdByStatementIndex.get(readIndex)!;
   const receipt=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(id)?.get("source");
+  expect(doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts?.has(id)??false).toBe(false);
   if(!receipt||!("kind" in receipt)||receipt.kind!=="drawable")throw Error("missing actual source target");
   const owner=receipt.elementId,recipes=doc.runtimeTransformationRecipes!.filter(recipe=>recipe.targets.some(t=>t.ownerId===owner));
   expect(recipes.length).toBeGreaterThan(0);
@@ -13331,7 +13419,7 @@ it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotatio
   const providerRecipes=recipes.filter(recipe=>recipe.runtimeInstancePath!==undefined),callerRecipes=recipes.filter(recipe=>recipe.runtimeInstancePath===undefined);
   const literalAuthored=recipes.every(recipe=>{
     const statement=(recipe.runtimeInstancePath===undefined?doc.statements:body)[recipe.sourceStatementIndex];
-    return statement?.kind==="transformation"&&statement.construction==="move"&&statement.stageName===null&&statement.targets.length===1&&
+    return statement?.kind==="transformation"&&statement.construction==="move"&&statement.stageName===null&&statement.targets.length===1&&statement.attrs.length===2&&
       /^\([+-]?\d+,[+-]?\d+\)$/.test(statement.attrs.find(attr=>attr.key==="from")?.value??"")&&
       /^\([+-]?\d+,[+-]?\d+\)$/.test(statement.attrs.find(attr=>attr.key==="to")?.value??"");
   });
@@ -13339,7 +13427,8 @@ it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotatio
   const directSegment=bodyStatement?.kind==="element"&&bodyStatement.type==="line"&&bodyStatement.construction==="segment";
   // This is an explicit test-only product admission witness, not a compiled
   // receipt. All facts come from the actual canonical compiler.
-  expect(directSegment&&literalAuthored&&ordinary&&providerRecipes.length<=1&&callerRecipes.length<=1).toBe(false);
+  const literalSegment=directSegment&&bodyStatement.attrs.every(attr=>/^\([+-]?\d+,[+-]?\d+\)$/.test(attr.value));
+  expect(literalSegment&&literalAuthored&&ordinary&&providerRecipes.length<=1&&callerRecipes.length<=1).toBe(false);
   if(mode==="providerTwo")expect(providerRecipes).toHaveLength(2);
   if(mode==="nonsegment")expect(directSegment).toBe(false);
   if(mode==="providerDynamic"||mode==="rootDynamic")expect(literalAuthored).toBe(false);
