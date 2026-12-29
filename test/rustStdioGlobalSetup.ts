@@ -241,10 +241,19 @@ type CargoBuildError = Error & {
   stderr?: string;
 };
 
-const isStdioTargetSpecification = (specification: TestSpecification) =>
-  stdioTargetTestFiles.has(resolve(specification.moduleId));
+const conditionalStdioTargetTestFiles = new Set([
+  resolve(repositoryRoot, "test/evaluationParity.test.ts"),
+  resolve(repositoryRoot, "test/issue1701ExtractMoveConst.test.ts")
+]);
+const isStdioTargetSpecification = (specification: TestSpecification) => {
+  const file = resolve(specification.moduleId);
+  return stdioTargetTestFiles.has(file) ||
+    (conditionalStdioTargetTestFiles.has(file) && process.env.VITE_RUN_RUST_PARITY === "1");
+};
 
 const conditionalFixtureTargetTestFiles = new Set([
+  resolve(repositoryRoot, "test/evaluationParity.test.ts"),
+  resolve(repositoryRoot, "test/pathDistanceRuntime.test.ts"),
   resolve(repositoryRoot, "test/extractDeclarationRuntime.test.ts"),
   resolve(repositoryRoot, "test/extractIntervalRuntime.test.ts"),
   resolve(repositoryRoot, "test/transformCopyDeclarationRuntime.test.ts"),
