@@ -2862,16 +2862,37 @@ const proveDirectModuleDrawableExportSource=(compiled:ModuleDrawableSourceDocume
           if(!scalar||scalar.type?.kind!=="number"||scalar.ast.span.start<=ref.span.start||scalar.ast.span.end>=ref.span.end||
             scalar.geometryProperties.length||scalar.geometryBuiltinArguments.length||scalar.optionalMembers?.length||
             scalar.loopMemberReferences?.length||scalar.staticNames?.length||!spend(scalar.references.length))return null;
+          const byReferenceSpan=new Map<number,ModuleScalarReference>();
           for(const r of scalar.references){
             const t=r.target;
             if(r.resolution!=="resolved"||t?.kind!=="parameter"||r.nameSpan.start<scalar.ast.span.start||r.nameSpan.end>scalar.ast.span.end||
               !spend(r.name.length)||logical.logicalText.slice(r.nameSpan.start,r.nameSpan.end)!==r.name||
               t.definitionStatementId!==definition.statementId||
               t.definitionIdentity?.documentId!==definition.identity?.documentId||
-              (t.definitionIdentity&&t.definitionIdentity.localIdentity!==definition.statementId))return null;
+              (t.definitionIdentity&&t.definitionIdentity.localIdentity!==definition.statementId)||byReferenceSpan.has(r.nameSpan.start))return null;
             const param=definition.parameters[t.parameterIndex];
             if(!param||param.name!==r.name||param.valueType?.kind!=="number"||param.optional)return null;
+            byReferenceSpan.set(r.nameSpan.start,r);
           }
+          // A numeric call can have no geometryBuiltinArguments and only
+          // ordinary parameter references. Admit the actual arithmetic AST,
+          // not just its dependency list, using the same bounded work charge.
+          const pending=[scalar.ast],seen=new Set<ScalarExpressionAst>();
+          while(pending.length){
+            const node=pending.pop()!;
+            if(!spend(1)||seen.has(node)||node.span.start<scalar.ast.span.start||node.span.end>scalar.ast.span.end||node.span.start>=node.span.end)return null;
+            seen.add(node);
+            if(node.kind==="numberLiteral"){if(!Number.isFinite(node.value))return null;}
+            else if(node.kind==="reference"){
+              const r=byReferenceSpan.get(node.nameSpan.start);
+              if(!r||node.localArgumentDotSpan||r.name!==node.name||!sameSpan(r.nameSpan,node.nameSpan)||!sameSpan(r.span,node.span))return null;
+              byReferenceSpan.delete(node.nameSpan.start);
+            }else if(node.kind==="unary"&&(node.operator==="+"||node.operator==="-"))pending.push(node.operand);
+            else if(node.kind==="binary"&&isNumericArithmeticOperator(node.operator))pending.push(node.left,node.right);
+            else if(node.kind==="group")pending.push(node.expression);
+            else return null;
+          }
+          if(byReferenceSpan.size)return null;
         }
         continue;
       }

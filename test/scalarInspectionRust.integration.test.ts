@@ -13487,7 +13487,7 @@ it.each([false,true].flatMap(imported=>[false,true].map(named=>({imported,named}
   "#2203/#2215 S0-L parameterized direct segment anchors ($imported $named)",async({imported,named})=>{
   const provider=["nui 1","export module M(n:number){",
     ...(named?["  point A=coordinate(x:0,y:0)","  point B=coordinate(x:n,y:4)","  line Rail=segment(start:A,end:B)"]:
-      ["  line Rail=segment(start:(0,0),end:(n,4))"]),"  export {Rail}","}"];
+      ["  line Rail=segment(start:(0,0),end:((n+2)-2, +(2*2)))"]),"  export {Rail}","}"];
   const tail=["instance I=lib::M(n:3)","instance J=lib::M(n:8)","line First=from(source:I.Rail)","line Second=from(source:J.Rail)","move First(from:(0,0),to:(20,30))"];
   const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
     [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M","M"))]).join("\n");
@@ -13572,15 +13572,18 @@ it.each([false,true].flatMap(imported=>["coupled","endpoint"].map(mode=>({import
   expect((imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(doc,{line:row,character})).toBeNull();
 });
 
-it.each([false,true].flatMap(imported=>["polar","derived","immutable","offsetAnchor","renamed","namespace","calcOnly","forward"].map(mode=>({imported,mode}))))(
+it.each([false,true].flatMap(imported=>["polar","derived","immutable","offsetAnchor","renamed","namespace","calcOnly","forward","numericBuiltin","nestedNumericBuiltin"].map(mode=>({imported,mode}))))(
   "#2203/#2215 S1-L actual excluded direct member ($imported $mode)",async({imported,mode})=>{
   const body=mode==="polar"?["  line Rail=polar(start:(0,0),angle:0,length:10)"]:
     mode==="derived"?["  line Base=segment(start:(0,0),end:(5,0))","  line Rail=segment(start:Base#start,end:(10,0))"]:
     mode==="immutable"?["  const A:point=coordinate(x:0,y:0)","  line Rail=segment(start:A,end:(10,0))"]:
     mode==="offsetAnchor"?["  point Base=coordinate(x:0,y:0)","  point A=offset(from:Base,dx:1,dy:2)","  line Rail=segment(start:A,end:(10,0))"]:
-    mode==="renamed"?["  line Orig=segment(start:(0,0),end:(10,0))"]:["  line Rail=segment(start:(0,0),end:(10,0))"];
-  const provider=["nui 1","export module M(){",...body,mode==="renamed"?"  export {Rail:Orig}":"  export {Rail}","}"];
-  const instance=mode==="calcOnly"?"const instance I=lib::M()":"instance I=lib::M()",read="line Read=from(source:I.Rail)";
+    mode==="renamed"?["  line Orig=segment(start:(0,0),end:(10,0))"]:
+    mode==="numericBuiltin"?["  line Rail=segment(start:(0,0),end:(abs(n),4))"]:
+    mode==="nestedNumericBuiltin"?["  line Rail=segment(start:(0,0),end:(1+abs(n),4))"]:["  line Rail=segment(start:(0,0),end:(10,0))"];
+  const builtin=mode==="numericBuiltin"||mode==="nestedNumericBuiltin";
+  const provider=["nui 1",builtin?"export module M(n:number){":"export module M(){",...body,mode==="renamed"?"  export {Rail:Orig}":"  export {Rail}","}"];
+  const instance=mode==="calcOnly"?"const instance I=lib::M()":builtin?"instance I=lib::M(n:3)":"instance I=lib::M()",read="line Read=from(source:I.Rail)";
   const tail=mode==="namespace"?[instance,"namespace N {","  "+read,"}"]:mode==="forward"?[read,instance]:[instance,read];
   const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
     [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M","M"))]).join("\n");
