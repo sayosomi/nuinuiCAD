@@ -1,4 +1,4 @@
-import { directModuleRecordAliasCycles } from "../dsl/moduleRecordAliasDependencies";
+import { moduleRecordAliasCycles } from "../dsl/moduleRecordAliasDependencies";
 import { analyzeSewingAssemblies } from "../dsl/sewingAssembly";
 import { geometrySetPublicMemberDiagnostics } from "../dsl/geometrySetRuntimeSelection";
 import { collectTransformationPrefixDeclarationsForSource } from "../dsl/dslCompiler";
@@ -351,7 +351,7 @@ export const analyzeMultiDocumentModuleSemantics = (
     const analysis = analysesByDocument.get(node.documentId);
     return analysis ? [{analysis,statements:node.artifact.parsed.statements,spans:node.artifact.parsed}] : [];
   });
-  const recordCycles = directModuleRecordAliasCycles(recordOwners);
+  const recordCycles = moduleRecordAliasCycles(recordOwners);
   const locationForRecordEdge = (row: typeof recordCycles[number]["participants"][number]) => {
     const source = row.owner.analysis.source;
     const segments = row.diagnostic.physicalSpan?.segments;
