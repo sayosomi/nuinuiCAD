@@ -19,7 +19,8 @@ import { parseDslReferenceToken } from "./dslReferenceTokens";
 
 const choices = new Map<string, string[]>([
   ["fill", ["afterSewing", "beforeInsert", "beforeAttach"]],
-  ["ease", ["none", "stretchShorter"]],
+  ["sew.ease", ["none", "stretchShorter", "aIntoB", "bIntoA"]],
+  ["insert.ease", ["none", "stretchShorter"]],
   ["facing", ["front", "back"]],
   ["join", ["surfacePoint"]],
   ["side", ["outside", "inside"]],
@@ -153,7 +154,7 @@ export function sewingCompletion(
   )
     return result();
   const literal = text[from - 1] === "@";
-  for (const name of choices.get(key) ?? []) {
+  for (const name of choices.get(key === "ease" ? operation + ".ease" : key) ?? []) {
     if (key !== "side" || operation === "texture" || name !== "inside") add("@" + name, key, "literal", "@" + name);
   }
   if (literal || role === "choice") return result();

@@ -2753,6 +2753,49 @@ The source binding phase retains expressions and geometry operands for
 evaluation. Successful binding alone does not establish geometric closure,
 length compatibility, or export readiness.
 
+### Seam lengths and sewing output
+
+Measure each bank of a `sew` along its oriented finished outline after
+closing exterior darts. Exclude the dart legs. Pair the start and end
+of the two banks and the explicitly matched marks in traversal order.
+Only these pairs divide the seam into intervals. Distances must strictly
+increase on both banks. Within each interval, equal fractions of the two
+arc lengths correspond. A section boundary alone adds no match.
+Recompute the distances from the current geometry at export.
+
+The following rules apply to `sew.ease`. Where a rule uses `toleranceMm`,
+the default is 0.2 mm with a numerical allowance of 1e-8 mm.
+
+- `@none` (default) requires the two total lengths and each pair of
+  interval lengths to agree within tolerance. It sets no temporary
+  sewing length.
+- `@stretchShorter` uses the longer bank as the temporary sewing length
+  in every interval, even when the difference is within tolerance.
+- `@aIntoB` eases the excess of a into b, using b as the sewing length.
+  `@bIntoA` eases b into a, using a as the sewing length. Both modes
+  leave the sewing length unconstrained in intervals whose lengths agree
+  within tolerance. If the bank to ease is shorter by more than the
+  tolerance in any interval, export fails
+  with the seam, interval, lengths and direction. An excess elsewhere
+  cannot cancel the deficit. Reflection and `reverse` preserve the choice
+  of bank.
+
+`insert.ease` accepts only `@none` and `@stretchShorter` (default).
+
+The common output has `format: "nuinuiCAD.sewing"`, `version: "0.2"`
+and `simulation.profile: "newton-style3d-2"`. Each seam retains both
+original paths and their traversal directions. `matchMm` contains only
+explicit pairs of cumulative distances from the respective starts in mm.
+`ease` is the selected name without `@`. There is no 0.1 output mode.
+Regenerate older exports from the original `nui 1` source. The importer
+must reject any other version or profile combination.
+
+For every mode the simulation retains both natural lengths and keeps
+the seam and matched points joined. After sewing, release temporary
+length constraints and let the cloth and thread relax before applying
+pressure. Keep the constraints released during inflation. The final
+length need not equal either bank's original length.
+
 ### Internal dart geometry and output
 
 A selected internal path must evaluate to a closed path with four
@@ -2772,7 +2815,7 @@ numerical allowance of 1e-8 mm as exterior darts). Both forms inherit
 the fabric's `bend` unless overridden. The two tips can be at different
 distances from the waist.
 
-Sewing JSON 0.1 emits the piece ID, `toleranceMm`, `bend` and
+Sewing JSON 0.2 emits the piece ID, `toleranceMm`, `bend` and
 `diamond: {start, segments}` in place of `legs` for each internal dart.
 The four segments retain the outline primitive representation, including
 reflected controls, centers and signed sweeps. They count toward the

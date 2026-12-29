@@ -56,16 +56,28 @@ function at(chain: Chain, distance: number): XY {
   throw Error("縫い目の範囲外です。");
 }
 
-function compatible(knots: XY[], ease: string, tolerance: number) {
-  const equal = (a: number, b: number) => ease === "stretchShorter" || Math.abs(a - b) <= tolerance + 1e-8;
+function seamIntervals(matchMm: XY[], a: number, b: number): XY[] {
+  const knots: XY[] = [[0, 0], ...matchMm, [a, b]];
+  return knots.slice(1).map(([x, y], i) => [x - knots[i][0], y - knots[i][1]]);
+}
+
+function compatible(intervals: XY[], a: number, b: number, ease: string, tolerance: number) {
+  if (!intervals.every(([x, y]) => x > 0 && y > 0)) return false;
+  if (ease !== "none") return true;
+  const equal = (x: number, y: number) => Math.abs(x - y) <= tolerance + 1e-8;
+  return equal(a, b) && intervals.every(([x, y]) => equal(x, y));
+}
+
+// Resolve travel independently of which fabric is eased. A short span
+// must not silently flip the seam or borrow excess past a match mark.
+function easeError(intervals: XY[], ease: string, tolerance: number) {
+  if (ease !== "aIntoB" && ease !== "bIntoA") return;
+  const i = intervals.findIndex(([a, b]) => (ease === "aIntoB" ? b - a : a - b) > tolerance + 1e-8);
+  if (i < 0) return;
+  const [a, b] = intervals[i];
   return (
-    equal(...knots.at(-1)!) &&
-    knots.every(([x, y], i) => {
-      if (!i) return true;
-      const dx = x - knots[i - 1][0],
-        dy = y - knots[i - 1][1];
-      return dx > 0 && dy > 0 && equal(dx, dy);
-    })
+    `の第${i + 1}区間（a: ${a.toFixed(4)} mm、b: ${b.toFixed(4)} mm）では` +
+    ` @${ease} でいせる側が短すぎます。合印の位置といせる側を確認してください。`
   );
 }
 
@@ -148,7 +160,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     piece: id(chain.piece.name),
     sections: chain.paths.map((p) => ({ id: p.section.id, reverse: chain.reverse }))
   });
-  const resolved = new Map<Seam, { a: Chain; b: Chain; matchMm: XY[] }>();
+  const resolved = new Map<Seam, { a: Chain; b: Chain; matchMm: XY[]; ease: string }>();
   const directions = new Map<Piece, number>();
   for (const ch of plan.chambers) directions.set(ch.parts.includes(plan.front) ? plan.front : ch.parts[0], 1);
   // An unpressurized cut has its own orientation. The two sides of a
@@ -159,7 +171,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
     const before = remaining.size;
     for (const s of remaining) {
       const tolerance = field(s.source, "toleranceMm", 0.2);
-      const ease = choice(s.source, "ease", ["none", "stretchShorter"], "none");
+      const ease = choice(s.source, "ease", ["none", "stretchShorter", "aIntoB", "bIntoA"], "none");
       const left = s.a[0].piece,
         right = s.b[0].piece;
       const l = directions.get(left),
@@ -187,7 +199,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
           } catch (e) {
             throw issue(String(e));
           }
-          if (!compatible([[0, 0], ...matchMm, [a.length, b.length]], ease, tolerance)) continue;
+          const intervals = seamIntervals(matchMm, a.length, b.length);
+          if (!compatible(intervals, a.length, b.length, ease, tolerance)) continue;
           // At a shared endpoint, adjoining sections can belong to the same
           // seam, or meet the same third piece at a three-way junction.
           const linked = [false, true].some((end) => {
@@ -195,13 +208,15 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
               w = adjacent(b, end);
             return u && w && u.seam !== s && w.seam !== s && (u.seam === w.seam || u.other === w.other);
           });
-          candidates.push({ a, b, matchMm, sign, linked });
+          candidates.push({ a, b, matchMm, sign, linked, intervals });
         }
       if (!candidates.length) throw issue("全長、合印間の長さ、または縫い方向が一致しません。");
       const feasible = candidates.some((c) => c.linked) ? candidates.filter((c) => c.linked) : candidates;
       if (feasible.some((c) => c.sign !== feasible[0].sign)) continue;
       const selected = feasible[0];
-      resolved.set(s, selected);
+      const error = easeError(selected.intervals, ease, tolerance);
+      if (error) throw Error(where(s.source, "ease") + " 縫い目「" + s.name + "」" + error);
+      resolved.set(s, { ...selected, ease });
       if (l) directions.set(right, l * selected.sign);
       else directions.set(left, r! * selected.sign);
       remaining.delete(s);
@@ -221,7 +236,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   }
   const seams = Object.fromEntries(
     plan.seams.map((s) => {
-      const { a, b, matchMm } = resolved.get(s)!;
+      const { a, b, matchMm, ease } = resolved.get(s)!;
       return [
         id(s.name),
         {
@@ -230,7 +245,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
           matchMm,
           toleranceMm: field(s.source, "toleranceMm", 0.2),
           bend: field(s.source, "bend", s.bend === "0" ? 0 : bend(a.piece)),
-          ease: choice(s.source, "ease", ["none", "stretchShorter"], "none")
+          ease
         }
       ] as const;
     })
@@ -286,7 +301,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         }
         const half = (widthMm ?? base.length) / 2;
         // Only center-based interval ends snap to the nearest side-a knot
-        // in the 0.1 importer. Explicit ranges are already final distances.
+        // in the importer. Explicit ranges are already final distances.
         const knots = [0, ...matchMm.map(([x]) => x), host.length];
         const snapped = (x: number) => {
           const near = knots.reduce((a, b) => (Math.abs(b - x) < Math.abs(a - x) ? b : a));

@@ -1,0 +1,56 @@
+nui 1
+
+// 左右一体の前布と後ろ布で作る小さな袋。数値は mm、出来上がり線のみ。
+// 上辺は片側ごとに 55 mm と 50 mm。前布を合印の手前で 4 mm、奥で 1 mm いせる。
+// FrontMark を 33 に変更すると、いせ量は 3 mm と 2 mm になる。
+const FrontLength: number = 55
+const FrontMark: number = 34
+const BackLength: number = 50
+const BackMark: number = 30
+const Bottom: number = 40
+const SideLength: number = 55
+const FrontX: number = 24 + 0.8 * (FrontLength - 25)
+const FrontY: number = 7 + 0.6 * (FrontLength - 25)
+const FrontHeight: number = FrontY + sqrt(SideLength^2 - (FrontX - Bottom)^2)
+const BackHeight: number = 0.6 * BackLength + sqrt(SideLength^2 - (0.8 * BackLength - Bottom)^2)
+
+fabric Cloth(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+
+// 上辺の分割点と合印は独立。いせ量を区切るのは match に指定した合印のみ。
+line Inner = segment(start: (0, 0), end: (-24, -7))
+line Outer = segment(start: Inner#end, end: (-FrontX, -FrontY))
+line FrontSide = segment(start: Outer#end, end: (-Bottom, -FrontHeight))
+line FrontBase = segment(start: FrontSide#end, end: (0, -FrontHeight - 8))
+point F = coordinate(x: -24 - 0.8 * (FrontMark - 25), y: -7 - 0.6 * (FrontMark - 25))
+panel FrontCut(
+  symmetry: [Inner#start, FrontBase#end],
+  outline: [inner: Inner, outer: Outer, side: FrontSide, base: FrontBase],
+  marks: [h: F],
+)
+
+line Top = segment(start: (130, 0), end: (130 - 0.8 * BackLength, -0.6 * BackLength))
+line BackSide = segment(start: Top#end, end: (130 - Bottom, -BackHeight))
+line BackBase = segment(start: BackSide#end, end: (130, -BackHeight - 8))
+point B = coordinate(x: 130 - 0.8 * BackMark, y: -0.6 * BackMark)
+panel BackCut(
+  symmetry: [Top#start, BackBase#end],
+  outline: [top: Top, side: BackSide, base: BackBase],
+  marks: [h: B],
+)
+
+assembly Pouch(fabric: Cloth, front: Front) {
+  piece Front(panel: FrontCut)
+  piece Back(panel: BackCut)
+  bothSides {
+    sew Rim(
+      a: [Front.inner, Front.outer], b: [Back.top],
+      match: [(Front.h, Back.h)], ease: @aIntoB,
+    )
+    sew Side(a: [Front.side], b: [Back.side])
+    sew Base(a: [Front.base], b: [Back.base])
+  }
+  chamber Body(parts: [Front, Back], pressurePa: 150)
+}

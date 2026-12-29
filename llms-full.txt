@@ -3680,7 +3680,12 @@ If several assemblies exist, choose one. With one assembly the save dialog
 opens directly. Give the file a `.sewing.json` extension. If the source or
 an imported file changes during export, run the command again.
 
-Import the saved JSON with the nuinuiCAD Blender importer for format 0.1.
+Use a Blender importer that supports sewing JSON `0.2` with the
+`newton-style3d-2` profile. Both VS Code and the development command
+export this pair for every assembly. For a `0.1` file, open the original
+`.nui` and export again. Existing `nui 1` sources still work. Even an
+existing `@stretchShorter` seam may finish at a different length because
+the fabric now relaxes before inflation.
 The file contains the evaluated paths, fabric parameters, seams, chamber
 pressures and optional images. No reference to local files is required.
 The default mesh pitch is 4 mm. Physical convergence is checked in Blender.
@@ -3750,9 +3755,8 @@ between the two axis points. Section endpoints must meet. Exterior darts consume
 adjacent legs of equal length (default tolerance 0.001 mm). The two sides
 of a seam can have different subdivision points. Only explicit pairs in
 `match: [(Front.notch, Back.notch)]` divide the seam into intervals to
-compare individually. The default tolerance is 0.2 mm. Use
-`ease: @stretchShorter` for intentional easing. To disambiguate direction,
-write `reverse(Back.top)` in a section list.
+compare individually. To specify traversal, write `reverse(Back.top)`
+in a section list. This preserves the choice of which side to ease.
 
 An assembly needs at least one seam declared with `sew`.
 The main chamber includes the front piece. Seams must connect all the
@@ -3774,13 +3778,44 @@ single connected root, including at the chosen mesh pitch. If a curved
 tip disappears, decrease `pitchMm` or `insetMm`. For a centered insert,
 each interval end less than 0.00001 mm from the nearest side-a match or
 seam endpoint snaps to it before checking for overlap. An explicit
-`rangeMm` stays unchanged. The default insert ease is `@stretchShorter`.
+`rangeMm` stays unchanged. The two choices for `insert.ease` are
+`@stretchShorter` (default) and `@none`.
 With `ease: @none`, the interval must match the length after the inset
 to within 0.001 mm. To attach a closed external bag, pick a segment
 endpoint on its first piece and a point strictly inside a main chamber
 piece. Use `join: @surfacePoint` and `side: @outside`.
 The angle and bend length control its direction at the
 attachment. All chambers require a positive `pressurePa`.
+
+### Choosing how to fit two edges
+
+For each `sew`, choose how to fit the two edges after closing any darts.
+The default `toleranceMm` is 0.2 mm.
+
+| `ease` | How the edges meet during sewing |
+| --- | --- |
+| `@none` or omitted | Check both the total lengths and the lengths between each pair of marks. They must agree within tolerance. |
+| `@stretchShorter` | Stretch the shorter side to the longer length in every interval, even within tolerance. |
+| `@aIntoB` | Ease the extra length of a evenly into b. |
+| `@bIntoA` | Ease the extra length of b evenly into a. |
+
+In the [easing example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-ease.nui), `sew Rim`
+pairs a 55 mm front edge (a) with a 50 mm back edge (b) on each side.
+The marks are 34 mm and 30 mm from the start. With `ease: @aIntoB`,
+the front contributes 4 mm of extra fabric before the mark and 1 mm
+after it. Change `FrontMark` to 33 and export again to distribute
+3 mm before and 2 mm after. The split at 25 mm is just a section
+boundary. The output `matchMm` records only the matched marks.
+
+With `@aIntoB` or `@bIntoA`, an interval needs no easing if the two
+lengths agree within tolerance. If the side you are easing is too short
+in even one interval, check the reported lengths, the position of each
+mark and the chosen side. Swapping a and b requires
+switching `@aIntoB` and `@bIntoA` to keep easing the same fabric.
+
+Blender keeps the original pattern lengths. It releases any temporary
+length constraint before inflation, keeping the edges and notches joined.
+Fabric and thread can settle to a different length as pressure increases.
 
 ### Diamond darts
 
@@ -3828,7 +3863,7 @@ the lower pair. To override fabric stiffness at the fold, set `bend`.
 If the subdivision limit is exceeded, increase `pitchMm`.
 
 Diamond darts require a main-chamber piece and a Blender importer that
-supports `diamond` in sewing JSON 0.1. The importer removes the opening
+supports `diamond` in sewing JSON 0.2. The importer removes the opening
 and stitches the waist points together. It omits the folded fabric bulk.
 
 ### Shaping a single-layer insert
