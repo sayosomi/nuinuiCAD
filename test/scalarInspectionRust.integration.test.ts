@@ -11242,6 +11242,14 @@ describe("#2214 S0 graph source-use proof only", () => {
       expect(doc.sourceElementsByStatementIndex.get(consumer.statementIndex)).toMatchObject(anchor);
       expect(doc.document.elements.find(element=>element.id===consumer.id)).toMatchObject(anchor);
       const key=endpoint+"Point";
+      const edges=doc.typedDependencyGraph?.directByEndpointId.get("element:"+consumer.id);
+      expect(edges).toEqual(expect.arrayContaining([expect.objectContaining({
+        kind:"geometry",requiredness:"required",from:expect.objectContaining({kind:"element",id:consumer.id,statementIndex:consumer.statementIndex}),
+        to:expect.objectContaining({kind:"geometry-stage",id:transformationStageKey(owner.id,undefined,["final"]),ownerId:owner.id,statementIndex:owner.statementIndex,stagePath:["final"]})
+      })]));
+      const expectedEdge=edges?.find(edge=>edge.kind==="geometry"&&edge.to.kind==="geometry-stage"&&edge.to.ownerId===owner.id&&edge.to.id===transformationStageKey(owner.id,undefined,["final"]));
+      expect(expectedEdge?.activation).toBeUndefined();
+      expect(expectedEdge?.to).not.toHaveProperty("occurrenceIndex");
       const lowered=doc.geometryInputTargetsByElementId?.get(consumer.id)?.get(key);
       const runtime=doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(consumer.id)?.get(key);
       const wire=input.geometryInputTargets?.find(row=>row.elementId===consumer.id)?.parameters.find(row=>row.parameterKey===key)?.target;
@@ -11268,10 +11276,17 @@ describe("#2214 S0 graph source-use proof only", () => {
       for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(input)]){
         expect(payload.errors).toEqual([]);
         const result=evaluationPayloadToResult(payload);
-        for(const [consumer,owner,,endpoint,x,y] of cases){
+        for(const [consumer,owner,token,endpoint,x,y] of cases){
           expect(result.computedGeometry.get(owner.id)).toMatchObject({kind:"point",elementId:owner.id,x,y});
           expect(result.computedGeometry.get(consumer.id)).toMatchObject({kind:"line",elementId:consumer.id,[endpoint]:{elementId:owner.id,x,y}});
-          expect(result.preMutationGeometry?.get(consumer.id)).toMatchObject({kind:"line",elementId:consumer.id,[endpoint]:{elementId:owner.id,x,y}});
+          expect(result.preMutationGeometry?.get(consumer.id)).toMatchObject({kind:"line",elementId:consumer.id,[endpoint+"PointId"]:owner.id,[endpoint]:{elementId:owner.id,x,y}});
+          // Test-only reader witness from the independently proven source/consumer IDs.
+          // The public graph operand query is not implemented in this slice.
+          const char=lines[consumer.row]!.indexOf(endpoint+":")+endpoint.length+1,from=lines.slice(0,consumer.row).join("\n").length+1+char;
+          const target={elementId:consumer.id,pointId:owner.id,endpoint,statementIndex:consumer.statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from};
+          expect(segmentPointOperandEvaluationResultRows(result,target)).toEqual([{field:"coordinates",value:[x,y]},{field:"x",value:x},{field:"y",value:y}]);
+          const otherId=owner.id===P.id?Twin.id:P.id;
+          expect(segmentPointOperandEvaluationResultRows(result,{...target,pointId:otherId})).toBeNull();
         }
       }
     }finally{await rust.dispose();}
