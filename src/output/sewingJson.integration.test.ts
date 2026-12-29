@@ -1053,3 +1053,20 @@ it("separates short and stationary handles, including a cubic departure", async 
     await expect(plan(shortHandles(pointed(6.0005, 6.0005), length))).rejects.toThrow(/Fold.*自己交差/);
   }
 });
+
+it.each([0, 96, -32])("keeps an arc and stationary cubic valid after a vertical shift of %s mm", async dy => {
+  // cos(180°) is exact, but sin(180°) leaves a residual in the arc's
+  // initial y. Translating the shared tip can change how that rounds.
+  function at(handle: number, length: number) {
+    const source = shortHandles(pointed(5, handle), length)
+      .replace(/^curve A .*$/m, "arc A = arc(center:(34.75,32),radius:63.75,start:180,end:205.05761541830302)")
+      .replace("diamond:", handle === 2.116 ? "diamond:" : "toleranceMm:2,diamond:");
+    return source.replace(/(y: |, ?)(-?\d+)\)/g, (_, prefix, y) => prefix + (Number(y) + dy) + ")");
+  }
+  // A stays to the right of the tip, D to its left for handles <= 6.
+  for (const [handle, length] of [[2.116, 0], [5, 0], [5, 0.000001], [6, 0.001]]) {
+    expect(Object.keys((await plan(at(handle, length))).darts)).toHaveLength(2);
+  }
+  await expect(plan(at(6.0005, 0))).rejects.toThrow(/Fold.*自己交差/);
+  await expect(plan(at(7.906, 9))).rejects.toThrow(/Fold.*自己交差/);
+});

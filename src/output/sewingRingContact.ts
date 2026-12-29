@@ -87,11 +87,15 @@ function meets(e: Edge, f: Edge, sampled = true): boolean {
 // parallel to one on the other if all cross products have the same weak
 // sign, with at least one strict. Zero handles are allowed in either set.
 const difference = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
-function ordered(a: XY[], b: XY[]) {
+function ordered(a: XY[], b: XY[], roundoff: number) {
   let direction = 0;
   for (const p of a)
     for (const q of b) {
-      const sign = Math.sign(p[0] * q[1] - p[1] * q[0]);
+      const cross = p[0] * q[1] - p[1] * q[0];
+      // The vectors are differences of rounded coordinates. In particular
+      // a nominally zero handle can retain the residual of sin(π).
+      if (Math.abs(cross) <= roundoff * (Math.hypot(...p) + Math.hypot(...q))) continue;
+      const sign = Math.sign(cross);
       if (direction && sign && direction !== sign) return false;
       direction ||= sign;
     }
@@ -117,14 +121,16 @@ function separatedControls(left: Edge, right: Edge) {
   }
   const a = rays(left.span, left.span.start, true);
   const b = rays(right.span, right.span.end, false);
-  if (ordered(a, b)) return true;
+  const scale = Math.max(Math.hypot(...tip), ...a.map((v) => Math.hypot(...v)), ...b.map((v) => Math.hypot(...v)));
+  const roundoff = 16 * Number.EPSILON * scale;
+  if (ordered(a, b, roundoff)) return true;
   if (a.length !== 3 || b.length !== 3) return false;
   // At any interior t the difference A(t)-B(t) combines corresponding
   // control differences. At a crossing it would have to equal an increment
   // along one cubic, hence be parallel to a combination of its polygon edges.
   const delta = a.map((p, i) => difference(p, b[i]));
   const increments = (v: XY[]) => [v[0], difference(v[1], v[0]), difference(v[2], v[1])];
-  return ordered(delta, increments(a)) || ordered(delta, increments(b));
+  return ordered(delta, increments(a), roundoff) || ordered(delta, increments(b), roundoff);
 }
 
 // At a common tangent, even valid legs become arbitrarily close to one
