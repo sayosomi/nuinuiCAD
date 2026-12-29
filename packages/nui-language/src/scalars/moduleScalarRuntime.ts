@@ -11124,7 +11124,9 @@ export const compileModuleScalarRuntime = ({
       const binder=recordIterationBinderValueIdFor(iteration.id);
       const graph=scalarProgram.collectionValues??[];
       if (graph.some(value=>value.kind==="alias"&&value.targetValueId===binder||value.kind==="recordField"&&value.sourceValueId===binder)) {
-        const selectedProjection=!optional?projectSelectedRecordIterationSource(graph,recordIterationDeclarations,iterationSourceValueId,nominalId):null;
+        const selectedProjection=!optional?projectSelectedRecordIterationSource(graph,recordIterationDeclarations,iterationSourceValueId,nominalId,
+          sourceReceipt.kind==="declaration"&&!entry.sourceBlockChild?"selected-or-static-alias":"selected",
+          (targetId,authored)=>collectionValueIdFor(targetId,contextsByKey.get(pathKey(authored.path))??null)):null;
         if(selectedProjection){scalarProgram.collectionValues=selectedProjection;canonicalFrameInstalled=true;}
         const selectedSource=canonicalFrameInstalled?null:recordCollectionSourceFor(sourceValueId,context);
         const sourceAnalysis=selectedSource?.context?sourceNamespaceForContext(selectedSource.context)?.recordSemanticAnalysis:sourceNamespace?.recordSemanticAnalysis;
