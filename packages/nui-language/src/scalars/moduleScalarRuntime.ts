@@ -409,7 +409,14 @@ const remapTypedExpressionBindingIds = (
     case "valueMatch": return {
       ...expression,
       scrutinee: remap(expression.scrutinee),
-      arms: expression.arms.map((arm) => ({ ...arm, expression: remap(arm.expression) }))
+      arms: expression.arms.map(arm => ({
+        ...arm,
+        // The typechecker owns the lexical match binder. It is local only
+        // to this arm, not a foreign/document/receiver binding to remap.
+        expression: arm.binderId
+          ? remapTypedExpressionBindingIds(arm.expression, new Map([...bindingIdByLocalId, [arm.binderId, arm.binderId]]))
+          : remap(arm.expression)
+      }))
     };
     case "collectionIndex": return { ...expression, index: remap(expression.index), ...(expression.collectionSelection ? { collectionSelection: mapCollectionSelection(expression.collectionSelection, remap) } : {}) };
     case "call": return {

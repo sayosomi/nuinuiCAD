@@ -166,6 +166,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3181NestedRecordScalarBindings.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3210ComputedRecordOwner.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3212ComputedRecordSelection.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3215ComputedRecordMatchBinder.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3191SelectedRecordConstructor.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3190SavedRecordGeometryField.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3209RecordCoalesceGeometry.integration.test.ts"),
