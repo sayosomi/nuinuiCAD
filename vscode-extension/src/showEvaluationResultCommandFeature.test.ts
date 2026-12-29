@@ -294,6 +294,17 @@ const graphMaterializedLineSetup = async () => {
   h.fixture.editor.selection.active = { line: 3, character: "line Edge".length };
   return h;
 };
+const graphMemberSetup = async () => {
+  const lines=['nui 1', 'import "./parts.nui" as lib', "line Seed = segment(start: (0,0), end: (10,0))",
+    "transformCopy C(startPoint: (0,0), parts: [Edge: Seed])", "point Ratio = coordinate(x: 25, y: 10)",
+    "point Other = coordinate(x: -9, y: 12)", "const instance Unused = lib::Mark()"];
+  const h=await graphSetup(lines.join("\n"));
+  h.fixture.editor.selection.active={line:3,character:lines[3]!.indexOf("Edge:")};
+  return h;
+};
+const graphMemberRows = [{ label:"10 mm", description:"= Path length" },{ label:"(0, 0)",description:"= Start point" },
+  { label:"(10, 0)",description:"= End point" },{ label:"false",description:"= Closed" },
+  { label:"0",description:"= Start angle" },{ label:"180",description:"= End angle" }];
 const graphLineRows = [{ label: "10 mm", description: "= Line length" }, { label: "(0, 0)", description: "= Start point" },
   { label: "(10, 0)", description: "= End point" }, { label: "0", description: "= Start angle" }, { label: "180", description: "= End angle" }];
 
@@ -304,7 +315,8 @@ describe.each([
   { feature: "#2202 S1 materialized point", setupGraph: graphMaterializedPointSetup,
     rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
   { feature: "#2202 S2 nonpoint", setupGraph: graphLineSetup, rows: graphLineRows },
-  { feature: "#2202 S3a explicit materialized line", setupGraph: graphMaterializedLineSetup, rows: graphLineRows }
+  { feature: "#2202 S3a explicit materialized line", setupGraph: graphMaterializedLineSetup, rows: graphLineRows },
+  { feature: "#2202 S3b authored member", setupGraph: graphMemberSetup, rows: graphMemberRows }
 ])("$feature graph-backed picker", ({ setupGraph, rows }) => {
   it("verifies before dispatch, publication and accept, then copies only once", async () => {
     const { run, pickers, request, verifySaved } = await setupGraph();
@@ -462,13 +474,14 @@ it("#2202 S0 uses the active caret and skips unrelated calculation-only demands"
 });
 
 it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph: graphMaterializedPointSetup },
-  { stage: "S2", setupGraph: graphLineSetup }, { stage: "S3a", setupGraph: graphMaterializedLineSetup }])(
+  { stage: "S2", setupGraph: graphLineSetup }, { stage: "S3a", setupGraph: graphMaterializedLineSetup },
+  { stage: "S3b", setupGraph: graphMemberSetup }])(
   "#2202 $stage accepts hidden valid drawables and refuses missing, foreign, disabled, inactive and wrong-kind publications", async ({ stage, setupGraph }) => {
   const { run, request, pickers, authority } = await setupGraph();
   const compiled = authority()!.graphAuthority!.compiled;
-  const id = compiled.document!.elements.find(element => element.name === ((stage === "S2" || stage === "S3a") ? "Edge" : "Ratio"))!.id;
+  const id = compiled.document!.elements.find(element => element.name === ((stage === "S2" || stage === "S3a" || stage === "S3b") ? "Edge" : "Ratio"))!.id;
   const other = compiled.document!.elements.find(element => element.name === "Other")!.id;
-  const edge = compiled.document!.elements.find(element => element.name === ((stage === "S2" || stage === "S3a") ? "Ratio" : "Edge"))!.id;
+  const edge = compiled.document!.elements.find(element => element.name === ((stage === "S2" || stage === "S3a" || stage === "S3b") ? "Ratio" : "Edge"))!.id;
   expect(new Set([id, other, edge]).size).toBe(3);
   const evaluate = request.getMockImplementation()!;
   request.mockImplementationOnce(async input => {
@@ -476,7 +489,7 @@ it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph
     return { ...payload, effectiveVisibleElementIds: payload.effectiveVisibleElementIds.filter(value => value !== id) };
   });
   await run();
-  expect(pickers[0]!.items.map(row => row.label)).toEqual((stage === "S2" || stage === "S3a") ? graphLineRows.map(row => row.label) : ["(25, 10)", "25", "10"]);
+  expect(pickers[0]!.items.map(row => row.label)).toEqual(stage === "S3b" ? graphMemberRows.map(row=>row.label) : (stage === "S2" || stage === "S3a" || stage === "S3b") ? graphLineRows.map(row => row.label) : ["(25, 10)", "25", "10"]);
   pickers[0]!.esc();
   const faults: Array<(payload: EvaluationPayload) => EvaluationPayload> = [
     p => ({ ...p, computedGeometry: p.computedGeometry.filter(row => row.elementId !== id) }),
@@ -486,7 +499,7 @@ it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph
     p => ({ ...p, effectiveEnabledElementIds: p.effectiveEnabledElementIds.filter(value => value !== id) }),
     p => ({ ...p, conditionInactiveElementIds: [...(p.conditionInactiveElementIds ?? []), id] }),
     p => ({ ...p, errors: [...p.errors, { elementId: id, elementName: "Ratio", missingDependencyId: id, message: "failed" }] }),
-    p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id ? (row.kind === "point" ? { ...row, x: Infinity } : row.kind === "line" ? { ...row, length: Infinity } : row) : row) })
+    p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id ? (row.kind === "point" ? { ...row, x: Infinity } : row.kind === "line" || row.kind === "offsetLine" ? { ...row, length: Infinity } : row) : row) })
   ];
   for (const corrupt of faults) {
     const before = request.mock.calls.length;
@@ -4734,7 +4747,8 @@ it("#2468 D3 explicitly chooses one published caller root for a saved external S
   const rust = createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
   const library = [
     "nui 1","export module Mark(tag: number) {","  for i in range(min: 0, max: 1, step: 1) {",
-    "    const selected: number = i + tag * 10 + 12","    point P = coordinate(x: selected, y: tag)","  }","}"
+    "    const selected: number = i + tag * 10 + 12","    point P = coordinate(x: selected, y: tag)","  }",
+    "  line Seed=segment(start:(0,0),end:(10,0))", "  transformCopy Copies(startPoint:(0,0), parts:[Part: Seed])", "}"
   ].join("\n");
   const dependency = documentIdFromHost("file:///tmp/parts.nui");
   type Candidate = NonNullable<ReturnType<VscodeMultiDocumentHost["publishedScalarInspectionRootsForDependency"]>>[number];
@@ -4827,6 +4841,17 @@ it("#2468 D3 explicitly chooses one published caller root for a saved external S
     expect(ctx.pickers[3]!.items.map(item=>[item.label,item.description])).toEqual([["0","= i"],["1","= i"]]);
     expect(ctx.request).toHaveBeenCalledTimes(3);
     expect(roots[0]!.verifySaved).toHaveBeenCalledTimes(2);
+    ctx.pickers[3]!.esc();
+    // #2202 S3b is an active-root-only command, never a caller-root
+    // chooser for a saved Module member declaration.
+    const memberLine=library.split("\n").findIndex(line=>line.includes("Part: Seed"));
+    expect(candidates[0]!.artifact.parsed.statements.some(statement=>statement.kind==="element"&&statement.extractPart&&statement.name==="Part")).toBe(true);
+    const before=ctx.request.mock.calls.length;
+    ctx.fixture.editor.selection.active={line:memberLine,character:library.split("\n")[memberLine]!.indexOf("Part:")};
+    await ctx.run();
+    expect(ctx.pickers[4]!.items.map(item=>item.label)).toEqual(["Close"]);
+    expect(ctx.request).toHaveBeenCalledTimes(before);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
   } finally { rust.dispose(); }
 });
 
