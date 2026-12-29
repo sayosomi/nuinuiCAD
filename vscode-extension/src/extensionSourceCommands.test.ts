@@ -6108,9 +6108,11 @@ it("#2167 wires the actual saved graph to the native picker and real Rust; rejec
 it.each([
   { stage: "S0", ordered: false, materialized: false }, { stage: "S0", ordered: true, materialized: false },
   { stage: "S1", ordered: false, materialized: true }, { stage: "S1", ordered: true, materialized: true },
-  { stage: "S2", ordered: false, materialized: false }, { stage: "S2", ordered: true, materialized: false }
+  { stage: "S2", ordered: false, materialized: false }, { stage: "S2", ordered: true, materialized: false },
+  { stage: "S3a", ordered: false, materialized: true }, { stage: "S3a", ordered: true, materialized: true }
 ])("#2202 $stage registered graph drawable declaration (instance/carry=$ordered)", async ({ stage, ordered, materialized }) => {
-  const nonpoint = stage === "S2";
+  const nonpoint = stage === "S2" || stage === "S3a";
+  const fromNonpoint = stage === "S3a";
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2202-native-")));
   const path = join(folder, "root.nui");
   const dependency = join(folder, "library.nui");
@@ -6118,7 +6120,10 @@ it.each([
   const source = ['nui 1', 'import "./library.nui" as lib',
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
       "  next count = count + 1", "}"] : []),
-    ...(nonpoint ? ["line Ratio = segment(start: (0,0), end: (10,0))", "namespace Details {",
+    ...(fromNonpoint ? ["const RootSource: line = segment(start: (0,0), end: (10,0))", "line Ratio = from(source: RootSource)",
+      "line OtherSource = segment(start: (0,0), end: (0,6))", "namespace Details {", "  path Ratio = from(source: OtherSource)", "}",
+      "point FailedSource = coordinate(x: 3, y: 1/0)", "line BadSource = segment(start: FailedSource, end: (5,5))",
+      "line Failed = from(source: BadSource)"] : nonpoint ? ["line Ratio = segment(start: (0,0), end: (10,0))", "namespace Details {",
       "  line Ratio = segment(start: (0,0), end: (0,6))", "}",
       'text Caption = label(text: "probe", anchor: (2,3), size: 6, angleDeg: -30)',
       'image Picture = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)',
@@ -6182,12 +6187,12 @@ it.each([
     const cases = nonpoint ? [
       { offset: source.indexOf("line Ratio") + 5, labels: ["10 mm", "(0, 0)", "(10, 0)", "0", "180"],
         values: ["10", "(0, 0)", "(10, 0)", "0", "180"], descriptions: lineDescriptions },
-      { offset: source.lastIndexOf("line Ratio") + 5, labels: ["6 mm", "(0, 0)", "(0, 6)", "90", "270"],
+      { offset: source.lastIndexOf(fromNonpoint ? "path Ratio" : "line Ratio") + 5, labels: ["6 mm", "(0, 0)", "(0, 6)", "90", "270"],
         values: ["6", "(0, 0)", "(0, 6)", "90", "270"], descriptions: lineDescriptions },
-      { offset: source.indexOf("text Caption") + 5, labels: ['"probe"', "(2, 3)", "6", "-30"],
+      ...(!fromNonpoint ? [{ offset: source.indexOf("text Caption") + 5, labels: ['"probe"', "(2, 3)", "6", "-30"],
         values: ["probe", "(2, 3)", "6", "-30"], descriptions: ["= Text", "= Anchor", "= Font size", "= Angle"] },
-      { offset: source.indexOf("image Picture") + 6, labels: ["(2, 3)", "50.8", "25.4", "-30"],
-        values: ["(2, 3)", "50.8", "25.4", "-30"], descriptions: ["= Origin", "= Width", "= Height", "= Angle"] }
+        { offset: source.indexOf("image Picture") + 6, labels: ["(2, 3)", "50.8", "25.4", "-30"],
+          values: ["(2, 3)", "50.8", "25.4", "-30"], descriptions: ["= Origin", "= Width", "= Height", "= Angle"] }] : [])
     ] : [
       { offset: source.indexOf("point Ratio") + 6, labels: ["(25, 10)", "25", "10"], values: ["(25, 10)", "25", "10"], descriptions: pointDescriptions },
       { offset: source.lastIndexOf("point Ratio") + 6, labels: ["(-9, 12)", "-9", "12"], values: ["(-9, 12)", "-9", "12"], descriptions: pointDescriptions }
@@ -6230,7 +6235,8 @@ it.each([
     await stale.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     await writeFile(dependency, library);
-    expect((await show(nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
+    expect((await show(fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
+      nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
       materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
     expect(requests).toHaveBeenCalledTimes(count + 3);
     const failed = await show(nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
