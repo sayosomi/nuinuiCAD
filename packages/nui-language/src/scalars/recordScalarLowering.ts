@@ -177,6 +177,19 @@ export type RecordScalarLoweringPlan = {
   unresolvedValueStatementIds: readonly RecordValueIdentity[];
 };
 
+/** Exact field backing already proved by the Record scalar planner, including
+ * its identity-proven external aliases. No receiver spelling or consumer scope
+ * participates in this lookup. */
+export type RecordScalarFieldBindings = Pick<RecordScalarLoweringPlan,
+  "fieldBindingIdsByValueStatementId" | "fieldBindingIdsByAccessPathByValueStatementId">;
+
+export const recordScalarFieldBindingIdFor = (
+  bindings: RecordScalarFieldBindings | undefined,
+  valueStatementId: RecordValueIdentity,
+  fieldPath: readonly RecordFieldIdentity[]
+): BindingId | undefined => bindings?.fieldBindingIdsByAccessPathByValueStatementId.get(valueStatementId)?.get(recordFieldPathKey(fieldPath))
+  ?? (fieldPath.length === 1 ? bindings?.fieldBindingIdsByValueStatementId.get(valueStatementId)?.get(fieldPath[0]!.fieldIndex) : undefined);
+
 /** Compiler-owned scalar backing for a whole-record alias resolved outside the
  * source-only record namespace. The caller proves the nominal type and
  * supplies existing field bindings; this planner never creates storage for it. */
@@ -363,7 +376,7 @@ export const recordFieldContentsCollectionIdentityFor = (valueId: string): { rec
   } catch { return null; }
 };
 
-const recordFieldPathKey = (path: readonly RecordFieldIdentity[]) => JSON.stringify(
+export const recordFieldPathKey = (path: readonly RecordFieldIdentity[]) => JSON.stringify(
   path.map((field) => [field.recordStatementId, field.fieldIndex])
 );
 
@@ -1079,8 +1092,7 @@ export const recordScalarSourceBindingResolverFor = ({
       statementId: value.statementId
     };
   }
-  const bindingId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(value.statementId)?.get(recordFieldPathKey(member.fieldPath))
-    ?? (member.fieldPath.length === 1 ? plan.fieldBindingIdsByValueStatementId.get(value.statementId)?.get(member.field.fieldIndex) : undefined);
+  const bindingId = recordScalarFieldBindingIdFor(plan, value.statementId, member.fieldPath);
   return bindingId
     ? { kind: "resolved", bindingId, declarationKind: "recordValue" }
     : {
@@ -1229,8 +1241,7 @@ export const resolveRecordScalarProperties = ({
       return;
     }
 
-    const bindingId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(value.statementId)?.get(recordFieldPathKey(member.fieldPath))
-      ?? (member.fieldPath.length === 1 ? plan.fieldBindingIdsByValueStatementId.get(value.statementId)?.get(member.field.fieldIndex) : undefined);
+    const bindingId = recordScalarFieldBindingIdFor(plan, value.statementId, member.fieldPath);
     if (!bindingId) {
       claimInvalid(node, {
         code: "record-field-unavailable",

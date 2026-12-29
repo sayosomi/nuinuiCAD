@@ -67,7 +67,8 @@ import {
   type ForeignRecordDefaultSlot,
   type DeferredRecordFieldProjection,
   type ExternalRecordScalarAlias,
-  type RecordScalarControlFlowProjection
+  type RecordScalarControlFlowProjection,
+  type RecordScalarFieldBindings
 } from "./recordScalarLowering";
 
 export type { DiagnosticSpanContext };
@@ -80,6 +81,8 @@ export type TypedDeclarationAnalysis = {
   scalarSourceName?: ReturnType<typeof createScalarSourceNameLookup>;
   foreignRecordDefaultSlots?: readonly ForeignRecordDefaultSlot[];
   deferredRecordFieldProjections?: readonly DeferredRecordFieldProjection[];
+  /** Already-proven field backing, scoped to this document compilation. */
+  recordScalarFieldBindings?: RecordScalarFieldBindings;
   /** Typechecked definition-site expressions; never ordinary program slots. */
   recordDefaults?: ReadonlyMap<BindingId, {
     initializer: TypedScalarExpression;
@@ -1645,6 +1648,10 @@ export const analyzeTypedDeclarations = ({
       ...(scalarSourceName ? { scalarSourceName } : {}),
       ...(foreignRecordDefaultSlots.length ? { foreignRecordDefaultSlots } : {}),
       ...(deferredRecordFieldProjections.length ? { deferredRecordFieldProjections } : {}),
+      ...(recordPlan ? { recordScalarFieldBindings: {
+        fieldBindingIdsByValueStatementId: recordPlan.fieldBindingIdsByValueStatementId,
+        fieldBindingIdsByAccessPathByValueStatementId: recordPlan.fieldBindingIdsByAccessPathByValueStatementId
+      } } : {}),
       ...(recordDefaults.size ? { recordDefaults } : {})
     },
     diagnostics
