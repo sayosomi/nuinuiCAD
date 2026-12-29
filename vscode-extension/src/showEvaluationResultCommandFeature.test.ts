@@ -2061,6 +2061,47 @@ it.each([false, true])("#2156 shows only the selected authored field result and 
   expect(mocks.clipboard).toHaveBeenCalledTimes(attempts);
 });
 
+it.each([false,true])("#2169 N registered nested numeric constructor field label and child tokens (carry=%s)", async carry => {
+  const declaration="const Target: Pair = Pair(size: Size(value: 40 + 2), other: Size(value: 40 + 2))";
+  const lines=["nui 1","record Size(value: number)","record Pair(size: Size, other: Size)",
+    ...(carry?["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {","  next total = total + 1","}"]:[]),declaration];
+  const {fixture,run,pickers,request}=setup(lines.join("\r\n"),"en",true);
+  const line=lines.length-1;
+  let attempts=0;
+  for(const [token,expected,expression] of [["value","42","40 + 2"],["+","42","40 + 2"],["40","40","40"],["2","2","2"]] as const){
+    fixture.editor.selection.active={line,character:declaration.indexOf(token,declaration.indexOf("Size("))};
+    await run();
+    expect(request).toHaveBeenCalledTimes(++attempts);
+    const picker=pickers.at(-1)!;
+    expect(picker.items.map(item=>[item.label,item.description])).toEqual([[expected,"= "+expression]]);
+    picker.select(0);picker.accept();expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+  }
+  const first=request.mock.calls[0]?.[0].inspectionSelector;
+  fixture.editor.selection.active={line,character:declaration.lastIndexOf("value")};
+  await run();expect(request).toHaveBeenCalledTimes(++attempts);
+  expect(request.mock.lastCall?.[0].inspectionSelector).not.toEqual(first);
+  expect(pickers.at(-1)?.items.map(item=>[item.label,item.description])).toEqual([["42","= 40 + 2"]]);
+  pickers.at(-1)!.esc();
+  for(const token of ["size","Size(","other","Pair("]){
+    fixture.editor.selection.active={line,character:declaration.indexOf(token)};
+    await run();expect(request).toHaveBeenCalledTimes(attempts);
+    expect(pickers.at(-1)?.items[0]?.label).toBe("Close");
+  }
+  fixture.editor.selection.active={line,character:declaration.indexOf("value")};
+  await run();expect(request).toHaveBeenCalledTimes(attempts+1);
+  const stale=pickers.at(-1)!;stale.select(0);fixture.doc.version++;stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+});
+
+it("#2169 N registered failed nested initializer never copies a value",async()=>{
+  const line="const Target: Pair = Pair(size: Size(value: 1 / 0))";
+  const {fixture,run,pickers,request}=setup(["nui 1","record Size(value: number)","record Pair(size: Size)",line].join("\n"),"en",true);
+  fixture.editor.selection.active={line:3,character:line.indexOf("value:")};
+  await run();expect(request).toHaveBeenCalledTimes(1);
+  expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+  pickers.at(-1)!.esc();expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
 it.each([false, true])("#2156 B1 refuses unsupported field initializers before runtime (ordered=%s)", async ordered => {
   const direct = "const sample: R = R(amount: nums[0])";
   const nested = "const enclosed: R = R(amount: 1 + nums[0])";
