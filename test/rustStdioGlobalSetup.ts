@@ -174,6 +174,8 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3190SavedRecordGeometryField.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3209RecordCoalesceGeometry.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3392RecordGeometryMatch.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3401RequiredRecordNone.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3401OptionalRecordReference.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3213RecordAliasCycle.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3216ModuleRecordAliasCycle.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3216NestedModuleRecordAliasCycle.integration.test.ts"),
