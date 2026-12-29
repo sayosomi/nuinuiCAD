@@ -58,7 +58,8 @@ panel Pocket(
 )
 ```
 
-Pick a path for an outline section, or a point or path endpoint for a mark
+Pick a path for an outline section or an internal path,
+or a point or path endpoint for a mark
 or symmetry axis. When picking a section of a seam, pick the underlying
 line. If both cuts use that line, choose the intended cut, for example
 `Front.top` or `Back.top`. The same applies to matching marks. Picking
@@ -81,7 +82,12 @@ If several assemblies exist, choose one. With one assembly the save dialog
 opens directly. Give the file a `.sewing.json` extension. If the source or
 an imported file changes during export, run the command again.
 
-Import the saved JSON with the nuinuiCAD Blender importer for format 0.1.
+Use a Blender importer that supports sewing JSON `0.2` with the
+`newton-style3d-2` profile. Both VS Code and the development command
+export this pair for every assembly. For a `0.1` file, open the original
+`.nui` and export again. Existing `nui 1` sources still work. Even an
+existing `@stretchShorter` seam may finish at a different length because
+the fabric now relaxes before inflation.
 The file contains the evaluated paths, fabric parameters, seams, chamber
 pressures and optional images. No reference to local files is required.
 The default mesh pitch is 4 mm. Physical convergence is checked in Blender.
@@ -138,7 +144,7 @@ Declaring a separate `piece Back` inside the block makes two backs.
 Outside, `parts: [Front, Back]` includes all three pieces. A seam can name
 the backs individually with `Back.L.center` and `Back.R.center`.
 
-Use `dart` for the two legs of a dart. Use `insert` with the finished root
+Use `dart(left: …, right: …)` for an exterior dart. Use `insert` with the finished root
 and a center mark for a flat insert or a separate bag. List the flat
 piece's unsewn sections in `free [...]`. Give each bag its own `chamber`.
 Use `attach` for an external bag. The compiler infers when to fill the bag
@@ -147,18 +153,17 @@ artwork on one side of a piece.
 
 An outline follows one closed ring of straight lines, circular arcs,
 cubic Béziers or composite paths. For a symmetric half, list the sections
-between the two axis points. Section endpoints must meet. Darts consume
+between the two axis points. Section endpoints must meet. Exterior darts consume
 adjacent legs of equal length (default tolerance 0.001 mm). The two sides
 of a seam can have different subdivision points. Only explicit pairs in
 `match: [(Front.notch, Back.notch)]` divide the seam into intervals to
-compare individually. The default tolerance is 0.2 mm. Use
-`ease: @stretchShorter` for intentional easing. To disambiguate direction,
-write `reverse(Back.top)` in a section list.
+compare individually. To specify traversal, write `reverse(Back.top)`
+in a section list. This preserves the choice of which side to ease.
 
 An assembly needs at least one seam declared with `sew`.
 The main chamber includes the front piece. Seams must connect all the
 pieces in a chamber, directly or through other pieces. A dart closes a
-fold in one piece and cannot connect it to another. You can use darts on
+fold in one piece and cannot connect it to another. You can use exterior darts on
 main chamber pieces and on single-layer inserts.
 
 Each prefilled bag uses two cuts with identical outlines,
@@ -175,13 +180,93 @@ single connected root, including at the chosen mesh pitch. If a curved
 tip disappears, decrease `pitchMm` or `insetMm`. For a centered insert,
 each interval end less than 0.00001 mm from the nearest side-a match or
 seam endpoint snaps to it before checking for overlap. An explicit
-`rangeMm` stays unchanged. The default insert ease is `@stretchShorter`.
+`rangeMm` stays unchanged. The two choices for `insert.ease` are
+`@stretchShorter` (default) and `@none`.
 With `ease: @none`, the interval must match the length after the inset
 to within 0.001 mm. To attach a closed external bag, pick a segment
 endpoint on its first piece and a point strictly inside a main chamber
 piece. Use `join: @surfacePoint` and `side: @outside`.
 The angle and bend length control its direction at the
 attachment. All chambers require a positive `pressurePa`.
+
+### Choosing how to fit two edges
+
+For each `sew`, choose how to fit the two edges after closing any darts.
+The default `toleranceMm` is 0.2 mm.
+
+| `ease` | How the edges meet during sewing |
+| --- | --- |
+| `@none` or omitted | Check both the total lengths and the lengths between each pair of marks. They must agree within tolerance. |
+| `@stretchShorter` | Stretch the shorter side to the longer length in every interval, even within tolerance. |
+| `@aIntoB` | Ease the extra length of a evenly into b. |
+| `@bIntoA` | Ease the extra length of b evenly into a. |
+
+In the [easing example](../../../examples/sewing-ease.nui), `sew Rim`
+pairs a 55 mm front edge (a) with a 50 mm back edge (b) on each side.
+The marks are 34 mm and 30 mm from the start. With `ease: @aIntoB`,
+the front contributes 4 mm of extra fabric before the mark and 1 mm
+after it. Change `FrontMark` to 33 and export again to distribute
+3 mm before and 2 mm after. The split at 25 mm is just a section
+boundary. The output `matchMm` records only the matched marks.
+
+With `@aIntoB` or `@bIntoA`, an interval needs no easing if the two
+lengths agree within tolerance. If the side you are easing is too short
+in even one interval, check the reported lengths, the position of each
+mark and the chosen side. Swapping a and b requires
+switching `@aIntoB` and `@bIntoA` to keep easing the same fabric.
+
+Blender keeps the original pattern lengths. It releases any temporary
+length constraint before inflation, keeping the edges and notches joined.
+Fabric and thread can settle to a different length as pressure increases.
+
+### Diamond darts
+
+To take in the waist without splitting the panel, draw one closed path
+inside the finished outline. Start at a tip, pass through one waist point,
+the opposite tip and the other waist point, then return to the start.
+Either direction works. The [complete example](../../../examples/sewing-diamond.nui)
+cuts the front and back from the same panel and sews only the front.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+line Waist = polyline(points: [TipA, Inner, TipB, Outer], closed: true)
+panel Shape(
+  symmetry: [Top, Bottom],
+  outline: [upper: EdgeTop, side: EdgeSide, lower: EdgeBottom],
+  internal: [waist: Waist],
+)
+```
+
+Inside the assembly, place `dart Fold(diamond: Front.waist)` in
+`bothSides` for two mirrored darts. For just one, write
+`dart Fold(diamond: Front.L.waist)` outside the block. Pick the path on
+the Canvas or complete `Front.` in the `diamond` field. Only internal
+paths are eligible. Each cut and side can use the path once. No marks
+are required. Leave `left` and `right` out of the same declaration.
+
+For a curved waist, replace the example's `line Waist` with these lines.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+curve A = bezier(start: TipA, end: Inner, startAngle: -85, startLength: 9, endAngle: -70, endLength: 9)
+curve B = bezier(start: Inner, end: TipB, startAngle: -105, startLength: 12, endAngle: -95, endLength: 12)
+curve C = bezier(start: TipB, end: Outer, startAngle: 95, startLength: 12, endAngle: 105, endLength: 12)
+curve D = bezier(start: Outer, end: TipA, startAngle: 70, startLength: 9, endAngle: 85, endLength: 9)
+line Waist = join(paths: [A, B, C, D], closed: true)
+```
+
+Use exactly four straight lines, circular arcs or cubic Béziers. The
+four corners must form a convex quadrilateral. Both this quadrilateral
+and the sampled opening must have an area above 1e-10 mm². Keep the entire path
+inside the outline, clear of itself, other openings and attachment
+points. At each tip the two legs must match in length within
+`toleranceMm` (default 0.001 mm). The upper pair can be shorter than
+the lower pair. To override fabric stiffness at the fold, set `bend`.
+If the subdivision limit is exceeded, increase `pitchMm`.
+
+Diamond darts require a main-chamber piece and a Blender importer that
+supports `diamond` in sewing JSON 0.2. The importer removes the opening
+and stitches the waist points together. It omits the folded fabric bulk.
 
 ### Shaping a single-layer insert
 

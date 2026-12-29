@@ -11,7 +11,7 @@ import { queryDslEvaluationResult, queryDslLocalModuleRangeConstInstances, query
   type DslEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, sameModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
-import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentDrawablePropertyInspectionSelector, isCurrentSelectedLegacyNumericInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { isCurrentTextRawNumericInspectionSelector, isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentDrawablePropertyInspectionSelector, isCurrentSelectedLegacyNumericInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -310,6 +310,8 @@ export class NuiRuntimeEvaluationService {
           !isCurrentDrawableNumericLiteralInspectionSelector(compiled, request.inspectionSelector) ||
         request.inspectionSelector?.ownerKind === "drawableProperty" &&
           !isCurrentDrawablePropertyInspectionSelector(compiled,request.inspectionSelector) ||
+        request.inspectionSelector?.ownerKind === "textRawNumeric" &&
+          !isCurrentTextRawNumericInspectionSelector(compiled,request.inspectionSelector) ||
         request.inspectionSelector?.ownerKind === "drawableLegacyNumeric" &&
           !isCurrentSelectedLegacyNumericInspectionSelector(compiled, request.inspectionSelector) ||
         request.inspectionSelector?.mode === "transformation" &&
@@ -456,7 +458,7 @@ export class NuiRuntimeEvaluationService {
     const mode = prepared.input.bindingVersions ? "ordered"
       : prepared.input.scalarProgram || selector?.ownerKind === "drawableNumericLiteral" ||
         selector?.ownerKind==="drawableProperty"&&selector.sourceKind==="literal" ||
-        selector?.ownerKind === "drawableLegacyNumeric" ? "ordinary" : undefined;
+        (selector?.ownerKind === "drawableLegacyNumeric" || selector?.ownerKind === "textRawNumeric") ? "ordinary" : undefined;
     if (transformation) {
       const compiledTransformations = prepared.input.transformationRecipes;
       if (!compiledTransformations || !("recipes" in compiledTransformations) ||

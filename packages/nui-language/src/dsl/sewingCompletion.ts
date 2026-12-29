@@ -1,7 +1,7 @@
 import type { DslCompletionCandidate, DslCompletionQueryResult } from "./dslCompletionQuery";
 import type { CompiledDslDocument } from "./dslDocument";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { sewingArguments, sewingKeywords, type SewingOperation } from "./dslSewingSyntax";
+import { isPanelGroup, sewingArguments, sewingKeywords, type SewingOperation } from "./dslSewingSyntax";
 import type { DslStatement } from "./dslTypes";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -19,7 +19,8 @@ import { parseDslReferenceToken } from "./dslReferenceTokens";
 
 const choices = new Map<string, string[]>([
   ["fill", ["afterSewing", "beforeInsert", "beforeAttach"]],
-  ["ease", ["none", "stretchShorter"]],
+  ["sew.ease", ["none", "stretchShorter", "aIntoB", "bIntoA"]],
+  ["insert.ease", ["none", "stretchShorter"]],
   ["facing", ["front", "back"]],
   ["join", ["surfacePoint"]],
   ["side", ["outside", "inside"]],
@@ -129,6 +130,8 @@ export function sewingCompletion(
     for (const name of [...spec.required, ...(spec.optional ?? [])]) {
       if (
         used.has(name) ||
+        (operation === "dart" &&
+          (name === "diamond" ? used.has("left") || used.has("right") : (name === "left" || name === "right") && used.has("diamond"))) ||
         (operation === "insert" &&
           (name === "rangeMm"
             ? used.has("center") || used.has("width")
@@ -146,12 +149,12 @@ export function sewingCompletion(
   const role = sewingRole(key);
   const before = text.slice(start, from);
   if (
-    (key === "outline" || key === "marks") &&
+    isPanelGroup(key) &&
     !/[^\s:,[]+\s*:(?!:)\s*[^,[]*$/u.test(before.slice(before.lastIndexOf("[") + 1))
   )
     return result();
   const literal = text[from - 1] === "@";
-  for (const name of choices.get(key) ?? []) {
+  for (const name of choices.get(key === "ease" ? operation + ".ease" : key) ?? []) {
     if (key !== "side" || operation === "texture" || name !== "inside") add("@" + name, key, "literal", "@" + name);
   }
   if (literal || role === "choice") return result();
@@ -208,12 +211,12 @@ export function sewingCompletion(
     saved = !!panel?.documentId && panel.documentId !== doc.documentId;
     const pair = repeated(declaration.statementIndex);
     const group = role === "root" ? "outline" : role;
-    const select = group === "marks" || group === "outline";
+    const select = isPanelGroup(group);
     const symmetric = select && panel?.declaration.attrs.some((a) => a.key === "symmetry");
     if (side && (!["L", "R"].includes(side) || !(pair || symmetric))) return result();
     if (!side && (pair || symmetric)) {
       for (const s of ["L", "R"]) add(s, "bothSides / symmetry", "property");
-      if (!inside && (pair || group === "outline")) return result();
+      if (!inside && (pair || group !== "marks")) return result();
     }
     if (panel && select) {
       for (const m of panel.declaration.members) if (m.group === group) add(m.name, m.group, "property");
@@ -272,7 +275,7 @@ export function sewingCompletion(
   }
   for (const d of ns.allDeclarations) {
     const row = d.statement;
-    if (role === "piece" || role === "outline" || role === "marks" || role === "root" || role === "sew") {
+    if (role === "piece" || isPanelGroup(role) || role === "root" || role === "sew") {
       if (chain || row.kind !== "sewing" || !acceptsAssemblyTarget(role, row.operation)) continue;
       const resolved = resolveSourceLexicalDeclaration(ns, lookup, d.name);
       if (resolved.kind !== "resolved" || resolved.declaration.statementId !== d.statementId) continue;

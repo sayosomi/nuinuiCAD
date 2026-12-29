@@ -1,0 +1,35 @@
+nui 1
+
+// 同じ型紙から前後を裁ち、前にだけ左右のひし形ダーツを縫う。寸法は mm。
+fabric Knit(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+point Top = coordinate(x: 0, y: 51)
+point Bottom = coordinate(x: 0, y: -51)
+line EdgeTop = segment(start: Top, end: (-72, 49))
+line EdgeSide = segment(start: (-72, 49), end: (-72, -49))
+line EdgeBottom = segment(start: (-72, -49), end: Bottom)
+
+// 上の先端から幅の一端、下の先端、幅の他端の順に一周する。
+point TipA = coordinate(x: -29, y: 32)
+point Inner = coordinate(x: -23, y: 5)
+point TipB = coordinate(x: -29, y: -32)
+point Outer = coordinate(x: -35, y: 5)
+line Waist = polyline(points: [TipA, Inner, TipB, Outer], closed: true)
+
+panel Shape(
+  symmetry: [Top, Bottom],
+  outline: [upper: EdgeTop, side: EdgeSide, lower: EdgeBottom],
+  internal: [waist: Waist],
+  marks: [tip: TipA, inner: Inner, end: TipB, outer: Outer],
+)
+assembly Toy(fabric: Knit, front: Front) {
+  piece Front(panel: Shape)
+  piece Back(panel: Shape)
+  bothSides {
+    dart Fold(diamond: Front.waist)
+    sew Side(a: [Front.upper, Front.side, Front.lower], b: [Back.upper, Back.side, Back.lower])
+  }
+  chamber Body(parts: [Front, Back], pressurePa: 180)
+}

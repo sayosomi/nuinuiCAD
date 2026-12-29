@@ -2682,10 +2682,11 @@ and `roughness`. All seven are required. The file form `export fabric` uses
 the saved public API and the ordinary qualified import path.
 
 A `panel Name(outline: [name: path, ...])` belongs at the root or directly
-inside a Module. Optional `marks: [name: point, ...]` and outline sections
-share a single set of unique member names. Optional `symmetry: [start, end]`
+inside a Module. Optional `marks: [name: point, ...]` and
+`internal: [name: path, ...]` share one set of unique member names with
+the outline sections. Optional `symmetry: [start, end]`
 specifies a half outline along the axis between two points. It gives each
-section a left and right occurrence on one piece. Without symmetry the
+section and internal path a left and right occurrence on one piece. Without symmetry the
 outline is already complete. A Module can publish a panel by shorthand or
 alias. The binding retains the declaring document, declaration identity and
 the particular instance. Publication grants no access to private geometry.
@@ -2706,11 +2707,18 @@ independently of declaration order.
 - Each `sew` accepts nonempty section lists `a` and `b` with one piece per
   list. An explicit `reverse(section)` records traversal direction.
   `match` pairs name marks on the corresponding pieces, in a then b order.
-  A `dart` consumes two adjacent sections of equal length within tolerance
+  A `dart` with `left` and `right` consumes two adjacent sections of equal length within tolerance
   on one main-chamber piece or one single-layer insert. The closed dart
   joins the two outer ends of its legs for seam traversal. Every section
   belongs exactly once to a seam, a dart, a single-layer insert root or
   `free [...]`.
+- Alternatively, `dart Fold(diamond: Front.waist)` selects one internal
+  path on one main-chamber piece. `diamond` excludes both `left` and
+  `right`. Internal paths are optional per cut and side. Each occurrence
+  can be selected at most once. They cannot serve as sections or marks
+  and do not change exterior seam traversal, match stations or chamber
+  connectivity. Repetition and side selection follow the section rules,
+  with reflection preserving the authored start and traversal order.
 - An `insert` joins a single-layer root or a bag's root seam to a body
   seam. Its root can be written as `reverse(section)` or `reverse(seam)`.
   Its center mark belongs to the a side. An explicit `rangeMm`
@@ -2744,6 +2752,79 @@ These declarations contribute no CAD drawables or print placements.
 The source binding phase retains expressions and geometry operands for
 evaluation. Successful binding alone does not establish geometric closure,
 length compatibility, or export readiness.
+
+### Seam lengths and sewing output
+
+Measure each bank of a `sew` along its oriented finished outline after
+closing exterior darts. Exclude the dart legs. Pair the start and end
+of the two banks and the explicitly matched marks in traversal order.
+Only these pairs divide the seam into intervals. Distances must strictly
+increase on both banks. Within each interval, equal fractions of the two
+arc lengths correspond. A section boundary alone adds no match.
+Recompute the distances from the current geometry at export.
+
+The following rules apply to `sew.ease`. Where a rule uses `toleranceMm`,
+the default is 0.2 mm with a numerical allowance of 1e-8 mm.
+
+- `@none` (default) requires the two total lengths and each pair of
+  interval lengths to agree within tolerance. It sets no temporary
+  sewing length.
+- `@stretchShorter` uses the longer bank as the temporary sewing length
+  in every interval, even when the difference is within tolerance.
+- `@aIntoB` eases the excess of a into b, using b as the sewing length.
+  `@bIntoA` eases b into a, using a as the sewing length. Both modes
+  leave the sewing length unconstrained in intervals whose lengths agree
+  within tolerance. If the bank to ease is shorter by more than the
+  tolerance in any interval, export fails
+  with the seam, interval, lengths and direction. An excess elsewhere
+  cannot cancel the deficit. Reflection and `reverse` preserve the choice
+  of bank.
+
+`insert.ease` accepts only `@none` and `@stretchShorter` (default).
+
+The common output has `format: "nuinuiCAD.sewing"`, `version: "0.2"`
+and `simulation.profile: "newton-style3d-2"`. Each seam retains both
+original paths and their traversal directions. `matchMm` contains only
+explicit pairs of cumulative distances from the respective starts in mm.
+`ease` is the selected name without `@`. There is no 0.1 output mode.
+Regenerate older exports from the original `nui 1` source. The importer
+must reject any other version or profile combination.
+
+For every mode the simulation retains both natural lengths and keeps
+the seam and matched points joined. After sewing, release temporary
+length constraints and let the cloth and thread relax before applying
+pressure. Keep the constraints released during inflation. The final
+length need not equal either bank's original length.
+
+### Internal dart geometry and output
+
+A selected internal path must evaluate to a closed path with four
+nondegenerate primitives (lines, circular arcs or cubic Béziers). The
+vertices in traversal order are the first tip, one waist point, the
+second tip and the other waist point. Both windings are valid. The
+vertices must form a strictly convex quadrilateral. The actual boundary
+must be simple and lie strictly inside the outline. Both the quadrilateral
+and the opening sampled as described below must enclose more than
+1e-10 mm² each. Openings on a cut must be disjoint, with no contact or nesting.
+An attachment target cannot be on or inside an opening.
+
+Each endpoint gap must be less than 0.00001 mm. Compare lengths of legs
+1 and 4 and separately 2 and 3, counting from the authored start. Each
+difference must be within `toleranceMm` (default 0.001 mm, with the same
+numerical allowance of 1e-8 mm as exterior darts). Both forms inherit
+the fabric's `bend` unless overridden. The two tips can be at different
+distances from the waist.
+
+Sewing JSON 0.2 emits the piece ID, `toleranceMm`, `bend` and
+`diamond: {start, segments}` in place of `legs` for each internal dart.
+The four segments retain the outline primitive representation, including
+reflected controls, centers and signed sweeps. They count toward the
+4,096-segment total. The receiver measures each curved leg with 2,048
+equal parameter steps and a straight leg with one. Each length divided
+by `pitchMm` must be at most 6,000. For each pair, divide its mean length
+by the pitch, round to the nearest integer (ties to even) and use at least
+one interval. The sum of both interval counts plus one vertex per opening
+must not exceed 6,000 over the assembly.
 
 ## Print layout source model
 

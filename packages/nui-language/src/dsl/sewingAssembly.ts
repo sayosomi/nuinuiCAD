@@ -17,6 +17,7 @@ export type SewingAssembly = {
   pieces: Piece[];
   seams: Seam[];
   chambers: Chamber[];
+  diamonds: (Row & { diamond: Member })[];
   darts: (Row & { left: Member; right: Member })[];
   inserts: (Row & { root: Seam | Member; reverseRoot?: boolean; into: Seam; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
@@ -130,7 +131,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   const seam = (row: Row, key: string, value = arg(row.source, key) ?? "") => seams.get(selected(row, key, value, "sew")[0]?.name);
   const front = one(header, "front");
   const used = new Set<string>();
-  const member = (row: Row, key: string, raw: string, group: "outline" | "marks"): Member | undefined => {
+  const member = (row: Row, key: string, raw: string, group: SewingSource["members"][number]["group"]): Member | undefined => {
     const reversed = group === "outline" && /^reverse\s*\((.*)\)$/s.exec(raw);
     const item = selected(row, key, reversed ? reversed[1].trim() : raw, "piece", false, true)[0];
     const piece = item && pieces.get(item.name);
@@ -144,12 +145,12 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     // An axis mark can be shared. Its exact position is known only after evaluation.
     const symmetric = !!arg(panel, "symmetry");
     const side = item.side ?? (symmetric ? row.side : undefined);
-    if (side && !symmetric || symmetric && !side && group === "outline") {
+    if (side && !symmetric || symmetric && !side && group !== "marks") {
       error(row, key, `「${raw}」の左右指定が symmetry と一致しません。`, "ambiguous-sewing-side");
       return;
     }
     const result = { piece, name, side, reverse: !!reversed };
-    if (group === "outline") {
+    if (group !== "marks") {
       const id = sectionKey(result);
       if (used.has(id)) error(row, key, `区間「${id}」が二重に使われています。`, "duplicate-sewing-section");
       used.add(id);
@@ -184,7 +185,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   }
   if (!front) return;
   const plan: SewingAssembly = { source: header.source, front, pieces: [...pieces.values()], seams: [...seams.values()],
-    chambers: [], attachments: [], inserts: [], free: [], darts: [], colors: [], textures: [] };
+    chambers: [], attachments: [], inserts: [], free: [], darts: [], diamonds: [], colors: [], textures: [] };
   const roles = new Map<Piece, { owner: Row; fill: Fill }>();
   const mounts = new Set<Piece>();
   const role = (row: Row, piece: Piece, fill: Fill) => {
@@ -196,6 +197,12 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   for (const row of rows) {
     switch (row.source.operation) {
       case "dart": {
+        const raw = arg(row.source, "diamond");
+        if (raw !== undefined) {
+          const diamond = member(row, "diamond", raw, "internal");
+          if (diamond) plan.diamonds.push({ ...row, diamond });
+          break;
+        }
         const left = section(row, "left"), right = section(row, "right");
         if (left && right) {
           if (left.piece !== right.piece) error(row, "right", "ダーツの両脚は同じ布に指定してください。");
@@ -287,6 +294,10 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     if (owners.get(piece)?.fill !== "afterSewing") error(piece, "panel", "取付先には主室の布が必要です。");
   }
   for (const item of plan.free) if (!flat.has(item.piece)) error(item.piece, "panel", "加圧する布に自由端は指定できません。");
+  for (const row of plan.diamonds) {
+    if (owners.get(row.diamond.piece)?.fill !== "afterSewing")
+      error(row, "diamond", "ひし形ダーツは主室の布に指定してください。");
+  }
   // Classify after expanding all rows. A dart or centre seam can follow the inserts.
   for (const { left } of plan.darts) if (flat.has(left.piece)) left.piece.shapedInsert = true;
   for (const item of seams.values()) {

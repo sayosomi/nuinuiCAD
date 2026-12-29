@@ -102,6 +102,34 @@ it.each([local, imported])("exports a saved source via the registered command an
     expect(Object.keys(data.seams)).toEqual(["Bottom", "Top"]);
   });
 });
+it("exports both sides of a saved ease example with updated notch stations", async () => {
+  const source = await readFile("examples/sewing-ease.nui", "utf8");
+  for (const mark of [34, 33]) {
+    await run(source.replace("= 34", "= " + mark), async ({ invoke, target }) => {
+      await invoke();
+      expect(mocks.showErrorMessage.mock.calls).toEqual([]);
+      const data = JSON.parse(await readFile(target, "utf8"));
+      expect(data).toMatchObject({ version: "0.2", simulation: { profile: "newton-style3d-2" } });
+      for (const side of ["L", "R"]) {
+        const seam = data.seams["Rim." + side];
+        expect(seam).toMatchObject({ ease: "aIntoB", matchMm: [[expect.closeTo(mark, 8), 30]] });
+        expect(seam.a.sections[0].reverse).toBe(side === "R");
+      }
+    });
+  }
+});
+
+it("reports a reversed ease interval before replacing an existing export", async () => {
+  const source = await readFile("examples/sewing-ease.nui", "utf8");
+  await run(source.replace("= 55", "= 52").replace("= 34", "= 33"), async ({ invoke, target }) => {
+    await writeFile(target, "previous");
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(await readFile(target, "utf8")).toBe("previous");
+    expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).toMatch(/Rim.*第2区間.*19\.0000 mm.*20\.0000 mm.*@aIntoB/);
+  });
+});
+
 it("keeps imported panel marks instance-local and refreshes the saved fabric before a new export", async () => {
   const reference = await run(local, async ({ invoke, target }) => {
     await invoke();
@@ -486,5 +514,42 @@ it("refuses conflicting texture sides before opening a file picker", async () =>
     await invoke();
     expect(mocks.showSaveDialog).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).toMatch(/Accent.*side.*両面/);
+  });
+});
+
+it("exports the private path of each saved panel instance without exposing it to the caller", async () => {
+  const cut = library.replace("panel Shape(", `line Waist = polyline(points:[(offset,15),(offset+2,9),(offset,4),(offset-2,9)],closed:true)
+  panel Shape(internal:[fold:Waist],`);
+  const text = imported
+    .replace("assembly Single", "instance B = lib::Cut(offset:4)\nassembly Single")
+    .replace("piece Back(panel:A.Shape)", "piece Back(panel:B.Shape)")
+    .replace("sew Bottom(", "sew Bottom(match:[(Front.notch,Back.notch)],toleranceMm:4,")
+    .replace("  chamber", "  dart First(diamond:Front.fold)\n  dart Second(diamond:Back.fold)\n  chamber");
+  await run(text, async ({ invoke, target }) => {
+    await invoke();
+    expect(mocks.showErrorMessage.mock.calls).toEqual([]);
+    const { darts } = JSON.parse(await readFile(target, "utf8"));
+    expect(darts.First).toMatchObject({ piece: "Front", diamond: { start: [0, 15] } });
+    expect(darts.Second).toMatchObject({ piece: "Back", diamond: { start: [4, 15] } });
+  }, cut);
+  const privateRef = text
+    .replace("assembly Single", "line Leak = from(source:A.Waist)\nassembly Single");
+  await run(privateRef, async ({ invoke, target }) => {
+    await writeFile(target, "previous");
+    await invoke();
+    expect(mocks.showErrorMessage).toHaveBeenCalled();
+    expect(await readFile(target, "utf8")).toBe("previous");
+  }, cut);
+});
+
+it("preserves the previous export when the diamond crosses the panel outline", async () => {
+  const text = local.replace("panel Shape(", `line Waist = polyline(points:[(0,22),(3,9),(0,2),(-3,9)],closed:true)
+panel Shape(internal:[waist:Waist],`).replace("  chamber", "  dart Fold(diamond:Front.waist)\n  chamber");
+  await run(text, async ({ invoke, target }) => {
+    await writeFile(target, "previous");
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(await readFile(target, "utf8")).toBe("previous");
+    expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).toMatch(/Fold.*外周/);
   });
 });

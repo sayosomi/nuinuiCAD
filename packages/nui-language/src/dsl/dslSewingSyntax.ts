@@ -7,14 +7,17 @@ export const sewingKeywords = {
 
 export type SewingOperation = keyof typeof sewingKeywords;
 
+export const isPanelGroup = (key: string): key is "outline" | "marks" | "internal" =>
+  key === "outline" || key === "marks" || key === "internal";
+
 type Arguments = { required: string[]; optional?: string[] };
 export const sewingArguments: Record<Exclude<SewingOperation, "bothSides" | "free">, Arguments> = {
   fabric: { required: ["weftDeg", "weftStiffness", "warpStiffness", "shearStiffness", "bend", "densityKgM2", "roughness"] },
-  panel: { required: ["outline"], optional: ["marks", "symmetry"] },
+  panel: { required: ["outline"], optional: ["marks", "symmetry", "internal"] },
   assembly: { required: ["fabric", "front"], optional: ["pitchMm"] },
   piece: { required: ["panel"], optional: ["fabric", "facing"] },
   sew: { required: ["a", "b"], optional: ["match", "toleranceMm", "bend", "ease"] },
-  dart: { required: ["left", "right"], optional: ["toleranceMm", "bend"] },
+  dart: { required: [], optional: ["left", "right", "diamond", "toleranceMm", "bend"] },
   insert: { required: ["root", "into"], optional: ["center", "rangeMm", "width", "ease", "insetMm"] },
   chamber: { required: ["parts", "pressurePa"], optional: ["fill"] },
   attach: {

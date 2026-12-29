@@ -975,7 +975,13 @@ export const evaluateElements = (
   let graphCarryRuns = 0;
   let graphCarryRetired = false;
   const legacySelector = inspectionSelector?.ownerKind === "drawableLegacyNumeric" ? inspectionSelector : undefined;
-  const inspection = inspectionSelector && !legacySelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
+  const textRawSelector = inspectionSelector?.ownerKind === "textRawNumeric" ? inspectionSelector : undefined;
+  const textRawRoot = textRawSelector && elementsById.get(textRawSelector.elementId);
+  const uniqueTextRawRoot = textRawRoot?.type === "text" && !textRawRoot.parentGroupId &&
+    elements.filter(element => element.id === textRawRoot.id).length === 1;
+  let textRawAttempts = 0;
+  let textRawTerminal: { geometry: ComputedGeometry; span: { start:number;end:number }; value:number; root:number } | undefined;
+  const inspection = inspectionSelector && !legacySelector && !textRawSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
     inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
       if (!charge()) return false;
       const value = geometryCarryValues.get(bindingId);
@@ -5372,6 +5378,12 @@ export const evaluateElements = (
     }
     const mutationTargetIds = geometryMutationTargetIds(elementToEvaluate);
     const errorCountBeforeElementEvaluation = errors.length;
+    const selectedRawText = uniqueTextRawRoot && textRawSelector && element === textRawRoot &&
+      !sourceElement && !ancestorOccurrencePath.length &&
+      textRawSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") && textTemplateForElement && ++textRawAttempts === 1
+      ? textRawSelector : undefined;
+    const previousRawGeometry = selectedRawText ? computedGeometry.get(element.id) : undefined;
+    let rawReceipt: Omit<NonNullable<typeof textRawTerminal>,"geometry"> | undefined;
     evaluateRuntimeDrawable(elementToEvaluate, {
       computedGeometry,
       consumedGeometryInputs,
@@ -5392,6 +5404,11 @@ export const evaluateElements = (
       ...(materializedGeometryInputTargets
         ? { geometryInputTargets: materializedGeometryInputTargets }
         : {}),
+      ...(selectedRawText ? { observeRawTextNumeric: { selector: selectedRawText,
+        record: (reduction: { span: { start:number;end:number }; value:number }, root:number) => {
+          rawReceipt = { ...reduction, root };
+        }
+      } } : {}),
       ...(textTemplateForElement
         ? {
             textTemplate: textTemplateForElement,
@@ -5409,6 +5426,10 @@ export const evaluateElements = (
       // consumers. Disabled and inactive descendants use their existing
       // terminal paths above.
       computedGeometry.delete(elementToEvaluate.id);
+    }
+    if (selectedRawText && rawReceipt && errors.length === errorCountBeforeElementEvaluation) {
+      const geometry = computedGeometry.get(elementToEvaluate.id);
+      if (geometry?.kind === "text" && geometry !== previousRawGeometry && !previousRawGeometry) textRawTerminal = { ...rawReceipt, geometry };
     }
     if ((inspectedCoordinate || inspectedLiteral !== undefined) && errors.length === inspectionErrorCount) {
       const geometry = computedGeometry.get(elementToEvaluate.id);
@@ -7004,7 +7025,13 @@ export const evaluateElements = (
   }
 
   let inspectionResult;
-  if (legacySelector) {
+  if (textRawSelector) {
+    const terminal = textRawTerminal;
+    inspectionResult = textRawAttempts === 1 && terminal && computedGeometry.get(textRawSelector.elementId) === terminal.geometry
+      ? parseScalarInspectionResult({selector:textRawSelector,status:"ok",ownerRoot:{kind:"number",value:terminal.root},
+          nodes:[{path:[],span:terminal.span,value:{kind:"number",value:terminal.value}}]}) : undefined;
+    inspectionResult ??= {selector:textRawSelector,status:"unavailable",reason:"not-provable"} as const;
+  } else if (legacySelector) {
     const terminal = legacyTerminal;
     inspectionResult = legacyAttempts === 1 && terminal &&
       computedGeometry.get(legacySelector.elementId) === terminal.geometry

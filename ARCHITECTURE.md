@@ -226,9 +226,9 @@ host-specific parsers or resolvers.
 
 For sewing declarations, `sewingLanguage.ts` projects the lexical bindings
 and authored panel member slots into the same semantic occurrence index.
-Each section or mark belongs to its panel declaration across cuts, sides
-and Module instances. Public slots and fields use the saved graph's
-document identity. `sewingCompletion.ts` uses the active operand and these
+Each outline section, internal path or mark belongs to its panel declaration
+across cuts, sides and Module instances. Public slots and fields use the
+saved graph's document identity. `sewingCompletion.ts` uses the active operand and these
 bindings without evaluating geometry or invoking the exporter.
 `sewingReferencePick.ts` projects the same operand spans and lexical
 bindings into Reference Pick. Texture choices reuse the Group template
@@ -651,11 +651,13 @@ the current saved root and dependency graph before the save dialog and
 before publishing a file. The single-file development CLI uses the same
 planner. Both paths use the production Rust evaluator.
 `src/output/sewingJson.ts` joins results by declaration and instance
-identity, builds oriented outlines, seams and chambers, and produces the
-version 0.1 data. Artwork shares output member selection, effective layers,
-drawing order and style resolution with formal output. The host supplies
+identity, builds oriented outlines, resolves rim and internal darts, seams
+and chambers, checks directional ease between explicit matches and
+produces sewing JSON 0.2 (`newton-style3d-2`) with the original paths.
+Artwork shares output
+member selection, effective layers, drawing order and style resolution with formal output. The host supplies
 the PNG rasterizer only when the selected assembly needs it. Blender owns
-meshing, placement and pressure simulation.
+meshing, placement, temporary sewing lengths, relaxation and pressure simulation.
 
 `geometry/textLayout.ts` owns logical label baselines, selection and fitting
 bounds. The native output font owner resolves a licensed installed fixed-cell

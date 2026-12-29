@@ -5,7 +5,7 @@ use super::errors::geometry_error;
 use super::numeric_expression::evaluate_numeric_or_push;
 use super::point_anchor::point_anchor_or_error;
 use super::scalars::{ScalarDocumentBindingResolver, ValidatedTextTemplate};
-use super::text_template_runtime::resolve_text_template;
+use super::text_template_runtime::{resolve_text_template, RawTextNumericObserver};
 use super::types::{element_id, element_name, insert_geometry, ElementId, EvaluationState};
 use super::{observe_literal_numeric, LiteralNumericObserver};
 
@@ -162,6 +162,7 @@ pub(crate) struct TextTemplateContext<'a> {
     pub(crate) by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
     pub(crate) scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
     pub(super) iteration_number: Option<TextIterationNumber<'a>>,
+    pub(super) raw_observer: Option<RawTextNumericObserver<'a>>,
 }
 
 pub(crate) fn evaluate_text(
@@ -253,6 +254,7 @@ pub(crate) fn evaluate_text(
                 hole_locals.as_ref().unwrap_or(local_variables),
                 template_context.scalar_binding_resolver,
                 state,
+                template_context.raw_observer,
             )
         }
         None => Some(

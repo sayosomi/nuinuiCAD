@@ -13,8 +13,8 @@ type Part =
   | { kind: "arc"; center: XY; sweepDeg: number }
   | { kind: "cubic"; c1: XY; c2: XY; to: XY };
 type Section = { id: string; start: XY; segments: Part[]; lengthMm: number };
-type Span = { start: XY; end: XY; control?: [XY, XY]; arc?: { center: XY; sweepDeg: number } };
-export type Path = { section: Section; reversed: boolean; points: XY[]; ends: XY[] };
+export type Span = { start: XY; end: XY; control?: [XY, XY]; arc?: { center: XY; sweepDeg: number } };
+export type Path = { section: Section; parts: Span[]; reversed: boolean; points: XY[]; ends: XY[] };
 export type Panel = ReturnType<typeof sewingOutline>;
 export const gap = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 export const eps = 1e-5;
@@ -51,7 +51,9 @@ function transform(parts: Span[], reverse: boolean, mirror?: (p: XY) => XY) {
 
 // Match the receiver's station metric for projection, independently of
 // pitchMm. Keep the original analytic primitives in the exchange file.
-function sample(s: Span, t: number): XY {
+export const sampleCount = (part: Span) => part.control || part.arc ? 2048 : 1;
+
+export function sample(s: Span, t: number): XY {
   const { start: a, end: b, arc, control: c } = s;
   if (arc) {
     const r = ((arc.sweepDeg * Math.PI) / 180) * t;
@@ -71,7 +73,7 @@ function measure(name: string, parts: Span[], reversed: boolean): Path {
   let lengthMm = 0;
   const segments = parts.map((part): Part => {
     if (!(gap(points.at(-1)!, part.start) < eps)) throw Error(name + " の複合経路に隙間があります。");
-    const count = part.control || part.arc ? 2048 : 1;
+    const count = sampleCount(part);
     const before = lengthMm;
     for (let i = 1; i <= count; i++) {
       const p = sample(part, i / count);
@@ -90,6 +92,7 @@ function measure(name: string, parts: Span[], reversed: boolean): Path {
     return { kind: "line", to: part.end };
   });
   return {
+    parts,
     section: { id: name, start: points[0], lengthMm, segments },
     points,
     reversed,
@@ -205,12 +208,37 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number) {
     throw Error("輪郭の分割数が範囲外です。pitchMm を調整してください。");
   if (!curved && Math.abs(chordArea) < 1e-10) throw Error("分割後の輪郭が直線です。pitchMm を小さくしてください。");
   if (isSelfIntersectingClosedContour({ closed: true, segments })) throw Error("輪郭が自己交差しています。");
-  return { paths, marks, pitch, bounds: { xmin, xmax, ymin, ymax } };
+  const internals = new Map<string, ComputedGeometryValue>();
+  for (const m of panel.members.filter(m => m.group === "internal")) {
+    const g = values.geometry(piece, m.value, "internal");
+    if (g.kind === "point") throw Error(m.name + " の内部経路には線を指定してください。");
+    internals.set(m.name, g);
+  }
+  // Internal paths keep their authored tip order under reflection. Unlike
+  // the rim they do not need to follow the winding of the finished cut.
+  function internal(name: string, side?: "L" | "R") {
+    const geometry = internals.get(name);
+    if (!geometry) throw Error(name + " は型紙の内部経路にありません。");
+    if (!("closed" in geometry && geometry.closed && geometry.segments.length === 4))
+      throw Error(name + " には4辺で閉じた経路を指定してください。");
+    const parts = transform(spans(geometry), false, side === "R" ? mirror : undefined);
+    const legs = transform(parts, false, cut);
+    // The exchange format carries just the initial point. Subsequent arcs
+    // start at the previous primitive's actual endpoint, including roundoff.
+    let start = legs[0].start;
+    return legs.map((leg) => {
+      if (!(gap(start, leg.start) < eps)) throw Error(name + " の内部経路に隙間があります。");
+      const path = measure(name, [{ ...leg, start }], false);
+      start = path.points.at(-1)!;
+      return path;
+    });
+  }
+  return { paths, marks, pitch, internal, bounds: { xmin, xmax, ymin, ymax } };
 }
 
 /** Boundary points cannot anchor an external attachment. Use the same
  * sampled rim as the receiver, including the implicit closing edge. */
-export function insidePanel({ paths }: Panel, [x, y]: XY) {
+export function insidePanel({ paths }: Pick<Panel, "paths">, [x, y]: XY, includeBoundary = false) {
   let inside = false;
   let [u, v] = paths.at(-1)!.points.at(-1)!;
   for (const path of paths)
@@ -220,7 +248,7 @@ export function insidePanel({ paths }: Panel, [x, y]: XY) {
       const length = Math.hypot(dx, dy);
       if (length > 0) {
         const t = Math.max(0, Math.min(1, ((x - u) * dx + (y - v) * dy) / (length * length)));
-        if (Math.hypot(x - u - t * dx, y - v - t * dy) < 1e-9) return false;
+        if (Math.hypot(x - u - t * dx, y - v - t * dy) < 1e-9) return includeBoundary;
         if (v > y !== b > y && x < u + (dx * (y - v)) / dy) inside = !inside;
       }
       u = a;

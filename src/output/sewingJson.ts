@@ -57,7 +57,7 @@ export function planSewingJson(
     if (!ids.has(key) || name < ids.get(key)!) ids.set(key, name);
   }
   const clothId = (p: Piece) => ids.get(identity(p))!;
-  let segments = 0;
+  let segments = 4 * plan.diamonds.length;
   const pieces = Object.fromEntries(
     plan.pieces.map((p) => {
       const panel = p.panel.declaration;
@@ -136,7 +136,7 @@ export function planSewingJson(
   );
   return {
     format: "nuinuiCAD.sewing",
-    version: "0.1",
+    version: "0.2",
     name: plan.source.name,
     units: { length: "mm", angle: "deg", pressure: "Pa", yAxis: "up" },
     front: id(plan.front.name),
@@ -144,7 +144,7 @@ export function planSewingJson(
     pieces,
     ...sewingSeams(plan, panels, v),
     chambers,
-    simulation: { profile: "newton-style3d-1", pitchMm },
+    simulation: { profile: "newton-style3d-2", pitchMm },
     images
   };
 }
