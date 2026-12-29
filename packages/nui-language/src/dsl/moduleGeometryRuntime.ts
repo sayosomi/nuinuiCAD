@@ -3,7 +3,8 @@ import { referenceAnchor } from "../model/pointAnchors";
 import type { CadElement, ElementId, GeometryInputCollectionNode, GeometryInputTarget, GeometryValueOccurrence, PointAnchor } from "../types/geometry";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import type { DslGeometryResolverOverrides } from "./dslApplyArgs";
-import type { MaterializedExecutionStatement, ModuleMaterialization } from "./moduleMaterialization";
+import { materializedRuntimeElementId, materializedRuntimeIdentityKey, type MaterializedExecutionStatement, type ModuleMaterialization } from "./moduleMaterialization";
+import { directModuleLineUseStage, ordinaryDirectLineTranslationRecipe, transformationRecipesByOwner, type TransformationRecipe } from "./transformationRecipes";
 import {
   isModuleGeometryInterfaceAssignable,
   moduleRuntimeGeometryKindOf,
@@ -106,6 +107,9 @@ export type ModuleGeometryRuntimeCompilation = {
   resolversByRuntimeElementId: ReadonlyMap<ElementId, DslGeometryResolverOverrides>;
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryInputTargetSourcesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]>>;
+  /** Complete selected authored geometry read stages after the canonical
+   * runtime recipe order is available, before scalar/graph lowering. */
+  finalizeDirectModuleLineReadStages?: (recipes:readonly TransformationRecipe[])=>readonly DslDiagnostic[];
   /** Exact authored sites carried through successful scalar lowering by runtime singleton slot. */
   geometryInputAuthoredOccurrenceSitesByRuntimeElementId?: ReadonlyMap<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>;
   lowerSelectedGeneratedExportInput?: (source:RuntimeGeometryInputTarget,statementIndex:number)=>{target:Extract<GeometryInputTarget,{kind:"forGroupOccurrence"}>;sourceOrder:number}|null;
@@ -665,9 +669,14 @@ export const buildModuleGeometryRuntime = ({
     const body = definition?.bodyStatements.find((candidate) => candidate.statementId === entry.sourceStatementId);
     return body?.geometryReferences ?? moduleSemanticAnalysis.rootGeometryReferencesByStatementId.get(entry.sourceStatementId) ?? [];
   };
+  const directLineReadSites:Array<{entry:MaterializedExecutionStatement;site:ModuleGeometryReferenceSite}>=[];
   for (const entry of moduleMaterialization.executionStatements) {
     if (entry.type === "moduleInstance") continue;
     const sites = entrySites(entry);
+    if(entry.type==="materializedLine"&&entry.statement.kind==="element"&&entry.statement.construction==="from"){
+      const authored=sites.filter(site=>site.parameterKey==="source"&&!site.runtimeOnly);
+      if(authored.length===1)directLineReadSites.push({entry,site:authored[0]!});
+    }
     const baseResolver = resolverForBody({
       statement: entry.statement,
       sites,
@@ -1033,11 +1042,165 @@ export const buildModuleGeometryRuntime = ({
     }
   }
 
+  /** Finalize the exact direct line read receipts together. Recipes are not
+   * available during initial geometry binding; doing this before returning
+   * the compiler result lets every subsequent typed consumer see one stage. */
+  const finalizeDirectModuleLineReadStages=(recipes:readonly TransformationRecipe[]):readonly DslDiagnostic[]=>{
+    const issues:DslDiagnostic[]=[];
+    if(!directLineReadSites.length||!recipes.length){directLineReadSites.length=0;return issues;}
+    const byOwner=transformationRecipesByOwner(recipes);
+    const samePath=(a:readonly string[]|undefined,b:readonly string[])=>!!a&&a.length===b.length&&a.every((part,i)=>part===b[i]);
+    const sameSpan=(a:{start:number;end:number}|undefined|null,b:{start:number;end:number}|undefined|null)=>
+      !!a&&!!b&&a.start===b.start&&a.end===b.end;
+    const sourceOf=(provider:InstanceContext)=>{
+      const document=moduleRuntimeContext?.documentFor(provider.definitionDocumentId);
+      if(moduleRuntimeContext&&!document)return null;
+      return {statements:document?.statements??statements,ids:document?.statementIdByStatementIndex??stableStatementIdByIndex};
+    };
+    const ordinaryProvider=(provider:InstanceContext)=>{
+      const instance=provider.instance,authored=statements[instance.statementIndex],source=sourceOf(provider),def=source?.statements[provider.definition.statementIndex];
+      const id=materializedRuntimeElementId("moduleInstance",provider.path),origin=moduleMaterialization.originByRuntimeElementId.get(id);
+      const identity=moduleMaterialization.runtimeIdentityByElementId.get(id);
+      return provider.path.length===1&&instance.callerModuleDefinitionStatementId===null&&instance.calleeResolution==="resolved"&&
+        authored?.kind==="moduleInstance"&&authored.enclosing===null&&!authored.calculationOnly&&authored.name===instance.name&&
+        stableStatementIdByIndex.get(instance.statementIndex)===instance.statementId&&
+        def?.kind==="moduleDefinition"&&def.enclosing===null&&def.name===provider.definition.name&&
+        source?.ids.get(provider.definition.statementIndex)===provider.definitionStatementId&&
+        !moduleMaterialization.calculationOnlyInstanceIds?.has(id)&&
+        origin?.kind==="moduleInstance"&&origin.sourceStatementId===instance.statementId&&origin.sourceStatementIndex===instance.statementIndex&&
+        origin.moduleDefinitionStatementId===provider.definitionStatementId&&origin.callerModuleDefinitionStatementId===null&&
+        samePath(origin.instancePath,[instance.statementId])&&samePath(origin.runtimeInstancePath??origin.instancePath,provider.path)&&
+        identity?.kind==="moduleInstance"&&samePath(identity.path,provider.path)&&identity.key===materializedRuntimeIdentityKey("moduleInstance",provider.path)&&
+        (!moduleRuntimeContext||(origin.sourceDocumentId===moduleRuntimeContext.rootDocumentId&&origin.sourceIdentity?.documentId===moduleRuntimeContext.rootDocumentId&&
+          origin.sourceIdentity?.localIdentity===instance.statementId&&origin.moduleDefinitionDocumentId===provider.definitionDocumentId&&
+          origin.moduleDefinitionIdentity?.documentId===provider.definitionDocumentId&&origin.moduleDefinitionIdentity?.localIdentity===provider.definitionStatementId));
+    };
+    const exactBody=(provider:InstanceContext,sourceId:string,index:number,runtimeId:ElementId)=>{
+      const source=sourceOf(provider),origin=moduleMaterialization.originByRuntimeElementId.get(runtimeId),identity=moduleMaterialization.runtimeIdentityByElementId.get(runtimeId);
+      const path=provider.path,bodyPath=[...path,sourceId];
+      if(!source||source.ids.get(index)!==sourceId||origin?.kind!=="moduleBody"||
+        origin.sourceStatementId!==sourceId||origin.sourceStatementIndex!==index||origin.moduleDefinitionStatementId!==provider.definitionStatementId||
+        origin.callerModuleDefinitionStatementId!==null||!samePath(origin.instancePath,[provider.instanceStatementId])||
+        !samePath(origin.runtimeInstancePath??origin.instancePath,path)||
+        runtimeId!==materializedRuntimeElementId("moduleBody",bodyPath)||
+        identity?.kind!=="moduleBody"||!samePath(identity.path,bodyPath)||identity.key!==materializedRuntimeIdentityKey("moduleBody",bodyPath))return null;
+      if(moduleRuntimeContext&&(origin.sourceDocumentId!==provider.definitionDocumentId||origin.sourceIdentity?.documentId!==provider.definitionDocumentId||
+        origin.sourceIdentity?.localIdentity!==sourceId||origin.moduleDefinitionDocumentId!==provider.definitionDocumentId||
+        origin.moduleDefinitionIdentity?.documentId!==provider.definitionDocumentId||
+        origin.moduleDefinitionIdentity?.localIdentity!==provider.definitionStatementId))return null;
+      const statement=source.statements[index];
+      return statement?.enclosing?.statementIndex===provider.definition.statementIndex&&statement.enclosing.branch==="then"?statement:null;
+    };
+    const directOwnedLine=(provider:InstanceContext,exported:ExportEntry["exported"],elementId:ElementId)=>{
+      const slot=exported.sourceSlot,source=sourceOf(provider);
+      if(!source||exported.category!=="line"||exported.interfaceType!=="line"||exported.backingTarget||
+        exported.ownerModuleDefinitionStatementId!==provider.definitionStatementId||!slot?.shorthand||
+        slot.optionalMarkerSpan||slot.directConstSpan||slot.referenceOperand||slot.geometryOperand||slot.conditionalPoint||slot.directParameter||
+        slot.name!==exported.name||slot.targetStatementId!==exported.exportedStatementId||slot.targetStatementIndex!==exported.exportedStatementIndex||
+        slot.declarationStatementIds.length!==1||slot.declarationStatementIds[0]!==exported.exportedStatementId)return null;
+      const body=exactBody(provider,exported.exportedStatementId,exported.exportedStatementIndex,elementId);
+      const block=source.statements[slot.blockStatementIndex];
+      if(body?.kind!=="element"||body.type!=="line"||body.category!=="line"||body.construction!=="segment"||body.name!==exported.name||
+        body.exported||body.extractPart||block?.kind!=="moduleExportBlock"||block.enclosing?.statementIndex!==provider.definition.statementIndex||
+        block.enclosing.branch!=="then"||source.ids.get(slot.blockStatementIndex)!==slot.blockStatementId)return null;
+      const authored=block.entries[slot.entryIndex];
+      return authored?.shorthand&&authored.name===exported.name&&sameSpan(authored.targetSpan,slot.targetSpan)&&sameSpan(authored.nameSpan,slot.nameSpan)
+        ?body:null;
+    };
+    const refuse=(entry:MaterializedExecutionStatement,site:ModuleGeometryReferenceSite):void=>{
+      const physical=entry.statement.kind==="element"?entry.statement.payloadPhysicalSpans?.source:undefined;
+      const range=physical?.segments.length===1?physical.segments[0]:undefined;
+      const source=entry.origin?.source;
+      const rootIndex=rootDiagnosticIndex(entry.origin?.sourceDocumentId??moduleRuntimeContext?.rootDocumentId,entry.statement,entry.sourceStatementIndex);
+      issues.push({severity:"error",line:entry.statement.line,column:site.span.start+1,
+        code:"unresolved-transformation-stage",message:`stage「${site.reference.source}」はこの位置では利用できません。`,
+        presentation:{key:"diagnostic.unresolved-transformation-stage",parameters:{stage:site.reference.source,target:site.reference.source}},
+        ...(rootIndex!==undefined?{statementIndex:rootIndex,logicalSpan:site.span}:source&&range?{location:{source,range},exactSpanOnly:true}: {})});
+    };
+    for(const {entry,site} of directLineReadSites){
+      const statement=entry.statement,ref=site.reference,target=ref.target;
+      if(statement.kind!=="element"||statement.category!=="line"||!statement.name||statement.exported||statement.extractPart||
+        ref.expectedGeometryKind!=="line"||ref.role!=="lineReference"||ref.coordinate!==null||!target)continue;
+      const attr=statement.attrs.filter(item=>item.key==="source"),sourceSpan=statement.payloadSpans.source;
+      if(attr.length!==1||attr[0]!.value!==ref.source||!sameSpan(site.span,sourceSpan)||!sameSpan(ref.span,sourceSpan)||
+        !sameSpan(sourceSpan,{start:attr[0]!.valueStart,end:attr[0]!.valueEnd}))continue;
+      const usePath=entry.runtimeInstancePath??entry.instancePath;
+      let provider:InstanceContext,exported:ExportEntry["exported"],ownerId:ElementId;
+      if(!entry.origin&&usePath.length===0&&statement.enclosing===null&&
+        statements[entry.sourceStatementIndex]===statement&&stableStatementIdByIndex.get(entry.sourceStatementIndex)===entry.sourceStatementId&&
+        target.kind==="deferredModuleExport"&&ref.resolution==="deferred"&&target.expectedInterfaceType==="line"&&target.expectedGeometryKind==="line"&&
+        target.pointKey===undefined&&!target.stagePath?.length&&ref.source===target.instanceName+"."+target.exportName){
+        const instance=moduleRuntimeContext?moduleRuntimeContext.instanceFor(target.instanceIdentity):moduleSemanticAnalysis.instancesByStatementId.get(target.instanceStatementId);
+        if(!instance||instance.statementId!==target.instanceStatementId||instance.statementIndex!==target.instanceStatementIndex||instance.name!==target.instanceName||
+          instance.statementIndex>=entry.sourceStatementIndex)continue;
+        if(moduleRuntimeContext&&(target.instanceIdentity?.documentId!==moduleRuntimeContext.rootDocumentId||
+          target.instanceIdentity.localIdentity!==instance.statementId||moduleSemanticAnalysis.instancesByStatementId.get(instance.statementId)!==instance))continue;
+        const path=moduleRuntimeContext?moduleRuntimeContext.runtimePathForInstance([],instance):[instance.statementId];
+        const context=contextsByPath.get(pathKey(path));
+        if(!context||context.instance!==instance||!ordinaryProvider(context))continue;
+        const bound=boundModuleGeometryExport(target,[],contextsByPath,exportsByPath,path);
+        if(!bound||bound.alias.kind!=="line"||bound.alias.interfaceType!=="line"||bound.alias.stagePath?.length||!samePath(bound.instancePath,path))continue;
+        if(moduleRuntimeContext&&(target.exportedIdentity?.documentId!==context.definitionDocumentId||
+          target.exportedIdentity?.localIdentity!==bound.exported.exportedStatementId))continue;
+        provider=context;exported=bound.exported;ownerId=bound.alias.elementId;
+      }else if(entry.origin?.kind==="moduleBody"&&usePath.length===1&&target.kind==="sourceGeometry"&&ref.resolution==="resolved"&&
+        target.geometryKind==="line"&&target.category==="line"&&target.pointKey===undefined){
+        const context=contextsByPath.get(pathKey(usePath));
+        if(!context||!ordinaryProvider(context)||exactBody(context,entry.sourceStatementId,entry.sourceStatementIndex,entry.runtimeElementId)!==statement||
+          target.statementIndex>=entry.sourceStatementIndex)continue;
+        const source=sourceOf(context),body=source?.statements[target.statementIndex];
+        if(!body?.name||body.name!==ref.source||source?.ids.get(target.statementIndex)!==target.statementId)continue;
+        if(moduleRuntimeContext&&(target.identity?.documentId!==context.definitionDocumentId||target.identity?.localIdentity!==target.statementId))continue;
+        const bound=exportsByPath.get(pathKey(usePath))?.get(body.name);
+        if(!bound||bound.alias.kind!=="line"||bound.alias.interfaceType!=="line"||bound.alias.stagePath?.length||
+          bound.exported.exportedStatementId!==target.statementId||bound.exported.exportedStatementIndex!==target.statementIndex)continue;
+        provider=context;exported=bound.exported;ownerId=bound.alias.elementId;
+      }else continue;
+      const owner=directOwnedLine(provider,exported,ownerId);
+      if(!owner)continue;
+      const ownerRecipes=byOwner.get(ownerId)??[];
+      if(!ownerRecipes.some(recipe=>recipe.runtimeInstancePath===undefined)||
+        ownerRecipes.some(recipe=>!ordinaryDirectLineTranslationRecipe(recipe,ownerId)||
+          (recipe.runtimeInstancePath!==undefined&&!samePath(recipe.runtimeInstancePath,provider.path))))continue;
+      // Check the recipe's own authored document and scope independently of
+      // its runtime ID. Never compare a provider-local index with the caller.
+      const source=sourceOf(provider)!;
+      if(ownerRecipes.some(recipe=>{
+        const root=recipe.runtimeInstancePath===undefined,authored=(root?statements:source.statements)[recipe.sourceStatementIndex];
+        const expected=root?provider.instance.name+"."+owner.name:owner.name;
+        return recipe.sourceStatementIndex<=(root?provider.instance.statementIndex:exported.exportedStatementIndex)||
+          authored?.kind!=="transformation"||authored.construction!=="move"||authored.targets.length!==1||authored.targets[0]?.source!==expected||
+          recipe.targets[0]?.source!==expected||(root?authored.enclosing!==null:authored.enclosing?.statementIndex!==provider.definition.statementIndex||authored.enclosing.branch!=="then");
+      }))continue;
+      if(ownerRecipes.some(recipe=>(recipe.runtimeInstancePath===undefined?stableStatementIdByIndex:source.ids).get(recipe.sourceStatementIndex)!==recipe.sourceStatementId)){
+        refuse(entry,site);continue;
+      }
+      const stage=directModuleLineUseStage({ownerId,ownerRecipes,providerPath:provider.path,usePath,useStatementIndex:entry.sourceStatementIndex});
+      if(!stage){refuse(entry,site);continue;}
+      const inputs=geometryInputTargetsByRuntimeElementId.get(entry.runtimeElementId),sources=geometryInputTargetSourcesByRuntimeElementId.get(entry.runtimeElementId);
+      const input=inputs?.get("source"),sourceTarget=sources?.get("source");
+      if(!input||!sourceTarget||!("kind" in input)||!("kind" in sourceTarget)||input.kind!=="drawable"||sourceTarget.kind!=="drawable"||
+        input.elementId!==ownerId||sourceTarget.elementId!==ownerId||input.geometryType!=="line"||sourceTarget.geometryType!=="line"||
+        input.pointKey!==undefined||sourceTarget.pointKey!==undefined||input.sourceText!==sourceTarget.sourceText||
+        !samePath(input.stagePath??["final"],sourceTarget.stagePath??["final"])){
+        refuse(entry,site);continue;
+      }
+      if(samePath(input.stagePath,stage))continue;
+      const selected={...sourceTarget,stagePath:stage};
+      // The scalar lowering consumes the authored source map first. Both
+      // maps must carry the identical selected receipt.
+      sources!.set("source",selected);inputs!.set("source",selected);
+    }
+    directLineReadSites.length=0;
+    return issues;
+  };
+
   return {
     diagnostics,
     resolversByRuntimeElementId,
     geometryInputTargetsByRuntimeElementId,
     geometryInputTargetSourcesByRuntimeElementId,
+    finalizeDirectModuleLineReadStages,
     parameterBindingsByDrawableId,
     ...(parameterOccurrenceSources.length ? { parameterOccurrenceSources } : {}),
     compiledLineExport: (path, name) => {

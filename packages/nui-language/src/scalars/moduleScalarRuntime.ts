@@ -102,7 +102,7 @@ import { isScalarTypeAssignable, scalarExpressionTypesEqual } from "./scalarAssi
 import type { ReconciledCadContainerInput } from "./containerIndex";
 import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
 import type { ModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
-import { collidingChildRootStage, type TransformationRecipe } from "../dsl/transformationRecipes";
+import { callerOrCompletedProviderRecipe, collisionSafeRootRecipeStage, type TransformationRecipe } from "../dsl/transformationRecipes";
 import { effectiveElementActivityById } from "../model/elementActivity";
 import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
@@ -7424,12 +7424,11 @@ export const compileModuleScalarRuntime = ({
           recipe.runtimeInstancePath.every((part, index) => part === context.path[index])
         );
         if (callerEdges.length > 0) {
-          const preceding = callerEdges.filter(recipe => recipe.sourceStatementIndex < useStatementIndex).at(-1) ??
-            ownerRecipes.filter(recipe =>
-              recipe.runtimeInstancePath?.length === context.path.length + 1 &&
-              context.path.every((part, index) => part === recipe.runtimeInstancePath?.[index])
-            ).at(-1);
-          const stage = preceding && (collidingChildRootStage(preceding, lowered.elementId, ownerRecipes) ?? preceding.stageName);
+          const childRecipes = ownerRecipes.filter(recipe =>
+            recipe.runtimeInstancePath?.length === context.path.length + 1 &&
+            context.path.every((part, index) => part === recipe.runtimeInstancePath?.[index]));
+          const preceding = callerOrCompletedProviderRecipe(callerEdges,childRecipes,useStatementIndex);
+          const stage = preceding && (collisionSafeRootRecipeStage(preceding,lowered.elementId,ownerRecipes) ?? preceding.stageName);
           return { ...lowered, targetSourceOrder: sourceOrder, stagePath: [stage ?? "base"] };
         }
       }

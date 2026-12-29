@@ -1,6 +1,6 @@
 import { materializedRuntimeElementId, sourceNamespaceScopeIdForDeclaration, resolveSourceGeneratedPart, queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
-import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, directModuleLineUseStage, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -12467,6 +12467,12 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
   if(callerMoves===2)rootRead("Mid","I",first,selectedStage(first));
   rootRead("Later","I",last,callerMoves?selectedStage(last):"final");
   rootRead("Other","J",undefined,"final");
+  if(first){
+    expect(directModuleLineUseStage({ownerId:ownerI,ownerRecipes:ownerRecipes(ownerI),providerPath:pathI,usePath:[],useStatementIndex:first.sourceStatementIndex}))
+      .toEqual([selectedStage(own)]);
+    expect(directModuleLineUseStage({ownerId:ownerI,ownerRecipes:ownerRecipes(ownerI),providerPath:pathI,usePath:[],useStatementIndex:first.sourceStatementIndex+1}))
+      .toEqual([selectedStage(first)]);
+  }
   for(const [path,owner,providerRecipes] of [[pathI,ownerI,exactProviderI],[pathJ,ownerJ,exactProviderJ]] as const){
     for(const name of ["BeforeInternal","Internal"]){
       const memberId=materializedRuntimeElementId("moduleBody",[...path,bodyStatementId(name)]),facts=sourceFacts(memberId,owner);
@@ -12486,6 +12492,11 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
   // Acceptance: actual production compiler only. No copies amended.
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
   const original=doc.typedDependencyGraph!,wire=buildRustEvaluationInput(doc.document.elements,opts);
+  expect(rt.finalizeDirectModuleLineReadStages).toBeUndefined();
+  const aliasOutputs=original.transformationPlans.flatMap(plan=>plan.outputStages.filter(stage=>stage.stagePath[0]?.startsWith("$recipe-prefix:")));
+  const collided=imported&&providerMove&&callerMoves>0;
+  expect(aliasOutputs).toHaveLength(collided?2:0);
+  if(collided)expect(aliasOutputs).toEqual(expect.arrayContaining([own!,first!].map(recipe=>({ownerId:ownerI,stagePath:["$recipe-prefix:"+recipe.id]}))));
   expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
   const actualStages=reads.map(read=>{
     const runtimeTarget=rt.geometryInputTargetsByRuntimeElementId.get(read.id)?.get("source");
@@ -12516,4 +12527,70 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
       expect(original.directByEndpointId.get("geometry-stage:"+stageId)).toEqual([expect.objectContaining({to:expect.objectContaining({kind:"transformation-recipe",id:"recipe:"+selected.id})})]);
     }
   }finally{await rust.dispose();}
+});
+
+it.each(["renamed","immutable","nonsegment","path","namespace","dynamic","reverse","rotation","coupled"] as const)(
+  "#3485 S1 leaves out-of-scope actual %s source-use lane unchanged",async mode=>{
+  const provider=["nui 1","export module M(){",
+    ... (mode==="nonsegment"?["  line L=polar(start:(0,0),angle:0,length:10)"]:mode==="path"?["  line Base=segment(start:(0,0),end:(10,0))","  path L=from(source:Base)"]:["  line L=segment(start:(0,0),end:(10,0))"]),
+    ...(mode==="immutable"?["  const Captured:line=L"]:[]),
+    mode==="renamed"?"  export {Alias:L}":mode==="immutable"?"  export {L,Captured}":"  export {L}","}"].join("\n");
+  const target=mode==="renamed"?"I.Alias":mode==="immutable"?"I.Captured":"I.L";
+  const read=(mode==="path"?"path":"line")+" Prior=from(source:"+target+")";
+  const transform=mode==="renamed"?"move I.Alias(from:(0,0),to:(10,20))":mode==="reverse"?"reverse I.L()":mode==="dynamic"?"move I.L(from:(0,0),to:(Shift,20))":
+    mode==="rotation"?"move I.L(from:(0,0),to:(10,20),angleDeg:90)":
+    mode==="coupled"?"move [I.L,J.L](from:(0,0),to:(10,20))":"move I.L(from:(0,0),to:(10,20))";
+  const lines=["nui 1",'import "./provider.nui" as lib',"instance I=lib::M()","instance J=lib::M()",...(mode==="dynamic"?["const Shift:number=10"]:[]),
+    ...(mode==="namespace"?["namespace N {","  "+read,"}"]:[read]),transform];
+  const source=lines.join("\n"),root={kind:"root-current" as const,sourceRevision:46,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")},dep=documentIdFromHost("file:///proof/provider.nui");
+  const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture3485-exclusions"),normalizedSource:provider}})}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  expect(graph.valid,JSON.stringify(graph.diagnostics)).toBe(true);expect(context.valid,JSON.stringify(context.analysis.diagnostics)).toBe(true);
+  const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);if(!isLastGoodDslDocument(doc))throw Error("missing valid negative source");
+  const id=doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name==="Prior"))!;
+  const targetReceipt=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(id)?.get("source");
+  const sourceReceipt=doc.moduleGeometryRuntime!.geometryInputTargetSourcesByRuntimeElementId.get(id)?.get("source");
+  expect(sourceReceipt).toEqual(targetReceipt);
+  if(mode==="immutable"){
+    expect(targetReceipt).toMatchObject({kind:"drawable",geometryType:"line",stagePath:["final"]});
+    return;
+  }
+  expect(targetReceipt).toMatchObject({kind:"drawable"});
+  // This is an explicit admission-boundary assertion, not acceptance of the
+  // known residual source-use behavior in these unapproved lanes.
+  expect(targetReceipt&&"kind" in targetReceipt&&targetReceipt.kind==="drawable"?targetReceipt.stagePath:undefined).toBeUndefined();
+});
+
+it.each(["calcOnly","definition","definitionMutation","conditional","generated","forwarded"] as const)(
+  "#3485 S1 actual excluded occurrence scope %s remains unchanged",async mode=>{
+  const provider=["nui 1","export module M(){","  line L=segment(start:(0,0),end:(10,0))","  export {L}","}",
+    ...(mode==="forwarded"?["export module Wrap(){","  instance C=M()","  const Forward:line=C.L","  line Public=segment(start:(20,0),end:(30,0))",
+      "  export {Public,L:Forward}","}"]:[])].join("\n");
+  const ordinary=["instance I=lib::M()","line Prior=from(source:I.L)","move I.L(from:(0,0),to:(10,20))","line Later=from(source:I.L)"];
+  const body=mode==="calcOnly"?["const instance I=lib::M()","line Prior=from(source:I.L)"]:
+    mode==="forwarded"?["instance I=lib::Wrap()","line Prior=from(source:I.L)","move I.Public(from:(0,0),to:(10,20))"]:
+    (mode==="definition"||mode==="definitionMutation")?["module Outer(){",...(mode==="definition"?ordinary.filter(line=>!line.startsWith("move ")):ordinary).map(line=>"  "+line),"}","instance Out=Outer()"]:
+    [mode==="conditional"?"if (true) {":"for i in range(min:0,max:0,step:1) {",...ordinary.map(line=>"  "+line),"}"];
+  const source=["nui 1",'import "./provider.nui" as lib',...body].join("\n"),root={kind:"root-current" as const,sourceRevision:47,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")},dep=documentIdFromHost("file:///proof/provider.nui");
+  const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture3485-outer"),normalizedSource:provider}})}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  expect(graph.valid,JSON.stringify(graph.diagnostics)).toBe(true);expect(context.valid,JSON.stringify(context.analysis.diagnostics)).toBe(true);
+  const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
+  if(mode==="definitionMutation"){
+    expect(doc.diagnostics).toContainEqual(expect.objectContaining({severity:"error",code:"unresolved-transformation-target"}));
+    expect(isLastGoodDslDocument(doc)).toBe(false);return;
+  }
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);if(!isLastGoodDslDocument(doc))throw Error("missing actual legal excluded scope");
+  const prior=doc.moduleMaterialization!.executionStatements.find(entry=>entry.statement.name==="Prior")!;
+  if(mode==="calcOnly"){
+    const instance=doc.moduleMaterialization!.executionStatements.find(entry=>entry.statement.name==="I")!;
+    expect(doc.moduleMaterialization!.calculationOnlyInstanceIds?.has(instance.runtimeElementId)).toBe(true);
+  }else if(mode==="definition"||mode==="conditional"||mode==="generated")expect(prior.statement.enclosing).not.toBeNull();
+  const sourceReceipt=doc.moduleGeometryRuntime!.geometryInputTargetSourcesByRuntimeElementId.get(prior.runtimeElementId)?.get("source");
+  const target=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(prior.runtimeElementId)?.get("source");
+  expect(sourceReceipt).toEqual(target);
+  expect(target).toBeTruthy();
+  // A new recipe prefix must not appear in the excluded receipt.
+  if(target&&"kind" in target&&target.kind==="drawable")expect(target.stagePath??["final"]).toEqual(["final"]);
 });

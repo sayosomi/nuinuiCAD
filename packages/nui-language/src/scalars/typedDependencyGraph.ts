@@ -32,7 +32,7 @@ import type {
 } from "./typedExpressionAst";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramRecordField } from "./scalarProgram";
 import { isDirectIndexedRecordReadId, recordFieldCollectionValueIdFor } from "./recordScalarLowering";
-import { collidingChildRootStage, type TransformationOperation, type TransformationRecipe, type TransformationTargetSelector } from "../dsl/transformationRecipes";
+import { collisionSafeRootRecipeStage, transformationRecipesByOwner, type TransformationOperation, type TransformationRecipe, type TransformationTargetSelector } from "../dsl/transformationRecipes";
 import { moduleOwnerIdFor } from "../dsl/moduleMaterialization";
 import type { ModuleMaterialization } from "../dsl/moduleMaterialization";
 import { encodeIdentityTuple } from "../document/identityTuple";
@@ -2570,6 +2570,7 @@ export const buildTypedDependencyGraph = ({
   const stageEndpoints = new Map<string, TypedDependencyEndpoint>();
   const recipeEndpoints = new Map<number, TypedDependencyEndpoint>();
   const recipes = transformationRecipes ?? [];
+  const recipesByOwner=transformationRecipesByOwner(recipes);
   const stageEndpoint = (dependency: TypedTransformationDependency): TypedDependencyEndpoint => {
     const id = stageEndpointId(dependency.ownerId, dependency.occurrenceIndex, dependency.stagePath);
     const existing = stageEndpoints.get(id);
@@ -3916,7 +3917,7 @@ export const buildTypedDependencyGraph = ({
         ? [
             output,
             ...((target.stagePath.length === 0 && target.occurrenceIndex === undefined)
-              ? [collidingChildRootStage(recipe, target.ownerId, recipes)].flatMap(alias => alias ? [{ ...output, stagePath: [alias] }] : [])
+              ? [collisionSafeRootRecipeStage(recipe,target.ownerId,recipesByOwner.get(target.ownerId)??[])].flatMap(alias => alias ? [{ ...output, stagePath: [alias] }] : [])
               : []),
             ...(target.occurrenceIndex !== undefined ? [{ ...output, occurrenceIndex: undefined }] : []),
             { ...output, stagePath: [...stagePath, "final"] },
