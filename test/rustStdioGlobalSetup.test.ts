@@ -246,8 +246,60 @@ describe("Rust stdio global prebuild selection", () => {
     targetFile("test/extractDeclarationRuntime.test.ts"),
     targetFile("test/extractIntervalRuntime.test.ts"),
     targetFile("test/transformCopyDeclarationRuntime.test.ts"),
-    targetFile("test/tangentAngleRuntime.test.ts")
+    targetFile("test/tangentAngleRuntime.test.ts"),
+    targetFile("test/pathDistanceRuntime.test.ts")
   ];
+
+  const conditionalBothFile = targetFile("test/evaluationParity.test.ts");
+  const conditionalStdioFile = targetFile("test/issue1701ExtractMoveConst.test.ts");
+  it.each([undefined, "0"] as const)("does not prepare conditional stdio or mixed parity files with parity=%j", async flag => {
+    vi.stubEnv("VITE_RUN_RUST_PARITY", flag);
+    try {
+      const dependencies = createDependencies();
+      const harness = createProject([conditionalBothFile, conditionalStdioFile], true);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+      expect(dependencies.runCargoBuild).not.toHaveBeenCalled();
+      expect(dependencies.createSnapshot).not.toHaveBeenCalled();
+      expect(harness.provided).toEqual([]);
+      expect(cleanup).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    [[conditionalStdioFile], ["stdio"]],
+    [[conditionalBothFile], ["stdio", "fixture"]],
+    [[conditionalBothFile, conditionalStdioFile, targetFile("test/pathDistanceRuntime.test.ts")], ["stdio", "fixture"]],
+    [[conditionalBothFile + ".backup", conditionalStdioFile + ".backup"], []]
+  ] as const)("prepares exact conditional targets once per generation: %j", async (files, artifacts) => {
+    vi.stubEnv("VITE_RUN_RUST_PARITY", "1");
+    try {
+      const dependencies = createDependencies(2);
+      const harness = createProject([...files], true);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+      const calls = artifacts.map(artifact => [artifact]);
+      expect(dependencies.runCargoBuild.mock.calls).toEqual(calls);
+      expect(dependencies.createSnapshot.mock.calls).toEqual(calls);
+      if (!artifacts.length) {
+        expect(harness.provided).toEqual([]);
+        expect(cleanup).toBeUndefined();
+        return;
+      }
+      expect(harness.provided.filter(([, value]) => value !== "")).toEqual([
+        [binaryKey, stdioSnapshot(1).binary],
+        ...(artifacts.some(artifact => artifact === "fixture") ? [[fixtureBinaryKey, fixtureSnapshot(1).binary]] : [])
+      ]);
+      await harness.rerunHandler!(specificationsFor([...files]));
+      expect(dependencies.runCargoBuild.mock.calls).toEqual([...calls, ...calls]);
+      expect(dependencies.createSnapshot.mock.calls).toEqual([...calls, ...calls]);
+      expect(dependencies.maximumConcurrentBuilds).toBe(1);
+      cleanup?.();
+      expect(dependencies.liveSnapshots.size).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it.each(conditionalFixtureRuntimeFiles.flatMap(file => ([undefined, "0"] as const).map(flag => [file, flag] as const)))(
     "does no Rust setup for the exact conditional fixture suite %s with parity=%j", async (file, flag) => {
