@@ -1,5 +1,5 @@
 import { runtimeDrawableAtStage } from "./runtimeDrawablePublication";
-import type { DslDirectConstructionEvaluationResultTarget, DslOrdinaryLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
+import type { DslDirectConstructionEvaluationResultTarget, DslOrdinaryLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedModulePointOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValueLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
@@ -370,10 +370,17 @@ export const immutablePointEvaluationResultRows = (
 /** The selected use is available only after its exact consumer ran.
  * The result of the call and the immutable operand are distinct owners. */
 export const materializedPointOperandEvaluationResultRows = (
-  evaluation: EvaluationResult, target: DslMaterializedPointOperandEvaluationResultTarget
+  evaluation: EvaluationResult, target: DslMaterializedPointOperandEvaluationResultTarget | DslMaterializedModulePointOperandEvaluationResultTarget
 ): readonly PointResultRow[] | null => {
   const final = currentDrawable(evaluation, target.elementId, ["point"]);
   if (final?.kind !== "point" || !Number.isFinite(final.x) || !Number.isFinite(final.y)) return null;
+  if ("modulePointId" in target) {
+    const source=currentDrawable(evaluation,target.modulePointId,["point"]);
+    const base=runtimeDrawableAtStage(evaluation,target.elementId,["base"]);
+    return source?.kind==="point"&&source.elementId!==target.elementId&&base?.kind==="point"&&base.elementId===target.elementId&&
+      Number.isFinite(source.x)&&Number.isFinite(source.y)&&source.x===base.x&&source.y===base.y&&source.x===final.x&&source.y===final.y
+      ? pointRows(source.x,source.y):null;
+  }
   if (target.role !== "construction") return immutablePointEvaluationResultRows(evaluation, target.occurrence);
   const point = runtimeDrawableAtStage(evaluation,target.elementId,["base"]);
   return point?.kind === "point" && point.elementId === target.elementId &&

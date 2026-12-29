@@ -6908,3 +6908,60 @@ describe("#2552 ordered namespace const-name joins the actual generated line pro
     }finally{rust.dispose();}
   });
 });
+
+it.each(["en","ja"] as const)("#2203 S1 direct local public coordinate point value via registered real Rust (%s)",async language=>{
+  const lines=["nui 1","module M(x: number){","  point Marker=coordinate(x:x,y:4)","  export {Marker}","}",
+    "instance First=M(x:3)","instance Second=M(x:7)","instance Failed=M(x:1/0)","const instance Hidden=M(x:9)",
+    "point ReadA=from(source:First.Marker)","point ReadB=from(source:Second.Marker)","point FailedRead=from(source:Failed.Marker)","point HiddenRead=from(source:Hidden.Marker)"];
+  const ctx=setup(lines.join("\r\n"),language,true),{fixture,run,request,pickers}=ctx;
+  const provided=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof provided!=="string"||!isAbsolute(provided))throw Error("missing immutable Rust binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:provided});
+  const demand=vi.spyOn(await import("../../src/geometry/calculationOnlyQuery"),"calculationOnlyQueryEndpointFor");
+  request.mockImplementation(input=>rust.evaluateInput(input));
+  const ja=language==="ja",close=ja?"閉じる":"Close";
+  const select=(line:number,token:string,delta=0)=>{fixture.editor.selection.active={line,character:lines[line]!.indexOf(token)+delta};};
+  try {
+    // Other roles, including the public receiver and its dot, are not the selected public point.
+    for(const [line,token,delta] of [[9,"First",0],[9,"First",5],[9,"from",0],[9,"source",0],[12,"Marker",0]] as const){
+      select(line,token,delta);await run();expect(pickers.at(-1)!.items.map(row=>row.label)).toEqual([close]);
+    }
+    expect(request).not.toHaveBeenCalled();expect(ctx.rust.get).not.toHaveBeenCalled();
+    for(const [line,x] of [[9,3],[10,7]] as const){
+      const values=[`(${x}, 4)`,String(x),"4"];
+      for (const [row,value] of values.entries()){
+        select(line,"Marker",[0,1,"Marker".length][row]!);
+        const before=request.mock.calls.length,copies=mocks.clipboard.mock.calls.length;
+        await run();const picker=pickers.at(-1)!;
+        expect(picker.items.map(item=>[item.label,item.description])).toEqual([[values[0],ja?"= 座標":"= Coordinates"],[values[1],"= x"],[values[2],"= y"]]);
+        expect(request).toHaveBeenCalledTimes(before+1);
+        expect(request.mock.calls.at(-1)![0].inspectionSelector).toBeUndefined();
+        expect(request.mock.calls.at(-1)![0]).not.toHaveProperty("calculationOnlyQueryEndpointId");
+        expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+        picker.select(row);picker.accept();expect(mocks.clipboard).toHaveBeenCalledTimes(copies+1);expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+      }
+    }
+    const copies=mocks.clipboard.mock.calls.length,count=request.mock.calls.length;
+    select(11,"Marker");await run();expect(pickers.at(-1)!.items.map(row=>row.label)).toEqual([close]);
+    expect(request).toHaveBeenCalledTimes(count+1);expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+    select(9,"Marker");request.mockRejectedValueOnce(Error("Rust unavailable"));await run();
+    expect(pickers.at(-1)!.items.map(row=>row.label)).toEqual([close]);expect(request).toHaveBeenCalledTimes(count+2);
+    for(const invalidate of [()=>pickers.at(-1)!.esc(),()=>{fixture.editor.selection.active.character++},()=>{fixture.generation++},()=>{fixture.doc.version++}]){
+      select(9,"Marker");await run();const picker=pickers.at(-1)!;expect(picker.items).toHaveLength(3);
+      picker.select(0);invalidate();picker.accept();expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+    }
+    expect(request).toHaveBeenCalledTimes(count+6);
+    expect(fixture.doc.getText()).toBe(lines.join("\r\n"));
+    expect(demand).not.toHaveBeenCalled();
+  }finally{demand.mockRestore();await rust.dispose();}
+},30_000);
+
+it("#2203 S1 graph-backed member source never falls through to local evaluation",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"module M(){","  point Marker=coordinate(x:3,y:4)","  export {Marker}","}",
+    "instance First=M()","point Read=from(source:First.Marker)","instance Saved=lib::Mark()"];
+  const ctx=await graphSetup(lines.join("\n"));
+  ctx.fixture.editor.selection.active={line:7,character:lines[7]!.indexOf("Marker")};
+  await ctx.run();
+  expect(ctx.pickers.at(-1)!.items.map(row=>row.label)).toEqual(["Close"]);
+  expect(ctx.request).not.toHaveBeenCalled();expect(mocks.clipboard).not.toHaveBeenCalled();
+});

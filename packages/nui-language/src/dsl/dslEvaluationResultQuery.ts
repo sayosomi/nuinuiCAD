@@ -20,7 +20,7 @@ import { proveGraphModuleBodyOrigin, proveModuleInstance, proveModuleScalarBindi
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
 import { geometryBuiltinArgumentSiteKey, isInlineGeometryOperand } from "./moduleSemanticTypes";
-import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleRecordFieldSourceTarget, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryReferenceSite, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleRecordFieldSourceTarget, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, scalarExpressionChildren, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { indexedRecordFieldPaths, moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -2570,6 +2570,14 @@ export type DslMaterializedPointOperandEvaluationResultTarget = DslPointEvaluati
   occurrence: GeometryValueOccurrence;
 });
 
+/** Explicit local public point source-use; the compatibility point-only
+ * query continues to return its existing narrower type. */
+export type DslMaterializedModulePointOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
+  destinationStatementId: string;
+  role: "reference";
+  modulePointId: string;
+};
+
 export type DslMaterializedLinearOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
   destinationStatementId: string;
   role: "construction" | "argument" | "reference";
@@ -2577,7 +2585,90 @@ export type DslMaterializedLinearOperandEvaluationResultTarget = DslPointEvaluat
     { kind: "geometryValue"; occurrence: GeometryValueOccurrence };
 };
 
-type MaterializedOperandTarget = DslMaterializedPointOperandEvaluationResultTarget | DslMaterializedLinearOperandEvaluationResultTarget;
+type MaterializedOperandTarget = DslMaterializedPointOperandEvaluationResultTarget | DslMaterializedLinearOperandEvaluationResultTarget | DslMaterializedModulePointOperandEvaluationResultTarget;
+
+/** Direct public coordinate point in a local root instance. No target is
+ * chosen by the runtime spelling or an enumeration of instances/geometry. */
+const proveDirectLocalModulePointOperand=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+    site:ModuleGeometryReferenceSite,sourceName:string,valueSpan:DslSpan,revision:number,spend:InspectionWorkCharge)=>{
+  const semantic=compiled.moduleSemanticAnalysis,namespace=compiled.sourceLexicalNamespace,map=compiled.statementMap;
+  const materialization=compiled.moduleMaterialization,reference=site.reference,target=reference.target;
+  if(!semantic||!namespace||!map||!materialization||compiled.moduleRuntimeContext||materialization.rootDocumentId!==undefined||
+    owner.scope!==namespace.scopeIndex.rootScopeId||reference.resolution!=="deferred"||reference.source!==sourceName||
+    reference.expectedGeometryKind!=="point"||reference.coordinate!==null||reference.role!=="pointReference"||
+    target?.kind!=="deferredModuleExport"||target.expectedGeometryKind!=="point"||target.expectedInterfaceType!=="point"||
+    target.pointKey!==undefined||target.stagePath!==undefined||target.instanceIdentity||target.exportedIdentity||
+    !sameSpan(site.span,valueSpan)||!sameSpan(reference.span,valueSpan)||!sameSpan(target.referenceSpan,valueSpan)||
+    !reference.nameSpan||!sameSpan(reference.nameSpan,target.instanceSpan))return null;
+  const exact=(index:number,id:string)=>{
+    const statement=compiled.statements[index],info=map.statements[index];
+    return !!statement&&!!info&&map.statementIdByStatementIndex?.get(index)===id&&map.statementIndexByStatementId?.get(id)===index&&
+      map.statementRangeById.get(id)===info&&info.statementIndex===index&&info.kind===statement.kind&&
+      info.sourceRevision===revision&&statement.sourceRevision===revision&&info.line===statement.line&&info.endLine===statement.endLine&&
+      info.range.startLine===statement.line&&(statement.opensBlock?info.range.endLine>=statement.endLine:info.range.endLine===statement.line)&&
+      info.enclosing?.statementIndex===statement.enclosing?.statementIndex&&info.enclosing?.branch===statement.enclosing?.branch&&
+      (info.enclosing===null)===(statement.enclosing===null)&&info.openBraceLine===statement.openBraceLine;
+  };
+  const root=namespace.scopeIndex.rootScopeId;
+  const declaration=(scope:string,name:string,index:number,id:string,kind:"moduleInstance"|"moduleDefinition"|"geometry")=>{
+    const cell=namespace.declarationsByScopeAndName.get(scope)?.get(name),statement=compiled.statements[index];
+    if(!cell||cell.length>maxInspectionNodes||!spend(cell.length)||!statement?.nameSpan||namespace.scopeIndex.scopeOfStatement.get(index)!==scope)return false;
+    const ordinary=sourceDeclarationsInNamespace(cell);
+    const entry=ordinary[0];
+    return ordinary.length===1&&entry?.kind===kind&&entry.statement===statement&&entry.statementId===id&&entry.statementIndex===index&&
+      entry.scopeId===scope&&entry.name===name&&!!entry.nameSpan&&sameSpan(entry.nameSpan,statement.nameSpan);
+  };
+  const instance=semantic.instancesByStatementId.get(target.instanceStatementId),instanceStatement=compiled.statements[target.instanceStatementIndex];
+  if(!instance||instance.statementIndex!==target.instanceStatementIndex||instance.statementId!==target.instanceStatementId||instance.name!==target.instanceName||
+    instanceStatement?.kind!=="moduleInstance"||instanceStatement.calculationOnly||instanceStatement.name!==target.instanceName||
+    !exact(instance.statementIndex,instance.statementId)||provenOrdinaryScope(compiled,instance.statementIndex,revision,spend)!==root||
+    !declaration(root,instance.name,instance.statementIndex,instance.statementId,"moduleInstance"))return null;
+  const selected=proveModuleInstance(compiled,instance);
+  if(!selected||materialization.calculationOnlyInstanceIds?.has(selected.id))return null;
+  const {definition,path}=selected,definitionStatement=compiled.statements[definition.statementIndex];
+  if(definitionStatement?.kind!=="moduleDefinition"||definitionStatement.name!==definition.name||
+    instanceStatement.moduleName!==definition.name||definition.declarationScopeId!==root||definition.scopeId!==root||!instance.callee||instance.callee.name!==definition.name||instance.callee.definitionStatementIndex!==definition.statementIndex||
+    !exact(definition.statementIndex,definition.statementId)||provenOrdinaryScope(compiled,definition.statementIndex,revision,spend)!==root||
+    !declaration(root,definition.name,definition.statementIndex,definition.statementId,"moduleDefinition")||
+    definition.exports.length>maxInspectionNodes||!spend(definition.exports.length))return null;
+  const exports=definition.exports.filter(value=>value.name===target.exportName),entry=exports[0];
+  if(exports.length!==1||entry?.kind!=="geometry"||entry.category!=="point"||entry.interfaceType!=="point"||entry.backingTarget||
+    entry.ownerModuleDefinitionStatementId!==definition.statementId)return null;
+  const slot=entry.sourceSlot,body=compiled.statements[entry.exportedStatementIndex];
+  if(!slot||!slot.shorthand||slot.optionalMarkerSpan||slot.directConstSpan||slot.referenceOperand||slot.geometryOperand||slot.conditionalPoint||slot.directParameter||
+    slot.name!==target.exportName||!sameSpan(slot.nameSpan,slot.targetSpan)||slot.targetSegments.length!==1||slot.targetSegments[0]?.name!==slot.name||
+    slot.targetStatementId!==entry.exportedStatementId||slot.targetStatementIndex!==entry.exportedStatementIndex||
+    slot.declarationStatementIds.length!==1||slot.declarationStatementIds[0]!==entry.exportedStatementId||
+    body?.kind!=="element"||body.type!=="freePoint"||body.category!=="point"||body.construction!=="coordinate"||
+    body.name!==target.exportName||body.enclosing?.statementIndex!==definition.statementIndex||body.enclosing.branch!=="then"||body.extractPart||
+    !exact(entry.exportedStatementIndex,entry.exportedStatementId)||!declaration(definition.bodyScopeId,target.exportName,entry.exportedStatementIndex,entry.exportedStatementId,"geometry"))return null;
+  const bodyScope=namespace.scopeIndex.scopes.get(definition.bodyScopeId),block=compiled.statements[slot.blockStatementIndex];
+  if(bodyScope?.kind!=="module"||bodyScope.parentId!==root||bodyScope.openingStatementIndex!==definition.statementIndex||
+    block?.kind!=="moduleExportBlock"||block.enclosing?.statementIndex!==definition.statementIndex||block.enclosing.branch!=="then"||
+    !exact(slot.blockStatementIndex,slot.blockStatementId)||namespace.scopeIndex.scopeOfStatement.get(slot.blockStatementIndex)!==definition.bodyScopeId)return null;
+  const authored=block.entries[slot.entryIndex];
+  if(!authored||!authored.shorthand||authored.name!==slot.name||!sameSpan(authored.nameSpan,slot.nameSpan)||
+    !sameSpan(authored.targetSpan,slot.targetSpan)||authored.targetSegments.length!==1||authored.targetSegments[0]?.name!==slot.name)return null;
+  const blockLogical=compiled.spans.logicalStatementByRangeFrom.get(block.documentRange.from);
+  const sourceMap=compiled.spans.sourceMap;
+  if(!blockLogical||blockLogical.segments.length>maxInspectionNodes||blockLogical.logicalText.length>maxInspectionBytes||!spend(blockLogical.segments.length+slot.name.length)||
+    blockLogical.logicalText.slice(slot.nameSpan.start,slot.nameSpan.end)!==slot.name)return null;
+  const physical=physicalSpanForLogicalRange(sourceMap,blockLogical,slot.nameSpan);
+  const segment=physical?.segments.length===1?physical.segments[0]:undefined;
+  if(!segment||physical?.sourceRevision!==revision||sourceMap.source.slice(segment.from,segment.to)!==slot.name||
+    [authored.namePhysicalSpan,authored.targetPhysicalSpan,slot.namePhysicalSpan,slot.targetPhysicalSpan].some(span=>
+      span?.sourceRevision!==revision||span.segments.length!==1||span.segments[0]!.from!==segment.from||span.segments[0]!.to!==segment.to))return null;
+  const id=materializedRuntimeElementId("moduleBody",[...path,entry.exportedStatementId]);
+  const origin=materialization.originByRuntimeElementId.get(id),identity=materialization.runtimeIdentityByElementId.get(id);
+  const lowered=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(owner.elementId)?.get("source");
+  if(!lowered||!("kind" in lowered)||lowered.kind!=="drawable"||lowered.geometryType!=="point"||lowered.elementId!==id||lowered.pointKey!==undefined||lowered.stagePath!==undefined||
+    id===owner.elementId||materialization.elementIdBySourceStatementIndex.get(map.statementIndexByStatementId!.get(owner.statementId)!)!==owner.elementId||
+    origin?.kind!=="moduleBody"||origin.sourceStatementId!==entry.exportedStatementId||origin.sourceStatementIndex!==entry.exportedStatementIndex||
+    origin.moduleDefinitionStatementId!==definition.statementId||origin.callerModuleDefinitionStatementId!==null||
+    !sameRuntimePath(origin.instancePath,[instance.statementId])||!sameRuntimePath(origin.runtimeInstancePath??origin.instancePath,path)||
+    identity?.kind!=="moduleBody"||!sameRuntimePath(identity.path,[...path,entry.exportedStatementId]))return null;
+  return id;
+};
 
 const queryMaterializedOperand = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }, allowLinear: boolean
@@ -2593,8 +2684,10 @@ const queryMaterializedOperand = (
       logical.logicalText.length > 1_048_576 || end - start > maxInspectionNodes) return null;
   const linearEnabled = allowLinear && map.source.length <= 1_048_576 &&
     compiled.statements.length <= maxInspectionNodes && !compiled.statements.some(statement => statement.kind === "import");
+  let memberRemaining=maxInspectionNodes;
+  const spendMember:InspectionWorkCharge=units=>(memberRemaining-=units)>=0;
   const hits: Array<{ span: { from: number; to: number }; role: "construction" | "argument" | "reference";
-    index: number; keySpan: DslSpan; valueSpan: DslSpan; sourceName: string; category: "point" | "line" | "path" }> = [];
+    index: number; keySpan: DslSpan; valueSpan: DslSpan; sourceName: string; category: "point" | "line" | "path"; moduleSite?: ModuleGeometryReferenceSite }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
     if (statement?.kind !== "element" ||
@@ -2615,10 +2708,31 @@ const queryMaterializedOperand = (
     if (!call.nameSpan || !sameSpan(adjust(call.nameSpan), statement.nameSpan)) continue;
     const args = call.args.filter(arg => arg.key === "source");
     const arg = args[0];
-    if (args.length !== 1 || !arg?.keySpan || !/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(arg.value)) continue;
+    if (args.length !== 1 || !arg?.keySpan) continue;
     const keySpan = adjust(arg.keySpan);
     const valueSpan = adjust(arg.valueSpan);
     const sourceName = arg.value;
+    if (!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(sourceName)) {
+      // The aggregate query already owns the bounded import-free eligibility
+      // guard. Reuse it for the direct local public member lane only.
+      if(!linearEnabled||category!=="point"||statement.enclosing!==null)continue;
+      const id=compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      const list=id&&analysis.rootGeometryReferencesByStatementId.get(id);
+      if(!list||list.length>maxInspectionNodes)continue;
+      if(!spendMember(list.length+logical.segments.length+sourceName.length+1))return null;
+      const sites=list.filter(value=>value.parameterKey==="source"&&!value.runtimeOnly);
+      const sourceSite=sites[0],target=sourceSite?.reference.target;
+      if(sites.length!==1||target?.kind!=="deferredModuleExport"||!sameSpan(target.referenceSpan,valueSpan)||
+        sourceSite!.reference.source!==sourceName||target.instanceSpan.start!==valueSpan.start||target.instanceSpan.end+1!==target.memberSpan.start||
+        target.memberSpan.end!==valueSpan.end||logical.logicalText.slice(target.instanceSpan.start,target.instanceSpan.end)!==target.instanceName||
+        logical.logicalText.slice(target.instanceSpan.end,target.memberSpan.start)!=="."||
+        logical.logicalText.slice(target.memberSpan.start,target.memberSpan.end)!==target.exportName)continue;
+      const physical=physicalSpanForLogicalRange(map,logical,target.memberSpan);
+      if(physical?.sourceRevision!==revision||physical.segments.length!==1)continue;
+      const span=physical.segments[0]!;
+      if(map.source.slice(span.from,span.to)===target.exportName)hits.push({span,role:"reference",index,keySpan,valueSpan,sourceName,category,moduleSite:sourceSite});
+      continue;
+    }
     for (const [role, logicalSpan, authoredText] of [
       ["construction", adjust(call.constructionSpan), "from"], ["argument", keySpan, "source"], ["reference", valueSpan, sourceName]
     ] as const) {
@@ -2631,7 +2745,7 @@ const queryMaterializedOperand = (
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
   if (!hit) return null;
   const { index, role, span: token, keySpan, valueSpan, sourceName, category } = hit;
-  const owner = proveOrdinaryDrawableOwner(compiled, index, category, revision);
+  const owner = proveOrdinaryDrawableOwner(compiled, index, category, revision,"from",hit.moduleSite?spendMember:undefined);
   if (!owner) return null;
   const sourceAttributes = owner.statement.attrs.filter(attr => attr.key === "source");
   const attr = sourceAttributes[0];
@@ -2644,6 +2758,11 @@ const queryMaterializedOperand = (
       [attr.physicalSpan, owner.statement.payloadPhysicalSpans?.source].some(physical =>
         physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
         physical.segments[0]!.from !== expectedValue.from || physical.segments[0]!.to !== expectedValue.to)) return null;
+  if(hit.moduleSite){
+    const modulePointId=proveDirectLocalModulePointOperand(compiled,owner,hit.moduleSite,sourceName,valueSpan,revision,spendMember);
+    return modulePointId?{elementId:owner.elementId,destinationStatementId:owner.statementId,statementIndex:index,
+      sourceRevision:revision,token,offset,role:"reference",modulePointId}:null;
+  }
   const sites = analysis.rootGeometryReferencesByStatementId.get(owner.statementId)?.filter(value =>
     value.parameterKey === "source" && !value.runtimeOnly);
   const sourceSite = sites?.[0];
@@ -2704,7 +2823,7 @@ export const queryDslMaterializedPointOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslMaterializedPointOperandEvaluationResultTarget | null => {
   const result = queryMaterializedOperand(compiled, caret, false);
-  return result && !("source" in result) ? result : null;
+  return result && !("source" in result) && !("modulePointId" in result) ? result : null;
 };
 
 export const queryDslMaterializedGeometryOperandEvaluationResult = (
