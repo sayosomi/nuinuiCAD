@@ -166,7 +166,7 @@ import type {
   RecordTypeIdentity,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
-import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember, readableRecordFields } from "./recordSemanticAnalysis";
+import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember, readableRecordFields, requiredRecordNoneIssue } from "./recordSemanticAnalysis";
 import {
   qualifySemanticIdentity,
   qualifySourceLocation,
@@ -8163,7 +8163,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     });
 
     if (isDslRecordValueType(requiredExpectedType)) {
-      if (rawValue.trim() === "none") return { kind: "record", expression: { kind: "none", span: valueSpan, valueType: expectedType } };
+      if (rawValue.trim() === "none") {
+        const requiredNone = requiredRecordNoneIssue(expectedType, valueSpan);
+        if (requiredNone) {
+          addLocal(statementIndex, requiredNone);
+          return null;
+        }
+        return { kind: "record", expression: { kind: "none", span: valueSpan, valueType: expectedType } };
+      }
       const reference = recordReferenceSemantic(
         statementIndex,
         ownerIndex,
