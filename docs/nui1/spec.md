@@ -2719,8 +2719,9 @@ independently of declaration order.
   and do not change exterior seam traversal, match stations or chamber
   connectivity. Repetition and side selection follow the section rules,
   with reflection preserving the authored start and traversal order.
-- An `insert` joins a single-layer root or a bag's root seam to a body
-  seam. Its root can be written as `reverse(section)` or `reverse(seam)`.
+- An `insert` joins a single-layer section, a bag's root seam or a folded
+  opening to a body seam. Use `reverse(section)`, `reverse(seam)` or
+  `reverse([First, Second])` to reverse the attachment.
   Its center mark belongs to the a side. An explicit `rangeMm`
   excludes both `center` and `width`. An `attach` relates two point marks.
 - A single-layer insert belongs to no chamber. Its `sew` pairs disjoint
@@ -2728,16 +2729,34 @@ independently of declaration order.
   directions. Such a seam cannot serve as an insert root or target or
   establish a chamber connection. Two pieces cut from one panel retain
   distinct identities.
-- A single-layer insert without darts or seams has one root. A piece shaped
-  by a dart or self-seam must retain at least one `free` section and use
-  `insetMm` of zero (the default). It can have multiple roots. Each root
-  is one straight section with its own `insert` into a main-chamber seam.
+- A single-layer insert must retain at least one `free` section. Each
+  root is one named outline section with its own `insert` into a main
+  chamber seam. Lines, circular arcs, cubic Béziers and connected sequences
+  of those primitives use their full path length for the default width
+  and the `@none` comparison. Only a single straight line on a plain cut
+  with one root can use a positive inset. Otherwise `insetMm` must be zero.
+  A cut without darts or self-seams may have one root or two adjacent
+  roots. A straight edge split in two requires two distinct host seams.
+  Each range must fit its own seam. No range extends to the next seam.
+  A cut with darts or self-seams may have multiple roots.
   After closing darts and matching seam endpoints, the roots must form
   one open, unbranched chain. Their oriented endpoints must correspond
   one-to-one with the attachment stations, including shared endpoints
   across different target seams. On a chain of multiple roots, shared
   stations determine the traversal of each root. An explicit `reverse`
   must agree with this traversal.
+- For a folded opening, `root: [First, Second]` names two distinct
+  `sew` declarations in order. Each closes two edges on one cut of
+  the same two-piece `@beforeInsert` bag, one cut per seam. Both banks of
+  First start at the first fold tip. Both banks of Second end at the
+  second tip. The remaining endpoints must be distinct on each cut and
+  match across the perimeter seams, a to a and b to b. All other seams
+  of the bag join the two cuts. All seams of this bag require `@none`.
+  The two outlines and grain directions are independent. The assembled
+  root has zero inset and length equal to the sum of the two side-a
+  lengths. Its intermediate station is the end of First. The attachment
+  runs from the first tip to the second unless the whole pair is reversed.
+  Ordinary prefilled bags retain the identical-outline and grain rules.
 - `chamber` requires `parts` and `pressurePa`. Each pressurized piece
   belongs to one chamber. A single-layer insert is unpressurized. The front piece
   identifies the main chamber (`@afterSewing`), a root seam identifies an
@@ -2789,6 +2808,13 @@ explicit pairs of cumulative distances from the respective starts in mm.
 `ease` is the selected name without `@`. There is no 0.1 output mode.
 Regenerate older exports from the original `nui 1` source. The importer
 must reject any other version or profile combination.
+
+A folded opening emits `root.fold` as the ordered pair of seam IDs and
+`root.reverse` as the attachment direction. Retain both material outlines
+and their marks. After closing the opening, the bag is inflated separately
+before insertion and remains a separate chamber. On a shaped single layer,
+`piece.facing` selects initial placement relative to the assembly's front.
+Omission preserves the default placement. A flat split edge remains flat.
 
 For every mode the simulation retains both natural lengths and keeps
 the seam and matched points joined. After sewing, release temporary

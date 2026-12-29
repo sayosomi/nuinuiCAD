@@ -133,7 +133,7 @@ describe("#3325 sewing source", () => {
     expect(compiled.diagnostics).toEqual([]);
     const plan = compiled.sewingAssemblies![0];
     expect(plan.chambers).toHaveLength(1);
-    expect(plan.inserts.map(m => m.root.name)).toEqual([field,field]);
+    expect(plan.inserts.map(m => "piece" in m.root && m.root.name)).toEqual([field,field]);
     expect(plan.free.map(m => m.piece.name)).toEqual(["One.L","One.R"]);
   });
 
@@ -167,6 +167,17 @@ describe("#3325 sewing source", () => {
     expect(plan.chambers[0].parts).not.toContain(hair);
     expect(plan.seams.at(-1)!.a[0].piece).toBe(hair);
     expect(plan.seams.at(-1)!.b[0].piece).toBe(hair);
+  });
+
+  it("accepts adjoining roots on a single cut with no darts or seams", () => {
+    const compiled = compileDslDocument(single.replace("sew Centre(a:[Hair.L.B],b:[Hair.R.B])",
+      "insert Second(root:Hair.L.B,into:Rest,rangeMm:[0,8])\n  free [Hair.R.B]"));
+    expect(compiled.diagnostics).toEqual([]);
+    const plan = compiled.sewingAssemblies![0];
+    expect(plan.inserts.map(r => r.name)).toEqual(["Pin", "Second"]);
+    expect(plan.darts).toEqual([]);
+    expect(plan.seams.map(s => s.name)).toEqual(["TopJoin", "Rest"]);
+    expect(plan.chambers[0].parts.map(p => p.name)).toEqual(["Face", "Head"]);
   });
 
   it.each([
