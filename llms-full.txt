@@ -3675,6 +3675,20 @@ a panel without exposing its internal lines. In that case choose the
 published panel member by name. Enter a number directly if you do not
 want to refer to a constant. Complete all required fields before export.
 
+### Comparing seam lengths in VS Code
+
+With a `.nui` Source editor active, run **nuinuiCAD: Show Seam Lengths**.
+Choose the assembly if several are present. Use the arrow keys to move
+between seams, Enter to toggle the breakdown, then Tab and Enter to
+go to the declaration. The panel updates while you edit. Save changes
+to imported files so the dependency graph can refresh.
+
+Compare the two natural lengths and the longer side of each interval.
+An extra section does not divide an interval. Only paired `match` marks do.
+A seam may have equal totals and still differ between marks. Differences
+remain visible even when easing permits them. A dash means the value
+could not be determined. The command leaves the source and files untouched.
+
 ### Exporting from VS Code
 
 Save the source and its dependencies. With the `.nui` file active in a

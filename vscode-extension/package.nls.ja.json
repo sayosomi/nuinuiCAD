@@ -8,6 +8,7 @@
   "submenu.webview.viewport": "表示範囲",
   "submenu.webview.grid": "グリッド",
   "submenu.webview.convertPoint": "変換",
+  "command.showSeamLengths.title": "縫い合わせ長の一覧を表示",
   "command.exportSewingJson.title": "縫製 JSON をエクスポート",
   "command.openCanvas.title": "Canvasを開く",
   "command.openCanvas.shortTitle": "Canvasを開く",

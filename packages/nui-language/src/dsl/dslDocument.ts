@@ -306,6 +306,8 @@ export type StatementMap = {
 export type CompiledDslDocument = {
   /** Resolved source topology. Geometry and physical values still require evaluation. */
   sewingAssemblies?: readonly SewingAssembly[];
+  /** Partial bindings for read-only measurement. Never export these. */
+  sewingInspection?: readonly SewingAssembly[];
   /** Interpretation of this exact Source, even when semantic analysis is unavailable. */
   namespaceTransition?: true;
   /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
@@ -1242,7 +1244,7 @@ export const compileDslDocument = (
 ): CompiledDslDocument => {
   const compiled = compileDslDocumentInternal(source, options);
   if (!compiled.document || !compiled.statements.some(s => s.kind === "sewing" && s.operation === "assembly")) return compiled;
-  const { assemblies, diagnostics } = analyzeSewingAssemblies({
+  const { assemblies, diagnostics, inspection } = analyzeSewingAssemblies({
     statements: compiled.statements, sourceText: source, sourceLexicalNamespace: compiled.sourceLexicalNamespace,
     moduleSemanticAnalysis: compiled.moduleSemanticAnalysis, graph: compiled.moduleRuntimeContext?.graph,
     documentId: compiled.moduleRuntimeContext?.rootDocumentId,
@@ -1252,7 +1254,7 @@ export const compileDslDocument = (
         // Sewing contributes no drawable or evaluation inputs. Keep the exact
         // pre-output program available to Canvas without publishing an assembly.
         ...(compiled.statementMap && !compiled.unassignedReferenceDraft && !compiled.diagnostics.some(d => d.severity === "error")
-          ? { unassignedReferenceDraft: { compiled, excludedStatementIds: new Set<string>(), sewingOnly: true as const } }
+          ? { sewingInspection: inspection, unassignedReferenceDraft: { compiled, excludedStatementIds: new Set<string>(), sewingOnly: true as const } }
           : {}) }
     : { ...compiled, sewingAssemblies: assemblies };
 };

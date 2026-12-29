@@ -1,4 +1,6 @@
-import { commandHandlerFor, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
+import { commandHandlerFor, emitDocumentChange, type TestPanel, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
+import type { SeamLengthRow } from "../../src/output/sewingMeasurements";
+import { runInNewContext } from "node:vm";
 import type * as vscode from "vscode";
 import { expect, inject, it, vi } from "vitest";
 import { Resvg } from "@resvg/resvg-wasm";
@@ -551,5 +553,162 @@ panel Shape(internal:[waist:Waist],`).replace("  chamber", "  dart Fold(diamond:
     expect(mocks.showSaveDialog).not.toHaveBeenCalled();
     expect(await readFile(target, "utf8")).toBe("previous");
     expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).toMatch(/Fold.*外周/);
+  });
+});
+
+type LengthFrame = { generation: number; assembly: string; rows?: SeamLengthRow[]; status: string };
+const lastFrame = (panel: TestPanel) => panel.webview.postMessage.mock.calls.at(-1)?.[0] as LengthFrame;
+async function ready(panel: TestPanel, after = 0) {
+  await vi.waitFor(() => {
+    const frame = lastFrame(panel);
+    expect(frame?.generation).toBeGreaterThan(after);
+    expect(frame.rows, frame.status).toBeDefined();
+  }, { timeout: 3000 });
+  return lastFrame(panel);
+}
+
+function edit(doc: ReturnType<typeof documentFor>, text: string) {
+  doc.isDirty = true;
+  doc.version++;
+  doc.setSourceText(text);
+  emitDocumentChange(doc);
+}
+
+async function showLengths() {
+  await commandHandlerFor("nuinuiCAD.showSeamLengths")!();
+  const panel = mocks.panels.find(p => p.viewType === "nuinuiCAD.seamLengths");
+  expect(panel, JSON.stringify(mocks.showErrorMessage.mock.calls)).toBeDefined();
+  return panel!;
+}
+
+it("shows current unsaved intervals through the registered command, preserves the selected assembly and navigates by revision", async () => {
+  const example = (await readFile("examples/sewing-ease.nui", "utf8"))
+    .replace("= 55", "= 50").replace("= 34", "= 32").replace("@aIntoB", "@stretchShorter");
+  const text = example + "\n" + example.slice(example.indexOf("assembly Pouch")).replace("Pouch", "Second");
+  await run(text, async ({ doc, invoke }) => {
+    mocks.showQuickPick.mockResolvedValue("Second");
+    const panel = await showLengths();
+    expect(mocks.showQuickPick.mock.calls[0][0]).toEqual(["Pouch", "Second"]);
+    const panelMessage = panel.webview.onDidReceiveMessage.mock.calls[0][0];
+    const first = await ready(panel);
+    expect(first.assembly).toBe("Second");
+    const index = first.rows!.findIndex(r => r.name === "Rim.R");
+    const row = first.rows![index];
+    expect(row.total.difference).toBeCloseTo(0);
+    expect(row.intervals?.map(i => [i.longer, i.difference])).toEqual([["a", expect.closeTo(2)], ["b", expect.closeTo(2)]]);
+    // Run the exact script from the registered webview against the test DOM.
+    const html = new DOMParser().parseFromString(panel.webview.html, "text/html");
+    let publish!: (e: { data: LengthFrame }) => void;
+    const postMessage = vi.fn();
+    runInNewContext(html.querySelector("script")!.textContent!, {
+      document: html, acquireVsCodeApi: () => ({ postMessage }),
+      window: { addEventListener: (_: string, callback: typeof publish) => { publish = callback; } }
+    });
+    publish({ data: first });
+    const item = html.querySelectorAll("details")[index];
+    item.querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(item.open).toBe(true);
+    expect(item.querySelectorAll(".interval")).toHaveLength(2);
+    expect(item.textContent).toContain("2 mm");
+    item.querySelector("button")!.click();
+    const go = postMessage.mock.calls.at(-1)![0];
+    await panelMessage(go);
+    expect(mocks.showTextDocument.mock.calls.at(-1)?.[1].selection.start).toMatchObject(doc.positionAt(text.lastIndexOf("Rim(")));
+    mocks.showTextDocument.mockClear();
+    edit(doc, text.replace("= 32", "= 30"));
+    const pending = lastFrame(panel);
+    publish({ data: pending });
+    expect(html.querySelectorAll("details")).toHaveLength(0);
+    expect(pending.status).toMatch(/更新待ち|Updating/);
+    await panelMessage(go);
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    const next = await ready(panel, first.generation);
+    expect(next.rows![index].intervals?.map(p => p.difference)).toEqual([expect.closeTo(0), expect.closeTo(0)]);
+    publish({ data: next });
+    publish({ data: first });
+    expect(html.querySelectorAll("details")[index].querySelector(".interval")?.textContent).not.toContain("2 mm");
+    await invoke();
+    expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    expect(await readFile(doc.fileName, "utf8")).toBe(text);
+    mocks.showQuickPick.mockResolvedValue("Pouch");
+    expect(await showLengths()).toBe(panel);
+    expect((await ready(panel, next.generation)).assembly).toBe("Pouch");
+    panel.dispose();
+    const posts = panel.webview.postMessage.mock.calls.length;
+    edit(doc, text);
+    expect(panel.webview.postMessage).toHaveBeenCalledTimes(posts);
+  });
+});
+
+it("withholds missing sections, keeps valid rows and clears draft errors on repair", async () => {
+  await run(local, async ({ doc }) => {
+    const panel = await showLengths();
+    const original = await ready(panel);
+    edit(doc, local.replace("Front.base", "Front.missing"));
+    const bad = await ready(panel, original.generation);
+    expect(bad.rows![0].issue).toMatch(/missing/);
+    expect(bad.rows![0].total.a).toBeUndefined();
+    expect(bad.rows![0].total.b).toBeCloseTo(40);
+    expect(bad.rows![1].total.a).toBeCloseTo(20 * Math.PI);
+    edit(doc, "nui 1\nassembly Bad(");
+    await vi.waitFor(() => expect(lastFrame(panel).status).not.toMatch(/更新待ち|Updating/));
+    expect(lastFrame(panel).rows).toBeUndefined();
+    edit(doc, local);
+    expect((await ready(panel, bad.generation)).rows![0].issue).toBeUndefined();
+    panel.dispose();
+  });
+});
+
+it("recomputes the open panel for a refreshed imported panel without switching documents", async () => {
+  await run(imported, async ({ folder }) => {
+    const panel = await showLengths();
+    const start = await ready(panel);
+    expect(start.rows![0].total.a).toBeCloseTo(40);
+    await writeFile(join(folder, "cut.nui"), library.replaceAll("20", "25"));
+    const file = join(folder, "cut.nui");
+    for (const watcher of mocks.savedFileWatchers) watcher.change?.(testUri("file://" + file, file, "file"));
+    expect(lastFrame(panel).rows).toBeUndefined();
+    const next = await ready(panel, start.generation);
+    expect(next.rows![0].total.a).toBeCloseTo(50);
+    panel.dispose();
+  });
+});
+
+it("ignores completed native requests after a newer result or disposal", async () => {
+  await run(local, async ({ doc }) => {
+    const panel = await showLengths();
+    const first = await ready(panel);
+    const native = mocks.actualNativeRustProcess!;
+    const real = native.request.bind(native);
+    const request = vi.spyOn(native, "request");
+    const hold = () => {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      request.mockImplementationOnce(async input => {
+        const value = await real(input);
+        await gate;
+        return value;
+      });
+      return release;
+    };
+    const release = hold();
+    edit(doc, local.replaceAll("20", "25"));
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    edit(doc, local.replaceAll("20", "27"));
+    const current = await ready(panel, first.generation);
+    expect(current.rows![0].total.a).toBeCloseTo(54);
+    release();
+    await request.mock.results[0].value;
+    expect(lastFrame(panel)).toBe(current);
+    const count = request.mock.calls.length;
+    const close = hold();
+    edit(doc, local);
+    await vi.waitFor(() => expect(request.mock.calls.length).toBeGreaterThan(count));
+    panel.dispose();
+    const posts = panel.webview.postMessage.mock.calls.length;
+    close();
+    await request.mock.results[count].value;
+    expect(panel.webview.postMessage).toHaveBeenCalledTimes(posts);
+    request.mockRestore();
   });
 });

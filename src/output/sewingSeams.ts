@@ -1,13 +1,11 @@
 import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
-import { sewingTucks } from "./sewingTucks";
+import { resolveSeamPaths, seamGeometry, station, type Chain } from "./sewingMeasurements";
 import { sewingDiamonds } from "./sewingDiamonds";
 import { resolveInsertRoots, ringSuccessors, validateFold, type InsertRoot } from "./sewingInsertRoots";
 import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
 
 type Seam = Assembly["seams"][number];
 type Dart = Assembly["darts"][number];
-type Chain = { paths: Path[]; reverse: boolean; piece: Piece; length: number };
-
 function straightRoot({ points }: Path) {
   const start = points[0], end = points.at(-1)!;
   const dx = end[0] - start[0], dy = end[1] - start[1];
@@ -16,42 +14,6 @@ function straightRoot({ points }: Path) {
     Math.abs((x - start[0]) * dy - (y - start[1]) * dx) < eps * length &&
     (!i || (x - points[i - 1][0]) * dx + (y - points[i - 1][1]) * dy >= 0)
   );
-}
-
-function stationHits(chain: Chain, mark: XY, mode: "match" | "tuck") {
-  const hits: number[] = [];
-  let base = 0;
-  for (const { points, section } of chain.paths) {
-    let distance = Infinity,
-      length = 0,
-      best = 0;
-    for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1],
-        b = points[i],
-        l = gap(a, b);
-      if (!l) continue;
-      const x = (b[0] - a[0]) / l,
-        y = (b[1] - a[1]) / l;
-      const t = Math.min(l, Math.max(0, (mark[0] - a[0]) * x + (mark[1] - a[1]) * y));
-      const d = gap(mark, [a[0] + x * t, a[1] + y * t]);
-      if (d < distance) {
-        distance = d;
-        best = length + t;
-      }
-      length += l;
-    }
-    if (mode === "tuck" ? distance < eps : distance <= 0.001)
-      hits.push(base + section.lengthMm * (chain.reverse ? 1 - best / length : best / length));
-    base += section.lengthMm;
-  }
-  return hits;
-}
-
-function station(chain: Chain | Chain[], mark: XY, mode: "match" | "tuck" = "match") {
-  const hits = (Array.isArray(chain) ? chain : [chain]).flatMap(c => stationHits(c, mark, mode));
-  if (!hits.length || Math.max(...hits) - Math.min(...hits) >= eps)
-    throw Error("合印の位置を縫い目上で特定できません。");
-  return hits[0];
 }
 
 function at(chain: Chain, distance: number): XY {
@@ -74,48 +36,13 @@ function at(chain: Chain, distance: number): XY {
   throw Error("縫い目の範囲外です。");
 }
 
-function seamIntervals(matchMm: XY[], a: number, b: number): XY[] {
-  const knots: XY[] = [[0, 0], ...matchMm, [a, b]];
-  return knots.slice(1).map(([x, y], i) => [x - knots[i][0], y - knots[i][1]]);
-}
-
-function compatible(intervals: XY[], a: number, b: number, ease: string, tolerance: number) {
-  if (!intervals.every(([x, y]) => x > 0 && y > 0)) return false;
-  if (ease !== "none") return true;
-  const equal = (x: number, y: number) => Math.abs(x - y) <= tolerance + 1e-8;
-  return equal(a, b) && intervals.every(([x, y]) => equal(x, y));
-}
-
-// Resolve travel independently of which fabric is eased. A short span
-// must not silently flip the seam or borrow excess past a match mark.
-function easeError(intervals: XY[], ease: string, tolerance: number) {
-  if (ease !== "aIntoB" && ease !== "bIntoA") return;
-  const i = intervals.findIndex(([a, b]) => (ease === "aIntoB" ? b - a : a - b) > tolerance + 1e-8);
-  if (i < 0) return;
-  const [a, b] = intervals[i];
-  return (
-    `の第${i + 1}区間（a: ${a.toFixed(4)} mm、b: ${b.toFixed(4)} mm）では` +
-    ` @${ease} でいせる側が短すぎます。合印の位置といせる側を確認してください。`
-  );
-}
-
 export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values) {
   const { field, where, choice } = v;
   if (!plan.seams.length) throw Error(where(plan.source) + " には sew で縫い目を1本以上指定してください。");
-  const panel = (p: Piece) => panels.get(p)!;
-  const path = (m: Member) => panel(m.piece).paths.find((p) => p.section.id === memberId(m))!;
-  const mark = (m: Member) => {
-    const marks = panel(m.piece).marks;
-    const key = marks.has(memberId(m)) ? memberId(m) : id(m.name);
-    const point = marks.get(key);
-    if (!point)
-      throw Error(where(m.piece.panel.declaration, "marks") + " の " + m.name + " は左右を指定してください。");
-    return { key, point };
-  };
+  const geometry = seamGeometry(plan, panels, v);
+  const { panel, path, mark, pairs, tucks, finished } = geometry;
   const bend = (p: Piece) => field(p.fabric.declaration, "bend");
   const owners = new Map(plan.chambers.flatMap((ch) => ch.parts.map((p) => [p, ch] as const)));
-  const pairs = new Map(plan.unfilled.flatMap(pair => pair.parts.map(p => [p, pair] as const)));
-  const { tucks, folded, finished } = sewingTucks(plan, panel, path, mark, station, v);
   const legs = new Set<Path>();
   const { diamonds, excluded } = sewingDiamonds(plan, panels, v);
   const dartHosts = new Map<Dart, { a: Chain; b: Chain; matchMm: XY[]; toleranceMm: number }>();
@@ -161,114 +88,11 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
 
   const darts = { ...outerDarts, ...diamonds };
 
-  // Closed dart mouths are adjacent in the sewing ring. Subdivision
-  // endpoints are not match marks. Only explicit pairs split the metric.
-  const rings = new Map(plan.pieces.map((p) => [p, panel(p).paths.filter((s) => !legs.has(s))]));
-  const neighbor = new Map<Path, { seam: Seam; other: Piece }>();
-  for (const seam of plan.seams) {
-    for (const m of seam.a) neighbor.set(path(m), { seam, other: seam.b[0].piece });
-    for (const m of seam.b) neighbor.set(path(m), { seam, other: seam.a[0].piece });
-  }
-  function adjacent(chain: Chain, end: boolean) {
-    const ring = rings.get(chain.piece)!;
-    const i = ring.indexOf(end ? chain.paths.at(-1)! : chain.paths[0]);
-    return neighbor.get(ring[(i + (end !== chain.reverse ? 1 : -1) + ring.length) % ring.length]);
-  }
-  function options(side: Member[]): Chain[] {
-    const piece = side[0].piece,
-      paths = side.map(path),
-      ring = rings.get(piece)!;
-    const length = paths.reduce((n, p) => n + finished(p), 0);
-    const natural = paths[0].reversed;
-    return [natural, !natural]
-      .filter((reverse) =>
-        paths.every(
-          (p, i) =>
-            (!side[i].reverse || reverse !== p.reversed) &&
-            (!i || ring[(ring.indexOf(paths[i - 1]) + (reverse ? -1 : 1) + ring.length) % ring.length] === p)
-        )
-      )
-      .map((reverse) => ({ paths, piece, length, reverse }));
-  }
-  const samePanel = (a: Piece, b: Piece) =>
-    a.panel.declaration === b.panel.declaration && a.panel.instanceId === b.panel.instanceId;
+  const { rings, neighbor, options, directions, resolved } = resolveSeamPaths(plan, geometry, legs, v);
   const format = (chain: Chain) => ({
     piece: id(chain.piece.name),
     sections: chain.paths.map((p) => ({ id: p.section.id, reverse: chain.reverse }))
   });
-  const resolved = new Map<Seam, { a: Chain; b: Chain; matchMm: XY[]; ease: string }>();
-  const directions = new Map<Piece, number>();
-  for (const ch of plan.chambers) directions.set(ch.parts.includes(plan.front) ? plan.front : ch.parts[0], 1);
-  // An unpressurized cut has its own orientation. The two sides of a
-  // self-seam must traverse its rim oppositely, without seeding a chamber.
-  for (const piece of plan.pieces) if (piece.shapedInsert) directions.set(piece, 1);
-  for (const { parts } of plan.unfilled) directions.set(parts[0], 1);
-  const remaining = new Set(plan.seams);
-  while (remaining.size) {
-    const before = remaining.size;
-    for (const s of remaining) {
-      const tolerance = field(s.source, "toleranceMm", 0.2);
-      const ease = choice(s.source, "ease", ["none", "stretchShorter", "aIntoB", "bIntoA"], "none");
-      const left = s.a[0].piece,
-        right = s.b[0].piece;
-      const l = directions.get(left),
-        r = directions.get(right);
-      if (!l && !r) continue;
-      const issue = (message: string) => Error(where(s.source, "a") + " " + message);
-      const pair = pairs.has(left);
-      if (pair && ease !== "none") throw issue("unfilled は折った後で等長にしてください。");
-      const ac = options(s.a),
-        bc = options(s.b);
-      if (!ac.length || !bc.length) throw issue("区間がつながりません。順序と reverse を確認してください。");
-      const candidates = [];
-      for (const a of ac)
-        for (const b of bc) {
-          const sign = a.reverse === b.reverse ? -1 : 1;
-          if (l && r && l * sign !== r) continue;
-          if (
-            samePanel(left, right) &&
-            s.a.length === s.b.length &&
-            s.a.every((m, i) => memberId(m) === memberId(s.b[i])) &&
-            a.reverse !== b.reverse
-          )
-            continue;
-          let matchMm: XY[];
-          try {
-            const distance = (chain: Chain, m: Member) => {
-              const d = station(chain, mark(m).point);
-              return folded(chain.paths, chain.reverse, d);
-            };
-            matchMm = s.matches.map(([u, w]) => [distance(a, u), distance(b, w)]);
-          } catch (e) {
-            throw issue(String(e));
-          }
-          const intervals = seamIntervals(matchMm, a.length, b.length);
-          if (!compatible(intervals, a.length, b.length, ease, tolerance)) continue;
-          // At a shared endpoint, adjoining sections can belong to the same
-          // seam, or meet the same third piece at a three-way junction.
-          const linked = [false, true].some((end) => {
-            const u = adjacent(a, end),
-              w = adjacent(b, end);
-            return u && w && u.seam !== s && w.seam !== s && (u.seam === w.seam || (!pair && u.other === w.other));
-          });
-          candidates.push({ a, b, matchMm, sign, linked, intervals });
-        }
-      if (!candidates.length) throw issue("全長、合印間の長さ、または縫い方向が一致しません。");
-      const feasible = candidates.some((c) => c.linked) ? candidates.filter((c) => c.linked) : candidates;
-      if (feasible.some((c) => c.sign !== feasible[0].sign)) continue;
-      const selected = feasible[0];
-      const error = easeError(selected.intervals, ease, tolerance);
-      if (error) throw Error(where(s.source, "ease") + " 縫い目「" + s.name + "」" + error);
-      resolved.set(s, { ...selected, ease });
-      if (l) directions.set(right, l * selected.sign);
-      else directions.set(left, r! * selected.sign);
-      remaining.delete(s);
-    }
-    if (before === remaining.size) {
-      const s = [...remaining][0];
-      throw Error(where(s.source, "a") + " の縫い方向が決まりません。接続、合印または reverse を指定してください。");
-    }
-  }
   // A dart can consume an entire rim without joining the cut to its
   // chamber. Only seams propagate a direction from the chamber's reference piece.
   for (const chamber of plan.chambers) {

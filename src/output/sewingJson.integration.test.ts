@@ -9,6 +9,7 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { planSewingJson } from "./sewingJson";
+import { inspectSeamLengths } from "./sewingMeasurements";
 
 let rust: ReturnType<typeof createRustStdioParityClient>;
 beforeAll(() => {
@@ -1580,4 +1581,54 @@ it("mirrors the resolved pair, tip and lay endpoint while preserving the two roo
     const [x, y] = json.pieces["EarFront.L"].marks![mark];
     expect(json.pieces["EarFront.R"].marks![mark]).toEqual([-x, y]);
   }
+});
+
+it("compares finished lengths between explicit matches using the exact export solution", async () => {
+  const source = easePouch.replace("@aIntoB", "@stretchShorter");
+  for (const reverse of [false, true]) {
+    const text = reverse ? source
+      .replace("[Front.inner, Front.outer]", "[reverse(Front.outer), reverse(Front.inner)]")
+      .replace("[Back.top]", "[reverse(Back.top)]") : source;
+    const { doc, evaluation } = await evaluate(text);
+    const before = planSewingJson(doc, evaluation);
+    const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+    expect(doc.spans.sourceMap.source).toBe(text);
+    expect(planSewingJson(doc, evaluation)).toEqual(before);
+    for (const side of ["L", "R"]) {
+      const row = rows.find(row => row.name === "Rim." + side)!;
+      expect(text.slice(row.span.from, row.span.to)).toBe("Rim");
+      expect(row.a).toContain("Front." + side + ".outer");
+      expect(row.b).toContain("Back." + side + ".top");
+      expect(row.total).toMatchObject({ a: expect.closeTo(55, 8), b: expect.closeTo(50, 8), difference: expect.closeTo(5, 8), longer: "a" });
+      expect(row.intervals?.map(i => i.difference)).toEqual((reverse ? [1,4] : [4,1]).map(n => expect.closeTo(n, 8)));
+      const first = row.intervals![0];
+      expect(before.seams[row.name].matchMm).toEqual([[first.a, first.b]]);
+      expect(row.issue).toBeUndefined();
+    }
+  }
+  const curved = await evaluate(pouch);
+  const rows = inspectSeamLengths(curved.doc, curved.evaluation, curved.doc.sewingAssemblies![0]);
+  expect(rows.some(r => Math.abs(r.total.a! - Math.PI * 20) < 1e-7)).toBe(true);
+  const folded = await evaluate(dartBag);
+  const top = inspectSeamLengths(folded.doc, folded.evaluation, folded.doc.sewingAssemblies![0]).find(r => r.name === "Top")!;
+  expect(top.total.a).toBeCloseTo(top.total.b!, 8);
+  expect(top.intervals).toHaveLength(1);
+});
+
+it("keeps totals on a bad mark order and exposes unequal plain intervals next to valid rows", async () => {
+  const source = easePouch.replace("@aIntoB", "@none")
+    .replace("marks: [h: F]", "marks: [h: F, bad: FrontBase#end]")
+    .replace("marks: [h: B]", "marks: [h: B, bad: BackBase#end]")
+    .replace("sew Base(", "sew Base(match: [(Front.bad, Back.bad), (Front.bad, Back.bad)], ");
+  const { doc, evaluation } = await evaluate(source);
+  const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+  expect(rows.find(r => r.name === "Side.L")).toMatchObject({ issue: undefined, total: { a: expect.closeTo(55), b: expect.closeTo(55) } });
+  const mismatch = rows.find(r => r.name === "Rim.R")!;
+  expect(mismatch.issue).toMatch(/許容差/);
+  expect(mismatch.intervals?.map(i => i.difference)).toEqual([expect.closeTo(4), expect.closeTo(1)]);
+  const bad = rows.find(r => r.name === "Base.L")!;
+  expect(bad.issue).toMatch(/合印/);
+  expect(bad.total.a).toBeCloseTo(Math.hypot(40, 8));
+  expect(bad.intervals).toBeUndefined();
+  expect(() => planSewingJson(doc, evaluation)).toThrow();
 });
