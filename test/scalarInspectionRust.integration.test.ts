@@ -11495,7 +11495,10 @@ describe("#2214 S0 graph source-use proof only", () => {
       ...(ordered?["instance Part=lib::Mark()","for i in range(min:0,max:0,step:1) carry count:number=0 {","  next count=count+1","}"]:[]),
       "point P=coordinate(x:4,y:6)","point Twin=coordinate(x:4,y:6)",
       "line Use=segment(start:P,end:Twin)","namespace N {","  point P=coordinate(x:8,y:9)",
-      "  line Nested=segment(start:P,end:Twin)","}","line Qualified=segment(start:N::P,end:P)"];
+      "  line Nested=segment(start:P,end:Twin)","}","line Qualified=segment(start:N::P,end:P)",
+      "namespace Outer {","  namespace N {","    point P=coordinate(x:8,y:9)","    namespace Deep {","      point P=coordinate(x:-3,y:17)","    }","  }",
+      "  line InnerQualified=segment(start:N::P,end:N::Deep::P)","}",
+      "line DeepQualified=segment(start:Outer::N::Deep::P,end:Outer::N::P)"];
     const source=lines.join("\n"),{root,artifact,context,doc}=await compileSavedPointGraph(source);
     const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!;
     expect(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis).toBe(semantic);
@@ -11529,11 +11532,14 @@ describe("#2214 S0 graph source-use proof only", () => {
       return {row,statementIndex,sid,id};
     };
     const P=index("point P="),Twin=index("point Twin="),shadow=index("  point P=");
-    expect(new Set([P.id,Twin.id,shadow.id]).size).toBe(3);
+    const inner=index("    point P="),deep=index("      point P=");
+    expect(new Set([P.id,Twin.id,shadow.id,inner.id,deep.id]).size).toBe(5);
     const cases=[
       [index("line Use="),P,"P","start",4,6],[index("line Use="),Twin,"Twin","end",4,6],
       [index("  line Nested="),shadow,"P","start",8,9],[index("  line Nested="),Twin,"Twin","end",4,6],
-      [index("line Qualified="),shadow,"N::P","start",8,9],[index("line Qualified="),P,"P","end",4,6]
+      [index("line Qualified="),shadow,"N::P","start",8,9],[index("line Qualified="),P,"P","end",4,6],
+      [index("  line InnerQualified="),inner,"N::P","start",8,9],[index("  line InnerQualified="),deep,"N::Deep::P","end",-3,17],
+      [index("line DeepQualified="),deep,"Outer::N::Deep::P","start",-3,17],[index("line DeepQualified="),inner,"Outer::N::P","end",8,9]
     ] as const;
     for(const [consumer,owner,token,endpoint] of cases){
       const sites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey===endpoint+"Point");
@@ -11597,7 +11603,7 @@ describe("#2214 S0 graph source-use proof only", () => {
           const char=lines[consumer.row]!.indexOf(endpoint+":")+endpoint.length+1,from=lines.slice(0,consumer.row).join("\n").length+1+char;
           const target={elementId:consumer.id,pointId:owner.id,endpoint,statementIndex:consumer.statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from};
           expect(segmentPointOperandEvaluationResultRows(result,target)).toEqual([{field:"coordinates",value:[x,y]},{field:"x",value:x},{field:"y",value:y}]);
-          const otherId=owner.id===P.id?Twin.id:P.id;
+          const otherId=owner.id===shadow.id?inner.id:owner.id===inner.id?shadow.id:owner.id===P.id?Twin.id:P.id;
           expect(segmentPointOperandEvaluationResultRows(result,{...target,pointId:otherId})).toBeNull();
         }
       }
