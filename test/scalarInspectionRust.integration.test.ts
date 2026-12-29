@@ -9138,3 +9138,342 @@ it.each([1,5].flatMap(depth => [false,true].map(branch => ({depth,branch}))))("i
     expect(await rust.evaluateInput({...input,inspectionSelector:{mode:"localRange",selector}})).toEqual(ordinary);
   } finally { await rust.dispose(); }
 });
+
+it("#2169 S0/S1 proves the closed authored constructor carrier and reached observer matrix with direct N query", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const config = "record Config(amount: number, flag: boolean, label: string)";
+  const left = 'Config(amount: 5 + 7, flag: false, label: "")';
+  const right = (amount: string) => 'Config(amount: '+amount+', flag: true, label: "other")';
+  const cases = [
+    {id:"D",defs:[config],type:"Config",expression:left,chosen:0,values:[[12,5,7]],leaf:"amount"},
+    {id:"N",defs:["record Size(value: number)","record Pair(size: Size)"],type:"Pair",expression:"Pair(size: Size(value: 40 + 2))",chosen:0,values:[[42,40,2]],leaf:"value"},
+    ...([["I1",true,"8 - 4",[4,8,4]],["I2",false,"8 - 4",[4,8,4]],["I3",true,"6 + 6",[12,6,6]],["I4",false,"6 + 6",[12,6,6]]] as const).map(([id,condition,amount,other])=>({
+      id,defs:[config],type:"Config",expression:`if (${condition}) { ${left} } else { ${right(amount)} }`,chosen:condition?0:1,values:[[12,5,7],other],leaf:"amount"
+    })),
+    ...([["M1","left"],["M2","right"]] as const).map(([id,picked])=>({
+      id,defs:[config,`const picked: choice(left, right) = @${picked}`],type:"Config",expression:`match picked { @left => ${left} @right => ${right("0")} }`,chosen:picked==="left"?0:1,values:[[12,5,7],[0]],leaf:"amount"
+    })),
+    ...([["O1","7"],["O2","none"]] as const).map(([id,picked])=>({
+      id,defs:[config,`const picked: number? = ${picked}`],type:"Config",expression:`match picked { some value => Config(amount: value + 3, flag: false, label: "") none => ${right("0")} }`,chosen:picked==="7"?0:1,values:[[10,7,3],[0]],leaf:"amount"
+    }))
+  ];
+  try {
+    for (const carry of [false,true]) for (const shape of cases) {
+      const line = `const Target: ${shape.type} = ${shape.expression}`;
+      const lines = ["nui 1", "record Other(amount: number)", "const OtherValue: Other = Other(amount: 99)", ...shape.defs,
+        ...(carry?["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {","next total = total + 1","}"]:[]),line];
+      const context = shape.id + " carry=" + carry;
+      const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+      expect(fixture.compiled!.diagnostics,context).toEqual([]);
+      const ordered=carry||shape.id!=="D";
+      expect(options.bindingVersions?.requiresExecutionOrdering===true,context).toBe(ordered);
+      const records=doc.sourceLexicalNamespace!.recordSemanticAnalysis!;
+      const definition=(name:string)=>[...records.definitionsByStatementId.values()].find(row=>row.name===name)!;
+      const target=[...records.valuesByStatementId.values()].find(row=>row.name==="Target")!;
+      const nominal=definition(shape.type);
+      const path=shape.id==="N"?[nominal.fields[0]!.identity,definition("Size").fields[0]!.identity]:[nominal.fields[0]!.identity];
+      expect(path.map(p=>p.fieldIndex),context).toEqual(shape.id==="N"?[0,0]:[0]);
+      expect(target.typeIdentity,context).toBe(nominal.statementId);
+      const runtime=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId.get(target.statementId)!;
+      expect(runtime.target,context).toMatchObject({kind:"recordValue",statementId:target.statementId,typeIdentity:nominal.statementId});
+      const typed=runtime.valueExpression!;
+      const constructors=typed.kind==="if"?[typed.thenBranch!,typed.elseBranch!]:typed.kind==="match"?typed.arms.map(arm=>arm.expression!):[typed];
+      expect(constructors.length,context).toBe(shape.values.length);
+      const bindingId=recordScalarBindingIdForPath(target.statementId,path);
+      const other=[...records.valuesByStatementId.values()].find(row=>row.name==="OtherValue")!;
+      const otherId=recordScalarBindingIdForPath(other.statementId,[definition("Other").fields[0]!.identity]);
+      expect(doc.bindingAnalysis!.catalog.bindingsById.has(otherId),context).toBe(true);
+      expect(otherId,context).not.toBe(bindingId);
+      const binding=doc.bindingAnalysis!.catalog.bindingsById.get(bindingId)!;
+      expect(binding,context).toMatchObject({statementIndex:target.statementIndex,resolutionMode:"preResolvedOnly",declaredType:{kind:"number"}});
+      const versionId=binding.declarationVersionId!;
+      const versions=doc.bindingVersions!;
+      expect(versions.versionIdsByBindingId.get(bindingId),context).toEqual([versionId]);
+      const version=versions.versionsById.get(versionId)!;
+      const root=version.initializer!;
+      expect(version,context).toMatchObject({bindingId,kind:"declare",scopeId:binding.effectiveScopeId});
+      const program=doc.scalarProgram!.statements.filter(row=>row.bindingId===bindingId);
+      expect(program,context).toHaveLength(1);
+      expect(program[0]!.sourceOrder,context).toBe(version.sourceOrder);
+      expect(program[0]!.declaration.initializer,context).toBe(root);
+      if(shape.id==="N")for(const token of ["size","Size"])expect(queryDslEvaluationResult(doc,{line:lines.length-1,character:line.indexOf(token)}),context).toBeNull();
+      if(root.kind==="valueIf"||root.kind==="valueMatch")expect(queryDslEvaluationResult(doc,{line:lines.length-1,character:line.indexOf(root.kind==="valueIf"?"if":"match")}),context).toBeNull();
+      const base=[evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluate(fixture.elements,options)];
+      for(const payload of base){
+        expect(payload.errors,context).toEqual([]);
+        expect(payload,context).not.toHaveProperty("inspectionResult");
+      }
+      const logical=doc.spans.sourceMap.statements.at(-1)!;
+      for(const [index,ctor] of constructors.entries()){
+        expect(ctor.kind,context).toBe("constructor");
+        if(ctor.kind!=="constructor")throw Error(context+" nonconstructor");
+        const outer=ctor.constructor.fields[0]!;
+        expect(outer.field,context).toEqual(path[0]);
+        const nested=outer.valueExpression?.kind==="record"?outer.valueExpression.expression:null;
+        const field=shape.id==="N"&&nested?.kind==="constructor"?nested.constructor.fields[0]!:outer;
+        expect(field.field,context).toEqual(path.at(-1));
+        expect(field.fieldName,context).toBe(shape.leaf);
+        expect(field.defaultOrigin,context).toBeUndefined();
+        const physical=physicalSpanForLogicalRange(doc.spans.sourceMap,logical,field.labelSpan)!;
+        expect(physical.segments.map(x=>doc.spans.sourceMap.source.slice(x.from,x.to)),context).toEqual([shape.leaf]);
+        const valuePhysical=physicalSpanForLogicalRange(doc.spans.sourceMap,logical,field.valueSpan)!;
+        expect(valuePhysical.segments.map(x=>doc.spans.sourceMap.source.slice(x.from,x.to)).join(" "),context).toBe(field.value);
+        const branch=root.kind==="valueIf"?index===0?root.thenBranch:root.elseBranch:root.kind==="valueMatch"?root.arms[index]!.expression:root;
+        const role: Extract<ScalarInspectionSelector,{ownerKind?:never}>["targetPath"]=root.kind==="valueIf"?[{role:index===0?"then":"else"}]:root.kind==="valueMatch"?[{role:"arm",index}]:[];
+        expect(branch.span,context).toEqual(field.valueSpan);
+        const address={bindingId,sourceOrder:version.sourceOrder,rootSpan:root.span,targetPath:role,targetSpan:branch.span};
+        const selector=ordered?{...address,mode:"ordered" as const,versionId,statementId:versionId}:{...address,mode:"ordinary" as const};
+        const requested={...options,inspectionSelector:selector};
+        const payloads=[evaluateElementsReferencePayload(fixture.elements,requested),await rust.evaluate(fixture.elements,requested)];
+        for(const [i,payload] of payloads.entries()){
+          const {inspectionResult,...unchanged}=payload;
+          expect(unchanged,context).toEqual(base[i]);
+          expect(inspectionResult?.selector,context).toEqual(selector);
+          if(index!==shape.chosen){expect(inspectionResult,context).toMatchObject({status:"unavailable",reason:"not-provable"});continue;}
+          expect(inspectionResult?.status,context).toBe("ok");
+          if(inspectionResult?.status!=="ok")throw Error(context+" missing capture");
+          expect(inspectionResult.ownerRoot,context).toEqual({kind:"number",value:shape.values[index]![0]});
+          expect(inspectionResult.nodes.map(row=>row.value.value),context).toEqual(shape.values[index]);
+          // Capture paths are relative to the selected subtree; the echoed selector retains the branch role.
+          expect(inspectionResult.nodes[0]?.path,context).toEqual([]);
+          expect(inspectionResult.nodes[0]?.span,context).toEqual(branch.span);
+          const proof={owner:{bindingId,versionId,statementId:versionId,type:"number" as const},token:physical.segments[0]!,
+            expression:logical.logicalText.slice(branch.span.start,branch.span.end),requiresExecutionOrdering:ordered,requiresPublicBinding:true as const,
+            authored:{node:branch,logical},selector};
+          const result=evaluationPayloadToResult(payload);
+          const terminal=readDslEvaluationResult(proof,result);
+          expect(terminal,context).toEqual({kind:"number",value:shape.values[index]![0]});
+          const rows=readDslScalarInspectionRows(doc,proof,inspectionResult,terminal!)!;
+          expect(rows.map(row=>row.value.value),context).toEqual(shape.values[index]);
+          expect(rows[0]?.expression,context).toBe(field.value);
+          for(const echo of [
+            {...selector,bindingId:otherId},
+            {...selector,sourceOrder:selector.sourceOrder+1},
+            {...selector,targetSpan:{start:selector.targetSpan.start+1,end:selector.targetSpan.end}},
+            ...(selector.mode==="ordered"?[{...selector,versionId:"wrong-version"},{...selector,statementId:"wrong-statement"}]:[]),
+            ...(role.length?[{...selector,targetPath:root.kind==="valueIf"?[{role:index===0?"else" as const:"then" as const}]:
+              [{role:"arm" as const,index:1-index}]}]:[])
+          ])expect(readDslScalarInspectionRows(doc,proof,{...inspectionResult,selector:echo},terminal!),context).toBeNull();
+        }
+        expect(payloads[0].inspectionResult,context).toEqual(payloads[1].inspectionResult);
+        if(index===shape.chosen){
+          // Each child token selects its own actual subtree, not the Record or
+          // the whole field; wrong role/span/version receipts cannot observe it.
+          if(branch.kind==="binary"){
+            for(const [childRole,child,value] of [["left",branch.left,shape.values[index]![1]],["right",branch.right,shape.values[index]![2]]] as const){
+              const childSelector={...selector,targetPath:[...role,{role:childRole}],targetSpan:child.span};
+              const childOptions={...options,inspectionSelector:childSelector};
+              for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,childOptions),await rust.evaluate(fixture.elements,childOptions)].entries()){
+                const {inspectionResult,...unchanged}=payload;
+                expect(unchanged,context).toEqual(base[i]);
+                expect(inspectionResult,context).toMatchObject({selector:childSelector,status:"ok",nodes:[{path:[],span:child.span,value:{kind:"number",value}}]});
+              }
+            }
+          }
+          for(const wrong of [
+            {...selector,targetPath:[{role:"condition" as const}]},
+            {...selector,targetSpan:role.length?root.span:{start:branch.span.start+1,end:branch.span.end}},
+            {...selector,bindingId:"wrong-slot"},
+            ...(selector.mode==="ordered"?[{...selector,versionId:"wrong-version"}]:[])
+          ]){
+            const bad={...options,inspectionSelector:wrong};
+            for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,bad),await rust.evaluate(fixture.elements,bad)].entries()){
+              const {inspectionResult,...unchanged}=payload;
+              expect(unchanged,context).toEqual(base[i]);
+              expect(inspectionResult,context).toMatchObject({status:"unavailable",reason:"not-provable"});
+            }
+          }
+        }
+        // Required boolean/string leaves (including false and empty string)
+        // retain independent field owners and the same reached branch proof.
+        if(shape.id!=="N"){
+          for(const [fieldIndex,expected] of [[1,index!==0],[2,index===0?"":"other"]] as const){
+            const leaf=ctor.constructor.fields[fieldIndex]!;
+            const identity=nominal.fields[fieldIndex]!.identity;
+            expect(leaf.field,context).toEqual(identity);
+            expect(leaf.defaultOrigin,context).toBeUndefined();
+            const leafId=recordScalarBindingIdForPath(target.statementId,[identity]);
+            const leafSlot=doc.bindingAnalysis!.catalog.bindingsById.get(leafId)!;
+            const leafVersionId=leafSlot.declarationVersionId!;
+            const leafVersion=versions.versionsById.get(leafVersionId)!;
+            const leafRoot=leafVersion.initializer!;
+            const leafNode=leafRoot.kind==="valueIf"?index===0?leafRoot.thenBranch:leafRoot.elseBranch:leafRoot.kind==="valueMatch"?leafRoot.arms[index]!.expression:leafRoot;
+            expect(leafNode.span,context).toEqual(leaf.valueSpan);
+            const leafAddress={bindingId:leafId,sourceOrder:leafVersion.sourceOrder,rootSpan:leafRoot.span,targetPath:role,targetSpan:leafNode.span};
+            const leafSelector=ordered?{...leafAddress,mode:"ordered" as const,versionId:leafVersionId,statementId:leafVersionId}:{...leafAddress,mode:"ordinary" as const};
+            const leafOptions={...options,inspectionSelector:leafSelector};
+            for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,leafOptions),await rust.evaluate(fixture.elements,leafOptions)].entries()){
+              const {inspectionResult,...unchanged}=payload;
+              expect(unchanged,context).toEqual(base[i]);
+              if(index!==shape.chosen)expect(inspectionResult,context).toMatchObject({status:"unavailable"});
+              else expect(inspectionResult,context).toMatchObject({selector:leafSelector,status:"ok",ownerRoot:{kind:typeof expected,value:expected},
+                nodes:[{path:[],span:leafNode.span,value:{kind:typeof expected,value:expected}}]});
+            }
+          }
+        }
+        // The independent carrier oracle remains. N now must be selected by
+        // the actual product query; branch I/M/O remain deliberately RED.
+        const query=queryDslEvaluationResult(doc,{line:lines.length-1,character:field.labelSpan.start});
+        if(shape.id==="D"||shape.id==="N")expect(query?.selector,context).toEqual(selector);
+        else expect(query,context).toBeNull();
+        if(shape.id==="N"){
+          expect(query,context).toMatchObject({owner:{bindingId,versionId,statementId:versionId,type:"number"},
+            requiresPublicBinding:true,token:physical.segments[0],expression:field.value});
+          if(!query?.selector)throw Error(context+" missing N product selection");
+          const actual={...options,inspectionSelector:query.selector};
+          for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,actual),await rust.evaluate(fixture.elements,actual)].entries()){
+            const {inspectionResult,...unchanged}=payload;
+            expect(unchanged,context).toEqual(base[i]);
+            const evaluated=evaluationPayloadToResult(payload);
+            const terminal=readDslEvaluationResult(query,evaluated);
+            expect(terminal,context).toEqual({kind:"number",value:42});
+            expect(readDslEvaluationResult(query,{...evaluated,computedScalarBindings:undefined}),context).toBeNull();
+            expect(readDslEvaluationResult(query,{...evaluated,computedScalarBindingVersions:undefined}),context).toBeNull();
+            expect(readDslScalarInspectionRows(doc,query,inspectionResult,terminal!)?.map(row=>row.value.value),context).toEqual([42,40,2]);
+          }
+        }
+        // Independent authored child-token admission, including the
+        // non-selected branch, is not implied by the label query control.
+        const tokenCases=branch.kind==="binary"?[
+          {offset:branch.left.span.start,path:[...role,{role:"left" as const}],span:branch.left.span},
+          {offset:line.indexOf(branch.operator,branch.left.span.end),path:role,span:branch.span},
+          {offset:branch.right.span.start,path:[...role,{role:"right" as const}],span:branch.right.span}
+        ]:[{offset:branch.span.start,path:role,span:branch.span}];
+        for(const tokenCase of tokenCases){
+          expect(tokenCase.offset,context).toBeGreaterThanOrEqual(branch.span.start);
+          expect(tokenCase.offset,context).toBeLessThan(branch.span.end);
+          const byToken=queryDslEvaluationResult(doc,{line:lines.length-1,character:tokenCase.offset});
+          if(shape.id==="D"||shape.id==="N")expect(byToken?.selector,context).toEqual({...selector,targetPath:tokenCase.path,targetSpan:tokenCase.span});
+          else expect(byToken,context).toBeNull();
+          if(shape.id==="N"){
+            if(!byToken?.selector)throw Error(context+" missing N product token selection");
+            const expected=tokenCase.path[0]?.role==="left"?40:tokenCase.path[0]?.role==="right"?2:42;
+            const request={...options,inspectionSelector:byToken.selector};
+            for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,request),await rust.evaluate(fixture.elements,request)].entries()){
+              const {inspectionResult,...unchanged}=payload;
+              expect(unchanged,context).toEqual(base[i]);
+              const terminal=readDslEvaluationResult(byToken,evaluationPayloadToResult(payload));
+              expect(terminal,context).toEqual({kind:"number",value:42});
+              const rows=readDslScalarInspectionRows(doc,byToken,inspectionResult,terminal!);
+              expect(rows?.map(row=>row.value.value),context).toEqual(expected===42?[42,40,2]:[expected]);
+            }
+          }
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+},90_000);
+
+it("#2169 N actual failed nested initializer does not publish a selected value",async()=>{
+  const line="const Target: Pair = Pair(size: Size(value: 1 / 0))";
+  const fixture=fixtureFromSource(["nui 1","record Size(value: number)","record Pair(size: Size)",line].join("\n"),true);
+  const doc=fixture.compiled!.doc;
+  const query=queryDslEvaluationResult(doc,{line:3,character:line.indexOf("value:")});
+  if(!query?.selector)throw Error("Missing actual nested failure selection");
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("Missing immutable Rust stdio binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    const options=optionsFor(fixture);
+    const base=[evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluate(fixture.elements,options)];
+    const selected={...options,inspectionSelector:query.selector};
+    for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,selected),await rust.evaluate(fixture.elements,selected)].entries()){
+      const {inspectionResult,...unchanged}=payload;
+      expect(unchanged).toEqual(base[i]);
+      const evaluated=evaluationPayloadToResult(payload);
+      expect(readDslEvaluationResult(query,evaluated)).toBeNull();
+      expect(evaluated.computedScalarBindingVersions?.get(query.owner.versionId)).toMatchObject({
+        status:"poisoned",evaluation:{status:"error",issueCode:"evaluation-divide-by-zero"}});
+      expect(inspectionResult).toMatchObject({selector:query.selector,status:"unavailable",reason:"not-provable"});
+    }
+  }finally{await rust.dispose();}
+},90_000);
+
+it.each([99,7])("#2169 N actual authored reference never borrows the equal-name sibling owner (donor=%s)",async donorValue=>{
+  const lines=["nui 1","record Size(value:number)","record Pair(size:Size)","namespace B {",`const x:number=${donorValue}`,
+    "const Other:Pair=Pair(size:Size(value:x+2))","}","namespace A {","const x:number=7",
+    "const Target:Pair=Pair(size:Size(value:x+2))","}"];
+  const fixture=fixtureFromSource(lines.join("\n"),true,true);
+  const doc=fixture.compiled!.doc;
+  const query=(candidate:typeof doc,line:number,token:string)=>queryDslEvaluationResult(candidate,{line,character:lines[line]!.indexOf(token)});
+  const target=query(doc,9,"value:"),child=query(doc,9,"x+2"),other=query(doc,5,"value:");
+  if(!target?.selector||!child?.selector||!other?.selector)throw Error("Missing actual authored reference proof");
+  const versions=doc.bindingVersions!,program=doc.scalarProgram!,analysis=doc.bindingAnalysis!;
+  const version=versions.versionsById.get(target.owner.versionId)!;
+  const root=version.initializer,foreign=versions.versionsById.get(other.owner.versionId)?.initializer;
+  if(root?.kind!=="binary"||root.left.kind!=="reference"||foreign?.kind!=="binary"||foreign.left.kind!=="reference")
+    throw Error("Missing independent actual same-name scalar references");
+  expect(root.left.name).toBe(foreign.left.name);
+  expect(root.left.bindingId).not.toBe(foreign.left.bindingId);
+  const forged={...root,left:{...root.left,bindingId:foreign.left.bindingId}};
+  const fakeVersion={...version,initializer:forged};
+  const coherent={...doc,bindingVersions:{...versions,
+    versionsById:new Map(versions.versionsById).set(version.id,fakeVersion),
+    versions:versions.versions.map(row=>row.id===version.id?fakeVersion:row)},
+    scalarProgram:{...program,statements:program.statements.map(row=>row.bindingId===target.owner.bindingId?
+      {...row,declaration:{...row.declaration,initializer:forged}}:row)}};
+  for(const token of ["value:","x+2","+","2)"])expect(query(coherent,9,token)).toBeNull();
+  expect(query(coherent,5,"value:")).toEqual(other);
+  const edges=analysis.graph.edgesByFromBindingId.get(target.owner.bindingId)!;
+  const edge=edges[0]!;
+  expect(edges).toHaveLength(1);
+  for(const changed of [[],[edge,edge],[{...edge,toBindingId:foreign.left.bindingId!}],
+    [{...edge,reference:{...edge.reference,fromBindingId:other.owner.bindingId}}],
+    [{...edge,reference:{...edge.reference,span:null}}],
+    [{...edge,reference:{...edge.reference,occurrenceIndex:1}}]]){
+    const candidate={...doc,bindingAnalysis:{...analysis,graph:{...analysis.graph,
+      edgesByFromBindingId:new Map(analysis.graph.edgesByFromBindingId).set(target.owner.bindingId,changed)}}};
+    expect(query(candidate,9,"value:")).toBeNull();
+    expect(query(candidate,9,"x+2")).toBeNull();
+    expect(query(candidate,5,"value:")).toEqual(other);
+  }
+  const semantic=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!;
+  const targetId=doc.statementMap!.statementIdByStatementIndex!.get(9)!;
+  const otherId=doc.statementMap!.statementIdByStatementIndex!.get(5)!;
+  const actual=semantic.rootRecordValuesByStatementId.get(targetId)!;
+  const donor=semantic.rootRecordValuesByStatementId.get(otherId)!;
+  const outer=actual.valueExpression,otherOuter=donor.valueExpression;
+  if(outer?.kind!=="constructor"||otherOuter?.kind!=="constructor")throw Error("Missing canonical source constructors");
+  const field=outer.constructor.fields[0]!,foreignField=otherOuter.constructor.fields[0]!;
+  const nested=field.valueExpression,foreignNested=foreignField.valueExpression;
+  if(nested?.kind!=="record"||nested.expression?.kind!=="constructor"||
+      foreignNested?.kind!=="record"||foreignNested.expression?.kind!=="constructor")throw Error("Missing canonical nested source constructors");
+  const inner=nested.expression;
+  const leaf=inner.constructor.fields[0]!,foreignLeaf=foreignNested.expression.constructor.fields[0]!;
+  const expression=leaf.expression,foreignExpression=foreignLeaf.expression;
+  if(!expression||!foreignExpression)throw Error("Missing actual source references");
+  const ownReference=expression.references[0]!,foreignReference=foreignExpression.references[0]!;
+  for(const references of [[],[ownReference,ownReference],[{...ownReference,target:foreignReference.target}],
+    [{...ownReference,nameSpan:{start:ownReference.nameSpan.start+1,end:ownReference.nameSpan.end}}]]){
+    const changedExpression={...expression,references};
+    const changedLeaf={...leaf,expression:changedExpression,valueExpression:{kind:"scalar" as const,expression:changedExpression}};
+    const changedNested={...nested,expression:{...inner,constructor:{...inner.constructor,fields:[changedLeaf]}}};
+    const fields=[{...field,valueExpression:changedNested}];
+    const candidate={...doc,moduleSemanticAnalysis:{...semantic,rootRecordValuesByStatementId:new Map(semantic.rootRecordValuesByStatementId).set(targetId,{
+      ...actual,fields,valueExpression:{...outer,constructor:{...outer.constructor,fields}},
+      fieldExpressions:actual.fieldExpressions.map(row=>row.valueExpression===nested?{...row,valueExpression:changedNested}:row)
+    })}};
+    expect(query(candidate,9,"value:")).toBeNull();
+    expect(query(candidate,9,"x+2")).toBeNull();
+    expect(query(candidate,5,"value:")).toEqual(other);
+  }
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("Missing immutable Rust stdio binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    const options=optionsFor(fixture);
+    const base=[evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluate(fixture.elements,options)];
+    for(const [selected,expected,owner] of [[target,[9,7,2],9],[child,[7],9],[other,[donorValue+2,donorValue,2],donorValue+2]] as const){
+      const request={...options,inspectionSelector:selected.selector};
+      for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,request),await rust.evaluate(fixture.elements,request)].entries()){
+        const {inspectionResult,...unchanged}=payload;
+        expect(unchanged).toEqual(base[i]);
+        const terminal=readDslEvaluationResult(selected,evaluationPayloadToResult(payload));
+        expect(terminal).toEqual({kind:"number",value:owner});
+        expect(readDslScalarInspectionRows(doc,selected,inspectionResult,terminal!)?.map(row=>row.value.value)).toEqual(expected);
+      }
+    }
+  }finally{await rust.dispose();}
+},90_000);

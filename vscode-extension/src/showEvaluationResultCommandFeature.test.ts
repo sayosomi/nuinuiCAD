@@ -2062,6 +2062,89 @@ it.each([false, true])("#2156 shows only the selected authored field result and 
   expect(mocks.clipboard).toHaveBeenCalledTimes(attempts);
 });
 
+it.each([false,true])("#2169 N registered nested numeric constructor field label and child tokens (carry=%s)", async carry => {
+  const declaration="const Target: Pair = Pair(size: Size(value: 40 + 2), other: Size(value: 40 + 2))";
+  const lines=["nui 1","record Size(value: number)","record Pair(size: Size, other: Size)",
+    ...(carry?["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {","  next total = total + 1","}"]:[]),declaration];
+  const {fixture,run,pickers,request}=setup(lines.join("\r\n"),"en",true);
+  const line=lines.length-1;
+  let attempts=0;
+  for(const [token,expected,expression] of [["value","42","40 + 2"],["+","42","40 + 2"],["40","40","40"],["2","2","2"]] as const){
+    fixture.editor.selection.active={line,character:declaration.indexOf(token,declaration.indexOf("Size("))};
+    await run();
+    expect(request).toHaveBeenCalledTimes(++attempts);
+    const picker=pickers.at(-1)!;
+    expect(picker.items.map(item=>[item.label,item.description])).toEqual([[expected,"= "+expression]]);
+    picker.select(0);picker.accept();expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+  }
+  const first=request.mock.calls[0]?.[0].inspectionSelector;
+  fixture.editor.selection.active={line,character:declaration.lastIndexOf("value")};
+  await run();expect(request).toHaveBeenCalledTimes(++attempts);
+  expect(request.mock.lastCall?.[0].inspectionSelector).not.toEqual(first);
+  expect(pickers.at(-1)?.items.map(item=>[item.label,item.description])).toEqual([["42","= 40 + 2"]]);
+  pickers.at(-1)!.esc();
+  for(const token of ["size","Size(","other","Pair("]){
+    fixture.editor.selection.active={line,character:declaration.indexOf(token)};
+    await run();expect(request).toHaveBeenCalledTimes(attempts);
+    expect(pickers.at(-1)?.items[0]?.label).toBe("Close");
+  }
+  fixture.editor.selection.active={line,character:declaration.indexOf("value")};
+  await run();expect(request).toHaveBeenCalledTimes(attempts+1);
+  const stale=pickers.at(-1)!;stale.select(0);fixture.doc.version++;stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+});
+
+it("#2169 N registered authored reference rejects a coherent foreign owner before dispatch",async()=>{
+  const lines=["nui 1","record Size(value:number)","record Pair(size:Size)","namespace B {","const x:number=99",
+    "const Other:Pair=Pair(size:Size(value:x+2))","}","namespace A {","const x:number=7",
+    "const Target:Pair=Pair(size:Size(value:x+2))","}"];
+  const {fixture,run,pickers,request,rust,authority}=setup(lines.join("\n"),"en",true);
+  for(const [token,expected] of [["value:","9"],["x+2","7"]] as const){
+    fixture.editor.selection.active={line:9,character:lines[9]!.indexOf(token)};
+    await run();
+    expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual([expected]);
+    pickers.at(-1)!.select(0);pickers.at(-1)!.accept();expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+  }
+  expect(request).toHaveBeenCalledTimes(2);
+  const session=authority()!.session,snapshot=session.runtimeEvaluationSnapshot()!,doc=snapshot.compiled;
+  const query=(line:number)=>queryDslEvaluationResult(doc,{line,character:lines[line]!.indexOf("value:")});
+  const target=query(9),other=query(5);
+  if(!target||!other)throw Error("Missing genuine selected owners");
+  const versions=doc.bindingVersions!,program=doc.scalarProgram!;
+  const version=versions.versionsById.get(target.owner.versionId)!;
+  const root=version.initializer,foreign=versions.versionsById.get(other.owner.versionId)?.initializer;
+  if(root?.kind!=="binary"||root.left.kind!=="reference"||foreign?.kind!=="binary"||foreign.left.kind!=="reference")
+    throw Error("Missing actual sibling reference donor");
+  const forged={...root,left:{...root.left,bindingId:foreign.left.bindingId}};
+  const fakeVersion={...version,initializer:forged};
+  const coherent={...doc,bindingVersions:{...versions,
+    versionsById:new Map(versions.versionsById).set(version.id,fakeVersion),
+    versions:versions.versions.map(row=>row.id===version.id?fakeVersion:row)},
+    scalarProgram:{...program,statements:program.statements.map(row=>row.bindingId===target.owner.bindingId?
+      {...row,declaration:{...row.declaration,initializer:forged}}:row)}};
+  const spy=vi.spyOn(session,"runtimeEvaluationSnapshot").mockReturnValue({...snapshot,compiled:coherent});
+  try{
+    const acquired=rust.get.mock.calls.length;
+    for(const token of ["value:","x+2"]){
+      fixture.editor.selection.active={line:9,character:lines[9]!.indexOf(token)};
+      await run();
+      expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(rust.get).toHaveBeenCalledTimes(acquired);
+      expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+    }
+  }finally{spy.mockRestore();}
+});
+
+it("#2169 N registered failed nested initializer never copies a value",async()=>{
+  const line="const Target: Pair = Pair(size: Size(value: 1 / 0))";
+  const {fixture,run,pickers,request}=setup(["nui 1","record Size(value: number)","record Pair(size: Size)",line].join("\n"),"en",true);
+  fixture.editor.selection.active={line:3,character:line.indexOf("value:")};
+  await run();expect(request).toHaveBeenCalledTimes(1);
+  expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+  pickers.at(-1)!.esc();expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
 it.each([false, true])("#2156 B1 refuses unsupported field initializers before runtime (ordered=%s)", async ordered => {
   const direct = "const sample: R = R(amount: nums[0])";
   const nested = "const enclosed: R = R(amount: 1 + nums[0])";

@@ -3237,15 +3237,23 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
       lowered.constructor.targetTypeIdentity !== typeId || !sameSpan(lowered.span, carrier) ||
       !sameSpan(lowered.constructor.nameSpan, record.constructor.nameSpan)) return null;
 
-  const hits = record.constructor.fields.flatMap(field => {
-    if (field.defaultOrigin) return [];
-    return ([{ field, label: true, span: caretSpan(field.labelSpan) },
-      { field, label: false, span: caretSpan(field.valueSpan) }]);
-  });
-  const hit = selectDslCaretTarget(hits, local, logical.logicalText.length);
+  // The direct-field path remains the #2156 owner. N descends only the
+  // selected, already checked constructor value, retaining its nominal path.
+  let remaining = maxInspectionNodes;
+  const spend: InspectionWorkCharge = amount => (remaining -= amount) >= 0;
+  const hitsFor = <Field extends { defaultOrigin?: unknown; labelSpan: DslSpan; valueSpan: DslSpan }>(fields: readonly Field[]) =>
+    fields.flatMap(field => field.defaultOrigin ? [] : [
+      { field, label: true, span: caretSpan(field.labelSpan) },
+      { field, label: false, span: caretSpan(field.valueSpan) }
+    ]);
+  const hit = selectDslCaretTarget(hitsFor(record.constructor.fields), local, logical.logicalText.length);
   if (!hit) return null;
-  const { field } = hit;
-  const type = field.expectedType.kind;
+  let field = hit.field;
+  let label = hit.label;
+  let type = field.expectedType.kind;
+  const nested = type === "record";
+  if (nested && !spend(record.constructor.fields.length + runtime.fields.length +
+      lowered.constructor.fields.length + runtime.fieldExpressions.length)) return null;
   const def = definition.fields[field.field.fieldIndex];
   const sameField = (other: typeof field.field) =>
     other.recordStatementId === typeId && other.fieldIndex === field.field.fieldIndex;
@@ -3256,17 +3264,97 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
       only.expectedType.kind === type && sameSpan(only.labelSpan, field.labelSpan) &&
       sameSpan(only.valueSpan, field.valueSpan) && only.value === field.value;
   };
-  const expressions = runtime.fieldExpressions.filter(item => sameField(item.field));
-  const expression = expressions[0]?.expression;
-  if (!primitive(type) || !sameField(field.field) || !def || !sameField(def.identity) ||
+  if (!sameField(field.field) || !def || !sameField(def.identity) ||
       def.name !== field.fieldName || def.type.kind !== type ||
-      !matchField(runtime.fields) || !matchField(lowered.constructor.fields) || expressions.length !== 1 ||
-      expressions[0]?.valueExpression?.kind !== "scalar" || expression?.type?.kind !== type || !expression.ast ||
-      !sameSpan(expression.ast.span, field.valueSpan) ||
+      !matchField(runtime.fields) || !matchField(lowered.constructor.fields) ||
       logical.logicalText.slice(field.labelSpan.start, field.labelSpan.end) !== field.fieldName) return null;
+  const expressions = runtime.fieldExpressions.filter(item => sameField(item.field));
+  let expression = expressions[0]?.expression;
+  const path: RecordFieldIdentity[] = [field.field];
+  if (nested) {
+    if (label || !compiled.bindingVersions?.requiresExecutionOrdering || runtime.value !== record || runtime.identity ||
+        target.identity || record.declaredValueType?.kind !== "record" ||
+        record.declaredValueType.identity !== typeId || definition.statementId !== typeId ||
+        !spend(carrier.end - carrier.start) ||
+        new TextEncoder().encode(logical.logicalText.slice(carrier.start, carrier.end)).length > maxInspectionBytes ||
+        expressions.length !== 1 || expressions[0]?.expression !== null ||
+        expressions[0]?.valueExpression?.kind !== "record" ||
+        expressions[0].fieldPath !== undefined ||
+        runtime.fields !== lowered.constructor.fields) return null;
+    const outer = lowered.constructor.fields.find(item => sameField(item.field));
+    if (!outer || outer.valueExpression !== expressions[0].valueExpression || outer.expression !== null ||
+        outer.expectedType.kind !== "record" || field.expectedType.kind !== "record" ||
+        def.type.kind !== "record" || !def.type.identity ||
+        outer.expectedType.identity !== def.type.identity || field.expectedType.identity !== def.type.identity) return null;
+    let parentSpan = field.valueSpan;
+    let current = outer.valueExpression.expression;
+    let nominal = def.type.identity;
+    const seen = new Set<ModuleRecordValueExpressionSemantic>();
+    const within = (span: DslSpan, container: DslSpan) =>
+      Number.isSafeInteger(span.start) && Number.isSafeInteger(span.end) &&
+      span.start >= container.start && span.start < span.end && span.end <= container.end;
+    if (!within(carrier, { start: 0, end: logical.logicalText.length }) ||
+        !within(record.constructor.nameSpan, carrier) || lowered.constructor.name !== record.constructor.name ||
+        logical.logicalText.slice(record.constructor.nameSpan.start, record.constructor.nameSpan.end) !== record.constructor.name ||
+        def.fieldIndex !== field.field.fieldIndex ||
+        !within(parentSpan, carrier) || !within(field.labelSpan, carrier) ||
+        field.labelSpan.start < record.constructor.nameSpan.end || field.labelSpan.end > parentSpan.start ||
+        logical.logicalText.slice(parentSpan.start, parentSpan.end) !== field.value) return null;
+    while (current) {
+      if (!spend(1) || seen.has(current) || current.kind !== "constructor" ||
+          !sameSpan(current.span, parentSpan) || current.constructor.targetTypeIdentity !== nominal ||
+          (current.valueType && (current.valueType.kind !== "record" || current.valueType.identity !== nominal)) ||
+          !within(current.constructor.nameSpan, parentSpan) ||
+          logical.logicalText.slice(current.constructor.nameSpan.start, current.constructor.nameSpan.end) !== current.constructor.name) return null;
+      seen.add(current);
+      const owner = analysis?.definitionsByStatementId.get(nominal);
+      if (!owner || owner.statementId !== nominal ||
+          compiled.statementMap?.statementIdByStatementIndex?.get(owner.statementIndex) !== nominal ||
+          compiled.statements[owner.statementIndex]?.kind !== "recordDefinition" ||
+          !spend(current.constructor.fields.length)) return null;
+      const selectedHit = selectDslCaretTarget(hitsFor(current.constructor.fields), local, logical.logicalText.length);
+      if (!selectedHit) return null;
+      const candidate = selectedHit.field;
+      const declared = owner.fields[candidate.field.fieldIndex];
+      if (!declared || candidate.field.recordStatementId !== nominal ||
+          declared.identity.recordStatementId !== nominal || declared.fieldIndex !== candidate.field.fieldIndex ||
+          declared.identity.fieldIndex !== candidate.field.fieldIndex || declared.name !== candidate.fieldName ||
+          declared.type.kind !== candidate.expectedType.kind || candidate.defaultOrigin ||
+          !spend(current.constructor.fields.length) ||
+          current.constructor.fields.filter(item => item.field.recordStatementId === nominal &&
+            item.field.fieldIndex === candidate.field.fieldIndex).length !== 1 ||
+          !within(candidate.labelSpan, parentSpan) || !within(candidate.valueSpan, parentSpan) ||
+          candidate.labelSpan.start < current.constructor.nameSpan.end ||
+          candidate.labelSpan.end > candidate.valueSpan.start ||
+          !spend(candidate.labelSpan.end - candidate.labelSpan.start + candidate.valueSpan.end - candidate.valueSpan.start) ||
+          logical.logicalText.slice(candidate.labelSpan.start, candidate.labelSpan.end) !== candidate.fieldName ||
+          logical.logicalText.slice(candidate.valueSpan.start, candidate.valueSpan.end) !== candidate.value) return null;
+      path.push(candidate.field);
+      field = candidate;
+      label = selectedHit.label;
+      type = candidate.expectedType.kind;
+      if (candidate.expectedType.kind === "record") {
+        if (label || declared.type.kind !== "record" || !declared.type.identity ||
+            declared.type.identity !== candidate.expectedType.identity || candidate.expression !== null ||
+            candidate.valueExpression?.kind !== "record") return null;
+        nominal = declared.type.identity;
+        parentSpan = candidate.valueSpan;
+        current = candidate.valueExpression.expression;
+        continue;
+      }
+      if (type !== "number" || candidate.valueExpression?.kind !== "scalar" ||
+          candidate.expression !== candidate.valueExpression.expression) return null;
+      expression = candidate.expression;
+      break;
+    }
+    if (type !== "number" || path.length < 2) return null;
+  } else if (!primitive(type) || expressions.length !== 1 ||
+      expressions[0]?.valueExpression?.kind !== "scalar") return null;
+  if (!primitive(type) || expression?.type?.kind !== type || !expression.ast ||
+      !sameSpan(expression.ast.span, field.valueSpan)) return null;
 
-  const bindingId = recordScalarBindingIdFor(statementId, field.field);
-  const versionId = recordScalarDeclarationVersionIdFor(statementId, field.field);
+  const bindingId = nested ? recordScalarBindingIdForPath(statementId, path) : recordScalarBindingIdFor(statementId, field.field);
+  const versionId = nested ? recordScalarDeclarationVersionIdForPath(statementId, path) : recordScalarDeclarationVersionIdFor(statementId, field.field);
   const catalog = compiled.bindingAnalysis?.catalog;
   const binding = catalog?.bindingsById.get(bindingId);
   const versions = compiled.bindingVersions;
@@ -3282,8 +3370,76 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
       version.control.kind !== "linear" || version.control.ownerChain.length !== 0 || version.initialState.kind === "poisoned" ||
       !root || root.type?.kind !== type || !sameSpan(root.span, expression.ast.span)) return null;
 
+  if (nested) {
+    const program = compiled.scalarProgram?.statements;
+    if (!program || !spend(program.length + path.length) ||
+        version.scopeId !== binding.effectiveScopeId || version.control.scopeId !== binding.effectiveScopeId ||
+        version.bindingKind !== "const" || !sameSpan(root.span, field.valueSpan)) return null;
+    // A matching name/span is not reference authority. The selected authored
+    // leaf already has both a source-semantic target and its lowered owner's
+    // occurrence edge. Require their exact agreement with every typed read.
+    const references = expression.references;
+    const edges = compiled.bindingAnalysis?.graph.edgesByFromBindingId.get(bindingId) ?? [];
+    if (references.length !== edges.length || !spend(references.length + edges.length)) return null;
+    const spanKey = (span: DslSpan) => `${span.start}:${span.end}`;
+    const bySpan = new Map<string, ModuleScalarReference>();
+    const edgeBySpan = new Map<string, (typeof edges)[number]>();
+    for (const reference of references) {
+      const key = spanKey(reference.span);
+      if (bySpan.has(key)) return null;
+      bySpan.set(key, reference);
+    }
+    for (const [index, edge] of edges.entries()) {
+      const reference = edge.reference;
+      if (!reference.span || reference.lazy || reference.fromBindingId !== bindingId ||
+          reference.occurrenceIndex !== index || reference.resolution.kind !== "resolved" ||
+          reference.resolution.binding.id !== edge.toBindingId) return null;
+      const key = spanKey(reference.span);
+      if (edgeBySpan.has(key)) return null;
+      edgeBySpan.set(key, edge);
+    }
+    const consumed = new Set<string>();
+    const referenceMatches = (source: Extract<ScalarExpressionAst, { kind: "reference" }>,
+      loweredRead: Extract<TypedScalarExpression, { kind: "reference" }>): boolean => {
+      const key = spanKey(source.span);
+      const reference = bySpan.get(key);
+      const edge = edgeBySpan.get(key);
+      const target = reference?.target;
+      if (consumed.has(key) || !reference || reference.resolution !== "resolved" ||
+          target?.kind !== "documentBinding" || target.identity ||
+          source.name !== reference.name || !sameSpan(source.span, reference.span) ||
+          !sameSpan(source.nameSpan, reference.nameSpan) ||
+          !sameSpan(loweredRead.nameSpan, reference.nameSpan) ||
+          loweredRead.bindingId !== target.bindingId || !edge ||
+          edge.toBindingId !== target.bindingId || edge.reference.name !== reference.name ||
+          target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
+          compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId) return false;
+      const declared = compiled.statements[target.statementIndex];
+      const referenced = catalog?.bindingsById.get(target.bindingId);
+      if (!referenced || referenced.id !== target.bindingId || referenced.kind !== "typed" ||
+          referenced.mutability !== "const" || referenced.statementIndex !== target.statementIndex ||
+          declared?.kind !== "typedDeclaration" || declared.bindingKind !== "const" ||
+          !declared.nameSpan || !referenced.nameSpan || !sameSpan(declared.nameSpan, referenced.nameSpan) ||
+          declared.name !== referenced.name || referenced.declaredType?.kind !== loweredRead.type?.kind ||
+          declared.valueType?.kind !== loweredRead.type?.kind ||
+          referenced.effectiveScopeId !== namespace?.scopeIndex.scopeOfStatement.get(target.statementIndex) ||
+          edge.reference.resolution.kind !== "resolved" || edge.reference.resolution.binding !== referenced) return false;
+      consumed.add(key);
+      return true;
+    };
+    if (!sameAuthoredScalarTree(expression.ast, root, referenceMatches, 0, () => spend(1) ? undefined : null) ||
+        consumed.size !== bySpan.size) return null;
+    const producers = program.filter(row => row.bindingId === bindingId);
+    const producer = producers[0];
+    if (producers.length !== 1 || !producer || producer.kind !== "declare" || producer.iterationOwnerBindingId ||
+        producer.scopeId !== binding.effectiveScopeId || producer.sourceOrder !== version.sourceOrder ||
+        producer.declaration.bindingKind !== "const" || producer.declaration.declaredType.kind !== "number" ||
+        producer.declaration.initializer !== root) return null;
+  }
   const selected = selectionForInitializer(compiled, logical.logicalText, field.valueSpan, root,
-    hit.label ? { caret: local, labelSpan: field.labelSpan } : local);
+    label ? { caret: local, labelSpan: field.labelSpan } : local,
+    undefined, false, undefined, undefined, undefined, undefined, undefined,
+    nested ? remaining : maxInspectionNodes, undefined, undefined, nested ? spend : undefined);
   if (!selected || !primitive(selected.node.type?.kind)) return null;
   const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
@@ -3295,6 +3451,7 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
   return { owner: { bindingId, versionId, statementId: versionId, type }, token,
     expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end),
     authored: { node: selected.node, logical }, requiresExecutionOrdering: ordered,
+    ...(nested ? { requiresPublicBinding: true as const } : {}),
     selector: ordered ? { ...address, mode: "ordered", versionId, statementId: versionId }
       : { ...address, mode: "ordinary" } };
 };

@@ -1406,6 +1406,119 @@ it("#2156 does not turn a Module record field or a branch constructor into an or
   }
 });
 
+describe("#2169 N direct nested constructor exact authority", () => {
+  const lines=["nui 1","record Size(value: number)","record Other(value: number)",
+    "record Pair(size: Size, other: Size, foreign: Other)",
+    "const Target: Pair = Pair(size: Size(value: 40 + 2), other: Size(value: 40 + 2), foreign: Other(value: 40 + 2))"];
+  const line=lines.at(-1)!;
+  it("retains each exact nominal path and token in a common constructor",()=>{
+    const doc=compiled(lines.join("\r\n"),true);
+    const labels=[...line.matchAll(/value:/g)].map(match=>match.index!);
+    const targets=labels.map(character=>queryDslEvaluationResult(doc,{line:4,character}));
+    expect(targets.map(row=>row?.expression)).toEqual(["40 + 2","40 + 2","40 + 2"]);
+    expect(new Set(targets.map(row=>row?.owner.bindingId)).size).toBe(3);
+    for(const [i,character] of labels.entries()){
+      const t=targets[i];
+      expect(t).toMatchObject({requiresPublicBinding:true,requiresExecutionOrdering:true,selector:{mode:"ordered",targetPath:[]}});
+      expect(queryDslEvaluationResult(doc,{line:4,character:character+5})).toEqual(t);
+      const valueStart=line.indexOf("40",character);
+      expect(queryDslEvaluationResult(doc,{line:4,character:valueStart})?.selector?.targetPath).toEqual([{role:"left"}]);
+      expect(queryDslEvaluationResult(doc,{line:4,character:valueStart+3})?.selector).toEqual(t?.selector);
+      expect(queryDslEvaluationResult(doc,{line:4,character:valueStart+5})?.selector?.targetPath).toEqual([{role:"right"}]);
+    }
+    for(const token of ["size","Size(","other","foreign","Other(","Pair("])
+      expect(queryDslEvaluationResult(doc,{line:4,character:line.indexOf(token)}),token).toBeNull();
+  });
+  it("keeps a deeper multiline required constructor's actual physical token",()=>{
+    const source=["nui 1","record Size(value: number)","record Pair(size: Size)","record Box(pair: Pair)",
+      "const Target: Box = Box(","  pair: Pair(","    size: Size(","      value: 40 + 2","    )","  )",")"];
+    const doc=compiled(source.join("\r\n"),true);
+    const at=(token:string)=>queryDslEvaluationResult(doc,{line:7,character:source[7]!.indexOf(token)});
+    const label=at("value");
+    expect(label).toMatchObject({expression:"40 + 2",requiresPublicBinding:true,selector:{mode:"ordered",targetPath:[]}});
+    expect(at("+")?.selector).toEqual(label?.selector);
+    expect(at("40")?.selector?.targetPath).toEqual([{role:"left"}]);
+    expect(at("2")?.selector?.targetPath).toEqual([{role:"right"}]);
+    expect(doc.spans.sourceMap.source.slice(label!.token.from,label!.token.to)).toBe("value");
+    expect(queryDslEvaluationResult(doc,{line:5,character:source[5]!.indexOf("pair")})).toBeNull();
+  });
+  it("rejects missing, mismatched, duplicate and foreign actual leaf evidence",()=>{
+    const doc=compiled(lines.join("\n"),true);
+    const a={line:4,character:line.indexOf("value:")};
+    const b={line:4,character:line.indexOf("value:",a.character+6)};
+    const own=queryDslEvaluationResult(doc,a),other=queryDslEvaluationResult(doc,b);
+    if(!own||!other)throw Error("missing genuine nested query");
+    const catalog=doc.bindingAnalysis!,versions=doc.bindingVersions!,program=doc.scalarProgram!;
+    const version=versions.versionsById.get(own.owner.versionId)!;
+    const row=program.statements.find(row=>row.bindingId===own.owner.bindingId)!;
+    const donor=program.statements.find(row=>row.bindingId===other.owner.bindingId)!;
+    const unavailable=(candidate:typeof doc)=>{
+      expect(queryDslEvaluationResult(candidate,a)).toBeNull();
+      expect(queryDslEvaluationResult(candidate,b)).toEqual(other);
+    };
+    unavailable({...doc,bindingAnalysis:{...catalog,catalog:{...catalog.catalog,
+      bindingsById:new Map([...catalog.catalog.bindingsById].filter(([id])=>id!==own.owner.bindingId))}}});
+    unavailable({...doc,bindingVersions:{...versions,versionsById:new Map(versions.versionsById).set(version.id,{...version,sourceOrder:version.sourceOrder+1})}});
+    unavailable({...doc,bindingVersions:{...versions,versionIdsByBindingId:new Map(versions.versionIdsByBindingId).set(own.owner.bindingId,[version.id,other.owner.versionId])}});
+    unavailable({...doc,scalarProgram:{...program,statements:program.statements.filter(item=>item!==row)}});
+    unavailable({...doc,scalarProgram:{...program,statements:[...program.statements,row]}});
+    unavailable({...doc,scalarProgram:{...program,statements:program.statements.map(item=>item===row?{...row,declaration:{...row.declaration,initializer:donor.declaration.initializer}}:item)}});
+    const semantic=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!;
+    const id=doc.statementMap!.statementIdByStatementIndex!.get(4)!;
+    const root=semantic.rootRecordValuesByStatementId.get(id)!;
+    const ctor=root.valueExpression;
+    if(ctor?.kind!=="constructor")throw Error("missing actual constructor");
+    const outer=ctor.constructor.fields[0]!,value=outer.valueExpression;
+    if(value?.kind!=="record"||value.expression?.kind!=="constructor")throw Error("missing nested constructor");
+    const inner=value.expression;
+    const foreign=ctor.constructor.fields[2]!.valueExpression;
+    if(foreign?.kind!=="record"||foreign.expression?.kind!=="constructor")throw Error("missing actual foreign nominal donor");
+    const replace=(replacement:typeof inner)=>{
+      const nextValue={...value,expression:replacement};
+      const fields=ctor.constructor.fields.map(item=>item===outer?{...outer,valueExpression:nextValue}:item);
+      return {...doc,moduleSemanticAnalysis:{...semantic,rootRecordValuesByStatementId:new Map(semantic.rootRecordValuesByStatementId).set(id,{
+        ...root,fields,valueExpression:{...ctor,constructor:{...ctor.constructor,fields}},
+        fieldExpressions:root.fieldExpressions.map(item=>item.valueExpression===value?{...item,valueExpression:nextValue}:item)
+      })}};
+    };
+    unavailable(replace({...inner,constructor:{...inner.constructor,targetTypeIdentity:foreign.expression.constructor.targetTypeIdentity}}));
+    const defaultFields=ctor.constructor.fields.map(item=>item===outer?{...item,defaultOrigin:{
+      ...outer.field,statementIndex:doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementId.get(outer.field.recordStatementId)!.statementIndex
+    }}:item);
+    unavailable({...doc,moduleSemanticAnalysis:{...semantic,rootRecordValuesByStatementId:new Map(semantic.rootRecordValuesByStatementId).set(id,{
+      ...root,fields:defaultFields,valueExpression:{...ctor,constructor:{...ctor.constructor,fields:defaultFields}}
+    })}});
+    const leaf=inner.constructor.fields[0]!;
+    unavailable(replace({...inner,constructor:{...inner.constructor,fields:[leaf,leaf]}}));
+    unavailable(replace({...inner,constructor:{...inner.constructor,fields:[{...leaf,valueSpan:{start:leaf.valueSpan.start+1,end:leaf.valueSpan.end}}]}}));
+    const tokenize=vi.spyOn(expressionTokenizer,"tokenizeScalarExpression");
+    try{
+      expect(queryDslEvaluationResult({...doc,scalarProgram:{...program,statements:[...program.statements,...Array(20_000).fill(donor)]}},a)).toBeNull();
+      expect(tokenize).not.toHaveBeenCalled();
+    }finally{tokenize.mockRestore();}
+  });
+  it("does not admit default, optional, alias, computed branch, collection or Module owners",()=>{
+    const cases=[
+      ["record Size(value: number = 42)","record Pair(size: Size)","const Target: Pair = Pair(size: Size())","Size("],
+      ["record Size(value: number)","record Pair(size: Size?)","const Target: Pair = Pair(size: Size(value: 42))","value:"],
+      ["record Size(value: number)","record Pair(size: Size)","const A: Size = Size(value: 42)","const Target: Pair = Pair(size: A)","A)"],
+      ["record Size(value: number)","record Pair(size: Size)","const Target: Pair = if (true) { Pair(size: Size(value: 42)) } else { Pair(size: Size(value: 1)) }","value:"],
+      ["record Size(value: number)","record Pair(size: Size)","const Target: Pair[] = [Pair(size: Size(value: 42))]","value:"],
+      ["record Size(value: number)","record Pair(size: Size)","module Shape() {","const Target: Pair = Pair(size: Size(value: 42))","}","instance One = Shape()","value:"],
+      ["record Size(value: number)","record Pair(size: Size)","for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {","const Target: Pair = Pair(size: Size(value: 42))","next total = total + 1","}","value:"]
+    ];
+    for(const [index,variant] of cases.entries()){
+      const token=variant.at(-1)!;
+      const source=["nui 1",...variant.slice(0,-1)];
+      const result=compileFreshCanonicalText(source.join("\n"));
+      expect(result.diagnostics,JSON.stringify(variant)).toEqual([]);
+      if(result.status==="fatal")throw Error("invalid #2169 negative "+index);
+      const row=source.findIndex(value=>value.startsWith("const Target:"));
+      expect(queryDslEvaluationResult(result.doc,{line:row,character:source[row]!.indexOf(token)}),JSON.stringify(variant)).toBeNull();
+    }
+  });
+});
+
 describe("#2197 standalone immutable point declarations", () => {
   const lines = ["nui 1", "// 🧵", "style Saved {", "  width: 0.8px,", "}",
     "const Saved: point = coordinate(x: 3, y: 4) // Saved", "const Twin: point = coordinate(x: 3, y: 4)",
