@@ -25,6 +25,7 @@ import {
   queryDslDirectConstructionEvaluationResult,
   queryDslOrdinaryConstructionOperandEvaluationResult,
   queryDslGraphOrdinaryPointOperandEvaluationResult,
+  queryDslGraphMaterializedModulePointOperandEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
   selectDslEvaluationResultCandidate,
@@ -580,7 +581,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       : queryDslDrawableEvaluationResult(semantic, caret);
     // Only the current local diagnostics owner can supply standalone Source.
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
-    const materialized = graph ? null : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
+    const materialized = graph ? (!selectedRoot?queryDslGraphMaterializedModulePointOperandEvaluationResult(semantic,caret):null) : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
     const ordinaryOperand = graph ? (!selectedRoot ? queryDslGraphOrdinaryPointOperandEvaluationResult(semantic,caret) : null) : queryDslOrdinaryConstructionOperandEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset ?? ordinaryOperand?.offset;

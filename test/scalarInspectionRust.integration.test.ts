@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphDrawableEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphDrawableEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -12090,7 +12090,57 @@ it.each([7,3])("#2215 S0 saved Module direct export graph identities and atomic 
     const caret={line:row,character:char+instanceName.length+1};
     expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toBeNull();
     expect(queryDslOrdinaryConstructionOperandEvaluationResult(doc,caret)).toBeNull();
-    return {name,id,own,instanceId,kind,slot,n,consumer,from,memberFrom:from+instanceName.length+1,memberEnd:from+token.length};
+    const query=slot==="source"?queryDslGraphMaterializedModulePointOperandEvaluationResult:queryDslGraphOrdinaryPointOperandEvaluationResult;
+    const selected=query(doc,caret);
+    if(kind==="point"){
+      expect(selected).toMatchObject({elementId:id,graphInstanceId:instanceId,token:{from:from+instanceName.length+1,to:from+token.length},
+        ...(slot==="source"?{modulePointId:own}:{pointId:own,endpoint:slot==="startPoint"?"start":"end"})});
+      for(const character of [char+instanceName.length+1+member.length-1,char+token.length])
+        expect(query(doc,{line:row,character})).toMatchObject({elementId:id,graphInstanceId:instanceId});
+      for(const character of [char,char+instanceName.length])
+        expect(query(doc,{line:row,character})).toBeNull();
+      if(name==="Use"||name==="Read"){
+        const reject=(candidate:typeof doc)=>expect(query(candidate,caret)).toBeNull();
+        const depGraph=doc.typedDependencyGraph!,actualEdges=edges!;
+        const withEdges=(list:typeof actualEdges)=>({...doc,typedDependencyGraph:{...depGraph,directByEndpointId:new Map(depGraph.directByEndpointId).set("element:"+id,list)}});
+        reject(withEdges(actualEdges.filter(edge=>edge!==producerEdge)));
+        reject(withEdges(actualEdges.filter(edge=>edge!==occurrenceEdge)));
+        reject(withEdges([...actualEdges,producerEdge!]));
+        reject(withEdges([...actualEdges,occurrenceEdge!]));
+        reject(withEdges(Array.from({length:20001},()=>actualEdges[0]!)));
+        const allSites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)!;
+        const siteMap=semantic.rootGeometryReferencesByStatementId as Map<string,typeof allSites>;
+        const corrupt=(changed:typeof allSites)=>{siteMap.set(consumer.sid,changed);try{expect(query(doc,caret)).toBeNull();}finally{siteMap.set(consumer.sid,allSites);}};
+        const selectedSite=sites![0]!;
+        corrupt([...allSites,selectedSite]);
+        corrupt(allSites.map(site=>site===selectedSite?{...site,reference:{...ref,resolution:"invalid"}}:site));
+        corrupt(allSites.map(site=>site===selectedSite?{...site,reference:{...ref,target:{...deferred,exportedIdentity:{...deferred.exportedIdentity!,documentId:right}}}}:site));
+        corrupt(allSites.map(site=>site===selectedSite?{...site,reference:{...ref,target:{...deferred,instanceIdentity:{...deferred.instanceIdentity!,documentId:right}}}}:site));
+        const rootInput=new Map(doc.geometryInputTargetsByElementId).set(id,new Map([[slot,{kind:"drawable" as const,elementId:own,geometryType:"point" as const}]]));
+        reject({...doc,geometryInputTargetsByElementId:rootInput});
+        const runtime=doc.moduleGeometryRuntime!,runtimeInputs=new Map(runtime.geometryInputTargetsByRuntimeElementId);
+        const current=runtimeInputs.get(id);
+        runtimeInputs.set(id,new Map(current).set(slot,{kind:"drawable",elementId:own,geometryType:"point",stagePath:["base"]}));
+        reject({...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:runtimeInputs}});
+        const origin=mat.originByRuntimeElementId.get(own)!;
+        reject({...doc,moduleMaterialization:{...mat,originByRuntimeElementId:new Map(mat.originByRuntimeElementId).set(own,{...origin,sourceDocumentId:right})}});
+        const authored=dependency.parsed.statements[body.index]!,physical=authored.namePhysicalSpan;
+        try{Object.assign(authored,{namePhysicalSpan:null});expect(query(doc,caret)).toBeNull();}finally{Object.assign(authored,{namePhysicalSpan:physical});}
+        const noEnumeration=<K,V>(original:ReadonlyMap<K,V>)=>new Proxy(original,{get(map,property){
+          if(property==="get"||property==="has")return Reflect.get(map,property,map).bind(map);
+          if(property==="size")return map.size;
+          throw Error("unexpected whole-map inspection");
+        }});
+        const ns=doc.sourceLexicalNamespace!;
+        const guarded={...doc,sourceLexicalNamespace:{...ns,declarationsByScope:new Proxy(ns.declarationsByScope,{get(){throw Error("unexpected graph import census");}}),
+          declarationsByScopeAndName:noEnumeration(ns.declarationsByScopeAndName)},
+          sourceElementsByStatementIndex:noEnumeration(doc.sourceElementsByStatementIndex),
+          moduleMaterialization:{...mat,originByRuntimeElementId:noEnumeration(mat.originByRuntimeElementId),runtimeIdentityByElementId:noEnumeration(mat.runtimeIdentityByElementId)}};
+        expect(query(guarded,caret)).toEqual(selected);
+        expect(query(doc,caret)).toEqual(selected);
+      }
+    }else expect(selected).toBeNull();
+    return {name,id,own,instanceId,kind,slot,n,consumer,from,memberFrom:from+instanceName.length+1,memberEnd:from+token.length,selected};
   });
   expect(new Set(targets.filter(row=>row.slot==="source").map(row=>row.own)).size).toBe(6);
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -12102,12 +12152,26 @@ it.each([7,3])("#2215 S0 saved Module direct export graph identities and atomic 
       const result=evaluationPayloadToResult(payload);
       for(const target of targets){
         const {id,own,instanceId,kind,slot,n}=target;
+        const read=(evaluation:typeof result)=>target.selected&&"modulePointId" in target.selected
+          ?materializedPointOperandEvaluationResultRows(evaluation,target.selected)
+          :target.selected?segmentPointOperandEvaluationResultRows(evaluation,target.selected):null;
         if(n===null){
+          expect(read(result)).toBeNull();
           expect(result.instanceBaseGeometry?.has(instanceId)).toBe(false);
           expect(result.computedGeometry.has(own)).toBe(false);expect(result.computedGeometry.has(id)).toBe(false);continue;
         }
         expect(result.instanceBaseGeometry?.has(instanceId)).toBe(true);
         if(kind==="point"){
+          expect(read(result)?.map(row=>row.value)).toEqual([[n,4],n,4]);
+          const removed=new Map(result.instanceBaseGeometry);removed.delete(instanceId);
+          expect(read({...result,instanceBaseGeometry:removed})).toBeNull();
+          const unevaluated=new Set(result.evaluatedElementIds);unevaluated.delete(instanceId);
+          expect(read({...result,evaluatedElementIds:unevaluated})).toBeNull();
+          const disabled=new Set(result.effectiveEnabledElementIds);disabled.delete(instanceId);
+          expect(read({...result,effectiveEnabledElementIds:disabled})).toBeNull();
+          const inactive=new Set(result.conditionInactiveElementIds);inactive.add(instanceId);
+          expect(read({...result,conditionInactiveElementIds:inactive})).toBeNull();
+          expect(read({...result,errors:[...result.errors,{...result.errors[0]!,elementId:instanceId}]})).toBeNull();
           expect(result.computedGeometry.get(own)).toMatchObject({elementId:own,kind:"point",x:n,y:4});
           if(slot==="source"){
             expect(result.computedGeometry.get(id)).toMatchObject({elementId:id,kind:"point",x:n,y:4});
@@ -12229,6 +12293,7 @@ it("#2215 S0 immutable public point and nested forwarding keep separate occurren
     expect(mat.originByRuntimeElementId.has(materializedRuntimeElementId("moduleBody",[...path,bsid]))).toBe(false);
     const line=lines.findIndex(text=>text.startsWith("point "+consumer+"="));
     expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line,character:lines[line]!.lastIndexOf(".P")+1})).toBeNull();
+    expect(queryDslGraphMaterializedModulePointOperandEvaluationResult(doc,{line,character:lines[line]!.lastIndexOf(".P")+1})).toBeNull();
     return {id,occurrence,instanceId,x};
   });
   expect(new Set(targets.map(row=>geometryValueOccurrenceKey(row.occurrence))).size).toBe(3);
@@ -12248,8 +12313,8 @@ it("#2215 S0 immutable public point and nested forwarding keep separate occurren
   }finally{await rust.dispose();}
 });
 
-it.each([["Private","module-private-member"],["Missing","module-undefined-export"]])("#2215 S0 actual graph rejects inaccessible public slot %s before evaluation",async(member,code)=>{
-  const source=["nui 1",'import "./provider.nui" as lib',"instance I=lib::Mark()",`point Read=from(source:I.${member})`].join("\n");
+it.each([["Private","module-private-member"],["Missing","module-undefined-export"],["Mutation","transformation-target-kind-incompatible"]])("#2215 S0 actual graph rejects inaccessible public slot %s before evaluation",async(member,code)=>{
+  const source=["nui 1",'import "./provider.nui" as lib',"instance I=lib::Mark()",...(member==="Mutation"?["point Read=from(source:I.Public)","move I.Public(from:(0,0),to:(10,20))"]: [`point Read=from(source:I.${member})`])].join("\n");
   const dep=documentIdFromHost("file:///proof/provider.nui"),root={kind:"root-current" as const,sourceRevision:35,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")};
   const provider=["nui 1","export module Mark(){","  point Public=coordinate(x:3,y:4)","  point Private=coordinate(x:3,y:4)","  export {Public}","}"].join("\n");
   const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2215-private"),normalizedSource:provider}})}});
@@ -12293,4 +12358,25 @@ it("#2215 S0 independent exported coordinate point stays unchanged across a line
       expect(result.computedGeometry.get(line)).toMatchObject({kind:"line",start:{x:13,y:24},end:{x:23,y:24}});
     }
   }finally{await rust.dispose();}
+});
+
+it.each(["renamed","explicitSameName","derived","namespace","example","generated","conditional"] as const)("#2215 S1 rejects actual imported %s public point beyond the direct root lane",async mode=>{
+  const entry=mode==="renamed"?"Public":"Marker";
+  const provider=["nui 1","export module M(){",
+    ...(mode==="derived"?["  point Base=coordinate(x:1,y:2)","  point Marker=offset(from:Base,dx:2,dy:2)"]:["  point Marker=coordinate(x:3,y:4)"]),
+    mode==="renamed"?"  export {Public:Marker}":mode==="explicitSameName"?"  export {Marker:Marker}":"  export {Marker}","}"].join("\n");
+  const ordinary=["instance I=lib::M()",`point Read=from(source:I.${entry})`,`line Segment=segment(start:I.${entry},end:(0,0))`];
+  const opener=mode==="namespace"?"namespace N {":mode==="example"?"example {":mode==="generated"?"for i in range(min:0,max:0,step:1) {":mode==="conditional"?"if (true) {":null;
+  const lines=["nui 1",'import "./provider.nui" as lib',...(opener?[opener,...ordinary.map(line=>"  "+line),"}"]:ordinary)];
+  const source=lines.join("\n"),dep=documentIdFromHost("file:///proof/provider.nui"),root={kind:"root-current" as const,sourceRevision:38,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")};
+  const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2215-exclusion"),normalizedSource:provider}})}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  expect(graph.valid).toBe(true);expect(context.valid).toBe(true);
+  const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  expect(isLastGoodDslDocument(doc)).toBe(true);
+  for(const [construct,query] of [["from",queryDslGraphMaterializedModulePointOperandEvaluationResult],["segment",queryDslGraphOrdinaryPointOperandEvaluationResult]] as const){
+    const line=lines.findIndex(text=>text.includes(construct+"(")),character=lines[line]!.indexOf("."+entry)+1;
+    expect(query(doc,{line,character})).toBeNull();
+  }
 });
