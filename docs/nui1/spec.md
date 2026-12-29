@@ -2763,21 +2763,23 @@ increase on both banks. Within each interval, equal fractions of the two
 arc lengths correspond. A section boundary alone adds no match.
 Recompute the distances from the current geometry at export.
 
-`sew.ease` has the following values. Compare lengths using `toleranceMm`
-(default 0.2 mm) with a numerical allowance of 1e-8 mm.
+The following rules apply to `sew.ease`. Where a rule uses `toleranceMm`,
+the default is 0.2 mm with a numerical allowance of 1e-8 mm.
 
 - `@none` (default) requires the two total lengths and each pair of
-  interval lengths to agree within tolerance.
-- `@stretchShorter` stretches the shorter bank to the longer one in each
-  interval.
+  interval lengths to agree within tolerance. It sets no temporary
+  sewing length.
+- `@stretchShorter` uses the longer bank as the temporary sewing length
+  in every interval, even when the difference is within tolerance.
 - `@aIntoB` eases the excess of a into b, using b as the sewing length.
-  `@bIntoA` eases b into a, using a as the sewing length. If the specified
-  bank is shorter by more than the tolerance in any interval, export fails
+  `@bIntoA` eases b into a, using a as the sewing length. Both modes
+  leave the sewing length unconstrained in intervals whose lengths agree
+  within tolerance. If the bank to ease is shorter by more than the
+  tolerance in any interval, export fails
   with the seam, interval, lengths and direction. An excess elsewhere
   cannot cancel the deficit. Reflection and `reverse` preserve the choice
   of bank.
 
-Within tolerance the banks sew together without a length adjustment.
 `insert.ease` accepts only `@none` and `@stretchShorter` (default).
 
 The common output has `format: "nuinuiCAD.sewing"`, `version: "0.2"`

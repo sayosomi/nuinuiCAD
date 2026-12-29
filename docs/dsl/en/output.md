@@ -197,7 +197,7 @@ The default `toleranceMm` is 0.2 mm.
 | `ease` | How the edges meet during sewing |
 | --- | --- |
 | `@none` or omitted | Check both the total lengths and the lengths between each pair of marks. They must agree within tolerance. |
-| `@stretchShorter` | Stretch the shorter side to the longer length in each interval. |
+| `@stretchShorter` | Stretch the shorter side to the longer length in every interval, even within tolerance. |
 | `@aIntoB` | Ease the extra length of a evenly into b. |
 | `@bIntoA` | Ease the extra length of b evenly into a. |
 
@@ -209,9 +209,10 @@ after it. Change `FrontMark` to 33 and export again to distribute
 3 mm before and 2 mm after. The split at 25 mm is just a section
 boundary. The output `matchMm` records only the matched marks.
 
-Lengths within tolerance need no adjustment. If the side you are easing
-is too short in even one interval, check the reported lengths, the
-position of each mark and the chosen side. Swapping a and b requires
+With `@aIntoB` or `@bIntoA`, an interval needs no easing if the two
+lengths agree within tolerance. If the side you are easing is too short
+in even one interval, check the reported lengths, the position of each
+mark and the chosen side. Swapping a and b requires
 switching `@aIntoB` and `@bIntoA` to keep easing the same fabric.
 
 Blender keeps the original pattern lengths. It releases any temporary
