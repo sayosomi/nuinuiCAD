@@ -3349,7 +3349,7 @@ describe("#2202 S2 graph nonpoint publication matrix", () => {
     });
     expect(new Set(targets.map(target => target.id)).size).toBe(targets.length);
     if (extended) {
-      for (const name of ["Materialized", "MaterializedPath", "Preview", "Internal", "Generated", "Conditional"]) {
+      for (const name of ["Preview", "Internal", "Generated", "Conditional"]) {
         const line = lines.findIndex(text => text.includes(`${name} =`));
         expect(queryDslGraphDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) })).toBeNull();
       }
@@ -3810,6 +3810,242 @@ describe("#2199 materialized line and path destinations", () => {
     const rust = rustForMatrix();
     try { verify(await rust.evaluateInput(input)); }
     finally { await rust.dispose(); }
+  }, 90_000);
+
+  it.each([
+    { immutable: false, withInstance: false }, { immutable: false, withInstance: true },
+    { immutable: true, withInstance: false }, { immutable: true, withInstance: true }
+  ])("#2202 S3a explicit from graph identity (immutable=$immutable, instance=$withInstance)", async ({ immutable, withInstance }) => {
+    const lines = ["nui 1", 'import "./parts.nui" as lib',
+      ...(withInstance ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {", "  next count = count + 1", "}"] : []),
+      "line Seed = segment(start: (0,0), end: (10,0))", "line Upright = segment(start: (10,0), end: (10,10))"];
+    const cases: Array<{ name: string; row: number; operand: string; sourceRow: number;
+      kind: typeof kinds[number]; fields: readonly string[]; values: readonly unknown[]; strict: boolean; sourceInterface: "line" | "path"; shadow?: true }> = [];
+    for (const [suffix, category, expression, kind, fields, values] of shapes) {
+      const backing = "Backing" + suffix;
+      const backingRow = lines.length;
+      const declaration = immutable ? `const ${backing}: ${kind === "line" ? "line" : "path"}` : `${category} ${backing}`;
+      lines.push(`${declaration} = ${expression}`);
+      let operand = backing, sourceRow = backingRow;
+      if (immutable && kind === "line") {
+        operand = "Wide" + suffix;
+        sourceRow = lines.length;
+        lines.push(`const ${operand}: path = ${backing}`);
+      }
+      const name = "Path" + suffix;
+      cases.push({ name, row: lines.length, operand, sourceRow, kind, fields, values, strict: false,
+        sourceInterface: immutable || kind !== "line" ? "path" : "line" });
+      lines.push(`path ${name} = from(source: ${operand})`);
+      if (kind === "line") {
+        cases.push({ name: "Straight", row: lines.length, operand: backing, sourceRow: backingRow,
+          kind, fields, values, strict: true, sourceInterface: "line" });
+        lines.push(`line Straight = from(source: ${backing})`);
+        lines.push("namespace Details {");
+        cases.push({ ...cases[cases.length - 2]!, row: lines.length, shadow: true });
+        lines.push(`  path ${name} = from(source: ${operand})`, "}");
+      }
+    }
+    const diagonalRow = lines.length;
+    lines.push(immutable ? "const Diagonal: line = segment(start: (0,0), end: (3,4))" : "line Diagonal = segment(start: (0,0), end: (3,4))");
+    cases.push({ name: "DiagonalCopy", row: lines.length, operand: "Diagonal", sourceRow: diagonalRow,
+      kind: "line", fields: lineFields, values: [5, [0, 0], [3, 4], Math.atan2(4, 3) * 180 / Math.PI, 180 + Math.atan2(4, 3) * 180 / Math.PI],
+      strict: true, sourceInterface: "line" });
+    lines.push("line DiagonalCopy = from(source: Diagonal)");
+    if (withInstance) lines.push("instance Part = lib::Mark()");
+    const { root, artifact, context, doc } = await compileSavedPointGraph(lines.join("\n"));
+    const map = doc.statementMap!;
+    const semantic = context.analysisFor(root.documentId)!;
+    const materialization = doc.moduleMaterialization!;
+    expect(semantic).toBeDefined();
+    expect(materialization).toBeDefined();
+    expect(materialization.rootDocumentId).toBe(root.documentId);
+    expect(doc.moduleSemanticAnalysis).toBe(semantic);
+    expect(doc.sourceSemanticAnalysis).toBeUndefined();
+    const identity = (row: number, name: string) => {
+      const from = lines.slice(0, row).join("\n").length + 1;
+      const character = lines[row]!.indexOf(name);
+      const index = doc.statements.findIndex(statement => statement.documentRange.from === from);
+      const statementId = artifact.statementIdByStatementIndex.get(index)!;
+      expect(statementId).toBeTruthy();
+      expect(map.statementIdByStatementIndex?.get(index)).toBe(statementId);
+      expect(map.statementIndexByStatementId?.get(statementId)).toBe(index);
+      expect(doc.statements[index]).toMatchObject({ name, sourceRevision: root.sourceRevision, namePhysicalSpan: {
+        sourceRevision: root.sourceRevision, segments: [{ from: from + character, to: from + character + name.length }] } });
+      return { index, statementId, id: map.elementIdByStatementIndex.get(index), character };
+    };
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    expect(canUseRustEvaluationForElements(doc.document.elements, options)).toBe(true);
+    const input = buildRustEvaluationInput(doc.document.elements, options);
+    expect(input.inspectionSelector).toBeUndefined();
+    const targets = cases.map(entry => {
+      const type = entry.strict ? "materializedLine" : "materializedPath";
+      const { index, statementId, id, character } = identity(entry.row, entry.name);
+      const source = identity(entry.sourceRow, entry.operand);
+      expect(id).toBeTruthy();
+      expect(statementId).not.toBe(source.statementId);
+      expect(id).not.toBe(source.id);
+      expect(doc.statements[index]).toMatchObject({ kind: "element", type, construction: "from" });
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name: entry.name, type });
+      expect(map.byElementId.get(id!)).toBe(map.statements[index]);
+      expect(map.statementRangeById.get(statementId)).toBe(map.statements[index]);
+      expect(materialization.elementIdBySourceStatementIndex.get(index)).toBe(id);
+      expect(materialization.originByRuntimeElementId.has(id!)).toBe(false);
+      expect(materialization.runtimeIdentityByElementId.has(id!)).toBe(false);
+      expect(doc.document.elements.filter(e => e.id === id)).toEqual([expect.objectContaining({ id, name: entry.name, type })]);
+      const lexical = doc.sourceLexicalNamespace!;
+      const scope = lexical.scopeIndex.scopeOfStatement.get(index)!;
+      expect(scope === lexical.scopeIndex.rootScopeId).toBe(!entry.shadow);
+      expect(lexical.declarationsByScopeAndName.get(scope)?.get(entry.name)?.filter(d => d.kind === "geometry")).toEqual([
+        expect.objectContaining({ statementId, statementIndex: index, scopeId: scope })
+      ]);
+      const occurrence = { sourceStatementId: source.statementId, instancePath: [] };
+      const expectedSource = immutable ? { kind: "geometryValue", geometryType: entry.sourceInterface, occurrence } :
+        { kind: "drawable", elementId: source.id };
+      if (immutable) {
+        const owner = semantic.geometryValuesByStatementId.get(source.statementId);
+        expect(owner).toMatchObject({ statementId: source.statementId, declaredInterfaceType: entry.sourceInterface });
+        expect(semantic.geometryValuesByStatementIndex.get(source.index)).toBe(owner);
+        expect(doc.geometryValueProgram!.filter(row => row.sourceStatementId === source.statementId)).toEqual([
+          expect.objectContaining({ sourceStatementIndex: source.index, occurrence, declaredInterfaceType: entry.sourceInterface })
+        ]);
+      } else {
+        expect(source.id).toBeTruthy();
+        expect(moduleGeometryInterfaceTypeOfElement(doc.statements[source.index])).toBe(entry.sourceInterface);
+      }
+      expect(doc.geometryInputTargetsByElementId?.get(id!)?.get("source")).toMatchObject(expectedSource);
+      let wireSource = expectedSource;
+      if (immutable && entry.operand === "WideL") {
+        // The authored path alias has an independent declaration occurrence,
+        // but the existing graph runtime resolves its strict-line carrier.
+        const backing = identity(entry.sourceRow - 1, "BackingL");
+        const backingOccurrence = { sourceStatementId: backing.statementId, instancePath: [] };
+        expect(semantic.geometryValuesByStatementId.get(backing.statementId)).toMatchObject({ declaredInterfaceType: "line" });
+        expect(doc.geometryValueProgram!.find(row => row.sourceStatementId === source.statementId)).toMatchObject({
+          construction: { kind: "reference", target: { kind: "geometryValue", occurrence: backingOccurrence } }
+        });
+        wireSource = { kind: "geometryValue", geometryType: "line", occurrence: backingOccurrence };
+        expect(doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(id!)?.get("source")).toMatchObject(wireSource);
+      }
+      expect(input.geometryInputTargets?.find(row => row.elementId === id)?.parameters.find(p => p.parameterKey === "source")?.target).toMatchObject(wireSource);
+      const allowed = entry.strict ? ["line"] as const : kinds;
+      for (const delta of [0, 1, entry.name.length]) {
+        const caret = { line: entry.row, character: character + delta };
+        expect(queryDslGraphDrawableEvaluationResult(doc, caret)).toMatchObject({ elementId: id, statementIndex: index, allowedKinds: allowed });
+        expect(queryDslDrawableEvaluationResult(doc, caret)).toBeNull();
+        expect(queryDslPointEvaluationResult(doc, caret)).toBeNull();
+      }
+      for (const token of ["from(", "source:", entry.operand]) {
+        const caret = { line: entry.row, character: token === entry.operand ? lines[entry.row]!.lastIndexOf(token) : lines[entry.row]!.indexOf(token) };
+        expect(queryDslGraphDrawableEvaluationResult(doc, caret)).toBeNull();
+      }
+      const caret = { line: entry.row, character };
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleMaterialization: undefined }, caret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleMaterialization: { ...materialization,
+        elementIdBySourceStatementIndex: new Map(materialization.elementIdBySourceStatementIndex).set(index, source.id ?? "foreign") } }, caret)).toBeNull();
+      const badConstruction = doc.statements.map((statement, i) => i === index && statement.kind === "element"
+        ? { ...statement, construction: "segment" } : statement);
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, statements: badConstruction }, caret)).toBeNull();
+      return { entry, id: id!, sourceId: source.id, allowed };
+    });
+    expect(new Set(targets.map(t => t.id)).size).toBe(targets.length);
+    const rust = rustForMatrix();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(doc.document.elements, options), await rust.evaluateInput(input)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const result = evaluationPayloadToResult(payload);
+        for (const { entry, id, sourceId, allowed } of targets) {
+          expect(result.computedGeometry.get(id)).toMatchObject({ elementId: id, kind: entry.kind });
+          const rows = drawableEvaluationResultRows(result, id, allowed);
+          expect(rows?.map(row => row.field)).toEqual(entry.fields);
+          verifyValues(rows!.map(row => row.value), entry.values);
+          if (sourceId) {
+            const sourceGeometry = result.computedGeometry.get(sourceId);
+            expect(sourceGeometry?.elementId).toBe(sourceId);
+            const foreign = new Map(result.computedGeometry).set(id, sourceGeometry!);
+            expect(drawableEvaluationResultRows({ ...result, computedGeometry: foreign }, id, allowed)).toBeNull();
+          }
+        }
+      }
+      if (!immutable && !withInstance) {
+        const limitedOptions = { ...options, evaluationLimitIndex: 0 };
+        const limitedInput = buildRustEvaluationInput(doc.document.elements, limitedOptions);
+        for (const payload of [evaluateElementsReferencePayload(doc.document.elements, limitedOptions), await rust.evaluateInput(limitedInput)]) {
+          const result = evaluationPayloadToResult(payload);
+          for (const { id, allowed } of targets) expect(drawableEvaluationResultRows(result, id, allowed)).toBeNull();
+        }
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+
+  it("#2202 S3a graph from reads its own final transformed destination, not the source stage", async () => {
+    const lines = ["nui 1", 'import "./parts.nui" as lib',
+      "line Seed = segment(start: (0,0), end: (10,0))", "path Earlier = from(source: Seed)",
+      "move Seed(from: (0,0), to: (10,0))", "line FinalLine = from(source: Seed)", "path FinalPath = from(source: Seed)",
+      "move FinalLine(from: (0,0), to: (20,0))", "move FinalPath(from: (0,0), to: (20,0))", "reverse Seed()",
+      "arc SeedArc = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "path FinalArc = from(source: SeedArc)", "move FinalArc(from: (0,0), to: (20,0))", "instance Part = lib::Mark()"];
+    const { root, artifact, doc } = await compileSavedPointGraph(lines.join("\n"));
+    const map = doc.statementMap!;
+    const materialization = doc.moduleMaterialization!;
+    expect(materialization.rootDocumentId).toBe(root.documentId);
+    const identity = (name: string, type: string) => {
+      const row = lines.findIndex(line => line.split(" ")[1] === name);
+      const from = lines.slice(0, row).join("\n").length + 1;
+      const index = doc.statements.findIndex(statement => statement.documentRange.from === from);
+      const statementId = artifact.statementIdByStatementIndex.get(index)!;
+      const id = map.elementIdByStatementIndex.get(index)!;
+      expect(statementId).toBeTruthy();
+      expect(id).toBeTruthy();
+      expect(map.statementIdByStatementIndex?.get(index)).toBe(statementId);
+      expect(map.statementIndexByStatementId?.get(statementId)).toBe(index);
+      expect(map.byElementId.get(id)).toBe(map.statements[index]);
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name, type });
+      expect(materialization.elementIdBySourceStatementIndex.get(index)).toBe(id);
+      expect(materialization.originByRuntimeElementId.has(id)).toBe(false);
+      expect(materialization.runtimeIdentityByElementId.has(id)).toBe(false);
+      return { id, row, character: lines[row]!.indexOf(name) };
+    };
+    const seed = identity("Seed", "line"), earlier = identity("Earlier", "materializedPath");
+    const finalLine = identity("FinalLine", "materializedLine"), finalPath = identity("FinalPath", "materializedPath");
+    const seedArc = identity("SeedArc", "arcLine"), finalArc = identity("FinalArc", "materializedPath");
+    expect(new Set([seed.id, earlier.id, finalLine.id, finalPath.id, seedArc.id, finalArc.id]).size).toBe(6);
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const input = buildRustEvaluationInput(doc.document.elements, options);
+    expect(input.inspectionSelector).toBeUndefined();
+    const sourceTarget = (id: string) => input.geometryInputTargets?.find(input => input.elementId === id)?.parameters.find(parameter => parameter.parameterKey === "source")?.target;
+    const seedStages = (options.transformationRecipes ?? []).filter(recipe => recipe.targets.some(target => target.ownerId === seed.id));
+    expect(seedStages).toHaveLength(2);
+    const firstMove = seedStages[0]!;
+    expect(firstMove.stageName).toBeTruthy();
+    expect(sourceTarget(earlier.id)).toMatchObject({ kind: "drawable", elementId: seed.id, stagePath: ["base"] });
+    for (const target of [finalLine, finalPath]) {
+      expect(sourceTarget(target.id)).toMatchObject({ kind: "drawable", elementId: seed.id, stagePath: [firstMove.stageName] });
+    }
+    expect(sourceTarget(finalArc.id)).toMatchObject({ kind: "drawable", elementId: seedArc.id });
+    const rust = rustForMatrix();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(doc.document.elements, options), await rust.evaluateInput(input)]) {
+        expect(payload.errors).toEqual([]);
+        const result = evaluationPayloadToResult(payload);
+        expect(drawableEvaluationResultRows(result, seed.id, ["line"])?.map(row => row.value)).toEqual([10, [20,0], [10,0], 180, 0]);
+        expect(drawableEvaluationResultRows(result, earlier.id, kinds)?.map(row => row.value)).toEqual([10, [0,0], [10,0], 0, 180]);
+        for (const { id } of [finalLine, finalPath]) {
+          expect(result.computedGeometry.get(id)).toMatchObject({ elementId: id, kind: "line", start: { x: 30, y: 0 }, end: { x: 40, y: 0 } });
+          expect(drawableEvaluationResultRows(result, id, kinds)?.map(row => row.value)).toEqual([10, [30,0], [40,0], 0, 180]);
+        }
+        expect(result.computedGeometry.get(seedArc.id)).toMatchObject({ elementId: seedArc.id, center: { x: 0, y: 0 } });
+        expect(result.computedGeometry.get(finalArc.id)).toMatchObject({ elementId: finalArc.id, kind: "arcLine", center: { x: 20, y: 0 } });
+        verifyValues(drawableEvaluationResultRows(result, finalArc.id, kinds)!.map(row => row.value),
+          [5 * Math.PI, 10, [20,0], [30,0], [20,10], 90, 0, 90, 0, 90]);
+      }
+      for (const target of [earlier, finalLine, finalPath, finalArc]) {
+        expect(queryDslGraphDrawableEvaluationResult(doc, { line: target.row, character: target.character })).toMatchObject({
+          elementId: target.id, allowedKinds: target === finalLine ? ["line"] : kinds
+        });
+      }
+    } finally { await rust.dispose(); }
   }, 90_000);
 
   it("keeps source stages, separate destination transformations, and no-value statuses distinct", async () => {

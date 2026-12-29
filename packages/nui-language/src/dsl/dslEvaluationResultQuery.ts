@@ -2197,6 +2197,19 @@ const drawablePublicationKinds = (element: CadElement): readonly DslDrawableEval
   return publication.kind==="drawable"?publication.allowedKinds:null;
 };
 
+/** Closed final publication kinds for an explicit materialized destination.
+ * The source owner proof remains separate for local and graph callers. */
+const materializedDrawablePublication = (element: CadElement): {
+  category: "point" | "line" | "path"; allowedKinds: readonly DslDrawableEvaluationPublicationKind[];
+} | null => {
+  if (element.type === "materializedPoint") return { category: "point", allowedKinds: ["point"] };
+  if (element.type === "materializedLine") return { category: "line", allowedKinds: ["line"] };
+  if (element.type === "materializedPath") return {
+    category: "path", allowedKinds: ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]
+  };
+  return null;
+};
+
 const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourceRevision: number,
   spendWork?: (units: number) => boolean): string | null => {
   const namespace = compiled.sourceLexicalNamespace;
@@ -2324,14 +2337,14 @@ const queryDslNamedDrawable = (
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
+  const materialized = materializedDrawablePublication(element);
   if (graphAuthority) {
-    // Graph declarations: the shared ordinary drawable kind matrix plus the
-    // independently authored point `from` destination. S3 materialized/copy
-    // nonpoints and generated/Module/source-use references remain excluded.
-    const allowedKinds: readonly DslDrawableEvaluationPublicationKind[] | null = element.type === "materializedPoint"
-      ? ["point"] : drawablePublicationKinds(element);
+    // Graph declarations: the shared ordinary drawable kind matrix plus an
+    // independently authored explicit `from` destination. Copy/extract parts,
+    // generated/Module and source-use references remain excluded.
+    const allowedKinds = materialized?.allowedKinds ?? drawablePublicationKinds(element);
     if (!allowedKinds || (pointOnly && allowedKinds[0] !== "point") || !scope || !statement.nameSpan || statement.opensBlock ||
-        (element.type === "materializedPoint" && statement.construction !== "from") ||
+        (materialized && (statement.category !== materialized.category || statement.construction !== "from")) ||
         !compiled.document || statement.sourceRevision !== map.sourceRevision || element.name !== statement.name ||
         provenOrdinaryScope(compiled, index, map.sourceRevision) !== scope) return null;
     const { runtime, root, artifact } = graphAuthority;
@@ -2350,18 +2363,15 @@ const queryDslNamedDrawable = (
       if (compiled.moduleSemanticAnalysis !== semantic || compiled.sourceSemanticAnalysis || materialization.rootDocumentId !== root.documentId ||
           materialization.elementIdBySourceStatementIndex.get(index) !== id ||
           materialization.originByRuntimeElementId.has(id) || materialization.runtimeIdentityByElementId.has(id)) return null;
-    } else if (element.type === "materializedPoint" || compiled.sourceSemanticAnalysis !== semantic || compiled.moduleSemanticAnalysis || compiled.moduleGeometryRuntime) {
+    } else if (materialized || compiled.sourceSemanticAnalysis !== semantic || compiled.moduleSemanticAnalysis || compiled.moduleGeometryRuntime) {
       // The import-only compiler route has no materialization. A missing
       // materialization on the Module route is not evidence of root identity.
       return null;
     }
     return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
   }
-  if (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath") {
-    const category = element.type === "materializedPoint" ? "point" : element.type === "materializedLine" ? "line" : "path";
-    const allowedKinds: readonly DslDrawableEvaluationPublicationKind[] = category === "path"
-      ? ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]
-      : [category];
+  if (materialized) {
+    const { category, allowedKinds } = materialized;
     if (pointOnly && category !== "point") return null;
     if (!proveOrdinaryDrawableOwner(compiled, index, category, map.sourceRevision)) return null;
     return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };

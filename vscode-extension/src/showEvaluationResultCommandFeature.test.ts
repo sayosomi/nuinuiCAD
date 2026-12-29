@@ -287,6 +287,13 @@ const graphLineSetup = async () => {
   h.fixture.editor.selection.active = { line: 2, character: "line Edge".length };
   return h;
 };
+const graphMaterializedLineSetup = async () => {
+  const h = await graphSetup(['nui 1', 'import "./parts.nui" as lib', "const Seed: line = segment(start: (0,0), end: (10,0))",
+    "line Edge = from(source: Seed)", "point Ratio = coordinate(x: 25, y: 10)", "point Other = coordinate(x: -9, y: 12)",
+    "const instance Unused = lib::Mark()"].join("\n"));
+  h.fixture.editor.selection.active = { line: 3, character: "line Edge".length };
+  return h;
+};
 const graphLineRows = [{ label: "10 mm", description: "= Line length" }, { label: "(0, 0)", description: "= Start point" },
   { label: "(10, 0)", description: "= End point" }, { label: "0", description: "= Start angle" }, { label: "180", description: "= End angle" }];
 
@@ -296,7 +303,8 @@ describe.each([
     rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
   { feature: "#2202 S1 materialized point", setupGraph: graphMaterializedPointSetup,
     rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
-  { feature: "#2202 S2 nonpoint", setupGraph: graphLineSetup, rows: graphLineRows }
+  { feature: "#2202 S2 nonpoint", setupGraph: graphLineSetup, rows: graphLineRows },
+  { feature: "#2202 S3a explicit materialized line", setupGraph: graphMaterializedLineSetup, rows: graphLineRows }
 ])("$feature graph-backed picker", ({ setupGraph, rows }) => {
   it("verifies before dispatch, publication and accept, then copies only once", async () => {
     const { run, pickers, request, verifySaved } = await setupGraph();
@@ -454,13 +462,13 @@ it("#2202 S0 uses the active caret and skips unrelated calculation-only demands"
 });
 
 it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph: graphMaterializedPointSetup },
-  { stage: "S2", setupGraph: graphLineSetup }])(
+  { stage: "S2", setupGraph: graphLineSetup }, { stage: "S3a", setupGraph: graphMaterializedLineSetup }])(
   "#2202 $stage accepts hidden valid drawables and refuses missing, foreign, disabled, inactive and wrong-kind publications", async ({ stage, setupGraph }) => {
   const { run, request, pickers, authority } = await setupGraph();
   const compiled = authority()!.graphAuthority!.compiled;
-  const id = compiled.document!.elements.find(element => element.name === (stage === "S2" ? "Edge" : "Ratio"))!.id;
+  const id = compiled.document!.elements.find(element => element.name === ((stage === "S2" || stage === "S3a") ? "Edge" : "Ratio"))!.id;
   const other = compiled.document!.elements.find(element => element.name === "Other")!.id;
-  const edge = compiled.document!.elements.find(element => element.name === (stage === "S2" ? "Ratio" : "Edge"))!.id;
+  const edge = compiled.document!.elements.find(element => element.name === ((stage === "S2" || stage === "S3a") ? "Ratio" : "Edge"))!.id;
   expect(new Set([id, other, edge]).size).toBe(3);
   const evaluate = request.getMockImplementation()!;
   request.mockImplementationOnce(async input => {
@@ -468,7 +476,7 @@ it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph
     return { ...payload, effectiveVisibleElementIds: payload.effectiveVisibleElementIds.filter(value => value !== id) };
   });
   await run();
-  expect(pickers[0]!.items.map(row => row.label)).toEqual(stage === "S2" ? graphLineRows.map(row => row.label) : ["(25, 10)", "25", "10"]);
+  expect(pickers[0]!.items.map(row => row.label)).toEqual((stage === "S2" || stage === "S3a") ? graphLineRows.map(row => row.label) : ["(25, 10)", "25", "10"]);
   pickers[0]!.esc();
   const faults: Array<(payload: EvaluationPayload) => EvaluationPayload> = [
     p => ({ ...p, computedGeometry: p.computedGeometry.filter(row => row.elementId !== id) }),
@@ -2663,8 +2671,10 @@ it.each(["line", "path"] as const)("#2199 %s admission preserves invalid, failed
   const graph = await graphSetup(["nui 1", 'import "./parts.nui" as lib', lines[2]!, lines[4]!].join("\n"));
   graph.fixture.editor.selection.active = { line: 3, character: active.character };
   await graph.run();
-  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
-  expect(graph.request).not.toHaveBeenCalled();
+  // #2202 S3a admits the explicitly authored graph from destination only.
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["10 mm", "(0, 0)", "(10, 0)", "0", "180"]);
+  expect(graph.request).toHaveBeenCalledOnce();
+  expect(graph.request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
 });
 
 it.each(["line", "path"] as const)("#2199 %s command selects the final destination rather than its source or sibling", async category => {
