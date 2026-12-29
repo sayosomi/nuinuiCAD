@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -11259,6 +11259,7 @@ it.each([7,3])("#2203 S0 test-only direct local exported point and line identity
       expect(queryDslMaterializedPointOperandEvaluationResult(doc,caret)).toBeNull();
       const selected=queryDslMaterializedGeometryOperandEvaluationResult(doc,caret);
       if(entry.kind==="point"&&delta!==0)expect(selected).toMatchObject({elementId:id,modulePointId:own,role:"reference",token:{from:from+entry.instance.length+1,to:from+token.length}});
+      else if(entry.kind==="line"&&delta!==0)expect(selected).toMatchObject({elementId:id,source:{kind:"moduleDrawable",elementId:own,instanceId:materializedRuntimeElementId("moduleInstance",[instance.sid]),stagePath:["final"]},role:"reference"});
       else expect(selected).toBeNull();
     }
     const selected=queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:row,character:character+entry.instance.length+1});
@@ -13011,8 +13012,12 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
     expect(source.slice(span.from,span.to)).toBe(row.instanceName+".L");
     const textLine=lines.findIndex(line=>line.startsWith("line "+row.name+"=")),character=lines[textLine]!.indexOf(row.instanceName+".L")+row.instanceName.length+1;
     for(const offset of [0,1]){
-      expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:textLine,character:character+offset})).toBeNull();
-      expect(queryDslGraphMaterializedModulePointOperandEvaluationResult(doc,{line:textLine,character:character+offset})).toBeNull();
+      const caret={line:textLine,character:character+offset};
+      const selected=(imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(doc,caret);
+      const sourceMutated=providerMove||(callerMove&&row.instance===I);
+      if(sourceMutated)expect(selected).toBeNull();
+      else expect(selected).toMatchObject({elementId:id,source:{kind:"moduleDrawable",elementId:row.instance.owner,instanceId:row.instance.id,stagePath:["final"]}});
+      expect(queryDslGraphMaterializedModulePointOperandEvaluationResult(doc,caret)).toBeNull();
     }
     const receipt=rt.geometryInputTargetsByRuntimeElementId.get(id)?.get("source"),sourceReceipt=rt.geometryInputTargetSourcesByRuntimeElementId.get(id)?.get("source");
     expect(receipt).toMatchObject({kind:"drawable",geometryType:"line",elementId:row.instance.owner});expect(sourceReceipt).toEqual(receipt);
@@ -13034,7 +13039,31 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
       .toEqual([expect.objectContaining({to:expect.objectContaining({kind:"transformation-recipe",id:"recipe:"+selected.id})})]);
     expect(edges.filter(edge=>edge.kind==="geometry"&&edge.to.kind==="module-occurrence"&&edge.to.id==="module-occurrence:"+row.instance.id))
       .toEqual([expect.objectContaining({requiredness:"required",moduleCompletion:"snapshot-reader"})]);
-    return {...row,id,stage,receipt};
+    const caret={line:textLine,character};
+    const query=(candidate=doc)=>(imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(candidate,caret);
+    const selectedTarget=query();
+    if(selectedTarget&&"source" in selectedTarget){
+      const otherOwner=row.instance===I?J.owner:I.owner;
+      const sourceMap=rt.geometryInputTargetSourcesByRuntimeElementId;
+      expect(query({...doc,moduleGeometryRuntime:{...rt,geometryInputTargetSourcesByRuntimeElementId:new Map(sourceMap).set(id,new Map(sourceMap.get(id)).set("source",
+        {...sourceReceipt,kind:"drawable",geometryType:"line",elementId:otherOwner}))}})).toBeNull();
+      const finalKey="geometry-stage:"+transformationStageKey(row.instance.owner,undefined,["final"]);
+      const baseKey="geometry-stage:"+transformationStageKey(row.instance.owner,undefined,["base"]);
+      const noEnumeration=<K,V>(original:ReadonlyMap<K,V>)=>new Proxy(original,{get(m,property){
+        if(property==="get"||property==="has")return Reflect.get(m,property,m).bind(m);
+        if(property==="size")return m.size;throw Error("unexpected global map scan");
+      }});
+      expect(query({...doc,runtimeTransformationRecipes:new Proxy(doc.runtimeTransformationRecipes??[],{get(){throw Error("unexpected global recipe census");}}),
+        typedDependencyGraph:{...typed,directByEndpointId:noEnumeration(typed.directByEndpointId)}})).toEqual(selectedTarget);
+
+      for(const graphKey of [finalKey,baseKey]){
+        const cell=typed.directByEndpointId.get(graphKey)!;
+        for(const replacement of [[],[cell[0]!,cell[0]!],[{...cell[0]!,requiredness:"conditional" as const}]]){
+          expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(graphKey,replacement)}})).toBeNull();
+        }
+      }
+    }
+    return {...row,id,stage,receipt,selectedTarget:selectedTarget&&"source" in selectedTarget?selectedTarget:null};
   });
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex}),wire=buildRustEvaluationInput(doc.document.elements,opts);
   expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
@@ -13058,6 +13087,26 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
           geometry(x+(callerMove&&row.instance===I?10:0),y+(callerMove&&row.instance===I?20:0)));
         expect(observed(runtimeGeometryStagePublication(r,row.id,["base"]),row.id)).toEqual(geometry(row.dx,row.dy));
         expect(observed(runtimeGeometryStagePublication(r,row.id,["final"]),row.id)).toEqual(geometry(row.dx+row.destinationDx,row.dy+row.destinationDy));
+        if(row.selectedTarget){
+          expect(materializedLinearOperandEvaluationResultRows(r,row.selectedTarget)?.map(item=>item.value)).toEqual([10,[row.dx,row.dy],[row.dx+10,row.dy],0,180]);
+          const absent=new Map(r.instanceBaseGeometry);absent.delete(row.instance.id);
+          expect(materializedLinearOperandEvaluationResultRows({...r,instanceBaseGeometry:absent},row.selectedTarget)).toBeNull();
+          const sourceAbsent=new Map(r.computedGeometry);sourceAbsent.delete(row.instance.owner);
+          expect(materializedLinearOperandEvaluationResultRows({...r,computedGeometry:sourceAbsent},row.selectedTarget)).toBeNull();
+          const read=(candidate:typeof r)=>materializedLinearOperandEvaluationResultRows(candidate,row.selectedTarget!);
+          for(const missing of [row.id,row.instance.owner,row.instance.id]){
+            const evaluated=new Set(r.evaluatedElementIds);evaluated.delete(missing);expect(read({...r,evaluatedElementIds:evaluated})).toBeNull();
+            const enabled=new Set(r.effectiveEnabledElementIds);enabled.delete(missing);expect(read({...r,effectiveEnabledElementIds:enabled})).toBeNull();
+            const inactive=new Set(r.conditionInactiveElementIds).add(missing);expect(read({...r,conditionInactiveElementIds:inactive})).toBeNull();
+          }
+          const same=runtimeGeometryStagePublication(r,row.instance.owner,["final"])!;
+          const wrongId=new Map(r.computedGeometry).set(row.instance.owner,{...same,elementId:row.instance===I?J.owner:I.owner});
+          expect(read({...r,computedGeometry:wrongId})).toBeNull();
+          const missingBase=new Map(r.preMutationGeometry);missingBase.delete(row.instance.owner);expect(read({...r,preMutationGeometry:missingBase})).toBeNull();
+          const wrongBase=new Map(r.preMutationGeometry);wrongBase.delete(row.id);expect(read({...r,preMutationGeometry:wrongBase})).toBeNull();
+          expect(read({...r,errors:[...r.errors,{elementId:row.instance.id,message:"failed instance"} as typeof r.errors[number]]})).toBeNull();
+
+        }
       }
     }
     const limited={...opts,evaluationLimitIndex:0};
@@ -13185,8 +13234,10 @@ it.each([false,true].flatMap(imported=>[false,true].map(named=>({imported,named}
     expect(typed.directByEndpointId.get("geometry-stage:"+transformationStageKey(owner,undefined,["final"]))).toEqual([
       expect.objectContaining({kind:"geometry",requiredness:"required",to:expect.objectContaining({kind:"geometry-stage",ownerId:owner,stagePath:["base"]})})]);
     const row=source.split("\n").findIndex(line=>line.startsWith("line "+consumerName+"=")),char=source.split("\n")[row]!.indexOf(".Rail")+1;
-    for(const offset of [0,1,4])expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,{line:row,character:char+offset})).toBeNull();
-    return {instanceId,owner,consumer,n:Number(n),dx:Number(dx),dy:Number(dy)};
+    const query=imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult;
+    for(const offset of [0,1,4])expect(query(doc,{line:row,character:char+offset})).toMatchObject({elementId:consumer,source:{kind:"moduleDrawable",elementId:owner,instanceId,stagePath:["final"]}});
+    const selected=query(doc,{line:row,character:char});if(!selected||!("source" in selected))throw Error("missing selected line");
+    return {instanceId,owner,consumer,n:Number(n),dx:Number(dx),dy:Number(dy),selected};
   });
   expect(rows[0]!.owner).not.toBe(rows[1]!.owner);
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex}),wire=buildRustEvaluationInput(doc.document.elements,opts);
@@ -13204,6 +13255,12 @@ it.each([false,true].flatMap(imported=>[false,true].map(named=>({imported,named}
           expect(line.length).toBeCloseTo(Math.hypot(row.n,4));const angle=Math.atan2(4,row.n)*180/Math.PI;
           expect(line.startAngleDeg).toBeCloseTo(angle);expect(line.endAngleDeg).toBeCloseTo(angle+180);
         }
+        const displayed=materializedLinearOperandEvaluationResultRows(r,row.selected);
+        expect(displayed?.map(v=>v.field)).toEqual(["length","start","end","startAngleDeg","endAngleDeg"]);
+        expect(displayed?.[0]?.value).toBeCloseTo(Math.hypot(row.n,4));
+        expect(displayed?.[1]?.value).toEqual([0,0]);expect(displayed?.[2]?.value).toEqual([row.n,4]);
+        expect(displayed?.[3]?.value).toBeCloseTo(Math.atan2(4,row.n)*180/Math.PI);
+        expect(displayed?.[4]?.value).toBeCloseTo(Math.atan2(4,row.n)*180/Math.PI+180);
       }
     }
   }finally{await rust.dispose();}
@@ -13233,4 +13290,29 @@ it.each([false,true].flatMap(imported=>["coupled","endpoint"].map(mode=>({import
   else expect(recipe.targets.find(t=>t.ownerId===owner)?.endpointKey).toBe("end");
   expect(graphReceipt).toContainEqual(expect.objectContaining({kind:"geometry",requiredness:"required",
     to:expect.objectContaining({kind:"transformation-recipe",id:"recipe:"+recipe.id,ownerId:recipe.targets[0]!.ownerId})}));
+  const row=source.split("\n").findIndex(line=>line.startsWith("line Read=")),character=source.split("\n")[row]!.indexOf(".Rail")+1;
+  expect((imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(doc,{line:row,character})).toBeNull();
+});
+
+it.each([false,true].flatMap(imported=>["polar","derived","immutable","offsetAnchor","renamed","namespace","calcOnly","forward"].map(mode=>({imported,mode}))))(
+  "#2203/#2215 S1-L actual excluded direct member ($imported $mode)",async({imported,mode})=>{
+  const body=mode==="polar"?["  line Rail=polar(start:(0,0),angle:0,length:10)"]:
+    mode==="derived"?["  line Base=segment(start:(0,0),end:(5,0))","  line Rail=segment(start:Base#start,end:(10,0))"]:
+    mode==="immutable"?["  const A:point=coordinate(x:0,y:0)","  line Rail=segment(start:A,end:(10,0))"]:
+    mode==="offsetAnchor"?["  point Base=coordinate(x:0,y:0)","  point A=offset(from:Base,dx:1,dy:2)","  line Rail=segment(start:A,end:(10,0))"]:
+    mode==="renamed"?["  line Orig=segment(start:(0,0),end:(10,0))"]:["  line Rail=segment(start:(0,0),end:(10,0))"];
+  const provider=["nui 1","export module M(){",...body,mode==="renamed"?"  export {Rail:Orig}":"  export {Rail}","}"];
+  const instance=mode==="calcOnly"?"const instance I=lib::M()":"instance I=lib::M()",read="line Read=from(source:I.Rail)";
+  const tail=mode==="namespace"?[instance,"namespace N {","  "+read,"}"]:mode==="forward"?[read,instance]:[instance,read];
+  const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
+    [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M","M"))]).join("\n");
+  const root={kind:"root-current" as const,sourceRevision:54,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")},dep=documentIdFromHost("file:///proof/provider.nui");
+  const graph=imported?await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2203-2215-excluded"),normalizedSource:provider.join("\n")}})}}):undefined;
+  const artifact=graph?.nodes.get(root.documentId)?.artifact,ctx=graph?createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph)):undefined;
+  if(graph){expect(graph.valid).toBe(true);expect(ctx!.valid).toBe(true);}
+  const doc=artifact?compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:ctx}):fixtureFromSource(source,true).compiled!.doc;
+  expect(doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);if(!isLastGoodDslDocument(doc))throw Error("missing actual legal excluded source");
+  const row=source.split("\n").findIndex(line=>line.includes(read)),char=source.split("\n")[row]!.indexOf(".Rail")+1;
+  expect((imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(doc,{line:row,character:char})).toBeNull();
 });

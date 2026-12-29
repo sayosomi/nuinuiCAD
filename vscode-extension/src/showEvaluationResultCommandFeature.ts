@@ -25,7 +25,7 @@ import {
   queryDslDirectConstructionEvaluationResult,
   queryDslOrdinaryConstructionOperandEvaluationResult,
   queryDslGraphOrdinaryPointOperandEvaluationResult,
-  queryDslGraphMaterializedModulePointOperandEvaluationResult,
+  queryDslGraphMaterializedModuleGeometryOperandEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
   queryDslGraphImmutablePointEvaluationResult,
@@ -582,7 +582,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       : queryDslDrawableEvaluationResult(semantic, caret);
     // Graph and standalone immutable name admissions retain separate authority.
     const immutable = graph ? (!selectedRoot?queryDslGraphImmutablePointEvaluationResult(semantic,caret):null) : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
-    const materialized = graph ? (!selectedRoot?queryDslGraphMaterializedModulePointOperandEvaluationResult(semantic,caret):null) : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
+    const materialized = graph ? (!selectedRoot?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult(semantic,caret):null) : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
     const ordinaryOperand = graph ? (!selectedRoot ? queryDslGraphOrdinaryPointOperandEvaluationResult(semantic,caret) : null) : queryDslOrdinaryConstructionOperandEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset ?? ordinaryOperand?.offset;
@@ -637,7 +637,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
     const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && (target.kind === "namedDrawable" || target.kind === "ordinaryOperand" || target.kind==="immutablePoint")) ||
-      (target.kind==="materializedOperand" && "modulePointId" in target.value)
+      (target.kind==="materializedOperand" && ("modulePointId" in target.value || ("source" in target.value&&target.value.source.kind==="moduleDrawable")))
       ? undefined
       : target.kind==="immutablePoint"
       ?calculationOnlyQueryEndpointFor(semantic,{kind:"geometry-value",occurrence:target.value.occurrence})
