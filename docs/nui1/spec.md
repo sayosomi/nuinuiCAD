@@ -2706,14 +2706,32 @@ independently of declaration order.
 - Each `sew` accepts nonempty section lists `a` and `b` with one piece per
   list. An explicit `reverse(section)` records traversal direction.
   `match` pairs name marks on the corresponding pieces, in a then b order.
-  A `dart` consumes two sections on the same piece. Every section belongs
-  exactly once to a seam, a dart, a single-layer insert root or `free [...]`.
+  A `dart` consumes two adjacent sections of equal length within tolerance
+  on one main-chamber piece or one single-layer insert. The closed dart
+  joins the two outer ends of its legs for seam traversal. Every section
+  belongs exactly once to a seam, a dart, a single-layer insert root or
+  `free [...]`.
 - An `insert` joins a single-layer root or a bag's root seam to a body
   seam. Its root can be written as `reverse(section)` or `reverse(seam)`.
   Its center mark belongs to the a side. An explicit `rangeMm`
   excludes both `center` and `width`. An `attach` relates two point marks.
+- A single-layer insert belongs to no chamber. Its `sew` pairs disjoint
+  section lists on that same piece, traversing its outline in opposite
+  directions. Such a seam cannot serve as an insert root or target or
+  establish a chamber connection. Two pieces cut from one panel retain
+  distinct identities.
+- A single-layer insert without darts or seams has one root. A piece shaped
+  by a dart or self-seam must retain at least one `free` section and use
+  `insetMm` of zero (the default). It can have multiple roots. Each root
+  is one straight section with its own `insert` into a main-chamber seam.
+  After closing darts and matching seam endpoints, the roots must form
+  one open, unbranched chain. Their oriented endpoints must correspond
+  one-to-one with the attachment stations, including shared endpoints
+  across different target seams. On a chain of multiple roots, shared
+  stations determine the traversal of each root. An explicit `reverse`
+  must agree with this traversal.
 - `chamber` requires `parts` and `pressurePa`. Each pressurized piece
-  belongs to one chamber. A flat insert is unpressurized. The front piece
+  belongs to one chamber. A single-layer insert is unpressurized. The front piece
   identifies the main chamber (`@afterSewing`), a root seam identifies an
   inserted bag (`@beforeInsert`) and an attached piece identifies an
   external bag (`@beforeAttach`). An explicit `fill` must agree. Inserted

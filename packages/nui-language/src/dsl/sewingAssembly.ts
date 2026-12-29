@@ -6,7 +6,7 @@ import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 type Side = "L" | "R";
 type Row = { source: SewingSource; index: number; side?: Side; name: string };
-type Piece = Row & { panel: SewingBinding; fabric: SewingBinding };
+type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true };
 type Member = { piece: Piece; name: string; side?: Side; reverse: boolean };
 type Seam = Row & { a: Member[]; b: Member[]; matches: [Member, Member][]; bend?: string };
 type Fill = "afterSewing" | "beforeInsert" | "beforeAttach";
@@ -192,7 +192,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     roles.set(piece, { owner: row, fill });
   };
   role(header, front, "afterSewing");
-  const flat = new Set<Piece>();
+  const flat = new Map<Piece, Row[]>();
   for (const row of rows) {
     switch (row.source.operation) {
       case "dart": {
@@ -217,10 +217,10 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         const root = isPiece ? section(row, "root") : seam(row, "root", target);
         if (root && into) {
           if ("piece" in root) {
-            if (flat.has(root.piece)) error(row, "root", "同じ布の根元は一度だけ挟み込めます。");
-            flat.add(root.piece);
-          }
-          else for (const path of [root.a, root.b]) if (path.length) role(row, path[0].piece, "beforeInsert");
+            const roots = flat.get(root.piece) ?? [];
+            roots.push(row);
+            flat.set(root.piece, roots);
+          } else for (const path of [root.a, root.b]) if (path.length) role(row, path[0].piece, "beforeInsert");
           if (into.a.length) mounts.add(into.a[0].piece);
           plan.inserts.push({ ...row, root, into, center, ...(reversed ? { reverseRoot: true } : {}) });
         }
@@ -287,11 +287,25 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     if (owners.get(piece)?.fill !== "afterSewing") error(piece, "panel", "取付先には主室の布が必要です。");
   }
   for (const item of plan.free) if (!flat.has(item.piece)) error(item.piece, "panel", "加圧する布に自由端は指定できません。");
+  // Classify after expanding all rows. A dart or centre seam can follow the inserts.
+  for (const { left } of plan.darts) if (flat.has(left.piece)) left.piece.shapedInsert = true;
   for (const item of seams.values()) {
     if (!item.a.length || !item.b.length) continue;
-    const owner = owners.get(item.a[0].piece);
-    if (!owner || owner !== owners.get(item.b[0].piece)) error(item, "b", "同じ室の布を縫い合わせてください。");
+    const a = item.a[0].piece, b = item.b[0].piece;
+    if (a === b && flat.has(a)) {
+      a.shapedInsert = true;
+      continue;
+    }
+    const owner = owners.get(a);
+    if (!owner || owner !== owners.get(b)) error(item, "b", "同じ室の布同士、または同じ単布の区間同士を縫い合わせてください。");
     if (owner?.fill === "beforeInsert") item.bend ??= "0";
+  }
+  const withFreeEdge = new Set(plan.free.map(item => item.piece));
+  for (const [piece, roots] of flat) {
+    if (piece.shapedInsert && !withFreeEdge.has(piece))
+      error(roots[0], "root", `${piece.name} はダーツまたは縫い目のある単布です。自由端を残してください。`);
+    if (!piece.shapedInsert && roots.length > 1)
+      error(roots[1], "root", "同じ布の根元を複数挟み込むにはダーツまたは単布内の縫い目が必要です。");
   }
   return plan;
 }

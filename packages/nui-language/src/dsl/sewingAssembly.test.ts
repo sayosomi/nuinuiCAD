@@ -146,6 +146,48 @@ describe("#3325 sewing source", () => {
     expect(canonical.currentCompiled.sewingAssemblies?.[0].pieces).toHaveLength(7);
   });
 
+  const single = bag.split("assembly 袋")[0] + `assembly Toy(fabric:生地, front:Face) {
+  piece Face(panel:BackPanel)
+  piece Head(panel:BackPanel)
+  sew TopJoin(a:[Face.A], b:[Head.A])
+  sew Rest(a:[Face.B,Face.I], b:[Head.B,Head.I])
+  chamber Body(parts:[Face,Head],pressurePa:120)
+  piece Hair(panel:FrontPanel)
+  insert Pin(root:Hair.L.A,into:TopJoin,rangeMm:[0,8])
+  sew Centre(a:[Hair.L.B],b:[Hair.R.B])
+  free [Hair.R.A]
+}`;
+
+  it("keeps the two halves of a shaped insert in one piece outside the chamber", () => {
+    const compiled = compileDslDocument(single);
+    expect(compiled.diagnostics).toEqual([]);
+    const plan = compiled.sewingAssemblies![0];
+    const hair = plan.pieces.find(p => p.name === "Hair")!;
+    expect(hair.shapedInsert).toBe(true);
+    expect(plan.chambers[0].parts).not.toContain(hair);
+    expect(plan.seams.at(-1)!.a[0].piece).toBe(hair);
+    expect(plan.seams.at(-1)!.b[0].piece).toBe(hair);
+  });
+
+  it.each([
+    ["free [Hair.R.A]", "free [Hair.L.A,Hair.R.A]", /二重/],
+    ["free [Hair.R.A]", "insert Other(root:Hair.R.A,into:Rest,rangeMm:[0,8])", /自由端/],
+    ["free [Hair.R.A]", "free [Hair.R.A]\n  insert Bad(root:Centre,into:Rest,rangeMm:[0,8])", /取付方法/],
+    ["into:TopJoin", "into:Centre", /主室の布/],
+    ["Face,Head]", "Face,Head,Hair]", /室に含まれ/],
+    ["sew Centre(a:[Hair.L.B],b:[Hair.R.B])",
+      "sew Mixed(a:[Hair.L.B],b:[Face.A])\n  free [Hair.R.B]", /同じ単布/],
+    ["sew Centre(a:[Hair.L.B],b:[Hair.R.B])",
+      "insert Second(root:Hair.R.B,into:Rest,rangeMm:[0,8])\n  free [Hair.L.B]", /複数挟み込む/],
+    ["sew Centre(a:[Hair.L.B],b:[Hair.R.B])",
+      "piece Twin(panel:FrontPanel)\n  insert Two(root:Twin.L.A,into:Rest,rangeMm:[0,8])\n" +
+      "  sew Across(a:[Hair.L.B],b:[Twin.R.B])\n  free [Twin.L.B,Twin.R.A,Hair.R.B]", /同じ単布/],
+  ] as const)("rejects invalid single-layer assignment %s → %s", (from, to, message) => {
+    const compiled = compileDslDocument(single.replace(from, to));
+    expect(compiled.diagnostics.some(d => message.test(d.message))).toBe(true);
+    expect(compiled.sewingAssemblies ?? []).toHaveLength(0);
+  });
+
   it.each([
     ["sew Boundary", "sew BaseSeam", "source-namespace-collision"],
     ["middle: Notch", "module: Notch", "reserved-module-identifier"],

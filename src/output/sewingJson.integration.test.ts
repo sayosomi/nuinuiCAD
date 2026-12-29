@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, inject, it } from "vitest";
 import { queryDslFormatting } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -424,16 +425,115 @@ it("rejects mismatched stations on bag layers even if the root seam allows easin
   await expect(plan(source)).rejects.toThrow(/Root.*先詰め/);
 });
 
-it("rejects a dart in a single unfilled insert", async () => {
-  const source = pouch.replace("assembly Test", cut("Tab", 10) + "\nassembly Test").replace(
-    "  chamber Body",
-    `  piece Flap(panel:TabCut)
-  dart Wrong(left:Flap.L,right:Flap.R)
+const flap = pouch.replace("assembly Test", cut("Tab", 10) + "\nassembly Test").replace(
+  "  chamber Body",
+  `  piece Flap(panel:TabCut)
+  dart Fold(left:Flap.L,right:Flap.R)
   insert Pin(root:Flap.D,into:Bottom,rangeMm:[2,38])
   free [Flap.A,Flap.B,Flap.C,Flap.E]
   chamber Body`
+);
+
+it("closes a dart or a self-seam on an unpressurized cut with one root", async () => {
+  const dart = await plan(flap);
+  expect(dart.darts.Fold).toMatchObject({ piece: "Flap", legs: ["L", "R"] });
+  expect(dart.inserts.Pin).toMatchObject({ root: { piece: "Flap", section: "D" }, insetMm: 0 });
+  const sewn = await plan(flap.replace("dart Fold(left:Flap.L,right:Flap.R)", "sew Fold(a:[Flap.L],b:[reverse(Flap.R)])"));
+  expect(sewn.seams.Fold).toMatchObject({
+    a: { piece: "Flap", sections: [{ id: "L", reverse: false }] },
+    b: { piece: "Flap", sections: [{ id: "R", reverse: true }] }
+  });
+});
+
+it("checks both ends of each root after closing a dart on a single host seam", async () => {
+  const joined = flap.replace("Flap.D,into:Bottom,rangeMm:[2,38]", "Flap.A,into:Bottom,rangeMm:[0,10]")
+    .replace("free [Flap.A,Flap.B,", "insert Next(root:Flap.B,into:Bottom,rangeMm:[10,30])\n  free [Flap.D,");
+  expect((await plan(joined)).inserts.Next).toMatchObject({ rangeMm: [10, 30] });
+  const backwards = await plan(joined.replace("[0,10]", "[30,40]"));
+  expect(backwards.inserts.Pin.root.reverse).toBe(true);
+  expect(backwards.inserts.Next.root.reverse).toBe(true);
+  // Covering both the diameter and the semicircle would close the host run.
+  const closed = joined.replace("[0,10]", "[0,40]").replace("Bottom,rangeMm:[10,30]", "RimSeam,rangeMm:[0,62.83185307179586]");
+  await expect(plan(closed)).rejects.toThrow(/Next.*閉じる/);
+  await expect(plan(joined.replace("[10,30]", "[11,31]"))).rejects.toThrow(/Next.*つなぎ目/);
+  await expect(plan(joined.replace("[10,30]", "[9,29]"))).rejects.toThrow(/Next.*重なり/);
+  await expect(plan(joined.replace("[10,30]", "[10,41]"))).rejects.toThrow(/Next.*範囲外/);
+});
+
+it("rejects malformed folds, a closed root and positive inset only on shaped inserts", async () => {
+  await expect(plan(flap.replaceAll("(13,-4)", "(14,-4)"))).rejects.toThrow(/Fold.*等長/);
+  await expect(plan(flap.replace("Flap.L,right:Flap.R", "Flap.C,right:Flap.E")
+    .replace("Flap.B,Flap.C,Flap.E", "Flap.B,Flap.L,Flap.R"))).rejects.toThrow(/Fold.*隣り合う/);
+  await expect(plan(flap.replace("dart Fold(left:Flap.L,right:Flap.R)",
+    "sew Fold(a:[reverse(Flap.L)],b:[reverse(Flap.R)])"))).rejects.toThrow(/Fold.*縫い方向/);
+  await expect(plan(flap.replace("Flap.C,Flap.E]", "Flap.L,Flap.R]")
+    .replace("dart Fold(left:Flap.L,right:Flap.R)", "sew Tube(a:[Flap.C],b:[Flap.E])"))).rejects.toThrow(/Pin.*開いた線/);
+  await expect(plan(flap.replace("insert Pin(", "insert Pin(insetMm:1,"))).rejects.toThrow(/Pin.*insetMm/);
+});
+
+const hair = readFileSync("examples/sewing-back-hair.nui", "utf8");
+
+it("sews one symmetric cut from temple to crown to temple without pressurizing its free tips", async () => {
+  const result = await plan(hair, true);
+  const json = JSON.parse(JSON.stringify(result)) as typeof result;
+  expect(Object.keys(json.pieces).sort()).toEqual(["Back", "Face", "Hair"]);
+  expect(Object.keys(json.chambers)).toEqual(["Body"]);
+  expect(json.chambers.Body.pieces).toEqual(["Face", "Back"]);
+  expect(Object.keys(json.darts).sort()).toEqual(["Fold.L", "Fold.R"]);
+  expect(json.darts["Fold.L"]).toMatchObject({ piece: "Hair", legs: ["inner.L", "outer.L"] });
+  expect(json.darts["Fold.R"]).toMatchObject({ piece: "Hair", legs: ["outer.R", "inner.R"] });
+  expect(Object.keys(json.seams).sort()).toEqual(["CenterHair", "Jaw", "Left", "Right"]);
+  expect(json.seams.CenterHair).toMatchObject({
+    a: { piece: "Hair", sections: [{ id: "back.R", reverse: true }] },
+    b: { piece: "Hair", sections: [{ id: "back.L", reverse: false }] }
+  });
+  // Two quarter circles of radius 30. The end of Right and start of Left
+  // meet at the crown, as do the two outer ends of the centre seam.
+  const length = 15 * Math.PI;
+  expect(Object.keys(json.inserts).sort()).toEqual(["LeftRoot", "RightRoot"]);
+  for (const [side, host] of [["L", "Left"], ["R", "Right"]]) {
+    const section = (name: string) => json.pieces.Hair.outline.find(s => s.id === name + "." + side)!;
+    expect(section("base").lengthMm).toBeCloseTo(length, 8);
+    expect(section("back").lengthMm).toBeCloseTo(0.44 * length, 8);
+    for (const leg of ["inner", "outer"])
+      expect(section(leg).lengthMm).toBeCloseTo(Math.hypot(0.11, 0.58) * length, 8);
+    expect(json.inserts[host + "Root"]).toMatchObject({
+      root: { piece: "Hair", section: "base." + side, reverse: false }, into: host,
+      rangeMm: [0, expect.closeTo(length, 8)], insetMm: 0
+    });
+    expect(json.seams[host].a).toEqual({ piece: "Face", sections: [{ id: host.toLowerCase(), reverse: false }] });
+  }
+  const tips = ["L", "R"].flatMap(side =>
+    Array.from({ length: 9 }, (_, i) => ({ piece: "Hair", section: `t${i + 1}.${side}` }))
   );
-  await expect(plan(source)).rejects.toThrow(/Wrong.*ダーツ/);
+  expect(json.free).toHaveLength(18);
+  expect(json.free).toEqual(expect.arrayContaining(tips));
+});
+
+it("keeps the same stitches for explicit halves and reordered roots before the folds", async () => {
+  const [prefix, block] = hair.split("  bothSides {");
+  const [body, rest] = block.split("\n  }");
+  const halves = ["R", "L"].map(side =>
+    body.replaceAll("Hair.", "Hair." + side + ".").replace("Fold(", "Fold" + side + "(")
+  );
+  const roots = rest.split("\n").filter(line => line.includes("insert ")).reverse();
+  const explicit = [prefix, ...roots, ...halves, rest.replace(/^ +insert .*/gm, "")].join("\n");
+  const result = await plan(explicit);
+  const original = await plan(hair);
+  expect(result.darts).toEqual({ FoldL: original.darts["Fold.L"], FoldR: original.darts["Fold.R"] });
+  expect(result.inserts).toEqual(original.inserts);
+  expect(result.seams).toEqual(original.seams);
+  expect(result.free).toEqual(expect.arrayContaining(original.free));
+  // The second a-side can be on the other cut. Its crown is the same
+  // physical vertex only after the host seams have been sewn.
+  const swapped = await plan(hair.replace("a: [Face.left], b: [Back.left]", "a: [Back.left], b: [Face.left]"));
+  expect(swapped.inserts).toEqual(original.inserts);
+});
+
+it("rejects disconnected hair, reversed crown alignment and inconsistent host stations", async () => {
+  await expect(plan(hair.replace(/sew CenterHair.*/, "free [Hair.R.back, Hair.L.back]"))).rejects.toThrow(/根元.*開いた線/);
+  await expect(plan(hair.replace("root: Hair.L.base", "root: reverse(Hair.L.base)"))).rejects.toThrow(/LeftRoot.*reverse/);
+  await expect(plan(hair.replace("into: Left, rangeMm: [0", "into: Left, rangeMm: [1"))).rejects.toThrow(/LeftRoot.*つなぎ目/);
 });
 
 const accessory = pouch

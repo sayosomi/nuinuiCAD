@@ -1,4 +1,5 @@
 import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
+import { resolveInsertRoots, type InsertRoot } from "./sewingInsertRoots";
 import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
 
 type Seam = Assembly["seams"][number];
@@ -85,8 +86,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const legs = new Set<Path>();
   const darts = Object.fromEntries(
     plan.darts.map(({ name, left, right, source }) => {
-      if (owners.get(left.piece)?.fill !== "afterSewing")
-        throw Error(where(source) + " のダーツは主室の布に指定してください。");
+      if (!left.piece.shapedInsert && owners.get(left.piece)?.fill !== "afterSewing")
+        throw Error(where(source) + " のダーツは主室の布または挟み込む単布に指定してください。");
       const { paths } = panel(left.piece);
       const a = path(left),
         b = path(right);
@@ -146,6 +147,9 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const resolved = new Map<Seam, { a: Chain; b: Chain; matchMm: XY[] }>();
   const directions = new Map<Piece, number>();
   for (const ch of plan.chambers) directions.set(ch.parts.includes(plan.front) ? plan.front : ch.parts[0], 1);
+  // An unpressurized cut has its own orientation. The two sides of a
+  // self-seam must traverse its rim oppositely, without seeding a chamber.
+  for (const piece of plan.pieces) if (piece.shapedInsert) directions.set(piece, 1);
   const remaining = new Set(plan.seams);
   while (remaining.size) {
     const before = remaining.size;
@@ -251,6 +255,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       throw Error(where(chamber.source) + " の先詰めする袋の外周の bend を統一してください。");
   }
   const intervals = new Map<Seam, XY[]>();
+  const shapedRoots = new Map<Piece, InsertRoot[]>();
   const inserts = Object.fromEntries(
     plan.inserts.map(({ source, name, root, into, center, reverseRoot }) => {
       const { a: host, matchMm } = resolved.get(into)!;
@@ -294,6 +299,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       if (!(0 <= lo && lo < hi && hi <= host.length) || used.some(([x, y]) => lo < y && hi > x))
         throw invalid("取付区間が縫い目の範囲外、または別の取付区間と重なります。");
       const insetMm = field(source, "insetMm", 0);
+      if (base.piece.shapedInsert && insetMm !== 0)
+        throw invalid("ダーツまたは縫い目のある単布の insetMm は 0 にしてください。");
       const ease = choice(source, "ease", ["none", "stretchShorter"], "stretchShorter");
       const length = insetRootLength(panel(base.piece), base.paths[0], insetMm);
       if (length <= eps) throw invalid("根元が消えるか分割されます。insetMm と pitchMm を確認してください。");
@@ -306,7 +313,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         p = at(base, 0),
         q = at(base, base.length);
       const dot = (w[0] - u[0]) * (q[0] - p[0]) + (w[1] - u[1]) * (q[1] - p[1]);
-      if (Math.abs(dot) < 1e-10 && !("piece" in root && root.reverse) && !reverseRoot)
+      const perpendicular = Math.abs(dot) < 1e-10;
+      if (perpendicular && !base.piece.shapedInsert && !reverseRoot)
         throw invalid("根元の向きが取付区間と直交しています。");
       const rootRef =
         "piece" in root
@@ -316,6 +324,14 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
               reverse: root.reverse ? base.reverse : base.reverse !== dot < 0
             }
           : { seam: id(root.name), reverse: !!reverseRoot || dot < 0 };
+      if (base.piece.shapedInsert) {
+        const group = shapedRoots.get(base.piece) ?? [];
+        group.push({
+          path: base.paths[0], host: into, range: rangeMm, output: rootRef,
+          explicit: !!reverseRoot, perpendicular, location: where(source, "root")
+        });
+        shapedRoots.set(base.piece, group);
+      }
       return [
         id(name),
         {
@@ -328,6 +344,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       ] as const;
     })
   );
+  resolveInsertRoots(shapedRoots, rings, resolved);
   const free = plan.free.map((m) => ({ piece: id(m.piece.name), section: memberId(m) }));
   const site = (m: Member) => ({ piece: id(m.piece.name), xyMm: mark(m).point });
   const attachments = Object.fromEntries(
