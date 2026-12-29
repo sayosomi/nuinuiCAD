@@ -1583,7 +1583,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       const leaf=entry.fieldPath.at(-1)!;
       expect(projections.filter(value=>value.valueId===expectedIds[index])).toEqual([
         expect.objectContaining({kind:"recordField",sourceValueId:entry.sourceValueId,
-          field:{...leaf,type:{kind:"optional",valueType:{kind:"number"}},
+          field:{...leaf,type:entry.fieldPath.length===1?{kind:"number"}:{kind:"optional",valueType:{kind:"number"}},
             ...(entry.fieldPath.length>1?{fieldPath:entry.fieldPath}:{})}})
       ]);
     }
@@ -1594,7 +1594,17 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       const node=value as Record<string,unknown>;
       if(node.kind==="optionalMember" && node.target && typeof node.target==="object"){
         const target=node.target as Record<string,unknown>;
-        if(target.kind==="recordField"&&typeof target.collectionValueId==="string")targetIds.add(target.collectionValueId);
+        if(target.kind==="recordField"&&typeof target.collectionValueId==="string"){
+          // A direct optional Record lifts the scalar read, not its leaf
+          // schema; an optional intermediate already lifts the nested field.
+          expect(node.type).toEqual({kind:"optional",valueType:{kind:"number"}});
+          const index=expectedIds.indexOf(target.collectionValueId);
+          expect(index).toBeGreaterThanOrEqual(0);
+          const path=expected[index]!.fieldPath;
+          expect(target.field).toEqual({...path.at(-1)!,type:path.length===1?{kind:"number"}:{kind:"optional",valueType:{kind:"number"}},
+            ...(path.length>1?{fieldPath:path}:{})});
+          targetIds.add(target.collectionValueId);
+        }
       }
       for(const child of Object.values(node))visit(child);
     };
@@ -1663,8 +1673,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     }
   });
 
-  it.each((["module","carry"] as const).flatMap(mode=>(["namespace","example"] as const).map(scope=>({mode,scope}))))
-  ("#3426 $scope $mode uses the actual distinct source owner without a witness read",async({mode,scope})=>{
+  it.each((["module","carry"] as const).flatMap(mode=>(["namespace","example"] as const).map(scope=>({mode,scope}))))("#3426 $scope $mode uses the actual distinct source owner without a witness read",async({mode,scope})=>{
     const local=(v:number)=>["const O:Box=Box(next:Leaf(v:"+v+"))",...guardConsumer(mode,"O.next?.v??99")];
     const lines=scope==="namespace"?["namespace Left {",...local(7),"}","namespace Right {",...local(17),"}"]:
       ["example {",...local(7),"}"];
