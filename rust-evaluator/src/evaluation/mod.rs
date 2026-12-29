@@ -3950,21 +3950,39 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         &geometry_collection_nodes,
         binding_versions.as_ref(),
     );
-    let generated_occurrence_input_inspection = input
+    let (paired_input, paired_terminal) = input
         .inspection_selector
         .as_ref()
-        .filter(|_| input.evaluation_limit_index.is_none())
+        .filter(|_| {
+            input.evaluation_limit_index.is_none() && input.module_materialization.is_none()
+        })
         .and_then(|packet| {
-            generated_occurrence_input_inspection::GeneratedOccurrenceInputInspection::parse(
+            generated_occurrence_input_inspection::parse_local_range_generated_pair(
                 packet,
-                &geometry_input_targets,
                 &input.elements,
-                binding_versions.as_ref(),
-                numeric_bindings.as_deref(),
-                input.module_materialization.as_ref(),
-                input.geometry_value_program.as_ref(),
+                binding_versions.as_ref()?,
+                &geometry_input_targets,
             )
-        });
+        })
+        .unzip();
+    let paired_generated_input = paired_input.is_some();
+    let generated_occurrence_input_inspection = paired_input.or_else(|| {
+        input
+            .inspection_selector
+            .as_ref()
+            .filter(|_| input.evaluation_limit_index.is_none())
+            .and_then(|packet| {
+                generated_occurrence_input_inspection::GeneratedOccurrenceInputInspection::parse(
+                    packet,
+                    &geometry_input_targets,
+                    &input.elements,
+                    binding_versions.as_ref(),
+                    numeric_bindings.as_deref(),
+                    input.module_materialization.as_ref(),
+                    input.geometry_value_program.as_ref(),
+                )
+            })
+    });
     let drawable_inspection_selector = input
         .inspection_selector
         .as_ref()
@@ -4179,7 +4197,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 ))
             .then_some(inspection)
         });
-    let local_loop_inspection = generated_terminal.or(local_loop_inspection);
+    let local_loop_inspection = generated_terminal
+        .or(local_loop_inspection)
+        .or(paired_terminal);
 
     let mut module_loop_inspection_batch = input
         .inspection_selector
@@ -8550,6 +8570,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     let generated_occurrence_input_inspection_result = state
         .generated_occurrence_input_inspection
         .as_ref()
+        .filter(|request| !paired_generated_input || request.complete_root_producer(&state))
         .map(|request| {
             let resolver = scalar_mutation_resolver
                 .as_ref()
@@ -8618,6 +8639,24 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .and_then(local_loop_inspection::LocalLoopInspection::result);
     if let Some(result) = &mut local_loop_inspection_result {
         publish_loop(result);
+    }
+    let mut generated_occurrence_input_inspection_result =
+        generated_occurrence_input_inspection_result;
+    if paired_generated_input {
+        let bounded = local_loop_inspection_result
+            .as_ref()
+            .and_then(|terminal| {
+                let used = local_loop_inspection::bounded_json_bytes(terminal, 1_048_576)?;
+                local_loop_inspection::bounded_json_bytes(
+                    generated_occurrence_input_inspection_result.as_ref()?,
+                    1_048_576usize.checked_sub(used)?,
+                )
+            })
+            .is_some();
+        if !bounded {
+            local_loop_inspection_result = None;
+            generated_occurrence_input_inspection_result = None;
+        }
     }
     let mut module_loop_inspection_batch_result = module_loop_inspection_batch
         .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result);

@@ -53,7 +53,8 @@ export type EvaluateDocumentInput = {
   inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector } |
     {mode: "moduleLoopBatch"; selector: ModuleLoopInspectionBatchSelector} |
     {mode: "generatedLegacyRange"; selector: GeneratedLegacyRangeSelector} |
-    {mode: "generatedOccurrenceInputs"; selector: GeneratedOccurrenceInputSelector};
+    {mode: "generatedOccurrenceInputs"; selector: GeneratedOccurrenceInputSelector} |
+    {mode: "localRangeGeneratedInput"; selector: import("./generatedOccurrenceInputInspection").LocalRangeGeneratedInputSelector};
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {
