@@ -27,7 +27,7 @@ import { indexedRecordFieldPaths, moduleParameterScalarBindingIdFor, moduleParam
 import type { CadElement, GeometryInputTarget, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
-  sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement, sourceDeclaredValueTypeForDeclaration } from "./sourceLexicalNamespaceIndex";
+  sourceNamespaceScopeIdForDeclaration, staticSourceOwnerForScope, staticSourceOwnerForStatement, sourceDeclaredValueTypeForDeclaration, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
 import { inlineRecordCollectionMemberId, readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic, type RecordValueSemantic } from "./recordSemanticAnalysis";
@@ -2246,15 +2246,16 @@ const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourc
 /** Exact authored drawable identity. Root-only semantic materialization does not
  * create a Module occurrence for a real static Source declaration. Consumers
  * must additionally prove their selected semantic slot and runtime publication. */
-export const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number,
-  category: string, sourceRevision: number, construction = "from", spendWork?: (units: number) => boolean) => {
+const proveOrdinaryDrawableOwnerInContext = (compiled: CompiledDslDocument, index: number,
+  category: string, sourceRevision: number, construction: string, spendWork?: (units: number) => boolean,
+  graphAuthority?: NonNullable<ReturnType<typeof graphRootSourceAuthority>>) => {
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const scope = namespace?.scopeIndex.scopeOfStatement.get(index);
   const statement = compiled.statements[index];
   const id = mapping?.elementIdByStatementIndex.get(index);
   const element = compiled.sourceElementsByStatementIndex.get(index);
-  if (compiled.moduleRuntimeContext || !mapping || mapping.sourceRevision !== sourceRevision ||
+  if ((graphAuthority ? compiled.moduleRuntimeContext !== graphAuthority.runtime : !!compiled.moduleRuntimeContext) || !mapping || mapping.sourceRevision !== sourceRevision ||
       !id || !element || statement?.kind !== "element") return null;
   const materialization = compiled.moduleMaterialization;
   if (materialization && (materialization.elementIdBySourceStatementIndex.get(index) !== id ||
@@ -2276,8 +2277,24 @@ export const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index:
       element.name !== statement.name || mapping.statementIndexByStatementId?.get(statementId) !== index ||
       mapping.statements[index] !== info || mapping.statementRangeById.get(statementId) !== info) return null;
   if (provenOrdinaryScope(compiled, index, sourceRevision, spendWork) !== scope) return null;
+  if (graphAuthority) {
+    if (!spendWork || !proveGraphDrawableIdentity(compiled,graphAuthority,index,id,statement,scope,declaration,false)) return null;
+    const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    const physical=statement.namePhysicalSpan;
+    if (!logical || !statement.name || !physical || !spendWork(logical.segments.length+statement.name.length+Math.max(0,statement.nameSpan.end-statement.nameSpan.start)+1) ||
+        logical.range.sourceRevision!==sourceRevision || logical.logicalText.slice(statement.nameSpan.start,statement.nameSpan.end)!==statement.name) return null;
+    const span=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,statement.nameSpan);
+    if (span?.sourceRevision!==sourceRevision || span.segments.length!==1 || physical.sourceRevision!==sourceRevision ||
+        physical.segments.length!==1 || physical.segments[0]!.from!==span.segments[0]!.from || physical.segments[0]!.to!==span.segments[0]!.to ||
+        compiled.spans.sourceMap.source.slice(span.segments[0]!.from,span.segments[0]!.to)!==statement.name) return null;
+  }
   return { elementId: id, statementId, statement, scope };
 };
+
+/** Compatibility/local entry. Graph callers must pass separately proven graph authority to the internal owner proof. */
+export const proveOrdinaryDrawableOwner=(compiled:CompiledDslDocument,index:number,category:string,
+  sourceRevision:number,construction="from",spendWork?:InspectionWorkCharge)=>
+  proveOrdinaryDrawableOwnerInContext(compiled,index,category,sourceRevision,construction,spendWork);
 
 /** Exact active graph root authority shared by scalar and graph point queries. */
 const graphRootSourceAuthority = (compiled: CompiledDslDocument) => {
@@ -2293,6 +2310,35 @@ const graphRootSourceAuthority = (compiled: CompiledDslDocument) => {
       root.normalizedSource !== compiled.spans.sourceMap.source ||
       root.sourceRevision !== compiled.spans.sourceMap.sourceRevision || root.sourceRevision !== map.sourceRevision) return null;
   return { runtime, root, artifact, map };
+};
+
+/** Graph root identity for an already proved ordinary authored declaration.
+ * Both declaration-name and selected-operand callers share this artifact and
+ * materialization proof. The independent lexical/caret proof stays with the caller. */
+const proveGraphDrawableIdentity=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    index:number,id:string,statement:Extract<DslStatement,{kind:"element"}>,scope:string,declaration:SourceLexicalDeclaration,
+    requiresMaterialization:boolean)=>{
+  const {runtime,root,artifact,map:mapping}=authority;
+  const sourceId=mapping.statementIdByStatementIndex?.get(index);
+  const info=mapping.byElementId.get(id);
+  if (!sourceId || !info || !statement.nameSpan || artifact.statementIdByStatementIndex.get(index)!==sourceId ||
+      mapping.statementIndexByStatementId?.get(sourceId)!==index || mapping.statements[index]!==info ||
+      mapping.statementRangeById.get(sourceId)!==info || info.sourceRevision!==root.sourceRevision ||
+      declaration.statement!==statement || declaration.scopeId!==scope || declaration.name!==statement.name ||
+      declaration.nameSpan?.start!==statement.nameSpan.start || declaration.nameSpan.end!==statement.nameSpan.end) return null;
+  const semantic=runtime.analysisFor(root.documentId);
+  const materialization=compiled.moduleMaterialization;
+  if (!semantic) return null;
+  if (materialization) {
+    if (compiled.moduleSemanticAnalysis!==semantic || compiled.sourceSemanticAnalysis || materialization.rootDocumentId!==root.documentId ||
+        materialization.elementIdBySourceStatementIndex.get(index)!==id ||
+        materialization.originByRuntimeElementId.has(id) || materialization.runtimeIdentityByElementId.has(id)) return null;
+  } else if (requiresMaterialization || compiled.sourceSemanticAnalysis!==semantic || compiled.moduleSemanticAnalysis || compiled.moduleGeometryRuntime) {
+    // The import-only compiler route has no materialization. A missing
+    // materialization on the Module route is not evidence of root identity.
+    return null;
+  }
+  return semantic;
 };
 
 /** Bounded graph member ownership. The authored roster is checked for every
@@ -2429,27 +2475,7 @@ const queryDslNamedDrawable = (
         (materialized && (statement.category !== materialized.category || !member && statement.construction !== "from")) ||
         !compiled.document || statement.sourceRevision !== map.sourceRevision || element.name !== statement.name ||
         (!member && provenOrdinaryScope(compiled, index, map.sourceRevision) !== scope)) return null;
-    const { runtime, root, artifact } = graphAuthority;
-    const sourceId = mapping.statementIdByStatementIndex?.get(index);
-    const info = mapping.byElementId.get(id);
-    const declaration = authored[0]!;
-    if (!sourceId || !info || artifact.statementIdByStatementIndex.get(index) !== sourceId ||
-        mapping.statementIndexByStatementId?.get(sourceId) !== index || mapping.statements[index] !== info ||
-        mapping.statementRangeById.get(sourceId) !== info || info.sourceRevision !== root.sourceRevision ||
-        declaration.statement !== statement || declaration.scopeId !== scope || declaration.name !== statement.name ||
-        declaration.nameSpan?.start !== statement.nameSpan.start || declaration.nameSpan.end !== statement.nameSpan.end) return null;
-    const semantic = runtime.analysisFor(root.documentId);
-    const materialization = compiled.moduleMaterialization;
-    if (!semantic) return null;
-    if (materialization) {
-      if (compiled.moduleSemanticAnalysis !== semantic || compiled.sourceSemanticAnalysis || materialization.rootDocumentId !== root.documentId ||
-          materialization.elementIdBySourceStatementIndex.get(index) !== id ||
-          materialization.originByRuntimeElementId.has(id) || materialization.runtimeIdentityByElementId.has(id)) return null;
-    } else if (materialized || compiled.sourceSemanticAnalysis !== semantic || compiled.moduleSemanticAnalysis || compiled.moduleGeometryRuntime) {
-      // The import-only compiler route has no materialization. A missing
-      // materialization on the Module route is not evidence of root identity.
-      return null;
-    }
+    if (!proveGraphDrawableIdentity(compiled,graphAuthority,index,id,statement,scope,authored[0]!,!!materialized)) return null;
     return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
   }
   if (materialized) {
@@ -3206,10 +3232,12 @@ const provePureSegmentOperandOccurrence = (
 };
 
 /** Select a supported ordinary construction operand through its exact authored slot. */
-export const queryDslOrdinaryConstructionOperandEvaluationResult = (
-  compiled: CompiledDslDocument, caret: { line: number; character: number }
+const queryDslOrdinaryConstructionOperandInContext = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }, graphOnly:boolean
 ): DslSegmentPointOperandEvaluationResultTarget | DslOrdinaryLineOperandEvaluationResultTarget | null => {
-  if (compiled.moduleRuntimeContext || compiled.spans.sourceMap.source.length > 1_048_576) return null;
+  const graphAuthority=graphOnly?graphRootSourceAuthority(compiled):null;
+  if ((graphOnly?!graphAuthority:!!compiled.moduleRuntimeContext) || compiled.spans.sourceMap.source.length>1_048_576) return null;
+  if (graphAuthority && compiled.statements!==graphAuthority.artifact.parsed.statements) return null;
   let remaining = maxInspectionNodes;
   const spendWork = (units: number): boolean => (remaining -= units) >= 0;
   const located = locateCaret(compiled, caret, spendWork);
@@ -3270,19 +3298,22 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   const { scopeIndex, declarationsByScope } = namespace;
   const rootScope = scopeIndex.scopes.get(scopeIndex.rootScopeId);
   if (rootScope?.kind !== "root" || rootScope.id !== scopeIndex.rootScopeId || rootScope.parentId !== null) return null;
-  if (!spendWork(rootScope.childIds.length)) return null;
-  const importFreeScope = (id: string) => {
-    const declarations = declarationsByScope.get(id) ?? [];
-    return spendWork(1 + declarations.length) && !declarations.some(item => item.kind === "import");
-  };
-  if (!importFreeScope(rootScope.id)) return null;
-  for (const childId of rootScope.childIds) {
-    const child = scopeIndex.scopes.get(childId);
-    if (!child || child.id !== childId || child.parentId !== rootScope.id) return null;
-    if (child.kind === "example" && !importFreeScope(childId)) return null;
+  if (!graphOnly) {
+    if (!spendWork(rootScope.childIds.length)) return null;
+    const importFreeScope = (id: string) => {
+      const declarations = declarationsByScope.get(id) ?? [];
+      return spendWork(1 + declarations.length) && !declarations.some(item => item.kind === "import");
+    };
+    if (!importFreeScope(rootScope.id)) return null;
+    for (const childId of rootScope.childIds) {
+      const child = scopeIndex.scopes.get(childId);
+      if (!child || child.id !== childId || child.parentId !== rootScope.id) return null;
+      if (child.kind === "example" && !importFreeScope(childId)) return null;
+    }
   }
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
-  const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction, spendWork);
+  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || !path || path.absolute || path.segments.length!==1 || authoredDerived)) return null;
+  const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
   const onLine = form.construction === "onLine" && endpoint === "from";
@@ -3300,6 +3331,8 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+  if (graphOnly && (target?.kind!=="sourceGeometry" || target.identity?.documentId!==graphAuthority!.root.documentId ||
+      target.identity.localIdentity!==target.statementId || reference.role!=="pointReference")) return null;
   if (target?.kind === "geometryValue" && (lineOperand || authoredDerived)) {
     const base = { elementId: owner.elementId, statementIndex: index, sourceRevision: revision, token, offset };
     const destination = compiled.sourceElementsByStatementIndex.get(index);
@@ -3394,7 +3427,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   if (declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock ||
       lookup?.statement !== declaration || lookup.statementIndex !== target.statementIndex ||
       lookup.statementId !== target.statementId) return null;
-  const point = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "point", revision, declaration.construction, spendWork);
+  const point=proveOrdinaryDrawableOwnerInContext(compiled,target.statementIndex,"point",revision,declaration.construction,spendWork,graphAuthority??undefined);
   const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
   const destination = compiled.sourceElementsByStatementIndex.get(index);
   if (!point || point.statementId !== target.statementId || !source || !isPointElement(source) ||
@@ -3426,6 +3459,16 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     case "arc": return endpoint === "center" ? { ...base, endpoint, consumerForm: "arc" } : null;
     case "bezier": return endpoint === "start" || endpoint === "end" ? { ...base, endpoint, consumerForm: "bezier" } : null;
   }
+};
+
+/** Local compatibility admission retains its original import-free proof. */
+export const queryDslOrdinaryConstructionOperandEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>
+  queryDslOrdinaryConstructionOperandInContext(compiled,caret,false);
+
+/** Explicit graph opt-in: only ordinary bare segment point operands, final stage. */
+export const queryDslGraphOrdinaryPointOperandEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>{
+  const result=queryDslOrdinaryConstructionOperandInContext(compiled,caret,true);
+  return result&&!("publicationKind" in result)?result:null;
 };
 
 export const queryDslSegmentPointOperandEvaluationResult = (

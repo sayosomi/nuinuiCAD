@@ -6110,8 +6110,10 @@ it.each([
   { stage: "S1", ordered: false, materialized: true }, { stage: "S1", ordered: true, materialized: true },
   { stage: "S2", ordered: false, materialized: false }, { stage: "S2", ordered: true, materialized: false },
   { stage: "S3a", ordered: false, materialized: true }, { stage: "S3a", ordered: true, materialized: true },
-  { stage: "S3b", ordered: false, materialized: true }, { stage: "S3b", ordered: true, materialized: true }
-])("#2202 $stage registered graph drawable declaration (instance/carry=$ordered)", async ({ stage, ordered, materialized }) => {
+  { stage: "S3b", ordered: false, materialized: true }, { stage: "S3b", ordered: true, materialized: true },
+  { stage: "Operand", ordered: false, materialized: false }, { stage: "Operand", ordered: true, materialized: false }
+].map(entry=>({...entry,issue:entry.stage==="Operand"?"#2214":"#2202",route:entry.stage==="Operand"?"operand":"declaration"})))("$issue $stage registered graph drawable $route (instance/carry=$ordered)", async ({ stage, ordered, materialized }) => {
+  const operand = stage === "Operand";
   const member = stage === "S3b";
   const nonpoint = stage === "S2" || stage === "S3a" || member;
   const fromNonpoint = stage === "S3a";
@@ -6122,7 +6124,11 @@ it.each([
   const source = ['nui 1', 'import "./library.nui" as lib',
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
       "  next count = count + 1", "}"] : []),
-    ...(member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
+    ...(operand ? ["point Ratio = coordinate(x: 25,y:10)", "point Other = coordinate(x:-9,y:12)",
+      "line RootRead = segment(start: Ratio,end: Other)", "namespace Details {", "  point Ratio = coordinate(x: 7,y:8)",
+      "  line NestedRead = segment(start: Ratio,end: Other)", "}", "line Qualified = segment(start: Details::Ratio,end: Other)",
+      "point FailedSource = coordinate(x:3,y:1/0)", "line FailedRead = segment(start: FailedSource,end: Other)"] :
+      member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
       "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
       "  transformCopy Copies(startPoint: (0,0), endPoint: (20,30), parts: [Ratio: Seed])", "}",
       "point FailedSource = coordinate(x: 3, y: 1/0)", "line BadSource = segment(start: FailedSource, end: (5,5))",
@@ -6191,7 +6197,11 @@ it.each([
     const lineDescriptions = ["= Line length", "= Start point", "= End point", "= Start angle", "= End angle"] as const;
     const pointDescriptions = ["= Coordinates", "= x", "= y"] as const;
     const pathDescriptions = ["= Path length", "= Start point", "= End point", "= Closed", "= Start angle", "= End angle"] as const;
-    const cases = member ? [
+    const cases = operand ? [
+      {offset:source.indexOf("start: Ratio")+"start: ".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end: Other")+"end: ".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
+      {offset:source.lastIndexOf("start: Ratio")+"start: Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
+    ] : member ? [
       { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
         values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
       { offset: source.indexOf("Ratio: Seed"), labels: ["100 mm", "(20, 30)", "(120, 30)", "false", "0", "180"],
@@ -6249,17 +6259,25 @@ it.each([
     await stale.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     await writeFile(dependency, library);
-    expect((await show(member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
+    expect((await show(operand ? source.indexOf("Details::Ratio") : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
       nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
       materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
-    expect(requests).toHaveBeenCalledTimes(count + 3);
+    // #2214 admits bare ordinary segment source points. The S2 failed
+    // source operand now makes one canonical request and still cannot copy;
+    // the construction callee remains outside the new lane.
+    const failedOperandAdmitted=stage==="S2";
+    expect(requests).toHaveBeenCalledTimes(count + 3 + Number(failedOperandAdmitted));
+    if(failedOperandAdmitted){
+      expect((await show(source.indexOf("segment(start: FailedSource"))).items.map(row=>row.label)).toEqual(["Close"]);
+      expect(requests).toHaveBeenCalledTimes(count+4);
+    }
     if(member){
       expect((await show(source.indexOf("extract Split")+8)).items.map(row=>row.label)).toEqual(["Close"]);
       expect(requests).toHaveBeenCalledTimes(count+3);
     }
-    const failed = await show(member ? source.indexOf("Failed: BadSource") : nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
+    const failed = await show(operand ? source.indexOf("start: FailedSource")+"start: ".length : member ? source.indexOf("Failed: BadSource") : nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
     expect(failed.items.map(row => row.label)).toEqual(["Close"]);
-    expect(requests).toHaveBeenCalledTimes(count + 4);
+    expect(requests).toHaveBeenCalledTimes(count + 4 + Number(failedOperandAdmitted));
     failed.selectedItems = failed.items.slice(0, 1);
     await failed.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);

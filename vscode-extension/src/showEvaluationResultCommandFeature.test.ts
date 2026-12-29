@@ -272,6 +272,12 @@ const graphPointSetup = async () => {
   return h;
 };
 
+const graphPointOperandSetup = async () => {
+  const h=await graphSetup(graphPointSource);
+  h.fixture.editor.selection.active={line:4,character:"line Edge = segment(start: ".length};
+  return h;
+};
+
 const graphMaterializedPointSetup = async () => {
   const h = await graphSetup(['nui 1', 'import "./parts.nui" as lib', "const Seed: point = coordinate(x: 25, y: 10)",
     "point Ratio = from(source: Seed)", "point Other = coordinate(x: -9, y: 12)",
@@ -311,6 +317,8 @@ const graphLineRows = [{ label: "10 mm", description: "= Line length" }, { label
 describe.each([
   { feature: "#2167 scalar", setupGraph: () => graphSetup(), rows: [{ label: "12", description: "= 7 + 5" }] },
   { feature: "#2202 S0 point", setupGraph: graphPointSetup,
+    rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
+  { feature: "#2214 S1 direct ordinary point operand", setupGraph: graphPointOperandSetup,
     rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
   { feature: "#2202 S1 materialized point", setupGraph: graphMaterializedPointSetup,
     rows: [{ label: "(25, 10)", description: "= Coordinates" }, { label: "25", description: "= x" }, { label: "10", description: "= y" }] },
@@ -473,10 +481,34 @@ it("#2202 S0 uses the active caret and skips unrelated calculation-only demands"
   } finally { demand.mockRestore(); }
 });
 
+it("#2214 S1 graph operand uses active caret and no calculation-only lookup",async()=>{
+  const {run,fixture,request,pickers,authority}=await graphPointOperandSetup();
+  const compiled=authority()!.graphAuthority!.compiled;
+  expect(compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size).toBe(1);
+  const demand=vi.spyOn(await import("../../src/geometry/calculationOnlyQuery"),"calculationOnlyQueryEndpointFor");
+  try{
+    fixture.editor.selection.anchor={line:4,character:graphPointSource.split("\n")[4]!.indexOf("Other")};
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+    expect(demand).not.toHaveBeenCalled();
+    expect(pickers[0]!.items.map(row=>row.label)).toEqual(["(25, 10)","25","10"]);
+    [fixture.editor.selection.active,fixture.editor.selection.anchor]=[fixture.editor.selection.anchor,fixture.editor.selection.active];
+    await run();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(demand).not.toHaveBeenCalled();
+    expect(pickers[1]!.items.map(row=>row.label)).toEqual(["(-9, 12)","-9","12"]);
+    fixture.editor.selection.active={line:4,character:graphPointSource.split("\n")[4]!.indexOf("segment")};
+    await run();expect(request).toHaveBeenCalledTimes(2);
+    expect(pickers[2]!.items.map(row=>row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }finally{demand.mockRestore();}
+});
+
 it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph: graphMaterializedPointSetup },
   { stage: "S2", setupGraph: graphLineSetup }, { stage: "S3a", setupGraph: graphMaterializedLineSetup },
-  { stage: "S3b", setupGraph: graphMemberSetup }])(
-  "#2202 $stage accepts hidden valid drawables and refuses missing, foreign, disabled, inactive and wrong-kind publications", async ({ stage, setupGraph }) => {
+  { stage: "S3b", setupGraph: graphMemberSetup },{stage:"Operand",setupGraph:graphPointOperandSetup}].map(entry=>({...entry,issue:entry.stage==="Operand"?"#2214":"#2202"})))(
+  "$issue $stage accepts hidden valid drawables and refuses missing, foreign, disabled, inactive and wrong-kind publications", async ({ stage, setupGraph }) => {
   const { run, request, pickers, authority } = await setupGraph();
   const compiled = authority()!.graphAuthority!.compiled;
   const id = compiled.document!.elements.find(element => element.name === ((stage === "S2" || stage === "S3a" || stage === "S3b") ? "Edge" : "Ratio"))!.id;
@@ -501,6 +533,14 @@ it.each([{ stage: "S0", setupGraph: graphPointSetup }, { stage: "S1", setupGraph
     p => ({ ...p, errors: [...p.errors, { elementId: id, elementName: "Ratio", missingDependencyId: id, message: "failed" }] }),
     p => ({ ...p, computedGeometry: p.computedGeometry.map(row => row.elementId === id ? (row.kind === "point" ? { ...row, x: Infinity } : row.kind === "line" || row.kind === "offsetLine" ? { ...row, length: Infinity } : row) : row) })
   ];
+  if(stage==="Operand"){
+    faults.push(
+      p=>({...p,evaluatedElementIds:p.evaluatedElementIds.filter(value=>value!==edge)}),
+      p=>({...p,effectiveEnabledElementIds:p.effectiveEnabledElementIds.filter(value=>value!==edge)}),
+      p=>({...p,conditionInactiveElementIds:[...(p.conditionInactiveElementIds??[]),edge]}),
+      p=>({...p,errors:[...p.errors,{elementId:edge,elementName:"Edge",missingDependencyId:id,message:"failed"}]})
+    );
+  }
   for (const corrupt of faults) {
     const before = request.mock.calls.length;
     request.mockImplementationOnce(async input => corrupt(await evaluate(input)));
@@ -1965,8 +2005,15 @@ it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy",
   const graph = await graphSetup(['nui 1', 'import "./parts.nui" as lib', source.split("\n")[1]!, line].join("\n"));
   graph.fixture.editor.selection.active = { line: 3, character: line.indexOf("Operand") + 3 };
   await graph.run();
-  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
-  expect(graph.request).not.toHaveBeenCalled();
+  // #2214's newly settled bare graph segment operand route accepts the same
+  // selected point. Keep the explicit unsupported construction control.
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["(4, 6)","4","6"]);
+  expect(graph.request).toHaveBeenCalledOnce();
+  expect(graph.request.mock.calls[0]![0].inspectionSelector).toBeUndefined();
+  graph.fixture.editor.selection.active={line:3,character:line.indexOf("segment")};
+  await graph.run();
+  expect(graph.pickers.at(-1)?.items.map(row=>row.label)).toEqual(["Close"]);
+  expect(graph.request).toHaveBeenCalledOnce();
   expect(mocks.clipboard).toHaveBeenCalledTimes(1);
 });
 

@@ -24,6 +24,7 @@ import {
   queryDslGraphDrawableEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
   queryDslOrdinaryConstructionOperandEvaluationResult,
+  queryDslGraphOrdinaryPointOperandEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
   selectDslEvaluationResultCandidate,
@@ -581,7 +582,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
     const materialized = graph ? null : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
-    const ordinaryOperand = graph ? null : queryDslOrdinaryConstructionOperandEvaluationResult(semantic, caret);
+    const ordinaryOperand = graph ? (!selectedRoot ? queryDslGraphOrdinaryPointOperandEvaluationResult(semantic,caret) : null) : queryDslOrdinaryConstructionOperandEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset ?? ordinaryOperand?.offset;
     const local = graph ? null : queryDslLocalRangeInspectionSite(semantic, caret);
     const output = graph ? null : queryDslOutputNumericEvaluationResult(semantic,caret);
@@ -633,7 +634,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
-    const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && target.kind === "namedDrawable")
+    const calculationOnlyQueryEndpointId=target.kind==="graphPublication" || (graph && (target.kind === "namedDrawable" || target.kind === "ordinaryOperand"))
       ? undefined
       : target.kind==="immutablePoint"
       ?calculationOnlyQueryEndpointFor(semantic,{kind:"geometry-value",occurrence:target.value.occurrence})

@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphDrawableEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphDrawableEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -11267,6 +11267,11 @@ describe("#2214 S0 graph source-use proof only", () => {
         expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
         expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toBeNull();
         expect(queryDslEvaluationResult(doc,caret)).toBeNull();
+        expect(queryDslOrdinaryConstructionOperandEvaluationResult(doc,caret)).toBeNull();
+        const selected=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret);
+        if(!token.includes("::")&&cursor>=char&&cursor<=char+token.length)
+          expect(selected).toEqual({elementId:consumer.id,pointId:owner.id,endpoint,statementIndex:consumer.statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from+cursor-char});
+        else expect(selected).toBeNull();
       }
     }
     const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -11522,6 +11527,7 @@ it("#2214 S0 exact graph root and twin dependency point identities survive ident
       const target=compiled.geometryInputTargetsByElementId?.get(useId)?.get(endpoint+"Point");
       expect(target).toMatchObject({kind:"drawable",elementId:pointId,geometryType:"point",stagePath:["final"],sourceText:"P"});
       expect(queryDslMaterializedGeometryOperandEvaluationResult(compiled,{line:6,character:char})).toBeNull();
+      expect(queryDslGraphOrdinaryPointOperandEvaluationResult(compiled,{line:6,character:char})).toMatchObject({elementId:useId,pointId,endpoint,sourceRevision});
     }
     return {root,compiled,pointId,useId,imported,pointSid};
   };
@@ -11535,6 +11541,22 @@ it("#2214 S0 exact graph root and twin dependency point identities survive ident
   expect(queryDslGraphDrawableEvaluationResult(B.compiled,declarationCaret)).toMatchObject({elementId:B.pointId});
   const wrongRoot={...A.compiled,moduleRuntimeContext:B.compiled.moduleRuntimeContext};
   expect(queryDslGraphDrawableEvaluationResult(wrongRoot,declarationCaret)).toBeNull();
+  const operandCaret={line:6,character:lines[6]!.indexOf("start:P")+6};
+  expect(queryDslGraphOrdinaryPointOperandEvaluationResult(wrongRoot,operandCaret)).toBeNull();
+  const use=A.compiled.statements.find(st=>st.name==="Use")!;
+  if(use.kind!=="element")throw Error("missing actual dual operand");
+  const originalAttrs=use.attrs,originalSpans=use.payloadSpans,originalPhysical=use.payloadPhysicalSpans;
+  const first=originalAttrs.find(attr=>attr.key==="start")!;
+  try{
+    // Actual same-name operands at different tokens; corrupt the second
+    // selected physical/logical span into an exact competing tie.
+    Object.assign(use,{attrs:originalAttrs.map(attr=>attr.key==="end"?{...first,key:"end"}:attr),
+      payloadSpans:{...originalSpans,end:originalSpans.start},
+      payloadPhysicalSpans:{...originalPhysical,end:originalPhysical?.start}});
+    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(A.compiled,operandCaret)).toBeNull();
+  }finally{Object.assign(use,{attrs:originalAttrs,payloadSpans:originalSpans,payloadPhysicalSpans:originalPhysical});}
+  expect(queryDslGraphOrdinaryPointOperandEvaluationResult(A.compiled,operandCaret)).toMatchObject({pointId:A.pointId,endpoint:"start"});
+  expect(queryDslGraphOrdinaryPointOperandEvaluationResult({...A.compiled,statementMap:{...A.compiled.statementMap!,sourceRevision:B.root.sourceRevision}},operandCaret)).toBeNull();
   expect(queryDslGraphDrawableEvaluationResult({...A.compiled,statementMap:{...A.compiled.statementMap!,sourceRevision:B.root.sourceRevision}},declarationCaret)).toBeNull();
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
   if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
@@ -11553,4 +11575,108 @@ it("#2214 S0 exact graph root and twin dependency point identities survive ident
       }
     }
   }finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2214 S1 graph point operand rejects corrupt ownership and bounded evidence (ordered=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',
+    ...(ordered?["instance Part=lib::Mark()","for i in range(min:0,max:0,step:1) carry count:number=0 {","  next count=count+1","}"]:[]),
+    "point P=coordinate(x:4,y:6)","point Twin=coordinate(x:4,y:6)",
+    "line Use=segment(start:P,end:Twin)","line Later=segment(start:P,end:Twin)"];
+  const {root,doc,context}=await compileSavedPointGraph(lines.join("\n"));
+  const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!;
+  const namespace=doc.sourceLexicalNamespace!,graph=doc.typedDependencyGraph!;
+  const index=(name:string)=>doc.statements.findIndex(st=>st.name===name);
+  const pi=index("P"),ti=index("Twin"),ci=index("Use"),li=index("Later");
+  const pid=map.elementIdByStatementIndex.get(pi)!,tid=map.elementIdByStatementIndex.get(ti)!,cid=map.elementIdByStatementIndex.get(ci)!;
+  const csid=map.statementIdByStatementIndex!.get(ci)!,psid=map.statementIdByStatementIndex!.get(pi)!;
+  const crow=lines.findIndex(line=>line.startsWith("line Use")),char=lines[crow]!.indexOf("start:P")+6,caret={line:crow,character:char};
+  const query=()=>queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret);
+  const selected=query();expect(selected).toMatchObject({elementId:cid,pointId:pid,endpoint:"start"});
+  const reject=(candidate:typeof doc)=>expect(queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret)).toBeNull();
+  reject({...doc,statementMap:{...map,sourceRevision:root.sourceRevision+1}});
+  reject({...doc,statementMap:{...map,statementIndexByStatementId:new Map(map.statementIndexByStatementId).set(psid,ti)}});
+  reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(pi,doc.sourceElementsByStatementIndex.get(ti)!)});
+  const consumer=doc.sourceElementsByStatementIndex.get(ci)!;
+  if(consumer.type!=="line")throw Error("missing real line");
+  reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(ci,{...consumer,startPoint:{mode:"reference",pointId:tid}})});
+  const edges=graph.directByEndpointId.get("element:"+cid)!;
+  const alteredEdges=edges.filter(edge=>!(edge.kind==="geometry"&&edge.to.kind==="geometry-stage"&&edge.to.ownerId===pid));
+  expect(alteredEdges.length).toBeLessThan(edges.length);
+  reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("element:"+cid,alteredEdges)}});
+  reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("element:"+cid,Array.from({length:20001},()=>edges[0]!))}});
+  const sites=semantic.rootGeometryReferencesByStatementId.get(csid)!;
+  const start=sites.find(s=>s.parameterKey==="startPoint")!,ref=start.reference,sourceTarget=ref.target;
+  if(sourceTarget?.kind!=="sourceGeometry")throw Error("missing real semantic owner");
+  const siteMap=semantic.rootGeometryReferencesByStatementId as Map<string,typeof sites>;
+  const corruptSites=(changed:typeof sites)=>{siteMap.set(csid,changed);try{expect(query()).toBeNull();}finally{siteMap.set(csid,sites);}};
+  corruptSites([...sites,start]);
+  corruptSites(Array.from({length:20001},()=>start));
+  corruptSites(sites.map(site=>site===start?{...site,runtimeOnly:true}:site));
+  for(const resolution of ["invalid","deferred","forward","outerCapture","undefined"] as const)
+    corruptSites(sites.map(site=>site===start?{...site,reference:{...ref,resolution}}:site));
+  corruptSites(sites.map(site=>site===start?{...site,reference:{...ref,target:{...sourceTarget,identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:psid}}}}:site));
+  corruptSites(sites.map(site=>site===start?{...site,reference:{...ref,target:{...sourceTarget,statementId:map.statementIdByStatementIndex!.get(ti)!,statementIndex:ti}}}:site));
+  const statement=doc.statements[ci]!,other=doc.statements[li]!;
+  if(statement.kind!=="element"||other.kind!=="element")throw Error("missing real authored statements");
+  const attrs=statement.attrs,physical=statement.payloadPhysicalSpans;
+  const peerAttr=other.attrs.find(attr=>attr.key==="start")!;
+  try {
+    // Coherent same-text physical displacement of both copies must not
+    // match the selected statement's canonical logical projection.
+    Object.assign(statement,{attrs:attrs.map(attr=>attr.key==="start"?{...attr,physicalSpan:peerAttr.physicalSpan}:attr),
+      payloadPhysicalSpans:{...physical,start:other.payloadPhysicalSpans?.start}});
+    expect(query()).toBeNull();
+    Object.assign(statement,{attrs:[...attrs,attrs.find(attr=>attr.key==="start")!],payloadPhysicalSpans:physical});
+    expect(query()).toBeNull();
+  }finally{Object.assign(statement,{attrs,payloadPhysicalSpans:physical});}
+  if(ordered){
+    const lowered=doc.geometryInputTargetsByElementId!.get(cid)!;
+    const startLowered=lowered.get("startPoint")!;
+    expect(startLowered).toMatchObject({kind:"drawable",elementId:pid});
+    reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(cid,new Map(lowered).set("startPoint",{...startLowered,elementId:tid}))});
+    reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(cid,new Map([...lowered].filter(([key])=>key!=="startPoint")))});
+  }
+  // The graph-specific route must not enumerate root import buckets, all
+  // declarations or unrelated semantic/element maps. Proxy permits keyed reads.
+  const noEnumeration=<K,V>(original:ReadonlyMap<K,V>)=>new Proxy(original,{get(target,prop){
+    if(prop==="get"||prop==="has")return Reflect.get(target,prop,target).bind(target);
+    if(prop==="size")return target.size;
+    throw Error("unexpected whole-map inspection");
+  }});
+  const noRootBuckets=new Proxy(namespace.declarationsByScope,{get(){throw Error("unexpected graph import census");}});
+  const guarded={...doc,sourceLexicalNamespace:{...namespace,declarationsByScope:noRootBuckets,
+    declarationsByScopeAndName:noEnumeration(namespace.declarationsByScopeAndName)},
+    sourceElementsByStatementIndex:noEnumeration(doc.sourceElementsByStatementIndex)};
+  expect(queryDslGraphOrdinaryPointOperandEvaluationResult(guarded,caret)).toEqual(selected);
+  expect(query()).toEqual(selected);
+});
+
+it("#2214 S1 admits only ordinary unqualified graph segment point references",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"point P=coordinate(x:4,y:6)",
+    "line RootRead=segment(start:P,end:(0,0))",
+    "const A:point=coordinate(x:4,y:6)","line ConstRead=segment(start:A,end:(0,0))",
+    "point Mat=from(source:P)","line MaterializedRead=segment(start:Mat,end:(0,0))",
+    "line Base=segment(start:(0,0),end:(20,0))","line DerivedRead=segment(start:Base#start,end:(0,0))",
+    "point OffsetRead=offset(from:P,dx:1,dy:2)",
+    "namespace Details {","  point P=coordinate(x:7,y:8)","}",
+    "line QualifiedRead=segment(start:Details::P,end:(0,0))",
+    "example {","  point EP=coordinate(x:4,y:6)","  line ExampleRead=segment(start:EP,end:(0,0))","}",
+    "for i in range(min:0,max:0,step:1) {","  point GP=coordinate(x:i,y:6)","  line GeneratedRead=segment(start:GP,end:(0,0))","}",
+    "if (true) {","  point CP=coordinate(x:4,y:6)","  line ConditionalRead=segment(start:CP,end:(0,0))","}",
+    "module M(){","  point MP=coordinate(x:4,y:6)","  line DefinitionRead=segment(start:MP,end:(0,0))","  export {MP}","}",
+    "instance I=M()","line ExportRead=segment(start:I.MP,end:(0,0))"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  const select=(prefix:string,token:string)=>{
+    const row=lines.findIndex(line=>line.trimStart().startsWith(prefix));
+    const char=lines[row]!.indexOf(token,lines[row]!.indexOf("="));
+    return queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character:char});
+  };
+  expect(select("line RootRead","P")).toBeTruthy();
+  for(const [prefix,token] of [
+    ["line ConstRead","A"],["line MaterializedRead","Mat"],["line DerivedRead","Base#start"],["point OffsetRead","P"],
+    ["line QualifiedRead","Details::P"],["line ExampleRead","EP"],["line GeneratedRead","GP"],["line ConditionalRead","CP"],["line DefinitionRead","MP"],["line ExportRead","I.MP"]
+  ])expect(select(prefix!,token!),prefix).toBeNull();
+  const local=fixtureFromSource("nui 1\npoint P=coordinate(x:4,y:6)\nline L=segment(start:P,end:(0,0))",true).compiled!.doc;
+  expect(queryDslOrdinaryConstructionOperandEvaluationResult(local,{line:2,character:"line L=segment(start:".length})).toBeTruthy();
+  expect(queryDslGraphOrdinaryPointOperandEvaluationResult(local,{line:2,character:"line L=segment(start:".length})).toBeNull();
 });
