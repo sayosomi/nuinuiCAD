@@ -5773,8 +5773,9 @@ export type OutputNumericInspectionSelector = ScalarInspectionAddress & {
 };
 const authoredOutputInspection = Symbol("authored output inspection");
 const generatedOutputInspection = Symbol("actual generated output inspection");
+type OutputMaterializedInterface = "point" | "line" | "path";
 type OutputMaterializedSourceProof = Readonly<{
-  sourceKey: string; geometryType: "line" | "path";
+  sourceKey: string; geometryType: OutputMaterializedInterface;
   allowedKinds: readonly RuntimeDrawablePublicationKind[]; chain: readonly string[];
   reference: ModuleGeometryReferenceSemantic;
 }> & ({ readonly kind: "geometryValue"; readonly occurrence: GeometryValueOccurrence } |
@@ -5855,7 +5856,7 @@ const generatedOutputPointProperties = ["x","y"] as const;
 const generatedOutputPathProperties = ["length","startAngleDeg","endAngleDeg"] as const;
 const generatedOutputArcProperties = [...generatedOutputPathProperties,"radius","sweepAngleDeg","startRadiusAngleDeg","endRadiusAngleDeg"] as const;
 const generatedOutputPropertyFamilies: Partial<Record<CadElement["type"],{
-  category:string; construction:string; properties:readonly string[]; endpoint?: true
+  category:string; construction:string; properties:readonly string[]; endpoint?: true; materializedInterface?: OutputMaterializedInterface
 }>> = {
   freePoint:{category:"point",construction:"coordinate",properties:generatedOutputPointProperties},
   offsetPoint:{category:"point",construction:"offset",properties:generatedOutputPointProperties},
@@ -5869,18 +5870,25 @@ const generatedOutputPropertyFamilies: Partial<Record<CadElement["type"],{
   polyline:{category:"line",construction:"polyline",endpoint:true,properties:generatedOutputPathProperties},
   joinedPath:{category:"line",construction:"join",endpoint:true,properties:generatedOutputPathProperties},
   offsetLine:{category:"line",construction:"offset",endpoint:true,properties:generatedOutputPathProperties},
-  materializedPath:{category:"path",construction:"from",endpoint:true,properties:generatedOutputPathProperties},
+  materializedPoint:{category:"point",construction:"from",properties:generatedOutputPointProperties,materializedInterface:"point"},
+  materializedLine:{category:"line",construction:"from",endpoint:true,properties:generatedOutputPathProperties,materializedInterface:"line"},
+  materializedPath:{category:"path",construction:"from",endpoint:true,properties:generatedOutputPathProperties,materializedInterface:"path"},
   text:{category:"text",construction:"label",properties:["fontSize"]}
 };
 
-/** A materialized path's interface alone does not establish its concrete
- * runtime kind. Prove the authored outer Source operand and its exact
+/** A materialized interface alone does not establish the actual source
+ * occurrence (or a path's concrete kind). Prove the authored outer operand and its exact
  * compiler-lowered terminal, without invoking any other Source command. */
 const proveGeneratedMaterializedSource = (compiled:CompiledDslDocument, template:CadElement, index:number,
   statement:Extract<DslStatement,{kind:"element"}>, executionPosition:number, spend:(units:number)=>boolean):OutputMaterializedSourceProof|null => {
+  const destination=generatedOutputPropertyFamilies[template.type]?.materializedInterface;
   const namespace=compiled.sourceLexicalNamespace,map=compiled.statementMap,analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
-  if(!namespace||!map||!analysis||template.type!=="materializedPath"||statement.exported||statement.extractPart||statement.opensBlock||
+  if(!namespace||!map||!analysis||!destination||statement.exported||statement.extractPart||statement.opensBlock||
       !spend(statement.attrs.length))return null;
+  const expectedKind=destination==="point"?"point":"line";
+  const role=destination==="point"?"pointReference":"lineReference";
+  const acceptsInterface=(kind:unknown):kind is OutputMaterializedInterface =>
+    kind===destination||destination==="path"&&kind==="line";
   const attrs=statement.attrs.filter(attr=>attr.key==="source"),attr=attrs[0],valueSpan=statement.payloadSpans.source;
   const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if(attrs.length!==1||!attr||typeof attr.value!=="string"||!valueSpan||!logical||logical.range.sourceRevision!==map.sourceRevision||
@@ -5924,7 +5932,7 @@ const proveGeneratedMaterializedSource = (compiled:CompiledDslDocument, template
     if(!target||target!==expectedTarget||(target.kind!=="geometryValue"&&target.kind!=="sourceGeometry")||
         target.pointKey!==undefined||target.identity!==undefined||target.statementIndex>=useIndex||
         currentReference.source!==text||currentReference.resolution!=="resolved"||currentReference.coordinate!==null||
-        currentReference.role!=="lineReference"||currentReference.expectedGeometryKind!=="line"||!currentReference.nameSpan||
+        currentReference.role!==role||currentReference.expectedGeometryKind!==expectedKind||!currentReference.nameSpan||
         !sameSpan(currentReference.span,span)||!sameSpan(currentReference.nameSpan,span)||!spend(text.length))return null;
     const path=readDslReferencePath(text);
     if(path.kind!=="valid"||path.end!==text.length||path.path.moduleBody)return null;
@@ -5939,11 +5947,11 @@ const proveGeneratedMaterializedSource = (compiled:CompiledDslDocument, template
     chain.push(target.statementId);
     if(target.kind==="sourceGeometry"){
       if(found.declaration.kind!=="geometry"||sourceStatement.kind!=="element"||sourceStatement.exported||sourceStatement.extractPart||sourceStatement.opensBlock||
-        target.geometryKind!=="line"||target.stagePath?.length!==1||target.stagePath[0]!=="final"||currentReference.valueType||
-        (target.interfaceType!==undefined&&target.interfaceType!=="line"&&target.interfaceType!=="path")||
+        target.geometryKind!==expectedKind||target.stagePath?.length!==1||target.stagePath[0]!=="final"||currentReference.valueType||
+        !acceptsInterface(target.interfaceType??target.geometryKind)||
         sourceStatement.category!==target.category)return null;
       const source=compiled.sourceElementsByStatementIndex.get(target.statementIndex),family=source&&generatedOutputPropertyFamilies[source.type];
-      if(!source||!family?.endpoint||family.category!==sourceStatement.category||family.construction!==sourceStatement.construction||
+      if(!source||!family||(destination==="point"?family.category!=="point":!family.endpoint)||family.category!==sourceStatement.category||family.construction!==sourceStatement.construction||
         constructionFor(sourceStatement.category,sourceStatement.construction)?.elementType!==source.type||
         source.parentGroupId!=null||source.id!==target.statementId||source.name!==sourceStatement.name||
         map.elementIdByStatementIndex.get(target.statementIndex)!==source.id||map.byElementId.get(source.id)!==sourceMapInfo||
@@ -5955,13 +5963,13 @@ const proveGeneratedMaterializedSource = (compiled:CompiledDslDocument, template
           edge.to.id===transformationStageKey(source.id,undefined,["final"])&&edge.to.stagePath.length===1&&edge.to.stagePath[0]==="final"&&
           edge.to.statementIndex===target.statementIndex))return null;
       const published=runtimeElementPublicationContract(source.type);
-      if(published.kind!=="drawable")return null;
+      if(published.kind!=="drawable"||destination!=="path"&&(published.allowedKinds.length!==1||published.allowedKinds[0]!==destination))return null;
       return Object.freeze({kind:"drawable",sourceKey:`drawable:${source.id}`,elementId:source.id,elementType:source.type,
-        name:source.name,geometryType:(target.interfaceType??target.geometryKind) as "line"|"path",allowedKinds:published.allowedKinds,
+        name:source.name,geometryType:(target.interfaceType??target.geometryKind) as OutputMaterializedInterface,allowedKinds:published.allowedKinds,
         chain:Object.freeze(chain),reference});
     }
     const kind=target.declaredInterfaceType;
-    if((kind!=="line"&&kind!=="path")||target.ownerModuleDefinitionStatementId!==null||target.ownerModuleDefinitionStatementIndex!==null||
+    if(!acceptsInterface(kind)||target.ownerModuleDefinitionStatementId!==null||target.ownerModuleDefinitionStatementIndex!==null||
       target.directRequiredRecordPathAlias||target.stagePath?.length||currentReference.valueType?.kind!==kind||
       found.declaration.kind!=="typedDeclaration"||sourceStatement.kind!=="typedDeclaration"||sourceStatement.exported||sourceStatement.bindingKind!=="const"||sourceStatement.valueType?.kind!==kind)return null;
     const value=analysis.geometryValuesByStatementId.get(target.statementId),initializer=sourceStatement.payloadSpans.initializer;
@@ -5989,7 +5997,7 @@ const proveGeneratedMaterializedSource = (compiled:CompiledDslDocument, template
     // scalar/element execution order (e.g. join/offset depend on drawables).
     if(position===undefined||!Number.isSafeInteger(position)||position<0||
       !requiredEdges.some(edge=>edge.to.kind==="geometry-value"&&edge.to.id===key&&edge.to.statementIndex===target.statementIndex))return null;
-    const publication=runtimeElementPublicationContract(kind==="line"?"materializedLine":"materializedPath");
+    const publication=runtimeElementPublicationContract(kind==="point"?"materializedPoint":kind==="line"?"materializedLine":"materializedPath");
     if(publication.kind!=="drawable")return null;
     return Object.freeze({kind:"geometryValue",sourceKey:`value:${key}`,occurrence,geometryType:kind,allowedKinds:publication.allowedKinds,
       chain:Object.freeze(chain),reference});
@@ -6077,8 +6085,8 @@ const outputGeneratedPropertyProof = (compiled: CompiledDslDocument, useIndex:nu
       (pointKey===undefined?!family.properties.includes(property):!endpointEligible)||!catalogProperty||
       !numericGeometryPropertySupportedByStaticTarget(numericGeometryStaticTargetForElement(template),catalogProperty)||
       publication.kind!=="drawable"||template.type!=="materializedPath"&&publication.allowedKinds.length!==1)return null;
-    const materializedSource=template.type==="materializedPath"?proveGeneratedMaterializedSource(compiled,template,index,statement,executionPosition,spend):undefined;
-    if(template.type==="materializedPath"&&!materializedSource)return null;
+    const materializedSource=family.materializedInterface?proveGeneratedMaterializedSource(compiled,template,index,statement,executionPosition,spend):undefined;
+    if(family.materializedInterface&&!materializedSource)return null;
     const computedKind=materializedSource?undefined:publication.allowedKinds[0]!;
     const scopeId=namespace.scopeIndex.scopeOfStatement.get(index),scope=scopeId&&namespace.scopeIndex.scopes.get(scopeId),outer=scope&&scope.parentId;
     if(!scope||scope.kind!=="forGroup"||scope.openingStatementIndex!==loopIndex||scope.entryStatementIndex>index||scope.exitStatementIndex<=index||scope.exitStatementIndex>useIndex||
