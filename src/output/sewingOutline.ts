@@ -134,7 +134,7 @@ function contourForIntersection(spans: Span[]) {
   return result;
 }
 
-export function sewingOutline(piece: Piece, values: Values, pitch: number) {
+export function sewingOutline(piece: Piece, values: Values, pitch: number, mode: "export" | "inspection" = "export") {
   const panel = piece.panel.declaration;
   const point = (value: string, key: string) => {
     const p = values.geometry(piece, value, key);
@@ -203,8 +203,18 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number) {
       paths.push(measure(r.name + ".R", transform(transform(r.parts, true, mirror), false, cut), !r.reversed));
     }
   const marks = new Map<string, XY>();
+  const markErrors = new Map<string, string>();
   for (const m of panel.members.filter((m) => m.group === "marks")) {
-    const p = point(m.value, "marks");
+    let p: XY;
+    try {
+      p = point(m.value, "marks");
+    } catch (error) {
+      if (mode === "export") throw error;
+      // Match coordinates are independent of the oriented rim. Retain
+      // the cause for the specific seams which consume this mark.
+      markErrors.set(id(m.name), error instanceof Error ? error.message : String(error));
+      continue;
+    }
     const add = (suffix: string, q: XY) => marks.set(id(m.name) + suffix, cut ? cut(q) : q);
     if (!symmetric || gap(mirror(p), p) < eps) add("", p);
     else {
@@ -243,7 +253,7 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number) {
   if (!curved && Math.abs(chordArea) < 1e-10) throw Error("分割後の輪郭が直線です。pitchMm を小さくしてください。");
   if (isSelfIntersectingClosedContour({ closed: true, segments })) throw Error("輪郭が自己交差しています。");
   const internals = new Map<string, ComputedGeometryValue>();
-  for (const m of panel.members.filter(m => m.group === "internal")) {
+  for (const m of panel.members.filter(m => mode === "export" && m.group === "internal")) {
     const g = values.geometry(piece, m.value, "internal");
     if (g.kind === "point") throw Error(m.name + " の内部経路には線を指定してください。");
     internals.set(m.name, g);
@@ -267,7 +277,7 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number) {
       return path;
     });
   }
-  return { paths, marks, pitch, internal, bounds: { xmin, xmax, ymin, ymax } };
+  return { paths, marks, markErrors, pitch, internal, bounds: { xmin, xmax, ymin, ymax } };
 }
 
 /** Boundary points cannot anchor an external attachment. Use the same

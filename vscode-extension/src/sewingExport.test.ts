@@ -712,3 +712,64 @@ it("ignores completed native requests after a newer result or disposal", async (
     request.mockRestore();
   });
 });
+
+it.each(["base", "missing"])("checks saved dependencies before displaying an imported bank opposite Front.%s", async member => {
+  await run(imported.replace("Front.base", "Front." + member), async ({ folder }) => {
+    // Change the dependency after compilation but before the file watcher fires.
+    await writeFile(join(folder, "cut.nui"), library.replaceAll("20", "25"));
+    const panel = await showLengths();
+    try {
+      const frame = await ready(panel);
+      expect(frame.rows![0].total.b).toBeCloseTo(50);
+      expect(frame.rows![0].total.a).toBe(member === "base" ? 50 : undefined);
+      for (const [message] of panel.webview.postMessage.mock.calls)
+        expect(message.rows?.[0].total.b).not.toBe(40);
+    } finally {
+      panel.dispose();
+    }
+  });
+});
+
+it("never labels an incomplete list of sections as the full bank", async () => {
+  const text = local.replace("  sew Bottom", "  piece Ghost(panel:Missing)\n  sew Bottom")
+    .replace("[Front.base]", "[Front.base,Ghost.base]");
+  await run(text, async ({ invoke }) => {
+    const panel = await showLengths();
+    try {
+      const [bottom, top] = (await ready(panel)).rows!;
+      expect(bottom.total).toMatchObject({ a: undefined, b: 40, difference: undefined });
+      expect(bottom.a).toContain("Ghost.base");
+      expect(bottom.issue).toMatch(/Ghost/);
+      expect(bottom.intervals).toBeUndefined();
+      expect(top.total.b).toBeCloseTo(20 * Math.PI);
+      await invoke();
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+    } finally {
+      panel.dispose();
+    }
+  });
+});
+
+it("isolates a missing match coordinate to its intervals without losing either outline", async () => {
+  const text = local.replace("sew Bottom(", "sew Bottom(match:[(Front.notch,Back.notch)],");
+  await run(text.replace("notch:Notch", "notch:Missing"), async ({ doc, invoke }) => {
+    const panel = await showLengths();
+    try {
+      const first = await ready(panel);
+      const [bottom, top] = first.rows!;
+      expect(bottom.issue).toMatch(/Missing/);
+      expect(bottom.total).toMatchObject({ a: 40, b: 40, difference: 0 });
+      expect(bottom.intervals).toBeUndefined();
+      expect(top.issue).toBeUndefined();
+      for (const length of [top.total.a, top.total.b]) expect(length).toBeCloseTo(20 * Math.PI);
+      await invoke();
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      edit(doc, text);
+      const repaired = (await ready(panel, first.generation)).rows![0];
+      expect(repaired.issue).toBeUndefined();
+      expect(repaired.intervals?.map(i => i.a)).toEqual([10,30]);
+    } finally {
+      panel.dispose();
+    }
+  });
+});

@@ -1632,3 +1632,15 @@ it("keeps totals on a bad mark order and exposes unequal plain intervals next to
   expect(bad.intervals).toBeUndefined();
   expect(() => planSewingJson(doc, evaluation)).toThrow();
 });
+
+it("withholds only the affected finished bank when a tuck mark is missing", async () => {
+  const { doc, evaluation } = await evaluate(tuck.replace("m: M,", "m: Missing,"));
+  const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+  const upper = rows.find(r => r.name === "Upper")!;
+  expect(upper.issue).toMatch(/Missing/);
+  expect(upper.total.a).toBeUndefined();
+  expect(upper.total.b).toBeGreaterThan(0);
+  expect(rows.find(r => r.name === "Right")!.issue).toBeUndefined();
+  expect(rows.find(r => r.name === "Lower")!.total.a).toBeGreaterThan(0);
+  expect(() => planSewingJson(doc, evaluation)).toThrow(/Missing/);
+});

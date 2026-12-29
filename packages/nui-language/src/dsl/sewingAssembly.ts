@@ -151,8 +151,14 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   const member = (row: Row, key: string, raw: string, group: SewingSource["members"][number]["group"]): Member | undefined => {
     const reversed = group === "outline" && /^reverse\s*\((.*)\)$/s.exec(raw);
     const item = selected(row, key, reversed ? reversed[1].trim() : raw, "piece", false, true)[0];
-    const piece = item && pieces.get(item.name);
-    if (!piece) return;
+    if (!item) return;
+    const piece = pieces.get(item.name);
+    if (!piece) {
+      // A declaration may exist without a resolved panel or fabric.
+      // Keep the failure on this operand so its bank cannot become a subtotal.
+      error(row, key, `「${raw}」の布「${item.name}」の型紙または生地を解決できません。`);
+      return;
+    }
     const panel = piece.panel.declaration;
     const name = item.field;
     if (!name || !panel.members.some(entry => entry.group === group && entry.name === name)) {

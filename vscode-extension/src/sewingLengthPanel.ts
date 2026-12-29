@@ -52,8 +52,7 @@ function snapshot(host: SewingHost, document: vscode.TextDocument) {
   const drawing = compiled?.unassignedReferenceDraft?.sewingOnly ? compiled.unassignedReferenceDraft.compiled : compiled;
   const plans = compiled?.sewingAssemblies ?? compiled?.sewingInspection ?? [];
   const waiting = imported && !graph && (state?.status === "building" || state?.status === "invalidated");
-  const fresh = () => graph && !compiled?.unassignedReferenceDraft?.sewingOnly
-    ? graphHost?.isSavedGraphSnapshotCurrent(document, graph) : current();
+  const fresh = () => graph ? graphHost?.isSewingInspectionCurrent(document, graph) : current();
   return { plans, drawing, current, dependency, raw, source, waiting, imported, graph, fresh, invalid: invalid?.message };
 }
 
@@ -167,9 +166,10 @@ function openPanel(host: SewingHost, doc: vscode.TextDocument, assembly: string 
       if (msg.type !== "go" || !("generation" in msg) || msg.generation !== generation ||
           !("index" in msg) || typeof msg.index !== "number" || !Number.isSafeInteger(msg.index) ||
           !visible?.state.current()) return;
-      const row = visible.rows[msg.index];
-      if (!row) return;
-      const selection = vscodeRangeForNormalized(doc, visible.state.raw, row.span);
+      const { state, rows } = visible;
+      const row = rows[msg.index];
+      if (!row || !await state.fresh() || disposed || msg.generation !== generation || !state.current()) return;
+      const selection = vscodeRangeForNormalized(doc, state.raw, row.span);
       const viewColumn = vscode.window.visibleTextEditors.find(e => e.document === doc)?.viewColumn ?? vscode.ViewColumn.Beside;
       await vscode.window.showTextDocument(doc, { selection, viewColumn, preserveFocus: false });
     })

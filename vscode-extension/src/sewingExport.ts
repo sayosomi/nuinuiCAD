@@ -41,7 +41,8 @@ const messages = {
 export type SewingHost = {
   activeEditor: () => vscode.TextEditor | undefined;
   analysisFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
-  graphHost: () => Pick<VscodeMultiDocumentHost, "diagnosticsStateFor" | "isSavedGraphSnapshotCurrent" | "onDiagnosticsChanged" | "onSavedDiagnosticObservationChanged" | "hasPendingSavedPickGraphObservation"> | null;
+  graphHost: () => Pick<VscodeMultiDocumentHost, "diagnosticsStateFor" | "isSavedGraphSnapshotCurrent"
+    | "isSewingInspectionCurrent" | "onDiagnosticsChanged" | "onSavedDiagnosticObservationChanged" | "hasPendingSavedPickGraphObservation"> | null;
   rust: RustEvaluationTransport;
 };
 

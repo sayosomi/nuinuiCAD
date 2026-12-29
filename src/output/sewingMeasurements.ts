@@ -67,12 +67,16 @@ function easeError(intervals: XY[], ease: string, tolerance: number) {
   );
 }
 
-export function seamGeometry(plan: Assembly, panels: Map<Piece, Panel>, v: Values) {
+export function seamGeometry(
+  plan: Assembly, panels: Map<Piece, Panel>, v: Values, invalidFolds?: Map<Path, string>
+) {
   const { where } = v;
   const panel = (p: Piece) => panels.get(p)!;
   const path = (m: Member) => panel(m.piece).paths.find((p) => p.section.id === memberId(m))!;
   const mark = (m: Member) => {
-    const marks = panel(m.piece).marks;
+    const { marks, markErrors } = panel(m.piece);
+    const error = markErrors.get(id(m.name));
+    if (error) throw Error(error);
     const key = marks.has(memberId(m)) ? memberId(m) : id(m.name);
     const point = marks.get(key);
     if (!point)
@@ -80,7 +84,8 @@ export function seamGeometry(plan: Assembly, panels: Map<Piece, Panel>, v: Value
     return { key, point };
   };
   const pairs = new Map(plan.unfilled.flatMap(pair => pair.parts.map(p => [p, pair] as const)));
-  const { tucks, folded, finished } = sewingTucks(plan, panel, path, mark, station, v);
+  const { tucks, folded, finished } = sewingTucks(plan, panel, path, mark, station, v,
+    invalidFolds ? (edge, error) => invalidFolds.set(edge, message(error)) : undefined);
   return { panel, path, mark, pairs, tucks, finished, folded };
 }
 
@@ -236,7 +241,7 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
   const missing = new Map<Piece, string>();
   for (const piece of plan.pieces) {
     try {
-      panels.set(piece, sewingOutline(piece, v, pitch));
+      panels.set(piece, sewingOutline(piece, v, pitch, "inspection"));
     } catch (error) {
       missing.set(piece, piece.name + " " + message(error));
     }
@@ -255,14 +260,24 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
       return false;
     })
   };
-  const geometry = seamGeometry(usable, panels, v);
+  const invalidFolds = new Map<Path, string>();
+  const geometry = seamGeometry(usable, panels, v, invalidFolds);
+  // A failed tuck withholds its finished section, not the entire cut.
+  const invalidFold = (m: Member) => invalidFolds.get(geometry.path(m));
+  if (invalidFolds.size) {
+    usable.seams = usable.seams.filter(s => {
+      const reason = [...s.a, ...s.b].map(invalidFold).find(Boolean);
+      if (reason) issues.set(s, reason);
+      return !reason;
+    });
+  }
   const legs = new Set(usable.darts.flatMap(d => [geometry.path(d.left), geometry.path(d.right)]));
   const { resolved, options } = resolveSeamPaths(usable, geometry, legs, v, issues);
   return plan.seams.map(s => {
     const measured = resolved.get(s);
     function bank(key: "a" | "b") {
       const members = s[key];
-      const known = !s.bindingErrors?.[key] && members.length && members.every(m => panels.has(m.piece));
+      const known = !s.bindingErrors?.[key] && members.length && members.every(m => panels.has(m.piece) && !invalidFold(m));
       const chain = measured?.[key];
       const label = known ? members.map((m, i) => {
         const reverse = chain ? chain.reverse !== chain.paths[i].reversed : m.reverse;
