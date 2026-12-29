@@ -10994,7 +10994,7 @@ it("#2203 S0 test-only import without graph authority can compile provisionally 
 
 it("#2203 S1 rejects forged direct local point proof and preserves selected-owner bound", async ()=>{
   const lines=["nui 1","module M(){","  point Marker=coordinate(x:3,y:4)","  export {Marker}","}","instance First=M()","instance Second=M()",
-    "point Read=from(source:First.Marker)","point Other=from(source:Second.Marker)"];
+    "point Read=from(source:First.Marker)","point Other=from(source:Second.Marker)","line WrongKind=segment(start:(0,0),end:(5,0))"];
   const fixture=fixtureFromSource(lines.join("\n"),true),doc=fixture.compiled!.doc,map=doc.statementMap!,semantic=doc.moduleSemanticAnalysis!,mat=doc.moduleMaterialization!;
   const caret={line:7,character:lines[7]!.indexOf("Marker")};
   const selected=queryDslMaterializedGeometryOperandEvaluationResult(doc,caret);
@@ -11012,7 +11012,12 @@ it("#2203 S1 rejects forged direct local point proof and preserves selected-owne
   const withLower=(value:typeof lowered)=>({...doc,moduleGeometryRuntime:{...doc.moduleGeometryRuntime!,geometryInputTargetsByRuntimeElementId:new Map(inputMap).set(selected.elementId,new Map(inputMap.get(selected.elementId)).set("source",value))}});
   const wrongOrigin={...mat.originByRuntimeElementId.get(selected.modulePointId)!,sourceStatementId:"foreign"};
   const wrongIdentity={...mat.runtimeIdentityByElementId.get(selected.modulePointId)!,path:["foreign"]};
+  const lexical=doc.sourceLexicalNamespace!,root=lexical.scopeIndex.rootScopeId,rootCell=lexical.declarationsByScopeAndName.get(root)!;
+  const first=rootCell.get("First")![0]!;
+  const exportEntry=definition.exports[0]!,slot=exportEntry.sourceSlot!;
   const cases=[
+    {...doc,sourceLexicalNamespace:{...lexical,declarationsByScopeAndName:new Map(lexical.declarationsByScopeAndName).set(root,new Map(rootCell).set("First",[first,first]))}},
+    withDefinition({...definition,exports:[{...exportEntry,sourceSlot:{...slot,targetStatementId:"foreign"}}]}),
     withReference({...ref,source:"Second.Marker"}),withReference({...ref,span:{...ref.span,end:ref.span.end-1}}),
     withTarget({...target,memberSpan:target.instanceSpan}),withTarget({...target,instanceStatementId:"foreign"}),
     withTarget({...target,stagePath:["base"]}),withTarget({...target,pointKey:"start"}),
@@ -11028,6 +11033,16 @@ it("#2203 S1 rejects forged direct local point proof and preserves selected-owne
     withLower({...lowered,elementId:selected.elementId})
   ];
   for(const candidate of cases)expect(queryDslMaterializedGeometryOperandEvaluationResult(candidate,caret)).toBeNull();
+  // Keep the actual parser statement and lexical/semantic references intact;
+  // physical source payload disagreement itself must refuse the target.
+  const statement=doc.statements[selected.statementIndex]!;
+  if(statement.kind!=="element")throw Error("expected destination");
+  const original=statement.payloadPhysicalSpans,physical=original!.source!;
+  try{
+    Object.assign(statement,{payloadPhysicalSpans:{...original,source:{...physical,sourceRevision:physical.sourceRevision+1}}});
+    expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toBeNull();
+  }finally{Object.assign(statement,{payloadPhysicalSpans:original});}
+  expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toEqual(selected);
   const statementSome=vi.spyOn(doc.statements,"some"),statementEntries=vi.spyOn(doc.statements,"entries"),instanceScan=vi.spyOn(semantic.instances,"find"),
     definitionScan=vi.spyOn(semantic.definitions,"find"),originScan=vi.spyOn(mat.originByRuntimeElementId,"values"),lexicalScan=vi.spyOn(doc.sourceLexicalNamespace!.allDeclarations,"find");
   try{
@@ -11042,7 +11057,11 @@ it("#2203 S1 rejects forged direct local point proof and preserves selected-owne
   if(source.kind!=="point"||dest.kind!=="point"||base.kind!=="point")throw Error("point proof fixture");
   const expected=[[3,4],3,4];
   expect(materializedPointOperandEvaluationResultRows(result,selected)?.map(row=>row.value)).toEqual(expected);
+  const line=result.computedGeometry.get(map.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name==="WrongKind"))!)!;
+  expect(line.kind).toBe("line");
+  expect(materializedPointOperandEvaluationResultRows({...result,effectiveVisibleElementIds:new Set([...result.effectiveVisibleElementIds!].filter(id=>id!==selected.modulePointId&&id!==selected.elementId))},selected)?.map(row=>row.value)).toEqual(expected);
   const corruptions=[
+    {...result,computedGeometry:new Map(result.computedGeometry).set(selected.modulePointId,{...line,elementId:selected.modulePointId})},
     {...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>id!==selected.modulePointId))},
     {...result,computedGeometry:new Map(result.computedGeometry).set(selected.modulePointId,result.computedGeometry.get(other.modulePointId)!)},
     {...result,computedGeometry:new Map(result.computedGeometry).set(selected.modulePointId,{...source,x:99})},
@@ -11054,6 +11073,8 @@ it("#2203 S1 rejects forged direct local point proof and preserves selected-owne
     {...result,effectiveEnabledElementIds:new Set([...result.effectiveEnabledElementIds!].filter(id=>id!==selected.modulePointId))},
     {...result,conditionInactiveElementIds:new Set([...result.conditionInactiveElementIds!,selected.modulePointId])},
     {...result,effectiveEnabledElementIds:new Set([...result.effectiveEnabledElementIds!].filter(id=>id!==selected.elementId))},
+    {...result,evaluatedElementIds:new Set([...result.evaluatedElementIds!].filter(id=>id!==selected.elementId))},
+    {...result,conditionInactiveElementIds:new Set([...result.conditionInactiveElementIds!,selected.elementId])},
     {...result,errors:[...result.errors,{elementId:selected.modulePointId,elementName:"Marker",missingDependencyId:"bad",message:"failure"}]},
     {...result,errors:[...result.errors,{elementId:selected.elementId,elementName:"Read",missingDependencyId:"bad",message:"failure"}]}
   ];

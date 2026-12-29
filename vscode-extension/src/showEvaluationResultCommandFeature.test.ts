@@ -6892,6 +6892,7 @@ it.each(["en","ja"] as const)("#2203 S1 direct local public coordinate point val
   const provided=inject("rustStdioParityBinaryPath" as never) as unknown;
   if(typeof provided!=="string"||!isAbsolute(provided))throw Error("missing immutable Rust binary");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:provided});
+  const demand=vi.spyOn(await import("../../src/geometry/calculationOnlyQuery"),"calculationOnlyQueryEndpointFor");
   request.mockImplementation(input=>rust.evaluateInput(input));
   const ja=language==="ja",close=ja?"閉じる":"Close";
   const select=(line:number,token:string,delta=0)=>{fixture.editor.selection.active={line,character:lines[line]!.indexOf(token)+delta};};
@@ -6926,7 +6927,8 @@ it.each(["en","ja"] as const)("#2203 S1 direct local public coordinate point val
     }
     expect(request).toHaveBeenCalledTimes(count+6);
     expect(fixture.doc.getText()).toBe(lines.join("\r\n"));
-  }finally{await rust.dispose();}
+    expect(demand).not.toHaveBeenCalled();
+  }finally{demand.mockRestore();await rust.dispose();}
 },30_000);
 
 it("#2203 S1 graph-backed member source never falls through to local evaluation",async()=>{
