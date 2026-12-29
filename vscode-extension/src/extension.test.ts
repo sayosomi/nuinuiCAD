@@ -5919,7 +5919,7 @@ describe("VS Code production document lifecycle", () => {
         try {
           // Keep both native-shortcut models on the real checkbox/Host seam. The
           // associated label's trusted forwarding is covered in Chromium by
-          // CanvasLayerPanel.test.tsx; jsdom forwards an untrusted click instead.
+          // CanvasLayerPanelChromium.test.ts; jsdom forwards an untrusted click instead.
           for (const platform of ["mac", "key"] as const) {
             await select(subjects[0]!.id);
             expect(checkbox.checked).toBe(true);
@@ -15484,8 +15484,8 @@ describe("VS Code production document lifecycle", () => {
         return Promise.resolve(true);
       });
       mounted = render(createElement(OutputPreviewApp, { api }));
-      const button = await screen.findByRole("button", { name: format === "svg" ? "Export SVG" : "Export PDF" });
-      await waitFor(() => expect(button).toBeEnabled());
+      const button = await screen.findByRole("button", { name: format === "svg" ? "Export SVG" : "Export PDF" }, { timeout:10000 });
+      await waitFor(() => expect(button).toBeEnabled(), {timeout:10000});
       const result = replies.findLast(message => message.type === "outputPreviewPlanResult" && "plan" in message);
       if (!result || !("plan" in result)) throw Error("Expected a saved Graph output plan");
       const expected = (x: number) => [

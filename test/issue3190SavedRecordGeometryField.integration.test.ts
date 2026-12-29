@@ -87,3 +87,119 @@ describe("#3190 saved Record geometry occurrence identity",()=>{
    }
  });
 });
+
+describe("#3208 nested Record aliases retain the producer-relative nominal field path", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => {
+    const binary = inject("rustStdioParityBinaryPath");
+    if (typeof binary !== "string" || !binary) throw Error("missing native evaluator");
+    rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  });
+  afterAll(() => rust?.dispose());
+
+  const header = ["record Q(p:point,l:line)", "record P(q:Q,own:Q)", "record T(p:P)"];
+  const fields = (n: string) => `Q(p:coordinate(x:${n},y:41),l:segment(start:(${n},0),end:(${n}+7,0)))`;
+  const body = (mode: "nested" | "deep" | "inline" | "whole" | "named", offset = 0) => {
+    const n = offset ? `N+${offset}` : "N";
+    const rows = mode === "inline" || mode === "whole"
+      ? mode === "inline"
+        ? [`const B:P=P(q:${fields(n)},own:${fields(n+"+100")})`]
+        : [`const A:P=P(q:${fields(n)},own:${fields(n+"+100")})`, "const B:P=A"]
+      : [
+        ...(mode === "named" ? [
+          `const Pt:point=coordinate(x:${n},y:41)`,
+          `const Ln:line=segment(start:(${n},0),end:(${n}+7,0))`,
+          "const A:Q=Q(p:Pt,l:Ln)"
+        ] : [`const A:Q=${fields(n)}`]),
+        "const Alias:Q=A",
+        `const B:P=P(q:Alias,own:${fields(n+"+100")})`
+      ];
+    const prefix = mode === "deep" ? "C.p" : "B";
+    return [
+      ...rows,
+      ...(mode === "deep" ? ["const C:T=T(p:B)"] : []),
+      `point R=from(source:${prefix}.q.p)`,
+      `line L=from(source:${prefix}.q.l)`,
+      `point Read=coordinate(x:${prefix}.q.p#x,y:${prefix}.q.l#length)`,
+      `point S=from(source:${prefix}.own.p)`,
+      `point Own=coordinate(x:${prefix}.own.p#x,y:${prefix}.own.l#length)`
+    ];
+  };
+  const verify = async (
+    elements: ReturnType<typeof fixtureFromSource>["elements"],
+    options: ReturnType<typeof optionsFor>,
+    values: readonly number[]
+  ) => {
+    const prepared = prepareRustEvaluation(elements, options);
+    const readers = new Set(elements.filter(element => ["R", "L", "S"].includes(element.name ?? "")).map(element => element.id));
+    const occurrences = (prepared.input.geometryInputTargets ?? [])
+      .filter(row => readers.has(row.elementId))
+      .flatMap(row => row.parameters.flatMap(({target}) =>
+        "kind" in target && target.kind === "geometryValue" ? [target.occurrence] : []
+      ));
+    expect(occurrences).toHaveLength(values.length * 3);
+    expect(new Set(occurrences.map(occurrence => JSON.stringify(occurrence))).size).toBe(occurrences.length);
+    for (const occurrence of occurrences) {
+      expect(prepared.input.geometryValueProgram?.filter(entry =>
+        JSON.stringify(entry.occurrence) === JSON.stringify(occurrence))).toHaveLength(1);
+    }
+    const scalarReaders = new Set(elements.filter(element => ["Read", "Own"].includes(element.name ?? "")).map(element => element.id));
+    const propertyOccurrences = (prepared.input.scalarExpressionPayload?.numericBindings ?? prepared.input.numericBindings ?? [])
+      .filter(row => scalarReaders.has(row.elementId))
+      .flatMap(row => row.typedExpression?.kind === "geometryProperty" && row.typedExpression.geometryValueOccurrence
+        ? [row.typedExpression.geometryValueOccurrence] : []);
+    expect(propertyOccurrences).toHaveLength(4 * values.length);
+    const propertyIds = new Set(propertyOccurrences.map(occurrence => JSON.stringify(occurrence)));
+    expect(propertyIds.size).toBe(propertyOccurrences.length);
+    for (const occurrence of occurrences) expect(propertyIds.has(JSON.stringify(occurrence))).toBe(true);
+    for (const occurrence of propertyOccurrences) {
+      expect(prepared.input.geometryValueProgram?.filter(entry =>
+        JSON.stringify(entry.occurrence) === JSON.stringify(occurrence))).toHaveLength(1);
+    }
+    for (const payload of [evaluateElementsReferencePayload(elements, options), await rust.evaluateInput(prepared.input)]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.geometryValueErrors ?? []).toEqual([]);
+      const actual = payload.computedGeometry.flatMap(row => {
+        if (row.kind === "point" && ["R", "Read", "S", "Own"].includes(row.name ?? "")) return [[row.name, row.x, row.y]];
+        return row.kind === "line" && row.name === "L" ? [[row.name, row.start.x, row.start.y, row.end.x, row.end.y]] : [];
+      });
+      // Dependency order may place independent geometry before scalar-driven
+      // probes. Their authored source identities and numeric results matter.
+      const byNameAndValue = (a: (string | number | undefined)[], b: (string | number | undefined)[]) =>
+        String(a[0]).localeCompare(String(b[0])) || Number(a[1]) - Number(b[1]);
+      expect(actual.sort(byNameAndValue)).toEqual(values.flatMap(n => [
+        ["R", n, 41], ["L", n, 0, n+7, 0], ["Read", n, 7], ["S", n+100, 41], ["Own", n+100, 7]
+      ]).sort(byNameAndValue));
+    }
+  };
+  for (const scope of ["root", "example", "module", "saved"] as const) {
+    for (const mode of ["nested", "deep", "inline", "whole", "named"] as const) {
+      it(`${scope}: ${mode} keeps alias and inline sibling geometry owners distinct`, async () => {
+        const local = body(mode);
+        if (scope === "saved") {
+          const definition = (offset: number) => ["nui 1", ...header, "export module M(N:number){", ...body(mode, offset), "}"].join("\n");
+          const {compiled, errors} = await buildRecordImport([
+            "nui 1", 'import "./a.nui" as a', 'import "./b.nui" as b',
+            "instance First=a::M(N:23)", "instance Second=b::M(N:67)"
+          ].join("\n"), {"a.nui": definition(0), "b.nui": definition(10)}, undefined, true);
+          expect(errors).toEqual([]);
+          if (!isLastGoodDslDocument(compiled)) throw Error("missing saved graph");
+          await verify(compiled.document.elements, buildEvaluationOptions({compiledDocument: compiled}), [23,77]);
+        } else {
+          const rows = scope === "root" ? ["const N:number=23", ...local]
+            : scope === "example" ? ["example {", "const N:number=23", ...local, "}"]
+            : ["module M(N:number){", ...local, "}", "instance First=M(N:23)", "instance Second=M(N:67)"];
+          const fixture = fixtureFromSource(["nui 1", ...header, ...rows].join("\n"), true, true);
+          expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+          await verify(fixture.elements, optionsFor(fixture), scope === "module" ? [23,67] : [23]);
+        }
+      });
+    }
+  }
+  it.each([
+    ["point R=from(source:B.q.missing)", "module-record-value-in-geometry"],
+    ["point R=from(source:B.q.l)", "module-geometry-type-mismatch"]
+  ])("rejects invalid nested alias operand: %s", (operand, code) => {
+    expect(() => fixtureFromSource(["nui 1", ...header, "const N:number=23", ...body("nested").slice(0,3), operand].join("\n"), true, true)).toThrow(code);
+  });
+});
