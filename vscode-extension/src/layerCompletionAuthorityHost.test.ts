@@ -21,7 +21,7 @@ it.each(["\n","\r\n"])("#3060 registered anonymous membership and output Layer s
    const at=text.indexOf(marker)+marker.length,from=at-2;let offered:ReturnType<typeof rows>=[];await vi.waitFor(async()=>{offered=rows(await complete(at));expect(offered.map(label).sort()).toEqual(["Se","Seam"].sort());},{timeout:10000});const item=offered.find(row=>label(row)==="Seam")!;
    expect(item.label).toMatchObject({label:"Seam"});const range=item.range as vscode.Range;expect(doc.offsetAt(range.start)).toBe(from);expect(doc.offsetAt(range.end)).toBe(at);
    const edited=text.slice(0,from)+String(item.insertText)+text.slice(at);expect(edited).toBe(text.slice(0,at)+"am"+text.slice(at));doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
-   await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(from+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);expect(doc.offsetAt(links[0]!.targetSelectionRange.start)).toBe(edited.indexOf("layer Seam")+6);},{timeout:10000});text=edited;
+   await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(from+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);const selection=links[0]?.targetSelectionRange;if(!selection)throw Error("Missing exact definition selection range");expect(doc.offsetAt(selection.start)).toBe(edited.indexOf("layer Seam")+6);},{timeout:10000});text=edited;
   }
   expect(doc.getText()).toBe(raw.replace("point in Se=","point in Seam=").replace("Guide,Se]","Guide,Seam]"));
   const host=activeVscodeMultiDocumentHost()!,original=host.completionSemanticSnapshotFor.bind(host);let release!:()=>void,capture!:()=>void;
@@ -50,6 +50,6 @@ it.each(["\n","\r\n"])("#3060 registered direct export const Layer gap (%j)",asy
   expect(doc.offsetAt(range.start)).toBe(cursor);expect(doc.offsetAt(range.end)).toBe(cursor);
   const edited=raw.slice(0,cursor)+String(item.insertText)+raw.slice(cursor);expect(edited).toBe(raw.slice(0,cursor)+"Local"+raw.slice(cursor));
   doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
-  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(cursor+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);expect(doc.offsetAt(links[0]!.targetSelectionRange.start)).toBe(edited.lastIndexOf("layer Local")+6);},{timeout:10000});
+  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(cursor+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);const selection=links[0]?.targetSelectionRange;if(!selection)throw Error("Missing exact definition selection range");expect(doc.offsetAt(selection.start)).toBe(edited.lastIndexOf("layer Local")+6);},{timeout:10000});
  }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
 },30000);

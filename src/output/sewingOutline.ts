@@ -100,6 +100,40 @@ function measure(name: string, parts: Span[], reversed: boolean): Path {
   };
 }
 
+// Collinear, ordered handles describe a straight edge without backtracking.
+function straightSpan(span: Span): Span {
+  if (!span.control) return span;
+  const { start, end, control: [a, b] } = span;
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  const projected = ([x, y]: XY) => dx * (x - start[0]) + dy * (y - start[1]);
+  const onLine = ([x, y]: XY) => dx * (y - start[1]) === dy * (x - start[0]);
+  if (projected(end) > 0 && onLine(a) && onLine(b) &&
+      0 <= projected(a) && projected(a) <= projected(b) && projected(b) <= projected(end))
+    return { start, end };
+  return span;
+}
+
+// A notch can divide one straight edge into consecutive sections. The
+// intersection query classifies collinear segments as overlaps, so test
+// their union only. Keep the original sections and every material station.
+function contourForIntersection(spans: Span[]) {
+  const result: Span[] = [];
+  for (const original of spans) {
+    const span = straightSpan(original);
+    const prev = result.at(-1);
+    if (prev && !prev.arc && !prev.control && !span.arc && !span.control && gap(prev.end, span.start) === 0) {
+      const dx = prev.end[0] - prev.start[0], dy = prev.end[1] - prev.start[1];
+      const u = span.end[0] - span.start[0], v = span.end[1] - span.start[1];
+      if (Math.abs(dx * v - dy * u) <= Number.EPSILON * (Math.abs(dx * v) + Math.abs(dy * u)) && dx * u + dy * v > 0) {
+        result[result.length - 1] = { start: prev.start, end: span.end };
+        continue;
+      }
+    }
+    result.push(span);
+  }
+  return result;
+}
+
 export function sewingOutline(piece: Piece, values: Values, pitch: number) {
   const panel = piece.panel.declaration;
   const point = (value: string, key: string) => {
@@ -142,7 +176,7 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number) {
   const pointOf = ([x, y]: XY) => ({ x, y });
   const contour = chain.flatMap((r) => r.parts);
   if (symmetric) contour.push(...transform(contour, true, mirror));
-  const segments = contour.map(({ start: a, end: b, arc, control }): ComputedGeometryValueOffsetLineSegment => {
+  const segments = contourForIntersection(contour).map(({ start: a, end: b, arc, control }): ComputedGeometryValueOffsetLineSegment => {
     const start = pointOf(a),
       end = pointOf(b),
       length = gap(a, b);

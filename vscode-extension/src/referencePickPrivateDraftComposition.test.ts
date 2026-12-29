@@ -4,6 +4,7 @@ import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,docume
 import {buildTemporaryExtractReferencePickGraph} from "./referencePickTerminalGraph";
 import {createRustStdioParityClient} from "../../test/evaluationParitySupport";
 import {buildEvaluationOptions} from "../../src/geometry/productionEvaluationContext";
+import {prepareRustEvaluation} from "../../src/geometry/rustEvaluationRunner";
 import {evaluationPayloadToResult} from "../../src/geometry/evaluationPayload";
 import {referencePickCandidates,referencePickSourceIdentityAtTarget} from "../../src/model/referencePickCandidates";
 import {temporaryExtractCandidateAuthority,proveTemporarilyCompletedExtract,proveTemporaryExtractResidualCompletion} from "../../src/vscode/referencePickExtractProjectionProof";
@@ -57,10 +58,26 @@ it("#3247 retains a complete canonical residual roster through the private autho
       expect(remapped,label).not.toBeNull();
       const authority=temporaryExtractCandidateAuthority(execution,remapped!);
       expect(authority,label).not.toBeNull();
-      const runtime=projectVscodeMultiDocumentCanvasRuntime({graph:execution.moduleRuntimeContext!.graph,compiled:execution,graphRevision:5,
-        unassignedDraft:true,privatePickRecovery:true});
-      expect(runtime?.preparedRustEvaluation.rustEligible,label).toBe(true);
-      const result=evaluationPayloadToResult(await rust.evaluate(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined})));
+      const runtime=projectVscodeMultiDocumentCanvasRuntime({graph:auth.graph,compiled:authored,graphRevision:5,privatePickRecovery:true});
+      if(!runtime)throw Error("Missing canonical private draft projection "+label);
+      expect(runtime.preparedRustEvaluation.rustEligible,label).toBe(true);
+      expect(runtime,label).toMatchObject({partialEvaluation:true,evaluationOnly:true,unassignedReferenceDraft:true});
+      expect(runtime.modulePresentation.sourceEditing,label).toBeUndefined();
+      const expectedPrepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({
+        compiledDocument:execution,evaluationLimitIndex:execution.document.evaluationLimitIndex,purpose:"canvas-authoring"}));
+      expect(JSON.stringify(runtime.preparedRustEvaluation),label).toBe(JSON.stringify(expectedPrepared));
+      const payload=await rust.evaluateInput(runtime.preparedRustEvaluation.input);
+      const independent=await rust.evaluate(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
+      expect(payload,label).toEqual(independent);
+      const result=evaluationPayloadToResult(payload);
+      expect(projectVscodeMultiDocumentCanvasRuntime({graph:{...auth.graph},compiled:authored,graphRevision:5,privatePickRecovery:true}),label).toBeNull();
+      const executionContext=execution.moduleRuntimeContext;
+      if(!executionContext)throw Error("Missing retained execution context "+label);
+      if(!authored.unassignedReferenceDraft)throw Error("Missing authored retained draft "+label);
+      const foreignExecution={...execution,moduleRuntimeContext:{...executionContext,graph:{...executionContext.graph,
+        dependencyFingerprints:new Map(executionContext.graph.dependencyFingerprints)}}};
+      const foreignDraft={...authored,unassignedReferenceDraft:{...authored.unassignedReferenceDraft,compiled:foreignExecution}};
+      expect(projectVscodeMultiDocumentCanvasRuntime({graph:auth.graph,compiled:foreignDraft,graphRevision:5,privatePickRecovery:true}),label).toBeNull();
       expect(result.errors,label).toEqual([]);
       const refs=referencePickCandidates({compiled:execution,evaluation:result,target:remapped!,excludeCyclicSourceReferences:true,stagedAuthoredMembers:true})
         .filter(row=>authority!.permits(row.elementId));

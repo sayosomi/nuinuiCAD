@@ -80,9 +80,15 @@ for(const mode of ["root","dynamic-module","forged-prior-generation"] as const)
           // reference checks; const conversion must not add a TS rerun.
           expect(reference).toHaveBeenCalledTimes(point?2:0);
           for(const [index,[input]] of request.mock.calls.entries()){
-            const payload=await request.mock.results[index]!.value;
-            const exact=schedule.mock.calls.flatMap(([owner,observed,result],i)=>
-              owner===process&&observed===input&&result===payload?[schedule.mock.results[i]!.value]:[]);
+            const returned=request.mock.results[index];
+            if(returned?.type!=="return")throw Error("Missing native evaluation return");
+            const payload=await returned.value;
+            const exact=schedule.mock.calls.flatMap(([owner,observed,result],i)=>{
+              if(owner!==process||observed!==input||result!==payload)return [];
+              const receipt=schedule.mock.results[i];
+              if(receipt?.type!=="return")throw Error("Missing native schedule receipt return");
+              return [receipt.value];
+            });
             if(!point||mode==="dynamic-module"){
               expect(exact.length).toBeGreaterThanOrEqual(1);
               for(const journal of exact){

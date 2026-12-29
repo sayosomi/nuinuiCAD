@@ -126,11 +126,12 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
         apply(next);
         return true;
       };
-      mocks.applyEdit.mockImplementation(async edit=>{
+      mocks.applyEdit.mockImplementation(async (edit: (typeof mocks.workspaceEdits)[number])=>{
         const replacements=edit.replacements;
         expect(replacements.length).toBeGreaterThan(0);
-        const edits=replacements.map(({uri,range,replacement}: {uri:typeof doc.uri;range:vscode.Range;replacement:string})=>{
+        const edits=replacements.map(({uri,range,replacement})=>{
           expect(uri).toBe(doc.uri);
+          if(!(range instanceof vscode.Range))throw Error("Missing native WorkspaceEdit range");
           return {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text:replacement};
         }).sort((a,b)=>b.from-a.from);
         return commitEdits(edits);

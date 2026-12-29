@@ -8279,9 +8279,9 @@ it.each(["root", "module", "saved", "namespace", "multi", "cancel", "source-stal
       runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,undo,redo,savedPath}) => {
       const before = await currentDraftAt(offset);
       const runtime = before.compiled.unassignedReferenceDraft?.compiled;
-      if (!runtime?.document) throw Error("No retained draft authority");
-      const evaluate = async (current: typeof runtime) => {
-        const result = evaluationPayloadToResult(await rust.evaluate(current.document!.elements,
+      if (!runtime||!isLastGoodDslDocument(runtime)) throw Error("No retained draft authority");
+      const evaluate = async (current: LastGoodDslDocument) => {
+        const result = evaluationPayloadToResult(await rust.evaluate(current.document.elements,
           buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex:undefined})));
         expect(result.errors).toEqual([]);
         const rows = [...result.computedGeometry.values()].filter(row => row.name === "Dependent");
@@ -8363,7 +8363,7 @@ it.each(["root","root-after","withheld-after","example","module","saved","namesp
       const residual=mode==="numeric"?expected.indexOf("x:,")+2:mode==="ordinary"?expected.indexOf("from:,")+5:expected.indexOf("<?>");
       const after=await currentDraftAt(residual);
       const execution=after.compiled.unassignedReferenceDraft?.compiled;
-      if(!execution?.document)throw Error("Missing retained execution after exact edit");
+      if(!execution||!isLastGoodDslDocument(execution))throw Error("Missing retained execution after exact edit");
       if(mode==="withheld-after"){
         expect(after.compiled.diagnostics.some(d=>d.code==="numeric-binding-unresolved")).toBe(true);
         expect(after.compiled.unassignedReferenceDraft?.withheldSourceDiagnostics?.some(d=>d.code==="numeric-binding-unresolved")).toBe(true);

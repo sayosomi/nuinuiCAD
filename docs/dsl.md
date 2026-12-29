@@ -98,6 +98,11 @@ The [back hair example](../examples/sewing-back-hair.nui) uses `dart` and
 join its roots to the head while `free` leaves the hair tips loose.
 See [shaping a single-layer insert](dsl/en/output.md#shaping-a-single-layer-insert).
 
+The [fringe example](../examples/sewing-fringe.nui) centres two curved
+roots on marks. The [folded arm example](../examples/sewing-folded-arm.nui)
+combines a dartless fringe, an ear across two seams and a prefilled bag
+with different upper and lower cuts. See [folding a bag opening](dsl/en/output.md#folding-a-bag-opening).
+
 ## Print Layout
 
 `place.mirror` accepts bare `false` (the default, ordinary side only), `true`

@@ -1,0 +1,40 @@
+nui 1
+
+// 一枚布の前髪。中央のダーツを縫ってから、左右の円弧を頭に挟み込む。
+// 取付幅は各円弧の長さ。頭頂の両側に置いた合印が取付区間の中心になる。
+const Radius: number = 30
+const HalfDart: number = 3
+fabric Plush(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+point Center = coordinate(x: -105, y: 0)
+arc UpperRight = arc(center: Center, radius: Radius, start: 0, end: 90)
+arc UpperLeft = arc(center: Center, radius: Radius, start: 90, end: 180)
+arc Lower = arc(center: Center, radius: Radius, start: 180, end: 360)
+point RM = polar(from: Center, angle: 45, distance: Radius)
+point LM = polar(from: Center, angle: 135, distance: Radius)
+panel Head(outline: [r: UpperRight, l: UpperLeft, jaw: Lower], marks: [rm: RM, lm: LM])
+
+arc RightRoot = arc(center: (HalfDart,0), radius: Radius, start: 0, end: 90)
+arc LeftRoot = arc(center: (-HalfDart,0), radius: Radius, start: 90, end: 180)
+line In = segment(start: RightRoot#end, end: (0,Radius / 2))
+line Out = segment(start: In#end, end: LeftRoot#start)
+line Tips = polyline(points: [LeftRoot#end, (-16,-4), (0,0), (16,-4), RightRoot#start], closed: false)
+panel HairCut(outline: [r: RightRoot, a: In, b: Out, l: LeftRoot, ends: Tips])
+
+assembly Fringe(fabric: Plush, front: Face) {
+  piece Face(panel: Head)
+  piece Back(panel: Head)
+  piece Bang(panel: HairCut, facing: @front)
+  color Skin(targets: [Face, Back], linearRGB: (0.98, 0.85, 0.75))
+  color Gold(targets: [Bang], linearRGB: (0.96, 0.55, 0.16))
+  sew Right(a: [Face.r], b: [Back.r], match: [(Face.rm, Back.rm)])
+  sew Left(a: [Face.l], b: [Back.l], match: [(Face.lm, Back.lm)])
+  sew Jaw(a: [Face.jaw], b: [Back.jaw])
+  chamber Body(parts: [Face, Back], pressurePa: 180)
+  dart D(left: Bang.a, right: Bang.b)
+  insert X(root: Bang.r, into: Right, center: Face.rm, ease: @none)
+  insert Y(root: Bang.l, into: Left, center: Face.lm, ease: @none)
+  free [Bang.ends]
+}
