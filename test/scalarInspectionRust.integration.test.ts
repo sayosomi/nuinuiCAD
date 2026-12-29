@@ -9390,3 +9390,90 @@ it("#2169 N actual failed nested initializer does not publish a selected value",
     }
   }finally{await rust.dispose();}
 },90_000);
+
+it.each([99,7])("#2169 N actual authored reference never borrows the equal-name sibling owner (donor=%s)",async donorValue=>{
+  const lines=["nui 1","record Size(value:number)","record Pair(size:Size)","namespace B {",`const x:number=${donorValue}`,
+    "const Other:Pair=Pair(size:Size(value:x+2))","}","namespace A {","const x:number=7",
+    "const Target:Pair=Pair(size:Size(value:x+2))","}"];
+  const fixture=fixtureFromSource(lines.join("\n"),true,true);
+  const doc=fixture.compiled!.doc;
+  const query=(candidate:typeof doc,line:number,token:string)=>queryDslEvaluationResult(candidate,{line,character:lines[line]!.indexOf(token)});
+  const target=query(doc,9,"value:"),child=query(doc,9,"x+2"),other=query(doc,5,"value:");
+  if(!target?.selector||!child?.selector||!other?.selector)throw Error("Missing actual authored reference proof");
+  const versions=doc.bindingVersions!,program=doc.scalarProgram!,analysis=doc.bindingAnalysis!;
+  const version=versions.versionsById.get(target.owner.versionId)!;
+  const root=version.initializer,foreign=versions.versionsById.get(other.owner.versionId)?.initializer;
+  if(root?.kind!=="binary"||root.left.kind!=="reference"||foreign?.kind!=="binary"||foreign.left.kind!=="reference")
+    throw Error("Missing independent actual same-name scalar references");
+  expect(root.left.name).toBe(foreign.left.name);
+  expect(root.left.bindingId).not.toBe(foreign.left.bindingId);
+  const forged={...root,left:{...root.left,bindingId:foreign.left.bindingId}};
+  const fakeVersion={...version,initializer:forged};
+  const coherent={...doc,bindingVersions:{...versions,
+    versionsById:new Map(versions.versionsById).set(version.id,fakeVersion),
+    versions:versions.versions.map(row=>row.id===version.id?fakeVersion:row)},
+    scalarProgram:{...program,statements:program.statements.map(row=>row.bindingId===target.owner.bindingId?
+      {...row,declaration:{...row.declaration,initializer:forged}}:row)}};
+  for(const token of ["value:","x+2","+","2)"])expect(query(coherent,9,token)).toBeNull();
+  expect(query(coherent,5,"value:")).toEqual(other);
+  const edges=analysis.graph.edgesByFromBindingId.get(target.owner.bindingId)!;
+  const edge=edges[0]!;
+  expect(edges).toHaveLength(1);
+  for(const changed of [[],[edge,edge],[{...edge,toBindingId:foreign.left.bindingId!}],
+    [{...edge,reference:{...edge.reference,fromBindingId:other.owner.bindingId}}],
+    [{...edge,reference:{...edge.reference,span:null}}],
+    [{...edge,reference:{...edge.reference,occurrenceIndex:1}}]]){
+    const candidate={...doc,bindingAnalysis:{...analysis,graph:{...analysis.graph,
+      edgesByFromBindingId:new Map(analysis.graph.edgesByFromBindingId).set(target.owner.bindingId,changed)}}};
+    expect(query(candidate,9,"value:")).toBeNull();
+    expect(query(candidate,9,"x+2")).toBeNull();
+    expect(query(candidate,5,"value:")).toEqual(other);
+  }
+  const semantic=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!;
+  const targetId=doc.statementMap!.statementIdByStatementIndex!.get(9)!;
+  const otherId=doc.statementMap!.statementIdByStatementIndex!.get(5)!;
+  const actual=semantic.rootRecordValuesByStatementId.get(targetId)!;
+  const donor=semantic.rootRecordValuesByStatementId.get(otherId)!;
+  const outer=actual.valueExpression,otherOuter=donor.valueExpression;
+  if(outer?.kind!=="constructor"||otherOuter?.kind!=="constructor")throw Error("Missing canonical source constructors");
+  const field=outer.constructor.fields[0]!,foreignField=otherOuter.constructor.fields[0]!;
+  const nested=field.valueExpression,foreignNested=foreignField.valueExpression;
+  if(nested?.kind!=="record"||nested.expression?.kind!=="constructor"||
+      foreignNested?.kind!=="record"||foreignNested.expression?.kind!=="constructor")throw Error("Missing canonical nested source constructors");
+  const inner=nested.expression;
+  const leaf=inner.constructor.fields[0]!,foreignLeaf=foreignNested.expression.constructor.fields[0]!;
+  const expression=leaf.expression,foreignExpression=foreignLeaf.expression;
+  if(!expression||!foreignExpression)throw Error("Missing actual source references");
+  const ownReference=expression.references[0]!,foreignReference=foreignExpression.references[0]!;
+  for(const references of [[],[ownReference,ownReference],[{...ownReference,target:foreignReference.target}],
+    [{...ownReference,nameSpan:{start:ownReference.nameSpan.start+1,end:ownReference.nameSpan.end}}]]){
+    const changedExpression={...expression,references};
+    const changedLeaf={...leaf,expression:changedExpression,valueExpression:{kind:"scalar" as const,expression:changedExpression}};
+    const changedNested={...nested,expression:{...inner,constructor:{...inner.constructor,fields:[changedLeaf]}}};
+    const fields=[{...field,valueExpression:changedNested}];
+    const candidate={...doc,moduleSemanticAnalysis:{...semantic,rootRecordValuesByStatementId:new Map(semantic.rootRecordValuesByStatementId).set(targetId,{
+      ...actual,fields,valueExpression:{...outer,constructor:{...outer.constructor,fields}},
+      fieldExpressions:actual.fieldExpressions.map(row=>row.valueExpression===nested?{...row,valueExpression:changedNested}:row)
+    })}};
+    expect(query(candidate,9,"value:")).toBeNull();
+    expect(query(candidate,9,"x+2")).toBeNull();
+    expect(query(candidate,5,"value:")).toEqual(other);
+  }
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("Missing immutable Rust stdio binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    const options=optionsFor(fixture);
+    const base=[evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluate(fixture.elements,options)];
+    for(const [selected,expected,owner] of [[target,[9,7,2],9],[child,[7],9],[other,[donorValue+2,donorValue,2],donorValue+2]] as const){
+      const request={...options,inspectionSelector:selected.selector};
+      for(const [i,payload] of [evaluateElementsReferencePayload(fixture.elements,request),await rust.evaluate(fixture.elements,request)].entries()){
+        const {inspectionResult,...unchanged}=payload;
+        expect(unchanged).toEqual(base[i]);
+        const terminal=readDslEvaluationResult(selected,evaluationPayloadToResult(payload));
+        expect(terminal).toEqual({kind:"number",value:owner});
+        expect(readDslScalarInspectionRows(doc,selected,inspectionResult,terminal!)?.map(row=>row.value.value)).toEqual(expected);
+      }
+    }
+  }finally{await rust.dispose();}
+},90_000);

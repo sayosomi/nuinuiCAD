@@ -3372,8 +3372,61 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
     const program = compiled.scalarProgram?.statements;
     if (!program || !spend(program.length + path.length) ||
         version.scopeId !== binding.effectiveScopeId || version.control.scopeId !== binding.effectiveScopeId ||
-        version.bindingKind !== "const" || !sameSpan(root.span, field.valueSpan) ||
-        !sameAuthoredScalarTree(expression.ast, root, undefined, 0, () => spend(1) ? undefined : null)) return null;
+        version.bindingKind !== "const" || !sameSpan(root.span, field.valueSpan)) return null;
+    // A matching name/span is not reference authority. The selected authored
+    // leaf already has both a source-semantic target and its lowered owner's
+    // occurrence edge. Require their exact agreement with every typed read.
+    const references = expression.references;
+    const edges = compiled.bindingAnalysis?.graph.edgesByFromBindingId.get(bindingId) ?? [];
+    if (references.length !== edges.length || !spend(references.length + edges.length)) return null;
+    const spanKey = (span: DslSpan) => `${span.start}:${span.end}`;
+    const bySpan = new Map<string, ModuleScalarReference>();
+    const edgeBySpan = new Map<string, (typeof edges)[number]>();
+    for (const reference of references) {
+      const key = spanKey(reference.span);
+      if (bySpan.has(key)) return null;
+      bySpan.set(key, reference);
+    }
+    for (const [index, edge] of edges.entries()) {
+      const reference = edge.reference;
+      if (!reference.span || reference.lazy || reference.fromBindingId !== bindingId ||
+          reference.occurrenceIndex !== index || reference.resolution.kind !== "resolved" ||
+          reference.resolution.binding.id !== edge.toBindingId) return null;
+      const key = spanKey(reference.span);
+      if (edgeBySpan.has(key)) return null;
+      edgeBySpan.set(key, edge);
+    }
+    const consumed = new Set<string>();
+    const referenceMatches = (source: Extract<ScalarExpressionAst, { kind: "reference" }>,
+      loweredRead: Extract<TypedScalarExpression, { kind: "reference" }>): boolean => {
+      const key = spanKey(source.span);
+      const reference = bySpan.get(key);
+      const edge = edgeBySpan.get(key);
+      const target = reference?.target;
+      if (consumed.has(key) || !reference || reference.resolution !== "resolved" ||
+          target?.kind !== "documentBinding" || target.identity ||
+          source.name !== reference.name || !sameSpan(source.span, reference.span) ||
+          !sameSpan(source.nameSpan, reference.nameSpan) ||
+          !sameSpan(loweredRead.nameSpan, reference.nameSpan) ||
+          loweredRead.bindingId !== target.bindingId || !edge ||
+          edge.toBindingId !== target.bindingId || edge.reference.name !== reference.name ||
+          target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
+          compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId) return false;
+      const declared = compiled.statements[target.statementIndex];
+      const referenced = catalog?.bindingsById.get(target.bindingId);
+      if (!referenced || referenced.id !== target.bindingId || referenced.kind !== "typed" ||
+          referenced.mutability !== "const" || referenced.statementIndex !== target.statementIndex ||
+          declared?.kind !== "typedDeclaration" || declared.bindingKind !== "const" ||
+          !declared.nameSpan || !referenced.nameSpan || !sameSpan(declared.nameSpan, referenced.nameSpan) ||
+          declared.name !== referenced.name || referenced.declaredType?.kind !== loweredRead.type?.kind ||
+          declared.valueType?.kind !== loweredRead.type?.kind ||
+          referenced.effectiveScopeId !== namespace?.scopeIndex.scopeOfStatement.get(target.statementIndex) ||
+          edge.reference.resolution.kind !== "resolved" || edge.reference.resolution.binding !== referenced) return false;
+      consumed.add(key);
+      return true;
+    };
+    if (!sameAuthoredScalarTree(expression.ast, root, referenceMatches, 0, () => spend(1) ? undefined : null) ||
+        consumed.size !== bySpan.size) return null;
     const producers = program.filter(row => row.bindingId === bindingId);
     const producer = producers[0];
     if (producers.length !== 1 || !producer || producer.kind !== "declare" || producer.iterationOwnerBindingId ||

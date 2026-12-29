@@ -2093,6 +2093,48 @@ it.each([false,true])("#2169 N registered nested numeric constructor field label
   expect(mocks.clipboard).toHaveBeenCalledTimes(4);
 });
 
+it("#2169 N registered authored reference rejects a coherent foreign owner before dispatch",async()=>{
+  const lines=["nui 1","record Size(value:number)","record Pair(size:Size)","namespace B {","const x:number=99",
+    "const Other:Pair=Pair(size:Size(value:x+2))","}","namespace A {","const x:number=7",
+    "const Target:Pair=Pair(size:Size(value:x+2))","}"];
+  const {fixture,run,pickers,request,rust,authority}=setup(lines.join("\n"),"en",true);
+  for(const [token,expected] of [["value:","9"],["x+2","7"]] as const){
+    fixture.editor.selection.active={line:9,character:lines[9]!.indexOf(token)};
+    await run();
+    expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual([expected]);
+    pickers.at(-1)!.select(0);pickers.at(-1)!.accept();expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+  }
+  expect(request).toHaveBeenCalledTimes(2);
+  const session=authority()!.session,snapshot=session.runtimeEvaluationSnapshot()!,doc=snapshot.compiled;
+  const query=(line:number)=>queryDslEvaluationResult(doc,{line,character:lines[line]!.indexOf("value:")});
+  const target=query(9),other=query(5);
+  if(!target||!other)throw Error("Missing genuine selected owners");
+  const versions=doc.bindingVersions!,program=doc.scalarProgram!;
+  const version=versions.versionsById.get(target.owner.versionId)!;
+  const root=version.initializer,foreign=versions.versionsById.get(other.owner.versionId)?.initializer;
+  if(root?.kind!=="binary"||root.left.kind!=="reference"||foreign?.kind!=="binary"||foreign.left.kind!=="reference")
+    throw Error("Missing actual sibling reference donor");
+  const forged={...root,left:{...root.left,bindingId:foreign.left.bindingId}};
+  const fakeVersion={...version,initializer:forged};
+  const coherent={...doc,bindingVersions:{...versions,
+    versionsById:new Map(versions.versionsById).set(version.id,fakeVersion),
+    versions:versions.versions.map(row=>row.id===version.id?fakeVersion:row)},
+    scalarProgram:{...program,statements:program.statements.map(row=>row.bindingId===target.owner.bindingId?
+      {...row,declaration:{...row.declaration,initializer:forged}}:row)}};
+  const spy=vi.spyOn(session,"runtimeEvaluationSnapshot").mockReturnValue({...snapshot,compiled:coherent});
+  try{
+    const acquired=rust.get.mock.calls.length;
+    for(const token of ["value:","x+2"]){
+      fixture.editor.selection.active={line:9,character:lines[9]!.indexOf(token)};
+      await run();
+      expect(pickers.at(-1)?.items.map(item=>item.label)).toEqual(["Close"]);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(rust.get).toHaveBeenCalledTimes(acquired);
+      expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+    }
+  }finally{spy.mockRestore();}
+});
+
 it("#2169 N registered failed nested initializer never copies a value",async()=>{
   const line="const Target: Pair = Pair(size: Size(value: 1 / 0))";
   const {fixture,run,pickers,request}=setup(["nui 1","record Size(value: number)","record Pair(size: Size)",line].join("\n"),"en",true);
