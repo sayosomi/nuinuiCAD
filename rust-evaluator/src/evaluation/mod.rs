@@ -1115,7 +1115,17 @@ fn evaluate_document_with_schedule_capture(
     let binding_versions = input
         .binding_versions
         .as_ref()
-        .map(|payload| validate_binding_versions_payload(payload, &input.elements))
+        .map(|payload| {
+            if input.inspection_selector.is_some() {
+                scalars::validate_binding_versions_for_inspection(
+                    payload,
+                    &input.elements,
+                    input.inspection_selector.as_ref(),
+                )
+            } else {
+                validate_binding_versions_payload(payload, &input.elements)
+            }
+        })
         .transpose()
         .map_err(|error| EvaluationCommandError {
             code: error.code.as_str().to_owned(),
@@ -3547,7 +3557,17 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let binding_versions = input
         .binding_versions
         .as_ref()
-        .map(|payload| validate_binding_versions_payload(payload, &input.elements))
+        .map(|payload| {
+            if input.inspection_selector.is_some() {
+                scalars::validate_binding_versions_for_inspection(
+                    payload,
+                    &input.elements,
+                    input.inspection_selector.as_ref(),
+                )
+            } else {
+                validate_binding_versions_payload(payload, &input.elements)
+            }
+        })
         .transpose()
         .expect("evaluation test input binding_versions must be valid");
     let property_bindings =

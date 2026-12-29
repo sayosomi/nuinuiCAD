@@ -1,4 +1,4 @@
-import { queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
+import { queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -9476,4 +9476,573 @@ it.each([99,7])("#2169 N actual authored reference never borrows the equal-name 
       }
     }
   }finally{await rust.dispose();}
+},90_000);
+
+describe.each(["TS", "Rust"] as const)("#2158 E2/E4b %s selected authored record collection", engine => {
+  const pair = ["record Pair(value:number)", "const pairs:Pair[]=[Pair(value:42),Pair(value:23)]"];
+  const packet = ["record Packet(xs:number[])", "const packet:Packet=Packet(xs:[7,19])", "const i:number=1", "const indexes:number[]=[1]"];
+  type Cell = { defs: readonly string[]; expr: string; token: string; value: number|boolean|string|null; rawIndex?: number; hidden?: boolean;
+    children?: readonly (readonly [string, number])[]; refused?: string; scope?: "namespace"|"qualified" };
+  const cases: Cell[] = [
+    ...[0,1].map(i=>({defs:[...pair,`const chosen:Pair=pairs[${i}]`],expr:"chosen.value",token:"value",value:i===0?42:23})),
+    {defs:[...pair,"const chosen:Pair=pairs[0]","const Alias:Pair=chosen"],expr:"Alias.value",token:"value",value:42},
+    {defs:["record Pair(value:number)","const pairs:Pair[]=[Pair(value:1)]","const mapped:Pair[]=for item in pairs { Pair(value:item.value+10) }","const chosen:Pair=mapped[0]"],expr:"chosen.value",token:"value",value:11},
+    {defs:["record Size(value:number)","record Pair(size:Size)","const pools:Pair[]=[Pair(size:Size(value:42))]","const chosen:Pair=pools[0]"],expr:"chosen.size.value",token:"value",value:42},
+    ...[true,false].flatMap(present=>["coalesce","match"].map(kind=>({defs:["record Pair(value:number)","const seed:Pair=Pair(value:42)","const fallback:Pair=Pair(value:23)",`const maybe:Pair?=${present?"seed":"none"}`,
+      `const selected:Pair=${kind==="coalesce"?"maybe ?? fallback":"match maybe { none => fallback some item => item }"}`],expr:"selected.value",token:"value",value:present?42:23,rawIndex:0,hidden:true}))),
+    ...["maybe ?? Pair(value:1/0)","match maybe { none => Pair(value:1/0) some item => item }"].map(expr=>({defs:["record Pair(value:number)","const seed:Pair=Pair(value:42)","const maybe:Pair?=seed",`const selected:Pair=${expr}`],expr:"selected.value",token:"value",value:42,rawIndex:0,hidden:true})),
+    ...[0,1].map(i=>({defs:pair,expr:`pairs[${i}].value`,token:"value",value:i===0?42:23,refused:`[${i}]`})),
+    {defs:[...pair,"const i:number=1"],expr:"pairs[i].value",token:"value",value:23,rawIndex:1,children:[["i",1]]},
+    {defs:[...pair,"const i:number=1"],expr:"pairs[i+0].value",token:"value",value:23,rawIndex:1,children:[["i+0",1],["i",1],["0",0]]},
+    {defs:["record R(x:number)","record Bag(rows:R[])","const pool:R[]=[R(x:5)]","const bag:Bag=Bag(rows:[pool[0]])"],expr:"bag.rows[0].x",token:"x",value:5,rawIndex:0,hidden:true,refused:"[0]"},
+    ...[0,1].map(i=>({defs:packet,expr:`packet.xs[${i}]`,token:"xs",value:i===0?7:19,rawIndex:i,children:[[String(i),i]] as const})),
+    {defs:packet,expr:"packet.xs[i]",token:"xs",value:19,rawIndex:1,children:[["i",1]]},
+    {defs:packet,expr:"packet.xs[i+0]",token:"xs",value:19,rawIndex:1,children:[["i+0",1],["i",1],["0",0]]},
+    {defs:packet,expr:"packet.xs[indexes[0]]",token:"xs",value:19,rawIndex:1,children:[["indexes[0]",1],["0",0]]},
+    {defs:packet,expr:"packet.xs[2]",token:"xs",value:null},
+    {defs:packet,expr:"packet.xs[-1]",token:"xs",value:null},
+    {defs:packet,expr:"packet.xs.length",token:"length",value:2},
+    {defs:["record Packet(xs:number[])","const packet:Packet=Packet(xs:[])"],expr:"packet.xs.length",token:"length",value:0},
+    {defs:["record Pair(value:boolean)","const pairs:Pair[]=[Pair(value:false)]"],expr:"pairs[0].value",token:"value",value:false},
+    {defs:["record Pair(value:string)",'const pairs:Pair[]=[Pair(value:"")]'],expr:"pairs[0].value",token:"value",value:""},
+    {defs:["record Pair(value:number)","const pairs:Pair[]=[Pair(value:0)]"],expr:"pairs[0].value",token:"value",value:0},
+    {defs:[...packet,"const alias:Packet=packet"],expr:"alias.xs[i]",token:"xs",value:19,rawIndex:1,children:[["i",1]]},
+    {defs:[...packet,"const alias:Packet=packet"],expr:"alias.xs[1]",token:"xs",value:19,rawIndex:1,children:[["1",1]]},
+    {defs:[...packet,"const alias:Packet=packet","const second:Packet=alias"],expr:"second.xs[i]",token:"xs",value:19,rawIndex:1,children:[["i",1]]},
+    {defs:[...packet,"const alias:Packet=packet"],expr:"alias.xs.length",token:"length",value:2},
+    {defs:["record R(x:number)","record Bag(rows:R[])","const pool:R[]=[R(x:5)]","const bag:Bag=Bag(rows:[pool[0]])","const alias:Bag=bag"],expr:"alias.rows[0].x",token:"x",value:5,rawIndex:0,hidden:true,refused:"[0]"},
+    {defs:packet,expr:"packet.xs[1]",token:"xs",value:19,rawIndex:1,children:[["1",1]],scope:"namespace"},
+    {defs:packet,expr:"::N::packet.xs[1]",token:"xs",value:19,rawIndex:1,children:[["1",1]],scope:"qualified"},
+  ];
+  it.each(cases)("$expr ($value)", async cell => {
+    const declaration=`const observed:${typeof cell.value === "string" ? "string" : typeof cell.value === "boolean" ? "boolean" : "number"}=${cell.expr}`;
+    const lines=["nui 1",...(cell.scope?[cell.defs[0]!,"namespace N {",...cell.defs.slice(1)]:cell.defs),...(cell.scope==="qualified"?["}"]:[]),declaration,...(cell.scope==="namespace"?["}"]:[])];
+    const line=lines.indexOf(declaration),fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+    const wire=buildRustEvaluationInput(fixture.elements,options);
+    expect(wire.bindingVersions).toBeDefined();
+    const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+    if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust binary");
+    const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+    try {
+      const baseline=rust?await rust.evaluateInput(wire):evaluateElementsReferencePayload(fixture.elements,options);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      const target=queryDslEvaluationResult(doc,{line,character:declaration.lastIndexOf(cell.token)})!;
+      expect(target).toMatchObject({expression:cell.expr,requiresPublicBinding:true,selector:{mode:"ordered",targetPath:[]}});
+      const selector=target.selector!;
+      const actual=rust?await rust.evaluateInput({...wire,inspectionSelector:selector}):evaluateElementsReferencePayload(fixture.elements,{...options,inspectionSelector:selector});
+      const {inspectionResult,...normal}=actual;
+      expect(normal).toEqual(baseline);
+      const result=evaluationPayloadToResult(actual),owner=readDslEvaluationResult(target,result);
+      if(cell.value===null){expect(inspectionResult?.status).toBe("unavailable");expect(owner).toBeNull();return;}
+      const expected={kind:typeof cell.value,value:cell.value};
+      expect(owner).toEqual(expected);
+      expect(readDslEvaluationResult(target,{...result,computedScalarBindings:undefined})).toBeNull();
+      expect(inspectionResult).toMatchObject({selector,status:"ok",ownerRoot:expected,nodes:[expect.objectContaining({path:[],value:expected}) , ...Array.from({length:cell.hidden?1:cell.children?.length??0},()=>expect.anything())]});
+      const expectedRows=[{expression:cell.expr,value:expected},...(cell.children??[]).map(([expression,value])=>({expression,value:{kind:"number",value}}))];
+      expect(readDslScalarInspectionRows(doc,target,inspectionResult,owner!)).toEqual(expectedRows);
+      expect(readDslScalarInspectionRows(doc,target,inspectionResult,expected as never)).toBeNull(); // no history-only or fabricated root proof
+      if(cell.refused)expect(queryDslEvaluationResult(doc,{line,character:declaration.indexOf(cell.refused)+1})).toBeNull();
+      if(inspectionResult?.status!=="ok")throw Error("missing actual selected capture");
+      if(cell.rawIndex!==undefined){
+        const node=inspectionResult.nodes[1]!;
+        expect(node).toMatchObject({path:[{role:"index"}],value:{kind:"number",value:cell.rawIndex}});
+        if(cell.hidden)expect(node.span).toEqual(inspectionResult.nodes[0]!.span);
+        else expect(node.span).not.toEqual(inspectionResult.nodes[0]!.span);
+        for(const nodes of [inspectionResult.nodes.slice(0,1),[...inspectionResult.nodes,node],
+          [inspectionResult.nodes[0]!,{...node,path:[{role:"right" as const}]},...inspectionResult.nodes.slice(2)],
+          [inspectionResult.nodes[0]!,{...node,value:{kind:"number" as const,value:Infinity}},...inspectionResult.nodes.slice(2)],
+          [inspectionResult.nodes[0]!,{...node,value:{kind:"string" as const,value:"bad"}},...inspectionResult.nodes.slice(2)]])
+          expect(readDslScalarInspectionRows(doc,target,{...inspectionResult,nodes},owner!)).toBeNull();
+        if(cell.hidden)expect(readDslScalarInspectionRows(doc,target,{...inspectionResult,nodes:[inspectionResult.nodes[0]!,{...node,value:{kind:"number",value:999}}]},owner!)).toBeNull();
+      }
+      if(cell.children?.length){
+        const index=cell.children[0]![0],character=declaration.indexOf("[")+1+(index==="i+0"?1:0);
+        const child=queryDslEvaluationResult(doc,{line,character})!;
+        expect(child.selector?.targetPath[0]?.role).toBe("index");
+      }
+    } finally {await rust?.dispose();}
+  });
+});
+
+it.each(["TS","Rust"] as const)("#2158 E2/E4b %s sentinel refuses unproved descriptor/order, including valid ordinary values",async engine=>{
+  const lines=["nui 1","record Packet(xs:number[])","const packet:Packet=Packet(xs:[7,19])","const xs:number[]=[7,19]","const observed:number=packet.xs[1]"];
+  const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+  const target=queryDslEvaluationResult(doc,{line:4,character:lines[4]!.indexOf(".xs")+1})!;
+  const selector=target.selector!;expect(selector.mode).toBe("ordered");if(selector.mode!=="ordered")throw Error("ordered required");
+  const version=doc.bindingVersions!.versionsById.get(selector.versionId)!;
+  if(version.initializer?.kind!=="collectionIndex"||!version.initializer.collectionValueId)throw Error("actual field index required");
+  const root=version.initializer,wire=buildRustEvaluationInput(fixture.elements,options),ordinary=doc.sourceLexicalNamespace!.geometryArraySemanticAnalysis!.genericValuesByStatementIndex.get(3)!;
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try {
+    for(const initializer of [{...root,targetSourceOrder:-2},{...root,collectionValueId:ordinary.statementId}]){
+      const changed={...version,initializer},versions=doc.bindingVersions!.versions.map(v=>v===version?changed:v),versionsById=new Map(doc.bindingVersions!.versionsById).set(version.id,changed);
+      const altered={...doc.bindingVersions!,versions,versionsById};
+      // A coherent altered compiler view still disagrees with its authored semantic field carrier.
+      expect(queryDslEvaluationResult({...doc,bindingVersions:altered},{line:4,character:lines[4]!.indexOf(".xs")+1})).toBeNull();
+      const changedWire={...wire,bindingVersions:{...wire.bindingVersions!,versions:wire.bindingVersions!.versions.map(v=>v.versionId===version.id?{...v,initializer}:v)}};
+      const baseline=rust?await rust.evaluateInput(changedWire):evaluateElementsReferencePayload(fixture.elements,{...options,bindingVersions:altered});
+      const requested=rust?await rust.evaluateInput({...changedWire,inspectionSelector:selector}):evaluateElementsReferencePayload(fixture.elements,{...options,bindingVersions:altered,inspectionSelector:selector});
+      const {inspectionResult,...unchanged}=requested;
+      expect(unchanged).toEqual(baseline);
+      expect(inspectionResult?.status).toBe("unavailable");
+    }
+  } finally {await rust?.dispose();}
+});
+
+it.each(["TS","Rust"] as const)("#2158 E2/E4b %s actual coherent alternate descriptor cannot authenticate the authored field",async engine=>{
+  const lines=["nui 1","record Packet(xs:number[],ys:number[])","const packet:Packet=Packet(xs:[7,19],ys:[29,83])",
+    "const observed:number=packet.xs[1]","const other:number=packet.ys[1]"];
+  const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+  const target=queryDslEvaluationResult(doc,{line:3,character:lines[3]!.indexOf("xs")})!,other=queryDslEvaluationResult(doc,{line:4,character:lines[4]!.indexOf("ys")})!;
+  const selector=target.selector!;if(selector.mode!=="ordered"||other.authored?.node.kind!=="collectionIndex")throw Error("actual ordered collection required");
+  const version=doc.bindingVersions!.versionsById.get(selector.versionId)!;
+  if(version.initializer?.kind!=="collectionIndex")throw Error("missing selected authored initializer");
+  const initializer={...version.initializer,collectionValueId:other.authored.node.collectionValueId};
+  expect(initializer.collectionValueId).not.toBe(version.initializer.collectionValueId);
+  const changed={...version,initializer},versions=doc.bindingVersions!.versions.map(v=>v===version?changed:v),versionsById=new Map(doc.bindingVersions!.versionsById).set(version.id,changed);
+  const altered={...doc.bindingVersions!,versions,versionsById};
+  const changedDoc={...doc,bindingVersions:altered};
+  // Source and reader retain the actual authored xs field even though the
+  // altered explicit runtime input is internally coherent and yields ys.
+  expect(queryDslEvaluationResult(changedDoc,{line:3,character:lines[3]!.indexOf("xs")})).toBeNull();
+  const wire=buildRustEvaluationInput(fixture.elements,options);
+  const changedWire={...wire,bindingVersions:{...wire.bindingVersions!,versions:wire.bindingVersions!.versions.map(v=>v.versionId===version.id?{...v,initializer}:v)}};
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try {
+    const baseline=rust?await rust.evaluateInput(changedWire):evaluateElementsReferencePayload(fixture.elements,{...options,bindingVersions:altered});
+    const selected=rust?await rust.evaluateInput({...changedWire,inspectionSelector:selector}):evaluateElementsReferencePayload(fixture.elements,{...options,bindingVersions:altered,inspectionSelector:selector});
+    const {inspectionResult,...unchanged}=selected;
+    expect(unchanged).toEqual(baseline);
+    expect(inspectionResult).toMatchObject({status:"ok",ownerRoot:{kind:"number",value:83}});
+    const proof=readDslEvaluationResult(target,evaluationPayloadToResult(selected));
+    expect(proof).toEqual({kind:"number",value:83});
+    expect(readDslScalarInspectionRows(changedDoc,target,inspectionResult,proof!)).toBeNull();
+  } finally {await rust?.dispose();}
+});
+
+it.each(["TS","Rust"] as const)("#2158 E2/E4b %s paired Record field alias refuses foreign owner, alternate field and cycle",async engine=>{
+  const lines=["nui 1","record Packet(xs:number[],ys:number[])","const p:Packet=Packet(xs:[11,37],ys:[21,83])",
+    "const foreign:Packet=Packet(xs:[41,97],ys:[51,109])","const alias:Packet=p","const i:number=1",
+    "const observed:number=alias.xs[i]","const otherField:number=p.ys[i]","const otherOwner:number=foreign.xs[i]"];
+  const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+  const select=(line:number)=>queryDslEvaluationResult(doc,{line,character:lines[line]!.lastIndexOf(line===7?"ys":"xs")})!;
+  const selected=select(6),otherField=select(7),otherOwner=select(8),selector=selected.selector!;
+  const field=selected.authored?.node,alternate=otherField.authored?.node,foreign=otherOwner.authored?.node;
+  if(field?.kind!=="collectionIndex"||!field.collectionValueId||alternate?.kind!=="collectionIndex"||!alternate.collectionValueId||foreign?.kind!=="collectionIndex"||!foreign.collectionValueId)throw Error("actual typed field descriptor required");
+  const aliasOwnerId=recordValueCollectionIdFor([],doc.statementMap!.statementIdByStatementIndex!.get(4)!);
+  const fieldId=field.collectionValueId,wire=buildRustEvaluationInput(fixture.elements,options);
+  const collections=wire.bindingVersions!.collectionValues!,alias=collections.find(c=>c.valueId===fieldId),owner=collections.find(c=>c.valueId===aliasOwnerId);
+  expect(alias?.kind).toBe("alias");expect(owner?.kind).toBe("alias");
+  if(alias?.kind!=="alias"||owner?.kind!=="alias")throw Error("paired aliases missing");
+  const node=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(1)!;
+  expect(fieldId).toBe(recordFieldContentsCollectionValueIdFor(aliasOwnerId,[node.fields[0]!.identity]));
+  expect(alias.targetValueId).toBe(recordFieldContentsCollectionValueIdFor(owner.targetValueId,[node.fields[0]!.identity]));
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try {
+    for(const {fieldTarget,ownerTarget,expected} of [
+      {fieldTarget:alternate.collectionValueId,ownerTarget:owner.targetValueId,expected:83},
+      {fieldTarget:foreign.collectionValueId,ownerTarget:owner.targetValueId,expected:97},
+      {fieldTarget:fieldId,ownerTarget:aliasOwnerId,expected:null},
+    ]) {
+      const altered=collections.map(c=>c.valueId===fieldId?{...alias,targetValueId:fieldTarget}:c.valueId===aliasOwnerId?{...owner,targetValueId:ownerTarget}:c);
+      const requestOptions={...options,scalarProgram:{...options.scalarProgram!,collectionValues:altered}};
+      const alteredWire={...wire,bindingVersions:{...wire.bindingVersions!,collectionValues:altered}};
+      const baseline=rust?await rust.evaluateInput(alteredWire):evaluateElementsReferencePayload(fixture.elements,requestOptions);
+      const observed=baseline.computedScalarBindings?.find(b=>b.bindingId===selected.owner.bindingId)?.evaluation;
+      if(expected===null)expect(observed?.status).toBe("error");
+      else expect(observed).toMatchObject({status:"ok",value:{kind:"number",value:expected}});
+      const actual=rust?await rust.evaluateInput({...alteredWire,inspectionSelector:selector}):evaluateElementsReferencePayload(fixture.elements,{...requestOptions,inspectionSelector:selector});
+      const {inspectionResult,...unchanged}=actual;
+      expect(unchanged).toEqual(baseline);expect(inspectionResult?.status).toBe("unavailable");
+    }
+  } finally {await rust?.dispose();}
+});
+
+it.each(["TS","Rust"] as const)("#2158 E2/E4b %s coherent paired Record aliases cannot replace the authored target",async engine=>{
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try{
+    for(const equal of [false,true]){
+      const lines=["nui 1","record Packet(xs:number[])","const p:Packet=Packet(xs:[11,37])",
+        "const foreign:Packet=Packet(xs:"+(equal?"[11,37]":"[41,97,109]")+")","const alias:Packet=p",
+        "const second:Packet=alias","const i:number=1","const directIndex:number=alias.xs[i]","const directLength:number=alias.xs.length",
+        "const chainedIndex:number=second.xs[i]","const chainedLength:number=second.xs.length",
+        "const foreignIndex:number=foreign.xs[i]","const foreignLength:number=foreign.xs.length"];
+      const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+      const wire=buildRustEvaluationInput(fixture.elements,options);
+      const id=(line:number)=>recordValueCollectionIdFor([],doc.statementMap!.statementIdByStatementIndex!.get(line)!);
+      const field=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(1)!.fields[0]!.identity;
+      const contents=(line:number)=>recordFieldContentsCollectionValueIdFor(id(line),[field]);
+      const collections=wire.bindingVersions!.collectionValues!;
+      const select=(candidate:typeof doc,line:number)=>queryDslEvaluationResult(candidate,{line,character:lines[line]!.indexOf(lines[line]!.includes(".length")?"length":"xs")});
+      const evaluate=async(rows:typeof collections,selector?:ScalarInspectionSelector)=>{
+        const runtimeOptions={...options,scalarProgram:{...options.scalarProgram!,collectionValues:rows},...(selector?{inspectionSelector:selector}:{})};
+        const input={...wire,bindingVersions:{...wire.bindingVersions!,collectionValues:rows},...(selector?{inspectionSelector:selector}:{})};
+        return rust?await rust.evaluateInput(input):evaluateElementsReferencePayload(fixture.elements,runtimeOptions);
+      };
+      const normal=await evaluate(collections);
+      const selected=new Map<number,NonNullable<ReturnType<typeof select>>>();
+      const receipts=new Map<number,Awaited<ReturnType<typeof evaluate>>>();
+      for(const line of [7,8,9,10,11,12]){
+        const target=select(doc,line);
+        if(!target?.selector)throw Error("missing genuine authored query at "+line);
+        selected.set(line,target);
+        const payload=await evaluate(collections,target.selector);
+        receipts.set(line,payload);
+        const {inspectionResult,...unchanged}=payload;
+        expect(unchanged).toEqual(normal);
+        const value=line%2===1?(line===11&&!equal?97:37):(line===12&&!equal?3:2);
+        const terminal=readDslEvaluationResult(target,evaluationPayloadToResult(payload));
+        expect(terminal).toEqual({kind:"number",value});
+        expect(readDslScalarInspectionRows(doc,target,inspectionResult,terminal!)?.map(row=>row.value.value))
+          .toEqual(line%2===1?[value,1]:[value]);
+      }
+      expect(new Set([...selected.values()].map(target=>target.owner.bindingId)).size).toBe(6);
+      for(const [from,to,affected] of [[4,2,[7,8,9,10]],[5,4,[9,10]]] as const){
+        const owner=collections.find(row=>row.valueId===id(from)),member=collections.find(row=>row.valueId===contents(from));
+        if(owner?.kind!=="alias"||member?.kind!=="alias")throw Error("missing actual paired alias descriptors");
+        expect(owner.targetValueId).toBe(id(to));expect(member.targetValueId).toBe(contents(to));
+        // Alter both actual runtime edges coherently to a genuine different
+        // declaration of the same nominal type. The native evaluator must
+        // still evaluate its explicit alternate input, not infer Source.
+        const changed=collections.map(row=>row===owner?{...owner,targetValueId:id(3)}:row===member?{...member,targetValueId:contents(3)}:row);
+        const changedDoc={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:changed}};
+        const semantic=(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis)!;
+        const sourceId=doc.statementMap!.statementIdByStatementIndex!.get(from)!;
+        const source=semantic.rootRecordValuesByStatementId.get(sourceId)!;
+        const foreignSource=semantic.rootRecordValuesByStatementId.get(doc.statementMap!.statementIdByStatementIndex!.get(3)!)!;
+        if(source.valueExpression?.kind!=="reference"||!foreignSource.target)throw Error("missing actual authored alias semantic");
+        const wrongSemantic={...changedDoc,moduleSemanticAnalysis:{...semantic,
+          rootRecordValuesByStatementId:new Map(semantic.rootRecordValuesByStatementId).set(sourceId,{
+            ...source,valueExpression:{...source.valueExpression,reference:{...source.valueExpression.reference,target:foreignSource.target}}
+          })}};
+        const alteredNormal=await evaluate(changed);
+        for(const line of affected){
+          const original=selected.get(line)!,selector=original.selector!;
+          expect(select(changedDoc,line)).toBeNull();
+          const result=await evaluate(changed,selector);
+          const {inspectionResult,...unchanged}=result;
+          expect(unchanged).toEqual(alteredNormal);
+          const value=line%2===1?(equal?37:97):(equal?2:3);
+          expect(inspectionResult).toMatchObject({status:"ok",ownerRoot:{kind:"number",value}});
+          const terminal=readDslEvaluationResult(original,evaluationPayloadToResult(result));
+          expect(terminal).toEqual({kind:"number",value});
+          expect(readDslScalarInspectionRows(changedDoc,original,inspectionResult,terminal!)).toBeNull();
+          expect(select(wrongSemantic,line)).toBeNull();
+          expect(readDslScalarInspectionRows(wrongSemantic,original,inspectionResult,terminal!)).toBeNull();
+        }
+        // Same-valued foreign declarations retain their own genuine authority.
+        expect(select(changedDoc,11)).toEqual(selected.get(11));
+        expect(select(changedDoc,12)).toEqual(selected.get(12));
+        for(const malformed of [
+          collections.filter(row=>row!==owner),collections.filter(row=>row!==member),
+          [...collections,owner],[...collections,member],
+          collections.map(row=>row===owner?{...owner,targetValueId:id(from)}:row===member?{...member,targetValueId:contents(from)}:row)
+        ]){
+          const bad={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:malformed}};
+          for(const line of affected){
+            const original=selected.get(line)!,receipt=receipts.get(line)!;
+            const terminal=readDslEvaluationResult(original,evaluationPayloadToResult(receipt));
+            expect(select(bad,line)).toBeNull();
+            expect(readDslScalarInspectionRows(bad,original,receipt.inspectionResult,terminal!)).toBeNull();
+          }
+        }
+      }
+      // A terminal explicit constructor cannot disguise itself as a different
+      // whole-Record alias, even when an earlier genuine alias still names it.
+      const terminalAlias=collections.map(row=>row.valueId===id(2)?{valueId:id(2),kind:"alias" as const,targetValueId:id(3)}:
+        row.valueId===contents(2)?{valueId:contents(2),kind:"alias" as const,targetValueId:contents(3)}:row);
+      const terminalDoc={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:terminalAlias}};
+      for(const line of [7,8,9,10])expect(select(terminalDoc,line)).toBeNull();
+      // A field-only alias at the terminal is independently observable on
+      // length (the indexed collector already denies this malformed bypass).
+      const fieldOnly=collections.map(row=>row.valueId===contents(2)?{valueId:contents(2),kind:"alias" as const,targetValueId:contents(3)}:row);
+      const fieldOnlyDoc={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:fieldOnly}};
+      const fieldOnlyNormal=await evaluate(fieldOnly);
+      for(const line of [7,8,9,10]){
+        const original=selected.get(line)!;
+        expect(select(fieldOnlyDoc,line)).toBeNull();
+        const payload=await evaluate(fieldOnly,original.selector);
+        const {inspectionResult,...unchanged}=payload;
+        expect(unchanged).toEqual(fieldOnlyNormal);
+        const terminal=readDslEvaluationResult(original,evaluationPayloadToResult(payload));
+        expect(terminal).toEqual({kind:"number",value:line%2===1?(equal?37:97):(equal?2:3)});
+        expect(inspectionResult?.status).toBe(line%2===1?"unavailable":"ok");
+        expect(readDslScalarInspectionRows(fieldOnlyDoc,original,inspectionResult,terminal!)).toBeNull();
+      }
+    }
+  }finally{await rust?.dispose();}
+},90_000);
+
+it("#2158 E2/E4b authored alias chain authority is shared by scalar selected and nested record-field projections",()=>{
+  for(const lines of [
+    ["nui 1","record Pair(value:number)","const pairs:Pair[]=[Pair(value:42),Pair(value:23)]","const chosen:Pair=pairs[1]",
+      "const foreign:Pair=Pair(value:99)","const alias:Pair=chosen","const observed:number=alias.value"],
+    ["nui 1","record Row(x:number)","record Bag(rows:Row[])","const chosen:Bag=Bag(rows:[Row(x:37)])",
+      "const foreign:Bag=Bag(rows:[Row(x:97)])","const alias:Bag=chosen","const observed:number=alias.rows[0].x"]
+  ]){
+    const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc;
+    const caret={line:6,character:lines[6]!.lastIndexOf(".")+1};
+    expect(queryDslEvaluationResult(doc,caret)?.selector).toBeDefined();
+    const id=(line:number)=>recordValueCollectionIdFor([],doc.statementMap!.statementIdByStatementIndex!.get(line)!);
+    const values=doc.scalarProgram!.collectionValues!,owner=values.find(value=>value.valueId===id(5));
+    if(owner?.kind!=="alias")throw Error("missing authored alias");
+    const changed=values.map(row=>row===owner?{...owner,targetValueId:id(4)}:row);
+    expect(queryDslEvaluationResult({...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:changed}},caret)).toBeNull();
+  }
+});
+
+it.each(["TS","Rust"] as const)("#2158 E2/E4b %s actual terminal array and nested Record aliases retain their source target",async engine=>{
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try{
+    for(const equal of [false,true])for(const nested of [false,true]){
+      const foreign=equal?"[11,37]":"[41,97,109]";
+      const lines=nested?["nui 1","record Inner(xs:number[])","record Outer(inner:Inner)","const inr:Inner=Inner(xs:[11,37])",
+        "const foreign:Inner=Inner(xs:"+foreign+")","const p:Outer=Outer(inner:inr)","const alias:Outer=p","const observed:number=alias.inner.xs.length"]
+        :["nui 1","record Packet(xs:number[])","const xs:number[]=[11,37]","const foreign:number[]="+foreign,
+          "const p:Packet=Packet(xs:xs)","const alias:Packet=p","const observed:number=alias.xs.length"];
+      const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+      const wire=buildRustEvaluationInput(fixture.elements,options);
+      const source=doc.sourceLexicalNamespace!.recordSemanticAnalysis!;
+      const id=(index:number)=>doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+      const owner=(index:number)=>recordValueCollectionIdFor([],id(index));
+      const inner=source.definitionsByStatementIndex.get(1)!.fields[0]!.identity;
+      const path=nested?[source.definitionsByStatementIndex.get(2)!.fields[0]!.identity,inner]:[inner];
+      const contents=recordFieldContentsCollectionValueIdFor(owner(nested?5:4),path);
+      const sourceId=nested?recordFieldContentsCollectionValueIdFor(owner(3),[inner]):id(2);
+      const foreignId=nested?recordFieldContentsCollectionValueIdFor(owner(4),[inner]):id(3);
+      const values=wire.bindingVersions!.collectionValues!,descriptor=values.find(row=>row.valueId===contents);
+      if(descriptor?.kind!=="alias")throw Error("missing actual terminal authored alias");
+      expect(descriptor.targetValueId).toBe(sourceId);expect(sourceId).not.toBe(foreignId);
+      const caret={line:lines.length-1,character:lines.at(-1)!.indexOf("length")};
+      const target=queryDslEvaluationResult(doc,caret);
+      if(!target?.selector)throw Error("missing genuine terminal Source selection");
+      const base=rust?await rust.evaluateInput({...wire,inspectionSelector:target.selector}):evaluateElementsReferencePayload(fixture.elements,{...options,inspectionSelector:target.selector});
+      const value=readDslEvaluationResult(target,evaluationPayloadToResult(base));
+      expect(value).toEqual({kind:"number",value:2});
+      expect(readDslScalarInspectionRows(doc,target,base.inspectionResult,value!)?.map(row=>row.value.value)).toEqual([2]);
+      const altered=values.map(row=>row===descriptor?{...descriptor,targetValueId:foreignId}:row);
+      const changedDoc={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:altered}};
+      expect(queryDslEvaluationResult(changedDoc,caret)).toBeNull();
+      const changedOpts={...options,scalarProgram:{...options.scalarProgram!,collectionValues:altered}};
+      const changedWire={...wire,bindingVersions:{...wire.bindingVersions!,collectionValues:altered}};
+      const normal=rust?await rust.evaluateInput(changedWire):evaluateElementsReferencePayload(fixture.elements,changedOpts);
+      const requested=rust?await rust.evaluateInput({...changedWire,inspectionSelector:target.selector}):evaluateElementsReferencePayload(fixture.elements,{...changedOpts,inspectionSelector:target.selector});
+      const {inspectionResult,...unchanged}=requested;expect(unchanged).toEqual(normal);
+      expect(inspectionResult).toMatchObject({status:"ok",ownerRoot:{kind:"number",value:equal?2:3}});
+      const terminal=readDslEvaluationResult(target,evaluationPayloadToResult(requested));
+      expect(terminal).toEqual({kind:"number",value:equal?2:3});
+      expect(readDslScalarInspectionRows(changedDoc,target,inspectionResult,terminal!)).toBeNull();
+    }
+  }finally{await rust?.dispose();}
+},90_000);
+
+it.each(["TS","Rust"] as const)("#2158 E2/E4b %s unproved selected-record and branch field contents remain ordinary-only",async engine=>{
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try{
+    for(const equal of [false,true])for(const producer of ["arr[0]","if(true){p}else{Packet(xs:[97])}"]){
+      const lines=["nui 1","record Packet(xs:number[])","const arr:Packet[]=[Packet(xs:[11,37]),Packet(xs:[97])]",
+        "const p:Packet=Packet(xs:[11,37])","const foreign:Packet=Packet(xs:"+(equal?"[11,37]":"[41,97,109]")+")",
+        "const selected:Packet="+producer,"const alias:Packet=selected","const i:number=1",
+        "const observed:number=selected.xs.length","const indexed:number=alias.xs[i]",
+        "const wrapped:number=selected.xs.length + 3"];
+      const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+      const wire=buildRustEvaluationInput(fixture.elements,options);
+      const id=(index:number)=>doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+      const field=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(1)!.fields[0]!.identity;
+      const contents=(index:number)=>recordFieldContentsCollectionValueIdFor(recordValueCollectionIdFor([],id(index)),[field]);
+      const values=wire.bindingVersions!.collectionValues!,descriptor=values.find(row=>row.valueId===contents(5));
+      if(descriptor?.kind!=="if")throw Error("missing actual selected field contents descriptor");
+      const altered=values.map(row=>row===descriptor?{valueId:descriptor.valueId,kind:"alias" as const,targetValueId:contents(4)}:row);
+      const changedDoc={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:altered}};
+      const evaluate=async(rows:typeof values,selector?:ScalarInspectionSelector)=>{
+        const opts={...options,scalarProgram:{...options.scalarProgram!,collectionValues:rows},...(selector?{inspectionSelector:selector}:{})};
+        const input={...wire,bindingVersions:{...wire.bindingVersions!,collectionValues:rows},...(selector?{inspectionSelector:selector}:{})};
+        return rust?await rust.evaluateInput(input):evaluateElementsReferencePayload(fixture.elements,opts);
+      };
+      const normal=await evaluate(values),changedNormal=await evaluate(altered);
+      for(const [line,name,token,expected,donor] of [[8,"observed","length",2,equal?2:3],
+        [9,"indexed","xs",37,equal?37:97],[10,"wrapped","+",5,equal?5:6]] as const){
+        // Pre-existing whole-const value lookup is not changed. Only the
+        // newly introduced individual initializer observation remains out.
+        const nameTarget=queryDslEvaluationResult(doc,{line,character:lines[line]!.indexOf(name)});
+        if(!nameTarget||nameTarget.selector)throw Error("missing existing ordinary const name");
+        expect(readDslEvaluationResult(nameTarget,evaluationPayloadToResult(normal))).toEqual({kind:"number",value:expected});
+        expect(readDslEvaluationResult(nameTarget,evaluationPayloadToResult(changedNormal))).toEqual({kind:"number",value:donor});
+        const caret={line,character:lines[line]!.lastIndexOf(token)};
+        const tokens=line===9?["xs","[","]","i]"]:line===10?["length","+"]:[token];
+        for(const selectedToken of tokens){
+          const selectedCaret={line,character:lines[line]!.lastIndexOf(selectedToken)};
+          expect(queryDslEvaluationResult(doc,selectedCaret)).toBeNull();
+          expect(queryDslEvaluationResult(changedDoc,selectedCaret)).toBeNull();
+        }
+        // The previous Source selector shape is a legal explicit execution
+        // input, not proof of permission to display its captured rows.
+        const version=doc.bindingVersions!.versionsById.get(id(line))!,node=version.initializer!;
+        const logical=doc.spans.logicalStatementByRangeFrom.get(doc.statements[line]!.documentRange.from)!;
+        const selector={mode:"ordered" as const,bindingId:version.bindingId,versionId:version.id,statementId:id(line),
+          sourceOrder:version.sourceOrder,rootSpan:node.span,targetPath:[],targetSpan:node.span};
+        const stale={...nameTarget,token:{from:logical.range.from+caret.character,to:logical.range.from+caret.character+token.length},
+          selector,requiresPublicBinding:true as const,authored:{node,logical}};
+        for(const [candidate,roster,baseline,wanted] of [[doc,values,normal,expected],[changedDoc,altered,changedNormal,donor]] as const){
+          const result=await evaluate(roster,selector),{inspectionResult,...unchanged}=result;
+          expect(unchanged).toEqual(baseline);
+          const terminal=readDslEvaluationResult(stale,evaluationPayloadToResult(result));
+          expect(terminal).toEqual({kind:"number",value:wanted});
+          expect(readDslScalarInspectionRows(candidate,stale,inspectionResult,terminal!)).toBeNull();
+        }
+      }
+    }
+  }finally{await rust?.dispose();}
+},90_000);
+
+it.each(["TS","Rust"] as const)("#2158 E2c %s literal Record member and projection must retain actual authored backing",async engine=>{
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try{
+    for(const equal of [false,true])for(const nested of [false,true]){
+      const leaf=nested?"record Row(inner:Inner)":"record Row(x:number)";
+      const row=(n:number)=>nested?"Row(inner:Inner(x:"+n+"))":"Row(x:"+n+")";
+      const lines=["nui 1","record Inner(x:number)",leaf,"record Bag(rows:Row[])",
+        "const p:Bag=Bag(rows:["+row(37)+"])","const foreign:Bag=Bag(rows:["+row(equal?37:97)+"])",
+        "const alias:Bag=p","const observed:number=alias.rows[0]."+(nested?"inner.x":"x")];
+      const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture);
+      const wire=buildRustEvaluationInput(fixture.elements,options);
+      const id=(i:number)=>doc.statementMap!.statementIdByStatementIndex!.get(i)!;
+      const field=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(3)!.fields[0]!.identity;
+      const contents=(i:number)=>recordFieldContentsCollectionValueIdFor(recordValueCollectionIdFor([],id(i)),[field]);
+      const values=wire.bindingVersions!.collectionValues!;
+      const original=values.find(row=>row.valueId===contents(4)),foreign=values.find(row=>row.valueId===contents(5));
+      if(original?.kind!=="literal"||foreign?.kind!=="literal"||original.members[0]?.kind!=="record"||foreign.members[0]?.kind!=="record")throw Error("missing actual nominal literal members");
+      expect(original.members[0].typeIdentity).toBe(foreign.members[0].typeIdentity);
+      expect(original.members[0].fields[0]!.bindingId).not.toBe(foreign.members[0].fields[0]!.bindingId);
+      const caret={line:7,character:lines[7]!.lastIndexOf("x")},target=queryDslEvaluationResult(doc,caret);
+      if(!target?.selector||target.authored?.node.kind!=="collectionIndex")throw Error("missing genuine selected field");
+      const projectionId=target.authored.node.collectionValueId;
+      const projection=values.find(row=>row.valueId===projectionId);
+      if(projection?.kind!=="recordField")throw Error("missing actual field projection");
+      expect(projection.sourceValueId).toBe(contents(6));
+      const evaluate=async(rows:typeof values,selector?:ScalarInspectionSelector)=>{
+        const opts={...options,scalarProgram:{...options.scalarProgram!,collectionValues:rows},...(selector?{inspectionSelector:selector}:{})};
+        const input={...wire,bindingVersions:{...wire.bindingVersions!,collectionValues:rows},...(selector?{inspectionSelector:selector}:{})};
+        return rust?await rust.evaluateInput(input):evaluateElementsReferencePayload(fixture.elements,opts);
+      };
+      const normal=await evaluate(values),selected=await evaluate(values,target.selector);
+      const value=readDslEvaluationResult(target,evaluationPayloadToResult(selected));
+      expect(value).toEqual({kind:"number",value:37});
+      const {inspectionResult,...unchanged}=selected;expect(unchanged).toEqual(normal);
+      expect(readDslScalarInspectionRows(doc,target,inspectionResult,value!)?.map(row=>row.value.value)).toEqual([37]);
+      const altered=values.map(row=>row===original?{...original,members:foreign.members}:row);
+      const changed={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:altered}};
+      expect(queryDslEvaluationResult(changed,caret)).toBeNull();
+      const alteredNormal=await evaluate(altered),alteredResult=await evaluate(altered,target.selector);
+      const {inspectionResult:alteredReceipt,...sameNormal}=alteredResult;
+      expect(sameNormal).toEqual(alteredNormal);expect(alteredReceipt?.status).toBe("ok");
+      const alteredValue=readDslEvaluationResult(target,evaluationPayloadToResult(alteredResult));
+      expect(alteredValue).toEqual({kind:"number",value:equal?37:97});
+      expect(readDslScalarInspectionRows(changed,target,alteredReceipt,alteredValue!)).toBeNull();
+      const member=original.members[0];
+      for(const malformed of [
+        values.map(row=>row===original?{...original,members:[{...member,fields:[]}]}:row),
+        values.map(row=>row===original?{...original,members:[{...member,fields:[...member.fields,...member.fields]}]}:row),
+        values.map(row=>row===original?{...original,members:[{...member,fields:member.fields.map(f=>({...f,type:{kind:"boolean" as const}}))}]}:row),
+        values.map(row=>row===projection?{...projection,sourceValueId:contents(5)}:row),
+        values.map(row=>row===projection?{...projection,field:{...projection.field,fieldPath:[field]}}:row)
+      ]){
+        const bad={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:malformed}};
+        expect(queryDslEvaluationResult(bad,caret)).toBeNull();
+        expect(readDslScalarInspectionRows(bad,target,inspectionResult,value!)).toBeNull();
+      }
+    }
+  }finally{await rust?.dispose();}
+},90_000);
+
+it.each(["TS","Rust"] as const)("#2158 E2d %s terminal scalar literal/alias members preserve their exact value source",async engine=>{
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try{
+    for(const named of [false,true])for(const equal of [false,true]){
+      if(equal&&!named)continue; // identical primitive literal is not a distinct binding.
+      const lines=["nui 1","record Packet(xs:number[])","const a:number=37","const b:number="+(equal?37:97),
+        "const xs:number[]="+(named?"[a]":"[37]"),"const ys:number[]="+(named?"[b]":"[97]"),
+        "const p:Packet=Packet(xs:"+(named?"xs":"[37]")+")","const foreign:Packet=Packet(xs:"+(named?"ys":"[97]")+")",
+        "const observed:number=p.xs[0]","const count:number=p.xs.length"];
+      const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture),wire=buildRustEvaluationInput(fixture.elements,options);
+      const id=(i:number)=>doc.statementMap!.statementIdByStatementIndex!.get(i)!;
+      const field=doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(1)!.fields[0]!.identity;
+      const contents=(i:number)=>recordFieldContentsCollectionValueIdFor(recordValueCollectionIdFor([],id(i)),[field]);
+      const values=wire.bindingVersions!.collectionValues!,original=values.find(row=>row.valueId===(named?id(4):contents(6))),foreign=values.find(row=>row.valueId===(named?id(5):contents(7)));
+      if(original?.kind!=="literal"||foreign?.kind!=="literal")throw Error("missing genuine scalar literal/alias terminal");
+      for(const [line,token,value] of [[8,"xs",37],[9,"length",1]] as const){
+        if(named&&line===8)continue; // native retained-index collection alias capture is not admitted here.
+        const caret={line,character:lines[line]!.indexOf(token)};
+        const target=queryDslEvaluationResult(doc,caret);
+        if(!target?.selector)throw Error("missing genuine scalar field read");
+        const payload=rust?await rust.evaluateInput({...wire,inspectionSelector:target.selector}):evaluateElementsReferencePayload(fixture.elements,{...options,inspectionSelector:target.selector});
+        const terminal=readDslEvaluationResult(target,evaluationPayloadToResult(payload));
+        expect(terminal).toEqual({kind:"number",value});
+        expect(readDslScalarInspectionRows(doc,target,payload.inspectionResult,terminal!)?.[0]?.value.value).toEqual(value);
+        const changed=values.map(row=>row===original?{...original,members:foreign.members}:row);
+        const altered={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:changed}};
+        expect(queryDslEvaluationResult(altered,caret)).toBeNull();
+        expect(readDslScalarInspectionRows(altered,target,payload.inspectionResult,terminal!)).toBeNull();
+      }
+    }
+  }finally{await rust?.dispose();}
+},90_000);
+
+it.each(["TS","Rust"] as const)("#2158 E2c %s dynamic Record literal index validates each actual member's exact source",async engine=>{
+  const binary=engine==="Rust"?inject("rustStdioParityBinaryPath" as never) as unknown:undefined;
+  if(engine==="Rust"&&(typeof binary!=="string"||!isAbsolute(binary)))throw Error("missing immutable Rust stdio binary");
+  const rust=typeof binary==="string"?createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary}):null;
+  try{
+    const lines=["nui 1","record Row(x:number)","const rows:Row[]=[Row(x:37),Row(x:97)]",
+      "const i:number=1","const observed:number=rows[i].x"];
+    const fixture=fixtureFromSource(lines.join("\n"),true,true),doc=fixture.compiled!.doc,options=optionsFor(fixture),wire=buildRustEvaluationInput(fixture.elements,options);
+    const id=doc.statementMap!.statementIdByStatementIndex!.get(2)!;
+    const values=wire.bindingVersions!.collectionValues!,literal=values.find(row=>row.valueId===id);
+    if(literal?.kind!=="literal"||literal.members.length!==2)throw Error("missing actual literal roster");
+    const caret={line:4,character:lines[4]!.lastIndexOf("x")},target=queryDslEvaluationResult(doc,caret);
+    if(!target?.selector)throw Error("missing actual dynamic read");
+    const base=rust?await rust.evaluateInput({...wire,inspectionSelector:target.selector}):evaluateElementsReferencePayload(fixture.elements,{...options,inspectionSelector:target.selector});
+    const original=readDslEvaluationResult(target,evaluationPayloadToResult(base));
+    expect(original).toEqual({kind:"number",value:97});
+    expect(readDslScalarInspectionRows(doc,target,base.inspectionResult,original!)?.map(row=>row.value.value)).toEqual([97,1]);
+    const altered=values.map(row=>row===literal?{...literal,members:[literal.members[1]!,literal.members[0]!]}:row);
+    const changed={...doc,scalarProgram:{...doc.scalarProgram!,collectionValues:altered}};
+    expect(queryDslEvaluationResult(changed,caret)).toBeNull();
+    const opts={...options,scalarProgram:{...options.scalarProgram!,collectionValues:altered}};
+    const input={...wire,bindingVersions:{...wire.bindingVersions!,collectionValues:altered}};
+    const normal=rust?await rust.evaluateInput(input):evaluateElementsReferencePayload(fixture.elements,opts);
+    const actual=rust?await rust.evaluateInput({...input,inspectionSelector:target.selector}):evaluateElementsReferencePayload(fixture.elements,{...opts,inspectionSelector:target.selector});
+    const {inspectionResult,...unchanged}=actual;expect(unchanged).toEqual(normal);
+    const received=readDslEvaluationResult(target,evaluationPayloadToResult(actual));
+    expect(received).toEqual({kind:"number",value:37});
+    expect(readDslScalarInspectionRows(changed,target,inspectionResult,received!)).toBeNull();
+    // A coherent swap of resolved targets while retaining the actual source
+    // member spans must still not attest a different inline occurrence.
+    const arrays=doc.sourceLexicalNamespace!.geometryArraySemanticAnalysis!,source=arrays.genericValuesByStatementId.get(id)!;
+    if(source.value?.kind!=="literal")throw Error("missing authored literal");
+    const members=source.value.members;
+    const forged={...source,value:{...source.value,members:[{...members[0]!,target:members[1]!.target},{...members[1]!,target:members[0]!.target}]}};
+    const namespace=doc.sourceLexicalNamespace!;
+    const semanticChanged={...changed,sourceLexicalNamespace:{...namespace,geometryArraySemanticAnalysis:{...arrays,
+      genericValuesByStatementId:new Map(arrays.genericValuesByStatementId).set(id,forged),
+      genericValuesByStatementIndex:new Map(arrays.genericValuesByStatementIndex).set(2,forged)}}};
+    expect(queryDslEvaluationResult(semanticChanged,caret)).toBeNull();
+    expect(readDslScalarInspectionRows(semanticChanged,target,inspectionResult,received!)).toBeNull();
+  }finally{await rust?.dispose();}
 },90_000);
