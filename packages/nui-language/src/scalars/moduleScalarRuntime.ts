@@ -4593,6 +4593,7 @@ export const compileModuleScalarRuntime = ({
   };
 
   let appendGeometryRecordFieldProjection: ((expression: ModuleScalarExpressionSemantic, context: InstanceContext | null) => void) | undefined;
+  let appendGeometryNextFieldProjection: typeof appendGeometryRecordFieldProjection;
   // Only ordinary scalar if-conditions with resolved members need the
   // canonical adapters that the earlier document-only collection pass lacks.
   const rootCollectionConditions = new Map<string, TypedScalarExpression>();
@@ -6719,6 +6720,12 @@ export const compileModuleScalarRuntime = ({
       appendRecordFieldProjection(site.expression, null);
       appendOptionalMemberProjection(site.expression, null);
     }
+    // A supplied scalar is authored in its caller, not the receiving Module.
+    // Reuse the exact expressions and contexts selected by parameter lowering.
+    for (const { semantic, caller } of suppliedScalarInitializers) {
+      appendRecordFieldProjection(semantic, caller);
+      appendOptionalMemberProjection(semantic, caller);
+    }
     for (const sites of moduleSemanticAnalysis.rootElementScalarExpressionsByStatementId.values()) {
       for (const site of sites) {
         appendRecordFieldProjection(site.expression, null);
@@ -6896,6 +6903,10 @@ export const compileModuleScalarRuntime = ({
       }
     }
     appendGeometryRecordFieldProjection = appendRecordFieldProjection;
+    appendGeometryNextFieldProjection = (semantic, caller) => {
+      appendRecordFieldProjection(semantic, caller);
+      appendOptionalMemberProjection(semantic, caller);
+    };
     if (optionalModuleRecordCallers.size) {
       const occupied = new Set([...(documentScalarProgram?.collectionValues ?? []), ...moduleCollectionValues].map(value => value.valueId));
       for (const caller of optionalModuleRecordCallers.values()) {
@@ -7863,10 +7874,11 @@ export const compileModuleScalarRuntime = ({
   const selectedRecordFieldProjections = new Map<string, Extract<ScalarProgramCollection, { kind: "recordField" }>>();
   const moduleCarryNextExpressions = new Map<BindingId, TypedScalarExpression>();
   const moduleReferences: InitializerReference[] = [];
-  const rootSuppliedScalarInitializers: {
+  const suppliedScalarInitializers: {
     semantic: ModuleScalarExpressionSemantic;
     statementIndex: number;
     ownerBindingId: BindingId;
+    caller: InstanceContext | null;
   }[] = [];
   const storeModuleInitializer = (ownerBindingId: BindingId, lowered: ReturnType<typeof lowerExpression>) => {
     moduleInitializers.set(ownerBindingId, lowered.expression);
@@ -7945,13 +7957,22 @@ export const compileModuleScalarRuntime = ({
         // The argument is authored in the parent occurrence, but initializes
         // the receiving binding in this occurrence.
         const caller = contextsByKey.get(context.parentKey);
-        if (caller) lowerForContext(binding.value.expression, caller, info.id, context.instance.statementIndex);
+        if (caller && !contextIsDisabled(caller)) {
+          lowerForContext(binding.value.expression, caller, info.id, context.instance.statementIndex);
+          suppliedScalarInitializers.push({
+            semantic: binding.value.expression,
+            statementIndex: context.instance.statementIndex,
+            ownerBindingId: info.id,
+            caller
+          });
+        }
       } else {
         // Root lowering requires the canonical root resolvers below.
-        rootSuppliedScalarInitializers.push({
+        suppliedScalarInitializers.push({
           semantic: binding.value.expression,
           statementIndex: context.instance.statementIndex,
-          ownerBindingId: info.id
+          ownerBindingId: info.id,
+          caller: null
         });
       }
     }
@@ -8513,7 +8534,8 @@ export const compileModuleScalarRuntime = ({
     return undefined;
   }
 
-  for (const { semantic, statementIndex, ownerBindingId } of rootSuppliedScalarInitializers) {
+  for (const { semantic, statementIndex, ownerBindingId, caller } of suppliedScalarInitializers) {
+    if (caller) continue; // Parent-context arguments were already lowered above.
     const lowered = lowerExpressionForRuntime(null,
       semantic,
       rootBindingForTarget,
@@ -10253,8 +10275,19 @@ export const compileModuleScalarRuntime = ({
         continue;
       }
     }
-    const construction = addGeometryValueProgramEntry(value, undefined, false);
-    if (construction) geometryCarryOperandPrograms.set(value.statementId, construction);
+    // Only the actual authored next operand owns this additional demand.
+    // Keep the existing synchronous construction lowering (including nested
+    // operands); do not apply the guard projection to other geometry values.
+    const previousProjection = appendGeometryRecordFieldProjection;
+    if (statements[value.statementIndex]?.kind === "next") {
+      appendGeometryRecordFieldProjection = appendGeometryNextFieldProjection;
+    }
+    try {
+      const construction = addGeometryValueProgramEntry(value, undefined, false);
+      if (construction) geometryCarryOperandPrograms.set(value.statementId, construction);
+    } finally {
+      appendGeometryRecordFieldProjection = previousProjection;
+    }
   }
   for (const recordValue of moduleSemanticAnalysis.rootRecordValuesByStatementId.values()) {
     if (!recordValue.target || !recordValue.valueExpression || !recordValue.value.typeIdentity) continue;
