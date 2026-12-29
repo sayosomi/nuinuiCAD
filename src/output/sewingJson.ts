@@ -57,7 +57,7 @@ export function planSewingJson(
     if (!ids.has(key) || name < ids.get(key)!) ids.set(key, name);
   }
   const clothId = (p: Piece) => ids.get(identity(p))!;
-  let segments = 0;
+  let segments = 4 * plan.diamonds.length;
   const pieces = Object.fromEntries(
     plan.pieces.map((p) => {
       const panel = p.panel.declaration;

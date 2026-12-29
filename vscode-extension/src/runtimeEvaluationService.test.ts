@@ -3,7 +3,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
-import { queryDslTransformationNumericEvaluationResult, queryDslEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslSelectedLegacyNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { queryDslTextRawNumericEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslSelectedLegacyNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
 import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor,
@@ -724,4 +724,32 @@ it("dispatches only an exact current legacy additive operator to the existing Ru
   } finally {
     service.dispose();
   }
+});
+
+
+it("#2151 refuses mismatched physical hole proof before dispatch and wrong ordinal echo without retry",async()=>{
+  const line='text T=label(text:"raw ${2+3} other ${2+3}",anchor:none,size:3)';
+  const source=["nui 1",line].join("\n"),session=createLanguageAnalysisSession(source),compiled=session.runtimeEvaluationSnapshot()!.compiled;
+  const target=queryDslTextRawNumericEvaluationResult(compiled,{line:1,character:line.indexOf("+")})!;
+  const other=queryDslTextRawNumericEvaluationResult(compiled,{line:1,character:line.lastIndexOf("+")})!;
+  expect(target.selector.ordinal).not.toBe(other.selector.ordinal);
+  const request={...requestFor({session,source,sourceRevision:session.getSourceRevision()}),inspectionSelector:target.selector};
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+  const payload=evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,{...options,inspectionSelector:target.selector}));
+  expect(payload.inspectionResult?.status).toBe("ok");
+  const wrong={...payload,inspectionResult:{...payload.inspectionResult,selector:other.selector}};
+  const transport=vi.fn().mockResolvedValueOnce(payload).mockResolvedValueOnce(wrong).mockRejectedValueOnce(Error("stdio unavailable"));
+  const service=createNuiRuntimeEvaluationService({rustProcessOwner:{get:()=>({request:transport})} as never,isDocumentCurrent:()=>true});
+  try{
+    for(const inspectionSelector of [{...target.selector,ordinal:other.selector.ordinal},{...target.selector,sourceRevision:target.selector.sourceRevision+1},
+      {...target.selector,contentSpan:other.selector.contentSpan}]){
+      expect(await service.evaluateCurrent({...request,inspectionSelector})).toBeUndefined();expect(transport).not.toHaveBeenCalled();
+    }
+    expect(await service.evaluateCurrent(request)).toMatchObject({source:"rust",evaluation:{inspectionResult:{status:"ok",selector:target.selector}}});
+    expect(transport).toHaveBeenCalledTimes(1);
+    service.invalidateDocument(request.documentKey);
+    expect(await service.evaluateCurrent(request)).toBeUndefined();expect(transport).toHaveBeenCalledTimes(2);
+    service.invalidateDocument(request.documentKey);
+    expect(await service.evaluateCurrent({...request,allowRustFallback:true})).toBeUndefined();expect(transport).toHaveBeenCalledTimes(3);
+  }finally{service.dispose();}
 });

@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarExpressionResolvedGeometryTarget, ScalarInspectionSelector, OutputNumericInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isDrawablePropertyInspectionKey, drawablePropertyInspectionType, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isOutputNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { rawTextArithmeticInput, isNumericArithmeticOperator, sameTextRawNumericInspectionSelector, canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isDrawablePropertyInspectionKey, drawablePropertyInspectionType, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isOutputNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 import type { GeometryBuiltinTargetLookupResult } from "./expressionEvaluator";
 
@@ -65,6 +65,7 @@ const selectorBytes = (selector: CaptureSelector) => jsonObjectBytes([
     : selector.ownerKind !== undefined
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["elementId", jsonStringBytes(selector.elementId)],
         ["parameterKey", jsonStringBytes(selector.parameterKey)],
+        ...(selector.ownerKind === "textRawNumeric" ? [["ordinal", jsonNumberBytes], ["raw", jsonStringBytes(selector.raw)], ["sourceRevision", jsonNumberBytes], ["contentSpan", spanBytes]] as const : []),
         ...(selector.ownerKind === "drawableProperty"?[["sourceKind",jsonStringBytes(selector.sourceKind)],
           ...(selector.sourceKind==="binding"?[["bindingId",jsonStringBytes(selector.bindingId)]] as const:[])] as const:[])] as const
     : [["bindingId", jsonStringBytes(selector.bindingId)], ["sourceOrder", jsonNumberBytes],
@@ -94,7 +95,8 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
   const drawableFields = [...spans, "ownerKind", "elementId", "parameterKey"];
   const consumed = exactKeys([...drawableFields, "consumedOperand"]);
   const property=exactKeys([...drawableFields,"sourceKind"])||exactKeys([...drawableFields,"sourceKind","bindingId"]);
-  const drawable = consumed || property || exactKeys(drawableFields);
+  const textRaw = exactKeys([...drawableFields,"ordinal","raw","sourceRevision","contentSpan"]);
+  const drawable = consumed || property || textRaw || exactKeys(drawableFields);
   const transformation = exactKeys([...spans, "ownerKind", "recipeId", "sourceStatementId", "sourceStatementIndex",
     "sourceOrder", "construction", "stageName", "targets", "parameterPath", "parameterKey"]);
   const graph = exactKeys([...binding, "graphLineCallerId"]) ||
@@ -129,7 +131,14 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
   } else if (drawable) {
     if (consumed && (wire.ownerKind !== "drawableLegacyNumeric" || wire.consumedOperand !== true)) return false;
     if(typeof wire.elementId!=="string"||!wire.elementId)return false;
-    if(property){
+    if(textRaw){
+      if(wire.ownerKind!=="textRawNumeric"||wire.parameterKey!=="text"||!natural(wire.ordinal)||wire.ordinal>=MAX_NODES||
+        !natural(wire.sourceRevision)||typeof wire.raw!=="string"||!spanValid(wire.contentSpan)||
+        wire.contentSpan.end-wire.contentSpan.start!==wire.raw.length||wire.rootSpan.start!==0||wire.targetPath.length||
+        wire.targetSpan.end!==wire.targetSpan.start+1)return false;
+      const normalized=rawTextArithmeticInput(wire.raw);
+      if(!normalized||normalized.length!==wire.rootSpan.end||!isNumericArithmeticOperator(normalized[wire.targetSpan.start]))return false;
+    }else if(property){
       if(wire.ownerKind!=="drawableProperty"||!isDrawablePropertyInspectionKey(wire.parameterKey)||
         (wire.sourceKind!=="literal"&&wire.sourceKind!=="binding"&&wire.sourceKind!=="expression")||
         (wire.sourceKind==="binding"?typeof wire.bindingId!=="string"||!wire.bindingId:Object.hasOwn(wire,"bindingId"))||
@@ -404,7 +413,7 @@ const createScalarInspectionCaptureInternal = <S extends CaptureSelector>(
     canObserveLiteral: () => (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind==="drawableProperty"&&selector.sourceKind==="literal") && geometryAttempts === 1 &&
       runtimeDrawableProof(elements)(selector.elementId),
     frame: (owner, root) => {
-      if (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind === "drawableLegacyNumeric" ||
+      if (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind === "drawableLegacyNumeric" || selector.ownerKind === "textRawNumeric" ||
         selector.ownerKind==="drawableProperty"&&selector.sourceKind!=="expression") return undefined;
       if (selector.mode === "output") {
         if (!("statementIndex" in owner) || owner.statementIndex !== selector.statementIndex ||
@@ -747,6 +756,7 @@ export const sameScalarInspectionSelector = (
         left.versionId === right.versionId && left.statementId === right.statementId)) &&
   (left.ownerKind !== "drawableLegacyNumeric" || right.ownerKind === "drawableLegacyNumeric" &&
     left.consumedOperand === right.consumedOperand) &&
+  (left.ownerKind!=="textRawNumeric"||right.ownerKind==="textRawNumeric"&&sameTextRawNumericInspectionSelector(left,right))&&
   (left.ownerKind!=="drawableProperty"||right.ownerKind==="drawableProperty"&&left.sourceKind===right.sourceKind&&left.bindingId===right.bindingId)&&
   sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan) &&
   left.targetPath.length === right.targetPath.length &&
@@ -772,12 +782,12 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
       (selector.ownerKind !== undefined && ownerRoot.kind !== (selector.ownerKind==="drawableProperty"?drawablePropertyInspectionType(selector.parameterKey):"number")) ||
       !Array.isArray(nodes) || !nodes.length || nodes.length +
         (selector.mode === "transformation" ? selector.targets.length : 0) > MAX_NODES) return undefined;
-  if (selector.ownerKind === "drawableLegacyNumeric") {
+  if (selector.ownerKind === "drawableLegacyNumeric" || selector.ownerKind === "textRawNumeric") {
     const node: unknown = nodes[0];
     if (nodes.length !== 1 || !keys(node, ["path", "span", "value"]) ||
         !Array.isArray(node.path) || node.path.length || !spanValid(node.span) ||
         node.span.start < selector.rootSpan.start || node.span.end > selector.rootSpan.end ||
-        (selector.consumedOperand ? !sameSpan(node.span, selector.targetSpan) :
+        (selector.ownerKind === "drawableLegacyNumeric" && selector.consumedOperand ? !sameSpan(node.span, selector.targetSpan) :
           node.span.start > selector.targetSpan.start || node.span.end <= selector.targetSpan.end) ||
         !valueValid(node.value) || node.value.kind !== "number") return undefined;
     return new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES

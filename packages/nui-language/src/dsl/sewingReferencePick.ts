@@ -82,7 +82,7 @@ export function sewingPickSlotAt(compiled: CompiledDslDocument, index: number, p
       const geometry =
         role === "point" || role === "marks"
           ? "point"
-          : ["geometry", "outline", "root", "panel", "piece", "order"].includes(role)
+          : ["geometry", "outline", "internal", "root", "panel", "piece", "order"].includes(role)
             ? "path"
             : undefined;
       slots.push({
@@ -227,7 +227,7 @@ export function sewingPickOptions(
   const keys = panelDrawingKeys(compiled, ns);
   const panelOutline = (panel?: SewingBinding) =>
     panel?.declaration.members.flatMap((m) => (m.group === "outline" ? keys(panel, m.value) : []));
-  if (["outline", "marks", "root", "piece", "sew"].includes(role)) {
+  if (["outline", "internal", "marks", "root", "piece", "sew"].includes(role)) {
     const repeated = (i: number) => {
       const owner = doc.statements[i].enclosing?.statementIndex;
       const parent = owner === undefined ? undefined : doc.statements[owner];

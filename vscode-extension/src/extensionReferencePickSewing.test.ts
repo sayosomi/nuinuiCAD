@@ -23,16 +23,22 @@ assembly Pouch(fabric: Cloth, front: Front) {
   chamber Body(parts: [Front, Back], pressurePa: Pressure)
 }`;
 
+const dartPouch = pouch
+  .replace("panel Pocket(", "line Waist = polyline(points:[(0,18),(3,10),(0,3),(-3,10)],closed:true)\npanel Pocket(internal: [fold: Waist], ")
+  .replace("  chamber", "  dart Fold(diamond: Front.fold)\n  chamber");
+
 describe("sewing reference pick", () => {
   it.each([
+    ["internal path", "fold: ", "Waist", "Waist", dartPouch],
+    ["internal member", "diamond: ", "Front.fold", "Waist", dartPouch],
     ["outline", "bottom: ", "Base", "Base"],
     ["mark", "tip: ", "End", "End"],
     ["cut", "reverse(", "Front.top", "Rim"],
     ["pair", "match: [(", "Front.tip", "End"],
   ])(
     "writes just the %s leaf through native Pick",
-    async (_, prefix, expected, base) => {
-      const source = pouch.replace(prefix + expected, prefix + "<?>");
+    async (_, prefix, expected, base, complete = pouch) => {
+      const source = complete.replace(prefix + expected, prefix + "<?>");
       const from = source.indexOf("<?>");
       await setupNative(
         source,
@@ -70,9 +76,9 @@ describe("sewing reference pick", () => {
           await emit(confirm);
           await retired;
           await emit(confirm);
-          expect(doc.getText(), JSON.stringify(mocks.showErrorMessage.mock.calls)).toBe(pouch);
+          expect(doc.getText(), JSON.stringify(mocks.showErrorMessage.mock.calls)).toBe(complete);
           expect(patches).toEqual([{ from, to: from + 3, text: expected }]);
-          const compiled = await currentCompleted(pouch);
+          const compiled = await currentCompleted(complete);
           const result2 = evaluationPayloadToResult(
             await rust.evaluate(
               compiled.document.elements,
@@ -83,7 +89,7 @@ describe("sewing reference pick", () => {
           await undo();
           expect(doc.getText()).toBe(source);
           await redo();
-          expect(doc.getText()).toBe(pouch);
+          expect(doc.getText()).toBe(complete);
         },
         undefined,
         undefined,

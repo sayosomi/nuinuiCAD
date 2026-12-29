@@ -43,6 +43,7 @@ const migratedTargetFiles = [
   targetFile("test/issue1947SingleCarryPhaseInspection.integration.test.ts"),
   targetFile("test/issue3353GeometryCarryDirectIteration.integration.test.ts"),
   targetFile("test/drawablePropertyInspectionRust.integration.test.ts"),
+  targetFile("test/issue2151RawTextOperatorInspection.integration.test.ts"),
   targetFile("test/issue1948OutputNumericInspection.integration.test.ts"),
   targetFile("test/issue3205OptionalRecordText.integration.test.ts"),
   targetFile("test/issue3344OptionalRecordOrdinaryAccess.integration.test.ts"),
