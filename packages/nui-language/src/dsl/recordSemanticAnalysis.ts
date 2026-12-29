@@ -304,6 +304,16 @@ const diagnostic = (
   };
 };
 
+/** A literal none may not supply a resolved, required nominal Record.
+ * This is an input type check, independent of its projected scalar leaves. */
+export const requiredRecordNoneIssue = (expectedType: DslValueType | null | undefined, span: DslSpan) =>
+  isDslRecordValueType(expectedType) && expectedType.identity ? {
+    code: "none-requires-optional-type",
+    span,
+    message: "none は基底型が確定した optional 型の文脈でのみ使用できます。",
+    presentation: { key: "diagnostic.none-requires-optional-type" }
+  } : null;
+
 const definitionIdAt = (
   stableStatementIdByIndex: ReadonlyMap<number, string>,
   statementIndex: number,
@@ -1122,9 +1132,15 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
           if (leaf.reference) return { kind: "reference", span: node.span, reference: leaf.reference, valueType: leaf.reference.valueType };
           return null;
         };
-        valueExpression = parsed.ast?.kind === "valueIf" || parsed.ast?.kind === "valueMatch" || parsed.ast?.kind === "binary" && parsed.ast.operator === "??" || parsed.ast?.kind === "noneLiteral"
-          ? parseExpression(parsed.ast)
-          : null;
+        const requiredNone = parsed.ast?.kind === "noneLiteral"
+          ? requiredRecordNoneIssue(resolvedValueType, parsed.ast.span) : null;
+        if (requiredNone) {
+          diagnostics.push(diagnostic(statement, requiredNone.span, requiredNone.code, requiredNone.message));
+        } else {
+          valueExpression = parsed.ast?.kind === "valueIf" || parsed.ast?.kind === "valueMatch" || parsed.ast?.kind === "binary" && parsed.ast.operator === "??" || parsed.ast?.kind === "noneLiteral"
+            ? parseExpression(parsed.ast)
+            : null;
+        }
       } else {
         const leaf = analyzeRecordValueLeaf({
           statements,
