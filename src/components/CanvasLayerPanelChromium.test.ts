@@ -533,6 +533,10 @@ nativeCase("#2403 keeps name disclosure, reset and whole-panel collapse separate
     await page.keyboard.press("Enter");
     expect(await details.getAttribute("aria-expanded")).toBe("true");
     expect(await individual.isVisible()).toBe(true);
+    const moveHandle = panel.getByRole("button", { name: "Move Layers panel" });
+    // The prior expanded layout must be the actual actionable panel, not a
+    // sample taken before its ResizeObserver-driven placement has settled.
+    await moveHandle.click({ trial: true });
     const openLayout = (await panel.boundingBox())!;
     const nestedRow = panel.locator("label").filter({ hasText: "Back::Inner / Seam" });
     const reasonText = ja ? "この文書からはこのLayerを変更できません。" : "This Layer cannot be changed from this document.";
@@ -577,13 +581,43 @@ nativeCase("#2403 keeps name disclosure, reset and whole-panel collapse separate
     expect((await panel.boundingBox())?.width).toBe(openLayout.width);
     expect(await ribbon.boundingBox()).toEqual(ribbonBounds);
     expect(await operations()).toBe("");
-    const grip = (await panel.getByRole("button", { name: "Move Layers panel" }).boundingBox())!;
-    const beforeDrag = (await panel.boundingBox())!;
-    await page.mouse.move(grip.x + grip.width / 2, grip.y + 8);
+    // Reopening restores the same expanded layout within this fixed viewport.
+    // Readiness must precede the gesture; the observer's relocation is not a
+    // successful drag. In particular, do not sample grip and panel positions
+    // separately across that relocation.
+    await page.waitForFunction(expected => {
+      const rect = document.querySelector(".canvas-layer-panel")?.getBoundingClientRect();
+      return rect && rect.x === expected.x && rect.y === expected.y &&
+        rect.width === expected.width && rect.height === expected.height;
+    }, openLayout);
+    const dragProof = await moveHandle.evaluateHandle(handle => {
+      const observed = {
+        down: null as { x: number; y: number; panelX: number; hit: boolean } | null,
+        captured: false
+      };
+      document.addEventListener("pointerdown", event => {
+        const rect = handle.closest(".canvas-layer-panel")?.getBoundingClientRect();
+        if (rect) observed.down = {
+          x: event.clientX, y: event.clientY, panelX: rect.x,
+          hit: event.target instanceof Node && handle.contains(event.target)
+        };
+      }, { capture: true, once: true });
+      handle.addEventListener("gotpointercapture", () => { observed.captured = true; }, { once: true });
+      return observed;
+    });
+    // Locator hover supplies real mouse movement at an actionable current
+    // button; its absolute coordinates must not come from the old layout.
+    const center = await moveHandle.evaluate(handle => handle.getBoundingClientRect().width / 2);
+    await moveHandle.hover({ position: { x: center, y: 8 } });
     await page.mouse.down();
-    await page.mouse.move(grip.x + grip.width / 2 + (beforeDrag.x > 30 ? -22 : 22), grip.y + 27, { steps: 5 });
+    const down = await dragProof.evaluate(observed => observed.down);
+    expect(down?.hit).toBe(true);
+    if (!down) throw new Error("Layers drag did not start on the actual move handle");
+    expect(down.panelX).toBe(openLayout.x);
+    await page.mouse.move(down.x + (down.panelX > 30 ? -22 : 22), down.y + 19, { steps: 5 });
     await page.mouse.up();
-    expect((await panel.boundingBox())?.x).not.toBe(beforeDrag.x);
+    expect(await dragProof.evaluate(observed => observed.captured)).toBe(true);
+    expect((await panel.boundingBox())?.x).not.toBe(down.panelX);
     expect(await ribbon.boundingBox()).toEqual(ribbonBounds);
     await control.press("Space");
     expect(await operations()).toBe("toggle:Seam ");
