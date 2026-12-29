@@ -8486,6 +8486,10 @@ export const compileModuleScalarRuntime = ({
                 : undefined;
               const fieldPath = target.fieldPath ?? [target.field];
               const pathKey = recordFieldPathKey(fieldPath);
+              const leafIdentity = fieldPath.at(-1);
+              if (leafIdentity?.recordStatementId !== target.field.recordStatementId || leafIdentity.fieldIndex !== target.field.fieldIndex) return undefined;
+              const pathBinding = rootRecordPlan?.fieldBindingIdsByAccessPathByValueStatementId.get(record.statementId)?.get(pathKey);
+              if (pathBinding) return pathBinding;
               // A nested leaf's ordinal is local to its own Record. Resolve
               // the full nominal access path before asking the existing
               // catalog for the frame-local alias binding.
