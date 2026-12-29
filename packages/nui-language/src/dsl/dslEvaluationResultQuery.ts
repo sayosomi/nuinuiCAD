@@ -3000,7 +3000,7 @@ const proveModuleLineSource=(compiled:CompiledDslDocument,owner:NonNullable<Retu
     evidence.exportBlockStatementId!==expected.exportBlockStatementId||evidence.exportEntryIndex!==expected.exportEntryIndex||
     !receipt.stagePath||receipt.stagePath.length!==1||compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has("source")||
     compiled.sourceElementsByStatementIndex.get(index)?.type!=="materializedLine")return null;
-  const stage=receipt.stagePath[0]!,[instanceName]=sourceName.split(".");
+  const stage=receipt.stagePath[0]!;
   if(typeof stage!=="string"||!spend(stage.length))return null;
   const {providerRecipe,callerRecipe}=evidence;
   const roster=[providerRecipe,callerRecipe].filter((recipe):recipe is DirectPublicLineRecipeIdentity=>recipe!==undefined);
@@ -3014,7 +3014,7 @@ const proveModuleLineSource=(compiled:CompiledDslDocument,owner:NonNullable<Retu
     const st=(isCaller?compiled:provider).statements[recipe.sourceStatementIndex];
     return (isCaller?rootExact:providerExact)(recipe.sourceStatementIndex,recipe.sourceStatementId)&&st?.kind==="transformation"&&
       st.construction==="move"&&st.stageName===null&&st.targets.length===1&&
-      st.targets[0]?.source===(isCaller?instanceName+"."+expected.exportName:expected.exportName)&&
+      st.targets[0]?.source===(isCaller?sourceName:expected.exportName)&&
       recipe.sourceStatementIndex>(isCaller?expected.providerInstanceStatementIndex:expected.sourceStatementIndex)&&
       (isCaller?st.enclosing===null:st.enclosing?.statementIndex===definitionIndex&&st.enclosing.branch==="then");
   };
@@ -3039,11 +3039,19 @@ const proveModuleLineSource=(compiled:CompiledDslDocument,owner:NonNullable<Retu
   const finalEdges=cell(final),baseEdges=cell(base),selectedEdges=cell(selectedKey),consumerEdges=graph.directByEndpointId.get("element:"+owner.elementId);
   if(!finalEdges||!baseEdges||!selectedEdges||!consumerEdges||!spend(finalEdges.length+baseEdges.length+selectedEdges.length+consumerEdges.length)||
     baseEdges.length!==1||finalEdges.length!==roster.length||selectedEdges.length!==1)return null;
-  const construction=baseEdges[0]!,sourceIndex=construction.from.statementIndex;
+  // The graph uses the root-only authored element index map. The independently
+  // proven materialized body and instance container are not in that map;
+  // their canonical graph endpoint index is the graph builder's zero fallback,
+  // not either of the authored provider/caller statement clocks.
+  if(!compiled.statementMap||compiled.statementMap.byElementId.has(id)||compiled.statementMap.byElementId.has(instanceId))return null;
+  const construction=baseEdges[0]!,sourceIndex=0;
   const exactStage=(endpoint:TypedDependencyEdge["to"],stageKey:string,value:string)=>endpoint.kind==="geometry-stage"&&
     endpoint.id===stageKey&&endpoint.ownerId===id&&endpoint.occurrenceIndex===undefined&&endpoint.stagePath.length===1&&
     endpoint.stagePath[0]===value&&endpoint.statementIndex===sourceIndex;
-  const required=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason;
+  const required=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
+    edge.demandIndexAlternatives===undefined&&edge.generatedOccurrenceDemands===undefined&&!edge.generatedSelectionStage&&
+    !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
+    edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
   const producer=(edge:TypedDependencyEdge,recipe:DirectPublicLineRecipeIdentity,stageKey:string,value:string)=>required(edge)&&
     !edge.moduleCompletion&&exactStage(edge.from,stageKey,value)&&edge.to.kind==="transformation-recipe"&&
     edge.to.id==="recipe:"+recipe.recipeId&&edge.to.ownerId===id&&edge.to.name==="move"&&
@@ -3058,7 +3066,7 @@ const proveModuleLineSource=(compiled:CompiledDslDocument,owner:NonNullable<Retu
   if(stageEdges.length!==1||!fromConsumer(stageEdges[0]!)||stageEdges[0]!.moduleCompletion||
     !exactStage(stageEdges[0]!.to,selectedKey,stage)||instanceEdges.length!==1||!fromConsumer(instanceEdges[0]!)||
     instanceEdges[0]!.moduleCompletion!=="snapshot-reader"||instanceEdges[0]!.to.kind!=="module-occurrence"||
-    instanceEdges[0]!.to.id!=="module-occurrence:"+instanceId||instanceEdges[0]!.to.name!==instanceId)return null;
+    instanceEdges[0]!.to.id!=="module-occurrence:"+instanceId||instanceEdges[0]!.to.name!==instanceId||instanceEdges[0]!.to.statementIndex!==0)return null;
   return {...source,stagePath:[stage],recipeStage:{...(selected?{selectedRecipeId:selected.recipeId}:{})}};
 };
 

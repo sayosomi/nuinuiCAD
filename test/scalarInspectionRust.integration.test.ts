@@ -13542,6 +13542,7 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
     const caret={line:textLine,character};
     const query=(candidate=doc)=>(imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(candidate,caret);
     const selectedTarget=query();
+    expect(selectedTarget).toBeTruthy();
     if(selectedTarget&&"source" in selectedTarget){
       const otherOwner=row.instance===I?J.owner:I.owner;
       const sourceMap=rt.geometryInputTargetSourcesByRuntimeElementId;
@@ -13594,6 +13595,12 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
         }
       }
       if(admitted){
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId)}})).toEqual(selectedTarget);
+        const atomic=edges.find(edge=>edge.to.kind==="module-occurrence"&&edge.to.id==="module-occurrence:"+row.instance.id)!;
+        expect(map.byElementId.has(row.instance.id)).toBe(false);
+        expect(map.byElementId.has(row.instance.owner)).toBe(false);
+        expect(atomic.to.statementIndex).toBe(0);
+        expect(typed.directByEndpointId.get(baseKey)![0]!.to.statementIndex).toBe(0);
         const cell=typed.directByEndpointId.get(finalKey)!;
         const edge=cell[0]!;
         if(edge.to.kind!=="transformation-recipe")throw Error("missing recipe edge");
@@ -13604,6 +13611,19 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
         const consumerKey="element:"+id,consumer=typed.directByEndpointId.get(consumerKey)!;
         const broken=consumer.filter(edge=>edge.to.kind!=="module-occurrence");
         expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,broken)}})).toBeNull();
+        const wrongAtomic=consumer.map(edge=>edge.to.kind==="module-occurrence"?{...edge,to:{...edge.to,statementIndex:edge.to.statementIndex+1}}:edge);
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,wrongAtomic)}})).toBeNull();
+        expect(wrongAtomic).not.toEqual(consumer);
+        const temporal=consumer.map(edge=>edge.to.kind==="geometry-stage"?{...edge,temporalCarryDemand:true as const}:edge);
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,temporal)}})).toBeNull();
+        const wrongClock=new Map(typed.directByEndpointId);
+        const shiftSource=(endpoint:typeof atomic.to)=>((endpoint.kind==="geometry-stage"&&endpoint.ownerId===row.instance.owner)||
+          (endpoint.kind==="element"&&endpoint.id===row.instance.owner))?{...endpoint,statementIndex:endpoint.statementIndex+1}:endpoint;
+        for(const key of new Set([finalKey,baseKey,"geometry-stage:"+expectedStage,consumerKey])){
+          const edges=wrongClock.get(key)!;
+          wrongClock.set(key,edges.map(edge=>({...edge,from:shiftSource(edge.from),to:shiftSource(edge.to)})));
+        }
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:wrongClock}})).toBeNull();
         const wrongStage=consumer.map(edge=>edge.to.kind==="geometry-stage"?{...edge,to:{...edge.to,ownerId:otherOwner}}:edge);
         expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,wrongStage)}})).toBeNull();
       }
