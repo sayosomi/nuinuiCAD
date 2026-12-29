@@ -13225,11 +13225,11 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[0,1,2
   }finally{await rust.dispose();}
 });
 
-it.each([false,true])("#3491 literal signed fractional source and move receipt (%s)",async imported=>{
+it.each([false,true].flatMap(imported=>[false,true].map(consumerMoved=>({imported,consumerMoved}))))("#3491 literal signed fractional source and move receipt ($imported $consumerMoved)",async({imported,consumerMoved})=>{
   const provider=["nui 1","export module M(){","  line L=segment(start:(-1.5,2.25),end:(8.5,2.25))",
     "  move L(from:(0,0),to:(2.5,-1.25))","  export {L}","}"];
   const tail=["instance I=lib::M()","line Prior=from(source:I.L)",
-    "move I.L(from:(0,0),to:(-3.75,4.5))","line Later=from(source:I.L)"];
+    "move I.L(from:(0,0),to:(-3.75,4.5))","line Later=from(source:I.L)",...(consumerMoved?["move Prior(from:(0,0),to:(100,50))"]:[])];
   const source=(imported?["nui 1",'import "./provider.nui" as lib',...tail]:
     [...provider.map(line=>line.replace("export module","module")),...tail.map(line=>line.replace("lib::M()","M()"))]).join("\n");
   const root={kind:"root-current" as const,sourceRevision:45,normalizedSource:source,documentId:documentIdFromHost("file:///audit/root.nui")},
@@ -13260,8 +13260,22 @@ it.each([false,true])("#3491 literal signed fractional source and move receipt (
       expect(payload.errors).toEqual([]);
       const result=evaluationPayloadToResult(payload);
       for(const [receipt,expected] of [[prior,[1,1,11,1]],[later,[-2.75,5.5,7.25,5.5]]] as const){
+        const coordinates=(line:ReturnType<typeof result.computedGeometry.get>)=>line?.kind==="line"?[line.start.x,line.start.y,line.end.x,line.end.y]:null;
         const base=result.preMutationGeometry?.get(receipt.consumerRuntimeElementId);
-        expect(base?.kind==="line"?[base.start.x,base.start.y,base.end.x,base.end.y]:null).toEqual(expected);
+        expect(coordinates(base)).toEqual(expected);
+        // S2 feasibility, actual native publications only. A later mutation of
+        // either source or consumer must not replace the authored read stage.
+        const sourceId=receipt.owner.sourceDrawableId,consumerId=receipt.consumerRuntimeElementId,instanceId=receipt.owner.providerInstanceId;
+        for(const exactId of [sourceId,consumerId,instanceId]){
+          expect(result.evaluatedElementIds?.has(exactId)).toBe(true);
+          expect(result.effectiveEnabledElementIds?.has(exactId)).toBe(true);
+          expect(result.conditionInactiveElementIds?.has(exactId)).toBe(false);
+        }
+        expect(result.instanceBaseGeometry?.has(instanceId)).toBe(true);
+        expect(coordinates(result.preMutationGeometry?.get(sourceId))).toEqual([-1.5,2.25,8.5,2.25]);
+        expect(coordinates(result.computedGeometry.get(sourceId))).toEqual([-2.75,5.5,7.25,5.5]);
+        expect(coordinates(result.transformationStageGeometry?.get(transformationStageKey(sourceId,undefined,receipt.stagePath)))).toEqual(expected);
+        expect(coordinates(result.computedGeometry.get(consumerId))).toEqual(consumerMoved&&receipt===prior?[101,51,111,51]:expected);
       }
     }
   }finally{await rust.dispose();}
@@ -13410,6 +13424,8 @@ it.each([false,true].flatMap(imported=>["rootDynamic","providerDynamic","rotatio
   const readIndex=doc.statements.findIndex(st=>st.name==="Read"),id=doc.statementMap!.elementIdByStatementIndex.get(readIndex)!;
   const receipt=doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId.get(id)?.get("source");
   expect(doc.moduleGeometryRuntime!.directPublicLineSourceStageReceipts?.has(id)??false).toBe(false);
+  const line=source.split("\n").findIndex(text=>text.startsWith("line Read=")),character=source.split("\n")[line]!.indexOf(".Rail")+1;
+  expect((imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(doc,{line,character})).toBeNull();
   if(!receipt||!("kind" in receipt)||receipt.kind!=="drawable")throw Error("missing actual source target");
   const owner=receipt.elementId,recipes=doc.runtimeTransformationRecipes!.filter(recipe=>recipe.targets.some(t=>t.ownerId===owner));
   expect(recipes.length).toBeGreaterThan(0);
@@ -13496,8 +13512,11 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
       const caret={line:textLine,character:character+offset};
       const selected=(imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(doc,caret);
       const sourceMutated=providerMove||(callerMove&&row.instance===I);
-      if(sourceMutated)expect(selected).toBeNull();
-      else expect(selected).toMatchObject({elementId:id,source:{kind:"moduleDrawable",elementId:row.instance.owner,instanceId:row.instance.id,stagePath:["final"]}});
+      if(sourceMutated){
+        const admitted=rt.directPublicLineSourceStageReceipts?.get(id);
+        expect(admitted).toBeTruthy();
+        expect(selected).toMatchObject({elementId:id,source:{kind:"moduleDrawable",elementId:row.instance.owner,instanceId:row.instance.id,stagePath:admitted!.stagePath}});
+      }else expect(selected).toMatchObject({elementId:id,source:{kind:"moduleDrawable",elementId:row.instance.owner,instanceId:row.instance.id,stagePath:["final"]}});
       expect(queryDslGraphMaterializedModulePointOperandEvaluationResult(doc,caret)).toBeNull();
     }
     const receipt=rt.geometryInputTargetsByRuntimeElementId.get(id)?.get("source"),sourceReceipt=rt.geometryInputTargetSourcesByRuntimeElementId.get(id)?.get("source");
@@ -13523,6 +13542,7 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
     const caret={line:textLine,character};
     const query=(candidate=doc)=>(imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(candidate,caret);
     const selectedTarget=query();
+    expect(selectedTarget).toBeTruthy();
     if(selectedTarget&&"source" in selectedTarget){
       const otherOwner=row.instance===I?J.owner:I.owner;
       const sourceMap=rt.geometryInputTargetSourcesByRuntimeElementId;
@@ -13537,11 +13557,75 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
       expect(query({...doc,runtimeTransformationRecipes:new Proxy(doc.runtimeTransformationRecipes??[],{get(){throw Error("unexpected global recipe census");}}),
         typedDependencyGraph:{...typed,directByEndpointId:noEnumeration(typed.directByEndpointId)}})).toEqual(selectedTarget);
 
-      for(const graphKey of [finalKey,baseKey]){
+      const receiptMap=rt.directPublicLineSourceStageReceipts,admitted=receiptMap?.get(id);
+      if(admitted){
+        const reject=(replacement:typeof admitted|undefined)=>{const modified=new Map(receiptMap);if(replacement)modified.set(id,replacement);else modified.delete(id);
+          expect(query({...doc,moduleGeometryRuntime:{...rt,directPublicLineSourceStageReceipts:modified}})).toBeNull();};
+        reject(undefined);
+        for(const invalid of [
+          {...admitted,consumerStatementId:"foreign"},{...admitted,consumerStatementIndex:index+1},{...admitted,consumerRuntimeElementId:otherOwner},
+          {...admitted,sourceRevision:admitted.sourceRevision+1},{...admitted,sourceText:"Other.L"},
+          {...admitted,sourceSpan:{...admitted.sourceSpan,start:admitted.sourceSpan.start+1}},
+          {...admitted,physicalSpan:{...admitted.physicalSpan,from:admitted.physicalSpan.from+1}},
+          {...admitted,stagePath:["final","base"]},{...admitted,selectedRecipeId:"foreign"},
+          {...admitted,owner:{...admitted.owner,sourceDrawableId:otherOwner}},
+          {...admitted,owner:{...admitted.owner,providerPath:["foreign"]}},
+          {...admitted,owner:{...admitted.owner,definitionStatementId:"foreign"}},
+          {...admitted,owner:{...admitted.owner,exportBlockStatementId:"foreign"}},
+          {...admitted,owner:{...admitted.owner,exportEntryIndex:admitted.owner.exportEntryIndex+1}},
+          {...admitted,owner:{...admitted.owner,providerRecipe:undefined,callerRecipe:undefined}},
+        ])reject(invalid);
+        for(const key of ["providerRecipe","callerRecipe"] as const){
+          const recipe=admitted.owner[key];if(!recipe)continue;
+          for(const invalid of [{...recipe,recipeId:"foreign"},{...recipe,sourceStatementId:"foreign"},{...recipe,sourceStatementIndex:recipe.sourceStatementIndex+1},
+            {...recipe,documentId:documentIdFromHost("file:///foreign.nui")},{...recipe,runtimeInstancePath:["foreign"]}]){
+            reject({...admitted,owner:{...admitted.owner,[key]:invalid}});
+          }
+        }
+        reject({...admitted,rootDocumentId:documentIdFromHost("file:///foreign.nui")});
+        reject({...admitted,owner:{...admitted.owner,definitionDocumentId:documentIdFromHost("file:///foreign.nui")}});
+        expect(query({...doc,moduleGeometryRuntime:{...rt,directPublicLineSourceStageReceipts:noEnumeration(receiptMap!)},
+          runtimeTransformationRecipes:new Proxy(doc.runtimeTransformationRecipes??[],{get(){throw Error("unexpected global recipe census");}}),
+          typedDependencyGraph:{...typed,directByEndpointId:noEnumeration(typed.directByEndpointId)}})).toEqual(selectedTarget);
+      }
+      for(const graphKey of [...new Set([finalKey,baseKey,"geometry-stage:"+expectedStage])]){
         const cell=typed.directByEndpointId.get(graphKey)!;
         for(const replacement of [[],[cell[0]!,cell[0]!],[{...cell[0]!,requiredness:"conditional" as const}]]){
           expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(graphKey,replacement)}})).toBeNull();
         }
+      }
+      if(admitted){
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId)}})).toEqual(selectedTarget);
+        const atomic=edges.find(edge=>edge.to.kind==="module-occurrence"&&edge.to.id==="module-occurrence:"+row.instance.id)!;
+        expect(map.byElementId.has(row.instance.id)).toBe(false);
+        expect(map.byElementId.has(row.instance.owner)).toBe(false);
+        expect(atomic.to.statementIndex).toBe(0);
+        expect(typed.directByEndpointId.get(baseKey)![0]!.to.statementIndex).toBe(0);
+        const cell=typed.directByEndpointId.get(finalKey)!;
+        const edge=cell[0]!;
+        if(edge.to.kind!=="transformation-recipe")throw Error("missing recipe edge");
+        for(const to of [{...edge.to,ownerId:otherOwner},{...edge.to,id:"recipe:foreign"},{...edge.to,statementIndex:edge.to.statementIndex+1},
+          {...edge.to,branchKey:"foreign"}]){
+          expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(finalKey,[{...edge,to},...cell.slice(1)])}})).toBeNull();
+        }
+        const consumerKey="element:"+id,consumer=typed.directByEndpointId.get(consumerKey)!;
+        const broken=consumer.filter(edge=>edge.to.kind!=="module-occurrence");
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,broken)}})).toBeNull();
+        const wrongAtomic=consumer.map(edge=>edge.to.kind==="module-occurrence"?{...edge,to:{...edge.to,statementIndex:edge.to.statementIndex+1}}:edge);
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,wrongAtomic)}})).toBeNull();
+        expect(wrongAtomic).not.toEqual(consumer);
+        const temporal=consumer.map(edge=>edge.to.kind==="geometry-stage"?{...edge,temporalCarryDemand:true as const}:edge);
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,temporal)}})).toBeNull();
+        const wrongClock=new Map(typed.directByEndpointId);
+        const shiftSource=(endpoint:typeof atomic.to)=>((endpoint.kind==="geometry-stage"&&endpoint.ownerId===row.instance.owner)||
+          (endpoint.kind==="element"&&endpoint.id===row.instance.owner))?{...endpoint,statementIndex:endpoint.statementIndex+1}:endpoint;
+        for(const key of new Set([finalKey,baseKey,"geometry-stage:"+expectedStage,consumerKey])){
+          const edges=wrongClock.get(key)!;
+          wrongClock.set(key,edges.map(edge=>({...edge,from:shiftSource(edge.from),to:shiftSource(edge.to)})));
+        }
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:wrongClock}})).toBeNull();
+        const wrongStage=consumer.map(edge=>edge.to.kind==="geometry-stage"?{...edge,to:{...edge.to,ownerId:otherOwner}}:edge);
+        expect(query({...doc,typedDependencyGraph:{...typed,directByEndpointId:new Map(typed.directByEndpointId).set(consumerKey,wrongStage)}})).toBeNull();
       }
     }
     return {...row,id,stage,receipt,selectedTarget:selectedTarget&&"source" in selectedTarget?selectedTarget:null};
@@ -13584,13 +13668,25 @@ it.each([false,true].flatMap(imported=>[false,true].flatMap(providerMove=>[false
           const wrongId=new Map(r.computedGeometry).set(row.instance.owner,{...same,elementId:row.instance===I?J.owner:I.owner});
           expect(read({...r,computedGeometry:wrongId})).toBeNull();
           const missingBase=new Map(r.preMutationGeometry);missingBase.delete(row.instance.owner);expect(read({...r,preMutationGeometry:missingBase})).toBeNull();
+          if(row.stage!=="base"&&row.stage!=="final"){
+            const key=transformationStageKey(row.instance.owner,undefined,[row.stage]),stages=new Map(r.transformationStageGeometry);
+            const publication=stages.get(key);if(publication?.kind!=="line")throw Error("missing exact selected stage");
+            stages.delete(key);expect(read({...r,transformationStageGeometry:stages})).toBeNull();
+            stages.set(key,{...publication,elementId:row.instance===I?J.owner:I.owner});expect(read({...r,transformationStageGeometry:stages})).toBeNull();
+            stages.set(key,{...publication,start:{...publication.start,x:NaN}});expect(read({...r,transformationStageGeometry:stages})).toBeNull();
+          }
           const wrongBase=new Map(r.preMutationGeometry);wrongBase.delete(row.id);expect(read({...r,preMutationGeometry:wrongBase})).toBeNull();
           const final=r.computedGeometry.get(row.id);
           if(final?.kind!=="line")throw Error("missing current destination");
           for(const corrupted of [{...final,length:NaN},{...final,start:{...final.start,x:NaN}}])
             expect(read({...r,computedGeometry:new Map(r.computedGeometry).set(row.id,corrupted)})).toBeNull();
           expect(materializedLinearOperandEvaluationResultRows(r,{...row.selectedTarget,role:"argument"})).toBeNull();
-          expect(read({...r,errors:[...r.errors,{elementId:row.instance.id,message:"failed instance"} as typeof r.errors[number]]})).toBeNull();
+          for(const failedId of [row.id,row.instance.owner,row.instance.id])
+            expect(read({...r,errors:[...r.errors,{elementId:failedId,message:"failed current publication"} as typeof r.errors[number]]})).toBeNull();
+          const sourceBase=r.preMutationGeometry?.get(row.instance.owner),sourceFinal=r.computedGeometry.get(row.instance.owner);
+          if(sourceBase?.kind!=="line"||sourceFinal?.kind!=="line")throw Error("missing exact source");
+          expect(read({...r,preMutationGeometry:new Map(r.preMutationGeometry).set(row.instance.owner,{...sourceBase,length:NaN})})).toBeNull();
+          expect(read({...r,computedGeometry:new Map(r.computedGeometry).set(row.instance.owner,{...sourceFinal,length:NaN})})).toBeNull();
 
         }
       }

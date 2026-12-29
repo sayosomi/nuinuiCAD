@@ -1,6 +1,6 @@
 import { runtimeDrawableAtStage } from "./runtimeDrawablePublication";
 import type { DslDirectConstructionEvaluationResultTarget, DslOrdinaryLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedModulePointOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
-import { geometryValueOccurrenceKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValueLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
 
@@ -431,14 +431,25 @@ export const materializedLinearOperandEvaluationResultRows = (
   const construction = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   if (!construction || construction.elementId !== elementId || !isPathPublication(construction)) return null;
   if(source.kind==="moduleDrawable"){
-    if(role!=="reference"||source.elementId===elementId||source.stagePath.length!==1||source.stagePath[0]!=="final"||
+    if(role!=="reference"||source.elementId===elementId||source.stagePath.length!==1||
       !currentModuleDrawableInstance(evaluation,source.instanceId)||construction.kind!=="line"||
       destination.kind!=="line"||!projectedRows(destination))return null;
     const current=currentDrawable(evaluation,source.elementId,["line"]);
     const base=runtimeDrawableAtStage(evaluation,source.elementId,["base"]);
     if(current?.kind!=="line"||base?.kind!=="line"||base.elementId!==source.elementId)return null;
-    const rows=projectedRows(current);
-    return rows?.length===5&&sameProjectedRows(rows,projectedRows(base))&&sameProjectedRows(rows,projectedRows(construction))?rows:null;
+    const rows=projectedRows(current),baseRows=projectedRows(base),stage=source.stagePath[0];
+    if(rows?.length!==5||baseRows?.length!==5)return null;
+    if(!source.recipeStage)return stage==="final"&&sameProjectedRows(rows,baseRows)&&sameProjectedRows(rows,projectedRows(construction))?rows:null;
+    const recipeId=source.recipeStage.selectedRecipeId;
+    if(stage==="base"?recipeId!==undefined:!recipeId)return null;
+    // Collision aliases are only admitted by the exact compiler/graph receipt
+    // proof for this moduleDrawable route, not by the generic stage reader.
+    const selected=recipeId&&stage==="$recipe-prefix:"+recipeId?
+      evaluation.transformationStageGeometry?.get(transformationStageKey(source.elementId,undefined,source.stagePath)):
+      runtimeDrawableAtStage(evaluation,source.elementId,source.stagePath);
+    if(selected?.kind!=="line"||selected.elementId!==source.elementId)return null;
+    const selectedRows=projectedRows(selected);
+    return selectedRows?.length===5&&sameProjectedRows(selectedRows,projectedRows(construction))?selectedRows:null;
   }
   if (source.kind === "drawable") {
     if (!source.elementId || source.elementId === elementId || source.stagePath.length !== 1) return null;

@@ -40,6 +40,7 @@ import { dslValueTypesEqual, type DslValueType } from "./dslValueTypes";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
 import { resolveTransformationStageSelection, transformationPrefixName, transformationStageKey } from "./transformationRecipes";
+import type { DirectPublicLineRecipeIdentity, DirectPublicLineRecipeOwnerReceipt } from "./moduleGeometryRuntime";
 import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { layoutScaleAttrKey, placeScaleAttrKey, placeAngleAttrKey, placeAtAttrKey, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
@@ -2788,9 +2789,13 @@ export type DslMaterializedLinearOperandEvaluationResultTarget = DslPointEvaluat
   destinationStatementId: string;
   role: "construction" | "argument" | "reference";
   source: { kind: "drawable"; elementId: string; stagePath: readonly string[] } |
-    { kind: "moduleDrawable"; elementId: string; instanceId: string; stagePath: readonly ["final"] } |
+    DslModuleLineOperandSource |
     { kind: "geometryValue"; occurrence: GeometryValueOccurrence };
 };
+
+type DslModuleLineOperandSource = {kind:"moduleDrawable";elementId:string;instanceId:string} &
+  ({stagePath:readonly ["final"];recipeStage?:never} |
+   {stagePath:readonly [string];recipeStage:Readonly<{selectedRecipeId?:string}>});
 
 type MaterializedOperandTarget = DslMaterializedPointOperandEvaluationResultTarget | DslMaterializedLinearOperandEvaluationResultTarget | DslMaterializedModulePointOperandEvaluationResultTarget;
 
@@ -2966,6 +2971,105 @@ const proveUnmutatedModuleLineOperand=(compiled:CompiledDslDocument,owner:NonNul
     instanceEdges[0]!.to.kind==="module-occurrence"&&instanceEdges[0]!.to.name===instanceId;
 };
 
+/** The compiler owns translation eligibility. Check the exact admitted source
+ * receipt against the independently resolved member and the bounded canonical
+ * graph cells; do not enumerate the recipes or derive new runtime targets. */
+const proveModuleLineSource=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+    sourceName:string,index:number,valueSpan:DslSpan,revision:number,spend:InspectionWorkCharge,
+    expected:Omit<DirectPublicLineRecipeOwnerReceipt,"callerRecipe"|"providerRecipe">,
+    rootDocumentId:DirectPublicLineRecipeIdentity["documentId"],definitionIndex:number,
+    provider:ModuleDrawableSourceDocument,rootExact:(index:number,id:string)=>boolean,
+    providerExact:(index:number,id:string)=>boolean):DslModuleLineOperandSource|null=>{
+  const id=expected.sourceDrawableId,instanceId=expected.providerInstanceId;
+  const runtime=compiled.moduleGeometryRuntime,graph=compiled.typedDependencyGraph;
+  const receipt=runtime?.directPublicLineSourceStageReceipts?.get(owner.elementId);
+  const source={kind:"moduleDrawable" as const,elementId:id,instanceId};
+  if(!receipt)return proveUnmutatedModuleLineOperand(compiled,owner,id,instanceId,sourceName,index,spend)?
+    {...source,stagePath:["final"]}:null;
+  const physical=owner.statement.payloadPhysicalSpans?.source,slot=physical?.segments[0],evidence=receipt.owner;
+  if(!runtime||!graph||!evidence||receipt.consumerRuntimeElementId!==owner.elementId||
+    receipt.consumerStatementId!==owner.statementId||receipt.consumerStatementIndex!==index||receipt.rootDocumentId!==rootDocumentId||
+    receipt.sourceRevision!==revision||receipt.parameterKey!=="source"||receipt.sourceText!==sourceName||
+    !receipt.sourceSpan||!sameSpan(receipt.sourceSpan,valueSpan)||physical?.sourceRevision!==revision||physical.segments.length!==1||
+    !slot||!receipt.physicalSpan||receipt.physicalSpan.from!==slot.from||receipt.physicalSpan.to!==slot.to||
+    evidence.sourceDrawableId!==id||evidence.sourceStatementId!==expected.sourceStatementId||
+    evidence.sourceStatementIndex!==expected.sourceStatementIndex||evidence.providerInstanceId!==instanceId||
+    evidence.providerInstanceStatementId!==expected.providerInstanceStatementId||evidence.providerInstanceStatementIndex!==expected.providerInstanceStatementIndex||
+    !evidence.providerPath||!sameRuntimePath(evidence.providerPath,expected.providerPath)||evidence.definitionStatementId!==expected.definitionStatementId||
+    evidence.definitionDocumentId!==expected.definitionDocumentId||evidence.exportName!==expected.exportName||
+    evidence.exportBlockStatementId!==expected.exportBlockStatementId||evidence.exportEntryIndex!==expected.exportEntryIndex||
+    !receipt.stagePath||receipt.stagePath.length!==1||compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has("source")||
+    compiled.sourceElementsByStatementIndex.get(index)?.type!=="materializedLine")return null;
+  const stage=receipt.stagePath[0]!;
+  if(typeof stage!=="string"||!spend(stage.length))return null;
+  const {providerRecipe,callerRecipe}=evidence;
+  const roster=[providerRecipe,callerRecipe].filter((recipe):recipe is DirectPublicLineRecipeIdentity=>recipe!==undefined);
+  if(!roster.length||providerRecipe&&callerRecipe&&providerRecipe.recipeId===callerRecipe.recipeId)return null;
+  // These are identity/clock checks, not a second recipe admission pass.
+  const exactRecipe=(recipe:DirectPublicLineRecipeIdentity,isCaller:boolean)=>{
+    if(typeof recipe.recipeId!=="string"||!recipe.recipeId||typeof recipe.sourceStatementId!=="string"||!recipe.sourceStatementId||
+      !spend(recipe.recipeId.length+recipe.sourceStatementId.length)||!Number.isSafeInteger(recipe.sourceStatementIndex)||
+      recipe.documentId!==(isCaller?rootDocumentId:expected.definitionDocumentId)||
+      (isCaller?recipe.runtimeInstancePath!==undefined:!recipe.runtimeInstancePath||!sameRuntimePath(recipe.runtimeInstancePath,expected.providerPath)))return false;
+    const st=(isCaller?compiled:provider).statements[recipe.sourceStatementIndex];
+    return (isCaller?rootExact:providerExact)(recipe.sourceStatementIndex,recipe.sourceStatementId)&&st?.kind==="transformation"&&
+      st.construction==="move"&&st.stageName===null&&st.targets.length===1&&
+      st.targets[0]?.source===(isCaller?sourceName:expected.exportName)&&
+      recipe.sourceStatementIndex>(isCaller?expected.providerInstanceStatementIndex:expected.sourceStatementIndex)&&
+      (isCaller?st.enclosing===null:st.enclosing?.statementIndex===definitionIndex&&st.enclosing.branch==="then");
+  };
+  if(providerRecipe!==undefined&&(!providerRecipe||!exactRecipe(providerRecipe,false))||
+    callerRecipe!==undefined&&(!callerRecipe||!exactRecipe(callerRecipe,true)))return null;
+  const selected=callerRecipe?(callerRecipe.sourceStatementIndex<index?callerRecipe:providerRecipe):providerRecipe;
+  const expectedStage=!selected?"base":!callerRecipe?"final":
+    providerRecipe&&callerRecipe.sourceStatementIndex===providerRecipe.sourceStatementIndex?
+      "$recipe-prefix:"+selected.recipeId:transformationPrefixName(selected.sourceStatementIndex);
+  if(stage!==expectedStage||receipt.selectedRecipeId!==selected?.recipeId)return null;
+  const target=runtime.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.get("source"),
+    authored=runtime.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.get("source");
+  const admitted=(value:typeof target|typeof authored)=>!!value&&"kind" in value&&value.kind==="drawable"&&value.geometryType==="line"&&
+    value.elementId===id&&value.pointKey===undefined&&(value.sourceText===undefined||value.sourceText===sourceName)&&
+    (value.stagePath??["final"]).length===1&&(value.stagePath??["final"])[0]===stage;
+  if(!admitted(target)||!admitted(authored)||!target||!("kind" in target)||target.kind!=="drawable"||
+    !authored||!("kind" in authored)||authored.kind!=="drawable"||target.sourceText!==authored.sourceText||
+    target.stagePath?.length!==authored.stagePath?.length||target.stagePath?.[0]!==authored.stagePath?.[0])return null;
+  const key=(value:string)=>transformationStageKey(id,undefined,[value]);
+  const final=key("final"),base=key("base"),selectedKey=key(stage);
+  const cell=(value:string)=>graph.directByEndpointId.get("geometry-stage:"+value);
+  const finalEdges=cell(final),baseEdges=cell(base),selectedEdges=cell(selectedKey),consumerEdges=graph.directByEndpointId.get("element:"+owner.elementId);
+  if(!finalEdges||!baseEdges||!selectedEdges||!consumerEdges||!spend(finalEdges.length+baseEdges.length+selectedEdges.length+consumerEdges.length)||
+    baseEdges.length!==1||finalEdges.length!==roster.length||selectedEdges.length!==1)return null;
+  // The graph uses the root-only authored element index map. The independently
+  // proven materialized body and instance container are not in that map;
+  // their canonical graph endpoint index is the graph builder's zero fallback,
+  // not either of the authored provider/caller statement clocks.
+  if(!compiled.statementMap||compiled.statementMap.byElementId.has(id)||compiled.statementMap.byElementId.has(instanceId))return null;
+  const construction=baseEdges[0]!,sourceIndex=0;
+  const exactStage=(endpoint:TypedDependencyEdge["to"],stageKey:string,value:string)=>endpoint.kind==="geometry-stage"&&
+    endpoint.id===stageKey&&endpoint.ownerId===id&&endpoint.occurrenceIndex===undefined&&endpoint.stagePath.length===1&&
+    endpoint.stagePath[0]===value&&endpoint.statementIndex===sourceIndex;
+  const required=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
+    edge.demandIndexAlternatives===undefined&&edge.generatedOccurrenceDemands===undefined&&!edge.generatedSelectionStage&&
+    !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
+    edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
+  const producer=(edge:TypedDependencyEdge,recipe:DirectPublicLineRecipeIdentity,stageKey:string,value:string)=>required(edge)&&
+    !edge.moduleCompletion&&exactStage(edge.from,stageKey,value)&&edge.to.kind==="transformation-recipe"&&
+    edge.to.id==="recipe:"+recipe.recipeId&&edge.to.ownerId===id&&edge.to.name==="move"&&
+    edge.to.statementIndex===recipe.sourceStatementIndex&&edge.to.branchKey===id+"\u0000";
+  if(!required(construction)||construction.moduleCompletion||!exactStage(construction.from,base,"base")||
+    construction.to.kind!=="element"||construction.to.id!==id||construction.to.statementIndex!==sourceIndex||
+    !roster.every(recipe=>finalEdges.filter(edge=>producer(edge,recipe,final,"final")).length===1)||
+    (selected?!producer(selectedEdges[0]!,selected,selectedKey,stage):selectedEdges[0]!==construction))return null;
+  const fromConsumer=(edge:TypedDependencyEdge)=>required(edge)&&edge.from.kind==="element"&&edge.from.id===owner.elementId&&edge.from.statementIndex===index;
+  const stageEdges=consumerEdges.filter(edge=>edge.to.kind==="geometry-stage");
+  const instanceEdges=consumerEdges.filter(edge=>edge.to.kind==="module-occurrence");
+  if(stageEdges.length!==1||!fromConsumer(stageEdges[0]!)||stageEdges[0]!.moduleCompletion||
+    !exactStage(stageEdges[0]!.to,selectedKey,stage)||instanceEdges.length!==1||!fromConsumer(instanceEdges[0]!)||
+    instanceEdges[0]!.moduleCompletion!=="snapshot-reader"||instanceEdges[0]!.to.kind!=="module-occurrence"||
+    instanceEdges[0]!.to.id!=="module-occurrence:"+instanceId||instanceEdges[0]!.to.name!==instanceId||instanceEdges[0]!.to.statementIndex!==0)return null;
+  return {...source,stagePath:[stage],recipeStage:{...(selected?{selectedRecipeId:selected.recipeId}:{})}};
+};
+
 /** Direct public coordinate point or unmutated segment in a local root instance. No target is
  * chosen by the runtime spelling or an enumeration of instances/geometry. */
 const proveDirectLocalModuleDrawableOperand=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
@@ -3006,7 +3110,16 @@ const proveDirectLocalModuleDrawableOperand=(compiled:CompiledDslDocument,owner:
     origin.moduleDefinitionStatementId!==definition.statementId||origin.callerModuleDefinitionStatementId!==null||
     !sameRuntimePath(origin.instancePath,[instance.statementId])||!sameRuntimePath(origin.runtimeInstancePath??origin.instancePath,path)||
     identity?.kind!=="moduleBody"||!sameRuntimePath(identity.path,[...path,entry.exportedStatementId]))return null;
-  if(kind==="line"&&!proveUnmutatedModuleLineOperand(compiled,owner,id,selected.id,sourceName,map.statementIndexByStatementId!.get(owner.statementId)!,spend))return null;
+  if(kind==="line"){
+    if(!entry.sourceSlot)return null;
+    const lineSource=proveModuleLineSource(compiled,owner,sourceName,map.statementIndexByStatementId!.get(owner.statementId)!,valueSpan,revision,spend,
+      {sourceDrawableId:id,sourceStatementId:entry.exportedStatementId,sourceStatementIndex:entry.exportedStatementIndex,
+        providerInstanceId:selected.id,providerInstanceStatementId:instance.statementId,providerInstanceStatementIndex:instance.statementIndex,
+        providerPath:path,definitionStatementId:definition.statementId,exportName:entry.name,
+        exportBlockStatementId:entry.sourceSlot.blockStatementId,exportEntryIndex:entry.sourceSlot.entryIndex},
+      undefined,definition.statementIndex,compiled,exact,exact);
+    return lineSource?{drawableId:id,instanceId:selected.id,lineSource}:null;
+  }
   return {drawableId:id,instanceId:selected.id};
 };
 
@@ -3125,7 +3238,16 @@ const proveDirectGraphModuleDrawableOperand=(compiled:CompiledDslDocument,author
     const anchor=dest[key];
     if(anchor.mode!=="reference"||anchor.pointId!==drawableId||anchor.stagePath!==undefined)return null;
   }
-  if(kind==="line")return key==="source"&&proveUnmutatedModuleLineOperand(compiled,owner,drawableId,selected.id,sourceName,index,spend)?{drawableId,graphInstanceId:selected.id}:null;
+  if(kind==="line"){
+    if(key!=="source")return null;
+    const lineSource=proveModuleLineSource(compiled,owner,sourceName,index,valueSpan,revision,spend,
+      {sourceDrawableId:drawableId,sourceStatementId:entry.exportedStatementId,sourceStatementIndex:entry.exportedStatementIndex,
+        providerInstanceId:selected.id,providerInstanceStatementId:instance.statementId,providerInstanceStatementIndex:instance.statementIndex,
+        providerPath:selected.path,definitionStatementId:definition.statementId,definitionDocumentId:defIdentity.documentId,exportName:entry.name,
+        exportBlockStatementId:entry.sourceSlot.blockStatementId,exportEntryIndex:entry.sourceSlot.entryIndex},
+      rootSource.documentId,definition.statementIndex,source,exact,savedFacts.exact);
+    return lineSource?{drawableId,graphInstanceId:selected.id,lineSource}:null;
+  }
   const edges=compiled.typedDependencyGraph?.directByEndpointId.get("element:"+owner.elementId);
   if(!edges||!spend(edges.length))return null;
   const stage=transformationStageKey(drawableId,undefined,["final"]);
@@ -3226,7 +3348,7 @@ const queryMaterializedOperand = (
     const drawableId=proof.drawableId;
     const instanceId="graphInstanceId" in proof?proof.graphInstanceId:proof.instanceId;
     const base={elementId:owner.elementId,destinationStatementId:owner.statementId,statementIndex:index,sourceRevision:revision,token,offset,role:"reference" as const};
-    return category==="line"?{...base,source:{kind:"moduleDrawable",elementId:drawableId,instanceId,stagePath:["final"]}}:
+    return category==="line"?("lineSource" in proof&&proof.lineSource?{...base,source:proof.lineSource}:null):
       {...base,modulePointId:drawableId,...(graphAuthority?{graphInstanceId:instanceId}:{})};
   }
   const sites = analysis.rootGeometryReferencesByStatementId.get(owner.statementId)?.filter(value =>
