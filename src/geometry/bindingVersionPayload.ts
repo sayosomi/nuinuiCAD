@@ -26,6 +26,7 @@ export type RustBindingMutationPayload = {
     ownerStatementId: string; elementId: ElementId; scopeId: string;
     exitSourceOrder: number; iterationBindingId: string;
     moduleExecutionOwner?: true;
+    requiredDirectParentOwnerStatementId?: string;
   }[];
   collectionValues?: readonly ScalarProgramCollection[];
   optionalRecordIterationAuthority?: BindingVersionGraph["optionalRecordIterationAuthority"];
@@ -154,7 +155,8 @@ export const buildRustBindingMutationPayload = (
         elementId: owner.elementId,
         scopeId: owner.scopeId,
         exitSourceOrder: owner.exitSourceOrder,
-        iterationBindingId: owner.iterationBindingId ?? `binding:iteration:${owner.ownerStatementId}`
+        iterationBindingId: owner.iterationBindingId ?? `binding:iteration:${owner.ownerStatementId}`,
+        ...(owner.requiredDirectParentOwnerStatementId ? {requiredDirectParentOwnerStatementId:owner.requiredDirectParentOwnerStatementId} : {})
       })),
       ...(moduleForGroupOwners
         ? [...moduleForGroupOwners.values()].map((owner) => ({

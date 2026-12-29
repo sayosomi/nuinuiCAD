@@ -27,14 +27,27 @@ export const buildForGroupExecutionOwners = (
   }
   for (const plan of graph.immutableForGroups?.values() ?? []) {
     const executionOwner = plan.executionOwner;
-    if (prejoinedOwnerStatementIds.has(plan.ownerStatementId) || !executionOwner || owners.has(plan.ownerStatementId)) continue;
+    if (prejoinedOwnerStatementIds.has(plan.ownerStatementId) || !executionOwner) continue;
+    const previous=owners.get(plan.ownerStatementId);
+    if(previous){
+      if(executionOwner.requiredDirectParentOwnerStatementId){
+        if(previous.scopeId!==executionOwner.scopeId||previous.exitSourceOrder!==executionOwner.exitSourceOrder||
+          previous.iterationBindingId!==executionOwner.iterationBindingId)
+          throw new Error(`forGroup mutation owner ${plan.ownerStatementId} has inconsistent plan metadata`);
+        owners.set(plan.ownerStatementId,{...previous,requiredDirectParentOwnerStatementId:executionOwner.requiredDirectParentOwnerStatementId});
+      }
+      continue;
+    }
     owners.set(plan.ownerStatementId, {
       kind: "forGroup",
       ownerStatementId: plan.ownerStatementId,
       scopeId: executionOwner.scopeId,
       exitSourceOrder: executionOwner.exitSourceOrder,
       ...(executionOwner.entrySourceOrder !== undefined ? { entrySourceOrder: executionOwner.entrySourceOrder } : {}),
-      ...(executionOwner.iterationBindingId ? { iterationBindingId: executionOwner.iterationBindingId } : {})
+      ...(executionOwner.iterationBindingId ? { iterationBindingId: executionOwner.iterationBindingId } : {}),
+      ...(executionOwner.requiredDirectParentOwnerStatementId ? {
+        requiredDirectParentOwnerStatementId: executionOwner.requiredDirectParentOwnerStatementId
+      } : {})
     });
   }
   if (!owners.size) return [];
@@ -86,7 +99,8 @@ export const hasCanonicalForGroupExecutionOwners = (
       const actual = ownersByElementId.get(owner.elementId);
       return actual?.ownerStatementId === owner.ownerStatementId &&
         actual.scopeId === owner.scopeId && actual.exitSourceOrder === owner.exitSourceOrder &&
-        actual.iterationBindingId === owner.iterationBindingId;
+        actual.iterationBindingId === owner.iterationBindingId &&
+        actual.requiredDirectParentOwnerStatementId === owner.requiredDirectParentOwnerStatementId;
     })) return false;
 
     const prejoinedByOwnerId = new Map<string, Extract<BindingControlOwner, { kind: "forGroup" }>>();
