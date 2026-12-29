@@ -12600,7 +12600,8 @@ describe("#2213 S0 graph immutable computed occurrences",()=>{
       const row=lines.findIndex(line=>line.startsWith("const "+entry.name+":")),char=lines[row]!.indexOf(entry.name);
       expect(queryDslLocalImmutablePointEvaluationResult(doc,{line:row,character:char})).toBeNull();
       const selected=queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:char});
-      if(entry.construction==="between"||name==="root aliases and distinct declaration identity")expect(selected).toMatchObject({occurrence,statementIndex:i});
+      if(entry.construction==="between"||name==="root aliases and distinct declaration identity"||
+        (name==="optional coalesce selects existing point or fallback"&&(entry.name==="Maybe"||entry.name==="Some")))expect(selected).toMatchObject({occurrence,statementIndex:i});
       else expect(selected).toBeNull();
       expect(queryDslGraphDrawableEvaluationResult(doc,{line:row,character:char})).toBeNull();
       return {...entry,occurrence,key};
@@ -12960,8 +12961,11 @@ it.each(["local","graph","instance"].flatMap(mode=>[false,true].map(consumer=>({
         elseBranch:expect.objectContaining({kind:expr.elseBranch!.kind==="construction"?"coordinate":"none"})})})]);
     expect(doc.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entries[0]!.executionPosition);
     expect(Number.isSafeInteger(entries[0]!.executionPosition)).toBe(true);
-    const caret={line:st.line-1,character:lines[st.line-1]!.indexOf(name)};
-    expect(mode==="local"?queryDslLocalImmutablePointEvaluationResult(doc,caret):queryDslGraphImmutablePointEvaluationResult(doc,caret)).toBeNull();
+    const row=st.line-1,char=lines[row]!.indexOf(name),from=lines.slice(0,row).join("\n").length+1+char;
+    const query=(character:number)=>mode==="local"?queryDslLocalImmutablePointEvaluationResult(doc,{line:row,character}):queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character});
+    if(mode==="local")expect(query(char)).toBeNull(); // deliberately held local scope
+    else for(const c of [char,char+1,char+name.length])expect(query(c)).toMatchObject({occurrence,statementIndex:i,sourceRevision:map.sourceRevision,token:{from,to:from+name.length}});
+    expect(query(char-1)).toBeNull();expect(query(lines[row]!.indexOf("=")+1)).toBeNull();
     return {occurrence,key,expected};
   });
   expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
@@ -12995,6 +12999,66 @@ it.each(["local","graph","instance"].flatMap(mode=>[false,true].map(consumer=>({
       }
     }
   }finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2213 S4 rejects malformed or unsupported graph literal-if evidence (ordered=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Good:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
+    "const Opt:point?=if(false){coordinate(x:3,y:4)}else{none}",
+    "const Omit:point?=if(false){coordinate(x:3,y:4)}",
+    "const Flag:boolean=true","const Dynamic:point=if(Flag){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
+    "const AliasBranch:point=if(true){Good}else{coordinate(x:7,y:8)}",
+    "const OptionalBoth:point?=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
+    "namespace N {","  const Nested:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}","}"];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const map=doc.statementMap!,analysis=context.analysisFor(root.documentId)!,depGraph=doc.typedDependencyGraph!;
+  const queryName=(name:string,candidate=doc)=>{
+    const row=lines.findIndex(line=>line.includes("const "+name+":"));
+    return queryDslGraphImmutablePointEvaluationResult(candidate,{line:row,character:lines[row]!.indexOf(name)});
+  };
+  for(const name of ["Dynamic","AliasBranch","OptionalBoth","Nested"])expect(queryName(name)).toBeNull();
+  for(const name of ["Good","Opt","Omit"]){
+    const i=doc.statements.findIndex(st=>st.name===name),st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration")throw Error("missing actual typed declaration");
+    const sid=artifact.statementIdByStatementIndex.get(i)!,owner=analysis.geometryValuesByStatementId.get(sid)!;
+    const selected=queryName(name);expect(selected).toMatchObject({occurrence:{sourceStatementId:sid,instancePath:[]}});
+    const expr=owner.valueExpression;
+    if(expr?.kind!=="if"||expr.thenBranch?.kind!=="construction"||expr.thenBranch.construction.kind!=="coordinate")throw Error("missing exact if receipt");
+    const then=expr.thenBranch,coord=then.construction,condition=expr.condition!;
+    const alterOwner=(changed:Partial<typeof owner>)=>{
+      const old={...owner};Object.assign(owner,changed);
+      try{expect(queryName(name)).toBeNull();}finally{Object.assign(owner,old);}
+    };
+    const alteredIf=(changed:Partial<typeof expr>)=>alterOwner({valueExpression:{...expr,...changed}});
+    alteredIf({condition:null});
+    alteredIf({span:{start:0,end:1}});
+    alteredIf({valueType:undefined});
+    alteredIf({condition:{...condition,ast:{...condition.ast,span:undefined} as unknown as typeof condition.ast}});
+    alteredIf({condition:{...condition,ast:{kind:"booleanLiteral",value:!(condition.ast as {value:boolean}).value,span:condition.ast.span}}});
+    alteredIf({condition:{...condition,ast:{...condition.ast,span:{start:0,end:1}}}});
+    alteredIf({thenBranch:null});
+    alteredIf({thenBranch:{...then,span:{start:0,end:1}}});
+    alteredIf({thenBranch:{...then,valueType:undefined}});
+    alteredIf({thenBranch:{...then,construction:{...coord,span:undefined} as unknown as typeof coord}});
+    alteredIf({thenBranch:{...then,construction:{...coord,x:null}}});
+    alteredIf({thenBranch:{...then,construction:{...coord,x:{...coord.x!,ast:{kind:"numberLiteral",value:99,span:coord.x!.ast.span}}}}});
+    if(name==="Opt"||name==="Omit"){
+      if(expr.elseBranch?.kind!=="none")throw Error("missing exact optional none");
+      alteredIf({elseBranch:{...expr.elseBranch,span:name==="Opt"?{start:expr.span.end,end:expr.span.end}:{start:expr.span.end-4,end:expr.span.end}}});
+      alterOwner({declaredValueType:{kind:"point"}});
+    }
+    alterOwner({identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:sid}});
+    const oldPhysical=st.payloadPhysicalSpans,init=oldPhysical?.initializer;
+    if(!init)throw Error("missing real initializer physical receipt");
+    try{Object.assign(st,{payloadPhysicalSpans:{...oldPhysical,initializer:{...init,segments:Array(init.segments.length)}}});expect(queryName(name)).toBeNull();}
+    finally{Object.assign(st,{payloadPhysicalSpans:oldPhysical});}
+    const key=geometryValueOccurrenceKey({sourceStatementId:sid,instancePath:[]});
+    expect(queryName(name,{...doc,typedDependencyGraph:{...depGraph,geometryValueExecutionPositionByOccurrence:new Map(depGraph.geometryValueExecutionPositionByOccurrence).set(key,-1)}})).toBeNull();
+    expect(queryName(name,{...doc,statementMap:{...map,sourceRevision:root.sourceRevision+1}})).toBeNull();
+    const noEnumeration=new Proxy(doc.geometryValueProgram!,{get(){throw Error("unexpected whole-program scan");}});
+    expect(queryName(name,{...doc,geometryValueProgram:noEnumeration})).toEqual(selected);
+    expect(queryName(name)).toEqual(selected);
+  }
 });
 
 it("#2213 S0 same-named saved Module value and root immutable are distinct occurrences in two real graph roots",async()=>{
