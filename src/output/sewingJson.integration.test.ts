@@ -52,6 +52,40 @@ async function plan(text: string, checkParity = false) {
   return exported;
 }
 
+it("preserves a tangent straight cubic in either winding and at the closing join", async () => {
+  const top = `curve TopA = bezier(start: (0, 0), end: (20, 0), startAngle: 0, startLength: 5, endAngle: 26.56505117707799, endLength: 4.47213595499958)
+curve TopB = bezier(start: (20, 0), end: (21, 0.5), startAngle: 26.56505117707799, startLength: 0.37267799624996495, endAngle: 26.56505117707799, endLength: 0.37267799624996495)`;
+  const ids = ["TopA", "TopB", "Right", "Bottom", "Left"];
+  const input = (order: string[]) => `nui 1
+fabric Cotton(weftDeg: 0, weftStiffness: 550, warpStiffness: 780, shearStiffness: 250, bend: 0.0001, densityKgM2: 3, roughness: 0.84)
+${top}
+line Right = segment(start: (21, 0.5), end: (21, -10))
+line Bottom = segment(start: (21, -10), end: (0, -10))
+line Left = segment(start: (0, -10), end: (0, 0))
+panel Rim(outline: [${order.map(s => s + ": " + s).join(", ")}])
+assembly Test(fabric: Cotton, front: Face, pitchMm: 2) {
+  piece Face(panel: Rim)
+  piece Rear(panel: Rim)
+${ids.map(s => `  sew Match${s}(a: [Face.${s}], b: [Rear.${s}])`).join("\n")}
+  chamber Fill(parts: [Face, Rear], pressurePa: 300)
+}`;
+  for (const order of [ids, [...ids.slice(1), ids[0]], [...ids].reverse()]) {
+    const data = await plan(input(order));
+    const outline = data.pieces.Face.outline;
+    expect(outline.map(p => p.id)).toEqual(order);
+    for (const name of ["TopA", "TopB"]) {
+      const section = outline.find(p => p.id === name)!;
+      expect(section.segments).toMatchObject([{ kind: "cubic" }]);
+      expect(data.seams["Match" + name].a.sections[0].id).toBe(name);
+      expect([section.start, section.segments[0].to]).toContainEqual([20, 0]);
+    }
+  }
+  const line = input(ids).replace(/curve TopB = .*/, "line TopB = segment(start: (20, 0), end: (21, 0.5))");
+  expect((await plan(line)).pieces.Face.outline[1].segments[0].kind).toBe("line");
+  await expect(plan(input(ids).replace("end: (21, -10)", "end: (-2, -10)").replace("start: (21, -10)", "start: (-2, -10)")))
+    .rejects.toThrow(/自己交差/);
+});
+
 it("exports the same section identities on both cuts, preserving arc geometry and explicit zero bend", async () => {
   const json = await plan(pouch, true);
   expect(json).toMatchObject({

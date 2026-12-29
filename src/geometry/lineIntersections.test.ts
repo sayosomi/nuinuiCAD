@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import tangentContactFixture from "../../test/fixtures/evaluation/issue2923TangentContact.json";
 import type { ComputedArcLine, ComputedBezierCurve, ComputedJoinedPath, ComputedLine, ComputedOffsetLine, ComputedPoint, ComputedPolyline } from "../types/geometry";
-import { findEdgeIntersections, findLineIntersections, isSelfIntersectingClosedPath } from "./lineIntersections";
+import { findEdgeIntersections, findLineIntersections, isSelfIntersectingClosedContour, isSelfIntersectingClosedPath } from "./lineIntersections";
 
 const point = (x: number, y: number): ComputedPoint => ({
   kind: "point",
@@ -687,6 +687,28 @@ describe("findLineIntersections", () => {
 });
 
 describe("closed path self-intersection", () => {
+  it("distinguishes a shared tangent from backtracking and a second crossing", () => {
+    const cubic = (start: ComputedPoint, c1: ComputedPoint, c2: ComputedPoint, end: ComputedPoint) =>
+      offsetBezier("edge", start, c1, c2, end).segments[0];
+    const a = point(0, 0), b = point(20, 0), c = point(21, .5);
+    const first = cubic(a, point(5, 0), point(16, -2), b);
+    const next = cubic(b, point(20 + 1 / 3, 1 / 6), point(20 + 2 / 3, 1 / 3), c);
+    const line = (start: ComputedPoint, end: ComputedPoint) =>
+      ({ kind: "line" as const, start, end, length: Math.hypot(start.x - end.x, start.y - end.y) });
+    const rest = [line(c, point(21, -10)), line(point(21, -10), point(0, -10)), line(point(0, -10), a)];
+    const crosses = (segments: ComputedOffsetLine["segments"]) =>
+      isSelfIntersectingClosedContour({ closed: true, segments });
+    expect(crosses([first, next, ...rest])).toBe(false);
+    expect(crosses([next, ...rest, first])).toBe(false);
+    expect(crosses([first, line(b, c), ...rest])).toBe(false);
+    // Both cubics meet at b. The return curve also crosses y=0 at t=1/2.
+    const straight = cubic(a, point(5, 0), point(16, 0), b);
+    const back = point(10, 0);
+    expect(crosses([straight, cubic(b, point(17, 0), point(12, 0), back), line(back, c), ...rest])).toBe(true);
+    const turn = point(10, -3);
+    expect(crosses([straight, cubic(b, point(18, 1), point(12, 0), turn), line(turn, point(0, -10)), rest[2]])).toBe(true);
+  });
+
   it("allows consecutive joins and the intended closure join", () => {
     expect(isSelfIntersectingClosedPath(polyline([[0, 0], [10, 0], [10, 10], [0, 10]]))).toBe(false);
   });

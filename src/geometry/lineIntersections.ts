@@ -1162,8 +1162,10 @@ const closedSegmentsIntersect = (segments: IntersectionSegment[]): boolean => {
     closure: boolean
   ) => {
     const join = closure ? first.start : first.end;
-    if (!pointNear(intersection.point, join)) return false;
-    if (!intersection.overlap) return true;
+    if (!intersection.overlap) return pointNear(intersection.point, join);
+    // A collinear seed uses the first chord's start as a placeholder.
+    // Check the actual shared endpoint before testing the two outgoing rays.
+    if (!pointNear(closure ? second.end : second.start, join)) return false;
 
     const firstAway = closure
       ? { x: first.end.x - join.x, y: first.end.y - join.y }
