@@ -5662,6 +5662,15 @@ const compileDslDocumentCore = (
           return new Map(reads.filter(read => read.authoredOrdinaryMember || read.authoredRecordGeometry ||
               (read.target?.kind === "geometryValueForBinder" && read.target.matchSource))
             .map(read => [read.span.start, { authoredRecordGeometry: read.authoredRecordGeometry,
+              ...(!moduleRuntimeContext && id && read.resolution === "resolved" && read.authoredOrdinaryMember &&
+                read.target?.kind === "recordField" && read.target.record.kind === "recordValue" && !read.target.record.identity &&
+                read.target.type && read.target.type.kind !== "optional" &&
+                /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(read.property) &&
+                sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(read.target.field.recordStatementId)?.fields[read.target.field.fieldIndex] &&
+                !read.target.property && read.target.collectionIndex === undefined && !read.target.collectionFieldPath &&
+                sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.get(read.target.record.statementId)?.constructor &&
+                sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.get(read.target.record.statementId)?.name === read.geometryName
+                ? { recordFieldSource: { statementId: id, statementIndex, read } } : {}),
               ...(read.target?.kind === "geometryValueForBinder" && read.target.matchSource ? {authoredGeometryBinder:true as const} : {}), span: read.span, elementName: read.geometryName, elementNameSpan: read.elementNameSpan,
               property: read.property, propertySpan: read.propertySpan }]));
         } : undefined,
