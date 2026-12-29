@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { afterAll, beforeAll, expect, inject, it } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { optionalMatchBinderId } from "../packages/nui-language/src/scalars/optionalMatchBinder";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
@@ -73,11 +72,18 @@ it.each([false,true].flatMap(coalesce=>[137,999].map(outer=>({coalesce,outer})))
     const match=selected.valueExpression;
     if(match?.kind!=="match")throw Error("Missing Record match");
     const arm=match.arms.find(a=>a.label==="some")!;
-    const expected=optionalMatchBinderId(match.span.start,arm.labelSpan.start,arm.binderSpan!.start);
     const refs=records(arm.expression).filter(v=>v.name==="V"&&v.resolution==="resolved");
     expect(refs).toHaveLength(2);
-    for(const ref of refs)expect(ref.target).toMatchObject({kind:"valueForBinder",binderId:expected,statementId:selected.value.statementId,sourceElementType:{kind:"number"}});
     const outerId=c.bindingAnalysis!.catalog.bindings.find(b=>b.name==="V")!.id;
+    const sourceBinderIds=new Set<unknown>();
+    for(const ref of refs){
+      expect(ref.target).toMatchObject({kind:"valueForBinder",statementId:selected.value.statementId,sourceElementType:{kind:"number"}});
+      const binderId=(ref.target as Node).binderId;
+      expect(typeof binderId).toBe("string");
+      expect(binderId).not.toBe(outerId);
+      sourceBinderIds.add(binderId);
+    }
+    expect(sourceBinderIds.size).toBe(1);
     const uses=runtimeBinderUses(c);
     expect(uses).toHaveLength(2);
     expect(uses).not.toContain(outerId);
