@@ -11,7 +11,7 @@ import { authoredLogicalStatementEnvelopeAtIndex, authoredStatementIdentityAt, s
 import { sourceOperationReadOnlyRootContext } from "../document/sourceOperationAuthority";
 import type { DocumentSourceIdentity, DocumentId } from "../document/multiDocumentPrimitives";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
-import { generatedMemberCensus, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
+import { generatedMemberCensus, generatedMemberConstructionMatches, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
@@ -192,15 +192,7 @@ export const proveAuthoredGeneratedPartDeclaration=(authority:AuthoredGeometryRe
       value.ownerModuleDefinitionStatementIndex!==(moduleDefinition?.statementIndex??null)||
       value.identity&&(value.identity.localIdentity!==selected.id||value.identity.documentId!==analysis?.documentId)||
       !construction)return null;
-  const resolved=(reference:ModuleGeometryReferenceSemantic)=>
-    (reference.resolution==="resolved"||reference.resolution==="deferred")&&!!(reference.target||reference.coordinate);
-  if(head.declaration==="extract"){
-    if(construction.kind!=="extractInterval"||memberType!=="path"||!resolved(construction.source)||
-      typeof construction.left!=="string"&&!resolved(construction.left)||
-      typeof construction.right!=="string"&&!resolved(construction.right))return null;
-  }else if(construction.kind!=="transformCopy"||memberType!=="point"&&memberType!=="path"||
-      !resolved(construction.source)||!resolved(construction.startPoint)||
-      construction.endPoint&&!resolved(construction.endPoint))return null;
+  if(!generatedMemberConstructionMatches(head.declaration,memberType,construction))return null;
 
   const receiver=namespace.allDeclarations.find(declaration=>declaration.kind==="extract"&&
     declaration.statementId===part.headStatementId&&declaration.statementIndex===hit.index);

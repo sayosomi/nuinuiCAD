@@ -1,4 +1,4 @@
-import { queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
+import { sourceNamespaceScopeIdForDeclaration, resolveSourceGeneratedPart, queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordFieldContentsCollectionValueIdFor, recordValueCollectionIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -4046,6 +4046,395 @@ describe("#2199 materialized line and path destinations", () => {
       }
     } finally { await rust.dispose(); }
   }, 90_000);
+
+  it.each([false, true])("#2202 S3b member identity (namespace=$0)", async namespaced => {
+    const lines = ["nui 1", 'import "./parts.nui" as lib',
+      "line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
+      ...(namespaced ? ["namespace N {"] : []),
+      "extract E(source: Seed, parts: [Lower: start..Cut, Upper: Cut..end])",
+      "transformCopy C(startPoint: (0,0), endPoint: (20,30), parts: [First: Seed, Second: Seed])",
+      "move E.Upper(from: (0,0), to: (0,20))", "move C.Second(from: (0,0), to: (0,20))",
+      ...(namespaced ? ["}"] : []), "instance Part = lib::Mark()"];
+    const source = lines.join("\n");
+    const { root, artifact, doc } = await compileSavedPointGraph(source);
+    const map = doc.statementMap!;
+    const materialization = doc.moduleMaterialization!;
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const lexical = doc.sourceLexicalNamespace!;
+    expect(materialization.rootDocumentId).toBe(root.documentId);
+    expect(doc.statements).toBe(artifact.parsed.statements);
+    const seedIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === "Seed");
+    const seedId = map.elementIdByStatementIndex.get(seedIndex)!;
+    const seedStatementId = artifact.statementIdByStatementIndex.get(seedIndex)!;
+    expect(seedId).toBeTruthy();
+    const targets: Array<{ id: string; kind: "joinedPath" | "offsetLine"; length: number; start: number[]; end: number[] }> = [];
+    const heads = [
+      { name: "E", construction: "extractInterval", declaration: "extract", kind: "joinedPath", entries: [
+        { name: "Lower", length: 40, start: [0,0], end: [40,0] }, { name: "Upper", length: 60, start: [40,20], end: [100,20] }] },
+      { name: "C", construction: "transformCopy", declaration: "transformCopy", kind: "offsetLine", entries: [
+        { name: "First", length: 100, start: [20,30], end: [120,30] }, { name: "Second", length: 100, start: [20,50], end: [120,50] }] }
+    ] as const;
+    for (const expected of heads) {
+      const row = lines.findIndex(line => line.startsWith(`${expected.declaration} ${expected.name}(`));
+      const from = lines.slice(0,row).join("\n").length + 1;
+      const headIndex = doc.statements.findIndex(statement => statement.documentRange.from === from);
+      const head = doc.statements[headIndex]!;
+      if (head.kind !== "extract") throw new Error("missing authored head");
+      const headId = artifact.statementIdByStatementIndex.get(headIndex)!;
+      expect(head).toMatchObject({ name: expected.name, declaration: expected.declaration });
+      expect(map.statementIdByStatementIndex?.get(headIndex)).toBe(headId);
+      expect(map.statementIndexByStatementId?.get(headId)).toBe(headIndex);
+      expect(map.elementIdByStatementIndex.has(headIndex)).toBe(false);
+      expect(materialization.elementIdBySourceStatementIndex.has(headIndex)).toBe(false);
+      expect(doc.sourceElementsByStatementIndex.has(headIndex)).toBe(false);
+      const scope = lexical.scopeIndex.scopeOfStatement.get(headIndex)!;
+      const declared = lexical.declarationsByScopeAndName.get(scope)?.get(expected.name) ?? [];
+      expect(declared).toHaveLength(1);
+      const receiver = declared[0]!;
+      expect(receiver).toMatchObject({ kind: "extract", statementIndex: headIndex, statementId: headId });
+      const memberScope = sourceNamespaceScopeIdForDeclaration(receiver)!;
+      expect(memberScope).toBeTruthy();
+      const roster = lexical.declarationsByScopeAndName.get(memberScope)!;
+      expect(roster.size).toBe(expected.entries.length);
+      expect(lexical.declarationsByScope.get(memberScope)).toHaveLength(expected.entries.length);
+      expect([...roster.keys()].sort()).toEqual(expected.entries.map(entry => entry.name).sort());
+      // Independent fixture checks the complete bounded logical-statement window,
+      // never assuming that a head or a source operand provides a member ID.
+      const window = doc.statements.map((statement,index) => ({ statement,index })).filter(entry => entry.statement.documentRange.from === from);
+      expect(window).toHaveLength(expected.entries.length + 1);
+      expect(head.parts).toHaveLength(expected.entries.length);
+      expect(window[0]?.index).toBe(headIndex);
+      expect(queryDslGraphDrawableEvaluationResult(doc, { line: row, character: lines[row]!.indexOf(expected.name + "(") })).toBeNull();
+      for (const [ordinal, entry] of expected.entries.entries()) {
+        const part = head.parts[ordinal]!;
+        const { index, statement } = window[ordinal + 1]!;
+        expect(statement).toMatchObject({ kind: "element", type: "materializedPath", category: "path", name: entry.name,
+          extractPart: { declarationIndex: headIndex, partIndex: ordinal, declaration: expected.declaration }, nameSpan: part.nameSpan,
+          enclosing: { statementIndex: headIndex, branch: "then" }, sourceRevision: root.sourceRevision, documentRange: head.documentRange });
+        expect(part.name).toBe(entry.name);
+        const character = lines[row]!.indexOf(entry.name);
+        expect(part.namePhysicalSpan).toEqual({ sourceRevision: root.sourceRevision, segments: [{ from: from + character, to: from + character + entry.name.length }] });
+        expect(statement.namePhysicalSpan).toEqual(part.namePhysicalSpan);
+        expect(source.slice(from + character, from + character + entry.name.length)).toBe(entry.name);
+        const id = map.elementIdByStatementIndex.get(index)!;
+        const statementId = artifact.statementIdByStatementIndex.get(index)!;
+        expect(id).toBeTruthy();
+        expect(statementId).toBeTruthy();
+        expect(map.statementIdByStatementIndex?.get(index)).toBe(statementId);
+        expect(map.statementIndexByStatementId?.get(statementId)).toBe(index);
+        expect(map.byElementId.get(id)).toBe(map.statements[index]);
+        expect(map.statementRangeById.get(statementId)).toBe(map.statements[index]);
+        expect(materialization.elementIdBySourceStatementIndex.get(index)).toBe(id);
+        expect(materialization.originByRuntimeElementId.has(id)).toBe(false);
+        expect(materialization.runtimeIdentityByElementId.has(id)).toBe(false);
+        expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name: entry.name, type: "materializedPath" });
+        expect(roster.get(entry.name)).toHaveLength(1);
+        const resolved = resolveSourceGeneratedPart(lexical, receiver, entry.name);
+        expect(resolved).toMatchObject({ kind: "resolved", declaration: { statementId, statementIndex: index, kind: "geometry", scopeId: memberScope } });
+        if (resolved.kind !== "resolved") throw new Error("missing lexical member");
+        expect(resolved.declaration).toBe(roster.get(entry.name)![0]);
+        expect(resolved.declaration.statement).toBe(statement);
+        const value = semantic.geometryValuesByStatementIndex.get(index);
+        expect(value).toMatchObject({ statementId, statementIndex: index, name: entry.name, declaredInterfaceType: "path", ownerModuleDefinitionStatementId: null,
+          construction: { kind: expected.construction, source: { resolution: "resolved", target: { kind: "sourceGeometry", statementId: seedStatementId, statementIndex: seedIndex } } } });
+        expect(semantic.geometryValuesByStatementId.get(statementId)).toBe(value);
+        for (const delta of [0, 1, entry.name.length]) {
+          expect(queryDslGraphDrawableEvaluationResult(doc, { line: row, character: character + delta })).toMatchObject({elementId:id,statementIndex:index,allowedKinds:kinds});
+          expect(queryDslDrawableEvaluationResult(doc,{line:row,character:character+delta})).toBeNull();
+        }
+        targets.push({ id, kind: expected.kind, length: entry.length, start: [...entry.start], end: [...entry.end] });
+      }
+    }
+    expect(new Set([seedId, ...targets.map(target => target.id)]).size).toBe(5);
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const input = buildRustEvaluationInput(doc.document.elements, options);
+    expect(input).not.toHaveProperty("inspectionSelector");
+    const rust = rustForMatrix();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(doc.document.elements, options), await rust.evaluateInput(input)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const result = evaluationPayloadToResult(payload);
+        expect(drawableEvaluationResultRows(result, seedId, ["line"])?.map(row => row.value)).toEqual([100,[0,0],[100,0],0,180]);
+        for (const target of targets) {
+          expect(result.computedGeometry.get(target.id)).toMatchObject({ elementId: target.id, kind: target.kind,
+            length: target.length, start: { x: target.start[0], y: target.start[1] }, end: { x: target.end[0], y: target.end[1] } });
+          const rows = drawableEvaluationResultRows(result, target.id, kinds);
+          expect(rows?.map(row => row.field)).toEqual(pathFields);
+          expect(rows?.map(row => row.value)).toEqual([target.length,target.start,target.end,false,0,180]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+
+  it("#2202 S3b multiline member names stay within their own head and namespace", async () => {
+    const lines = ["nui 1", 'import "./parts.nui" as lib', "line Seed = segment(start: (0,0), end: (10,0))",
+      "point P = coordinate(x: 1,y: 2) // 🧵",
+      "transformCopy C(", "  startPoint: (0,0),", "  endPoint: (20,30),", "  parts: [", "    Part: Seed,", "    Peer: Seed,", "  ]", ")",
+      "transformCopy D(", "  startPoint: (0,0),", "  endPoint: (40,50),", "  parts: [", "    Part: Seed,", "  ]", ")",
+      "namespace N {", "  transformCopy C(", "    startPoint: (0,0),", "    endPoint: (60,70),", "    parts: [", "      Part: Seed,", "    ]", "  )", "}",
+      "transformCopy Points(startPoint: (0,0), parts: [Part: P])", "instance Saved = lib::Mark()"];
+    const source=lines.join("\n");
+    const { root, artifact, doc } = await compileSavedPointGraph(source);
+    expect(doc.statements).toBe(artifact.parsed.statements);
+    const map=doc.statementMap!, lexical=doc.sourceLexicalNamespace!, materialization=doc.moduleMaterialization!;
+    const selected: Array<{id:string;start:number[]}> = [];
+    for (const [headRow, memberRow, expectedStart] of [[4,8,[20,30]],[12,16,[40,50]],[20,24,[60,70]]] as const) {
+      const headIndex=doc.statements.findIndex(statement=>statement.kind==="extract" && statement.documentRange.startLine===headRow+1);
+      const head=doc.statements[headIndex]!;
+      if (head.kind!=="extract") throw new Error("missing multiline head");
+      const scope=lexical.scopeIndex.scopeOfStatement.get(headIndex)!;
+      const receiver=lexical.declarationsByScopeAndName.get(scope)?.get(head.name!)?.[0];
+      expect(receiver).toMatchObject({ statementIndex:headIndex, statementId:artifact.statementIdByStatementIndex.get(headIndex) });
+      const part=head.parts[0]!;
+      const result=resolveSourceGeneratedPart(lexical,receiver!,part.name);
+      if (result.kind!=="resolved") throw new Error("missing member");
+      const memberIndex=result.declaration.statementIndex;
+      const member=doc.statements[memberIndex]!;
+      expect(memberIndex).toBe(headIndex+1);
+      expect(member).toMatchObject({ kind:"element", name:"Part", extractPart:{declarationIndex:headIndex,partIndex:0}, documentRange:head.documentRange });
+      const character=lines[memberRow]!.indexOf("Part");
+      const from=lines.slice(0,memberRow).join("\n").length+1+character;
+      expect(part.namePhysicalSpan).toEqual({sourceRevision:root.sourceRevision,segments:[{from,to:from+4}]});
+      expect(member.namePhysicalSpan).toEqual(part.namePhysicalSpan);
+      const id=map.elementIdByStatementIndex.get(memberIndex)!;
+      expect(id).toBeTruthy();
+      expect(artifact.statementIdByStatementIndex.get(memberIndex)).toBe(result.declaration.statementId);
+      expect(map.statementIndexByStatementId?.get(result.declaration.statementId)).toBe(memberIndex);
+      expect(materialization.elementIdBySourceStatementIndex.get(memberIndex)).toBe(id);
+      for (const delta of [0,1,4]) expect(queryDslGraphDrawableEvaluationResult(doc,{line:memberRow,character:character+delta})).toMatchObject({elementId:id,statementIndex:memberIndex,allowedKinds:kinds});
+      // Colon, operand and `parts` are independent non-name sites.
+      expect(queryDslGraphDrawableEvaluationResult(doc,{line:memberRow,character:lines[memberRow]!.indexOf("Seed")})).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult(doc,{line:memberRow-1,character:lines[memberRow-1]!.indexOf("parts")})).toBeNull();
+      selected.push({id,start:[...expectedStart]});
+    }
+    expect(new Set(selected.map(target=>target.id)).size).toBe(3);
+    const pointRow=lines.findIndex(line=>line.startsWith("transformCopy Points"));
+    const copiedPointIndex=doc.statements.findIndex(statement=>statement.kind==="element" && statement.type==="materializedPoint" && statement.extractPart!==undefined);
+    expect(copiedPointIndex).toBeGreaterThan(0);
+    expect(queryDslGraphDrawableEvaluationResult(doc,{line:pointRow,character:lines[pointRow]!.indexOf("Part:")})).toBeNull();
+    const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+    const input=buildRustEvaluationInput(doc.document.elements,options);
+    const rust=rustForMatrix();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(input)]) {
+        expect(payload.errors).toEqual([]);
+        const result=evaluationPayloadToResult(payload);
+        for (const {id,start} of selected) expect(drawableEvaluationResultRows(result,id,kinds)?.map(row=>row.value)).toEqual([10,start,[start[0]!+10,start[1]!],false,0,180]);
+        const pointId=map.elementIdByStatementIndex.get(copiedPointIndex)!;
+        expect(result.computedGeometry.get(pointId)).toMatchObject({kind:"point",elementId:pointId,x:1,y:2});
+      }
+    } finally {await rust.dispose();}
+  },90_000);
+
+  it.each(["member-sibling", "member-unrelated", "head-unrelated", "member-head"] as const)("#2202 S3b actual duplicate %s identity", async collision => {
+    const source = ["nui 1", 'import "./parts.nui" as lib',
+      "line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
+      "extract E(source: Seed, parts: [Lower: start..Cut, Upper: Cut..end])", "point Spare = coordinate(x: 5,y: 5)",
+      "instance Part = lib::Mark()"].join("\n");
+    const { root, artifact } = await compileSavedPointGraph(source);
+    const names = ["E", "Lower", "Upper", "Spare"] as const;
+    const indices = Object.fromEntries(names.map(name => [name, artifact.parsed.statements.findIndex(st => st.name === name)])) as Record<typeof names[number],number>;
+    expect(Object.values(indices).every(index => index >= 0)).toBe(true);
+    const ids = new Map(artifact.statementIdByStatementIndex);
+    const [owner, other] = collision === "member-sibling" ? ["Lower", "Upper"] : collision === "member-unrelated" ? ["Lower", "Spare"] :
+      collision === "head-unrelated" ? ["E", "Spare"] : ["Lower", "E"];
+    const ownerIndex = indices[owner as typeof names[number]], otherIndex = indices[other as typeof names[number]];
+    const duplicate = ids.get(ownerIndex)!;
+    ids.set(otherIndex, duplicate);
+    const graph = await buildMultiDocumentImportGraph({ root, rootStatementIdByStatementIndex: ids, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: { kind: "dependency-saved",
+        documentId: documentIdFromHost("file:///inspection/parts.nui"), savedSourceFingerprint: savedSourceFingerprintFromHost("fixture-2202"),
+        normalizedSource: "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}" } }) } });
+    const actual = graph.nodes.get(root.documentId)!.artifact;
+    expect(actual.statementIdByStatementIndex.get(ownerIndex)).toBe(duplicate);
+    expect(actual.statementIdByStatementIndex.get(otherIndex)).toBe(duplicate);
+    const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+    const doc = compileDslDocument(source, { preparsed: actual.parsed, assignedStatementIds: actual.statementIdByStatementIndex,
+      sourceRevision: root.sourceRevision, moduleRuntimeContext: context });
+    expect(graph.valid).toBe(true);
+    expect(context.valid).toBe(true);
+    expect(isLastGoodDslDocument(doc)).toBe(true);
+    expect(doc.statements).toBe(actual.parsed.statements);
+    const map = doc.statementMap!;
+    // Real canonical graph compilation accepts this input today, so the
+    // complete roster must use the inverse that drops duplicate identities.
+    expect(map.statementIdByStatementIndex?.get(ownerIndex)).toBe(duplicate);
+    expect(map.statementIdByStatementIndex?.get(otherIndex)).toBe(duplicate);
+    expect(map.statementIndexByStatementId?.has(duplicate)).toBe(false);
+    for (const name of ["Lower", "Upper"]) expect(queryDslGraphDrawableEvaluationResult(doc,{line:4,character:source.split("\n")[4]!.indexOf(name)})).toBeNull();
+  });
+
+  it("#2202 S3b fails closed on incomplete or foreign authored and runtime member proof without enumerating unrelated source", async () => {
+    const lines=["nui 1",'import "./parts.nui" as lib',"line Seed = segment(start: (0,0), end: (10,0))",
+      "transformCopy Copies(startPoint: (0,0), parts: [Good: Seed, Peer: Seed])", "point Peer=coordinate(x:5,y:5) // Copies",
+      "instance Saved=lib::Mark()"];
+    const {artifact,root,doc}=await compileSavedPointGraph(lines.join("\n"));
+    const caret={line:3,character:lines[3]!.indexOf("Good:")};
+    const headIndex=doc.statements.findIndex(statement=>statement.kind==="extract"&&statement.name==="Copies"),index=headIndex+1,sibling=headIndex+2;
+    const map=doc.statementMap!, semantic=doc.moduleSemanticAnalysis!, namespace=doc.sourceLexicalNamespace!, materialization=doc.moduleMaterialization!;
+    const id=map.elementIdByStatementIndex.get(index)!, siblingId=map.statementIdByStatementIndex!.get(sibling)!;
+    expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toMatchObject({elementId:id,statementIndex:index});
+    const parent=namespace.scopeIndex.scopeOfStatement.get(headIndex)!;
+    const headCell=namespace.declarationsByScopeAndName.get(parent)!, head=headCell.get("Copies")![0]!;
+    const memberScope=sourceNamespaceScopeIdForDeclaration(head)!;
+    const roster=namespace.declarationsByScopeAndName.get(memberScope)!, list=namespace.declarationsByScope.get(memberScope)!;
+    const runtime=doc.moduleRuntimeContext!,node=runtime.graph.nodes.get(root.documentId)!;
+    const wrongArtifact={...artifact,statementIdByStatementIndex:new Map(artifact.statementIdByStatementIndex).set(sibling,id)};
+    const wrongRoot={...node,artifact:wrongArtifact};
+    const cases=[
+      {...doc,moduleRuntimeContext:{...runtime,graph:{...runtime.graph,nodes:new Map(runtime.graph.nodes).set(root.documentId,wrongRoot)}}},
+      {...doc,statements:doc.statements.filter((_,i)=>i!==sibling)},
+      {...doc,statements:doc.statements.map((statement,i)=>i===sibling?{...statement,name:"Wrong"}:statement)},
+      {...doc,statements:doc.statements.map((statement,i)=>i===sibling&&statement.kind==="element"?{...statement,extractPart:{...statement.extractPart!,partIndex:0}}:statement)},
+      {...doc,statements:doc.statements.map((statement,i)=>i===sibling?{...statement,enclosing:null}:statement)},
+      {...doc,statements:doc.statements.map((statement,i)=>i===sibling?{...statement,documentRange:{...statement.documentRange,to:statement.documentRange.to+1}}:statement)},
+      {...doc,statements:[...doc.statements.slice(0,sibling),doc.statements[sibling]!,...doc.statements.slice(sibling)]},
+      {...doc,statementMap:{...map,statementIndexByStatementId:new Map([...map.statementIndexByStatementId!].filter(([key])=>key!==siblingId))}},
+      {...doc,statementMap:{...map,statementIdByStatementIndex:new Map(map.statementIdByStatementIndex).set(sibling,id)}},
+      {...doc,sourceLexicalNamespace:{...namespace,declarationsByScopeAndName:new Map(namespace.declarationsByScopeAndName).set(memberScope,new Map([...roster].filter(([name])=>name!=="Peer"))) }},
+      {...doc,sourceLexicalNamespace:{...namespace,declarationsByScope:new Map(namespace.declarationsByScope).set(memberScope,[list[0]!,list[0]!])}},
+      {...doc,sourceLexicalNamespace:{...namespace,declarationsByScopeAndName:new Map(namespace.declarationsByScopeAndName).set(parent,new Map(headCell).set("Copies",[head,head]))}},
+      {...doc,sourceLexicalNamespace:{...namespace,declarationsByScopeAndName:new Map(namespace.declarationsByScopeAndName).set(memberScope,new Map(roster).set("Good",[roster.get("Good")![0]!,roster.get("Good")![0]!]))}},
+      {...doc,moduleSemanticAnalysis:{...semantic,geometryValuesByStatementIndex:new Map([...semantic.geometryValuesByStatementIndex].filter(([key])=>key!==index))}},
+      {...doc,moduleMaterialization:{...materialization,elementIdBySourceStatementIndex:new Map(materialization.elementIdBySourceStatementIndex).set(index,map.elementIdByStatementIndex.get(sibling)!)}},
+      {...doc,moduleMaterialization:undefined},
+      {...doc,sourceElementsByStatementIndex:new Map([...doc.sourceElementsByStatementIndex].filter(([key])=>key!==index))}
+    ];
+    for(const candidate of cases)expect(queryDslGraphDrawableEvaluationResult(candidate,caret)).toBeNull();
+    // Coherently replace the head/unselected sibling's map row in both maps.
+    // The parser and reverse IDs remain genuine, so identity alone is insufficient.
+    for(const i of [headIndex,sibling]){
+      const original=map.statements[i]!,statementId=map.statementIdByStatementIndex!.get(i)!;
+      const defects:ReadonlyArray<Partial<typeof original>>=[
+        {statementIndex:index}, {kind:i===headIndex?"element":"extract"},
+        {sourceRevision:original.sourceRevision+1}, {line:original.line+1}, {endLine:original.endLine+1},
+        {range:{...original.range,endLine:original.range.endLine+1}},
+        {enclosing:i===headIndex?{statementIndex:sibling,branch:"then"}:null}
+      ];
+      for(const defect of defects){
+        const wrong={...original,...defect},statements=[...map.statements];
+        statements[i]=wrong;
+        const byElementId=new Map(map.byElementId),element=map.elementIdByStatementIndex.get(i);
+        if(element)byElementId.set(element,wrong);
+        expect(queryDslGraphDrawableEvaluationResult({...doc,statementMap:{...map,statements,byElementId,
+          statementRangeById:new Map(map.statementRangeById).set(statementId,wrong)}},caret)).toBeNull();
+      }
+    }
+    // Perturb the actual parser-owned roster in isolation, retaining exact
+    // object/array pointers. Restore it before any later fixture evaluation.
+    const parsedHead=doc.statements[headIndex]!,good=doc.statements[index]!,peer=doc.statements[sibling]!;
+    if(parsedHead.kind!=="extract"||good.kind!=="element"||peer.kind!=="element")throw Error("missing member fixture");
+    const physical=peer.namePhysicalSpan!,part=parsedHead.parts[1]!,originalPartPhysical=part.namePhysicalSpan;
+    const originalPeer={name:peer.name,nameSpan:peer.nameSpan,namePhysicalSpan:physical,sourceRevision:peer.sourceRevision};
+    try {
+      Object.assign(peer,{namePhysicalSpan:{...physical,sourceRevision:physical.sourceRevision+1}});
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+      Object.assign(peer,originalPeer);
+      Object.assign(part,{namePhysicalSpan:{...physical,segments:[{from:physical.segments[0]!.from+1,to:physical.segments[0]!.to+1}]}});
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+      Object.assign(part,{namePhysicalSpan:originalPartPhysical});
+      Object.assign(peer,{sourceRevision:peer.sourceRevision+1});
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+      Object.assign(peer,originalPeer);
+      Object.assign(peer,{name:good.name,nameSpan:good.nameSpan,namePhysicalSpan:good.namePhysicalSpan});
+      const selectedIds=vi.spyOn(artifact.statementIdByStatementIndex,"get");
+      try {
+        expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+        expect(selectedIds).not.toHaveBeenCalled(); // exact physical hit tie precedes identity admission
+      } finally {selectedIds.mockRestore();}
+    } finally {Object.assign(peer,originalPeer);Object.assign(part,{namePhysicalSpan:originalPartPhysical});}
+    // Same-spelling but physically unrelated occurrence: both persisted
+    // sibling spans agree with each other and bytes, yet neither agrees with
+    // the own logical name. Genuine array/map/reference/semantic identities
+    // are retained. A correct selected Good must not accept this roster.
+    const otherPhysical=lines.slice(0,4).join("\n").length+1+lines[4]!.indexOf("Peer");
+    const displaced={sourceRevision:root.sourceRevision,segments:[{from:otherPhysical,to:otherPhysical+4}]};
+    try {
+      Object.assign(peer,{namePhysicalSpan:displaced});Object.assign(part,{namePhysicalSpan:displaced});
+      expect(doc.spans.sourceMap.source.slice(otherPhysical,otherPhysical+4)).toBe("Peer");
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+    } finally{Object.assign(peer,originalPeer);Object.assign(part,{namePhysicalSpan:originalPartPhysical});}
+    const originalHeadPhysical=parsedHead.namePhysicalSpan;
+    const otherHead=lines.slice(0,4).join("\n").length+1+lines[4]!.indexOf("Copies");
+    try {
+      Object.assign(parsedHead,{namePhysicalSpan:{sourceRevision:root.sourceRevision,segments:[{from:otherHead,to:otherHead+6}]}});
+      expect(doc.spans.sourceMap.source.slice(otherHead,otherHead+6)).toBe("Copies");
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
+    } finally{Object.assign(parsedHead,{namePhysicalSpan:originalHeadPhysical});}
+    expect(doc.statements).toBe(artifact.parsed.statements);
+    expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toMatchObject({elementId:id});
+    expect(artifact.source.documentId).toBe(root.documentId);
+    const iterator=vi.spyOn(doc.statements,Symbol.iterator),entries=vi.spyOn(doc.statements,"entries"),scan=vi.spyOn(doc.statements,"map"),
+      allDeclarations=vi.spyOn(namespace.allDeclarations,"find"), ids=vi.spyOn(map.statementIdByStatementIndex!,"values"),
+      graphIds=vi.spyOn(artifact.statementIdByStatementIndex,"values"), inverse=vi.spyOn(map.statementIndexByStatementId!,"entries");
+    const reads=vi.spyOn(artifact.statementIdByStatementIndex,"get");
+    try {
+      expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toMatchObject({elementId:id});
+      for(const spy of [iterator,entries,scan,allDeclarations,ids,graphIds,inverse])expect(spy).not.toHaveBeenCalled();
+      expect(reads.mock.calls.length).toBeGreaterThan(0);
+      expect(reads.mock.calls.every(([i])=>i>=headIndex&&i<=sibling)).toBe(true);
+    } finally {for(const spy of [iterator,entries,scan,allDeclarations,ids,graphIds,inverse,reads])spy.mockRestore();}
+  });
+
+  it("#2202 S3b valid selected member remains independent of a failed sibling in actual TS and Rust", async () => {
+    const lines=["nui 1",'import "./parts.nui" as lib',"line Seed=segment(start:(0,0),end:(10,0))",
+      "point Broken=coordinate(x:3,y:1/0)","line Bad=segment(start:Broken,end:(5,5))",
+      "transformCopy C(startPoint:(0,0),endPoint:(20,30),parts:[Good: Seed, Failed: Bad])","instance Saved=lib::Mark()"];
+    const {doc}=await compileSavedPointGraph(lines.join("\n"));
+    const good=queryDslGraphDrawableEvaluationResult(doc,{line:5,character:lines[5]!.indexOf("Good:")})!;
+    const failed=queryDslGraphDrawableEvaluationResult(doc,{line:5,character:lines[5]!.indexOf("Failed:")})!;
+    expect(good).not.toBeNull();expect(failed).not.toBeNull();
+    expect(good.elementId).not.toBe(failed.elementId);
+    expect(doc.sourceElementsByStatementIndex.get(good.statementIndex)).toMatchObject({name:"Good",id:good.elementId});
+    expect(doc.sourceElementsByStatementIndex.get(failed.statementIndex)).toMatchObject({name:"Failed",id:failed.elementId});
+    const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+    const input=buildRustEvaluationInput(doc.document.elements,options);
+    const rust=rustForMatrix();
+    try {
+      for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(input)]){
+        expect(payload.errors.some(error=>error.elementId===failed.elementId)).toBe(true);
+        expect(payload.errors.some(error=>error.elementId===good.elementId)).toBe(false);
+        const result=evaluationPayloadToResult(payload);
+        expect(drawableEvaluationResultRows(result,good.elementId,good.allowedKinds)?.map(row=>row.value)).toEqual([10,[20,30],[30,30],false,0,180]);
+        expect(drawableEvaluationResultRows(result,failed.elementId,failed.allowedKinds)).toBeNull();
+      }
+    } finally {await rust.dispose();}
+  },90000);
+
+  it("#2202 S3b refuses oversized selected logical member work before traversing the full roster", async () => {
+    const lines=["nui 1",'import "./parts.nui" as lib',"line Seed=segment(start:(0,0),end:(10,0))",
+      "transformCopy Copies(startPoint:(0,0),parts:[",...Array.from({length:180},(_,i)=>`  P${i}: Seed,`),"])","instance Saved=lib::Mark()"];
+    const {doc,artifact}=await compileSavedPointGraph(lines.join("\n"));
+    const ids=vi.spyOn(artifact.statementIdByStatementIndex,"get");
+    try {
+      expect(queryDslGraphDrawableEvaluationResult(doc,{line:4,character:2})).toBeNull();
+      expect(ids).not.toHaveBeenCalled();
+    } finally {ids.mockRestore();}
+    expect(queryDslGraphDrawableEvaluationResult(doc,{line:2,character:5})).toMatchObject({allowedKinds:["line"]});
+  });
+
+  it.each(["module", "example", "conditional", "iteration"] as const)("#2202 S3b excludes actual %s member declarations", async scope=>{
+    const open=scope==="module"?"module Local() {":scope==="example"?"example {":scope==="conditional"?"if (true) {":"for i in range(min: 0, max: 0, step: 1) {";
+    const lines=["nui 1",'import "./parts.nui" as lib',open,"  line Seed=segment(start:(0,0),end:(10,0))",
+      "  transformCopy C(startPoint:(0,0), parts:[Part: Seed])","}",...(scope==="module"?["instance Own=Local()"]:[]),"instance Saved=lib::Mark()"];
+    const {doc}=await compileSavedPointGraph(lines.join("\n"));
+    expect(doc.statements.some(statement=>statement.kind==="element"&&statement.extractPart!==undefined&&statement.name==="Part")).toBe(true);
+    expect(queryDslGraphDrawableEvaluationResult(doc,{line:4,character:lines[4]!.indexOf("Part:")})).toBeNull();
+  });
+
+  it.each(["duplicate-head", "duplicate-member"] as const)("#2202 S3b rejects actual malformed %s authoring", async malformed=>{
+    const lines=["nui 1",'import "./parts.nui" as lib',"line Seed=segment(start:(0,0),end:(10,0))",
+      ...(malformed==="duplicate-head"?["transformCopy C(startPoint:(0,0), parts:[Part: Seed])","transformCopy C(startPoint:(0,0), parts:[Peer: Seed])"]:
+        ["transformCopy C(startPoint:(0,0), parts:[Part: Seed, Part: Seed])"]),"instance Saved=lib::Mark()"];
+    const source=lines.join("\n"),root={kind:"root-current" as const,sourceRevision:17,normalizedSource:source,documentId:documentIdFromHost("file:///inspection/graph-point.nui")};
+    const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///inspection/parts.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("fixture-2202"),normalizedSource:"nui 1\nexport module Mark() {\n  point P=coordinate(x:1,y:2)\n}"}})}});
+    const artifact=graph.nodes.get(root.documentId)!.artifact;
+    const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+    const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
+    expect(!graph.valid||!context.valid||doc.diagnostics.some(diagnostic=>diagnostic.severity==="error")||!!doc.sourceLexicalNamespace?.collisions.length).toBe(true);
+    expect(queryDslGraphDrawableEvaluationResult(doc,{line:3,character:lines[3]!.indexOf("Part:")})).toBeNull();
+  });
 
   it("keeps source stages, separate destination transformations, and no-value statuses distinct", async () => {
     const lines = ["nui 1", "const Zero: number = 0",
