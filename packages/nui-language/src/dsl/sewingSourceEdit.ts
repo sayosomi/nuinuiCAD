@@ -1,3 +1,4 @@
+import { isPanelGroup } from "./dslSewingSyntax";
 import { scanCallArgs } from "./dslArgScanner";
 import { isAuthoredDslIdentifierChar } from "./dslTokens";
 import type { DslStatement } from "./dslTypes";
@@ -21,7 +22,7 @@ export const changesSewingLayerFilter = (statements: readonly DslStatement[], ol
 export const mayAffectSewingOperand = (statements: readonly DslStatement[], names: ReadonlySet<string>) =>
   statements.some(statement => {
     if (statement.kind !== "sewing") return false;
-    const values = statement.attrs.filter(a => a.key !== "marks" && a.key !== "outline").map(a => a.value);
+    const values = statement.attrs.filter(a => !isPanelGroup(a.key)).map(a => a.value);
     values.push(...statement.members.map(m => m.value));
     return values.some(value => {
       let name = "";

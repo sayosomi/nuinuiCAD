@@ -25,7 +25,7 @@ export async function pickSewingValue(
   if (direct && !options.length) return "canvas";
   const canvas = direct || slot.role === "order" || options.some((o) => o.geometry?.length);
   if (
-    (slot.role === "outline" || slot.role === "marks") &&
+    (slot.role === "outline" || slot.role === "internal" || slot.role === "marks") &&
     canvas &&
     options.every((o) => o.geometry?.length)
   )

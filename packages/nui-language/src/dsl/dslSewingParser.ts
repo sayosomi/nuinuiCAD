@@ -1,5 +1,5 @@
 import { matchingDslDelimiter, scanCallArgs, type DslArgScanError, type ScannedArg } from "./dslArgScanner";
-import { sewingArguments, sewingKeywords, type SewingOperation } from "./dslSewingSyntax";
+import { isPanelGroup, sewingArguments, sewingKeywords, type SewingOperation } from "./dslSewingSyntax";
 import { isAuthoredDslName } from "./dslTokens";
 import type { DslSpan, DslStatement, DslStatementBase } from "./dslTypes";
 
@@ -79,11 +79,11 @@ export function parseSewingStatement(source: string, opensOnNextLine: boolean):
   const { required, optional } = sewingArguments[operation];
   const seen = new Set<string>();
   const names = new Set<string>();
-  const member = (group: "outline" | "marks", entry: ScannedArg) => {
+  const member = (group: SewingStatement["members"][number]["group"], entry: ScannedArg) => {
     if (!entry.key || !entry.keySpan || !isName(entry.key)) {
       error(`${group} の各要素には名前が必要です。`, entry.keySpan ?? entry.valueSpan);
     } else if (names.has(entry.key)) {
-      error(`区間・合印「${entry.key}」が重複しています。`, entry.keySpan, "duplicate-panel-member");
+      error(`型紙のメンバー「${entry.key}」が重複しています。`, entry.keySpan, "duplicate-panel-member");
     } else {
       names.add(entry.key);
       statement.members.push({ group, name: entry.key, nameSpan: entry.keySpan, value: entry.value, valueSpan: entry.valueSpan });
@@ -98,7 +98,7 @@ export function parseSewingStatement(source: string, opensOnNextLine: boolean):
     seen.add(key);
     statement.attrs.push({ key, value, keyStart: keySpan.start, valueStart: valueSpan.start, valueEnd: valueSpan.end });
     statement.payloadSpans[key] = valueSpan;
-    if (key === "outline" || key === "marks") {
+    if (isPanelGroup(key)) {
       for (const entry of list(valueSpan)) member(key, entry);
     } else if (["symmetry", "parts", "targets", "a", "b", "match", "layers", "order"].includes(key)) {
       const items = list(valueSpan);
@@ -107,6 +107,13 @@ export function parseSewingStatement(source: string, opensOnNextLine: boolean):
     }
   }
   for (const key of required) if (!seen.has(key)) error(`${operation} に「${key}」が必要です。`, keywordSpan, "missing-sewing-argument");
+  if (operation === "dart") {
+    if (seen.has("diamond")) {
+      if (seen.has("left") || seen.has("right")) error("dart の diamond と left・right は併用できません。", statement.payloadSpans.diamond);
+    } else if (!seen.has("left") || !seen.has("right")) {
+      error("dart には left と right の組、または diamond が必要です。", keywordSpan, "missing-sewing-argument");
+    }
+  }
   if (operation === "insert" && (seen.has("center") === seen.has("rangeMm") || seen.has("rangeMm") && seen.has("width"))) {
     error("insert は center（必要なら width も指定）と rangeMm のどちらか一方を指定してください。");
   }

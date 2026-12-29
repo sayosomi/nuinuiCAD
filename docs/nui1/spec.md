@@ -2682,10 +2682,11 @@ and `roughness`. All seven are required. The file form `export fabric` uses
 the saved public API and the ordinary qualified import path.
 
 A `panel Name(outline: [name: path, ...])` belongs at the root or directly
-inside a Module. Optional `marks: [name: point, ...]` and outline sections
-share a single set of unique member names. Optional `symmetry: [start, end]`
+inside a Module. Optional `marks: [name: point, ...]` and
+`internal: [name: path, ...]` share one set of unique member names with
+the outline sections. Optional `symmetry: [start, end]`
 specifies a half outline along the axis between two points. It gives each
-section a left and right occurrence on one piece. Without symmetry the
+section and internal path a left and right occurrence on one piece. Without symmetry the
 outline is already complete. A Module can publish a panel by shorthand or
 alias. The binding retains the declaring document, declaration identity and
 the particular instance. Publication grants no access to private geometry.
@@ -2706,11 +2707,18 @@ independently of declaration order.
 - Each `sew` accepts nonempty section lists `a` and `b` with one piece per
   list. An explicit `reverse(section)` records traversal direction.
   `match` pairs name marks on the corresponding pieces, in a then b order.
-  A `dart` consumes two adjacent sections of equal length within tolerance
+  A `dart` with `left` and `right` consumes two adjacent sections of equal length within tolerance
   on one main-chamber piece or one single-layer insert. The closed dart
   joins the two outer ends of its legs for seam traversal. Every section
   belongs exactly once to a seam, a dart, a single-layer insert root or
   `free [...]`.
+- Alternatively, `dart Fold(diamond: Front.waist)` selects one internal
+  path on one main-chamber piece. `diamond` excludes both `left` and
+  `right`. Internal paths are optional per cut and side. Each occurrence
+  can be selected at most once. They cannot serve as sections or marks
+  and do not change exterior seam traversal, match stations or chamber
+  connectivity. Repetition and side selection follow the section rules,
+  with reflection preserving the authored start and traversal order.
 - An `insert` joins a single-layer root or a bag's root seam to a body
   seam. Its root can be written as `reverse(section)` or `reverse(seam)`.
   Its center mark belongs to the a side. An explicit `rangeMm`
@@ -2744,6 +2752,36 @@ These declarations contribute no CAD drawables or print placements.
 The source binding phase retains expressions and geometry operands for
 evaluation. Successful binding alone does not establish geometric closure,
 length compatibility, or export readiness.
+
+### Internal dart geometry and output
+
+A selected internal path must evaluate to a closed path with four
+nondegenerate primitives (lines, circular arcs or cubic Béziers). The
+vertices in traversal order are the first tip, one waist point, the
+second tip and the other waist point. Both windings are valid. The
+vertices must form a strictly convex quadrilateral. The actual boundary
+must be simple and lie strictly inside the outline. Both the quadrilateral
+and the opening sampled as described below must enclose more than
+1e-10 mm² each. Openings on a cut must be disjoint, with no contact or nesting.
+An attachment target cannot be on or inside an opening.
+
+Each endpoint gap must be less than 0.00001 mm. Compare lengths of legs
+1 and 4 and separately 2 and 3, counting from the authored start. Each
+difference must be within `toleranceMm` (default 0.001 mm, with the same
+numerical allowance of 1e-8 mm as exterior darts). Both forms inherit
+the fabric's `bend` unless overridden. The two tips can be at different
+distances from the waist.
+
+Sewing JSON 0.1 emits the piece ID, `toleranceMm`, `bend` and
+`diamond: {start, segments}` in place of `legs` for each internal dart.
+The four segments retain the outline primitive representation, including
+reflected controls, centers and signed sweeps. They count toward the
+4,096-segment total. The receiver measures each curved leg with 2,048
+equal parameter steps and a straight leg with one. Each length divided
+by `pitchMm` must be at most 6,000. For each pair, divide its mean length
+by the pitch, round to the nearest integer (ties to even) and use at least
+one interval. The sum of both interval counts plus one vertex per opening
+must not exceed 6,000 over the assembly.
 
 ## Print layout source model
 

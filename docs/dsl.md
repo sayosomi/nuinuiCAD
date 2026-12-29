@@ -81,6 +81,11 @@ Use Reference Pick on a value or `<?>` to select a line, point, panel
 member or named value. See [picking sewing references](dsl/en/output.md#picking-sewing-references).
 Save the source and its imports before running **Export Sewing JSON**.
 
+The [diamond dart example](../examples/sewing-diamond.nui) takes in the
+front waist while keeping the back and the perimeter unchanged. Name a
+closed path in `panel` with `internal: [waist: Waist]` and select it with
+`dart Fold(diamond: Front.waist)`. See [straight and curved diamond darts](dsl/en/output.md#diamond-darts).
+
 The [back hair example](../examples/sewing-back-hair.nui) uses `dart` and
 `sew` to shape a single unpressurized piece. Two `insert` declarations
 join its roots to the head while `free` leaves the hair tips loose.
