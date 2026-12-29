@@ -1,9 +1,11 @@
 import type { CompiledDslDocument } from "./dslDocument";
+import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { exactAuthoredValueSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { extractDeclarationArgumentsFor } from "./dslExtractDeclarationSchema";
 import { geometryReferenceRoleForValueType, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
 import type { DslDiagnostic, DslSpan, DslStatement, ParseDslResult } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
+import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic } from "./moduleSemanticTypes";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
 
@@ -172,13 +174,13 @@ const prepareGeneratedMemberCensus=(statements:readonly DslStatement[],statement
 };
 const generatedMemberCensusFromInventory = (
   statements: readonly DslStatement[], statementIds: ReadonlyMap<number, string>, headIndex: number,
-  indices:Iterable<number>, countsFor:(used:ReadonlySet<string>)=>ReadonlyMap<string,number>
+  indices:Iterable<number>, proveUnique:(owners:ReadonlyMap<string,number>)=>boolean
 ) => {
   const head = statements[headIndex];
   const id = statementIds.get(headIndex);
   if (head?.kind !== "extract" || !id || !head.parts.length || new Set(head.parts.map(part => part.name)).size !== head.parts.length) return null;
   const members = new Map<number, { id: string; name: string; index: number }>();
-  const usedIds = new Set([id]);
+  const usedIds = new Map([[id,headIndex]]);
   for (const index of indices) {
     const statement=statements[index];
     if(statement?.kind!=="element"||statement.extractPart?.declarationIndex!==headIndex)return null;
@@ -188,14 +190,13 @@ const generatedMemberCensusFromInventory = (
         head.parts[partIndex]?.name !== statement.name || statement.enclosing?.statementIndex !== headIndex ||
         statement.enclosing.branch !== "then" || statement.sourceRevision !== head.sourceRevision ||
         statement.documentRange.from !== head.documentRange.from || statement.documentRange.to !== head.documentRange.to) return null;
-    usedIds.add(memberId);
+    usedIds.set(memberId,index);
     members.set(partIndex, { id: memberId, name: statement.name, index });
   }
   // A distinct part ID cannot be a second occurrence of any unrelated
   // authored statement in this same compiler authority either.
-  const counts=countsFor(usedIds);
   return members.size === head.parts.length && head.parts.every((part, ordinal) => members.get(ordinal)?.name === part.name) &&
-    [...usedIds].every(candidate => counts.get(candidate) === 1) ? { id, members } : null;
+    proveUnique(usedIds) ? { id, members } : null;
 };
 
 export const generatedMemberCensus=(statements:readonly DslStatement[],statementIds:ReadonlyMap<number,string>,headIndex:number)=>{
@@ -205,14 +206,64 @@ export const generatedMemberCensus=(statements:readonly DslStatement[],statement
   return generatedMemberCensusFromInventory(statements,statementIds,headIndex,indices(),usedIds=>{
     const counts=new Map<string,number>();
     for(const id of statementIds.values())if(usedIds.has(id))counts.set(id,(counts.get(id)??0)+1);
-    return counts;
+    return [...usedIds.keys()].every(candidate => counts.get(candidate) === 1);
   });
 };
 
 /** Reuse the exact same census for many heads in one immutable Source view. */
 export const createGeneratedMemberCensusLookup=(statements:readonly DslStatement[],statementIds:ReadonlyMap<number,string>)=>{
   const inventory=prepareGeneratedMemberCensus(statements,statementIds);
-  return (headIndex:number)=>generatedMemberCensusFromInventory(statements,statementIds,headIndex,inventory.indicesByHead.get(headIndex)??[],()=>inventory.statementIdCounts);
+  return (headIndex:number)=>generatedMemberCensusFromInventory(statements,statementIds,headIndex,inventory.indicesByHead.get(headIndex)??[],owners=>[...owners.keys()].every(id=>inventory.statementIdCounts.get(id)===1));
+};
+
+/** The live graph compiler retains its exact parser-owned statement array.
+ * One logical statement is the complete ordered head/member roster; the
+ * compiler's inverse deliberately omits duplicate IDs anywhere in the document.
+ * Reuse the census without enumerating unrelated source statements or IDs. */
+export const generatedMemberCensusForCanonicalWindow=(compiled:CompiledDslDocument,artifact:MultiDocumentSourceArtifact,
+    start:number,end:number,spendWork:(units:number)=>boolean)=>{
+  const {statements,statementMap:map}=compiled;
+  const source=artifact.source;
+  const ids=map?.statementIdByStatementIndex,reverse=map?.statementIndexByStatementId;
+  const head=statements[start];
+  if(source.kind!=="root-current"||compiled.statements!==artifact.parsed.statements||
+    artifact.parsed.sourceMap!==compiled.spans.sourceMap||!map||!ids||!reverse||
+    !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end>statements.length||
+    head?.kind!=="extract"||head.sourceRevision!==source.sourceRevision||
+    end-start!==head.parts.length+1||!spendWork(6*(end-start)))return null;
+  const indices=function*(){for(let index=start+1;index<end;index++)yield index;};
+  // Parser emission is contiguous and ordinal. An incomplete/foreign window
+  // cannot stand in for the complete authored roster.
+  for(let index=start+1;index<end;index++){
+    const statement=statements[index];
+    if(statement?.kind!=="element"||statement.extractPart?.partIndex!==index-start-1)return null;
+  }
+  return generatedMemberCensusFromInventory(statements,ids,start,indices(),owners=>{
+    for(const [id,index] of owners){
+      const info=map.statements[index],statement=statements[index];
+      if(artifact.statementIdByStatementIndex.get(index)!==id||reverse.get(id)!==index||
+         !info||!statement||statement.opensBlock||info.statementIndex!==index||info.kind!==statement.kind||
+         info.sourceRevision!==source.sourceRevision||statement.sourceRevision!==source.sourceRevision||map.statementRangeById.get(id)!==info||
+         info.line!==statement.line||info.endLine!==statement.endLine||
+         info.range.startLine!==statement.line||info.range.endLine!==statement.line||
+         info.enclosing?.statementIndex!==statement.enclosing?.statementIndex||info.enclosing?.branch!==statement.enclosing?.branch||
+         (info.enclosing===null)!==(statement.enclosing===null)||info.openBraceLine!==statement.openBraceLine||
+         info.closeBraceLine!==undefined||info.elseLine!==undefined||info.elseBraceLine!==undefined)return false;
+    }
+    return true;
+  });
+};
+
+/** The selected member's semantic construction must be independently
+ * resolvable. This does not require evaluation of unrelated siblings. */
+export const generatedMemberConstructionMatches=(declaration:GeneratedHead["declaration"],memberType:string,
+    construction:ModuleGeometryConstructionSemantic):boolean=>{
+  const resolved=(reference:ModuleGeometryReferenceSemantic)=>
+    (reference.resolution==="resolved"||reference.resolution==="deferred")&&!!(reference.target||reference.coordinate);
+  if(declaration==="extract")return construction.kind==="extractInterval"&&memberType==="path"&&resolved(construction.source)&&
+    (typeof construction.left==="string"||resolved(construction.left))&&(typeof construction.right==="string"||resolved(construction.right));
+  return construction.kind==="transformCopy"&&(memberType==="point"||memberType==="path")&&
+    resolved(construction.source)&&resolved(construction.startPoint)&&(!construction.endPoint||resolved(construction.endPoint));
 };
 
 /** One generated source leaf, including an occupied sibling of a withheld
