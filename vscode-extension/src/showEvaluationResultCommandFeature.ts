@@ -12,6 +12,7 @@ import {
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslDrawablePropertyEvaluationResult,
   queryDslSelectedLegacyNumericEvaluationResult,
+  queryDslTextRawNumericEvaluationResult, readDslTextRawNumericInspectionRow,
   queryDslTransformationNumericEvaluationResult,
   queryDslOutputNumericEvaluationResult,
   queryDslEvaluationResult,
@@ -601,7 +602,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
       ...(scalarTarget ? [scalarTarget] : [])
     ], geometryOffset, proof.semantic.sourceText.length);
     const legacy = higherPriorityTarget || graph ? null : queryDslSelectedLegacyNumericEvaluationResult(semantic, caret);
-    const generated = higherPriorityTarget || legacy || graph ? null : queryDslGeneratedLegacyRangeTarget(semantic, caret);
+    const rawText = higherPriorityTarget || legacy || graph ? null : queryDslTextRawNumericEvaluationResult(semantic,caret);
+    const generated = higherPriorityTarget || legacy || rawText || graph ? null : queryDslGeneratedLegacyRangeTarget(semantic, caret);
     const requestedGenerated = generated ? generatedLegacyRangeSelectorFor(semantic, generated) : undefined;
     // A caret in an authored template does not select any particular iteration.
     // Admit only a unique literal occurrence, not a surviving row from a batch.
@@ -618,14 +620,14 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const generatedSelector = singletonBinder !== undefined ? requestedGenerated : undefined;
     const generatedOuterConst = higherPriorityTarget || legacy || graph || generatedSelector ? null :
       queryDslGeneratedOuterConstEvaluationResult(semantic, caret);
-    const target = higherPriorityTarget ?? (legacy ? { kind: "drawableLegacyNumeric" as const, value: legacy }
+    const target = higherPriorityTarget ?? (rawText ? {kind:"textRawNumeric" as const,value:rawText} : legacy ? { kind: "drawableLegacyNumeric" as const, value: legacy }
       : generatedOuterConst ? { kind: "generatedOuterConst" as const, value: generatedOuterConst }
       : generated && generatedSelector ? { kind: "generatedLegacyRange" as const, value: generated } : null);
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
     const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && target.kind !== "drawableProperty" &&
-      target.kind !== "drawableLegacyNumeric" && target.kind !== "outputNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
+      target.kind !== "drawableLegacyNumeric" && target.kind !== "textRawNumeric" && target.kind !== "outputNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
     const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
@@ -778,6 +780,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const rows = readDslDrawableNumericLiteralInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
       const selected = rows?.[0];
       return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
+    }
+    if (target.kind === "textRawNumeric") {
+      const row = readDslTextRawNumericInspectionRow(semantic,target.value,evaluated.evaluation.inspectionResult);
+      return row ? setResults([successRowFor(row.value,{expression:row.expression})]) : setReason(text.noValue);
     }
     if (target.kind === "drawableLegacyNumeric") {
       const selected = readDslSelectedLegacyNumericInspectionRow(semantic, target.value, evaluated.evaluation.inspectionResult);

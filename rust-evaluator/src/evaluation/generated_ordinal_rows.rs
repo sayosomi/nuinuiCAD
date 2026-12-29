@@ -730,6 +730,7 @@ fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: 
                         by_element_id: &HashMap::new(),
                         scalar_binding_resolver: None,
                         iteration_number: None,
+                        raw_observer: None,
                     },
                     state,
                 );

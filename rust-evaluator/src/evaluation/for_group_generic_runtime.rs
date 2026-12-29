@@ -1153,6 +1153,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                                 by_element_id: self.text_templates_by_element_id,
                                 scalar_binding_resolver: active_resolver,
                                 iteration_number,
+                                raw_observer: None,
                             },
                             state,
                         )
@@ -1177,6 +1178,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     by_element_id: self.text_templates_by_element_id,
                     scalar_binding_resolver: active_resolver,
                     iteration_number,
+                    raw_observer: None,
                 },
                 (
                     state,

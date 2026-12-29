@@ -127,7 +127,7 @@ export type DrawablePropertyInspectionSelector = ScalarInspectionAddress & {
 );
 
 export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector |
-  DrawableNumericLiteralInspectionSelector | DrawablePropertyInspectionSelector | SelectedLegacyNumericInspectionSelector | TransformationNumericInspectionSelector;
+  DrawableNumericLiteralInspectionSelector | DrawablePropertyInspectionSelector | TextRawNumericInspectionSelector | SelectedLegacyNumericInspectionSelector | TransformationNumericInspectionSelector;
 
 export type ScalarInspectionNode = {
   path: readonly ScalarInspectionRole[];
@@ -5422,6 +5422,107 @@ export const attestOutputGeneratedInspection=(target:DslOutputNumericEvaluationR
   const observed=new Map([...observations].map(([node,value])=>[node,Object.freeze({...value})]));
   const receipt:GeneratedOutputInspectionReceipt=Object.freeze({target,result:snapshot,observationFor:(node:TypedScalarExpression)=>observed.get(node)});
   return Object.freeze(Object.defineProperty(snapshot,generatedOutputInspection,{value:receipt}));
+};
+
+/** Selected raw numeric hole in the actual compiled direct-root template.
+ * Physical offsets are Source authority only; runtime observes the segment ordinal
+ * and normalized parser interval without reparsing the template. */
+export type TextRawNumericInspectionSelector = {
+  ownerKind: "textRawNumeric";
+  mode: "ordinary" | "ordered";
+  elementId: string;
+  parameterKey: "text";
+  ordinal: number;
+  raw: string;
+  sourceRevision: number;
+  contentSpan: DslSpan;
+  rootSpan: DslSpan;
+  targetSpan: DslSpan;
+  targetPath: readonly [];
+};
+export type DslTextRawNumericEvaluationTarget = {
+  selector: TextRawNumericInspectionSelector;
+  token: { from: number; to: number };
+};
+
+// This first slice proves only raw arithmetic whose existing normalization is
+// identity apart from trim. A nonidentity reference/metadata path is not a
+// license to synthesize a source offset or run a second numeric evaluator.
+export const rawTextArithmeticInput = (raw: string): string | null =>
+  raw.length <= maxInspectionBytes && /^(?:sqrt|pi|[0-9.(),+*/\- \t\r\n\v\f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])+$/.test(raw) && raw.trim().length > 0 ? raw.trim() : null;
+
+const rawTextSourceOwner = (compiled: CompiledDslDocument, index: number) => {
+  const map = compiled.spans.sourceMap;
+  const owner = proveOrdinaryDrawableOwner(compiled, index, "text", map.sourceRevision, "label");
+  const scope = compiled.sourceLexicalNamespace?.scopeIndex;
+  if (!owner || owner.scope !== scope?.rootScopeId || owner.statement.enclosing !== null ||
+      owner.statement.attrs.length > maxInspectionNodes) return null;
+  const attrs = owner.statement.attrs.filter(attr => attr.key === "text");
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from);
+  const template = compiled.textTemplates?.get(propertyBindingOccurrenceKey(index, "text"));
+  if (!logical || attrs.length !== 1 || !template || template.segments.length > maxInspectionNodes ||
+      compiled.propertyBindings?.has(propertyBindingOccurrenceKey(index, "text"))) return null;
+  return { owner, logical, attr: attrs[0]!, template, map };
+};
+const rawTextSelectorFor = (compiled: CompiledDslDocument, index: number, ordinal: number, position: number) => {
+  const site = rawTextSourceOwner(compiled, index);
+  const segment = site?.template.segments[ordinal];
+  if (!site || segment?.kind !== "hole" || segment.holeKind !== "numeric" ||
+      segment.contentSpan.start < site.attr.valueStart || segment.contentSpan.end > site.attr.valueEnd ||
+      site.logical.logicalText.slice(segment.contentSpan.start, segment.contentSpan.end) !== segment.raw) return null;
+  const normalized = rawTextArithmeticInput(segment.raw);
+  const physical = physicalSpanForLogicalRange(site.map, site.logical, segment.contentSpan);
+  const content = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!normalized || !content || site.map.source.slice(content.from, content.to) !== segment.raw) return null;
+  const trim = segment.raw.length - segment.raw.trimStart().length;
+  const rawOffset = position + trim;
+  if (position < 0 || position >= normalized.length || !isNumericArithmeticOperator(normalized[position])) return null;
+  const selector: TextRawNumericInspectionSelector = { ownerKind: "textRawNumeric",
+    mode: compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary",
+    elementId: site.owner.elementId, parameterKey: "text", ordinal, raw: segment.raw,
+    sourceRevision: site.map.sourceRevision, contentSpan: { start: content.from, end: content.to },
+    rootSpan: { start: 0, end: normalized.length }, targetSpan: { start: position, end: position + 1 }, targetPath: [] };
+  return { selector, token: { from: content.from + rawOffset, to: content.from + rawOffset + 1 } };
+};
+export const sameTextRawNumericInspectionSelector = (a: TextRawNumericInspectionSelector, b: TextRawNumericInspectionSelector) =>
+  a.ownerKind === b.ownerKind && a.parameterKey === b.parameterKey && a.mode === b.mode && a.elementId === b.elementId &&
+  a.ordinal === b.ordinal && a.raw === b.raw && a.sourceRevision === b.sourceRevision &&
+  sameSpan(a.contentSpan,b.contentSpan) && sameSpan(a.rootSpan,b.rootSpan) && sameSpan(a.targetSpan,b.targetSpan) &&
+  a.targetPath.length === 0 && b.targetPath.length === 0;
+export const queryDslTextRawNumericEvaluationResult = (compiled: CompiledDslDocument, caret: { line: number; character: number }): DslTextRawNumericEvaluationTarget | null => {
+  let work = maxInspectionBytes;
+  const hit = locateCaret(compiled, caret, units => (work -= units) >= 0);
+  if (!hit || hit.end-hit.start > maxInspectionNodes) return null;
+  let result: DslTextRawNumericEvaluationTarget | null = null;
+  for (let index=hit.start; index<hit.end; index++) {
+    const site = rawTextSourceOwner(compiled,index);
+    if (!site || site.logical !== hit.logical) continue;
+    for (const [ordinal,segment] of site.template.segments.entries()) {
+      if (segment.kind !== "hole" || segment.holeKind !== "numeric" || hit.local < segment.contentSpan.start || hit.local >= segment.contentSpan.end) continue;
+      const candidate = rawTextSelectorFor(compiled,index,ordinal,hit.local-segment.contentSpan.start-(segment.raw.length-segment.raw.trimStart().length));
+      if (!candidate || hit.offset !== candidate.token.from) continue;
+      if (result) return null;
+      result = candidate;
+    }
+  }
+  return result;
+};
+const currentTextRawNumericTarget = (compiled: CompiledDslDocument, selector: TextRawNumericInspectionSelector) => {
+  const index = compiled.statementMap?.byElementId.get(selector.elementId)?.statementIndex;
+  const actual = index === undefined ? null : rawTextSelectorFor(compiled,index,selector.ordinal,selector.targetSpan.start);
+  return actual && sameTextRawNumericInspectionSelector(actual.selector,selector) ? actual : null;
+};
+export const isCurrentTextRawNumericInspectionSelector = (compiled: CompiledDslDocument, selector: TextRawNumericInspectionSelector): boolean =>
+  !!currentTextRawNumericTarget(compiled,selector);
+export const readDslTextRawNumericInspectionRow = (compiled: CompiledDslDocument, target: DslTextRawNumericEvaluationTarget, result: ScalarInspectionResult | undefined) => {
+  const current = currentTextRawNumericTarget(compiled,target.selector);
+  if (!current || !sameToken(current.token,target.token) || result?.status !== "ok" || result.selector.ownerKind !== "textRawNumeric" ||
+      !sameTextRawNumericInspectionSelector(result.selector,current.selector) || result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) || result.nodes.length !== 1) return null;
+  const node = result.nodes[0]!, sel = current.selector;
+  if (node.path.length || node.value.kind !== "number" || !Number.isFinite(node.value.value) ||
+      node.span.start < sel.rootSpan.start || node.span.end > sel.rootSpan.end || node.span.start > sel.targetSpan.start || node.span.end < sel.targetSpan.end) return null;
+  const input = rawTextArithmeticInput(sel.raw);
+  return input && { expression: input.slice(node.span.start,node.span.end), value: node.value };
 };
 
 /** Non-AST legacy address. Spans are normalized expression offsets. */

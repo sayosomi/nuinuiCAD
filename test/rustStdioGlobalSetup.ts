@@ -78,6 +78,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/scalarInspectionRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1947SingleCarryPhaseInspection.integration.test.ts"),
   resolve(repositoryRoot, "test/drawablePropertyInspectionRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2151RawTextOperatorInspection.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1948OutputNumericInspection.integration.test.ts"),
   resolve(repositoryRoot, "src/dsl/issue3035CarryIdentity.test.ts"),
   resolve(repositoryRoot, "src/dsl/issue2983OptionalBinder.test.ts"),
