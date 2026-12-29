@@ -21,7 +21,7 @@ import {
   queryDslGeneratedOuterConstEvaluationResult,
   queryDslLocalRangeInspectionSite,
   queryDslDrawableEvaluationResult,
-  queryDslGraphPointEvaluationResult,
+  queryDslGraphDrawableEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
   queryDslOrdinaryConstructionOperandEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
@@ -575,7 +575,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       : literal ? { kind: "drawableNumericLiteral" as const, value: literal }
       : property ? {kind:"drawableProperty" as const,value:property}
       : transformation ? { kind: "transformationNumeric" as const, value: transformation } : null;
-    const namedDrawable = graph ? (!selectedRoot ? queryDslGraphPointEvaluationResult(semantic, caret) : null)
+    const namedDrawable = graph ? (!selectedRoot ? queryDslGraphDrawableEvaluationResult(semantic, caret) : null)
       : queryDslDrawableEvaluationResult(semantic, caret);
     // Only the current local diagnostics owner can supply standalone Source.
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);

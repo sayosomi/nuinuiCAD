@@ -2283,10 +2283,10 @@ const graphRootSourceAuthority = (compiled: CompiledDslDocument) => {
 
 const queryDslNamedDrawable = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }, pointOnly: boolean,
-  graphPointOnly = false
+  graphOnly = false
 ): DslDrawableEvaluationResultTarget | null => {
-  const graphAuthority = graphPointOnly ? graphRootSourceAuthority(compiled) : null;
-  if (graphPointOnly ? !graphAuthority || !pointOnly : compiled.moduleRuntimeContext) return null;
+  const graphAuthority = graphOnly ? graphRootSourceAuthority(compiled) : null;
+  if (graphOnly ? !graphAuthority : compiled.moduleRuntimeContext) return null;
   const site = locateCaret(compiled, caret);
   const mapping = compiled.statementMap;
   if (!site || !mapping || mapping.sourceRevision !== site.map.sourceRevision) return null;
@@ -2325,10 +2325,12 @@ const queryDslNamedDrawable = (
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
   if (graphAuthority) {
-    // Graph point declarations: ordinary points and the independently authored
-    // `from` destination only. Never a Module occurrence, generated declaration,
-    // or source-use reference. Display the destination's canonical final result.
-    if (!isPointElement(element) || !scope || !statement.nameSpan || statement.opensBlock ||
+    // Graph declarations: the shared ordinary drawable kind matrix plus the
+    // independently authored point `from` destination. S3 materialized/copy
+    // nonpoints and generated/Module/source-use references remain excluded.
+    const allowedKinds: readonly DslDrawableEvaluationPublicationKind[] | null = element.type === "materializedPoint"
+      ? ["point"] : drawablePublicationKinds(element);
+    if (!allowedKinds || (pointOnly && allowedKinds[0] !== "point") || !scope || !statement.nameSpan || statement.opensBlock ||
         (element.type === "materializedPoint" && statement.construction !== "from") ||
         !compiled.document || statement.sourceRevision !== map.sourceRevision || element.name !== statement.name ||
         provenOrdinaryScope(compiled, index, map.sourceRevision) !== scope) return null;
@@ -2353,7 +2355,7 @@ const queryDslNamedDrawable = (
       // materialization on the Module route is not evidence of root identity.
       return null;
     }
-    return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds: ["point"] };
+    return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
   }
   if (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath") {
     const category = element.type === "materializedPoint" ? "point" : element.type === "materializedLine" ? "line" : "path";
@@ -2373,10 +2375,10 @@ export const queryDslDrawableEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslDrawableEvaluationResultTarget | null => queryDslNamedDrawable(compiled, caret, false);
 
-/** Explicit opt-in for graph-backed authored point declaration names only. */
-export const queryDslGraphPointEvaluationResult = (
+/** Explicit opt-in for graph-backed authored drawable names within the approved kind matrix. */
+export const queryDslGraphDrawableEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
-): DslDrawableEvaluationResultTarget | null => queryDslNamedDrawable(compiled, caret, true, true);
+): DslDrawableEvaluationResultTarget | null => queryDslNamedDrawable(compiled, caret, false, true);
 
 /** Compatibility entry point for consumers asking specifically for a point. */
 export const queryDslPointEvaluationResult = (

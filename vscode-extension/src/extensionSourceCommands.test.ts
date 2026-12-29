@@ -6107,8 +6107,10 @@ it("#2167 wires the actual saved graph to the native picker and real Rust; rejec
 
 it.each([
   { stage: "S0", ordered: false, materialized: false }, { stage: "S0", ordered: true, materialized: false },
-  { stage: "S1", ordered: false, materialized: true }, { stage: "S1", ordered: true, materialized: true }
-])("#2202 $stage registered graph point declaration (instance/carry=$ordered)", async ({ ordered, materialized }) => {
+  { stage: "S1", ordered: false, materialized: true }, { stage: "S1", ordered: true, materialized: true },
+  { stage: "S2", ordered: false, materialized: false }, { stage: "S2", ordered: true, materialized: false }
+])("#2202 $stage registered graph drawable declaration (instance/carry=$ordered)", async ({ stage, ordered, materialized }) => {
+  const nonpoint = stage === "S2";
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2202-native-")));
   const path = join(folder, "root.nui");
   const dependency = join(folder, "library.nui");
@@ -6116,7 +6118,12 @@ it.each([
   const source = ['nui 1', 'import "./library.nui" as lib',
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
       "  next count = count + 1", "}"] : []),
-    ...(materialized ? ["const P: point = coordinate(x: 25, y: 10)", "point Ratio = from(source: P)",
+    ...(nonpoint ? ["line Ratio = segment(start: (0,0), end: (10,0))", "namespace Details {",
+      "  line Ratio = segment(start: (0,0), end: (0,6))", "}",
+      'text Caption = label(text: "probe", anchor: (2,3), size: 6, angleDeg: -30)',
+      'image Picture = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)',
+      "point FailedSource = coordinate(x: 3, y: 1/0)", "line Failed = segment(start: FailedSource, end: (5,5))"] :
+      materialized ? ["const P: point = coordinate(x: 25, y: 10)", "point Ratio = from(source: P)",
       "point Original = coordinate(x: -9, y: 12)", "namespace Details {", "  point Ratio = from(source: Original)", "}",
       "point FailedSource = coordinate(x: 3, y: 1/0)", "point Failed = from(source: FailedSource)"] : [
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 40)",
@@ -6170,17 +6177,27 @@ it.each([
       await run();
       return pickers.at(-1)!;
     };
-    for (const [offset, values] of [
-      [source.indexOf("point Ratio") + 6, ["(25, 10)", "25", "10"]],
-      [source.lastIndexOf("point Ratio") + 6, ["(-9, 12)", "-9", "12"]]
-    ] as const) {
+    const lineDescriptions = ["= Line length", "= Start point", "= End point", "= Start angle", "= End angle"] as const;
+    const pointDescriptions = ["= Coordinates", "= x", "= y"] as const;
+    const cases = nonpoint ? [
+      { offset: source.indexOf("line Ratio") + 5, labels: ["10 mm", "(0, 0)", "(10, 0)", "0", "180"],
+        values: ["10", "(0, 0)", "(10, 0)", "0", "180"], descriptions: lineDescriptions },
+      { offset: source.lastIndexOf("line Ratio") + 5, labels: ["6 mm", "(0, 0)", "(0, 6)", "90", "270"],
+        values: ["6", "(0, 0)", "(0, 6)", "90", "270"], descriptions: lineDescriptions },
+      { offset: source.indexOf("text Caption") + 5, labels: ['"probe"', "(2, 3)", "6", "-30"],
+        values: ["probe", "(2, 3)", "6", "-30"], descriptions: ["= Text", "= Anchor", "= Font size", "= Angle"] },
+      { offset: source.indexOf("image Picture") + 6, labels: ["(2, 3)", "50.8", "25.4", "-30"],
+        values: ["(2, 3)", "50.8", "25.4", "-30"], descriptions: ["= Origin", "= Width", "= Height", "= Angle"] }
+    ] : [
+      { offset: source.indexOf("point Ratio") + 6, labels: ["(25, 10)", "25", "10"], values: ["(25, 10)", "25", "10"], descriptions: pointDescriptions },
+      { offset: source.lastIndexOf("point Ratio") + 6, labels: ["(-9, 12)", "-9", "12"], values: ["(-9, 12)", "-9", "12"], descriptions: pointDescriptions }
+    ];
+    for (const { offset, values, labels, descriptions } of cases) {
       for (const [row, value] of values.entries()) {
         const count = requests.mock.calls.length;
         const copies = mocks.writeReferenceClipboard.mock.calls.length;
         const picker = await show(offset);
-        expect(picker.items.map(item => [item.label, item.description])).toEqual([
-          [values[0], "= Coordinates"], [values[1], "= x"], [values[2], "= y"]
-        ]);
+        expect(picker.items.map(item => [item.label, item.description])).toEqual(labels.map((label, index) => [label, descriptions[index]]));
         expect(requests).toHaveBeenCalledTimes(count + 1);
         expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
@@ -6190,7 +6207,7 @@ it.each([
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(value);
       }
     }
-    const rootOffset = source.indexOf("point Ratio") + 6;
+    const rootOffset = cases[0]!.offset;
     const count = requests.mock.calls.length;
     const copies = mocks.writeReferenceClipboard.mock.calls.length;
     await writeFile(dependency, library + "// stale before dispatch\n");
@@ -6207,15 +6224,16 @@ it.each([
     expect(requests).toHaveBeenCalledTimes(count + 2);
     await writeFile(dependency, library);
     const stale = await show(rootOffset);
-    expect(stale.items.map(row => row.label)).toEqual(["(25, 10)", "25", "10"]);
+    expect(stale.items.map(row => row.label)).toEqual(cases[0]!.labels);
     await writeFile(dependency, library + "// stale before accept\n");
     stale.selectedItems = stale.items.slice(0, 1);
     await stale.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     await writeFile(dependency, library);
-    expect((await show(materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
+    expect((await show(nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
+      materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
     expect(requests).toHaveBeenCalledTimes(count + 3);
-    const failed = await show(source.indexOf("point Failed =") + 6);
+    const failed = await show(nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
     expect(failed.items.map(row => row.label)).toEqual(["Close"]);
     expect(requests).toHaveBeenCalledTimes(count + 4);
     failed.selectedItems = failed.items.slice(0, 1);

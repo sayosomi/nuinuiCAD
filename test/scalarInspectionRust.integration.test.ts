@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphPointEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphDrawableEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -814,10 +814,10 @@ describe("#2202 S0 graph point source-to-publication identity", () => {
           const caret = { line: row, character: offset };
           expect(queryDslPointEvaluationResult(doc, caret)).toBeNull();
           expect(queryDslDrawableEvaluationResult(doc, caret)).toBeNull();
-          expect(queryDslGraphPointEvaluationResult(doc, caret)).toMatchObject({ elementId: id, allowedKinds: ["point"] });
+          expect(queryDslGraphDrawableEvaluationResult(doc, caret)).toMatchObject({ elementId: id, allowedKinds: ["point"] });
         }
         for (const outside of [lines[row]!.indexOf("point"), lines[row]!.indexOf("=")]) {
-          expect(queryDslGraphPointEvaluationResult(doc, { line: row, character: outside })).toBeNull();
+          expect(queryDslGraphDrawableEvaluationResult(doc, { line: row, character: outside })).toBeNull();
         }
       }
       const first = identities[0]!;
@@ -832,62 +832,62 @@ describe("#2202 S0 graph point source-to-publication identity", () => {
         { ...map, elementIdByStatementIndex: new Map(map.elementIdByStatementIndex).set(first.index, shadow.id) }
       ];
       for (const statementMap of mapFaults) {
-        expect(queryDslGraphPointEvaluationResult({ ...doc, statementMap }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, statementMap }, caret)).toBeNull();
       }
       const sourceElements = new Map(doc.sourceElementsByStatementIndex).set(first.index, doc.sourceElementsByStatementIndex.get(shadow.index)!);
-      expect(queryDslGraphPointEvaluationResult({ ...doc, sourceElementsByStatementIndex: sourceElements }, caret)).toBeNull();
-      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: undefined }, caret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, sourceElementsByStatementIndex: sourceElements }, caret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleRuntimeContext: undefined }, caret)).toBeNull();
       const foreignRoot = documentIdFromHost("file:///inspection/parts.nui");
-      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, rootDocumentId: foreignRoot } }, caret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, rootDocumentId: foreignRoot } }, caret)).toBeNull();
       const graphFault = { ...graph, nodes: new Map(graph.nodes).set(root.documentId, {
         ...graph.nodes.get(root.documentId)!, artifact: { ...artifact,
           statementIdByStatementIndex: new Map(artifact.statementIdByStatementIndex).set(first.index, shadow.sourceId) }
       }) };
-      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, graph: graphFault } }, caret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, graph: graphFault } }, caret)).toBeNull();
       const lexical = doc.sourceLexicalNamespace!;
       const scopeIndex = { ...lexical.scopeIndex,
         scopeOfStatement: new Map(lexical.scopeIndex.scopeOfStatement).set(shadow.index, lexical.scopeIndex.rootScopeId) };
-      expect(queryDslGraphPointEvaluationResult({ ...doc, sourceLexicalNamespace: { ...lexical, scopeIndex } }, shadowCaret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, sourceLexicalNamespace: { ...lexical, scopeIndex } }, shadowCaret)).toBeNull();
       const referenceRow = lines.findIndex(line => line.includes("start: A, end: B,"));
       const referenceCaret = { line: referenceRow, character: lines[referenceRow]!.lastIndexOf("start: A") + "start: ".length };
-      expect(queryDslGraphPointEvaluationResult(doc, referenceCaret)).toBeNull();
-      expect(queryDslGraphPointEvaluationResult(doc, { line: first.row - 1, character: 4 })).toBeNull();
-      for (const name of ["Edge", ...(ordered ? ["Part", "Immutable", "Internal", "Generated", "Conditional"] : [])]) {
+      expect(queryDslGraphDrawableEvaluationResult(doc, referenceCaret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult(doc, { line: first.row - 1, character: 4 })).toBeNull();
+      for (const name of (ordered ? ["Part", "Immutable", "Internal", "Generated", "Conditional"] : [])) {
         const row = lines.findIndex(line => line.includes(`${name} =`) || line.includes(`${name}:`));
         expect(row).toBeGreaterThan(0);
-        expect(queryDslGraphPointEvaluationResult(doc, { line: row, character: lines[row]!.indexOf(name) })).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult(doc, { line: row, character: lines[row]!.indexOf(name) })).toBeNull();
       }
-      expect(queryDslGraphPointEvaluationResult({ ...doc, spans: { ...doc.spans,
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, spans: { ...doc.spans,
         sourceMap: { ...doc.spans.sourceMap, sourceRevision: root.sourceRevision + 1 } } }, caret)).toBeNull();
-      expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, valid: false } }, caret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, valid: false } }, caret)).toBeNull();
       for (const wrongGraph of [{ ...graph, valid: false }, { ...graph, dependencyFingerprints: new Map() },
         { ...graph, rootSource: { ...root } }]) {
-        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, graph: wrongGraph } }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleRuntimeContext: { ...context, graph: wrongGraph } }, caret)).toBeNull();
       }
       const badPhysical = doc.statements.map((statement, index) => index === first.index ? {
         ...statement, namePhysicalSpan: { ...statement.namePhysicalSpan!, segments: [{ from: 0, to: 5 }] }
       } : statement);
-      expect(queryDslGraphPointEvaluationResult({ ...doc, statements: badPhysical }, caret)).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, statements: badPhysical }, caret)).toBeNull();
       const declarations = lexical.declarationsByScopeAndName;
       const rootNames = new Map(declarations.get(lexical.scopeIndex.rootScopeId));
       const original = rootNames.get("Ratio")!;
       rootNames.set("Ratio", [...original, ...original]);
-      expect(queryDslGraphPointEvaluationResult({ ...doc, sourceLexicalNamespace: { ...lexical,
+      expect(queryDslGraphDrawableEvaluationResult({ ...doc, sourceLexicalNamespace: { ...lexical,
         declarationsByScopeAndName: new Map(declarations).set(lexical.scopeIndex.rootScopeId, rootNames) } }, caret)).toBeNull();
       if (materialization) {
-        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: undefined }, caret)).toBeNull();
-        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleSemanticAnalysis: undefined }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleMaterialization: undefined }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleSemanticAnalysis: undefined }, caret)).toBeNull();
         for (const wrong of [
           { ...materialization, rootDocumentId: foreignRoot },
           { ...materialization, elementIdBySourceStatementIndex: new Map(materialization.elementIdBySourceStatementIndex).set(first.index, shadow.id) },
           { ...materialization, originByRuntimeElementId: new Map(materialization.originByRuntimeElementId).set(first.id, materialization.originByRuntimeElementId.values().next().value!) },
           { ...materialization, runtimeIdentityByElementId: new Map(materialization.runtimeIdentityByElementId).set(first.id, materialization.runtimeIdentityByElementId.values().next().value!) }
         ]) {
-          expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: wrong }, caret)).toBeNull();
+          expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleMaterialization: wrong }, caret)).toBeNull();
         }
       } else {
-        expect(queryDslGraphPointEvaluationResult({ ...doc, sourceSemanticAnalysis: undefined }, caret)).toBeNull();
-        expect(queryDslGraphPointEvaluationResult({ ...doc, sourceSemanticAnalysis: { ...semantic! } }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, sourceSemanticAnalysis: undefined }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, sourceSemanticAnalysis: { ...semantic! } }, caret)).toBeNull();
       }
     } finally { await rust.dispose(); }
   }, 90_000);
@@ -987,29 +987,29 @@ describe("#2202 S1 graph materialized point identity", () => {
         }
         if (seed) expect(result.computedGeometry.get(seed.id)).toMatchObject({ kind: "line", start: { x: 111, y: 202 } });
       }
-      expect(queryDslGraphPointEvaluationResult(doc, { line: original.row, character: original.character })?.elementId).toBe(original.id);
+      expect(queryDslGraphDrawableEvaluationResult(doc, { line: original.row, character: original.character })?.elementId).toBe(original.id);
       for (const [target] of targets) {
         const name = doc.sourceElementsByStatementIndex.get(target.index)!.name!;
         for (const character of [target.character, target.character + 1, target.character + name.length]) {
           const caret = { line: target.row, character };
-          expect(queryDslGraphPointEvaluationResult(doc, caret)).toMatchObject({ elementId: target.id, allowedKinds: ["point"] });
+          expect(queryDslGraphDrawableEvaluationResult(doc, caret)).toMatchObject({ elementId: target.id, allowedKinds: ["point"] });
           expect(queryDslPointEvaluationResult(doc, caret)).toBeNull();
           expect(queryDslDrawableEvaluationResult(doc, caret)).toBeNull();
         }
         const line = lines[target.row]!;
         for (const token of ["from(", "source:", "source: "]) {
           const character = line.indexOf(token) + (token.endsWith(" ") ? token.length : 0);
-          expect(queryDslGraphPointEvaluationResult(doc, { line: target.row, character })).toBeNull();
+          expect(queryDslGraphDrawableEvaluationResult(doc, { line: target.row, character })).toBeNull();
         }
         const caret = { line: target.row, character: target.character };
         const badStatements = doc.statements.map((statement, index) => index === target.index && statement.kind === "element" ?
           { ...statement, construction: "coordinate" } : statement);
-        expect(queryDslGraphPointEvaluationResult({ ...doc, statements: badStatements }, caret)).toBeNull();
-        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: undefined }, caret)).toBeNull();
-        expect(queryDslGraphPointEvaluationResult({ ...doc, moduleMaterialization: { ...materialization,
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, statements: badStatements }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleMaterialization: undefined }, caret)).toBeNull();
+        expect(queryDslGraphDrawableEvaluationResult({ ...doc, moduleMaterialization: { ...materialization,
           elementIdBySourceStatementIndex: new Map(materialization.elementIdBySourceStatementIndex).set(target.index, original.id) } }, caret)).toBeNull();
       }
-      expect(queryDslGraphPointEvaluationResult(doc, { line: immutable.row, character: immutable.character })).toBeNull();
+      expect(queryDslGraphDrawableEvaluationResult(doc, { line: immutable.row, character: immutable.character })).toBeNull();
     } finally { await rust.dispose(); }
   }, 90_000);
 });
@@ -3143,32 +3143,35 @@ it.each([false, true])("#2156 captures the actual record slot in TS and persiste
   }
 });
 
+const drawableMatrixSource = [
+  "nui 1", "line L = segment(start: (0, 0), end: (10, 0))",
+  "line P = polar(start: (0, 0), angle: 0, length: 10)",
+  "arc R = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+  "curve B = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+  "line O = offset(sources: [L], distance: 2, side: @right, closed: false)",
+  "line N = segment(start: (10,0), end: (10,10))",
+  "line J = join(paths: [L, N], closed: false)",
+  "line Q = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+  'text T = label(text: "probe", anchor: (2,3), size: 6, angleDeg: -30)',
+  'image I = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)'
+];
+const drawableMatrixCases = [
+  { name: "L", kind: "line", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
+  { name: "P", kind: "line", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
+  { name: "R", kind: "arcLine", fields: ["length", "radius", "center", "start", "end", "startAngleDeg", "endAngleDeg",
+    "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"], values: [5 * Math.PI, 10, [0, 0], [10, 0], [0, 10], 90, 0, 90, 0, 90] },
+  { name: "B", kind: "bezierCurve", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
+  { name: "O", kind: "offsetLine", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [10, [0, -2], [10, -2], false, 0, 180] },
+  { name: "J", kind: "joinedPath", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [20, [0, 0], [10, 10], false, 0, 270] },
+  { name: "Q", kind: "polyline", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [7, [0, 0], [4, 3], false, 0, 270] },
+  { name: "T", kind: "text", fields: ["text", "anchor", "fontSize", "angleDeg"], values: ["probe", [2, 3], 6, -30] },
+  { name: "I", kind: "image", fields: ["origin", "widthMm", "heightMm", "angleDeg"], values: [[2, 3], 50.8, 25.4, -30] }
+] as const;
+
 describe("#2188 canonical final drawable publications in TypeScript and Rust", () => {
   it("reads all eight concrete non-point kinds by the authored selection identity with no selector", async () => {
-    const source = [
-      "nui 1", "line L = segment(start: (0, 0), end: (10, 0))",
-      "line P = polar(start: (0, 0), angle: 0, length: 10)",
-      "arc R = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
-      "curve B = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
-      "line O = offset(sources: [L], distance: 2, side: @right, closed: false)",
-      "line N = segment(start: (10,0), end: (10,10))",
-      "line J = join(paths: [L, N], closed: false)",
-      "line Q = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
-      'text T = label(text: "probe", anchor: (2,3), size: 6, angleDeg: -30)',
-      'image I = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)'
-    ];
-    const fixtures = [
-      { name: "L", kind: "line", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
-      { name: "P", kind: "line", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
-      { name: "R", kind: "arcLine", fields: ["length", "radius", "center", "start", "end", "startAngleDeg", "endAngleDeg",
-        "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"], values: [5 * Math.PI, 10, [0, 0], [10, 0], [0, 10], 90, 0, 90, 0, 90] },
-      { name: "B", kind: "bezierCurve", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
-      { name: "O", kind: "offsetLine", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [10, [0, -2], [10, -2], false, 0, 180] },
-      { name: "J", kind: "joinedPath", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [20, [0, 0], [10, 10], false, 0, 270] },
-      { name: "Q", kind: "polyline", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [7, [0, 0], [4, 3], false, 0, 270] },
-      { name: "T", kind: "text", fields: ["text", "anchor", "fontSize", "angleDeg"], values: ["probe", [2, 3], 6, -30] },
-      { name: "I", kind: "image", fields: ["origin", "widthMm", "heightMm", "angleDeg"], values: [[2, 3], 50.8, 25.4, -30] }
-    ] as const;
+    const source = drawableMatrixSource;
+    const fixtures = drawableMatrixCases;
     const fixture = fixtureFromSource(source.join("\r\n"), true);
     expect(fixture.compiled!.diagnostics).toEqual([]);
     const doc = fixture.compiled!.doc;
@@ -3214,6 +3217,195 @@ describe("#2188 canonical final drawable publications in TypeScript and Rust", (
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
     try { verify(await rust.evaluateInput(wire)); }
     finally { await rust.dispose(); }
+  }, 90_000);
+});
+
+const multiKnotTriangleSource = [
+  "nui 1",
+  "curve Stationary = bezier(",
+  "  start: (1,2), end: (5,5), startAngle: 0, startLength: 0, endAngle: 0, endLength: 0,",
+  "  intermediates: [",
+  "    knot(point: (1,2), angle: 0, incoming: 0, outgoing: 0),",
+  "    knot(point: (5,2), angle: 0, incoming: 0, outgoing: 0),",
+  "    knot(point: (5,5), angle: 0, incoming: 0, outgoing: 0),",
+  "  ],",
+  ")",
+  "line Bottom = segment(start: (0,0), end: (4,0))",
+  "line Upright = segment(start: (4,0), end: (4,3))",
+  "line Diagonal = segment(start: (4,3), end: (0,0))",
+  "line Triangle = join(paths: [Bottom, Upright, Diagonal], closed: true)"
+].join("\n");
+
+describe("#2202 S2 graph nonpoint publication matrix", () => {
+  it.each([
+    { ordered: false, extended: false }, { ordered: true, extended: false },
+    { ordered: false, extended: true }, { ordered: true, extended: true }
+  ])("proves existing authored IDs and all final rows (instance/carry=$ordered, extended=$extended)", async ({ ordered, extended }) => {
+    const lines = ["nui 1", 'import "./parts.nui" as lib',
+      ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {", "  next count = count + 1", "}"] : []),
+      ...drawableMatrixSource.slice(1), "namespace Details {", "  line L = segment(start: (0, 0), end: (10, 0))", "}",
+      ...(extended ? ["line Final = segment(start: (0,0), end: (10,0))", "reverse Final()",
+        "line Near = segment(start: (0,0), end: (10,0))", "line Far = split(source: Near, at: (4,0))",
+        "line Closed = polyline(points: [(0,0),(4,0),(4,3)], closed: true)", "const CaptionText: string = \"案内\"",
+        'text Caption = label(text: "${CaptionText} 長さ${Final#length} 起点x${Final#start#x}", anchor: (0,0), size: 4)',
+        "arc Through = through(point1: (0, 0), point2: (5, 5), point3: (10, 0), start: 0, end: 90)",
+        "line X = segment(start: (0,0), end: (20,0))", "line Y = segment(start: (20,0), end: (20,20))",
+        "arc Corner = corner(end1: X#end, end2: Y#start, radius: 2, index: 0)",
+        "arc Circle1 = arc(center: (0,0), radius: 2, start: 40, end: 80)",
+        "arc Circle2 = arc(center: (10,0), radius: 2, start: 210, end: 250)",
+        "line Tangent = commonTangent(first: Circle1, second: Circle2, kind: @external, side: @left)",
+        "arc Clockwise = arc(center: (0,0), radius: 4, start: 0, end: -90, direction: @clockwise)",
+        'text Blank = label(text: "", anchor: none, size: 6)',
+        ...multiKnotTriangleSource.split("\n").slice(1), "line Materialized = from(source: L)",
+        "path MaterializedPath = from(source: L)",
+        "line Preview = mirrorCopy(axis1: (0,0), axis2: (0,10), baseLines: [L])",
+        "module Local() {", "  line Internal = segment(start: (0,0), end: (5,0))", "  export {Internal}", "}",
+        "for j in range(min: 0,max: 1,step: 1) {", "  line Generated = segment(start: (0,j), end: (5,j))", "}",
+        "if (true) {", "  line Conditional = segment(start: (0,0), end: (5,0))", "}"] : []),
+      ...(ordered ? ["instance Part = lib::Mark()"] : [])];
+    const { root, artifact, context, doc } = await compileSavedPointGraph(lines.join("\n"));
+    const map = doc.statementMap!;
+    const semantic = context.analysisFor(root.documentId)!;
+    const materialization = doc.moduleMaterialization;
+    expect(semantic).toBeDefined();
+    if (materialization) {
+      expect(doc.moduleSemanticAnalysis).toBe(semantic);
+      expect(doc.sourceSemanticAnalysis).toBeUndefined();
+      expect(materialization.rootDocumentId).toBe(root.documentId);
+    } else {
+      expect(doc.sourceSemanticAnalysis).toBe(semantic);
+      expect(doc.moduleSemanticAnalysis).toBeUndefined();
+      expect(doc.moduleGeometryRuntime).toBeUndefined();
+    }
+    const lineFields = ["length", "start", "end", "startAngleDeg", "endAngleDeg"] as const;
+    const arcFields = ["length", "radius", "center", "start", "end", "startAngleDeg", "endAngleDeg",
+      "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"] as const;
+    const alternate = [
+      { name: "Final", kind: "line", fields: lineFields, values: [10, [10, 0], [0, 0], 180, 0] },
+      { name: "Near", kind: "line", fields: lineFields, values: [4, [0, 0], [4, 0], 0, 180] },
+      { name: "Far", kind: "line", fields: lineFields, values: [6, [4, 0], [10, 0], 0, 180] },
+      { name: "Closed", kind: "polyline", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"],
+        values: [12, [0, 0], [0, 0], true, 0, Math.atan2(3, 4) * 180 / Math.PI] },
+      { name: "Caption", kind: "text", fields: ["text", "anchor", "fontSize", "angleDeg"], values: ["案内 長さ10 起点x10", [0, 0], 4, 0] },
+      { name: "Through", kind: "arcLine", fields: arcFields, values: [5 * Math.PI / 2, 5, [5, 0], [10, 0], [5, 5], 90, 0, 90, 0, 90] },
+      { name: "Corner", kind: "arcLine", fields: arcFields, values: [Math.PI, 2, [18, 2], [18, 0], [20, 2], 0, 270, 90, 270, 0] },
+      { name: "Tangent", kind: "line", fields: lineFields, values: [10, [0, 2], [10, 2], 0, 180] },
+      { name: "Clockwise", kind: "arcLine", fields: arcFields, values: [2 * Math.PI, 4, [0, 0], [4, 0], [0, -4], 270, 0, -90, 0, 270] },
+      { name: "Blank", kind: "text", fields: ["text", "fontSize", "angleDeg"], values: ["", 6, 0] },
+      { name: "Stationary", kind: "bezierCurve", fields: lineFields, values: [7, [1, 2], [5, 5], 0, 270] },
+      { name: "Triangle", kind: "joinedPath", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"],
+        values: [12, [0, 0], [0, 0], true, 0, Math.atan2(3, 4) * 180 / Math.PI] }
+    ] as const;
+    const expectedCases = [...drawableMatrixCases, drawableMatrixCases[0]!, ...(extended ? alternate : [])];
+    const targets = expectedCases.map((expected, caseIndex) => {
+      const shadow = caseIndex === drawableMatrixCases.length;
+      const line = shadow ? lines.findIndex(text => text.startsWith("  line L =")) :
+        lines.findIndex(text => text.split(" ")[1] === expected.name);
+      expect(line).toBeGreaterThan(0);
+      const lineStart = lines.slice(0, line).join("\n").length + 1;
+      const character = lines[line]!.indexOf(expected.name);
+      const index = doc.statements.findIndex(statement => statement.documentRange.from === lineStart);
+      const statementId = artifact.statementIdByStatementIndex.get(index)!;
+      const id = map.elementIdByStatementIndex.get(index)!;
+      const sourceType = expected.name === "P" ? "angleLengthLine" : expected.name === "Far" ? "splitLine" :
+        expected.name === "Through" ? "threePointArcLine" : expected.name === "Corner" ? "cornerRadiusArcLine" :
+        expected.name === "Tangent" ? "commonTangentLine" : expected.kind;
+      expect(statementId).toBeTruthy();
+      expect(id).toBeTruthy();
+      expect(doc.statements[index]).toMatchObject({ kind: "element", name: expected.name, type: sourceType,
+        sourceRevision: root.sourceRevision, namePhysicalSpan: { sourceRevision: root.sourceRevision,
+          segments: [{ from: lineStart + character, to: lineStart + character + expected.name.length }] } });
+      expect(map.statementIdByStatementIndex?.get(index)).toBe(statementId);
+      expect(map.statementIndexByStatementId?.get(statementId)).toBe(index);
+      expect(map.byElementId.get(id)).toBe(map.statements[index]);
+      expect(map.statementRangeById.get(statementId)).toBe(map.statements[index]);
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name: expected.name, type: sourceType });
+      expect(doc.document.elements.filter(element => element.id === id)).toEqual([
+        expect.objectContaining({ id, name: expected.name, type: sourceType })
+      ]);
+      if (materialization) {
+        expect(materialization.elementIdBySourceStatementIndex.get(index)).toBe(id);
+        expect(materialization.originByRuntimeElementId.has(id)).toBe(false);
+        expect(materialization.runtimeIdentityByElementId.has(id)).toBe(false);
+      }
+      const lexical = doc.sourceLexicalNamespace!;
+      const scope = lexical.scopeIndex.scopeOfStatement.get(index)!;
+      expect(scope === lexical.scopeIndex.rootScopeId).toBe(!shadow);
+      expect(lexical.declarationsByScopeAndName.get(scope)?.get(expected.name)?.filter(d => d.kind === "geometry")).toEqual([
+        expect.objectContaining({ statementId, statementIndex: index, scopeId: scope })
+      ]);
+      const allowedKinds = expected.name === "Far"
+        ? ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"] as const : [expected.kind];
+      for (const delta of [0, 1, expected.name.length]) {
+        const caret = { line, character: character + delta };
+        expect(queryDslGraphDrawableEvaluationResult(doc, caret)).toEqual({ elementId: id, statementIndex: index,
+          sourceRevision: root.sourceRevision, token: { from: lineStart + character, to: lineStart + character + expected.name.length },
+          offset: lineStart + character + delta, allowedKinds });
+        expect(queryDslDrawableEvaluationResult(doc, caret)).toBeNull();
+      }
+      expect(queryDslGraphDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf("=") })).toBeNull();
+      return { expected, id, allowedKinds, index, line, character };
+    });
+    expect(new Set(targets.map(target => target.id)).size).toBe(targets.length);
+    if (extended) {
+      for (const name of ["Materialized", "MaterializedPath", "Preview", "Internal", "Generated", "Conditional"]) {
+        const line = lines.findIndex(text => text.includes(`${name} =`));
+        expect(queryDslGraphDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) })).toBeNull();
+      }
+      for (const text of ["reverse Final()", "line Far = split(source: Near, at: (4,0))"]) {
+        const line = lines.indexOf(text);
+        const character = text.includes("reverse") ? text.indexOf("Final") : text.indexOf("Near");
+        expect(queryDslGraphDrawableEvaluationResult(doc, { line, character })).toBeNull();
+      }
+    }
+    const selected = targets[0]!, different = targets[1]!;
+    const selectedCaret = { line: selected.line, character: selected.character };
+    for (const statementMap of [
+      { ...map, sourceRevision: root.sourceRevision + 1 },
+      { ...map, elementIdByStatementIndex: new Map(map.elementIdByStatementIndex).set(selected.index, different.id) },
+      { ...map, byElementId: new Map(map.byElementId).set(selected.id, map.byElementId.get(different.id)!) }
+    ]) expect(queryDslGraphDrawableEvaluationResult({ ...doc, statementMap }, selectedCaret)).toBeNull();
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    // The extended negative-control from declarations naturally select the
+    // materialized ordered route; the basic no-instance case remains ordinary.
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered || extended);
+    expect(canUseRustEvaluationForElements(doc.document.elements, options)).toBe(true);
+    const input = buildRustEvaluationInput(doc.document.elements, options);
+    expect(input.inspectionSelector).toBeUndefined();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(doc.document.elements, options), await rust.evaluateInput(input)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const evaluation = evaluationPayloadToResult(payload);
+        for (const { expected, id, allowedKinds } of targets) {
+          expect(evaluation.computedGeometry.get(id)).toMatchObject({ elementId: id, kind: expected.kind });
+          const rows = drawableEvaluationResultRows(evaluation, id, allowedKinds);
+          expect(rows?.map(row => row.field)).toEqual(expected.fields);
+          for (const [index, value] of expected.values.entries()) {
+            const actual = rows![index]!.value;
+            if (Array.isArray(value)) {
+              expect(actual).toHaveLength(2);
+              for (const axis of [0, 1] as const) expect((actual as readonly number[])[axis]).toBeCloseTo(value[axis], 8);
+            } else if (typeof value === "number") expect(actual).toBeCloseTo(value, 8);
+            else expect(actual).toBe(value);
+          }
+        }
+      }
+      if (!ordered && !extended) {
+        const limitedOptions = { ...options, evaluationLimitIndex: 0 };
+        const limitedInput = buildRustEvaluationInput(doc.document.elements, limitedOptions);
+        expect(limitedInput.inspectionSelector).toBeUndefined();
+        for (const payload of [evaluateElementsReferencePayload(doc.document.elements, limitedOptions), await rust.evaluateInput(limitedInput)]) {
+          const evaluation = evaluationPayloadToResult(payload);
+          for (const { id, allowedKinds } of targets) {
+            expect(drawableEvaluationResultRows(evaluation, id, allowedKinds)).toBeNull();
+          }
+        }
+      }
+    } finally { await rust.dispose(); }
   }, 90_000);
 });
 
@@ -3269,21 +3461,7 @@ it.each([false, true])("#2188 reads selected final reverse and split, not base o
 
 describe("#2188 multi-knot and closed-path independent result oracles", () => {
   const bezierFields = ["length", "start", "end", "startAngleDeg", "endAngleDeg"] as const;
-  const authored = [
-    "nui 1",
-    "curve Stationary = bezier(",
-    "  start: (1,2), end: (5,5), startAngle: 0, startLength: 0, endAngle: 0, endLength: 0,",
-    "  intermediates: [",
-    "    knot(point: (1,2), angle: 0, incoming: 0, outgoing: 0),",
-    "    knot(point: (5,2), angle: 0, incoming: 0, outgoing: 0),",
-    "    knot(point: (5,5), angle: 0, incoming: 0, outgoing: 0),",
-    "  ],",
-    ")",
-    "line Bottom = segment(start: (0,0), end: (4,0))",
-    "line Upright = segment(start: (4,0), end: (4,3))",
-    "line Diagonal = segment(start: (4,3), end: (0,0))",
-    "line Triangle = join(paths: [Bottom, Upright, Diagonal], closed: true)"
-  ].join("\n");
+  const authored = multiKnotTriangleSource;
 
   it.each([
     { title: "existing named-knot corpus after its authored move", source: () =>
