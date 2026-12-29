@@ -7811,7 +7811,7 @@ const compileDslDocumentCore = (
           for(const source of sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValues??[]){
             if(source.ownerModuleDefinitionStatementIndex===null)declarations.set(source.statementId,{valueId:source.statementId,source,path:[],records:sourceLexicalNamespace.recordSemanticAnalysis});
           }
-          const selectedProjection=!isDslOptionalValueType(semanticSource.valueType.elementType)?projectSelectedRecordIterationSource(graph,declarations,valueId,frameNominal.identity,authoredOrderedRecordSources.has(element.id)?"ordered-root":"selected"):null;
+          const selectedProjection=!isDslOptionalValueType(semanticSource.valueType.elementType)?projectSelectedRecordIterationSource(graph,declarations,valueId,frameNominal.identity,authoredOrderedRecordSources.has(element.id)?"ordered-root":!element.parentGroupId?"selected-or-static-alias":"selected"):null;
           if(selectedProjection){
             const nodes=new Map(selectedProjection.map(node=>[node.valueId,node]));
             for(const aliasId of aliasIds)nodes.set(aliasId,{valueId:aliasId,kind:"alias",targetValueId:binderId});

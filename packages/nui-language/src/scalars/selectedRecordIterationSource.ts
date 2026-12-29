@@ -66,17 +66,25 @@ export const projectSelectedRecordIterationSource = (
   declarations: ReadonlyMap<string, RecordIterationAuthoredArray>,
   sourceValueId: string,
   typeIdentity: string,
-  route: "selected" | "ordered-root" = "selected"
+  route: "selected" | "selected-or-static-alias" | "ordered-root" = "selected",
+  authoredAliasTargetId: (targetId: string, authored: RecordIterationAuthoredArray) => string = targetId => targetId
 ): ScalarProgramCollection[] | null => {
   const nodes = new Map(values.map(value => [value.valueId, value]));
   const projected = new Map<string, ScalarProgramCollection>();
   const active = new Set<string>(), completed = new Set<string>();
   let selectedControl = false;
+  let staticAliasProof = route === "selected-or-static-alias";
   const declaration = (id: string): boolean => {
     if (active.has(id)) return false;
     if (completed.has(id)) return true;
     const node = nodes.get(id), authored = declarations.get(id);
     if (!node) return false;
+    // A static whole-array alias is authorized only by exact required
+    // declarations, not by an incidental lowered alias or a selected branch.
+    if (!authored?.source.value || authored.source.declaredValueType.kind !== "array" ||
+        authored.source.valueType.elementType.kind !== "record" ||
+        authored.source.valueType.elementType.identity !== typeIdentity ||
+        (authored.source.value.kind !== "alias" && authored.source.value.kind !== "literal")) staticAliasProof = false;
     active.add(id);
     const result = authored?.source.value
       ? visit(id, authored.source.value, authored, { ordinal: 0 })
@@ -90,9 +98,12 @@ export const projectSelectedRecordIterationSource = (
     const node = nodes.get(id);
     if (!node || node.kind !== semantic.kind) return false;
     switch (semantic.kind) {
-      case "alias": return node.kind === "alias" &&
-        (route !== "ordered-root" || node.targetValueId === semantic.targetValueId) &&
-        declaration(node.targetValueId);
+      case "alias": {
+        if (node.kind !== "alias") return false;
+        if (staticAliasProof && node.targetValueId !== authoredAliasTargetId(semantic.targetValueId, authored)) staticAliasProof = false;
+        return (route !== "ordered-root" || node.targetValueId === semantic.targetValueId) &&
+          declaration(node.targetValueId);
+      }
       case "none": return node.kind === "none";
       case "if":
         selectedControl = true;
@@ -128,6 +139,11 @@ export const projectSelectedRecordIterationSource = (
       default: return false;
     }
   };
-  if (!declaration(sourceValueId) || (!selectedControl && route !== "ordered-root")) return null;
+  const source = declarations.get(sourceValueId)?.source.value;
+  if (!declaration(sourceValueId)) return null;
+  // Static aliases use the same actual literal roster as direct iteration;
+  // do not label them as conditionally selected sources.
+  const staticAlias = route === "selected-or-static-alias" && staticAliasProof && source?.kind === "alias" && projected.size === 1;
+  if (!selectedControl && route !== "ordered-root" && !staticAlias) return null;
   return values.map(node => projected.get(node.valueId) ?? node);
 };
