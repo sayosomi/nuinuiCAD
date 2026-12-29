@@ -1,3 +1,4 @@
+import { moduleRecordAliasCycles } from "./moduleRecordAliasDependencies";
 import {hasAuthoredRecordIterationSource,projectSelectedRecordIterationSource,type RecordIterationAuthoredArray} from "../scalars/selectedRecordIterationSource";
 import { emptyExtractRightDiagnosticSourceFor } from "./dslGeneratedReferenceSource";
 import { hasGeometryBuiltinCall } from "../scalars/builtinGeometryArgumentResolution";
@@ -4715,6 +4716,22 @@ const compileDslDocumentCore = (
       })
     : undefined;
   const sourceSemanticCompilation = moduleRuntimeContext?.analysisFor(moduleRuntimeContext.rootDocumentId) ?? locallyAnalyzedSourceSemanticCompilation;
+  // The workspace owns graph-qualified cycle diagnostics. For a local
+  // compilation use the same completed source-semantic finalizer once.
+  // Reject before the record field/scalar catalog can materialize a cycle;
+  // keep the actual partial Source authority, not a reconstructed document.
+  if(diagnosticGraphRoot && bindingGraphContext?.analysis.diagnostics.some(diagnostic=>diagnostic.code==="dependency-cycle"))
+    return rejectPreflight();
+  if(!graphNamespace && sourceSemanticCompilation){
+    const cycles=moduleRecordAliasCycles([{analysis:sourceSemanticCompilation,statements:parsed.statements,spans}]);
+    if(cycles.length){
+      const diagnostics=cycles.map(row=>({...row.diagnostic,relatedInformation:row.participants
+        .filter(participant=>participant.diagnostic!==row.diagnostic && participant.owner===row.owner)
+        .flatMap(participant=>participant.diagnostic.physicalSpan?[{message:participant.diagnostic.message,physicalSpan:participant.diagnostic.physicalSpan,presentation:participant.diagnostic.presentation}]:[])}));
+      return {...rejectPreflight(diagnostics),moduleSemanticAnalysis:sourceSemanticCompilation};
+    }
+  }
+
   const hasStageAwareGeometryReferences = Boolean(
     sourceSemanticCompilation?.rootGeometryReferencesByStatementId &&
     [...sourceSemanticCompilation.rootGeometryReferencesByStatementId.values()].some((sites) =>

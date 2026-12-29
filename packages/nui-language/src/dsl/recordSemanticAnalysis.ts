@@ -1164,6 +1164,35 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
     valuesByStatementIndex.set(statementIndex, value);
   }
 
+  // Mandatory whole aliases already own the exact lexical target identity.
+  // Finalize their declared types only after all source declarations exist.
+  // Control-flow leaves retain their existing selected-expression semantics.
+  for (const value of valuesByStatementId.values()) {
+    const reference = value.reference;
+    const target = reference?.targetValueStatementId
+      ? valuesByStatementId.get(reference.targetValueStatementId) : undefined;
+    if (!reference || !target) continue;
+    const statement = statements[value.statementIndex];
+    if (!statement) continue;
+    if (!reference.targetTypeIdentity && target.typeIdentity && value.typeIdentity &&
+        target.typeIdentity !== value.typeIdentity) {
+      diagnostics.push(diagnostic(statement, reference.span, "record-nominal-type-mismatch",
+        `参照「${reference.name}」の nominal record 型は宣言された型「${value.typeReference.sourceName}」と一致しません。`,
+        { name: reference.name, expected: value.typeReference.sourceName }));
+    }
+    if (target.typeIdentity && target.typeIdentity === value.typeIdentity &&
+        isDslOptionalValueType(target.declaredValueType) && !isDslOptionalValueType(value.declaredValueType)) {
+      diagnostics.push(diagnostic(statement, reference.span, "record-reference-not-record",
+        `optional record 参照「${reference.name}」を必須 record へ暗黙変換できません。`, { name: reference.name }));
+    }
+    const finalized = { ...value, reference: {
+      ...reference, targetTypeIdentity: target.typeIdentity,
+      ...(target.declaredValueType ? { valueType: target.declaredValueType } : {})
+    } };
+    valuesByStatementId.set(value.statementId, finalized);
+    valuesByStatementIndex.set(value.statementIndex, finalized);
+  }
+
   const registerInlineRecordMembers = (
     statementIndex: number, statement: Extract<DslStatement, { kind: "typedDeclaration" }>,
     typeReference: RecordTypeReferenceSemantic, recordType: DslValueType,

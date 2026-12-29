@@ -3118,7 +3118,7 @@ export const compileModuleScalarRuntime = ({
       const arms = expression.arms.map((arm) => {
         const value = arm.expression ? recordFieldValueExpressionAt(arm.expression, fieldPath, geometryType) : null;
         return value?.kind === "geometry" && value.expression
-          ? { label: arm.label, labelSpan: arm.labelSpan, expression: value.expression }
+          ? { label: arm.label, labelSpan: arm.labelSpan, binder: arm.binder, binderSpan: arm.binderSpan, expression: value.expression }
           : null;
       });
       return arms.every((arm) => arm !== null)
@@ -3128,7 +3128,7 @@ export const compileModuleScalarRuntime = ({
               kind: "match",
               span: expression.span,
               scrutinee: expression.scrutinee,
-              arms: arms as { label: string; labelSpan: import("../dsl/dslTypes").DslSpan; expression: import("../dsl/moduleSemanticTypes").ModuleGeometryValueExpressionSemantic }[]
+              arms: arms as NonNullable<typeof arms[number]>[]
             }
           }
         : null;
