@@ -4449,7 +4449,7 @@ export type DslLocalRangeInspectionSite = {
   sourceRevision: number;
   token: { from: number; to: number };
   expression: string;
-  /** One authored generated distance operand, for const-name terminal composition only. */
+  /** One authored generated operand, for const-name terminal composition only. */
   generatedInput?: { proof: GeneratedOccurrenceInputProof; producerId: string };
   /** Initial #1947 proof: one required scalar carry in one root range. */
   carryPhase?: { kind: "seed" | "local" | "next"; carryBindingId: string; nextBindingId: string; nextSourceOrder: number };
@@ -5187,8 +5187,73 @@ export const queryDslLocalRangeInspectionSite = (
     arg.kind !== "scalar" && arg.target?.kind === "forGroupOccurrence" ? [arg.target] : []) ?? [];
   const fixedGeneratedCall = generatedArguments.length > 0 && generatedArguments.every(({ index }) =>
     index?.kind === "numberLiteral" && Number.isSafeInteger(index.value) && index.value >= 0);
-  const generatedInput = onName && directCall && generatedArguments.length===1 && !fixedGeneratedCall &&
-    !conditionOwner ? directGeneratedDistanceInput(compiled,site,directCall,ownerStatementId,iterationBindingId,statementId,scopeId,headerIndex) : undefined;
+  // A namespace is a lexical owner, not another execution frame. Admit only
+  // the direct authored namespace → root for declaration-name lane; the
+  // shared boundedDirect/property child gates remain unchanged.
+  const namespaceLengthInput = (): DslLocalRangeInspectionSite["generatedInput"] => {
+    if (!onName || headerIndex === undefined || ancestor || collection || conditionOwner || header.enclosing || !headerStaticRoot ||
+        !lexical || lexical.kind !== "namespace" || lexical.conditional || !statement.enclosing ||
+        statement.enclosing.branch !== "then" || !bindingVersions.requiresExecutionOrdering ||
+        version.control.kind !== "forGroup" || version.control.scopeId !== lexical.scopeId ||
+        version.declaredType.kind !== "number" || root.type?.kind !== "number" || root.kind !== "geometryProperty" ||
+        root.property !== "length" || root.elementId !== null || root.forGroupOccurrencePointKey !== undefined ||
+        root.geometryValueOccurrence !== undefined || root.geometryCarryBindingId !== undefined || root.geometryValueBinderId !== undefined ||
+        root.collectionValueId !== undefined || root.geometryCollectionPropertyArgument !== undefined || root.forGroupInputBindingId !== undefined ||
+        root.stagePath !== undefined || !root.forGroupOccurrenceTemplateElementId ||
+        root.forGroupOccurrenceIndex?.kind !== "reference" ||
+        root.forGroupOccurrenceIndex.bindingId !== iterationBindingId || root.forGroupOccurrenceIndex.type?.kind !== "number" ||
+        !sameSpan(root.span,initializer) || initializer.end - initializer.start > maxInspectionBytes) return undefined;
+    const namespaceIndex=statement.enclosing.statementIndex;
+    const ns=statements[namespaceIndex];
+    const nsScope=catalog.scopeIndex.scopes.get(lexical.scopeId);
+    if (ns?.kind!=="namespace" || ns.enclosing?.statementIndex!==headerIndex || ns.enclosing.branch!=="then" ||
+        statementMap.statementIdByStatementIndex?.get(namespaceIndex)!==lexical.ownerId ||
+        statementMap.statementIndexByStatementId?.get(lexical.ownerId)!==namespaceIndex ||
+        nsScope?.kind!=="namespace" || nsScope.parentId!==scopeId || nsScope.openingStatementIndex!==namespaceIndex) return undefined;
+    const templateId=root.forGroupOccurrenceTemplateElementId;
+    const ti=statementMap.byElementId.get(templateId)?.statementIndex;
+    const template=ti===undefined?undefined:statements[ti];
+    const producerIndex=template?.enclosing?.statementIndex;
+    const producer=producerIndex===undefined?undefined:statements[producerIndex];
+    const producerId=producerIndex===undefined?undefined:statementMap.elementIdByStatementIndex.get(producerIndex);
+    const noCarries=(id:string)=>{const plan=bindingVersions.immutableForGroups?.get(id);
+      return !plan?.carries.length&&!plan?.geometryCarries?.length&&!plan?.collectionCarries?.length&&!plan?.geometryCollectionCarries?.length;};
+    if (ti===undefined || producerIndex===undefined || !producerId || producerId===ownerElementId || producerIndex>=headerIndex ||
+        template?.kind!=="element" || template.category!=="line" || template.enclosing?.branch!=="then" ||
+        statementMap.statementIdByStatementIndex?.get(ti)!==templateId ||
+        statementMap.elementIdByStatementIndex.get(ti)!==templateId ||
+        compiled.sourceElementsByStatementIndex.get(ti)?.id!==templateId ||
+        compiled.sourceElementsByStatementIndex.get(ti)?.type!=="line" ||
+        compiled.sourceElementsByStatementIndex.get(ti)?.parentGroupId!==producerId ||
+        statementMap.statementIdByStatementIndex?.get(producerIndex)!==producerId ||
+        compiled.sourceElementsByStatementIndex.get(producerIndex)?.id!==producerId ||
+        compiled.sourceElementsByStatementIndex.get(producerIndex)?.type!=="forGroup" ||
+        compiled.sourceElementsByStatementIndex.get(producerIndex)?.parentGroupId!=null ||
+        producer?.kind!=="element" || producer.type!=="forGroup" || producer.enclosing || producer.forSource!==undefined ||
+        producer.forCarries?.length || header.forSource!==undefined || header.forCarries?.length ||
+        !noCarries(producerId)||!noCarries(ownerElementId)) return undefined;
+    const semantic=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.rootScalarExpressionsByStatementId.get(statementId)?.expression;
+    if (!semantic || semantic.geometryProperties.length > maxInspectionNodes) return undefined;
+    const candidates=semantic.geometryProperties.filter(ref=>sameSpan(ref.span,root.span)&&sameSpan(ref.propertySpan,root.propertySpan)&&ref.property==="length");
+    if(candidates?.length!==1 || candidates[0]?.target?.kind!=="forGroupOccurrenceProperty" ||
+       candidates[0].target.statementId!==templateId || candidates[0].target.category!=="line")return undefined;
+    const physical=physicalSpanForLogicalRange(site.map,site.logical,candidates[0].span);
+    if(physical?.segments.length!==1)return undefined;
+    const source={normalizedSource:site.map.source,sourceRevision:site.map.sourceRevision};
+    const selection=queryDslCanvasRevealSourceTarget({source,compiled,position:physical.segments[0]!.from});
+    if(selection.status!=="resolved")return undefined;
+    const proof=proveGeneratedOccurrenceInputSite(source,compiled,selection.target);
+    const a=proof?.addresses[0];
+    return proof?.addresses.length===1&&proof.site.statementId===statementId&&proof.role==="geometry-property"&&
+      a?.consumerTemplateId===statementId&&a.parameterKey==='["property"]'&&a.targetMemberIndex===0&&
+      a.targetTemplateId===templateId&&a.expectedTarget.geometryType==="line"&&
+      a.expectedTarget.index?.kind==="reference"&&a.expectedTarget.index.bindingId===iterationBindingId&&
+      a.scalarVersion?.localControl?.scopeId===lexical.scopeId&&a.scalarVersion?.bindingId===bindingId&&
+      a.scalarVersion?.sourceOrder===version.sourceOrder
+      ? {proof,producerId}:undefined;
+  };
+  const generatedInput = (onName && directCall && generatedArguments.length===1 && !fixedGeneratedCall &&
+    !conditionOwner ? directGeneratedDistanceInput(compiled,site,directCall,ownerStatementId,iterationBindingId,statementId,scopeId,headerIndex) : undefined) ?? namespaceLengthInput();
   const finalizedCarryCall = generatedArguments.length === 0 && directCall?.args.some(
     arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCarry");
   const geometryProof = boundedDirect && (root.kind === "geometryProperty" || fixedGeneratedCall || finalizedCarryCall)

@@ -312,11 +312,20 @@ export const prepareLocalRangeGeneratedInputInspection = (
   const addressed=prepareGeneratedOccurrenceInputInspection(source.proof,ordinary);
   if (addressed?.inspectionSelector?.mode!=="generatedOccurrenceInputs" ||
       !loop.requiresExecutionOrdering || loop.moduleInstanceId || loop.ancestor || loop.collection || loop.carryPhase ||
-      selected.kind!=="const-name" || selected.lexical || selected.valueType!=="number" || selected.targetPath.length ||
+      selected.kind!=="const-name" || selected.valueType!=="number" || selected.targetPath.length ||
       addressed.inspectionSelector.selector.addresses.length!==1) return null;
   const address=addressed.inspectionSelector.selector.addresses[0]!;
   const owner=address.scalarVersion?.loopOwners;
-  if(address.parameterKey!=='["geometryArg","0"]' || address.targetMemberIndex!==0 ||
+  const lexical=selected.lexical;
+  const proofAddress=source.proof.addresses[0];
+  const property=lexical?.kind==="namespace" && !lexical.conditional && lexical.scopeId===`namespace:${lexical.ownerId}` &&
+      source.proof.role==="geometry-property" &&
+      address.parameterKey==='["property"]' && address.scalarVersion?.localControl?.scopeId===lexical.scopeId &&
+      proofAddress?.expectedTarget.geometryType==="line" && proofAddress.expectedScalarInitializer?.kind==="geometryProperty" &&
+      proofAddress.expectedScalarInitializer.property==="length" && proofAddress.expectedTarget.index?.kind==="reference" &&
+      proofAddress.expectedTarget.index.bindingId===loop.iterationBindingId && proofAddress.expectedTarget.index.type?.kind==="number";
+  const distance=!lexical&&address.parameterKey==='["geometryArg","0"]';
+  if((!property&&!distance) || address.targetMemberIndex!==0 ||
      address.consumerTemplateId!==selected.statementId || address.scalarVersion?.bindingId!==selected.bindingId ||
      address.scalarVersion.sourceOrder!==selected.sourceOrder || owner?.length!==1 ||
      owner[0]?.templateForGroupId!==loop.ownerElementId || owner[0].ownerStatementId!==loop.ownerStatementId ||
@@ -328,7 +337,7 @@ export const prepareLocalRangeGeneratedInputInspection = (
 };
 
 /** Consumes only the two parsed outputs of the same correlated native
- * invocation. No reconstruction of distance or an iteration expression. */
+ * invocation. No reconstruction of distance, length or an iteration expression. */
 export const admitsLocalRangeGeneratedInputResult = (
   evaluation: EvaluationResult, selector: LocalRangeGeneratedInputSelector, producerId: string
 ): boolean => {
@@ -342,6 +351,13 @@ export const admitsLocalRangeGeneratedInputResult = (
       selected.rows.length!==terminal.rows.length || selected.executionContexts?.length!==terminal.rows.length ||
       evaluation.errors.length || generated.length+terminal.nodeCount+selected.rows.length*4>20_000 ||
       new TextEncoder().encode(JSON.stringify([terminal,selected])).length>1_048_576) return false;
+  const local=selector.localRange.selected;
+  if(local.kind!=="const-name" || local.valueType!=="number") return false;
+  const lexical=local.lexical;
+  const expectedKind=address.parameterKey==='["property"]'&&lexical?.kind==="namespace"&&!lexical.conditional&&
+      lexical.scopeId===`namespace:${lexical.ownerId}`&&address.scalarVersion?.localControl?.scopeId===lexical.scopeId
+    ?"line":address.parameterKey==='["geometryArg","0"]'&&!lexical?"point":undefined;
+  if(!expectedKind)return false;
   const actualRows=new Map(selected.rows.map(row=>[row.runtimeConsumerId,row]));
   if(actualRows.size!==selected.rows.length) return false;
   const producers=new Map<string,typeof generated[number]>();
@@ -360,7 +376,7 @@ export const admitsLocalRangeGeneratedInputResult = (
     const id=forGroupGeneratedElementId({forGroupId:producerId,templateElementId:address.targetTemplateId,iterationIndex:row.binder});
     const producer=producers.get(id);
     if(actual.generatedElementId!==id || !producer || producer.forGroupId!==producerId || producer.iterationIndex!==row.binder ||
-       !equalFinite(producer.occurrencePath,actual.targetOccurrencePath) || evaluation.computedGeometry.get(id)?.kind!=="point") return false;
+       !equalFinite(producer.occurrencePath,actual.targetOccurrencePath) || (expectedKind==="line"&&producer.elementType!=="line") || evaluation.computedGeometry.get(id)?.kind!==expectedKind) return false;
     actualRows.delete(consumer);
   }
   return actualRows.size===0;
