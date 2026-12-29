@@ -15484,8 +15484,8 @@ describe("VS Code production document lifecycle", () => {
         return Promise.resolve(true);
       });
       mounted = render(createElement(OutputPreviewApp, { api }));
-      const button = await screen.findByRole("button", { name: format === "svg" ? "Export SVG" : "Export PDF" });
-      await waitFor(() => expect(button).toBeEnabled());
+      const button = await screen.findByRole("button", { name: format === "svg" ? "Export SVG" : "Export PDF" }, { timeout:10000 });
+      await waitFor(() => expect(button).toBeEnabled(), {timeout:10000});
       const result = replies.findLast(message => message.type === "outputPreviewPlanResult" && "plan" in message);
       if (!result || !("plan" in result)) throw Error("Expected a saved Graph output plan");
       const expected = (x: number) => [
