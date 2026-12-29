@@ -10581,9 +10581,26 @@ describe("VS Code production document lifecycle", () => {
       const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue2763-painted-pick");
       mounted = render(createElement(VSCodeApp, { api }));
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
-      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
-        type: "canvasFrameDrawn", documentVersion: doc.version
-      })));
+      // Native startup is asynchronous: a document-ready message alone does not
+      // prove that the imported graph has been evaluated and painted. Observe the
+      // actual response and exact current frame within the native readiness budget.
+      const initialNativeFrame = await vi.waitFor(() => {
+        if (errors.length > 0) return { errors };
+        const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+          message.canvasGraphIdentity?.documentVersion === doc.version &&
+          message.canvasGraphIdentity.hostDocumentUri === doc.uri.toString());
+        if (request?.type !== "rustEvaluationRequest" || !request.canvasGraphIdentity) throw Error("No current native graph request");
+        const reply = replies.findLast(message => (message.type === "rustEvaluationResponse" || message.type === "rustEvaluationError") &&
+          message.id === request.id);
+        if (!reply) throw Error("Awaiting current native graph response");
+        if (reply.type === "rustEvaluationError") return { reply };
+        const { documentVersion, ...graphIdentity } = request.canvasGraphIdentity;
+        expect(requests).toContainEqual(expect.objectContaining({
+          type: "canvasFrameDrawn", documentVersion, graphIdentity
+        }));
+        return { reply };
+      }, { timeout: 10_000 });
+      expect(initialNativeFrame).toMatchObject({ reply: { type: "rustEvaluationResponse" } });
       expect(fill).toHaveBeenCalledWith("nonzero");
       await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
@@ -10616,7 +10633,8 @@ describe("VS Code production document lifecycle", () => {
           fireEvent.keyDown(window, { key: "Enter" });
           fireEvent.keyDown(window, { key: "Enter" });
         });
-        await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "Outline" }]));
+        await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "Outline" }]), { timeout: 10_000 });
+        expect(errors).toEqual([]);
         return;
       }
       if (outcome === "Fill off after click") {
@@ -10642,7 +10660,7 @@ describe("VS Code production document lifecycle", () => {
         return;
       }
       await act(async () => { fireEvent.keyDown(window, { key: "Enter" }); });
-      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "D.Out" }]));
+      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "D.Out" }]), { timeout: 10_000 });
       expect(doc.getText()).toBe(source.slice(0, from) + "D.Out" + source.slice(to));
       const accepted = requests.filter(message => message.type === "referencePickResult" && message.status === "confirmed");
       expect(accepted).toEqual([expect.objectContaining({ references: [nativeReference] })]);
