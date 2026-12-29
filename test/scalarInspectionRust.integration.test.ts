@@ -12642,7 +12642,7 @@ it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:
       publicationKind:type==="line"?"line":"polyline",...(type==="path"?{segmentCount:2}:{})});
     expect(query(char-1)).toBeNull();expect(query(lines[row]!.indexOf("=")+1)).toBeNull();
     const target=query(char)!;
-    if(!("publicationKind" in target))throw Error("missing exact nonpoint query");
+    if(target.publicationKind===undefined)throw Error("missing exact nonpoint query");
     return {occurrence,key,type,length,start,end,startAngle,endAngle,target};
   });
   expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
@@ -12685,7 +12685,10 @@ it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:
           if(value.kind==="polyline"){
             reject({...entry!,value:{...value,closed:true}});
             reject({...entry!,value:{...value,segments:[]}});
+            reject({...entry!,value:{...value,segments:Array(value.segments.length)}});
+            reject({...entry!,value:{...value,segments:value.segments.map((segment,i)=>i===0?null:segment) as unknown as typeof value.segments}});
             reject({...entry!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,length:NaN}:segment)}});
+            reject({...entry!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,end:{x:999,y:999}}:segment)}});
           }
           map.delete(row.key);expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:map},row.target)).toBeNull();
           expect(immutableLinearEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"failed"}]},row.target)).toBeNull();
@@ -12707,7 +12710,7 @@ it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration
     const caret={line:st.line-1,character:lines[st.line-1]!.indexOf(name)};
     const query=()=>queryDslGraphImmutableGeometryEvaluationResult(doc,caret);
     const selected=query();expect(selected).toMatchObject({occurrence:{sourceStatementId:sid,instancePath:[]}});
-    if(!selected||!("publicationKind" in selected))throw Error("missing direct nonpoint query");
+    if(!selected||selected.publicationKind===undefined)throw Error("missing direct nonpoint query");
     const owner=analysis.geometryValuesByStatementId.get(sid)!;
     const construction=owner.construction!;
     if(construction.kind!=="segment"&&construction.kind!=="polyline")throw Error("missing direct literal constructor");

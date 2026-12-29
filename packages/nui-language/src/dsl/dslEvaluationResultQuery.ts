@@ -2515,10 +2515,11 @@ export const queryDslPointEvaluationResult = (
   return { elementId, statementIndex, sourceRevision, token, offset };
 };
 
-export type DslImmutablePointEvaluationResultTarget = Omit<DslPointEvaluationResultTarget, "elementId"> & {
+type DslImmutableEvaluationResultBase = Omit<DslPointEvaluationResultTarget, "elementId"> & {
   occurrence: GeometryValueOccurrence;
 };
-export type DslImmutableLinearEvaluationResultTarget = DslImmutablePointEvaluationResultTarget &
+export type DslImmutablePointEvaluationResultTarget = DslImmutableEvaluationResultBase & {publicationKind?:never};
+export type DslImmutableLinearEvaluationResultTarget = DslImmutableEvaluationResultBase &
   ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number});
 
 const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
@@ -2636,7 +2637,9 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
   if(!physical||!projected||physical.sourceRevision!==authority.root.sourceRevision||
       projected.sourceRevision!==authority.root.sourceRevision||physical.segments.length!==projected.segments.length||
       !spend(physical.segments.length)||physical.segments.some((part,i)=>part.from!==projected.segments[i]!.from||part.to!==projected.segments[i]!.to)||
-      projected.segments.map(part=>map.source.slice(part.from,part.to)).join("")!==statement.initializer)return null;
+      // Canonical logical continuations insert a single synthetic space;
+      // physical projections omit that separator rather than storing it.
+      projected.segments.map(part=>map.source.slice(part.from,part.to)).join(" ")!==statement.initializer)return null;
   const direct=parsePureGeometryConstructionInvocation(statement.initializer,kind,initializer.start);
   const call=direct?.parsed.invocation;
   if(!direct||!call||direct.parsed.diagnostics.length||call.callSpan.end!==initializer.end-1||
@@ -2870,10 +2873,14 @@ const queryDslImmutablePointEvaluationResultInContext = (
 };
 
 /** Local compatibility remains standalone-only; graph admission is explicit. */
-export const queryDslLocalImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number}):DslImmutablePointEvaluationResultTarget|null=>
-  queryDslImmutablePointEvaluationResultInContext(compiled,caret,false);
-export const queryDslGraphImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number}):DslImmutablePointEvaluationResultTarget|null=>
-  queryDslImmutablePointEvaluationResultInContext(compiled,caret,true);
+export const queryDslLocalImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number}):DslImmutablePointEvaluationResultTarget|null=>{
+  const target=queryDslImmutablePointEvaluationResultInContext(compiled,caret,false);
+  return target?.publicationKind===undefined?target:null;
+};
+export const queryDslGraphImmutablePointEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number}):DslImmutablePointEvaluationResultTarget|null=>{
+  const target=queryDslImmutablePointEvaluationResultInContext(compiled,caret,true);
+  return target?.publicationKind===undefined?target:null;
+};
 /** Graph-only declaration-name route includes the separately proven direct
  * nonpoint constructions without changing point-only compatibility APIs. */
 export const queryDslGraphImmutableGeometryEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>

@@ -766,7 +766,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const rows = target.kind === "namedDrawable"
         ? drawableEvaluationResultRows(evaluated.evaluation, target.value.elementId, target.value.allowedKinds)
         : target.kind === "immutableValue"
-          ? "publicationKind" in target.value
+          ? target.value.publicationKind!==undefined
             ? immutableLinearEvaluationResultRows(evaluated.evaluation,target.value)
             : immutablePointEvaluationResultRows(evaluated.evaluation, target.value.occurrence)
           : target.kind === "directConstruction"
