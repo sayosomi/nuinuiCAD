@@ -10803,6 +10803,9 @@ describe("#2214 S0 graph source-use proof only", () => {
     const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!;
     expect(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis).toBe(semantic);
     expect(Boolean(doc.moduleMaterialization)).toBe(ordered);
+    expect(map.sourceRevision).toBe(root.sourceRevision);
+    expect(doc.spans.sourceMap.sourceRevision).toBe(root.sourceRevision);
+    expect(doc.spans.sourceMap.source).toBe(source);
     const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
     expect(canUseRustEvaluationForElements(doc.document.elements,options)).toBe(true);
     const input=buildRustEvaluationInput(doc.document.elements,options);
@@ -10817,6 +10820,15 @@ describe("#2214 S0 graph source-use proof only", () => {
       expect(map.statementIndexByStatementId!.get(sid)).toBe(statementIndex);
       const id=map.elementIdByStatementIndex.get(statementIndex)!;
       expect(id).toBeTruthy();
+      expect(map.byElementId.get(id)).toBe(map.statements[statementIndex]);
+      expect(map.statementRangeById.get(sid)).toBe(map.statements[statementIndex]);
+      if(ordered){
+        const mat=doc.moduleMaterialization!;
+        expect(mat.rootDocumentId).toBe(root.documentId);
+        expect(mat.elementIdBySourceStatementIndex.get(statementIndex)).toBe(id);
+        expect(mat.originByRuntimeElementId.has(id)).toBe(false);
+        expect(mat.runtimeIdentityByElementId.has(id)).toBe(false);
+      }
       return {row,statementIndex,sid,id};
     };
     const P=index("point P="),Twin=index("point Twin="),shadow=index("  point P=");
@@ -10830,14 +10842,29 @@ describe("#2214 S0 graph source-use proof only", () => {
       const sites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey===endpoint+"Point");
       expect(sites).toHaveLength(1);
       const ref=sites![0]!.reference;
-      expect(ref).toMatchObject({source:token,resolution:"resolved",target:{kind:"sourceGeometry",statementId:owner.sid,statementIndex:owner.statementIndex,stagePath:["final"]}});
+      expect(ref).toMatchObject({source:token,role:"pointReference",resolution:"resolved",target:{kind:"sourceGeometry",statementId:owner.sid,statementIndex:owner.statementIndex,stagePath:["final"]}});
       const char=lines[consumer.row]!.indexOf(endpoint+":")+endpoint.length+1;
       const from=lines.slice(0,consumer.row).join("\n").length+1+char;
       const logical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===consumer.row+1)!;
       expect(logical.range.sourceRevision).toBe(root.sourceRevision);
-      expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,ref.span)?.segments).toEqual([{from,to:from+token.length}]);
-      expect(doc.document.elements.find(element=>element.id===consumer.id)).toMatchObject({type:"line",[endpoint+"Point"]:{mode:"reference",pointId:owner.id}});
-      for(const cursor of [char,char+token.length]){
+      for(const span of [ref.span,ref.nameSpan!])expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,span)?.segments).toEqual([{from,to:from+token.length}]);
+      const anchor={type:"line",[endpoint+"Point"]:{mode:"reference",pointId:owner.id}};
+      expect(doc.sourceElementsByStatementIndex.get(consumer.statementIndex)).toMatchObject(anchor);
+      expect(doc.document.elements.find(element=>element.id===consumer.id)).toMatchObject(anchor);
+      const key=endpoint+"Point";
+      const lowered=doc.geometryInputTargetsByElementId?.get(consumer.id)?.get(key);
+      const runtime=doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId?.get(consumer.id)?.get(key);
+      const wire=input.geometryInputTargets?.find(row=>row.elementId===consumer.id)?.parameters.find(row=>row.parameterKey===key)?.target;
+      expect(runtime).toBeUndefined();
+      if(ordered){
+        const expected={kind:"drawable",elementId:owner.id,geometryType:"point",stagePath:["final"],sourceText:token};
+        expect(lowered).toMatchObject(expected);
+        expect(wire).toMatchObject({kind:"drawable",elementId:owner.id,geometryType:"point",stagePath:["final"]});
+        expect(wire).not.toHaveProperty("sourceText");
+      }else{
+        expect(lowered).toBeUndefined();expect(wire).toBeUndefined();
+      }
+      for(const cursor of [...new Set([char-1,char,char+Math.floor(token.length/2),char+token.length,char+token.length+1])]){
         const caret={line:consumer.row,character:cursor};
         expect(queryDslGraphDrawableEvaluationResult(doc,caret)).toBeNull();
         expect(queryDslMaterializedGeometryOperandEvaluationResult(doc,caret)).toBeNull();
@@ -10854,6 +10881,7 @@ describe("#2214 S0 graph source-use proof only", () => {
         for(const [consumer,owner,,endpoint,x,y] of cases){
           expect(result.computedGeometry.get(owner.id)).toMatchObject({kind:"point",elementId:owner.id,x,y});
           expect(result.computedGeometry.get(consumer.id)).toMatchObject({kind:"line",elementId:consumer.id,[endpoint]:{elementId:owner.id,x,y}});
+          expect(result.preMutationGeometry?.get(consumer.id)).toMatchObject({kind:"line",elementId:consumer.id,[endpoint]:{elementId:owner.id,x,y}});
         }
       }
     }finally{await rust.dispose();}
