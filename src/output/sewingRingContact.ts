@@ -83,6 +83,50 @@ function meets(e: Edge, f: Edge, sampled = true): boolean {
   return split(s).some((part) => meets(part, other, false));
 }
 
+// A strictly positive combination of vectors on each side cannot be
+// parallel to one on the other if all cross products have the same weak
+// sign, with at least one strict. Zero handles are allowed in either set.
+const difference = (a: XY, b: XY): XY => [a[0] - b[0], a[1] - b[1]];
+function ordered(a: XY[], b: XY[]) {
+  let direction = 0;
+  for (const p of a)
+    for (const q of b) {
+      const sign = Math.sign(p[0] * q[1] - p[1] * q[0]);
+      if (direction && sign && direction !== sign) return false;
+      direction ||= sign;
+    }
+  return direction !== 0;
+}
+
+function separatedControls(left: Edge, right: Edge) {
+  const tip = left.b;
+  function rays({ control, arc }: Span, end: XY, reverse: boolean): XY[] {
+    if (arc) {
+      // The initial arc interval is shorter than a half turn. Each
+      // displacement combines the outgoing tangent and inward radius.
+      const [x, y] = difference(arc.center, tip);
+      const sign = Math.sign(arc.sweepDeg) * (reverse ? -1 : 1);
+      return [
+        [sign * y, -sign * x],
+        [x, y],
+      ];
+    }
+    if (!control) return [difference(end, tip)];
+    const [p, q] = control;
+    return (reverse ? [q, p, end] : [p, q, end]).map((v) => difference(v, tip));
+  }
+  const a = rays(left.span, left.span.start, true);
+  const b = rays(right.span, right.span.end, false);
+  if (ordered(a, b)) return true;
+  if (a.length !== 3 || b.length !== 3) return false;
+  // At any interior t the difference A(t)-B(t) combines corresponding
+  // control differences. At a crossing it would have to equal an increment
+  // along one cubic, hence be parallel to a combination of its polygon edges.
+  const delta = a.map((p, i) => difference(p, b[i]));
+  const increments = (v: XY[]) => [v[0], difference(v[1], v[0]), difference(v[2], v[1])];
+  return ordered(delta, increments(a)) || ordered(delta, increments(b));
+}
+
 // At a common tangent, even valid legs become arbitrarily close to one
 // another. Express each as a graph y(x) along a monotone coordinate from
 // the join. If the first derivative ranges overlap, compare curvature and
@@ -188,7 +232,7 @@ function meetsBeyondJoin(left: Edge, right: Edge, sampled = true): boolean {
   const separation = Math.hypot((a[0] - b[0]) / u - (c[0] - b[0]) / v, (a[1] - b[1]) / u - (c[1] - b[1]) / v);
   const l = left.margin / u,
     r = right.margin / v;
-  if (separation > 8 * (l + r) || separateTangents(left, right)) return false;
+  if (separation > 8 * (l + r) || separatedControls(left, right) || separateTangents(left, right)) return false;
   if (Math.max(left.margin, right.margin) < 1e-12) return false;
   if (l > r) {
     const [far, near] = split(left);

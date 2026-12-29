@@ -1022,3 +1022,34 @@ it("accepts an arc and a cubic departing to opposite sides of the tip tangent", 
   // (27² / 127.5 ≈ 5.71765). It crosses back before t=1/2048.
   await expect(plan(source.replace("startLength:5,", "startLength:7.906,"))).rejects.toThrow(/Fold.*自己交差/);
 });
+
+const shortHandles = (source: string, length: number) => source
+  .replace(/(curve A = .*startLength:)9,/, `$1${length},`)
+  .replace(/(curve D = .*endLength:)9\)/, `$1${length})`);
+
+it("keeps nondegenerate cubics with zero endpoint velocities", async () => {
+  const source = bezierWaist.replace(/Length:\d+/g, "Length:0");
+  // P(t)=start+(end-start)(3t²-2t³) is a monotone traversal of the segment.
+  const zero = await plan(source);
+  for (const [name, sign] of [["Fold.L", -1], ["Fold.R", 1]] as const) {
+    const points = [[29, 32], [23, 5], [29, -32], [35, 5], [29, 32]].map(([x, y]) => [sign * x, y]);
+    expect(zero.darts[name]).toMatchObject({
+      diamond: {
+        start: points[0],
+        segments: points.slice(1).map((to, i) => ({ kind: "cubic", c1: points[i], c2: to, to }))
+      }
+    });
+  }
+});
+
+it("separates short and stationary handles, including a cubic departure", async () => {
+  for (const length of [0, 0.000001, 0.001, 0.1]) {
+    const unequal = pointed(5, 7).replace("diamond:", "toleranceMm:2,diamond:");
+    for (const source of [bezierWaist, pointed(6, 6), unequal]) {
+      const result = await plan(shortHandles(source, length));
+      expect(Object.keys(result.darts)).toHaveLength(2);
+    }
+    // Shortening the first handles does not remove the second root in x.
+    await expect(plan(shortHandles(pointed(6.0005, 6.0005), length))).rejects.toThrow(/Fold.*自己交差/);
+  }
+});
