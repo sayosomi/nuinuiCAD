@@ -375,7 +375,7 @@ export const recordFieldContentsCollectionIdentityFor = (valueId: string): { rec
   } catch { return null; }
 };
 
-const recordFieldPathKey = (path: readonly RecordFieldIdentity[]) => JSON.stringify(
+export const recordFieldPathKey = (path: readonly RecordFieldIdentity[]) => JSON.stringify(
   path.map((field) => [field.recordStatementId, field.fieldIndex])
 );
 
