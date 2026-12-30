@@ -391,6 +391,47 @@ export function view(){return {p:P({}),probe:({}).probe}}`},
     assert.deepEqual(result(direct.second).counts,{evaluated:0,reused:5})
     assert.deepEqual(direct.traffic,{requests:2,responses:2})
     assert.equal(values.length,7)
+
+    // SDK call forms are ordinary author TS, including real mixed options,
+    // and must neither change part identity/reuse nor add per-operation IPC.
+    const forms: PatternSnapshot = { projectId:s.projectId, revision:'argument-forms', dependencies:[], files:[
+      {path:'entry.ts', text:`import { point } from '@nuinuicad/sdk'
+import { Hand } from './hand.ts'
+import { HandPositional, DartNamed, DartMixed } from './argumentForms.ts'
+export function view({width}:{width:number}){
+  const origin=point(24,8)
+  const hand=Hand({notch:origin,width})
+  const positional=HandPositional({notch:origin,width})
+  const dart=DartNamed({origin,width})
+  const mixed=DartMixed({origin,width})
+  return {hand,positional,dart,mixed,measurement:hand.curve.length/2+hand.curve.start.x}
+}`},
+      {path:'hand.ts',text:hand},
+      {path:'argumentForms.ts',text:readFileSync(join(root,'packages/sdk/examples/argumentForms.ts'),'utf8')},
+    ] }
+    const formsPrepared=await prepared(forms)
+    assert.equal(formsPrepared.reusable,true)
+    const formsFresh=await preparePattern(forms,entry,auth(forms),{forceFresh:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(forms))
+    const firstForms=result(await run(formsPrepared,{width:12}))
+    const compareForms=(value:unknown)=>{
+      const authored=value as {hand:unknown;positional:unknown;dart:unknown;mixed:unknown;measurement:number}
+      assert.deepEqual(authored.hand,authored.positional)
+      assert.deepEqual(authored.dart,authored.mixed)
+      assert.ok(Number.isFinite(authored.measurement))
+    }
+    compareForms(firstForms.value)
+    assert.deepEqual(firstForms.counts,{evaluated:4,reused:0})
+    assert.deepEqual(await fresh(formsFresh,{width:12}),{status:'success',value:firstForms.value})
+    const unchangedForms=result(await run(formsPrepared,{width:12}))
+    assert.deepEqual(unchangedForms.counts,{evaluated:0,reused:4})
+    assert.deepEqual(unchangedForms.value,firstForms.value)
+    const changedForms=result(await run(formsPrepared,{width:18}))
+    compareForms(changedForms.value)
+    assert.deepEqual(changedForms.counts,{evaluated:4,reused:0})
+    assert.notDeepEqual(changedForms.value,firstForms.value)
+    assert.deepEqual(await fresh(formsFresh,{width:18}),{status:'success',value:changedForms.value})
+    assert.deepEqual((await stats()).traffic,[{requests:3,responses:3}])
   }finally{
     await browser?.close()
     await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))

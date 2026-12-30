@@ -1,6 +1,9 @@
 import { bezier, point, polar, offset, segment } from '@nuinuicad/sdk'
+import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
+import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
 type Assert<T extends true> = T
+type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type IsNumber<T> = 0 extends (1 & T) ? false : [T, number] extends [number, T] ? true : false
 // These compile only, never run. Removing expect-error must yield exactly the
 // diagnostic lines verified by hand.test.ts.
@@ -11,6 +14,55 @@ export function checkTypes() {
   const h = Hand({ notch: a, width: 12 })
   const numericLength: Assert<IsNumber<typeof h.curve.length>> = true
   const numericX: Assert<IsNumber<typeof h.curve.start.x>> = true
+  const origin = point(0, 0)
+  const positionalOffset = offset(origin, 2, 3)
+  const positionalPolar = polar(origin, 90, 4)
+  const namedOffset = offset({ from: origin, dx: 2, dy: 3 })
+  const namedPolar = polar({ from: origin, angle: 90, distance: 4 })
+  const positional = segment(positionalOffset, positionalPolar)
+  const options = { startAngle: 45, startLength: 3, endAngle: 90, endLength: 2 }
+  const mixed = bezier(a, positional.end, options)
+  const namedCurve = bezier({ end: b, start: a, ...options })
+  const formTypes: [Assert<Equal<typeof origin, typeof a>>,
+    Assert<Equal<typeof positionalOffset, typeof namedOffset>>,
+    Assert<Equal<typeof positionalPolar, typeof namedPolar>>,
+    Assert<Equal<typeof positional, typeof edge>>,
+    Assert<Equal<typeof mixed, typeof namedCurve>>] = [true, true, true, true, true]
+  const dart = DartMixed({ origin, width: 5 })
+  const shortHand = drawMeasuredHandPositional({ x: 0, y: 0, width: 5 })
+  const shortLength: Assert<IsNumber<typeof shortHand.distance>> = true
+  const dartLength: Assert<IsNumber<typeof dart.length>> = true
+  const curveLength: Assert<IsNumber<typeof mixed.length>> = true
+  // @ts-expect-error insufficient positional point arguments
+  point(1)
+  // @ts-expect-error too many positional point arguments
+  point(1, 2, 3)
+  // @ts-expect-error mixed named point and extra positional argument
+  point({ x: 1, y: 2 }, 3)
+  // @ts-expect-error insufficient positional offset arguments
+  offset(a, 1)
+  // @ts-expect-error wrong positional geometry type
+  offset(edge, 0, 0)
+  // @ts-expect-error wrong positional angle type
+  polar(a, '90', 5)
+  // @ts-expect-error too many segment arguments
+  segment(a, b, origin)
+  // @ts-expect-error unknown named key
+  segment({ start: a, end: b, extra: 1 })
+  // @ts-expect-error missing required mixed handle parameter
+  bezier(a, b, { startAngle: 0, startLength: 3, endAngle: 90 })
+  // @ts-expect-error duplicate positional endpoint in mixed options
+  bezier(a, b, { ...options, start: a })
+  const duplicated = { ...options, end: b }
+  // @ts-expect-error duplicate positional endpoint via options variable
+  bezier(a, b, duplicated)
+  // @ts-expect-error misspelled/unknown options key
+  bezier(a, b, { ...options, typo: 5 })
+  const extraOptions = { ...options, typo: 5 }
+  // @ts-expect-error unknown mixed option via variable
+  bezier(a, b, extraOptions)
+  // @ts-expect-error invalid mixed intermediates type
+  bezier(a, b, { ...options, intermediates: null })
   // @ts-expect-error misspelled distance
   polar({ from: a, angle: 90, distence: 4 })
   // @ts-expect-error wrong number type
@@ -31,5 +83,38 @@ export function checkTypes() {
   h.curve.length = 5
   // @ts-expect-error unreturned name is not inferred
   void h.unknown
-  return { numericLength, numericX }
+  return { numericLength, numericX, shortLength, dartLength, curveLength, formTypes, mixed, dart, shortHand, namedOffset, namedPolar, namedCurve }
+}
+
+// Every possible member matters, not just keys common to the union.
+export function checkUnionOptions(a: Point, b: Point,
+  invalid: (BezierOptions & { start: Point }) | (BezierOptions & { typo: number }),
+  duplicateEndpoints: (BezierOptions & { start: Point }) | (BezierOptions & { end: Point }),
+  maybeInvalid: BezierOptions | (BezierOptions & { typo: number }),
+  valid: BezierOptions | (BezierOptions & { intermediates: [] })
+) {
+  // @ts-expect-error all branches include a forbidden mixed option
+  bezier(a, b, invalid)
+  // @ts-expect-error duplicate start or end in every possible member
+  bezier(a, b, duplicateEndpoints)
+  // @ts-expect-error a possible branch includes a known extra mixed option
+  bezier(a, b, maybeInvalid)
+  return bezier(a, b, valid)
+}
+
+// An annotated intersection must preserve the same forbidden-key evidence
+// as an inferred literal, including optional properties.
+export function checkIntersectionOptions(a: Point, b: Point,
+  duplicate: BezierOptions & { start: Point },
+  maybeDuplicate: BezierOptions & { end?: Point },
+  extra: BezierOptions & { typo: number },
+  valid: BezierOptions & { intermediates: [] }
+) {
+  // @ts-expect-error annotated intersection still contains a duplicate endpoint
+  bezier(a, b, duplicate)
+  // @ts-expect-error optional duplicate endpoint is not an allowed option
+  bezier(a, b, maybeDuplicate)
+  // @ts-expect-error annotated intersection still contains an unknown key
+  bezier(a, b, extra)
+  return bezier(a, b, valid)
 }

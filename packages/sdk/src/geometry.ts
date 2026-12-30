@@ -16,16 +16,71 @@ export type Path = Readonly<{
 }>
 export type Segment = Path & Readonly<{ kind: 'segment' }>
 export type Bezier = Path & Readonly<{ kind: 'bezier' }>
-export type Knot = Readonly<{ point: Point; angle: number; incoming: number; outgoing: number }>
-export type BezierInput = Readonly<{
+export type PointInput = Readonly<{
+  /** Horizontal coordinate in mm, positive right. */
+  x: number
+  /** Vertical coordinate in mm, positive up. */
+  y: number
+}>
+export type OffsetInput = Readonly<{
+  /** Reference point to move from. */
+  from: Point
+  /** Horizontal displacement in mm, positive right. */
+  dx: number
+  /** Vertical displacement in mm, positive up. */
+  dy: number
+}>
+export type PolarInput = Readonly<{
+  /** Reference point to move from. */
+  from: Point
+  /** Direction in degrees: 0 right (+X), 90 up (+Y), increasing counterclockwise. */
+  angle: number
+  /** Signed displacement in mm along the angle. */
+  distance: number
+}>
+export type SegmentInput = Readonly<{
+  /** Starting endpoint. */
   start: Point
-  startAngle: number
-  startLength: number
-  intermediates?: readonly Knot[]
+  /** Ending endpoint. */
   end: Point
+}>
+export type Knot = Readonly<{
+  /** Intermediate point on the curve, in traversal order. */
+  point: Point
+  /** Forward tangent angle in Y-up degrees, counterclockwise from +X. */
+  angle: number
+  /** Incoming handle length in mm, opposite the forward angle for positive length. */
+  incoming: number
+  /** Outgoing handle length in mm, along the forward angle for positive length. */
+  outgoing: number
+}>
+export type BezierInput = Readonly<{
+  /** Starting endpoint. */
+  start: Point
+  /** Forward tangent direction at the start in Y-up degrees, counterclockwise from +X. */
+  startAngle: number
+  /** Start handle length in mm, along startAngle for positive length. */
+  startLength: number
+  /** Optional intermediate knots, ordered from start to end. Omit for one cubic. */
+  intermediates?: readonly Knot[]
+  /** Ending endpoint. */
+  end: Point
+  /** Forward tangent direction at the end in Y-up degrees. A positive end handle points 180 degrees opposite this angle. */
   endAngle: number
+  /** End handle length in mm (negative reverses the handle direction). */
   endLength: number
 }>
+/** Handle parameters for a Bezier whose endpoints are positional arguments. */
+export type BezierOptions = Omit<BezierInput, 'start' | 'end'>
+// Keep extra keys (including duplicate endpoints on a variable) out of the
+// mixed call without exposing never-valued endpoint suggestions to the editor.
+// keyof a union contains only its common keys; inspect each member so an
+// invalid key cannot disappear behind a value typed as a union.
+type MemberKeys<T> = T extends unknown ? keyof T : never
+// Infer O solely from the actual argument, then check its keys. Otherwise
+// the base options constituent of an intersection can win inference. Keep
+// the base options in the check for contextual completion and documentation.
+type CheckedBezierOptions<O extends BezierOptions> = O & NoInfer<BezierOptions & Record<Exclude<MemberKeys<O>, keyof BezierOptions>, never>>
 export type Part<O extends object> = Readonly<O> & Readonly<{ [partKind]: true }>
 
 const points = new WeakSet<object>()
@@ -62,21 +117,69 @@ function pathResult<K extends Path['kind']>(kind: K, value: Record<string, unkno
   }))
 }
 
-export function point(input: Readonly<{ x: number; y: number }>): Point {
-  const o = objectRecord(input, ['x', 'y'])
+// Named and positional calls have one canonical SDK input per construction.
+// Positional role order is explicit here and matches the published overload.
+function namedOrPositional(input: unknown, rest: readonly unknown[], keys: readonly string[]): Record<string, unknown> {
+  if (rest.length === 0) return objectRecord(input, keys)
+  if (rest.length !== keys.length - 1) throw new TypeError(`Expected one named object or ${keys.length} positional arguments`)
+  const record: Record<string, unknown> = {}
+  for (let i = 0; i < keys.length; i++) record[keys[i]!] = i === 0 ? input : rest[i - 1]
+  return record
+}
+
+/** Create a coordinate point in the Y-up drafting plane.
+ * @param x Horizontal coordinate in mm, positive right.
+ * @param y Vertical coordinate in mm, positive up.
+ */
+export function point(x: number, y: number): Point
+/** Create a coordinate point with named x/y coordinates in mm, Y-up.
+ * @param input Horizontal x and vertical y coordinates in mm.
+ */
+export function point(input: PointInput): Point
+export function point(input: unknown, ...rest: unknown[]): Point {
+  const o = namedOrPositional(input, rest, ['x', 'y'])
   return pointResult(construct('point', { x: finite(o.x, 'x'), y: finite(o.y, 'y') }))
 }
-export function offset(input: Readonly<{ from: Point; dx: number; dy: number }>): Point {
-  const o = objectRecord(input, ['from', 'dx', 'dy'])
+/** Construct a point offset from another point.
+ * @param from Reference point to move from.
+ * @param dx Horizontal displacement in mm, positive right.
+ * @param dy Vertical displacement in mm, positive up.
+ */
+export function offset(from: Point, dx: number, dy: number): Point
+/** Construct a point from named reference and displacements in mm, Y-up.
+ * @param input Reference point and horizontal/vertical displacements in mm.
+ */
+export function offset(input: OffsetInput): Point
+export function offset(input: unknown, ...rest: unknown[]): Point {
+  const o = namedOrPositional(input, rest, ['from', 'dx', 'dy'])
   return pointResult(construct('offset', { from: tuple(o.from), dx: finite(o.dx, 'dx'), dy: finite(o.dy, 'dy') }))
 }
-export function polar(input: Readonly<{ from: Point; angle: number; distance: number }>): Point {
-  const o = objectRecord(input, ['from', 'angle', 'distance'])
+/** Construct a point from an angle and signed distance.
+ * @param from Reference point to move from.
+ * @param angle Direction in degrees: 0 right, 90 up, increasing counterclockwise from +X.
+ * @param distance Signed displacement in mm along the angle.
+ */
+export function polar(from: Point, angle: number, distance: number): Point
+/** Construct a point using named reference, Y-up angle in degrees and distance in mm.
+ * @param input Reference point, direction and signed displacement.
+ */
+export function polar(input: PolarInput): Point
+export function polar(input: unknown, ...rest: unknown[]): Point {
+  const o = namedOrPositional(input, rest, ['from', 'angle', 'distance'])
   return pointResult(construct('polar', { from: tuple(o.from), angle: finite(o.angle, 'angle'), distance: finite(o.distance, 'distance') }))
 }
 const pathFields = ['start', 'end', 'length', 'startAngle', 'endAngle', 'startTangentAngle', 'endTangentAngle'] as const
-export function segment(input: Readonly<{ start: Point; end: Point }>): Segment {
-  const o = objectRecord(input, ['start', 'end'])
+/** Construct a straight segment from start to end, measured in mm.
+ * @param start Starting endpoint.
+ * @param end Ending endpoint.
+ */
+export function segment(start: Point, end: Point): Segment
+/** Construct a straight segment using named endpoints, measured in mm.
+ * @param input Starting and ending endpoints.
+ */
+export function segment(input: SegmentInput): Segment
+export function segment(input: unknown, ...rest: unknown[]): Segment {
+  const o = namedOrPositional(input, rest, ['start', 'end'])
   return pathResult('segment', objectRecord(construct('segment', { start: tuple(o.start), end: tuple(o.end) }), pathFields))
 }
 
@@ -88,8 +191,23 @@ function objectPoint(value: unknown): Point {
   return makePoint(o.x, o.y)
 }
 
-export function bezier(input: BezierInput): Bezier {
-  const o = objectRecord(input, ['start', 'startAngle', 'startLength', 'end', 'endAngle', 'endLength'], ['intermediates'])
+/** Construct a cubic or multi-knot Bezier with positional endpoints and named handle options.
+ * @param start Starting endpoint.
+ * @param end Ending endpoint.
+ * @param options Forward handle angles in Y-up degrees, handle lengths in mm and optional intermediate knots.
+ */
+export function bezier<O extends BezierOptions>(start: Point, end: Point, options: CheckedBezierOptions<O>): Bezier
+/** Construct a cubic or multi-knot Bezier with all inputs named.
+ * @param input Endpoints, forward handle angles in Y-up degrees, handle lengths in mm, optional intermediate knots.
+ */
+export function bezier(input: BezierInput): Bezier
+export function bezier(input: unknown, ...rest: unknown[]): Bezier {
+  const named = rest.length === 0
+  if (!named && rest.length !== 2) throw new TypeError('Expected one named object or start, end, and options')
+  const handleKeys = ['startAngle', 'startLength', 'endAngle', 'endLength']
+  const o = named
+    ? objectRecord(input, ['start', 'startAngle', 'startLength', 'end', 'endAngle', 'endLength'], ['intermediates'])
+    : objectRecord(rest[1], handleKeys, ['intermediates'])
   const knots = Object.hasOwn(o, 'intermediates') ? o.intermediates : []
   if (!Array.isArray(knots)) throw new TypeError('Expected an array of intermediate knots')
   const intermediates = Array.from(knots, (k: unknown) => {
@@ -98,8 +216,8 @@ export function bezier(input: BezierInput): Bezier {
       incoming: finite(knot.incoming, 'incoming'), outgoing: finite(knot.outgoing, 'outgoing') }
   })
   const result = objectRecord(construct('bezier', {
-    start: tuple(o.start), startAngle: finite(o.startAngle, 'startAngle'), startLength: finite(o.startLength, 'startLength'),
-    intermediates, end: tuple(o.end), endAngle: finite(o.endAngle, 'endAngle'), endLength: finite(o.endLength, 'endLength'),
+    start: tuple(named ? o.start : input), startAngle: finite(o.startAngle, 'startAngle'), startLength: finite(o.startLength, 'startLength'),
+    intermediates, end: tuple(named ? o.end : rest[0]), endAngle: finite(o.endAngle, 'endAngle'), endLength: finite(o.endLength, 'endLength'),
   }), [...pathFields, 'joins', 'segments'])
   if (!Array.isArray(result.joins) || !Array.isArray(result.segments)) throw new Error('Invalid WASM Bezier result')
   const joins = Object.freeze(result.joins.map(pointFromPair))
