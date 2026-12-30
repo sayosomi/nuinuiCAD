@@ -68,3 +68,39 @@ test('inline block comment remains intact when adding a missing field',()=>{
   assert.ok(edits)
   assert.equal(apply(text,edits),text.replace('a /* note */ }','a, /* note */ b }'))
 })
+
+test('canonical immutable aliases cannot duplicate already returned geometry or each other',()=>{
+  for(const expression of ['a','alias2','a as Point','a!','(a)']){
+    const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const a=point(0,0),alias=a,alias2=alias,b=point(1,1),same=b; return {chosen:${expression}}})`
+    const {snapshot,offset}=setup(text)
+    assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
+    assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','same']),undefined)
+  }
+})
+
+test('aliases do not launder invalid or late producers and assertions are not authority',()=>{
+  const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const invalid=point('bad',0),alias=invalid; const early=later,later=point(1,1),hop=early;
+const fake=undefined as unknown as Point, valid=point(2,2); return {}})`
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'later',kind:'point'},{name:'valid',kind:'point'}])
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['alias']),undefined)
+})
+
+test('passive context excludes ordinary TypeScript and refuses multiple callback returns',()=>{
+  const ordinary='const f=()=>({value:1})'
+  assert.equal(mayAddReturnGeometry(ordinary,ordinary.indexOf('value')),false)
+  const text=`import {definePart,point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const a=point(0,0),b=point(1,1); return {a}; return {a}})`
+  const {snapshot}=setup(text),offset=text.lastIndexOf('return {')+2
+  assert.equal(mayAddReturnGeometry(text,offset),false)
+  assert.equal(inspectReturnGeometry(snapshot,'part.ts',offset),undefined)
+})
+
+test('returned assertion alias excludes its origin while unsafe alias itself is never offered',()=>{
+  const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const a=point(0,0),alias=a as Point,b=point(1,1),same=b satisfies Point; return {alias}})`
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
+})

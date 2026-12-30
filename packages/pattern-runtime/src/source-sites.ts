@@ -1014,15 +1014,40 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
 export type ReturnGeometryCandidate=Readonly<{name:string;kind:'point'|'path'|'part'|'array'}>
 type ReturnGeometryTarget={callback:ts.ArrowFunction|ts.FunctionExpression;object:ts.ObjectLiteralExpression;statement?:ts.ReturnStatement}
 function unwrapReturnExpression(expression:ts.Expression):ts.Expression{
-  while(ts.isParenthesizedExpression(expression))expression=expression.expression
+  while(ts.isParenthesizedExpression(expression)||ts.isSatisfiesExpression(expression))expression=expression.expression
   return expression
+}
+function singleCallbackReturn(callback:ReturnGeometryTarget['callback'],statement:ts.ReturnStatement):boolean{
+  let count=0
+  function visit(node:ts.Node){
+    if(ts.isFunctionLike(node))return
+    if(ts.isReturnStatement(node))count++
+    ts.forEachChild(node,visit)
+  }
+  visit(callback.body)
+  return count===1&&ts.isBlock(callback.body)&&statement.parent===callback.body
+}
+function syntacticPartCallee(source:ts.SourceFile,callback:ReturnGeometryTarget['callback']):boolean{
+  const call=callback.parent
+  if(!ts.isCallExpression(call)||call.arguments[0]!==callback)return false
+  const expression=call.expression
+  return source.statements.some(statement=>{
+    if(!ts.isImportDeclaration(statement)||!ts.isStringLiteral(statement.moduleSpecifier)
+      ||statement.moduleSpecifier.text!=='@nuinuicad/sdk'||statement.importClause?.isTypeOnly)return false
+    const bindings=statement.importClause?.namedBindings
+    if(!bindings)return false
+    if(ts.isNamedImports(bindings)&&ts.isIdentifier(expression))
+      return bindings.elements.some(specifier=>!specifier.isTypeOnly&&(specifier.propertyName??specifier.name).text==='definePart'&&specifier.name.text===expression.text)
+    return ts.isNamespaceImport(bindings)&&ts.isPropertyAccessExpression(expression)&&!expression.questionDotToken
+      &&ts.isIdentifier(expression.expression)&&bindings.name.text===expression.expression.text&&expression.name.text==='definePart'
+  })
 }
 function collectReturnGeometryTargets(source:ts.SourceFile):readonly {target:ReturnGeometryTarget;range:Span}[]{
   const matches:{target:ReturnGeometryTarget;range:Span}[]=[]
   function visit(node:ts.Node){
     if(ts.isReturnStatement(node)&&node.expression&&ts.isBlock(node.parent)){
       const callback=node.parent.parent,object=unwrapReturnExpression(node.expression)
-      if((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&ts.isObjectLiteralExpression(object))
+      if((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&ts.isObjectLiteralExpression(object)&&singleCallbackReturn(callback,node))
         matches.push({target:{callback,object,statement:node},range:range(node)})
     }else if(ts.isArrowFunction(node)&&!ts.isBlock(node.body)){
       const object=unwrapReturnExpression(node.body)
@@ -1039,7 +1064,7 @@ function returnGeometryTarget(source:ts.SourceFile,offset:number):ReturnGeometry
   return matches.length===1?matches[0]?.target:undefined
 }
 export function returnGeometryTargetSpans(text:string):readonly Span[]{
-  return collectReturnGeometryTargets(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true)).map(item=>item.range)
+  return collectReturnGeometryTargets(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true)).filter(item=>syntacticPartCallee(item.target.callback.getSourceFile(),item.target.callback)).map(item=>item.range)
 }
 export function mayAddReturnGeometry(text:string,offset:number):boolean{
   return returnGeometryTargetSpans(text).filter(range=>range.start<=offset&&offset<=range.end).length===1
@@ -1068,42 +1093,72 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
   const parent=callback.parent
   if(!ts.isCallExpression(parent)||parent.arguments[0]!==callback||!sdkValue(checker,parent.expression,'definePart'))return undefined
   if(object.properties.some(property=>!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property)))return undefined
+  const diagnostics=program.getSemanticDiagnostics(source)
+  const local=new Map<ts.Symbol,ts.VariableDeclaration>()
+  if(statement&&ts.isBlock(callback.body)){
+    for(const item of callback.body.statements){
+      if(item===statement)break
+      if(!ts.isVariableStatement(item)||!(item.declarationList.flags&ts.NodeFlags.Const))continue
+      for(const declaration of item.declarationList.declarations){
+        if(!declaration.initializer||!ts.isIdentifier(declaration.name)||ambientDeclaration(declaration))continue
+        const symbol=checker.getSymbolAtLocation(declaration.name)
+        if(symbol?.valueDeclaration===declaration)local.set(symbol,declaration)
+      }
+    }
+  }
+  // Follow actual immutable bindings, never the type annotation alone. A
+  // direct alias inherits its producer's validity and canonical identity.
+  const hasDiagnostic=(declaration:ts.VariableDeclaration)=>diagnostics.some(d=>d.start!==undefined
+    &&d.start<declaration.end&&d.start+(d.length??0)>declaration.getStart(source))
+  const unsafeAssertion=(node:ts.Node):boolean=>ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)
+    ||ts.isNonNullExpression(node)||ts.forEachChild(node,unsafeAssertion)===true
+  const canonical=(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):ts.Symbol|undefined=>{
+    if(seen.has(symbol))return undefined
+    seen.add(symbol)
+    const declaration=local.get(symbol)
+    if(!declaration?.initializer||hasDiagnostic(declaration)||unsafeAssertion(declaration.initializer))return undefined
+    const initializer=unwrapReturnExpression(declaration.initializer)
+    if(!ts.isIdentifier(initializer))return symbol
+    const origin=checker.getSymbolAtLocation(initializer),producer=origin&&local.get(origin)
+    if(!origin||!producer||producer.getStart(source)>=declaration.getStart(source))return undefined
+    return canonical(origin,seen)
+  }
+  // Existing return wrappers don't make another geometry instance. Peel
+  // assertions only for duplicate exclusion, never for candidate authority.
+  function returnedSymbol(expression:ts.Expression):ts.Symbol|undefined{
+    while(ts.isParenthesizedExpression(expression)||ts.isAsExpression(expression)
+      ||ts.isTypeAssertionExpression(expression)||ts.isNonNullExpression(expression)||ts.isSatisfiesExpression(expression))
+      expression=expression.expression
+    return ts.isIdentifier(expression)?checker.getSymbolAtLocation(expression):undefined
+  }
+  function returnedOrigin(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):ts.Symbol{
+    if(seen.has(symbol))return symbol
+    seen.add(symbol)
+    const declaration=local.get(symbol)
+    const origin=declaration?.initializer&&returnedSymbol(declaration.initializer)
+    const producer=origin&&local.get(origin)
+    return origin&&producer&&declaration&&producer.getStart(source)<declaration.getStart(source)
+      ?returnedOrigin(origin,seen):symbol
+  }
   const existing=new Set<string>(),returned=new Set<ts.Symbol>()
   for(const property of object.properties){
     if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property))return undefined
     const key=propertyKey(property.name)
     if(key===undefined||existing.has(key))return undefined
     existing.add(key)
-    if(ts.isShorthandPropertyAssignment(property)){
-      if(property.objectAssignmentInitializer)return undefined
-      const symbol=checker.getShorthandAssignmentValueSymbol(property)
-      if(symbol)returned.add(symbol)
-    }else if(ts.isPropertyAssignment(property)){
-      const expression=unwrapReturnExpression(property.initializer)
-      if(ts.isIdentifier(expression)){
-        const symbol=checker.getSymbolAtLocation(expression)
-        if(symbol)returned.add(symbol)
-      }
-    }
+    if(ts.isShorthandPropertyAssignment(property)&&property.objectAssignmentInitializer)return undefined
+    const symbol=ts.isShorthandPropertyAssignment(property)?checker.getShorthandAssignmentValueSymbol(property):returnedSymbol(property.initializer)
+    if(symbol){returned.add(symbol);returned.add(returnedOrigin(symbol))}
   }
-  const diagnostics=program.getSemanticDiagnostics(source)
   const candidates:ReturnGeometryCandidate[]=[]
-  if(statement&&ts.isBlock(callback.body)){
-    for(const item of callback.body.statements){
-      if(item===statement)break
-      if(!ts.isVariableStatement(item)||!(item.declarationList.flags&ts.NodeFlags.Const))continue
-      for(const declaration of item.declarationList.declarations){
-        if(!declaration.initializer||!ts.isIdentifier(declaration.name)||ambientDeclaration(declaration)
-          ||diagnostics.some(d=>d.start!==undefined&&d.start<declaration.end&&d.start+(d.length??0)>declaration.getStart(source)))continue
-        const name=declaration.name.text,symbol=checker.getSymbolAtLocation(declaration.name)
-        if(!symbol||symbol.valueDeclaration!==declaration||existing.has(name)||returned.has(symbol)||name==='__proto__')continue
-        // Require the exact local binding to be visible at this return,
-        // not a type alias, shadowed name, or later declaration.
-        if(checker.resolveName(name,object,ts.SymbolFlags.Value,false)!==symbol)continue
-        const kind=geometryCandidateKind(checker,checker.getTypeOfSymbolAtLocation(symbol,object))
-        if(kind)candidates.push({name,kind})
-      }
-    }
+  const listed=new Set<ts.Symbol>()
+  for(const [symbol,declaration] of local){
+    if(!ts.isIdentifier(declaration.name))continue
+    const name=declaration.name.text,origin=canonical(symbol)
+    if(!origin||existing.has(name)||returned.has(symbol)||returned.has(origin)||listed.has(origin)||name==='__proto__')continue
+    if(checker.resolveName(name,object,ts.SymbolFlags.Value,false)!==symbol)continue
+    const kind=geometryCandidateKind(checker,checker.getTypeOfSymbolAtLocation(symbol,object))
+    if(kind){candidates.push({name,kind});listed.add(origin)}
   }
   return {source,object,candidates,program}
 }
