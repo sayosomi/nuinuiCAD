@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphImmutableGeometryEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslGraphOrdinaryConstructionOperandEvaluationResult, queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphImmutableGeometryEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -17390,4 +17390,176 @@ it.each([false,true])("#2213 S13 valid default and path-typed polar lines remain
       }
     }
   }finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2214 S13 graph intersection bare direct line operands result display (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "line H=segment(start:(0,0),end:(10,0))","line V=segment(start:(4,-5),end:(4,5))",
+    "line TwinH=segment(start:(0,0),end:(10,0))","line TwinV=segment(start:(4,-5),end:(4,5))",
+    "point Cross=intersection(line1:H,line2:V)","point Other=intersection(line1:TwinH,line2:TwinV)",
+    "namespace N {","  line H=segment(start:(8,9),end:(18,9))","  line V=segment(start:(12,4),end:(12,14))","  point Nested=intersection(line1:H,line2:V)","}"];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n")),map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!,graph=doc.typedDependencyGraph!,ns=doc.sourceLexicalNamespace!;
+  if(ordered){expect(doc.moduleSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);expect(doc.sourceSemanticAnalysis).toBeUndefined();}
+  else {expect(doc.sourceSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization).toBeUndefined();expect(doc.moduleSemanticAnalysis).toBeUndefined();}
+  const index=(prefix:string)=>{const row=lines.findIndex(line=>line.startsWith(prefix)),offset=lines.slice(0,row).join("\n").length+1;
+    const i=doc.statements.findIndex(st=>st.documentRange.from===offset),sid=artifact.statementIdByStatementIndex.get(i)!;
+    expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.statementIndexByStatementId!.get(sid)).toBe(i);
+    return {row,i,sid,id:map.elementIdByStatementIndex.get(i)!,scope:ns.scopeIndex.scopeOfStatement.get(i)!};};
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.inspectionSelector).toBeUndefined();
+  const cases=[[index("point Cross="),index("line H="),index("line V="),"H","V",0,0],
+    [index("point Other="),index("line TwinH="),index("line TwinV="),"TwinH","TwinV",0,0],
+    [index("  point Nested="),index("  line H="),index("  line V="),"H","V",8,9]] as const;
+  const targets=cases.flatMap(([consumer,horizontal,vertical,hName,vName,x,y])=>{
+    expect(doc.sourceElementsByStatementIndex.get(consumer.i)).toMatchObject({type:"intersectionPoint",id:consumer.id,line1Id:horizontal.id,line2Id:vertical.id,intersectionIndex:0,useExtensions:true});
+    const cell=graph.directByEndpointId.get("element:"+consumer.id)!;expect(cell).toHaveLength(2);
+    return (["line1","line2"] as const).map(slot=>{
+      const line=slot==="line1"?horizontal:vertical,name=slot==="line1"?hName:vName,key=slot==="line1"?"line1Id":"line2Id",
+        start=slot==="line1"?[x,y]:[x+4,y-5],end=slot==="line1"?[x+10,y]:[x+4,y+5],angle=slot==="line1"?0:90;
+      expect(consumer.scope).toBe(line.scope);expect(line.i).toBeLessThan(consumer.i);expect(line.id).toBeTruthy();
+      const declaration=doc.statements[line.i]!,source=doc.sourceElementsByStatementIndex.get(line.i);
+      expect(declaration).toMatchObject({kind:"element",category:"line",type:"line",construction:"segment",name});
+      expect(source).toMatchObject({id:line.id,type:"line",startPoint:{mode:"coordinate",x:start[0],y:start[1]},endPoint:{mode:"coordinate",x:end[0],y:end[1]}});
+      expect(resolveSourceLexicalDeclaration(ns,consumer.i,name)).toMatchObject({kind:"resolved",declaration:{kind:"geometry",scopeId:line.scope,statementIndex:line.i,statementId:line.sid,statement:declaration}});
+      const sites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey===key);
+      expect(sites).toHaveLength(1);const ref=sites![0]!.reference;
+      expect(ref).toMatchObject({role:"lineReference",expectedGeometryKind:"line",resolution:"resolved",coordinate:null,source:name,target:{kind:"sourceGeometry",statementId:line.sid,statementIndex:line.i,category:"line",geometryKind:"line",identity:{documentId:root.documentId,localIdentity:line.sid},stagePath:["final"]}});
+      const character=lines[consumer.row]!.indexOf(slot+":")+slot.length+1,from=lines.slice(0,consumer.row).join("\n").length+1+character;
+      const logical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===consumer.row+1)!;
+      for(const span of [ref.span,ref.nameSpan!,sites![0]!.span])expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,span)?.segments).toEqual([{from,to:from+name.length}]);
+      const rootInput=doc.geometryInputTargetsByElementId?.get(consumer.id)?.get(key),runtimeInput=doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(consumer.id)?.get(key),
+        sourceRuntime=doc.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(consumer.id)?.get(key);
+      const nativeInput=wire.geometryInputTargets?.find(entry=>entry.elementId===consumer.id)?.parameters.find(p=>p.parameterKey===key)?.target;
+      if(ordered){expect(rootInput).toMatchObject({kind:"drawable",elementId:line.id,geometryType:"line",sourceText:name,stagePath:["final"]});
+        expect(nativeInput).toMatchObject({kind:"drawable",elementId:line.id,geometryType:"line",stagePath:["final"]});}
+      else {expect(rootInput).toBeUndefined();expect(nativeInput).toBeUndefined();}
+      if(ordered){
+        expect(runtimeInput).toEqual({kind:"drawable",elementId:line.id,geometryType:"line",stagePath:["final"]});
+        expect(sourceRuntime).toEqual({kind:"drawable",elementId:line.id,geometryType:"line",stagePath:["final"]});}
+      else {expect(runtimeInput).toBeUndefined();expect(sourceRuntime).toBeUndefined();}
+      const final=transformationStageKey(line.id,undefined,["final"]),base=transformationStageKey(line.id,undefined,["base"]);
+      const edges=cell.filter(edge=>edge.to.id===final),finalCell=graph.directByEndpointId.get("geometry-stage:"+final)!,baseCell=graph.directByEndpointId.get("geometry-stage:"+base)!;
+      expect(edges).toHaveLength(1);expect(finalCell).toHaveLength(1);expect(baseCell).toHaveLength(1);
+      expect(edges[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"element",id:consumer.id,statementIndex:consumer.i},to:{kind:"geometry-stage",id:final,ownerId:line.id,statementIndex:line.i,stagePath:["final"]}});
+      expect(finalCell[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"geometry-stage",id:final,ownerId:line.id,statementIndex:line.i},to:{kind:"geometry-stage",id:base,ownerId:line.id,statementIndex:line.i}});
+      expect(baseCell[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"geometry-stage",id:base,ownerId:line.id,statementIndex:line.i},to:{kind:"element",id:line.id,statementIndex:line.i}});
+      for(const edge of [edges[0]!,finalCell[0]!,baseCell[0]!]){expect(edge.activation).toBeUndefined();expect(edge.moduleCompletion).toBeUndefined();}
+      const expected={elementId:consumer.id,lineId:line.id,consumerForm:"intersection-line" as const,publicationKind:"line" as const,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+name.length},offset:from};
+      expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character})).toBeNull();
+      expect(queryDslGraphOrdinaryConstructionOperandEvaluationResult(doc,{line:consumer.row,character})).toEqual(expected);
+      if(consumer===cases[0]![0]){
+        const caret={line:consumer.row,character},reject=(candidate:typeof doc=doc)=>expect(queryDslGraphOrdinaryConstructionOperandEvaluationResult(candidate,caret)).toBeNull();
+        const peer=slot==="line1"?vertical:horizontal,peerKey=slot==="line1"?"line2Id":"line1Id",peerSlot=slot==="line1"?"line2":"line1";
+        const dest=doc.sourceElementsByStatementIndex.get(consumer.i)!;
+        if(dest.type!=="intersectionPoint")throw Error("missing intersection");
+        const corrupt=(changes:Partial<typeof dest>)=>reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...dest,...changes})});
+        corrupt({[key]:peer.id});corrupt({[peerKey]:line.id});corrupt({intersectionIndex:1});corrupt({useExtensions:false});
+        const peerLine=doc.sourceElementsByStatementIndex.get(peer.i)!;
+        if(peerLine.type!=="line")throw Error("missing line");
+        reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(peer.i,{...peerLine,startPoint:{mode:"coordinate",x:123,y:456}})});
+        const cellKey="element:"+consumer.id,changeCell=(k:string,changed:typeof cell)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(k,changed)}});
+        changeCell(cellKey,[cell[0]!,cell[0]!]);changeCell(cellKey,[cell[0]!]);changeCell(cellKey,Array(2));
+        const peerFinal=transformationStageKey(peer.id,undefined,["final"]),peerEdge=cell.find(edge=>edge.to.id===peerFinal)!;
+        changeCell(cellKey,cell.map(edge=>edge===peerEdge?{...edge,requiredness:"conditional"}:edge));
+        changeCell(cellKey,cell.map(edge=>edge===peerEdge?{...edge,moduleCompletion:"eager-export"}:edge));
+        changeCell(cellKey,cell.map(edge=>edge===peerEdge?{...edge,generatedOccurrenceDemands:[]}:edge));
+        changeCell("geometry-stage:"+peerFinal,[]);changeCell("geometry-stage:"+final,[]);changeCell("geometry-stage:"+base,[]);
+        changeCell("element:"+peer.id,[cell[0]!]);
+        const peerSite=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)!.find(site=>site.parameterKey===peerKey)!;
+        const generic={kind:"drawable" as const,elementId:peer.id,geometryType:"line" as const,stagePath:["final"]};
+        const rootOverride={...generic,sourceText:peerSite.reference.source};
+        const inputMap=doc.geometryInputTargetsByElementId?.get(consumer.id);
+        const rootChange=(value:typeof rootOverride)=>reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map(inputMap).set(peerKey,value))});
+        rootChange({...rootOverride,elementId:line.id});rootChange({...rootOverride,stagePath:["base"]});
+        if(ordered){
+          for(const primitive of ["H",1,true])rootChange(primitive as unknown as typeof rootOverride);
+          reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map(inputMap).set(peerKey,undefined as never))});
+          const runtime=doc.moduleGeometryRuntime!;
+          for(const field of ["geometryInputTargetsByRuntimeElementId","geometryInputTargetSourcesByRuntimeElementId"] as const){
+            const input=runtime[field].get(consumer.id);
+            for(const value of [undefined,{...generic,elementId:line.id},{...generic,stagePath:["base"]},{...generic,sourceText:peerSite.reference.source},true]){
+              const changed=new Map(input);if(value===undefined)changed.delete(peerKey);else changed.set(peerKey,value as never);
+              reject({...doc,moduleGeometryRuntime:{...runtime,[field]:new Map(runtime[field]).set(consumer.id,changed)}});
+            }
+          }
+        }else rootChange(rootOverride);
+        const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(k=>[k,(object as Record<string,unknown>)[k]]));Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
+        alter(peerSite.reference,{role:"pointReference"});alter(peerSite.reference,{nameSpan:{start:0,end:1}});
+        alter(peerSite.reference,{target:{...peerSite.reference.target,statementId:line.sid,statementIndex:line.i,identity:{documentId:root.documentId,localIdentity:line.sid}}});
+        const consumerStatement=doc.statements[consumer.i]!,peerStatement=doc.statements[peer.i]!;
+        if(consumerStatement.kind!=="element"||peerStatement.kind!=="element")throw Error("missing authored line");
+        for(const [st,slot] of [[consumerStatement,peerSlot],[peerStatement,"start"]] as const){
+          const attr=st.attrs.find(attr=>attr.key===slot)!;
+          alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,[slot]:{...st.payloadPhysicalSpans![slot],segments:[]}}});
+          alter(attr,{physicalSpan:{...attr.physicalSpan,segments:[]}});
+        }
+        expect(queryDslGraphOrdinaryConstructionOperandEvaluationResult(doc,caret)).toEqual(expected);
+      }
+      return {x,y,start,end,angle,target:{elementId:consumer.id,lineId:line.id,consumerForm:"intersection-line" as const,publicationKind:"line" as const,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+name.length},offset:from}};
+    });
+  });
+  expect(new Set(targets.map(row=>row.target.lineId)).size).toBe(targets.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const limit of [undefined,0,1,undefined]){
+    const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,options))]){
+      expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+      for(const {target,x,y,start,end,angle} of targets){
+        const rows=ordinaryLineOperandEvaluationResultRows(result,target);
+        if(limit!==undefined){expect(rows).toBeNull();continue;}
+        expect(result.preMutationGeometry?.get(target.elementId)).toMatchObject({kind:"point",elementId:target.elementId,x:x+4,y});
+        expect(result.computedGeometry.get(target.lineId)).toMatchObject({kind:"line",elementId:target.lineId,start:{x:start[0],y:start[1]},end:{x:end[0],y:end[1]}});
+        expect(rows).toEqual([{field:"length",lengthKind:"line",value:10},{field:"start",value:start},{field:"end",value:end},{field:"startAngleDeg",value:angle},{field:"endAngleDeg",value:angle+180}]);
+        expect(ordinaryLineOperandEvaluationResultRows({...result,preMutationGeometry:new Map([...result.preMutationGeometry!].filter(([id])=>id!==target.elementId))},target)).toBeNull();
+        expect(ordinaryLineOperandEvaluationResultRows({...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>id!==target.lineId))},target)).toBeNull();
+      }
+    }
+  }}finally{await rust.dispose();}
+});
+
+it("#2214 S13 graph intersection valid lines cannot replace failed consumer",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"line H=segment(start:(0,0),end:(10,0))","line Parallel=segment(start:(0,5),end:(10,5))",
+    "line V=segment(start:(4,-5),end:(4,5))","point Bad=intersection(line1:H,line2:Parallel)","point Good=intersection(line1:H,line2:V)"];
+  const {doc,root}=await compileSavedPointGraph(lines.join("\n")),map=doc.statementMap!;
+  const targets=["Bad","Good"].flatMap(name=>{
+    const statementIndex=doc.statements.findIndex(st=>st.name===name),row=doc.statements[statementIndex]!.line-1;
+    return (["line1","line2"] as const).map(slot=>{
+      const sourceName=slot==="line1"?"H":name==="Bad"?"Parallel":"V";
+      const lineId=map.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name===sourceName))!;
+      const character=lines[row]!.indexOf(slot+":")+slot.length+1,from=lines.slice(0,row).join("\n").length+1+character;
+      return {name,target:{elementId:map.elementIdByStatementIndex.get(statementIndex)!,lineId,consumerForm:"intersection-line" as const,publicationKind:"line" as const,statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+sourceName.length},offset:from}};
+    });
+  });
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+    expect(payload.errors.length).toBeGreaterThan(0);const result=evaluationPayloadToResult(payload);
+    for(const {name,target} of targets){
+      expect(result.computedGeometry.get(target.lineId)).toMatchObject({kind:"line",elementId:target.lineId,length:10});
+      const rows=ordinaryLineOperandEvaluationResultRows(result,target);
+      if(name==="Bad")expect(rows).toBeNull();else expect(rows?.[0]).toEqual({field:"length",lengthKind:"line",value:10});
+    }
+  }}finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2214 S13 graph intersection line operand exclusions (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "line H=segment(start:(0,0),end:(10,0))","line V=segment(start:(4,-5),end:(4,5))","line Outside=segment(start:(14,-5),end:(14,5))",
+    "line Touch=segment(start:(10,-5),end:(10,5))","line Oblique=segment(start:(2,-5),end:(6,5))","line Parallel=segment(start:(0,5),end:(10,5))",
+    "point Good=intersection(line1:H,line2:V)","point Exterior=intersection(line1:H,line2:Outside)","point Endpoint=intersection(line1:H,line2:Touch)",
+    "point Diagonal=intersection(line1:H,line2:Oblique)","point ParallelRead=intersection(line1:H,line2:Parallel)","point Same=intersection(line1:H,line2:H)",
+    "const X:number=4","line Dynamic=segment(start:(X,-5),end:(4,5))","point DynamicRead=intersection(line1:H,line2:Dynamic)",
+    "line Moving=segment(start:(4,-5),end:(4,5))","point MovedRead=intersection(line1:H,line2:Moving)","move Moving(from:(0,0),to:(2,0))",
+    "line Polar=polar(start:(4,-5),angle:90,length:10)","point PolarRead=intersection(line1:H,line2:Polar)",
+    "namespace N {","  line V=segment(start:(4,-5),end:(4,5))","}","point Qualified=intersection(line1:H,line2:N::V)"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const name of ["Good","Exterior","Endpoint","Diagonal","ParallelRead","Same","DynamicRead","MovedRead","PolarRead","Qualified"]){
+    const line=lines.findIndex(row=>row.startsWith("point "+name+"=")),character=lines[line]!.indexOf("line1:H")+6;
+    const result=queryDslGraphOrdinaryConstructionOperandEvaluationResult(doc,{line,character});
+    if(name==="Good")expect(result).toMatchObject({consumerForm:"intersection-line",publicationKind:"line"});else expect(result).toBeNull();
+  }
 });
