@@ -1,4 +1,5 @@
 import { authorized } from './contracts.ts'
+import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
 
@@ -51,21 +52,30 @@ export class PatternSession {
   }
 
   async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown): Promise<ExecutionResult> {
-    const retained=this.retained
+    // Capture the exact admitted request synchronously. A caller can mutate
+    // the buffer while the iframe is loading; none of that changes this run.
+    let artifact:Uint8Array
+    try{artifact=snapshotWasm(wasm)}
+    catch(error){
+      this.stop()
+      return {status:'error',diagnostic:String(error instanceof Error?error.message:error)}
+    }
+    const bundle=pattern.bundle
     const reusable=pattern.reusable===true
-    const reuse=!!(reusable&&!this.active&&retained&&this.canRun(pattern)
-      &&authorized({...retained.identity,trusted:true},pattern)&&retained.bundle===pattern.bundle
-      &&retained.wasm.length===wasm.length&&retained.wasm.every((b,i)=>b===wasm[i]))
-    if(!reuse)this.stop()
-    else{this.sequence++;this.latest=undefined;this.retained=undefined}
-    const sequence=this.sequence
-    if(!this.canRun(pattern))return {status:'error',diagnostic:'Execution not authorized for this project, revision, entry and dependency set'}
-    // Keep the authority receipt, not the compiled bundle, with the result.
     const identity: ExecutionIdentity = Object.freeze({
       projectId: pattern.projectId, revision: pattern.revision, sourceFingerprint: pattern.sourceFingerprint,
       entry: Object.freeze({ ...pattern.entry }),
       dependencies: Object.freeze(pattern.dependencies.map(d => Object.freeze({ ...d }))),
     })
+    const retained=this.retained
+    const reuse=!!(reusable&&!this.active&&retained&&this.canRun(identity)
+      &&authorized({...retained.identity,trusted:true},identity)&&retained.bundle===bundle
+      &&sameWasm(retained.wasm,artifact))
+    if(!reuse)this.stop()
+    else{this.sequence++;this.latest=undefined;this.retained=undefined}
+    const sequence=this.sequence
+    if(!this.canRun(identity))return {status:'error',diagnostic:'Execution not authorized for this project, revision, entry and dependency set'}
+    if(reuse)artifact=retained!.wasm
     this.runningIdentity = identity
     let transport: ExecutionTransport | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -79,11 +89,11 @@ export class PatternSession {
           transport?.dispose()
         }, this.timeoutMs)
       })
-      const result = await Promise.race([timeout, transport.run(pattern.bundle, wasm, pattern.entry.exportName, input,reusable)])
+      const result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
       this.latest = { identity, result }
       if(reusable&&result.status==='success'&&!result.reuseFallback){
-        this.retained={transport,identity,bundle:pattern.bundle,wasm:reuse?retained!.wasm:wasm.slice()}
+        this.retained={transport,identity,bundle,wasm:artifact}
         keep=true
       }
       return result

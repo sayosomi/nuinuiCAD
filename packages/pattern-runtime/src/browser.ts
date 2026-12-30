@@ -1,8 +1,8 @@
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
+import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { PartTrace } from '@nuinuicad/sdk/development'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
-const MAX_WASM_BYTES = 16 * 1024 * 1024
 const MAX_INPUT_CHARS = 512 * 1024
 const MAX_BUNDLE_CHARS = 8 * 1024 * 1024
 const FRAME_BOOTSTRAP = `
@@ -80,9 +80,9 @@ export class BrowserWorkerTransport implements ExecutionTransport {
 
   run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false): Promise<WorkerReply> {
     if (!bundle || bundle.length > MAX_BUNDLE_CHARS) return Promise.resolve({ status: 'error', diagnostic: 'Worker bundle exceeds development limit' })
-    if (wasm.byteLength === 0 || wasm.byteLength > MAX_WASM_BYTES) {
-      return Promise.resolve({ status: 'error', diagnostic: 'WASM artifact size is invalid' })
-    }
+    let artifact:Uint8Array
+    try{artifact=snapshotWasm(wasm)}
+    catch(error){return Promise.resolve({status:'error',diagnostic:String(error instanceof Error?error.message:error)})}
     let inputJson: string | undefined
     try { inputJson = JSON.stringify(input) } catch { /* rejected below */ }
     if (typeof inputJson !== 'string' || inputJson.length > MAX_INPUT_CHARS) {
@@ -92,7 +92,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
       const initial=this.initialized
       if (!persistent || !this.persistent || !this.frame || !this.port || this.settle || !initial
         || initial.bundle!==bundle || initial.exportName!==exportName
-        || initial.wasm.length!==wasm.length || initial.wasm.some((b,i)=>b!==wasm[i])) {
+        || !sameWasm(initial.wasm,artifact)) {
         return Promise.resolve({ status: 'error', diagnostic: 'Isolation session is not reusable for this request' })
       }
       return new Promise(resolve=>{
@@ -107,7 +107,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     }
     this.started=true
     this.persistent=persistent
-    if(persistent)this.initialized={bundle,exportName,wasm:wasm.slice()}
+    if(persistent)this.initialized={bundle,exportName,wasm:artifact}
     return new Promise<WorkerReply>(resolve => {
       this.settle = resolve
       const frame = this.owner.createElement('iframe')
@@ -153,7 +153,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         try {
           if (!frame.contentWindow) throw new Error('Sandbox frame did not initialize')
           this.pendingId=++this.requests
-          frame.contentWindow.postMessage({ bundle, wasm, exportName, input: JSON.parse(inputJson),
+          frame.contentWindow.postMessage({ bundle, wasm:artifact, exportName, input: JSON.parse(inputJson),
             maxResultChars: MAX_RESULT_CHARS, persistent, requestId:this.pendingId }, '*', [channel.port2])
           this.pendingPort = undefined
         } catch (error) {

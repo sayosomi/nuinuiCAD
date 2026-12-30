@@ -373,6 +373,23 @@ export function view(){return {p:P({}),probe:({}).probe}}`},
     assert.deepEqual(await run(hiddenPrepared,{}),hiddenExpected)
     assert.deepEqual(await fresh(hiddenFresh,{}),hiddenExpected)
     assert.equal((await stats()).frames,0)
+    // Valid modules with different synthetic custom sections. Mutating
+    // caller bytes after dispatch begins must not split the retained receipt
+    // from the bytes sent to the real Worker.
+    const aBytes=[...wasm,0,3,1,120,65]
+    const bBytes=[...wasm,0,3,1,120,66]
+    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+    const mutable=await page.evaluate(({p,wasm,input})=>window.patternTest.runMutatingArtifact(p,wasm,input,66),{p,wasm:aBytes,input})
+    assert.deepEqual(result(mutable).counts,{evaluated:5,reused:0})
+    const nextArtifact=result(await run(p,input,bBytes))
+    assert.deepEqual(nextArtifact.counts,{evaluated:5,reused:0})
+    assert.deepEqual(await page.evaluate(({pattern,wasm,input})=>window.patternTest.fresh(pattern,wasm,input),{pattern:ordinary,wasm:bBytes,input}),
+      {status:'success',value:nextArtifact.value})
+    assert.deepEqual(result(await run(p,input,bBytes)).counts,{evaluated:0,reused:5})
+    const direct=await page.evaluate(({p,wasm,input})=>window.patternTest.directArtifactMutation(p,wasm,input),{p,wasm:aBytes,input})
+    assert.deepEqual(result(direct.first).counts,{evaluated:5,reused:0})
+    assert.deepEqual(result(direct.second).counts,{evaluated:0,reused:5})
+    assert.deepEqual(direct.traffic,{requests:2,responses:2})
     assert.equal(values.length,7)
   }finally{
     await browser?.close()

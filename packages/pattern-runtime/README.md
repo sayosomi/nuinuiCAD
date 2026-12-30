@@ -75,7 +75,7 @@ eligibility, not an interpreter or a restriction on writing valid ordinary TS
 for fresh execution. Author code supplies no cache tags: direct certified part
 calls receive internal occurrence coordinates from the original source.
 
-Within a certified, exactly authorized bundle and unchanged WASM artifact, a
+Within a certified, exactly authorized bundle and unchanged owned WASM artifact snapshot, a
 Worker can accept another input. The selected entry runs ordinary JS again;
 the SDK records each part instance using its parent, static call site and
 occurrence, all actual named input values, provenance of constructed objects

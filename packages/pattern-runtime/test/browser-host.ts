@@ -26,6 +26,23 @@ const host = {
     try{return await independent.run(pattern,Uint8Array.from(wasm),input)}
     finally{independent.stop()}
   },
+  runMutatingArtifact: (pattern: PreparedPattern, wasm: number[], input:unknown, lastByte:number) => {
+    const caller=Uint8Array.from(wasm)
+    const pending=session.run(pattern,caller,input)
+    caller[caller.length-1]=lastByte
+    return pending
+  },
+  directArtifactMutation: async (pattern:PreparedPattern,wasm:number[],input:unknown)=>{
+    const isolated=new BrowserWorkerTransport(document)
+    try{
+      const bytes=Uint8Array.from(wasm), caller=bytes.slice()
+      const pending=isolated.run(pattern.bundle,caller,pattern.entry.exportName,input,true)
+      caller[0]=255 // invalid magic, but the already admitted bytes are valid
+      const first=await pending
+      const second=await isolated.run(pattern.bundle,bytes,pattern.entry.exportName,input,true)
+      return {first,second,traffic:isolated.traffic}
+    }finally{isolated.dispose()}
+  },
   stop: () => session.stop(),
   stats: () => ({ latest: session.result, traffic: transports.map(t => t.traffic), frames: document.querySelectorAll('iframe').length }),
 }
