@@ -143,8 +143,10 @@ assembly Sample`).replace("  chamber Body", `  piece Top(panel:Arm)
     ["dart Fold(left:A.rim,right:A.base,ease:|)", ["@none", "@stretchShorter", "@leftIntoRight", "@rightIntoLeft"]],
     ["sew Side(a:[A.rim],b:[B.rim],ease:|)", ["@none", "@stretchShorter", "@aIntoB", "@bIntoA"]],
     ["sew Side(a:[A.rim],b:[B.rim],ease:@a|)", ["@aIntoB"]],
+    ["insert Tab(root:Base,into:Join,rangeMm:[0,5],halfFold:@|)", ["@start", "@end"]],
+    ["insert Tab(root:A.rim,into:B.slot,rangeMm:[0,5],slitStart:@|)", ["@boundary"]],
     ["insert Tab(root:A.rim,into:Join,rangeMm:[0,5],ease:@|)", ["@none", "@stretchShorter"]]
-  ] as const)("completes only the ease values of %s", (statement, expected) => {
+  ] as const)("completes only the allowed values of %s", (statement, expected) => {
     const marked = sample.replace("  chamber", "  " + statement + "\n  chamber");
     const result = queryDslCompletion({ ...snapshot(marked.replace("|", "")), position: marked.indexOf("|") });
     expect(result?.candidates.map(c => c.label).sort()).toEqual([...expected].sort());

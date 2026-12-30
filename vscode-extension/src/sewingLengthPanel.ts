@@ -56,7 +56,13 @@ function snapshot(host: SewingHost, document: vscode.TextDocument) {
   return { plans, drawing, current, dependency, raw, source, waiting, imported, graph, fresh, invalid: invalid?.message };
 }
 
-export function registerSeamLengths(host: SewingHost): vscode.Disposable {
+type Canvas = {
+  open: (document: vscode.TextDocument) => Promise<boolean>;
+  show: (document: vscode.TextDocument, graph: ReturnType<typeof snapshot>["graph"],
+    traces?: SeamLengthRow["traces"], fit?: boolean) => "closed" | "pending" | "off" | "shown";
+};
+
+export function registerSeamLengths(host: SewingHost, canvas: Canvas) {
   const panels = new Map<vscode.TextDocument, ReturnType<typeof openPanel>>();
   const registered = vscode.commands.registerCommand("nuinuiCAD.showSeamLengths", async () => {
     const doc = host.activeEditor()?.document;
@@ -74,19 +80,19 @@ export function registerSeamLengths(host: SewingHost): vscode.Disposable {
       if (doc.isClosed || doc.version !== version || (!selected && names.length)) return;
       const existing = panels.get(doc);
       if (existing) existing.select(selected);
-      else panels.set(doc, openPanel(host, doc, selected, t, () => panels.delete(doc)));
+      else panels.set(doc, openPanel(host, canvas, doc, selected, t, () => panels.delete(doc)));
     } catch (error) {
       void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
     }
   });
-  return { dispose() {
+  return { canvasChanged(doc: vscode.TextDocument) { panels.get(doc)?.canvasChanged(); }, dispose() {
     registered.dispose();
     for (const panel of panels.values()) panel.dispose();
     panels.clear();
   } };
 }
 
-function openPanel(host: SewingHost, doc: vscode.TextDocument, assembly: string | undefined, t: Translator, remove: () => void) {
+function openPanel(host: SewingHost, canvas: Canvas, doc: vscode.TextDocument, assembly: string | undefined, t: Translator, remove: () => void) {
   const panel = vscode.window.createWebviewPanel("nuinuiCAD.seamLengths", t("title"), vscode.ViewColumn.Beside,
     { enableScripts: true, localResourceRoots: [] });
   let generation = 0, disposed = false;
@@ -95,9 +101,48 @@ function openPanel(host: SewingHost, doc: vscode.TextDocument, assembly: string 
   let dependency: (document: vscode.TextDocument) => boolean = () => false;
   let observed: ReturnType<typeof snapshot>["graph"];
   let last: object;
+  let action = 0;
+  let active: { name: string; insert?: string; side: "both" | "first" | "second" } | undefined;
+  let shown = false;
+  function clear() {
+    action++;
+    if (shown) canvas.show(doc, undefined);
+    shown = false;
+  }
+  async function highlight(fit = false) {
+    if (!visible || !active || disposed) return;
+    const { state, rows } = visible;
+    const ticket = ++action;
+    const row = rows.find(r => r.name === active!.name);
+    const target = active.insert === undefined ? row : row?.inserts.find(i => i.name === active!.insert);
+    const side = active.side;
+    const traces = target?.traces?.filter(({ role }) => side === "both" ||
+      (side === "first" ? role === "a" || role === "root" : role === "b" || role === "host"));
+    let fresh = false;
+    if (traces?.length && state.current()) {
+      try { fresh = !!await state.fresh(); }
+      catch { fresh = false; }
+    }
+    if (disposed || action !== ticket) return;
+    let status = "invalid";
+    if (fresh && state.current()) {
+      status = canvas.show(doc, state.graph, traces, fit);
+      if (status === "shown") shown = true;
+      else clear();
+    } else clear();
+    void panel.webview.postMessage({ type: "highlightStatus", generation, status });
+  }
+  function requestHighlight(fit = false) {
+    void highlight(fit);
+  }
   const post = (status: string, rows?: SeamLengthRow[]) => {
     if (disposed) return;
-    last = { generation, file: basename(doc.fileName), assembly, status, rows };
+    // Geometry stays on the host. The list sends only row identities
+    // for this exact generation, never Canvas coordinates.
+    const summary = rows?.map(row => ({
+      ...row, traces: undefined, inserts: row.inserts.map(item => ({ ...item, traces: undefined }))
+    }));
+    last = { generation, file: basename(doc.fileName), assembly, status, rows: summary };
     void panel.webview.postMessage(last);
   };
   async function update(ticket: number) {
@@ -140,6 +185,10 @@ function openPanel(host: SewingHost, doc: vscode.TextDocument, assembly: string 
   function refresh() {
     if (disposed) return;
     const ticket = ++generation;
+    clear();
+    // Only the list can confirm that highlighting is still enabled
+    // when the next generation is displayed.
+    active = undefined;
     visible = undefined;
     post(t("pending"));
     clearTimeout(timer);
@@ -162,12 +211,40 @@ function openPanel(host: SewingHost, doc: vscode.TextDocument, assembly: string 
     }),
     panel.webview.onDidReceiveMessage(async (msg: unknown) => {
       if (disposed || !msg || typeof msg !== "object" || !("type" in msg)) return;
-      if (msg.type === "ready") { if (last) void panel.webview.postMessage(last); return; }
-      if (msg.type !== "go" || !("generation" in msg) || msg.generation !== generation ||
+      if (msg.type === "ready") {
+        if (last) void panel.webview.postMessage(last);
+        active = undefined;
+        clear();
+        return;
+      }
+      // Escape revokes the panel's intent even while a replacement
+      // generation is on its way to this webview.
+      if (msg.type === "clear") { active = undefined; clear(); return; }
+      if (!("generation" in msg) || msg.generation !== generation) return;
+      if (msg.type === "open") {
+        if (!doc.isClosed && await canvas.open(doc)) requestHighlight();
+        return;
+      }
+      if (msg.type === "highlight" && visible && "index" in msg && typeof msg.index === "number" &&
+          Number.isSafeInteger(msg.index) && "side" in msg &&
+          (msg.side === "both" || msg.side === "first" || msg.side === "second")) {
+        const row = visible.rows[msg.index];
+        const child = "insert" in msg && typeof msg.insert === "number" && Number.isSafeInteger(msg.insert)
+          ? row?.inserts[msg.insert] : undefined;
+        if (!row || ("insert" in msg && !child)) return;
+        clear();
+        active = { name: row.name, insert: child?.name, side: msg.side };
+        requestHighlight("fit" in msg && msg.fit === true);
+        return;
+      }
+      if (msg.type !== "go" ||
           !("index" in msg) || typeof msg.index !== "number" || !Number.isSafeInteger(msg.index) ||
           !visible?.state.current()) return;
       const { state, rows } = visible;
-      const row = rows[msg.index];
+      const parent = rows[msg.index];
+      const row = "insert" in msg
+        ? typeof msg.insert === "number" && Number.isSafeInteger(msg.insert) && parent?.inserts[msg.insert]
+        : parent;
       if (!row || !await state.fresh() || disposed || msg.generation !== generation || !state.current()) return;
       const selection = vscodeRangeForNormalized(doc, state.raw, row.span);
       const viewColumn = vscode.window.visibleTextEditors.find(e => e.document === doc)?.viewColumn ?? vscode.ViewColumn.Beside;
@@ -175,6 +252,7 @@ function openPanel(host: SewingHost, doc: vscode.TextDocument, assembly: string 
     })
   ];
   panel.onDidDispose(() => {
+    clear();
     disposed = true;
     generation++;
     clearTimeout(timer);
@@ -184,7 +262,13 @@ function openPanel(host: SewingHost, doc: vscode.TextDocument, assembly: string 
   panel.webview.html = seamLengthHtml(resolveLocale(vscode.env.language));
   refresh();
   return {
-    select(name?: string) { assembly = name; panel.reveal(); refresh(); },
+    canvasChanged() { requestHighlight(); },
+    select(name?: string) {
+      if (name !== assembly) active = undefined;
+      assembly = name;
+      panel.reveal();
+      refresh();
+    },
     dispose() { panel.dispose(); }
   };
 }

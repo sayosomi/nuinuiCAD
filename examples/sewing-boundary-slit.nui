@@ -1,0 +1,33 @@
+nui 1
+
+fabric Cloth(
+  weftDeg: 0, weftStiffness: 55, warpStiffness: 78, shearStiffness: 26,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.87,
+)
+
+line Cut = segment(start: (0, 20), end: (24, 20))
+line Head0 = segment(start: (0, 0), end: (60, 0))
+line Head1 = segment(start: (60, 0), end: (60, 40))
+line Head2 = segment(start: (60, 40), end: (0, 40))
+line Head3 = segment(start: (0, 40), end: (0, 0))
+panel HeadCut(outline: [E0: Head0, E1: Head1, E2: Head2, E3: Head3], internal: [Slot: Cut])
+
+line Tab0 = segment(start: (0, 0), end: (18, 0))
+line Tab1 = segment(start: (18, 0), end: (18, 30))
+line Tab2 = segment(start: (18, 30), end: (0, 30))
+line Tab3 = segment(start: (0, 30), end: (0, 0))
+panel TabCut(outline: [E0: Tab0, E1: Tab1, E2: Tab2, E3: Tab3])
+
+assembly Box(fabric: Cloth, front: Front, pitchMm: 4) {
+  piece Front(panel: HeadCut)
+  piece Back(panel: HeadCut)
+  sew S0(a: [Front.E0], b: [Back.E0])
+  sew S1(a: [Front.E1], b: [Back.E1])
+  sew S2(a: [Front.E2], b: [Back.E2])
+  sew S3(a: [Front.E3], b: [Back.E3])
+  chamber Body(parts: [Front, Back], pressurePa: 130)
+
+  piece Tail(panel: TabCut)
+  free [Tail.E1, Tail.E2, Tail.E3]
+  insert Wing(root: Tail.E0, into: Front.Slot, slitStart: @boundary, rangeMm: [3, 21], ease: @none)
+}

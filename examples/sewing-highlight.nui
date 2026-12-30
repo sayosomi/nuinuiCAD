@@ -1,0 +1,46 @@
+nui 1
+
+fabric Cloth(
+  weftDeg: 0, weftStiffness: 55, warpStiffness: 78, shearStiffness: 26,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.87,
+)
+
+line ATop = segment(start: (0, 30), end: (40, 30))
+line ASide = segment(start: (40, 30), end: (40, 0))
+line ABase = segment(start: (40, 0), end: (0, 0))
+point AMark = coordinate(x: 40, y: 22)
+point CenterMark = coordinate(x: 11, y: 30)
+panel Outer(
+  symmetry: [ATop#start, ABase#end],
+  outline: [top: ATop, side: ASide, base: ABase],
+  marks: [notch: AMark, center: CenterMark],
+)
+
+line BBase = segment(start: (100, 0), end: (140, 0))
+line BSide = segment(start: (140, 0), end: (140, 30))
+line BTop = segment(start: (140, 30), end: (100, 30))
+point BMark = coordinate(x: 140, y: 22)
+panel Lining(
+  symmetry: [BBase#start, BTop#end],
+  outline: [base: BBase, side: BSide, top: BTop],
+  marks: [notch: BMark],
+)
+
+line Root = segment(start: (5, 50), end: (17, 50))
+line Right = segment(start: (17, 50), end: (11, 68))
+line Left = segment(start: (11, 68), end: (5, 50))
+panel Tab(outline: [root: Root, right: Right, left: Left])
+
+assembly Pouch(fabric: Cloth, front: Front) {
+  piece Front(panel: Outer)
+  piece Back(panel: Lining)
+  bothSides {
+    sew Side(a: [Front.side], b: [reverse(Back.side)], match: [(Front.notch, Back.notch)])
+    sew Top(a: [Front.top], b: [reverse(Back.top)])
+    piece Ear(panel: Tab)
+    free [Ear.right, Ear.left]
+    insert Place(root: Ear.root, into: Top, rangeMm: [5, 17], ease: @none)
+    sew Base(a: [Front.base], b: [reverse(Back.base)])
+  }
+  chamber Body(parts: [Front, Back], pressurePa: 130)
+}

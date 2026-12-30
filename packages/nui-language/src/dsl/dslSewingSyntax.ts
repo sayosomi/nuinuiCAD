@@ -21,7 +21,7 @@ export const sewingArguments: Record<Exclude<SewingOperation, "bothSides" | "fre
   dart: { required: [], optional: ["left", "right", "diamond", "toleranceMm", "bend", "ease"] },
   unfilled: { required: ["parts"] },
   tuck: { required: ["edge", "stack", "tip", "layTo", "stayMm"] },
-  insert: { required: ["root", "into"], optional: ["center", "rangeMm", "width", "ease", "insetMm"] },
+  insert: { required: ["root", "into"], optional: ["center", "rangeMm", "width", "ease", "insetMm", "halfFold", "slitStart"] },
   chamber: { required: ["parts", "pressurePa"], optional: ["fill"] },
   attach: {
     required: ["part", "to", "join", "side", "direction", "rootAngleDeg", "bendLengthMm", "endAngleDeg", "bendProfile"],

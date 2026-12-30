@@ -69,8 +69,9 @@ function collinear(a: Path, b: Path) {
 // much smaller than the tolerance for snapping a centred insert to a mark.
 const partitionToleranceMm = 1e-8;
 export type InsertRoot = {
+  item: Assembly["inserts"][number];
   path: Path;
-  host: Seam;
+  host: Seam | { dart: Assembly["darts"][number]; mouth: Path };
   range: XY;
   output: { reverse: boolean };
   explicit: boolean;
@@ -84,6 +85,14 @@ function sectionBreaks(side: Chain) {
     distance += path.section.lengthMm;
     return distance;
   });
+}
+
+export function pairedStation({ a, b, matchMm }: ResolvedSeam, d: number, from: 0 | 1) {
+  const knots: XY[] = [[0, 0], ...matchMm, [a.length, b.length]];
+  const to = 1 - from;
+  const i = knots.findIndex((p, k) => k > 0 && p[from] >= d);
+  const p = knots[i - 1], q = knots[i];
+  return p[to] + (d - p[from]) * ((q[to] - p[to]) / (q[from] - p[from]));
 }
 
 // The receiver divides the host at both cuts' section boundaries, marks
@@ -110,7 +119,8 @@ export function resolveInsertRoots(
   roots: Map<Piece, InsertRoot[]>,
   next: Map<Path, Path>,
   seams: Map<Seam, ResolvedSeam>,
-  intervals: Pick<Map<Seam, XY[]>, "get">
+  intervals: Pick<Map<Seam, XY[]>, "get">,
+  onInvalid?: (group: InsertRoot[], error: unknown) => void
 ) {
   if (!roots.size) return;
   const parent = new Map<Path, Path>();
@@ -125,10 +135,27 @@ export function resolveInsertRoots(
   function endpoint(side: Chain, end: boolean) {
     return vertex(endPath(side, end, next));
   }
-  for (const { a, b } of seams.values()) {
+  const mouths = new Set<Path>();
+  for (const group of roots.values()) for (const { host } of group)
+    if ("dart" in host) mouths.add(host.mouth);
+  for (const { a, b, matchMm } of seams.values()) {
     for (const end of [false, true]) {
       const u = endpoint(a, end), v = endpoint(b, end);
       if (u !== v) parent.set(u, v);
+    }
+    // A seam can span a dart on each bank. Its internal section breaks
+    // coincide only when the matched arc-length stations coincide.
+    if (!mouths.size || a.paths.length < 2 || b.paths.length < 2) continue;
+    const junction = (side: Chain, i: number) =>
+      side.reverse ? side.paths[i] : side.paths[i + 1];
+    const breaks = sectionBreaks(a);
+    let i = 0;
+    for (const [j, d] of sectionBreaks(b).entries()) {
+      const onA = pairedStation({ a, b, matchMm }, d, 1);
+      while (i < breaks.length && breaks[i] < onA - partitionToleranceMm) i++;
+      if (i >= breaks.length || Math.abs(breaks[i] - onA) > partitionToleranceMm) continue;
+      const p = junction(a, i), q = junction(b, j);
+      if (mouths.has(p) && mouths.has(q) && vertex(p) !== vertex(q)) parent.set(vertex(p), vertex(q));
     }
   }
 
@@ -137,6 +164,9 @@ export function resolveInsertRoots(
   // support a root, even when its requested ends were close to other cuts.
   const hosts = new Map<Seam, { cuts: number[]; stations: Station[] }>();
   function anchors({ host, range: [lo, hi], location }: InsertRoot) {
+    // A dart attachment starts at the welded mouth and ends on its
+    // own leg. Only the mouth can be shared with a different dart.
+    if ("dart" in host) return [vertex(host.mouth), { distanceMm: hi }];
     let partition = hosts.get(host);
     if (!partition) {
       const seam = seams.get(host)!;
@@ -155,7 +185,9 @@ export function resolveInsertRoots(
       throw Error(location + " の根元に対応する取付区間が分割後に残りません。範囲と合印を確認してください。");
     return [stations[first], stations[last]];
   }
-  for (const [piece, group] of roots) {
+  function resolve(piece: Piece, group: InsertRoot[]) {
+    if (piece.pairedInsert && group.length !== 2)
+      throw Error(group[0].location + " の根元の向きには隣り合う2区間の取付先が必要です。");
     const forward = new Map<Path, InsertRoot>();
     const incoming = new Set<Path>();
     for (const root of group) {
@@ -177,6 +209,11 @@ export function resolveInsertRoots(
     }
     if (ordered.length !== group.length)
       throw Error(group[0].location + " の根元は縫い合わせ後に一本の開いた線につなげてください。");
+    if (piece.pairedInsert && ordered.some(r => "dart" in r.host)) {
+      const [a, b] = ordered.map(r => r.host);
+      if (!("dart" in a && "dart" in b) || a.dart === b.dart)
+        throw Error(ordered[1].location + " の根元には別々の外周ダーツを2本指定してください。");
+    }
     if (piece.pairedInsert && ordered[0].host === ordered[1].host && collinear(ordered[0].path, ordered[1].path))
       throw Error(ordered[1].location + " 直線を分けた根元には別々の縫い目を指定してください。");
 
@@ -200,6 +237,14 @@ export function resolveInsertRoots(
       used.add(b);
       previous = b;
       r.output.reverse = reverse;
+    }
+  }
+  for (const [piece, group] of roots) {
+    try {
+      resolve(piece, group);
+    } catch (error) {
+      if (!onInvalid) throw error;
+      onInvalid(group, error);
     }
   }
 }

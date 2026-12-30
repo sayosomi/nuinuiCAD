@@ -70,6 +70,8 @@ const roles: ReadonlyMap<string, SewingRole> = new Map([
   ["bendProfile", "choice"],
   ["facing", "choice"],
   ["fill", "choice"],
+  ["halfFold", "choice"],
+  ["slitStart", "choice"],
   ["ease", "choice"]
 ]);
 export const sewingRole = (key: string) => roles.get(key) ?? "number";

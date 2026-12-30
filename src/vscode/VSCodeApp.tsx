@@ -413,8 +413,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     overrides: ReadonlyMap<string, CanvasLayerViewOverride>;
   } | null>(null);
   const [layerViewFrame, setLayerViewFrame] = useState<VscodeCanvasFrameIdentity | null>(null);
+  const [seamHighlight, setSeamHighlight] = useState<import("./protocol").SewingHighlight | null>(null);
+  const seamSequence = useRef(0);
   const nextLayerViewId = useRef(0);
   const invalidateLayerView = useCallback(() => {
+    setSeamHighlight(null);
     lastDrawnLayerViewFrame.current = null;
     pendingLayerView.current = null;
     if (!acceptedLayerView.current) return;
@@ -533,7 +536,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       busy:nativeDragBusy||Boolean(pendingCanvasSourceCommitRef.current)});
   },[api,nativeDragBusy,canvasDragReleaseHostStatus,surfaceFeedbackIncarnationId]);
 
-  const canvasLayerViewReceiptMatchesAuthority = useCallback((receipt: VscodeCanvasLayerViewRestore) => {
+  const canvasLayerViewReceiptMatchesAuthority = useCallback((receipt: VscodeCanvasLayerViewRestore | import("./protocol").SewingHighlight) => {
     const host = lastAuthoritativeHostSourceSnapshotRef.current;
     const publication = multiDocumentGraphPublicationRef.current;
     const { frame } = receipt;
@@ -3271,6 +3274,27 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "canvasFreePointAtPointer") {
         runCanvasFreePointAtPointer(message);
         return;
+      } else if (message.type === "canvasSeamHighlight") {
+        if (message.sequence <= seamSequence.current) return;
+        seamSequence.current = message.sequence;
+        const display = message.display, drawn = lastDrawnLayerViewFrame.current;
+        if (!display || !drawn || !sameCanvasLayerViewFrame(drawn, display.frame) ||
+            !canvasLayerViewReceiptMatchesAuthority(display)) {
+          setSeamHighlight(null);
+          return;
+        }
+        setSeamHighlight(display);
+        if (display.fit && drawingCanvasRef.current?.hasCurrentCanvasLayerViewFrame?.(display.frame)) {
+          const rect = canvasFocusRef.current?.getBoundingClientRect();
+          const bounds = sewingBounds(display.traces);
+          const ui = useCadUiStore.getState();
+          const fitted = rect && bounds && fitCanvasViewportToBounds({
+            bounds, size: { width: rect.width, height: rect.height }, currentZoom: ui.canvasViewport.zoom,
+            paddingPx: CANVAS_FIT_PADDING_PX, maxZoom: MAX_CANVAS_ZOOM
+          });
+          if (fitted) ui.setCanvasViewport(fitted);
+        }
+        return;
       } else if (message.type === "canvasLayerViewRestore") {
         const lastDrawn = lastDrawnLayerViewFrame.current;
         if (!isCanvasLayerViewOverrides(message.overlays) || !canvasLayerViewReceiptMatchesAuthority(message) ||
@@ -4866,6 +4890,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         canSelectBelongingRange={canSelectBelongingRange}
         belongingRangeSubjectIsCurrent={belongingRangeSubjectIsCurrent}
         retireBelongingRange={retireBelongingRange}
+        seamHighlight={authoritativeHostSourceIsApplied && seamHighlight && layerViewFrame &&
+          sameCanvasLayerViewFrame(seamHighlight.frame, layerViewFrame) ? seamHighlight : null}
         immutableGeometryReveal={currentImmutableGeometryReveal}
         postLayerViewUpdate={postLayerViewUpdate}
         layerViewFrame={layerViewFrame}
@@ -4998,3 +5024,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     </main>
   );
 };
+
+function sewingBounds(traces: import("./protocol").SewingHighlight["traces"]) {
+  const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (const trace of traces) for (const path of trace.paths) for (const [x, y] of path) {
+    bounds.minX = Math.min(bounds.minX, x);
+    bounds.minY = Math.min(bounds.minY, y);
+    bounds.maxX = Math.max(bounds.maxX, x);
+    bounds.maxY = Math.max(bounds.maxY, y);
+  }
+  return Number.isFinite(bounds.minX) ? bounds : undefined;
+}

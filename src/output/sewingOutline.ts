@@ -280,7 +280,13 @@ export function sewingOutline(piece: Piece, values: Values, pitch: number, mode:
       return path;
     });
   }
-  return { paths, marks, markErrors, pitch, internal, bounds: { xmin, xmax, ymin, ymax } };
+  // Undo cut reflection first, then unfold a symmetric panel onto
+  // the single authored half. Keep the directed traversal unchanged.
+  function sourcePoint(path: Path, p: XY) {
+    const point = cut ? cut(p) : p;
+    return symmetric && path.section.id.endsWith(".R") ? mirror(point) : point;
+  }
+  return { paths, marks, markErrors, pitch, internal, sourcePoint, bounds: { xmin, xmax, ymin, ymax } };
 }
 
 /** Boundary points cannot anchor an external attachment. Use the same
@@ -324,9 +330,8 @@ function pitchedPoints({ points, section }: Path, pitch: number): XY[] {
 
 /** Intersect a parallel cut with the free rim in traversal order. A valid
  * inset leaves one continuous run and two endpoints on the new root. */
-export function insetRootLength({ paths, pitch }: Panel, root: Path, inset: number) {
+export function insetRoot({ paths, pitch }: Panel, root: Path, inset: number) {
   const { lengthMm } = root.section;
-  if (!inset) return lengthMm;
   const [a, b] = root.points;
   const dx = (b[0] - a[0]) / lengthMm,
     dy = (b[1] - a[1]) / lengthMm;
@@ -354,9 +359,9 @@ export function insetRootLength({ paths, pitch }: Panel, root: Path, inset: numb
       const [x, y] = free[i - 1];
       hits.push([x + t * (free[i][0] - x), y + t * (free[i][1] - y)]);
     }
-    return hits.length === 2 ? gap(hits[0], hits[1]) : 0;
+    return hits.length === 2 && gap(hits[0], hits[1]) > eps ? hits.reverse() : undefined;
   };
   const dense = cut(rim.flatMap((p) => p.points.slice(0, -1)));
-  if (dense <= eps || cut(rim.flatMap((p) => pitchedPoints(p, pitch))) <= eps) return 0;
+  if (!dense || !cut(rim.flatMap((p) => pitchedPoints(p, pitch)))) return;
   return dense;
 }

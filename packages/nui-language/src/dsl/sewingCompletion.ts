@@ -22,6 +22,8 @@ const choices = new Map<string, string[]>([
   ["sew.ease", ["none", "stretchShorter", "aIntoB", "bIntoA"]],
   ["dart.ease", ["none", "stretchShorter", "leftIntoRight", "rightIntoLeft"]],
   ["insert.ease", ["none", "stretchShorter"]],
+  ["halfFold", ["start", "end"]],
+  ["slitStart", ["boundary"]],
   ["facing", ["front", "back"]],
   ["join", ["surfacePoint"]],
   ["side", ["outside", "inside"]],

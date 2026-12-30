@@ -6,7 +6,7 @@ import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 type Side = "L" | "R";
 type Row = { source: SewingSource; index: number; side?: Side; name: string };
-type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true; pairedInsert?: true };
+type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true; pairedInsert?: true; insertError?: string };
 type Member = { piece: Piece; name: string; side?: Side; reverse: boolean };
 type Seam = Row & { a: Member[]; b: Member[]; matches: [Member, Member][]; bend?: string; bindingErrors?: Partial<Record<"a" | "b" | "match", string>> };
 type Dart = Row & { left: Member; right: Member };
@@ -23,7 +23,7 @@ export type SewingAssembly = {
   tucks: (Row & { edge: Member; stack: Member[]; tip: Member; layTo: Member })[];
   diamonds: (Row & { diamond: Member })[];
   darts: Dart[];
-  inserts: (Row & { root: Seam | Member | Fold; reverseRoot?: boolean; into: Seam | Dart | Member; center?: Member })[];
+  inserts: (Row & { root: Seam | Member | Fold; bindingError?: string; reverseRoot?: boolean; into: Seam | Dart | Member; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
   colors: (Row & { targets: Piece[] })[];
@@ -148,6 +148,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   const seam = (row: Row, key: string, value = arg(row.source, key) ?? "") => seams.get(selected(row, key, value, "sew")[0]?.name);
   const front = one(header, "front");
   const used = new Set<string>();
+  const rootPieces = new Map<Row, Piece>();
   const member = (row: Row, key: string, raw: string, group: SewingSource["members"][number]["group"]): Member | undefined => {
     const reversed = group === "outline" && /^reverse\s*\((.*)\)$/s.exec(raw);
     const item = selected(row, key, reversed ? reversed[1].trim() : raw, "piece", false, true)[0];
@@ -159,6 +160,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       error(row, key, `「${raw}」の布「${item.name}」の型紙または生地を解決できません。`);
       return;
     }
+    if (key === "root") rootPieces.set(row, piece);
     const panel = piece.panel.declaration;
     const name = item.field;
     if (!name || !panel.members.some(entry => entry.group === group && entry.name === name)) {
@@ -323,6 +325,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         break;
       }
       case "insert": {
+        const before = diagnostics.length;
         const into = insertHost(row);
         const center = arg(row.source, "center") ? mark(row, "center") : undefined;
         if (center && into && !("piece" in into) && center.piece !== ("left" in into ? into.left.piece : into.a[0]?.piece))
@@ -332,7 +335,22 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         const target = reversed ? reversed[1].trim() : raw;
         const root = target.startsWith("[") ? foldedRoot(row, target) :
           refersToPiece(row, target) ? section(row, "root") : seam(row, "root", target);
-        if (root && into) {
+        if (!root || !into) {
+          // Binding can fail after identifying a cut. Its other roots
+          // still depend on the missing neighbour for their direction.
+          const known = rootPieces.get(row);
+          const cuts = known ? [known] : !root || "piece" in root ? [] :
+            ("fold" in root ? root.fold : [root]).flatMap(s => [...s.a, ...s.b].map(m => m.piece));
+          for (const cut of cuts)
+            cut.insertError ??= diagnostics[before]?.message ?? row.name + " の取付先を確認してください。";
+        } else {
+          const half = arg(row.source, "halfFold");
+          if (half && (half !== "@start" && half !== "@end" || !("a" in into) ||
+              !("a" in root) || !pairs.has(root.a[0]?.piece)))
+            error(row, "halfFold", "halfFold は unfilled を通常の縫い目に挟むときに @start または @end で指定してください。");
+          const start = arg(row.source, "slitStart");
+          if (start && (start !== "@boundary" || !("piece" in into)))
+            error(row, "slitStart", "slitStart は切り込みの口を外周に置くときに @boundary を指定してください。");
           if ("piece" in root) {
             const roots = flat.get(root.piece) ?? [];
             roots.push({ ...row, root });
@@ -352,7 +370,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
             bagRoots.set(piece, roots);
           }
           if ("a" in into && into.a.length) mounts.add(into.a[0].piece);
-          plan.inserts.push({ ...row, root, into, center, ...(reversed ? { reverseRoot: true } : {}) });
+          plan.inserts.push({ ...row, root, into, center, bindingError: diagnostics[before]?.message, ...(reversed ? { reverseRoot: true } : {}) });
         }
         break;
       }
@@ -432,6 +450,10 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     const roots = plan.inserts.flatMap(({ root }) => "a" in root && pairs.get(root.a[0]?.piece) === pair ? [root] : []);
     if (!roots.length || roots.length > 2 || new Set(roots).size !== roots.length)
       error(pair, "parts", "unfilled の根元には異なる1本か2本の縫い目を指定してください。");
+    const half = plan.inserts.find(({ source, root }) =>
+      arg(source, "halfFold") && "a" in root && roots.includes(root));
+    if (half && (roots.length !== 1 || plan.tucks.some(t => t.edge.piece === pair.parts[0])))
+      error(half, "halfFold", "halfFold はタックのない根元1本だけに指定してください。");
     for (const t of plan.tucks) {
       if (t.edge.piece !== pair.parts[0]) continue;
       if (!roots.some(s => [...s.a, ...s.b].some(m => sectionKey(m) === sectionKey(t.edge))))
@@ -445,7 +467,13 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       if (entry.group !== "outline") continue;
       for (const side of arg(panel, "symmetry") ? sides : [undefined]) {
         const id = sectionKey({ piece, name: entry.name, side, reverse: false });
-        if (!used.has(id)) error(piece, "panel", `区間「${id}」に縫い目または自由端が必要です。`, "unassigned-sewing-section");
+        if (!used.has(id)) {
+          const reason = `区間「${id}」に縫い目または自由端が必要です。`;
+          error(piece, "panel", reason, "unassigned-sewing-section");
+          // Even the receiver name may be absent mid-edit. An unbound
+          // edge can be the neighbour that determines this cut's travel.
+          if (flat.has(piece)) piece.insertError ??= reason;
+        }
       }
     }
   }

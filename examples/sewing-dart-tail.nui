@@ -1,0 +1,41 @@
+nui 1
+
+fabric Cloth(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+
+point Notch = coordinate(x: 40.97527467855751, y: 60.333333333333336)
+line Head0 = segment(start: (0, 0), end: (64, 0))
+line Head1 = segment(start: (64, 0), end: (64, 65))
+line Head2 = segment(start: (64, 65), end: (42.77032961426901, 65))
+line Head3 = segment(start: (42.77032961426901, 65), end: (32, 37))
+line Head4 = segment(start: (32, 37), end: (21.22967038573099, 65))
+line Head5 = segment(start: (21.22967038573099, 65), end: (0, 65))
+line Head6 = segment(start: (0, 65), end: (0, 0))
+panel HeadCut(outline: [E0: Head0, E1: Head1, E2: Head2, E3: Head3, E4: Head4, E5: Head5, E6: Head6], marks: [Center: Notch])
+
+line Tab0 = segment(start: (0, 0), end: (10, 0))
+line Tab1 = segment(start: (10, 0), end: (22, 0))
+line Tab2 = segment(start: (22, 0), end: (22, 30))
+line Tab3 = segment(start: (22, 30), end: (0, 30))
+line Tab4 = segment(start: (0, 30), end: (0, 0))
+panel TabCut(outline: [E0: Tab0, E1: Tab1, E2: Tab2, E3: Tab3, E4: Tab4])
+
+assembly Box(fabric: Cloth, front: Front, pitchMm: 5) {
+  piece Front(panel: HeadCut)
+  piece Back(panel: HeadCut)
+  dart FoldFront(left: Front.E3, right: Front.E4)
+  dart FoldBack(left: Back.E3, right: Back.E4)
+  sew Seam0(a: [Front.E0], b: [Back.E0])
+  sew Seam1(a: [Front.E1], b: [Back.E1])
+  sew Seam2(a: [Front.E2], b: [Back.E2])
+  sew Seam5(a: [Front.E5], b: [Back.E5])
+  sew Seam6(a: [Front.E6], b: [Back.E6])
+  chamber Body(parts: [Front, Back], pressurePa: 170)
+
+  piece Tail(panel: TabCut)
+  free [Tail.E2, Tail.E3, Tail.E4]
+  insert First(root: reverse(Tail.E0), into: FoldFront, rangeMm: [0, 10], ease: @none)
+  insert Second(root: Tail.E1, into: FoldBack, rangeMm: [0, 12], ease: @none)
+}
