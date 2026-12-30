@@ -17737,19 +17737,27 @@ it.each([false,true])("#2214 S14 graph onLine bare direct line operand result di
         corrupt({placement:{kind:"ratio",value:0.5}});corrupt({placement:{kind:"distance",value:2.5}});
         const cellKey="element:"+consumer.id,changeCell=(k:string,changed:typeof cell)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(k,changed)}});
         changeCell(cellKey,[]);changeCell(cellKey,[cell[0]!,cell[0]!]);changeCell(cellKey,Array(1));
-        changeCell(cellKey,[{...cell[0]!,requiredness:"conditional"}]);changeCell(cellKey,[{...cell[0]!,generatedOccurrenceDemands:[]}]);
+        changeCell(cellKey,[{...cell[0]!,requiredness:"conditional"}]);changeCell(cellKey,[{...cell[0]!,moduleCompletion:"eager-export"}]);changeCell(cellKey,[{...cell[0]!,generatedOccurrenceDemands:[]}]);
         changeCell("geometry-stage:"+final,[]);changeCell("geometry-stage:"+base,[]);
         const generic={kind:"drawable" as const,elementId:line.id,geometryType:"line" as const,stagePath:["final"]};
         reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map([["endpoint",{...generic,sourceText:name}]]))});
-        if(ordered){
-          const runtime=doc.moduleGeometryRuntime!;
-          for(const field of ["geometryInputTargetsByRuntimeElementId","geometryInputTargetSourcesByRuntimeElementId"] as const)
-            reject({...doc,moduleGeometryRuntime:{...runtime,[field]:new Map(runtime[field]).set(consumer.id,new Map([["endpoint",generic]]))}});
+        for(const id of [consumer.id,line.id])for(const value of [true,undefined,[],new Map([["endpoint",generic]])]){
+          reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(id,value as never)});
+          if(ordered){
+            const runtime=doc.moduleGeometryRuntime!;
+            for(const field of ["geometryInputTargetsByRuntimeElementId","geometryInputTargetSourcesByRuntimeElementId"] as const)
+              reject({...doc,moduleGeometryRuntime:{...runtime,[field]:new Map(runtime[field]).set(id,value as never)}});
+          }
         }
         const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(k=>[k,(object as Record<string,unknown>)[k]]));Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
         alter(ref,{role:"lineReference"});alter(ref,{resolution:"resolved"});alter(ref,{nameSpan:{start:0,end:1}});
         alter(ref,{target:{kind:"sourceGeometry",statementId:line.sid,statementIndex:line.i}});
         alter(ref,{rejectedTypeTarget:undefined});
+        alter(ref,{rejectedTypeTarget:{...ref.rejectedTypeTarget,stagePath:["base"]}});
+        alter(ref,{rejectedTypeTarget:{...ref.rejectedTypeTarget,identity:{documentId:"file:///foreign.nui",localIdentity:line.sid}}});
+        const producer=doc.sourceElementsByStatementIndex.get(line.i)!;
+        if(producer.type!=="line")throw Error("missing line source");
+        reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(line.i,{...producer,startPoint:{mode:"coordinate",x:99,y:88}})});
         alter(ref,{rejectedTypeTarget:{...ref.rejectedTypeTarget,statementId:cases[1]![1].sid,statementIndex:cases[1]![1].i,identity:{documentId:root.documentId,localIdentity:cases[1]![1].sid}}});
         const st=doc.statements[consumer.i]!,sourceSt=doc.statements[line.i]!;
         if(st.kind!=="element"||sourceSt.kind!=="element")throw Error("missing authored line");

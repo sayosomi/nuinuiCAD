@@ -4014,6 +4014,15 @@ const proveGraphPairedConstructionPointOperand=(compiled:CompiledDslDocument,aut
   return(endpoint==="start"?start:end).point.owner.elementId;
 };
 
+/** No override is represented by an absent cell or a real empty map. */
+const absentOrdinaryGraphInputCell=(map:ReadonlyMap<string,unknown>|undefined,id:string):boolean=>{
+  if(map===undefined)return true;
+  if(!(map instanceof Map))return false;
+  if(!map.has(id))return true;
+  const cell=map.get(id);
+  return cell instanceof Map&&cell.size===0;
+};
+
 /** A current bare ordinary line source with an exact literal segment invocation.
  * The two authored coordinate slots corroborate the raw source anchors; the
  * selected result is read from native publication, not reconstructed here. */
@@ -4026,9 +4035,9 @@ const proveGraphLiteralSegmentOwner=(compiled:CompiledDslDocument,authority:NonN
   if(source?.type!=="line"||!sourceLogical||!spend(sourceLogical.segments.length)||
       !exactOrdinaryDrawableInvocation(owner,sourceLogical,["start","end"],spend)||(sites!==undefined&&(!Array.isArray(sites)||sites.length!==0))||
       (sourceEdges!==undefined&&(!Array.isArray(sourceEdges)||sourceEdges.length!==0))||
-      compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.size||
-      compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.size||
-      compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.size)return null;
+      !absentOrdinaryGraphInputCell(compiled.geometryInputTargetsByElementId,owner.elementId)||
+      !absentOrdinaryGraphInputCell(compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId,owner.elementId)||
+      !absentOrdinaryGraphInputCell(compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId,owner.elementId))return null;
   const proveAnchor=(slot:"start"|"end")=>{
     const key=slot==="start"?"startPoint":"endPoint",anchor=source[key];
     const physical=proveOrdinaryDrawablePhysicalSlot(compiled,owner,sourceIndex,slot,revision,spend);
@@ -4149,11 +4158,11 @@ const proveGraphImplicitOnLineOperand=(compiled:CompiledDslDocument,authority:No
       element.endpoint.lineId!==line.owner.elementId||owner.elementId===line.owner.elementId||
       line.start.y!==line.end.y||line.start.x>=line.end.x)return null;
   const length=line.end.x-line.start.x,value=element.placement.value;
-  if(!Number.isFinite(length)||!(value>0&&value<(placement==="ratio"?1:length)))return null;
+  if(!Number.isFinite(length)||typeof value!=="number"||!(value>0&&value<(placement==="ratio"?1:length)))return null;
   // Actual implicit-start carriers have no replacement target in any map.
-  if(compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.size||
-      compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.size||
-      compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.size)return null;
+  if(!absentOrdinaryGraphInputCell(compiled.geometryInputTargetsByElementId,owner.elementId)||
+      !absentOrdinaryGraphInputCell(compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId,owner.elementId)||
+      !absentOrdinaryGraphInputCell(compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId,owner.elementId))return null;
   const stage=proveUnmutatedDrawableStageSource(graph,line.owner.elementId,spend);
   const edges=graph.directByEndpointId.get("element:"+owner.elementId);
   return stage&&stage.statementIndex===line.index&&Array.isArray(edges)&&edges.length===1&&spend(edges.length)&&edges[0]&&
