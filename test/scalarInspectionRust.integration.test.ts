@@ -17256,3 +17256,138 @@ it.each([false,true])("#2214 S12 graph between point direct endpoint exclusions 
     if(name==="Good")expect(result).toMatchObject({consumerForm:"between-point",endpoint:"start"});else expect(result).toBeNull();
   }
 });
+
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S13 direct literal immutable polar line result display ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Rail:line=polar(start:(0,0),angle:0,length:10)",
+    "const Twin:line=polar(start:(0,0),angle:0,length:10)",
+    "namespace N {","  const Rail:line=polar(start:(6,7),angle:90,length:4)","}",
+    "const Down:line=polar(start:(-3,2),angle:-90,length:6)",
+    ...(consumer?["line Read=from(source:Rail)","line Other=from(source:Twin)","line Shadow=from(source:N::Rail)","line Below=from(source:Down)"]:[])];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n")),semantic=context.analysisFor(root.documentId)!,map=doc.statementMap!,program=doc.geometryValueProgram!,graph=doc.typedDependencyGraph!,ns=doc.sourceLexicalNamespace!;
+  expect(doc.moduleSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+  const cases=[["const Rail:",[0,0],0,10,[10,0],0,180],["const Twin:",[0,0],0,10,[10,0],0,180],
+    ["  const Rail:",[6,7],90,4,[6,11],90,270],["const Down:",[-3,2],-90,6,[-3,-4],270,90]] as const;
+  const rows=cases.map(([prefix,start,angle,length,end,startAngle,endAngle])=>{
+    const row=lines.findIndex(line=>line.startsWith(prefix)),offset=lines.slice(0,row).join("\n").length+1,i=doc.statements.findIndex(st=>st.documentRange.from===offset),st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration"||!st.nameSpan)throw Error("missing typed source");
+    const sid=artifact.statementIdByStatementIndex.get(i)!,owner=semantic.geometryValuesByStatementId.get(sid)!,scope=ns.scopeIndex.scopeOfStatement.get(i)!;
+    expect(st.bindingKind).toBe("const");expect(st.valueType).toEqual({kind:"line"});expect(st.exported).toBe(false);
+    expect(owner).toMatchObject({statementId:sid,statementIndex:i,name:st.name,declaredInterfaceType:"line",declaredValueType:{kind:"line"},identity:{documentId:root.documentId,localIdentity:sid},ownerModuleDefinitionStatementId:null,ownerModuleDefinitionStatementIndex:null,initializer:null,backingTarget:null,construction:{kind:"polarLine",span:st.payloadSpans.initializer}});
+    expect(semantic.geometryValuesByStatementIndex.get(i)).toBe(owner);expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.elementIdByStatementIndex.has(i)).toBe(false);
+    expect(doc.moduleMaterialization!.elementIdBySourceStatementIndex.has(i)).toBe(false);
+    const lexical=ns.declarationsByScopeAndName.get(scope)?.get(st.name!);expect(lexical).toHaveLength(1);expect(lexical![0]).toMatchObject({statementId:sid,statementIndex:i,scopeId:scope,statement:st});
+    const logical=doc.spans.logicalStatementByRangeFrom.get(st.documentRange.from)!,init=st.payloadSpans.initializer!;
+    expect(logical.logicalText.slice(init.start,init.end)).toBe(st.initializer);expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,init)).toEqual(st.payloadPhysicalSpans?.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,st.nameSpan)).toEqual(st.namePhysicalSpan);
+    const construction=owner.construction;if(construction?.kind!=="polarLine")throw Error("missing polarLine semantic");
+    expect(construction.start).toMatchObject({role:"coordinatePoint",expectedGeometryKind:"point",resolution:"resolved",target:null});expect(construction.start.coordinate?.kind).toBe("coordinate");
+    const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence),entry=program.find(item=>geometryValueOccurrenceKey(item.occurrence)===key)!;
+    expect(entry).toMatchObject({sourceStatementId:sid,sourceStatementIndex:i,declaredInterfaceType:"line",occurrence,construction:{kind:"polarLine"}});
+    const typed=entry.construction;if(typed.kind!=="polarLine"||typed.start.kind!=="coordinate")throw Error("missing typed polar line");
+    for(const [scalar,node,value] of [[construction.start.coordinate!.x,typed.start.x,start[0]],[construction.start.coordinate!.y,typed.start.y,start[1]],
+      [construction.angle,typed.angleDeg,angle],[construction.length,typed.length,length]] as const){
+      expect(scalar).toMatchObject({references:[],geometryProperties:[],geometryBuiltinArguments:[],type:{kind:"number"}});
+      expect(node.span).toEqual(scalar!.ast.span);
+      expect(Number(logical.logicalText.slice(scalar!.ast.span.start,scalar!.ast.span.end))).toBe(value);
+      if(value>=0)expect(node).toMatchObject({kind:"numberLiteral",type:{kind:"number"},value});
+      else expect(node).toMatchObject({kind:"unary",operator:"-",operand:{kind:"numberLiteral",value:-value}});
+    }
+    expect(graph.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entry.executionPosition);expect(Number.isSafeInteger(entry.executionPosition)).toBe(true);expect(graph.directByEndpointId.get("geometry-value:"+key)).toBeUndefined();
+    const character=lines[row]!.indexOf(st.name!),from=offset+character,caret={line:row,character};
+    const target={occurrence,statementIndex:i,sourceRevision:root.sourceRevision,token:{from,to:from+st.name!.length},offset:from,publicationKind:"line" as const};
+    const query=(candidate:typeof doc=doc)=>queryDslGraphImmutableGeometryEvaluationResult(candidate,caret);
+    expect(query()).toEqual(target);expect(queryDslGraphImmutablePointEvaluationResult(doc,caret)).toBeNull();
+    const reject=(candidate:typeof doc=doc)=>expect(query(candidate)).toBeNull();
+    const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(k=>[k,(object as Record<string,unknown>)[k]]));Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
+    alter(construction.start,{role:"pointReference"});alter(construction.start,{source:"(99,99)"});
+    const xAst=construction.start.coordinate!.x!.ast;
+    if(xAst.kind==="numberLiteral")alter(xAst,{value:999});
+    else if(xAst.kind==="unary"&&xAst.operand.kind==="numberLiteral")alter(xAst.operand,{value:999});
+    else throw Error("unexpected literal coordinate AST");
+    for(const scalar of [construction.angle,construction.length]){alter(scalar!,{type:{kind:"boolean"}});alter(scalar!.ast,{span:{start:0,end:1}});}
+    alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,initializer:{...st.payloadPhysicalSpans!.initializer,segments:[]}}});
+    alter(owner,{declaredInterfaceType:"path"});
+    reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,-1)}});
+    reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("geometry-value:"+key,[])}});
+    expect(query()).toEqual(target);
+    return {occurrence,key,start,end,length,startAngle,endAngle,target};
+  });
+  expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const limit of [undefined,0,...(consumer?[1]:[]),undefined]){
+    const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+    const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.geometryValueProgram).toEqual(program);expect(wire.inspectionSelector).toBeUndefined();
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+      for(const row of rows){const pub=result.computedGeometryValues?.get(row.key);expect(pub?.occurrence).toEqual(row.occurrence);const value=pub?.value;
+        expect(value).toMatchObject({kind:"line",length:row.length,start:{x:expect.closeTo(row.start[0],12),y:expect.closeTo(row.start[1],12)},end:{x:expect.closeTo(row.end[0],12),y:expect.closeTo(row.end[1],12)}});
+        const displayed=immutableLinearEvaluationResultRows(result,row.target);
+        expect(displayed).toEqual([{field:"length",lengthKind:"line",value:row.length},{field:"start",value:[expect.closeTo(row.start[0],12),expect.closeTo(row.start[1],12)]},{field:"end",value:[expect.closeTo(row.end[0],12),expect.closeTo(row.end[1],12)]},{field:"startAngleDeg",value:row.startAngle},{field:"endAngleDeg",value:row.endAngle}]);
+        if(value?.kind!=="line")throw Error("missing own polar line publication");
+        const reject=(next:NonNullable<typeof pub>)=>expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:new Map(result.computedGeometryValues).set(row.key,next)},row.target)).toBeNull();
+        reject({...pub!,value:{kind:"point",x:0,y:0}});reject({...pub!,occurrence:{...row.occurrence,sourceStatementId:"foreign"}});
+        reject({...pub!,value:{...value,length:0}});reject({...pub!,value:{...value,length:NaN}});
+        reject({...pub!,value:{...value,start:{x:NaN,y:0}}});
+        reject({...pub!,value:{...value,end:{x:0,y:Infinity}}});
+        reject({...pub!,value:{...value,end:value.start}});
+        const absent=new Map(result.computedGeometryValues);absent.delete(row.key);
+        expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:absent},row.target)).toBeNull();
+        expect(immutableLinearEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"own failure"}]},row.target)).toBeNull();
+      }
+    }
+  }}finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2213 S13 direct literal immutable polar line exclusions (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Good:line=polar(start:(0,0),angle:0,length:10)",
+    "const Alias:line=Good","const L:number=10",
+    "const Dynamic:line=polar(start:(0,0),angle:0,length:L)",
+    "const DynamicStart:line=polar(start:(1+2,0),angle:0,length:10)",
+    "const DynamicAngle:line=polar(start:(0,0),angle:1+2,length:10)",
+    "const Zero:line=polar(start:(0,0),angle:0,length:0)",
+    "const Negative:line=polar(start:(0,0),angle:0,length:-10)",
+    "point P=coordinate(x:0,y:0)","const Reference:line=polar(start:P,angle:0,length:10)"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const name of ["Good","Alias","Dynamic","DynamicStart","DynamicAngle","Zero","Negative","Reference"]){
+    const line=lines.findIndex(row=>row.startsWith("const "+name+":")),character=lines[line]!.indexOf(name);
+    const target=queryDslGraphImmutableGeometryEvaluationResult(doc,{line,character});
+    if(name==="Good")expect(target).toMatchObject({publicationKind:"line"});else expect(target).toBeNull();
+  }
+});
+
+it.each([false,true])("#2213 S13 valid default and path-typed polar lines remain excluded (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const DefaultAngle:line=polar(start:(2,3),length:5)",
+    "const DefaultLength:line=polar(start:(2,3),angle:90)",
+    "const AsPath:path=polar(start:(2,3),angle:0,length:5)"];
+  const {doc,root,artifact,context}=await compileSavedPointGraph(lines.join("\n"));
+  const semantic=context.analysisFor(root.documentId)!;
+  const cases=[["DefaultAngle",5,7,3,"line"],["DefaultLength",100,2,103,"line"],["AsPath",5,7,3,"path"]] as const;
+  const rows=cases.map(([name,length,x,y,kind])=>{
+    const line=lines.findIndex(text=>text.startsWith("const "+name+":")),character=lines[line]!.indexOf(name),i=doc.statements.findIndex(st=>st.name===name);
+    const sid=artifact.statementIdByStatementIndex.get(i)!,occurrence={sourceStatementId:sid,instancePath:[]};
+    expect(semantic.geometryValuesByStatementId.get(sid)).toMatchObject({declaredInterfaceType:kind,construction:{kind:"polarLine"}});
+    expect(doc.geometryValueProgram?.find(item=>geometryValueOccurrenceKey(item.occurrence)===geometryValueOccurrenceKey(occurrence))).toMatchObject({declaredInterfaceType:kind,construction:{kind:"polarLine"}});
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,{line,character})).toBeNull();
+    return {occurrence,length,x,y};
+  });
+  const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,options)).toBe(true);
+  const wire=buildRustEvaluationInput(doc.document.elements,options);expect(wire.inspectionSelector).toBeUndefined();
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);
+      const result=evaluationPayloadToResult(payload);
+      for(const {occurrence,length,x,y} of rows){
+        const publication=result.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence));
+        expect(publication?.occurrence).toEqual(occurrence);
+        expect(publication?.value).toMatchObject({kind:"line",length,start:{x:2,y:3},end:{x:expect.closeTo(x,12),y:expect.closeTo(y,12)}});
+      }
+    }
+  }finally{await rust.dispose();}
+});
