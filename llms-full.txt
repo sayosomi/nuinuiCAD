@@ -3840,8 +3840,7 @@ seams inherit fabric bend. Use `bend` to override either default. For
 `insert Mount(root: BaseSeam, into: Top, center: Front.middle)` the
 center belongs to side a of Top. The root length supplies the width.
 Set `width` in millimeters to override it. The extra hidden depth
-`insetMm` defaults to zero. Use `root: reverse(BaseSeam)` for a reversed
-root. Only a single straight root on a plain cut or a matching pair of
+`insetMm` defaults to zero. Only a single straight root on a plain cut or a matching pair of
 cuts can have a positive inset. Its parallel inset must leave a
 single connected root, including at the chosen mesh pitch. If a curved
 tip disappears, decrease `pitchMm` or `insetMm`. For a centered insert,
@@ -3855,6 +3854,39 @@ endpoint on its first piece and a point strictly inside a main chamber
 piece. Use `join: @surfacePoint` and `side: @outside`.
 The angle and bend length control its direction at the
 attachment. All chambers require a positive `pressurePa`.
+
+### Choosing which end of a bag goes first
+
+The [root direction example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-root-direction.nui)
+attaches an asymmetric bag to a 40 mm seam. The bag has two matching
+cuts, filled before insertion, and one straight root seam named `Base`.
+The root and the body seam run in opposite directions on the drawing.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+insert Mount(root: forward(Base), into: Host, rangeMm: [5, 25], ease: @none)
+```
+
+Read the endpoints in the resolved sewing direction of side a of `Base`.
+Measure the interval along side a of `Host`. A center mark at 15 mm with
+`width: 20` gives the same interval.
+
+| Root | At 5 mm in this example | At 25 mm |
+| --- | --- | --- |
+| `Base` | End | Start |
+| `forward(Base)` | Start | End |
+| `reverse(Base)` | End | Start |
+
+Automatic direction follows the root when both seams point the same way
+and reverses it when they point opposite ways. For perpendicular directions,
+choose either explicit form. These choices leave the stitches between the
+two cuts and their match marks in place. Reversing both banks of `sew Base`
+itself changes which material endpoint counts as the start.
+
+Use `forward` only in the `root` field for a single straight root seam of a
+prefilled bag attached to an ordinary body seam. It takes one seam name.
+Single layers, two-root bags, folded openings, unfilled pairs, darts and
+slits keep their existing forms.
 
 ### Choosing how to fit two edges
 

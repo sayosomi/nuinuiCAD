@@ -68,6 +68,31 @@ assembly Sample`).replace("  chamber Body", `  piece Top(panel:Arm)
   sew Outer(a:[Top.edge],b:[Bottom.edge])
   chamber Bag(parts:[Top,Bottom],pressurePa:90)
   chamber Body`);
+  it("targets only the inner sew in forward and preserves comments across rename", () => {
+    const text = sample.replace("  chamber Body", [
+      "  piece Top(panel:P)",
+      "  piece Under(panel:P)",
+      "  sew forward(a:[Top.rim],b:[Under.rim])",
+      "  insert Mount(root: forward /* direction */ ( /* cut */ forward /* end */ ), into: Join, rangeMm:[1,3])",
+      "  chamber Bag(parts:[Top,Under],pressurePa:90)",
+      "  chamber Body",
+    ].join("\n"));
+    const position = text.lastIndexOf("forward");
+    const input = snapshot(text);
+    const q = { ...input, position };
+    const declaration = text.indexOf("forward");
+    const use = { from: position, to: position + 7 };
+    expect(queryDslDefinition(q)?.declarationRange).toEqual({ from: declaration, to: declaration + 7 });
+    expect(queryDslReferences(q)?.referenceRanges).toEqual([use]);
+    expect(queryDslCompletion(q)?.replacementRange).toEqual(use);
+    const names = queryDslCompletion(q)?.candidates.map(c => c.label);
+    expect(names).toContain("forward");
+    expect(names).not.toContain("Top");
+    expect(rename(text, position, "Foot")).toBe(text.replace("sew forward", "sew Foot").replace("forward /* end", "Foot /* end"));
+    const bare = text.replace("forward /* direction */ ( /* cut */ forward /* end */ )", "forward");
+    expect(snapshot(bare).semantic.compiled.diagnostics).toEqual([]);
+  });
+
   it("binds both fold seams inside reverse, preserving the list on rename", () => {
     for (const name of ["Upper", "Lower"]) {
       const position = folded.indexOf(name);
