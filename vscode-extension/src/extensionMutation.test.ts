@@ -101,6 +101,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       if (errors.length) throw new AggregateError(errors, "S2b1 registered Host cleanup failed");
     })();
     const releaseCleanup = registerReleasingTestCleanup(cleanup);
+    let outcome: { ok: true; value: R } | { ok: false; error: unknown };
     try {
       if (!savedPath) await writeFile(root, raw);
       const doc = documentFor(root, `file://${root}`, await readFile(root, "utf8"));
@@ -159,13 +160,23 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies,runAndWaitForPickStart:()=>runAndWaitForRegisteredPickStart(canvas,run), proof: { from, to }, doc, editor, emit, patches, host, rust, root,
+      outcome = { ok: true, value: await action({ run, replies,runAndWaitForPickStart:()=>runAndWaitForRegisteredPickStart(canvas,run), proof: { from, to }, doc, editor, emit, patches, host, rust, root,
         undo: async () => vscode.commands.executeCommand("undo"),
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
-      });
-    } finally {
-      try { await cleanup(); } finally { releaseCleanup(); }
+      }) };
+    } catch (error) {
+      outcome = { ok: false, error };
     }
+    try { await cleanup(); }
+    catch (cleanupError) {
+      // Preserve the original failure (including its cause) first. A later
+      // disposer must not replace the evidence for the initiating failure.
+      if (!outcome.ok) throw new AggregateError([outcome.error, cleanupError],
+        "Registered Host action and cleanup failed", { cause: cleanupError });
+      throw cleanupError;
+    } finally { releaseCleanup(); }
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
   };
 
 
@@ -468,6 +479,31 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       expect(mocks.contexts).toEqual([peerContext]);
     } finally { retireFixtureContext(peerContext); }
     expect(mocks.documentChangeListeners).toHaveLength(0);
+  });
+
+  it("preserves the initiating Host rejection when a later disposer also fails", async () => {
+    const cause = new Error("original operation cause");
+    const primary = new Error("controlled registered action failure", { cause });
+    const secondary = new Error("controlled later disposal failure");
+    const laterCleanup = vi.fn();
+    let rejected: unknown;
+    try {
+      await setupNative(body("extend <?>(to: <?>)"), "header", "<?>", async () => {
+        mocks.contexts.at(-1)!.subscriptions.push({ dispose() { throw secondary; } }, { dispose: laterCleanup });
+        throw primary;
+      });
+    } catch (error) { rejected = error; }
+    expect(laterCleanup).toHaveBeenCalledTimes(1);
+    expect(mocks.documentChangeListeners).toHaveLength(0);
+    expect(mocks.contexts).toHaveLength(0);
+    expect(rejected).toBeInstanceOf(AggregateError);
+    const contains = (value: unknown, target: Error): boolean => value === target ||
+      (value instanceof Error && (contains(value.cause, target) ||
+        (value instanceof AggregateError && value.errors.some(error => contains(error, target)))));
+    expect(contains(rejected, secondary)).toBe(true);
+    expect(contains(rejected, primary)).toBe(true);
+    expect(contains(rejected, cause)).toBe(true);
+    expect((rejected as AggregateError).errors[0]).toBe(primary);
   });
 
   it("retired file watcher cannot deliver previously captured notifications to either subscription", () => {
