@@ -24,7 +24,7 @@ import { proveGraphModuleBodyOrigin, proveModuleInstance, proveModuleScalarBindi
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
 import { geometryBuiltinArgumentSiteKey, isInlineGeometryOperand } from "./moduleSemanticTypes";
-import type { ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryReferenceSite, ModuleScalarExpressionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleRecordFieldSourceTarget, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryReferenceSite, ModuleScalarExpressionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleRecordFieldSourceTarget, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, scalarExpressionChildren, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { indexedRecordFieldPaths, moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -58,6 +58,7 @@ import { indexedRecordValueCollectionIdFor, recordFieldCollectionValueIdFor, rec
   recordScalarBindingIdForPath, recordScalarDeclarationVersionIdForPath, recordDefaultKeyFor, recordComputedReceiverKeyFor } from "../scalars/recordScalarLowering";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
+import { parseScalarExpression } from "../scalars/expressionParser";
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "../scalars/builtinFunctions";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarCallExpressionNode,
   TypedScalarExpression, TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
@@ -2522,15 +2523,20 @@ export type DslImmutablePointEvaluationResultTarget = DslImmutableEvaluationResu
 export type DslImmutableLinearEvaluationResultTarget = DslImmutableEvaluationResultBase &
   ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number});
 
+const immutableDeclaredTypeMatches=(type:DslValueType|null|undefined,kind:"point"|"line"|"path",optional=false)=>
+  optional?kind==="point"&&type?.kind==="optional"&&type.valueType?.kind==="point":type?.kind===kind;
+
 const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
   expectedScope?: string, spendWork?: (units: number) => boolean,
-  graphAuthority?:NonNullable<ReturnType<typeof graphRootSourceAuthority>>) => {
+  graphAuthority?:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,optionalGraphPoint=false) => {
   const statement = compiled.statements[index];
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
-  if (!mapping || !namespace || mapping.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return null;
+  if (!mapping || !namespace || mapping.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+      (optionalGraphPoint&&(!graphAuthority||kind!=="point"))) return null;
+  const typeMatches=(type:DslValueType|null|undefined)=>immutableDeclaredTypeMatches(type,kind,optionalGraphPoint);
   if (statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
-      statement.valueType?.kind !== kind || statement.exported || !statement.name) return null;
+      !typeMatches(statement.valueType) || statement.exported || !statement.name) return null;
   const { scopeIndex } = namespace;
   const scopeId = scopeIndex.scopeOfStatement.get(index);
   const scope = scopeId && scopeIndex.scopes.get(scopeId);
@@ -2547,7 +2553,7 @@ const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index:
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const value = analysis?.geometryValuesByStatementId.get(statementId);
   if (!value || analysis?.geometryValuesByStatementIndex.get(index) !== value || value.statementId !== statementId ||
-      value.statementIndex !== index || value.name !== statement.name || value.declaredValueType?.kind !== kind ||
+      value.statementIndex !== index || value.name !== statement.name || !typeMatches(value.declaredValueType) ||
       value.declaredInterfaceType !== kind || value.ownerModuleDefinitionStatementId !== null ||
       value.ownerModuleDefinitionStatementIndex !== null || value.exported || isInlineGeometryOperand(value)) return null;
   const initializer = statement.payloadSpans.initializer;
@@ -2575,8 +2581,8 @@ const proveImmutableDeclarationIdentity = (compiled: CompiledDslDocument, index:
       logical.logicalText.slice(nameSpan.start,nameSpan.end)!==statement.name)return null;
     const namePhysical=statement.namePhysicalSpan,projected=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,nameSpan);
     if(namePhysical?.sourceRevision!==root.sourceRevision||projected?.sourceRevision!==root.sourceRevision||
-      namePhysical.segments.length!==1||projected.segments.length!==1||
-      namePhysical.segments[0]!.from!==projected.segments[0]!.from||namePhysical.segments[0]!.to!==projected.segments[0]!.to||
+      !Array.isArray(namePhysical.segments)||namePhysical.segments.length!==1||projected.segments.length!==1||
+      !namePhysical.segments[0]||namePhysical.segments[0].from!==projected.segments[0]!.from||namePhysical.segments[0].to!==projected.segments[0]!.to||
       compiled.spans.sourceMap.source.slice(projected.segments[0]!.from,projected.segments[0]!.to)!==statement.name)return null;
   }
 
@@ -2610,27 +2616,13 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
   return occurrence;
 };
 
-/** Nonpoint declaration admission only: prove the current literal authored
- * constructor and its exact canonical semantic coordinates before reading
- * the selected immutable occurrence. The ordinary point/operand proof keeps
- * its existing narrower graph construction contract. */
-const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
-    kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
-    Pick<DslImmutableLinearEvaluationResultTarget,"occurrence"> &
-    ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number}) | null=>{
-  const identity=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
-  if(!identity)return null;
-  const {statement,value,initializer,occurrence}=identity;
+/** Shared exact physical initializer for ordinary graph immutable declarations. */
+const exactGraphImmutableInitializer=(compiled:CompiledDslDocument,index:number,
+    statement:Extract<DslStatement,{kind:"typedDeclaration"}>,initializer:DslSpan,spend:InspectionWorkCharge,
+    authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):LogicalStatement|null=>{
   const info=authority.map.statements[index];
   if(statement.opensBlock||!info?.range||info.range.startLine!==statement.line||info.range.endLine!==statement.line||
       info.openBraceLine!==statement.openBraceLine||info.closeBraceLine!==undefined)return null;
-  const expected=kind==="line"?"segment":"polyline";
-  const construction=value.construction;
-  if(value.backingTarget!==null||value.initializer||construction?.kind!==expected||
-      !construction.span||!sameSpan(construction.span,initializer)||
-      (value.valueExpression&&(value.valueExpression.kind!=="construction"||!value.valueExpression.span||
-        !sameSpan(value.valueExpression.span,initializer)||
-        (value.valueExpression.valueType&&value.valueExpression.valueType.kind!==kind))))return null;
   const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from),map=compiled.spans.sourceMap;
   if(!logical||!spend(statement.initializer.length+logical.segments.length+1))return null;
   const physical=statement.payloadPhysicalSpans?.initializer,projected=physicalSpanForLogicalRange(map,logical,initializer);
@@ -2644,6 +2636,49 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
   // Canonical logical continuations insert a single synthetic space;
   // physical projections omit that separator rather than storing it.
   if(projected.segments.map(part=>map.source.slice(part.from,part.to)).join(" ")!==statement.initializer)return null;
+  return logical;
+};
+
+const independentAuthoredLiteral=(scalar:ModuleScalarExpressionSemantic|null|undefined)=>
+    !!scalar&&Array.isArray(scalar.references)&&scalar.references.length===0&&
+    Array.isArray(scalar.geometryProperties)&&scalar.geometryProperties.length===0&&
+    Array.isArray(scalar.geometryBuiltinArguments)&&scalar.geometryBuiltinArguments.length===0&&
+    !scalar.staticNames?.length&&!scalar.optionalMembers?.length&&!scalar.loopMemberReferences?.length&&
+    !scalar.sourceOptionalMatchBindings?.length&&!scalar.localArgumentOccurrences?.size;
+
+const authoredLiteralNumber=(logicalText:string,scalar:ModuleScalarExpressionSemantic|null,span:DslSpan,spend:InspectionWorkCharge):number|null=>{
+    if(!scalar||!independentAuthoredLiteral(scalar)||scalar.type?.kind!=="number"||!scalar.ast?.span||!sameSpan(scalar.ast.span,span)||
+        !spend(span.end-span.start+1))return null;
+    const raw=logicalText.slice(span.start,span.end),parts=authoredNumericLiteralParts(raw);
+    if(!parts||parts.metadata)return null;
+    const number=Number(parts.raw),ast=scalar.ast;
+    const value=ast.kind==="numberLiteral"?ast.value:
+      ast.kind==="unary"&&(ast.operator==="-"||ast.operator==="+")&&raw[0]===ast.operator&&
+      ast.operand?.kind==="numberLiteral"&&!!ast.operand.span&&sameSpan(ast.operand.span,{start:span.start+1,end:span.end})
+        ?(ast.operator==="-"?-ast.operand.value:ast.operand.value):NaN;
+    return Number.isFinite(number)&&number===value?number:null;
+  };
+
+/** Nonpoint declaration admission only: prove the current literal authored
+ * constructor and its exact canonical semantic coordinates before reading
+ * the selected immutable occurrence. The ordinary point/operand proof keeps
+ * its existing narrower graph construction contract. */
+const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
+    kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
+    Pick<DslImmutableLinearEvaluationResultTarget,"occurrence"> &
+    ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number}) | null=>{
+  const identity=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
+  if(!identity)return null;
+  const {statement,value,initializer,occurrence}=identity;
+  const expected=kind==="line"?"segment":"polyline";
+  const construction=value.construction;
+  if(value.backingTarget!==null||value.initializer||construction?.kind!==expected||
+      !construction.span||!sameSpan(construction.span,initializer)||
+      (value.valueExpression&&(value.valueExpression.kind!=="construction"||!value.valueExpression.span||
+        !sameSpan(value.valueExpression.span,initializer)||
+        (value.valueExpression.valueType&&value.valueExpression.valueType.kind!==kind))))return null;
+  const logical=exactGraphImmutableInitializer(compiled,index,statement,initializer,spend,authority);
+  if(!logical)return null;
   const direct=parsePureGeometryConstructionInvocation(statement.initializer,kind,initializer.start);
   const call=direct?.parsed.invocation;
   if(!direct||!call||direct.parsed.diagnostics.length||call.callSpan.end!==initializer.end-1||
@@ -2668,31 +2703,13 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
       if(logical.logicalText.slice(closedSpan.start,closedSpan.end)!=="false")return null;
     }
   }
-  const independent=(scalar:ModuleScalarExpressionSemantic|null|undefined)=>
-    !!scalar&&Array.isArray(scalar.references)&&scalar.references.length===0&&
-    Array.isArray(scalar.geometryProperties)&&scalar.geometryProperties.length===0&&
-    Array.isArray(scalar.geometryBuiltinArguments)&&scalar.geometryBuiltinArguments.length===0&&
-    !scalar.staticNames?.length&&!scalar.optionalMembers?.length&&!scalar.loopMemberReferences?.length&&
-    !scalar.sourceOptionalMatchBindings?.length&&!scalar.localArgumentOccurrences?.size;
-  const literal=(scalar:ModuleScalarExpressionSemantic|null,span:DslSpan):number|null=>{
-    if(!scalar||!independent(scalar)||scalar.type?.kind!=="number"||!scalar.ast?.span||!sameSpan(scalar.ast.span,span)||
-        !spend(span.end-span.start+1))return null;
-    const raw=logical.logicalText.slice(span.start,span.end),parts=authoredNumericLiteralParts(raw);
-    if(!parts||parts.metadata)return null;
-    const number=Number(parts.raw),ast=scalar.ast;
-    const value=ast.kind==="numberLiteral"?ast.value:
-      ast.kind==="unary"&&(ast.operator==="-"||ast.operator==="+")&&raw[0]===ast.operator&&
-      ast.operand?.kind==="numberLiteral"&&!!ast.operand.span&&sameSpan(ast.operand.span,{start:span.start+1,end:span.end})
-        ?(ast.operator==="-"?-ast.operand.value:ast.operand.value):NaN;
-    return Number.isFinite(number)&&number===value?number:null;
-  };
   const proof=(semantic:ModuleGeometryConstructionSemantic|null|undefined):boolean=>{
     if(!semantic||semantic.kind!==expected||!semantic.span||!sameSpan(semantic.span,initializer))return false;
     const refs=semantic.kind==="segment"?[semantic.start,semantic.end]:semantic.points;
     if(!Array.isArray(refs)||refs.length!==spans.length||!spend(refs.length))return false;
     if(semantic.kind==="polyline"){
       const closed=semantic.closed;
-      if(semantic.collection||!closed||!independent(closed)||closed.type?.kind!=="boolean"||
+      if(semantic.collection||!closed||!independentAuthoredLiteral(closed)||closed.type?.kind!=="boolean"||
           closed.ast?.kind!=="booleanLiteral"||closed.ast.value!==false||!closed.ast.span||
           !sameSpan(closed.ast.span,closedSpan??{start:call.constructionSpan.end,end:call.constructionSpan.end+5}))return false;
     }
@@ -2704,7 +2721,7 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
           ref.valueType!==undefined||ref.coordinate?.kind!=="coordinate")return false;
       const xSpan=coordinateComponent(logical.logicalText,span,"x"),ySpan=coordinateComponent(logical.logicalText,span,"y");
       if(!xSpan||!ySpan)return false;
-      const x=literal(ref.coordinate.x,xSpan),y=literal(ref.coordinate.y,ySpan);
+      const x=authoredLiteralNumber(logical.logicalText,ref.coordinate.x,xSpan,spend),y=authoredLiteralNumber(logical.logicalText,ref.coordinate.y,ySpan,spend);
       if(x===null||y===null||(previous&&previous[0]===x&&previous[1]===y))return false;
       previous=[x,y];
     }
@@ -2713,6 +2730,53 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
   if(!proof(construction)||(value.valueExpression?.kind==="construction"&&
       value.valueExpression.construction!==construction&&!proof(value.valueExpression.construction)))return null;
   return kind==="line"?{occurrence,publicationKind:"line"}:{occurrence,publicationKind:"polyline",segmentCount:spans.length-1};
+};
+
+/** Exact literal point-if declaration only. The semantic branch proof checks
+ * the authored producer but never predicts which value the evaluator publishes. */
+const proveGraphLiteralPointIfDeclaration=(compiled:CompiledDslDocument,index:number,optional:boolean,
+    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):GeometryValueOccurrence|null=>{
+  const rootScope=compiled.sourceLexicalNamespace?.scopeIndex.rootScopeId;
+  if(!rootScope)return null;
+  const identity=proveImmutableDeclarationIdentity(compiled,index,"point",rootScope,spend,authority,optional);
+  if(!identity)return null;
+  const {statement,value,initializer,occurrence}=identity,expr=value.valueExpression;
+  if(statement.enclosing!==null||value.initializer!==null||value.construction!==null||value.backingTarget!==null||
+      expr?.kind!=="if"||!expr.span||!sameSpan(expr.span,initializer)||!value.declaredValueType||
+      !immutableDeclaredTypeMatches(expr.valueType,"point",optional))return null;
+  const logical=exactGraphImmutableInitializer(compiled,index,statement,initializer,spend,authority);
+  if(!logical||!spend(statement.initializer.length+1))return null;
+  const parsed=parseScalarExpression(logical.logicalText,initializer,{allowOpaqueNamedCalls:true,rolePostfix:true});
+  const raw=parsed.ast;
+  if(parsed.diagnostics.length||raw?.kind!=="valueIf"||!sameSpan(raw.span,initializer)||raw.condition.kind!=="booleanLiteral")return null;
+  const condition=expr.condition;
+  if(!condition||!independentAuthoredLiteral(condition)||condition.type?.kind!=="boolean"||condition.ast?.kind!=="booleanLiteral"||
+      !condition.ast.span||!sameSpan(condition.ast.span,raw.condition.span)||condition.ast.value!==raw.condition.value||
+      logical.logicalText.slice(raw.condition.span.start,raw.condition.span.end)!==(raw.condition.value?"true":"false"))return null;
+  const typeMatches=(branch:ModuleGeometryValueExpressionSemantic|null|undefined)=>
+    immutableDeclaredTypeMatches(branch?.valueType,"point",optional);
+  const coordinate=(branch:ModuleGeometryValueExpressionSemantic|null,rawBranch:ScalarExpressionAst|null|undefined)=>{
+    if(!branch||branch.kind!=="construction"||!branch.span||!typeMatches(branch)||rawBranch?.kind!=="call"||
+        !sameSpan(rawBranch.span,branch.span)||!spend(branch.span.end-branch.span.start+1)||
+        branch.construction?.kind!=="coordinate"||!branch.construction.span||!sameSpan(branch.construction.span,branch.span))return false;
+    const text=logical.logicalText.slice(branch.span.start,branch.span.end);
+    const direct=parsePureGeometryConstructionInvocation(text,"point",branch.span.start),call=direct?.parsed.invocation;
+    if(!direct||direct.spec.construction!=="coordinate"||!call||direct.parsed.diagnostics.length||
+        call.callSpan.end!==branch.span.end-1||call.args.length!==2||!spend(call.args.length))return false;
+    const xs=call.args.filter(arg=>arg.key==="x"),ys=call.args.filter(arg=>arg.key==="y");
+    return xs.length===1&&ys.length===1&&
+      authoredLiteralNumber(logical.logicalText,branch.construction.x,xs[0]!.valueSpan,spend)!==null&&
+      authoredLiteralNumber(logical.logicalText,branch.construction.y,ys[0]!.valueSpan,spend)!==null;
+  };
+  if(!coordinate(expr.thenBranch,raw.thenBranch))return null;
+  if(!optional)return coordinate(expr.elseBranch,raw.elseBranch)?occurrence:null;
+  const absent=expr.elseBranch;
+  if(absent?.kind!=="none"||!absent.span||!typeMatches(absent))return null;
+  if(raw.elseBranch){
+    return raw.elseBranch.kind==="noneLiteral"&&sameSpan(absent.span,raw.elseBranch.span)&&
+      logical.logicalText.slice(absent.span.start,absent.span.end)==="none"?occurrence:null;
+  }
+  return absent.span.start===expr.span.end&&absent.span.end===expr.span.end?occurrence:null;
 };
 
 /** For graph-only alias declarations, identity is rooted in actual lexical
@@ -2863,11 +2927,19 @@ const queryDslImmutablePointEvaluationResultInContext = (
   const statement = compiled.statements[index];
   if (statement?.kind !== "typedDeclaration") return null;
   const physical = statement.namePhysicalSpan;
-  if (!physical || physical.sourceRevision !== map.sourceRevision || physical.segments.length !== 1 ||
-      physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
+  if (!physical || physical.sourceRevision !== map.sourceRevision || !Array.isArray(physical.segments)||physical.segments.length !== 1 ||
+      !physical.segments[0]||physical.segments[0].from !== token.from || physical.segments[0].to !== token.to) return null;
   const scope=authority?namespace.scopeIndex.scopeOfStatement.get(index):undefined;
   if(authority&&!scope)return null;
   const kind=statement.valueType?.kind;
+  if(authority&&scope===namespace.scopeIndex.rootScopeId&&(kind==="point"||
+      (kind==="optional"&&statement.valueType?.valueType?.kind==="point"))){
+    const sid=mapping.statementIdByStatementIndex?.get(index);
+    if(sid&&compiled.moduleSemanticAnalysis?.geometryValuesByStatementId.get(sid)?.valueExpression?.kind==="if"){
+      const occurrence=proveGraphLiteralPointIfDeclaration(compiled,index,kind==="optional",spend,authority);
+      return occurrence?{occurrence,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
+    }
+  }
   if(includeLinear&&authority&&scope&&(kind==="line"||kind==="path")){
     const linear=proveGraphImmutableLinearDeclaration(compiled,index,scope,kind,spend,authority);
     return linear?{...linear,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;

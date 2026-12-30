@@ -10843,7 +10843,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2/S3 registered graph immutable coordinate/between, alias and literal line/path names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3/S4 registered graph immutable point, alias, literal line/path and value-if names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10857,6 +10857,16 @@ it.each([false,true])("#2213 S1/S2/S3 registered graph immutable coordinate/betw
     "namespace Shape {","  const Rail:line=segment(start:(6,7),end:(6,11))","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","}",
     "const AliasLine:line=Rail","const Dynamic:line=segment(start:(1+2,2),end:(5,2))","const Closed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)",
     "const Flat:line=segment(start:(0,0),end:(0,0))",
+    "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
+    "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
+    "const MaybeSome:point?=if(true){coordinate(x:3,y:4)}else{none}",
+    "const MaybeNone:point?=if(false){coordinate(x:3,y:4)}else{none}",
+    "const OmitSome:point?=if(true){coordinate(x:5,y:6)}",
+    "const OmitNone:point?=if(false){coordinate(x:5,y:6)}",
+    "const Flag:boolean=true","const DynamicIf:point=if(Flag){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
+    "const OtherBranch:point=if(true){Saved}else{coordinate(x:7,y:8)}",
+    "const OptionalBoth:point?=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
+    "namespace Guard {","  const NamespaceIf:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}","}",
     ...(ordered?["point Consumer=from(source:Deep)","line RailRead=from(source:Rail)","path TraceRead=from(source:Trace)"]:[])].join("\n");
   const document=documentFor(path,`file://${path}`,source);document.languageId="nui";
   const editor=editorFor(document),binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -10891,7 +10901,10 @@ it.each([false,true])("#2213 S1/S2/S3 registered graph immutable coordinate/betw
     const alias=source.indexOf("const Alias:")+6,deep=source.indexOf("const Deep:")+6,drawAlias=source.indexOf("const DrawAlias:")+6,nestedAlias=source.indexOf("const NestedAlias:")+6;
     await close(source.indexOf("=Saved",alias)+1);
     await close(source.indexOf("coordinate(x:3"));await close(first-1);expect(requests).not.toHaveBeenCalled();
-    for(const [offset,x,y] of [[first,3,4],[mid,25,10],[nested,8,9],[alias,3,4],[deep,3,4],[drawAlias,0,0],[nestedAlias,8,9]] as const){
+    const nameOffset=(name:string)=>source.indexOf("const "+name+":")+6;
+    const ifPoint=nameOffset("IfPoint"),ifOther=nameOffset("IfOther"),maybeSome=nameOffset("MaybeSome"),omitSome=nameOffset("OmitSome");
+    for(const [offset,x,y] of [[first,3,4],[mid,25,10],[nested,8,9],[alias,3,4],[deep,3,4],[drawAlias,0,0],[nestedAlias,8,9],
+      [ifPoint,1,2],[ifOther,-7,8],[maybeSome,3,4],[omitSome,5,6]] as const){
       for(const [index,value] of [`(${x}, ${y})`,String(x),String(y)].entries()){
         const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
         const picker=await show(offset+index);
@@ -10902,6 +10915,20 @@ it.each([false,true])("#2213 S1/S2/S3 registered graph immutable coordinate/betw
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(value);
       }
     }
+    const ifCount=requests.mock.calls.length,ifCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    for(const name of ["DynamicIf","OtherBranch","OptionalBoth","NamespaceIf"])await close(nameOffset(name));
+    await close(ifPoint-1);
+    expect(requests).toHaveBeenCalledTimes(ifCount);
+    await close(nameOffset("MaybeNone"));await close(nameOffset("OmitNone"));
+    expect(requests).toHaveBeenCalledTimes(ifCount+2);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(ifCopies);
+    await writeFile(dependency,library+"// value-if drift before dispatch\n");await close(ifPoint);
+    expect(requests).toHaveBeenCalledTimes(ifCount+2);await writeFile(dependency,library);
+    fail=true;await close(ifOther);fail=false;expect(requests).toHaveBeenCalledTimes(ifCount+3);
+    drift=true;await close(maybeSome);drift=false;await writeFile(dependency,library);expect(requests).toHaveBeenCalledTimes(ifCount+4);
+    const staleIf=await show(ifPoint);expect(staleIf.items[0]?.label).toBe("(1, 2)");staleIf.selectedItems=staleIf.items.slice(0,1);
+    await writeFile(dependency,library+"// if drift before accept\n");await staleIf.accept?.();await writeFile(dependency,library);
+    const cancelIf=await show(omitSome);expect(cancelIf.items[0]?.label).toBe("(5, 6)");await cancelIf.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(ifCount+6);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(ifCopies);
     const rail=source.indexOf("const Rail:")+6,trace=source.indexOf("const Trace:")+6,
       shadowRail=source.lastIndexOf("const Rail:")+6,shadowTrace=source.lastIndexOf("const Trace:")+6;
     const lineFields=["= Line length","= Start point","= End point","= Start angle","= End angle"],
