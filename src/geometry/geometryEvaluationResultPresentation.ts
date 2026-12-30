@@ -242,8 +242,9 @@ const otherConstructionPointOperandRows = (
       construction.center.elementId === pointId
       ? drawablePointOperandRows(evaluation, elementId, pointId, construction.center) : null;
   }
-  if (consumerForm !== "bezier" || construction.kind !== "bezierCurve" ||
-      construction.segments.length > maximumSegments) return null;
+  if (consumerForm !== "bezier" || construction.kind !== "bezierCurve" || !Array.isArray(construction.segments) ||
+      construction.segments.length > maximumSegments ||
+      (target.singleSegment!==undefined&&(target.singleSegment!==true||construction.segments.length!==1))) return null;
   const first = endpoint === "start";
   const segment = first ? construction.segments[0] : construction.segments.at(-1);
   const id = first ? "startPointId" : "endPointId";
