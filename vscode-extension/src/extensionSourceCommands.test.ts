@@ -6133,7 +6133,13 @@ it.each([
       "const ConstAlias:point=Immutable", "line AliasConstRead=segment(start:ConstAlias,end:ConstAlias)",
       "const DeepAlias:point=ConstAlias","line DeepAliasRead=segment(start:DeepAlias,end:(0,0))",
       "point FailedSource=coordinate(x:3,y:1/0)", "line FailedRead=segment(start:Immutable,end:FailedSource)",
-      "line FailedAliasRead=segment(start:ConstAlias,end:FailedSource)"] :
+      "line FailedAliasRead=segment(start:ConstAlias,end:FailedSource)",
+      "point BetweenA=coordinate(x:-4,y:6)","point BetweenB=coordinate(x:20,y:14)",
+      "const BetweenMid:point=between(start:BetweenA,end:BetweenB,ratio:0.25)",
+      "const BetweenEnd:point=between(start:BetweenA,end:BetweenB,ratio:1)",
+      "line BetweenRead=segment(start:BetweenMid,end:BetweenEnd)",
+      "line FailedBetweenRead=segment(start:BetweenMid,end:FailedSource)",
+      "const BetweenAlias:point=BetweenMid","line BetweenAliasRead=segment(start:BetweenAlias,end:(0,0))"] :
       operand ? ["point Ratio = coordinate(x: 25,y:10)", "point Other = coordinate(x:-9,y:12)",
       "line RootRead = segment(start: Ratio,end: Other)", "namespace Details {", "  point Ratio = coordinate(x: 7,y:8)",
       "  line NestedRead = segment(start: Ratio,end: Other)", "  namespace Deep {", "    point Anchor = coordinate(x:-3,y:17)", "  }",
@@ -6173,7 +6179,7 @@ it.each([
   let failNative = false;
   let drift = false;
   const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
-    accept?: () => unknown; dispose: () => void }> = [];
+    accept?: () => unknown; dismiss?: () => unknown; dispose: () => void }> = [];
   try {
     await writeFile(path, source);
     await writeFile(dependency, library);
@@ -6188,9 +6194,10 @@ it.each([
         items: [] as readonly vscode.QuickPickItem[],
         selectedItems: [] as readonly vscode.QuickPickItem[],
         accept: undefined as (() => unknown) | undefined,
+        dismiss: undefined as (() => unknown) | undefined,
         show: trackMock(vi.fn()), hide: trackMock(vi.fn()), dispose: trackMock(vi.fn()),
         onDidAccept: (listener: () => unknown) => { picker.accept = listener; return disposable(); },
-        onDidHide: () => disposable()
+        onDidHide: (listener: () => unknown) => { picker.dismiss = listener; return disposable(); }
       };
       pickers.push(picker);
       return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
@@ -6219,7 +6226,9 @@ it.each([
       {offset:source.indexOf("start:Immutable",source.indexOf("line NestedRead"))+"start:Immutable".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
       {offset:source.indexOf("start:ConstAlias")+"start:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("end:ConstAlias")+"end:ConstAlias".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
-      {offset:source.indexOf("end:NestedAlias")+"end:".length+1,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
+      {offset:source.indexOf("end:NestedAlias")+"end:".length+1,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:BetweenMid")+"start:".length,labels:["(2, 8)","2","8"],values:["(2, 8)","2","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:BetweenEnd")+"end:BetweenEnd".length,labels:["(20, 14)","20","14"],values:["(20, 14)","20","14"],descriptions:pointDescriptions}
     ] : operand ? [
       {offset:source.indexOf("start: Ratio")+"start: ".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("end: Other")+"end: ".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
@@ -6317,21 +6326,28 @@ it.each([
     await failed.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     if(constOperand){
-      const aliasOffset=source.indexOf("start:ConstAlias")+"start:".length;
+      for(const [token,failedLine,label] of [["ConstAlias","FailedAliasRead","(25, 10)"],["BetweenMid","FailedBetweenRead","(2, 8)"]]){
+        const offset=source.indexOf("start:"+token)+"start:".length;
+        const before=requests.mock.calls.length;
+        await writeFile(dependency,library+"// const operand stale before dispatch\n");
+        expect((await show(offset)).items.map(row=>row.label)).toEqual(["Close"]);expect(requests).toHaveBeenCalledTimes(before);
+        await writeFile(dependency,library);
+        failNative=true;expect((await show(offset)).items.map(row=>row.label)).toEqual(["Close"]);failNative=false;
+        drift=true;expect((await show(offset)).items.map(row=>row.label)).toEqual(["Close"]);drift=false;
+        expect(requests).toHaveBeenCalledTimes(before+2);await writeFile(dependency,library);
+        const stale=await show(offset);expect(stale.items[0]?.label).toBe(label);
+        await writeFile(dependency,library+"// const operand stale before accept\n");stale.selectedItems=stale.items.slice(0,1);await stale.accept?.();
+        await writeFile(dependency,library);
+        const failed=await show(source.indexOf("start:"+token,source.indexOf("line "+failedLine))+"start:".length);
+        expect(failed.items.map(row=>row.label)).toEqual(["Close"]);
+        failed.selectedItems=failed.items.slice(0,1);await failed.accept?.();
+        const cancelled=await show(offset);expect(cancelled.items[0]?.label).toBe(label);
+        expect(cancelled.dismiss).toBeTypeOf("function");await cancelled.dismiss?.();
+        expect(requests).toHaveBeenCalledTimes(before+5);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+      }
       const before=requests.mock.calls.length;
-      await writeFile(dependency,library+"// alias stale before dispatch\n");
-      expect((await show(aliasOffset)).items.map(row=>row.label)).toEqual(["Close"]);expect(requests).toHaveBeenCalledTimes(before);
-      await writeFile(dependency,library);
-      failNative=true;expect((await show(aliasOffset)).items.map(row=>row.label)).toEqual(["Close"]);failNative=false;
-      drift=true;expect((await show(aliasOffset)).items.map(row=>row.label)).toEqual(["Close"]);drift=false;
-      expect(requests).toHaveBeenCalledTimes(before+2);await writeFile(dependency,library);
-      const staleAlias=await show(aliasOffset);expect(staleAlias.items[0]?.label).toBe("(25, 10)");
-      await writeFile(dependency,library+"// alias stale before accept\n");staleAlias.selectedItems=staleAlias.items.slice(0,1);await staleAlias.accept?.();
-      await writeFile(dependency,library);
-      const failedAlias=await show(source.indexOf("start:ConstAlias",source.indexOf("line FailedAliasRead"))+"start:".length);
-      expect(failedAlias.items.map(row=>row.label)).toEqual(["Close"]);
-      failedAlias.selectedItems=failedAlias.items.slice(0,1);await failedAlias.accept?.();
-      expect(requests).toHaveBeenCalledTimes(before+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+      expect((await show(source.indexOf("start:BetweenAlias")+"start:".length)).items.map(row=>row.label)).toEqual(["Close"]);
+      expect(requests).toHaveBeenCalledTimes(before);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     }
     expect(document.getText()).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
