@@ -62,7 +62,7 @@ self.addEventListener('message', async (event) => {
         if(geometry.length>=10000||geometryChars>maxResultChars)throw new Error('Canvas geometry exceeds result limit');
         geometry.push(item);
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
@@ -221,7 +221,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   const sites = deps.size!==0?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
-  const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',path:'+JSON.stringify(dragTarget.path)+',original:{dx:'
+  const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',original:{dx:'
     +numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy)+'}})':'undefined'
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',

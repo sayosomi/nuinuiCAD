@@ -484,6 +484,7 @@ test('actual certified Canvas transient evaluation proves baseline, revisits tar
 import type {Point} from '@nuinuicad/sdk'
 const Leaf=definePart(({base}:{base:Point})=>{
   const tip=offset({from:base,dx:-18,dy:2})
+  const discarded=offset(base,19,20)
   return {tip,line:segment(base,tip)}
 })
 const Parent=definePart((_:object)=>({leaf:Leaf({base:point(0,0)})}))
@@ -565,6 +566,15 @@ export const view=canvas({draw:()=>Root({})})
     assert.equal(skippedBaseline.status,'error')
     if(skippedBaseline.status==='error')assert.match(skippedBaseline.diagnostic,/baseline/)
     assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+    const discarded=normal.sourceSites.calls.find(call=>call.operation==='offset'&&text.slice(call.call.start,call.call.end)==='offset(base,19,20)')!
+    for(const forged of [{...selected,path:['not-emitted']},{...selected,path:['parent','leaf','line','end']},{...selected,site:discarded.id}]){
+      const forgedDrag=await preparePattern(snapshot,entry,auth(snapshot),{numericDrag:{sites:normal.sourceSites,selected:forged}})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+      const forgedBaseline=await onPage(page,forgedDrag,forgedDrag.dragTarget!.original)
+      assert.equal(forgedBaseline.status,'error','wrong, coordinate-identical, or invisible output cannot establish a drag session')
+      if(forgedBaseline.status==='error')assert.match(forgedBaseline.diagnostic,/output path/)
+      assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+    }
     // Same SDK roles in the ordinary positional form, including a
     // decimal/signed literal; expression/variable forms remain refused.
     const positionalText=text.replace('offset({from:base,dx:-18,dy:2})','offset(base,-18.5,2.25)')

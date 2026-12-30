@@ -12,7 +12,7 @@ type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<s
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
-export type NumericDragTarget = Readonly<{site:string;path:readonly string[];original:Readonly<{dx:number;dy:number}>}>
+export type NumericDragTarget = Readonly<{site:string;path:readonly string[];outputPath:readonly string[];original:Readonly<{dx:number;dy:number}>}>
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
@@ -21,7 +21,7 @@ type Frame = { dragFrame?:Readonly<{site:string;ordinal:number}>; instance: stri
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-type DragTransaction = {target:NumericDragTarget;values:NumericDragValues;hits:Set<keyof NumericDragValues>}
+type DragTransaction = {target:NumericDragTarget;values:NumericDragValues;hits:Set<keyof NumericDragValues>;result?:object}
 let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
@@ -223,7 +223,12 @@ export function readNumericDragLiteral(site:string,role:keyof NumericDragValues,
   drag.hits.add(role)
   return drag.values[role]
 }
-export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unknown,draw:()=>T):{value:T;trace:readonly PartTrace[];fallback:false}{
+export function recordNumericDragPoint(site:string,point:object):void{
+  const drag=transaction?.drag
+  if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==2)throw Error('Numeric drag result could not be proved')
+  drag.result=point
+}
+export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unknown,draw:()=>T):{value:T;trace:readonly PartTrace[];fallback:false;targetObject:object}{
   const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
   if(!value||Object.keys(value).length!==2||typeof value.dx!=='number'||!Number.isFinite(value.dx)
     ||typeof value.dy!=='number'||!Number.isFinite(value.dy)||!target.path.length||target.path.length>128
@@ -241,8 +246,8 @@ export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unkno
   try{
     const result=draw()
     freezeData(result)
-    if(drag.hits.size!==2)throw Error('Numeric drag target was not uniquely consumed')
-    return {value:result,trace:finishPartEvaluation(true),fallback:false}
+    if(drag.hits.size!==2||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
+    return {value:result,trace:finishPartEvaluation(true),fallback:false,targetObject:drag.result}
   }catch(error){
     // Unlike ordinary reuse, a transient drag must NEVER fall back to
     // a second/full evaluation. The caller retires the session.
@@ -346,12 +351,22 @@ function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,
     return current
   })
 }
-export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.stringify,observe:(object:object,path:readonly string[])=>void):string|undefined{
-  return serializeObservedObjects(value,stringify,(current,path)=>{
+export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.stringify,observe:(object:object,path:readonly string[])=>void,
+  expectedPath:readonly string[],target:object):string|undefined{
+  let matched=0
+  const json=serializeObservedObjects(value,stringify,(current,path)=>{
     if(path.length>1024)throw Error('Canvas result exceeds path limit')
-    if(current!==null&&typeof current==='object'){observe(current,path);return true}
+    if(current!==null&&typeof current==='object'){
+      if(path.length===expectedPath.length&&path.every((key,i)=>key===expectedPath[i])){
+        if(current!==target)throw Error('Numeric drag output path has a different object')
+        matched++
+      }
+      observe(current,path);return true
+    }
     return false
   })
+  if(matched!==1)throw Error('Numeric drag output path was not emitted')
+  return json
 }
 export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[]} {
   const source=transaction?.source

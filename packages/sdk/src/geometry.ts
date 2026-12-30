@@ -1,5 +1,5 @@
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -334,6 +334,15 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     if(inputs){recordSourceUses(value,inputs);consumedInputs.delete(value)}
   }
   return value
+}
+
+// The certified transient variant records the actual branded SDK point
+// returned by its exact offset call. It must later be emitted at the
+// selected serialized path; equal coordinates are not identity proof.
+export function captureNumericDragPoint(site:string,result:Point):Point{
+  if(!points.has(result))throw Error('Numeric drag result is not an SDK Point')
+  recordNumericDragPoint(site,result)
+  return result
 }
 
 // Capture only the actual values of compiler-marked const declarations.

@@ -672,7 +672,9 @@ and the legacy .nui route remain separate. No source mutation is involved.
 For the #3545 numeric-drag development runtime, a separate compiler-certified
 transient Canvas artifact intersects the normal typed argument table with a
 static, unique original part call-site chain. The first run must consume both
-original offset literals on a cold traversal; subsequent runs use the same
+original offset literals on a cold traversal and emit the actual returned SDK
+Point object at the selected output path; equal coordinates are not identity.
+Subsequent runs use the same
 isolated Worker and skip cache hits along the target's ancestor chain, then
 use ordinary producer/input keys for dependent parts. Source-recording
 receipts are never cached, replayed, or emitted by the transient artifact.
