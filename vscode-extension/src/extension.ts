@@ -1,3 +1,4 @@
+import { createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature';
 import { sewingPickDrawing } from "@nuinuicad/nui-language";
 import {nativeShowQuickPick} from "./nativeQuickInput";
 import { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
@@ -817,6 +818,15 @@ export const activate = (
 ): void => {
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
+  const typeScriptCanvas = createTypeScriptCanvasFeature(context);
+  context.subscriptions.push(typeScriptCanvas);
+  if (vscode.ExtensionMode?.Test !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
+    context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testTsCanvasObservation", typeScriptCanvas.observation),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasInput", typeScriptCanvas.testInput),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDiscovery", typeScriptCanvas.discovery),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHistory", typeScriptCanvas.history),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHold", typeScriptCanvas.setHoldCandidate));
+  }
   const openDocumentAnalysis = sharedOpenDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
   // The Host registry owns interpretation for the entire session, including
   // provisional/fatal Source. The Webview never infers a mode from syntax.
@@ -7720,6 +7730,12 @@ export const activate = (
       return;
     }
 
+    const tsEditor = vscode.window.activeTextEditor;
+    const tsTab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    if (tsEditor && isTypeScriptCanvasSource(tsEditor.document) && tsTab instanceof vscode.TabInputText && tsTab.uri.toString() === tsEditor.document.uri.toString()) {
+      await typeScriptCanvas.open(tsEditor.document);
+      return;
+    }
     void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.sourceOrOutputPreview", extensionDisplayLanguage()));
   });
   const explainUnavailableDraftCopy = (session: DocumentSession): boolean => {

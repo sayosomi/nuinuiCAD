@@ -81,7 +81,7 @@ const cubicPointAt = (segment: BezierLikeSegment, t: number): ScreenPoint => {
 };
 
 export const sampleBezierCurveScreenPoints = (
-  curve: ComputedBezierCurve,
+  curve: {segments:readonly BezierLikeSegment[]},
   worldToScreen: (point: ScreenPoint) => ScreenPoint
 ) =>
   curve.segments.flatMap((segment) =>
@@ -266,9 +266,9 @@ export type CanvasGeometryHitReceipt = CanvasGeometryHitCandidate & {
 
 type CanvasGeometryHitTestInput = {
   screen: ScreenPoint;
-  lines: Array<{ line: ComputedLine; start: ScreenPoint; end: ScreenPoint }>;
+  lines: Array<{ line: Pick<ComputedLine,"elementId"|"name">; start: ScreenPoint; end: ScreenPoint }>;
   arcs?: Array<{ arc: ComputedArcLine; points: ScreenPoint[] }>;
-  curves?: Array<{ curve: ComputedBezierCurve; points: ScreenPoint[] }>;
+  curves?: Array<{ curve: Pick<ComputedBezierCurve,"elementId"|"name">; points: ScreenPoint[] }>;
   offsetLines?: Array<{ line: ComputedOffsetLine; points: ScreenPoint[] }>;
   joinedPaths?: Array<{ line: ComputedJoinedPath; points: ScreenPoint[] }>;
   polylines?: Array<{ polyline: ComputedPolyline; points: ScreenPoint[] }>;

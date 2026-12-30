@@ -1,4 +1,5 @@
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
+import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { PartTrace, SourceOutput } from '@nuinuicad/sdk/development'
 
@@ -40,8 +41,9 @@ addEventListener('message', function receive(event) {
 });
 `
 
-function frameDocument(): string {
-  const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('')
+function frameDocument(parentNonce?:string): string {
+  if(parentNonce!==undefined&&!/^[a-zA-Z0-9_-]{16,128}$/.test(parentNonce))throw new Error('Invalid trusted host CSP nonce')
+  const nonce = parentNonce ?? [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('')
   // Opaque-origin document, without allow-same-origin, network, navigation,
   // form, download or parent DOM access. Blob Worker inherits this policy.
   // This is not an isolation claim for arbitrary Node or VS Code hosts.
@@ -93,7 +95,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     return { requests: this.requests, responses: this.responses }
   }
 
-  constructor(private readonly owner: Document) {}
+  constructor(private readonly owner: Document, private readonly parentNonce?:string) {}
 
   run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false): Promise<WorkerReply> {
     if (!bundle || bundle.length > MAX_BUNDLE_CHARS) return Promise.resolve({ status: 'error', diagnostic: 'Worker bundle exceeds development limit' })
@@ -148,6 +150,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 if(!validSourceOutputs(message.sourceOutputs)||this.persistent)throw new Error('Invalid source outputs')
                 reply={...reply,sourceOutputs:message.sourceOutputs}
               }
+              if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
+                if(this.persistent||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
+                reply={...reply,canvasGeometry:message.canvasGeometry}
+              }
               if(this.persistent){
                 if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
                 reply={status:'success',value,trace:message.trace,reuseFallback:message.reuseFallback}
@@ -183,7 +189,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         }
       }
       try {
-        frame.srcdoc = frameDocument()
+        frame.srcdoc = frameDocument(this.parentNonce)
         if (!this.owner.body) throw new Error('Execution host does not have a document body')
         this.owner.body.appendChild(frame)
       } catch (error) {

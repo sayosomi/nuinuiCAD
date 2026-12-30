@@ -52,3 +52,7 @@ or native process). Separately, Cargo runs the existing native evaluator as
 the comparison oracle for endpoints, join, controls, tangents and lengths.
 The independent oracle requires the same locked native dependencies; tests
 are run with Node's test runner rather than the browser-facing Vitest suite.
+
+## Explicit Canvas preview
+
+`canvas({ draw: () => Hand({ notch: point(24, 8), width: 12 }) })` declares a lazy preview of a constructed part. Export the declaration by name and open the source's Canvas in the trusted VS Code extension. It is an opaque declaration, not a command that executes another preview or outputs a file. See the [runtime verification](../pattern-runtime/README.md#selected-vs-code-canvas-preview-3542).

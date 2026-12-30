@@ -719,6 +719,26 @@ describe("dogfood build and immutable publication", () => {
     expect(validateSnapshot(snapshotPath, { platform: process.platform, architecture: process.arch })).toEqual(metadata);
   });
 
+  it("includes exactly declared TS preview runtime files and requires its geometry artifact", () => {
+    const context=makeBuildContext(),extension=join(context.repositoryPath,"vscode-extension");
+    const manifestPath=join(extension,"package.json");
+    writeText(manifestPath,JSON.stringify({...JSON.parse(fs.readFileSync(manifestPath,"utf8")),nuinuiPatternRuntime:true}));
+    const base="dist/pattern-runtime/";
+    const native=base+`node_modules/@esbuild/${process.platform}-${process.arch}/`;
+    const resources=["dist/pattern-webview/webview.js","dist/pattern-webview/webview.css",base+"compiler.mjs",base+"geometry.wasm",
+      base+"node_modules/esbuild/package.json",base+"node_modules/esbuild/LICENSE.md",base+"node_modules/esbuild/lib/main.js",
+      base+"node_modules/typescript/package.json",base+"node_modules/typescript/LICENSE.txt",base+"node_modules/typescript/ThirdPartyNoticeText.txt",
+      base+"node_modules/typescript/lib/typescript.js",base+"node_modules/typescript/lib/lib.es2023.d.ts",native+"package.json",native+(process.platform==="win32"?"esbuild.exe":"bin/esbuild")];
+    for(const file of resources)writeText(join(extension,file),file);
+    const wasm=join(extension,base,"geometry.wasm");fs.rmSync(wasm);
+    expect(()=>buildSelectedSnapshot(context)).toThrow(/geometry.wasm/);writeText(wasm,"wasm");
+    const extra=join(extension,base,"author-source.ts");writeText(extra,"disallowed");
+    expect(()=>buildSelectedSnapshot(context)).toThrow(/Unexpected pattern runtime file/);fs.rmSync(extra);
+    const snapshot=buildSelectedSnapshot(context);
+    for(const file of resources)expect(Object.hasOwn(snapshot.files,`extension/${file}`)).toBe(true);
+    expect(validateSnapshot(snapshotPathFor(context,snapshot.identity),{platform:process.platform,architecture:process.arch})).toEqual(snapshot);
+  });
+
   it("requires the calibration Source for a new snapshot, but validates older manifests", () => {
     const context = makeBuildContext();
     const metadata = buildSelectedSnapshot(context);

@@ -1,7 +1,6 @@
-# Development-only TypeScript execution
+# TypeScript execution and selected Canvas previews
 
-This private workspace package is the #3539 execution milestone. It is not
-connected to the editor, CLI, MCP or production file/output commands.
+This private workspace package provides the #3539 execution foundation and the #3542 explicitly selected VS Code Canvas preview. It does not enable ordinary TypeScript execution, CLI, MCP or file/output commands.
 
 - The trusted host obtains current source snapshots, selects the source file
   and named callable export, and holds execution authorization for the exact
@@ -151,3 +150,17 @@ The tests compare exact hand-marked TypeScript ranges, local binding
 definitions, patch and draft controls, actual serialized part/loop and
 shared-object selections against ordinary fresh geometry, and stale result
 retirement.
+
+## Selected VS Code Canvas preview (#3542)
+
+Declare a named lazy preview, for example `export const hand = canvas({ draw: () => Hand({ notch: point(24, 8), width: 12 }) })`. Use the existing **Open Canvas** command from the saved TypeScript source in a trusted workspace, and choose one of the named previews if there are several. Reading the source does not execute it, no other drawing callback is run, and ordinary TS/bare part exports are not eligible. A selected preview refreshes from local relative imports and current editor buffers; unapproved external imports are rejected, not installed. Errors and stale/cancelled results cannot remain the currently admitted geometry. Reopen explicitly after permission expiry. This initial Canvas shows selected geometry and supports selection and pan/zoom, not source mutation or formal output.
+
+The extension build packages a trusted compiler with the exact SDK source and its locked compiler/bundler. Dogfood build adds real geometry WASM from the same source revision to the immutable runtime manifest. Existing .nui path/CSP is unchanged. For an automated isolated real Extension Host check (no daily profile or Human Dogfood launch), build the UI, supply the actual native evaluator and locked WASM in the task-owned workspace, and run:
+
+```sh
+npm run build:vscode
+cp "$NUI_GEOMETRY_WASM" vscode-extension/dist/pattern-runtime/geometry.wasm
+NUINUICAD_RUST_EVALUATION_BINARY=/absolute/task/target/debug/evaluation_stdio node scripts/vscode/runTypeScriptCanvasHostTest.mjs
+```
+
+The test creates synthetic sources, renders the real hand geometry, exercises selection/pan/zoom, dependency edits and recovery, holds a real stale Worker candidate, selects named previews, verifies the opaque Worker cannot access a local test endpoint, exercises timeout/recovery, and confirms the existing .nui command. The test runs only in a disposable synthetic trusted profile. It does not claim user operation-feel or untrusted-workspace execution permission.

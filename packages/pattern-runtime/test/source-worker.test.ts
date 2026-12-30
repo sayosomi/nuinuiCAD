@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -129,6 +129,41 @@ export const view=definePart(({n}:{n:number})=>({p:point(n,0)}))`
     assert.notEqual(selectedOccurrence.occurrence.instance,'entry')
     assert.equal(selectedOccurrence.occurrence.frames[0]?.site,'selected-entry')
     assert.equal(selected.sourceSites?.entryDefinition?.file,'entry.ts')
+    const preview:PatternSnapshot={projectId:'canvas',revision:'1',dependencies:[],files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,bezier,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0),b=point(10,0)
+  return {a,b,curve:bezier(a,b,{startAngle:0,startLength:2,endAngle:0,endLength:3}),line:segment(a,b),fake:{x:99,y:99}}
+})
+export const view=canvas({draw:()=>Piece({})})
+export const other=canvas({draw:()=>{throw Error('unselected preview executed')}})
+export const none=()=>Piece({})
+`}]}
+    assert.deepEqual(inspectCanvasEntries(preview,'entry.ts'),['other','view'])
+    const candidate=await preparePattern(preview,entry,auth(preview),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
+    const drawn=await run(candidate,{})
+    assert.equal(drawn.status,'success')
+    if(drawn.status!=='success')throw Error('Canvas preview failed')
+    assert.ok(drawn.canvasGeometry)
+    assert.equal(drawn.canvasGeometry.some(g=>g.path[0]==='fake'),false)
+    const curve=drawn.canvasGeometry.find(g=>g.kind==='bezier')
+    assert.equal(curve?.kind,'bezier')
+    if(curve?.kind!=='bezier')throw Error('missing exact cubic')
+    assert.equal(curve.segments.length,1)
+    const cubic=curve.segments[0]!
+    assert.deepEqual(cubic.start,{x:0,y:0});assert.deepEqual(cubic.end,{x:10,y:0})
+    assert.deepEqual(cubic.control1,{x:2,y:0});assert.equal(cubic.control2.x,7)
+    assert.ok(Math.abs(cubic.control2.y)<1e-12) // actual sin(pi) floating rounding
+    assert.equal((await occurrence(['curve']))?.site.operation,'bezier')
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const otherEntry={file:'entry.ts',exportName:'other'}
+    const otherAuthority={...inspectPatternIdentity(preview,otherEntry),trusted:true}
+    const next=await preparePattern(preview,otherEntry,otherAuthority,{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),otherAuthority)
+    assert.equal((await stats()).latest,undefined)
+    assert.equal((await run(next,{})).status,'error')
+
 
   }finally{
     await browser?.close()

@@ -637,9 +637,28 @@ patch plans; ambiguous arguments, stale revisions and unmodeled dependency
 types do not acquire edit authority. Reuse of source receipts across cached
 evaluations is not established in this milestone. Geometry operations
 themselves have no host messages. It is not an arbitrary Node
-execution sandbox and does not add a VS Code, CLI or MCP execution entry.
-Those hosts must establish equivalent isolation and authorization evidence
-before enabling TypeScript execution.
+execution sandbox. CLI and MCP do not have a TypeScript execution entry.
+
+The #3542 VS Code Canvas surface uses the existing registered `openCanvas`
+command for an explicitly selected named SDK `canvas({ draw })` declaration.
+Discovery is compiler-only, and the declaration is a lazy opaque identity;
+only the selected callback is run in a fresh isolated Worker. The extension
+owns the trusted local source snapshot (current buffers and confined literal
+relative imports), distinct generation and final publication admission.
+An edit invalidates the pending/displayed result before a new execution, and
+completed Worker data is not painted until the Host rechecks actual current
+source and authority. The TS-only webview uses a sandboxed opaque srcdoc with
+the trusted parent nonce and restrictive Worker policy, separate from the
+legacy .nui CSP; no privileged Node/Webview execution fallback. The packaged
+compiler, SDK source, pinned bundler, TypeScript libs and geometry WASM are
+extension-owned, not resolved from the user's project. The renderer consumes
+actual SDK identity-tagged emitted coordinates/cubic controls recorded in the
+same serialization. It shares the Canvas painter, viewport and hit-testing
+without synthesizing a legacy document or enabling legacy edit commands.
+Unapproved external imports are refused by this initial UI; output, writes
+and other execution entries are not enabled. The actual isolated automated
+VS Code Extension Host test verifies command, rendering, cancellation,
+current-source publication, diagnostics and normal legacy route.
 
 VS Code and Headless MCP each own their process lifecycle but reuse the same
 Node client/protocol implementation and Rust evaluator.

@@ -225,7 +225,7 @@ export function recordSourceGeometry(site:string, value:object, endpoints?:reado
 // Observe only values that the normal JSON conversion actually emits.
 // Do not traverse getters or read arbitrary properties separately. The
 // path describes the serialized selection, not an inferred authored slot.
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify): {json:string|undefined;outputs:readonly SourceOutput[]} {
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void): {json:string|undefined;outputs:readonly SourceOutput[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
   const paths=new WeakMap<object,readonly string[]>()
@@ -238,9 +238,10 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
     if(path&&parent){for(let i=0;i<parent.length;i++)path[i]=parent[i]!;path[parent.length]=key}
     first=false
     if(path && path.length>1024)source.disabled=true
-    if(!source.disabled && path && current!==null && typeof current==='object'){
+    if((!source.disabled||observe) && path && current!==null && typeof current==='object'){
+      if(observe){if(path.length>1024)throw new Error('Canvas result exceeds path limit');observe(current,path)}
       paths.set(current,path)
-      const receipt=source.receipts.get(current)
+      const receipt=source.disabled?undefined:source.receipts.get(current)
       if(receipt){
         chars+=receipt.instance.length+receipt.site.length+receipt.frames.reduce((n,frame)=>n+frame.instance.length+frame.site.length,0)+path.reduce((n,k)=>n+k.length,0)
         if(outputs.length>=10000||chars>2*1024*1024)source.disabled=true

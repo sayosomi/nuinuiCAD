@@ -162,6 +162,15 @@ const defaultDependencies = (): DogfoodDependencies => ({
       cwd: repositoryPath,
       stdio: "inherit"
     });
+    // The native build has resolved the lock. Package the same revision's
+    // geometry WASM in the immutable extension runtime (not a fetched binary).
+    // Historical snapshots without the preview feature remain buildable.
+    const extensionManifest=JSON.parse(fs.readFileSync(join(repositoryPath,"vscode-extension/package.json"),"utf8"));
+    if(extensionManifest.nuinuiPatternRuntime!==true)return;
+    execFileSync("cargo", ["rustc", "--locked", "--manifest-path", "rust-evaluator/Cargo.toml", "--lib", "--release", "--target", "wasm32-unknown-unknown", "--target-dir", "rust-evaluator/target", "--crate-type", "cdylib"], {
+      cwd: repositoryPath, stdio: "inherit"
+    });
+    fs.copyFileSync(join(repositoryPath,"rust-evaluator/target/wasm32-unknown-unknown/release/nuinuicad_rust_evaluator.wasm"),join(repositoryPath,"vscode-extension/dist/pattern-runtime/geometry.wasm"));
   },
   spawn: (command, args, options) => nodeSpawn(command, args, options),
   executeFile,
@@ -407,12 +416,38 @@ const collectTreeFiles = (rootPath: string, prefix: string, fileSystem: DogfoodF
   return files;
 };
 
-const collectExtensionSources = (extensionSource: string, fileSystem: DogfoodFileSystem): string[] => {
+const patternRuntimeFixedFiles = ["dist/pattern-webview/webview.js", "dist/pattern-webview/webview.css", "dist/pattern-runtime/compiler.mjs",
+  "dist/pattern-runtime/geometry.wasm", "dist/pattern-runtime/node_modules/esbuild/package.json",
+  "dist/pattern-runtime/node_modules/esbuild/LICENSE.md", "dist/pattern-runtime/node_modules/esbuild/lib/main.js",
+  "dist/pattern-runtime/node_modules/typescript/package.json", "dist/pattern-runtime/node_modules/typescript/LICENSE.txt",
+  "dist/pattern-runtime/node_modules/typescript/ThirdPartyNoticeText.txt", "dist/pattern-runtime/node_modules/typescript/lib/typescript.js",
+  "dist/pattern-runtime/node_modules/typescript/lib/lib.es2023.d.ts"] as const;
+const nativePatternFiles = (platform:string,architecture:string) => [
+  `dist/pattern-runtime/node_modules/@esbuild/${platform}-${architecture}/package.json`,
+  `dist/pattern-runtime/node_modules/@esbuild/${platform}-${architecture}/${platform==="win32"?"esbuild.exe":"bin/esbuild"}`
+];
+const isPatternRuntimeFile=(path:string,platform:string,architecture:string)=>
+  patternRuntimeFixedFiles.some(file=>path===file)||nativePatternFiles(platform,architecture).includes(path)||
+  /^dist\/pattern-runtime\/node_modules\/typescript\/lib\/lib\.[a-zA-Z0-9_.-]+\.d\.ts$/.test(path);
+const collectExtensionSources = (extensionSource: string, platform:string,architecture:string,fileSystem: DogfoodFileSystem): string[] => {
   const files = new Set<string>();
   for (const relativePath of requiredExtensionFiles) {
     const sourcePath = join(extensionSource, ...relativePath.split("/"));
     throwIfNotExists(fileSystem, sourcePath, `required extension runtime file ${relativePath}`);
     files.add(`extension/${relativePath}`);
+  }
+
+  const manifest=readJson(fileSystem,join(extensionSource,"package.json"),"extension package.json");
+  if(isRecord(manifest)&&manifest.nuinuiPatternRuntime===true){
+    const entries=collectTreeFiles(join(extensionSource,"dist/pattern-runtime"),"extension/dist/pattern-runtime",fileSystem);
+    for(const file of entries){
+      if(!isPatternRuntimeFile(file.slice("extension/".length),platform,architecture))throw new Error(`Unexpected pattern runtime file: ${file}`);
+      files.add(file);
+    }
+    for(const path of [...patternRuntimeFixedFiles,...nativePatternFiles(platform,architecture)]){
+      throwIfNotExists(fileSystem,join(extensionSource,path),`required pattern runtime file ${path}`);
+      files.add(`extension/${path}`);
+    }
   }
 
   const rootEntries = fileSystem.readdirSync(extensionSource, { withFileTypes: true });
@@ -446,9 +481,10 @@ const safeRuntimePath = (relativePath: string): boolean => {
   return parts.length > 0 && parts.every((part) => part !== "" && part !== "." && part !== "..");
 };
 
-const isRuntimeAllowlisted = (relativePath: string, platform: string): boolean => {
+const isRuntimeAllowlisted = (relativePath: string, platform: string,architecture:string): boolean => {
   if (relativePath === evaluatorRelativePath(platform)) return true;
   if (requiredExtensionFiles.some((file) => relativePath === `extension/${file}`)) return true;
+  if(relativePath.startsWith("extension/")&&isPatternRuntimeFile(relativePath.slice("extension/".length),platform,architecture))return true;
   return /^extension\/package\.nls.*\.json$/.test(relativePath) ||
     /^extension\/(?:syntaxes|media)\/.+/.test(relativePath);
 };
@@ -490,10 +526,11 @@ const copyRuntimeFiles = (
   repositoryPath: string,
   temporarySnapshotPath: string,
   platform: string,
+  architecture:string,
   fileSystem: DogfoodFileSystem
 ): Record<string, string> => {
   const extensionSource = join(repositoryPath, "vscode-extension");
-  const sourceFiles = collectExtensionSources(extensionSource, fileSystem);
+  const sourceFiles = collectExtensionSources(extensionSource,platform,architecture,fileSystem);
   const evaluatorPath = join(repositoryPath, "rust-evaluator", "target", "release", platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
   throwIfNotExists(fileSystem, evaluatorPath, "release evaluation_stdio binary");
   const runtimeFiles = [...sourceFiles, evaluatorRelativePath(platform)].sort(compareStrings);
@@ -617,6 +654,13 @@ const assertExtensionPackageResources = (
   if (!isRecord(extensionPackage) || extensionPackage.main !== "./dist/extension.js") {
     throw new Error("Snapshot extension package must use ./dist/extension.js as its entrypoint");
   }
+  if(extensionPackage.nuinuiPatternRuntime===true){
+    for(const file of [...patternRuntimeFixedFiles,...nativePatternFiles(metadata.platform,metadata.architecture)]){
+      if(!Object.hasOwn(metadata.files,`extension/${file}`))throw new Error(`Snapshot is missing required TS runtime file: ${file}`);
+    }
+  }else if(Object.keys(metadata.files).some(path=>path.startsWith("extension/dist/pattern-runtime/")||path.startsWith("extension/dist/pattern-webview/"))){
+    throw new Error("Snapshot contains undeclared TS runtime resources");
+  }
   const contributes = isRecord(extensionPackage.contributes) ? extensionPackage.contributes : undefined;
   if (!contributes) throw new Error("Snapshot extension package is missing contributes resources");
   const resourcePaths: string[] = [];
@@ -703,7 +747,7 @@ export const validateSnapshot = (snapshotPath: string, options: ValidateSnapshot
     throw new Error("Snapshot runtime manifest paths are not in deterministic sorted order");
   }
   for (const [path, digest] of Object.entries(metadata.files)) {
-    if (!isRuntimeAllowlisted(path, metadata.platform)) throw new Error(`Snapshot runtime manifest contains a disallowed file: ${path}`);
+    if (!isRuntimeAllowlisted(path, metadata.platform,metadata.architecture)) throw new Error(`Snapshot runtime manifest contains a disallowed file: ${path}`);
     if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error(`Snapshot runtime manifest contains an invalid SHA-256 digest for ${path}`);
   }
 
@@ -1164,7 +1208,7 @@ export const buildDogfood = (
     dependencies.buildEvaluator(effectiveRepositoryPath);
 
     temporarySnapshotPath = dependencies.fileSystem.mkdtempSync(join(snapshotsDirectory, `.tmp-${identity}-`));
-    const files = copyRuntimeFiles(effectiveRepositoryPath, temporarySnapshotPath, dependencies.platform, dependencies.fileSystem);
+    const files = copyRuntimeFiles(effectiveRepositoryPath, temporarySnapshotPath, dependencies.platform, dependencies.architecture, dependencies.fileSystem);
     const metadata = makeMetadata(identity, gitSha, dependencies.platform, dependencies.architecture, files);
     dependencies.fileSystem.writeFileSync(
       join(temporarySnapshotPath, SNAPSHOT_METADATA_FILE),

@@ -1,0 +1,5 @@
+html,body{height:100%;margin:0;overflow:hidden;background:var(--vscode-editor-background);color:var(--vscode-editor-foreground);font-family:var(--vscode-font-family)}
+body{display:flex;flex-direction:column}header{display:flex;align-items:center;gap:1em;padding:.4em .8em;background:var(--vscode-sideBar-background)}
+button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;padding:.35em .65em}button:focus-visible{outline:1px solid var(--vscode-focusBorder)}
+[role=alert]{white-space:pre-wrap;color:var(--vscode-errorForeground);padding:0 .8em;max-height:30%;overflow:auto}[role=alert]:empty{display:none}
+canvas{display:block;flex:1;min-height:0;width:100%;touch-action:none;outline:none}

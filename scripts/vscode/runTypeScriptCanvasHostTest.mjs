@@ -1,0 +1,65 @@
+// Local, isolated, automated real product Extension Host verification.
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
+const extension=join(repository,'vscode-extension');
+const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+const native=process.env.NUINUICAD_RUST_EVALUATION_BINARY;
+for(const file of [executable,native,join(extension,'dist/pattern-runtime/geometry.wasm'),join(extension,'dist/pattern-webview/webview.js')]){
+  if(!file||!existsSync(file))throw Error('Build packaged VS Code, locked geometry WASM and actual native evaluator before the test: '+file);
+}
+const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
+const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
+for(const dir of [workspace,profile,extensions])mkdirSync(dir);
+writeFileSync(join(workspace,'hand.ts'),`import {canvas,definePart,point,bezier,segment} from '@nuinuicad/sdk'
+import {tipX} from './param.ts'
+const Hand=definePart((_:object)=>{
+  const upper=point(24,14),lower=point(24,2),tip=point(tipX,10)
+  return {upper,lower,tip,curve:bezier({start:upper,startAngle:150,startLength:7,intermediates:[{point:tip,angle:-80,incoming:4,outgoing:6}],end:lower,endAngle:-160,endLength:9}),base:segment(lower,upper)}
+})
+export const hand=canvas({draw:()=>Hand({})})
+`);
+writeFileSync(join(workspace,'multi.ts'),`import {canvas,definePart,point} from '@nuinuicad/sdk'
+let invoked=0
+const Piece=definePart(({x}:{x:number})=>{if(++invoked!==1)throw Error('unselected draw ran');return {marker:point(x,2)}})
+export const first=canvas({draw:()=>Piece({x:11})})
+export const second=canvas({draw:()=>Piece({x:22})})
+export const output=()=>{throw Error('formal output invoked')}
+`);
+writeFileSync(join(workspace,'param.ts'),'export const tipX=6\n');writeFileSync(join(workspace,'plain.ts'),'export const plain=3\n');writeFileSync(join(workspace,'legacy.nui'),'point P = coordinate(x: 1, y: 2)\n');
+let networkRequests=0;
+const sentinel=createServer((_request,response)=>{networkRequests++;response.end('test-local');});
+await new Promise(resolveListen=>sentinel.listen(0,'127.0.0.1',resolveListen));
+const endpoint='http://127.0.0.1:'+sentinel.address().port;
+writeFileSync(join(workspace,'isolation.ts'),`import {canvas,definePart,point} from '@nuinuicad/sdk'
+const Probe=definePart((_:object)=>{
+  if(self.origin!=='null'||typeof document!=='undefined'||typeof (globalThis as any).acquireVsCodeApi!=='undefined')throw Error('Worker is not isolated')
+  let denied=false;try{const request=new XMLHttpRequest();request.open('GET',${JSON.stringify(endpoint)},false);request.send()}catch{denied=true}
+  if(!denied)throw Error('Worker network access was permitted');return {marker:point(1,2)}
+})
+export const isolated=canvas({draw:()=>Probe({})})
+`);
+writeFileSync(join(workspace,'slow.ts'),`import {canvas,definePart,point} from '@nuinuicad/sdk'
+const Slow=definePart((_:object)=>{while(true){} return {marker:point(1,2)}})
+export const slow=canvas({draw:()=>Slow({})})
+`);
+console.log('Synthetic automated host evidence:',scratch);
+const args=['--new-window','--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+// Workspace trust is disabled only in this disposable synthetic trusted test
+// profile. No user settings/profile, no manual Dogfood host, no external code.
+const proc=spawn(executable,args,{env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log},stdio:'ignore'});
+let result;try{result=await new Promise((resolvePromise,reject)=>{
+  const timer=setTimeout(()=>{proc.kill('SIGTERM');reject(Error('Timed out: '+scratch))},90000);
+  proc.on('error',e=>{clearTimeout(timer);reject(e)});
+  proc.on('exit',code=>{clearTimeout(timer);resolvePromise(code)});
+});}finally{await new Promise(resolveClose=>sentinel.close(resolveClose));}
+if(networkRequests!==0)throw Error('Isolated Canvas contacted synthetic endpoint');
+const evidence=existsSync(log)?readFileSync(log,'utf8'):'';process.stdout.write(evidence);
+if(result!==0||!evidence||!JSON.parse(evidence.trim().split('\n').at(-1)).pass)throw Error('Real Extension Host test failed: '+scratch);
+// Only the completed test process's own regenerable profile/extension cache.
+rmSync(profile,{recursive:true,force:true});rmSync(extensions,{recursive:true,force:true});
+console.log('PASS real Extension Host: '+scratch);

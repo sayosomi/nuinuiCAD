@@ -1,0 +1,46 @@
+import type { CanvasGeometry, CanvasPosition } from '@nuinuicad/sdk/development'
+
+const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
+const point=(value:unknown):value is CanvasPosition=>isRecord(value)&&typeof value.x==='number'&&Number.isFinite(value.x)&&typeof value.y==='number'&&Number.isFinite(value.y)
+const samePoint=(a:unknown,b:CanvasPosition)=>point(a)&&a.x===b.x&&a.y===b.y
+function atPath(value:unknown,path:readonly string[]):unknown {
+  for(const key of path){
+    if(!value||typeof value!=='object'||!Object.hasOwn(value,key))return undefined
+    value=(value as Record<string,unknown>)[key]
+  }
+  return value
+}
+// Validate the data plane, including the relation to the actually serialized
+// selected result. Geometry alone is never permission to edit Source.
+export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly CanvasGeometry[] {
+  if(!Array.isArray(raw)||raw.length>10000)return false
+  let totalSegments=0,totalPathChars=0
+  const seen=new Set<string>()
+  for(const row of raw){
+    if(!isRecord(row)||!Array.isArray(row.path)||row.path.length>1024||row.path.some(k=>typeof k!=='string'))return false
+    const path=row.path as string[]
+    totalPathChars+=path.reduce((sum,k)=>sum+k.length,0)
+    const id=JSON.stringify(path)
+    if(totalPathChars>2*1024*1024||seen.has(id))return false
+    seen.add(id)
+    const selected=atPath(value,path)
+    if(!isRecord(selected))return false
+    if(row.kind==='point'){
+      if(!point(row.point)||!samePoint(selected,row.point))return false
+    }else if(row.kind==='segment'){
+      if(selected.kind!=='segment'||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end))return false
+    }else if(row.kind==='bezier'){
+      if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false
+      totalSegments+=row.segments.length
+      if(totalSegments>10000)return false
+      let previous:CanvasPosition|undefined
+      for(const segment of row.segments){
+        if(!isRecord(segment)||!point(segment.start)||!point(segment.control1)||!point(segment.control2)||!point(segment.end))return false
+        if(previous?!samePoint(segment.start,previous):!samePoint(selected.start,segment.start))return false
+        previous=segment.end
+      }
+      if(!previous||!samePoint(selected.end,previous))return false
+    }else return false
+  }
+  return true
+}

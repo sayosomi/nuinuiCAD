@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
-import { inspectPatternIdentity } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, collectCanvasSources } from '../src/compiler.ts'
 import type { Span } from '../src/source-sites.ts'
 
 const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts'].map(name =>
@@ -246,5 +246,41 @@ test('ambient member augmentation never grants a source edit, reachable or not',
     assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'actual.absent'),undefined)
     assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'actual.nested.x'),undefined)
     assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'actual.present')?.newText,'actual.present')
+  }
+})
+
+
+test('Canvas discovery uses actual SDK binding and named local declarations without executing code',async()=>{
+  const file='entry.ts'
+  const snapshot={projectId:'canvas',revision:'1',dependencies:[],files:[{path:file,text:`
+import {canvas as preview, definePart, point} from '@nuinuicad/sdk'
+import * as cad from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>({p:point(1,2)}))
+export const first=preview({draw:()=>Piece({})})
+const later=cad.canvas({draw:()=>Piece({})}); export {later as 二番}
+export const ordinary=Piece
+export function nonPreview(){return Piece({})}
+const fake:typeof preview=()=>{throw Error('not executed')}
+export const impostor=fake({draw:()=>Piece({})})
+export default later
+throw Error('inspection must not execute')`}]}
+  assert.deepEqual(inspectCanvasEntries(snapshot,file),['first','二番'].sort())
+  const invalid={file,exportName:'impostor'}
+  await assert.rejects(preparePattern(snapshot,invalid,{...inspectPatternIdentity(snapshot,invalid),trusted:true},{canvasPreview:true}),/not an explicit Canvas preview/)
+})
+
+
+test('Canvas local source collection is confined to the selected literal import graph',()=>{
+  const reads:string[]=[]
+  const files:Record<string,string>={
+    'entry.ts':`import { canvas } from '@nuinuicad/sdk';export {A} from './inner/a.ts';import type {B} from './b.ts'`,
+    'inner/a.ts':`import '../entry.ts';export const A=1`, 'b.ts':'export type B=number',
+    'unrelated.ts':'throw Error("must not be read")',
+  }
+  const read=(file:string)=>{reads.push(file);if(!Object.hasOwn(files,file))throw Error('unexpected read');return files[file]!}
+  assert.deepEqual(collectCanvasSources('entry.ts',read).map(f=>f.path).sort(),['b.ts','entry.ts','inner/a.ts'])
+  assert.deepEqual(reads.sort(),['b.ts','entry.ts','inner/a.ts'])
+  for(const text of [`import '../private.ts'`,`import 'unapproved-package'`,`const target='./b.ts';import(target)`]){
+    files['entry.ts']=text;reads.length=0;assert.throws(()=>collectCanvasSources('entry.ts',read));assert.deepEqual(reads,['entry.ts'])
   }
 })

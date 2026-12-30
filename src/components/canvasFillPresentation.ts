@@ -7,7 +7,6 @@ import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingM
 import type { CanvasViewport } from "../state/cadUiStore";
 import type {
   ComputedArcLine,
-  ComputedBezierCurve,
   DrawingModifierStrokeColor,
   ComputedGeometry,
   ElementId,
@@ -63,7 +62,7 @@ export const traceCanvasSegments = (
   ctx: CanvasCurvePath,
   size: ViewportSize,
   viewport: CanvasViewport,
-  segments: readonly (SourceSegment | ComputedGeometryValueOffsetLineSegment | ComputedBezierCurve["segments"][number])[]
+  segments: readonly (SourceSegment | ComputedGeometryValueOffsetLineSegment | {start:{x:number;y:number};control1:{x:number;y:number};control2:{x:number;y:number};end:{x:number;y:number}})[]
 ) => {
   for (const [index, segment] of segments.entries()) {
     if (index === 0) {

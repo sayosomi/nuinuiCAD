@@ -101,9 +101,9 @@ type RenderCanvasGeometryArgs = {
   ctx: CanvasRenderingContext2D;
   size: ViewportSize;
   viewport: CanvasViewport;
-  lines: ComputedLine[];
+  lines: Array<Pick<ComputedLine,"elementId"> & {start:{x:number;y:number};end:{x:number;y:number}}>;
   arcs: ComputedArcLine[];
-  curves: ComputedBezierCurve[];
+  curves: Array<Pick<ComputedBezierCurve,"elementId"> & {segments:readonly {start:{x:number;y:number};control1:{x:number;y:number};control2:{x:number;y:number};end:{x:number;y:number}}[]}>;
   offsetLines: ComputedOffsetLine[];
   joinedPaths?: ComputedJoinedPath[];
   polylines?: ComputedPolyline[];

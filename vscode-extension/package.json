@@ -9,6 +9,7 @@
     "vscode": ">=1.90.0"
   },
   "main": "./dist/extension.js",
+  "nuinuiPatternRuntime": true,
   "contributes": {
     "configurationDefaults": {
       "[nui]": {
@@ -259,7 +260,7 @@
       "commandPalette": [
         {
           "command": "nuinuiCAD.openCanvas",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview'"
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview' || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts))"
         },
         {
           "command": "nuinuiCAD.exportSewingJson",
