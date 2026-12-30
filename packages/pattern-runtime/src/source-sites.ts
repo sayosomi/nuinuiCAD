@@ -40,7 +40,7 @@ const authorPath = (file: string) => file.startsWith(AUTHOR) ? file.slice(AUTHOR
 // The compiler's sealed module snapshots are the only author inputs. The
 // standard TypeScript library is loaded from this installed compiler, not
 // resolved through the author directory or ambient node_modules.
-function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>) {
+function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>, entry:string) {
   const files = new Map([...sources].map(([path, text]) => [AUTHOR + path, text]))
   for (const [path, text] of sdk) files.set(SDK + path, text)
   const options: ts.CompilerOptions = {
@@ -68,10 +68,10 @@ function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<st
     return { resolvedFileName: path, extension: path.endsWith('.mts') ? ts.Extension.Mts
       : path.endsWith('.js') ? ts.Extension.Js : ts.Extension.Ts }
   })
-  // The sealed esbuild module graph never shares script globals across
-  // arbitrary project files. Mirror that ESM boundary in the checker and
-  // do not introduce unimported ambient declarations as extra roots.
-  return ts.createProgram([...files.keys()].filter(file=>!(/\.d\.[cm]?ts$/.test(file))), options, host)
+  // Follow the selected module's actual imports. Treating the entire
+  // snapshot as roots would give unreachable global augmentations
+  // authority over source edits in the executable entry.
+  return ts.createProgram([AUTHOR+entry], options, host)
 }
 
 function sdkOperation(declaration: ts.SignatureDeclaration | ts.JSDocSignature | undefined) {
@@ -110,19 +110,30 @@ function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation:
     && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
 }
 
-function runtimeDeclaration(declaration:ts.Declaration):boolean{
-  if(declaration.getSourceFile().isDeclarationFile||ts.isPropertySignature(declaration)||ts.isMethodSignature(declaration))return false
+function ambientDeclaration(declaration:ts.Declaration):boolean{
+  if(declaration.getSourceFile().isDeclarationFile)return true
   for(let node:ts.Node|undefined=declaration;node&&!ts.isSourceFile(node);node=node.parent){
-    if(ts.canHaveModifiers(node)&&ts.getModifiers(node)?.some(modifier=>modifier.kind===ts.SyntaxKind.DeclareKeyword))return false
+    if(ts.canHaveModifiers(node)&&ts.getModifiers(node)?.some(modifier=>modifier.kind===ts.SyntaxKind.DeclareKeyword))return true
   }
-  return true
+  return false
+}
+function runtimeDeclaration(declaration:ts.Declaration):boolean{
+  return !ambientDeclaration(declaration)&&!ts.isPropertySignature(declaration)&&!ts.isMethodSignature(declaration)
 }
 
 function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorthand?: ts.ShorthandPropertyAssignment): Definition | undefined {
+  const member=ts.isPropertyAccessExpression(expression)||ts.isElementAccessExpression(expression)
+  const base=member?definitionOf(checker,expression.expression):undefined
+  // Every link in a reference must have a current, non-ambient binding.
+  // A type-only augmentation of a base object does not create a property.
+  if(member&&!base)return undefined
   let symbol = shorthand ? checker.getShorthandAssignmentValueSymbol(shorthand)
     : checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
+  if(ts.isElementAccessExpression(expression)&&ts.isNumericLiteral(expression.argumentExpression))
+    symbol=checker.getPropertyOfType(checker.getTypeAtLocation(expression.expression),expression.argumentExpression.text)??symbol
   if (symbol?.flags && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
   const declarations = symbol?.declarations
+  if(declarations?.some(ambientDeclaration))return undefined
   if(declarations?.length===1){
     const declaration=declarations[0]!
     const file=authorPath(declaration.getSourceFile().fileName)
@@ -131,12 +142,11 @@ function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorth
       return {file,range:range(named.name??declaration)}
     }
   }
-  // SDK structural members (e.g. path.end) are declared in the SDK, not in
-  // author code. The actual base value binding is a valid navigation target;
-  // never pretend the SDK type member is a writable author definition.
-  if(ts.isPropertyAccessExpression(expression)||ts.isElementAccessExpression(expression))
-    return definitionOf(checker,expression.expression)
-  return undefined
+  // SDK structural members (e.g. path.end) and ordinary typed member
+  // access may navigate to the actual base value, but only after ruling
+  // out ambient member evidence and verifying the full reference chain.
+  if(ts.isPropertyAccessExpression(expression)&&!declarations?.length)return undefined
+  return base
 }
 
 function literal(expression: ts.Expression) {
@@ -214,7 +224,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
 export function analyzeSourceSites(identity: ExecutionIdentity, sources: ReadonlyMap<string, string>,
   sdk: ReadonlyMap<string, string>): SourceSites {
   if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
-  const program = createProgram(sources, sdk)
+  const program = createProgram(sources, sdk,identity.entry.file)
   const checker = program.getTypeChecker()
   const calls: CallSite[] = []
   const helpers:{file:string;name:string}[]=[]
@@ -297,7 +307,7 @@ function uniqueRole(viable:ReturnType<typeof viableSignatures>){
 // its later missing slots in a throwaway typecheck snapshot using bottom-type
 // holes. These holes are never part of a returned patch and never evaluated.
 function verifyDraftCompletion(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
-  path:string,node:ts.CallExpression,index:number,role:NonNullable<ReturnType<typeof uniqueRole>>,
+  path:string,entry:string,node:ts.CallExpression,index:number,role:NonNullable<ReturnType<typeof uniqueRole>>,
   program:ts.Program):boolean{
   const file=node.getSourceFile(),start=node.getStart(file)
   const missing=role.arity-node.arguments.length
@@ -308,7 +318,7 @@ function verifyDraftCompletion(sources:ReadonlyMap<string,string>,sdk:ReadonlyMa
     const at=close.getStart(file)
     const holes=(node.arguments.hasTrailingComma||node.arguments.length===0?'':',')+Array(missing).fill('0 as never').join(',')
     const completed=new Map(sources).set(path,file.text.slice(0,at)+holes+file.text.slice(at))
-    program=createProgram(completed,sdk)
+    program=createProgram(completed,sdk,entry)
   }
   const completedFile=program.getSourceFile(AUTHOR+path)
   if(!completedFile)return false
@@ -330,8 +340,8 @@ function verifyDraftCompletion(sources:ReadonlyMap<string,string>,sdk:ReadonlyMa
   return verified
 }
 function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>,
-  path: string, cursor: number) {
-  const program = createProgram(sources,sdk)
+  path: string, cursor: number,entry:string) {
+  const program = createProgram(sources,sdk,entry)
   const checker = program.getTypeChecker()
   const file = program.getSourceFile(AUTHOR+path)
   if (!file || cursor < 0 || cursor > file.text.length) return undefined
@@ -347,7 +357,7 @@ function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMa
         && !containsComment(file.text.slice(comma.end,close.getStart(file)))) {
         const index=node.arguments.length
         const role=uniqueRole(viableSignatures(checker,node,index))
-        if(role&&verifyDraftCompletion(sources,sdk,path,node,index,role,program))found.push({operation:role.operation,index,callStart:node.getStart(file),
+        if(role&&verifyDraftCompletion(sources,sdk,path,entry,node,index,role,program))found.push({operation:role.operation,index,callStart:node.getStart(file),
           argument:{role:role.role,type:role.type,kind:'missing',value:{start:cursor,end:cursor}}})
       }
     }
@@ -356,8 +366,8 @@ function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMa
   visit(file)
   return found.length===1?found[0]:undefined
 }
-export function incompleteArgument(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,path:string,cursor:number){
-  return findDraftArgument(sources,sdk,path,cursor)?.argument
+export function incompleteArgument(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,path:string,cursor:number,entry=path){
+  return findDraftArgument(sources,sdk,path,cursor,entry)?.argument
 }
 function replacementExpression(replacement:string):boolean{
   const parsed=ts.createSourceFile('replacement.ts','('+replacement+')',ts.ScriptTarget.Latest,true)
@@ -435,10 +445,10 @@ export function planIncompleteEdit(prior:ExecutionIdentity,current:ExecutionIden
   sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,path:string,cursor:number,replacement:string):ArgumentEdit|undefined{
   if(!authorized({...current,trusted:true},prior)||current.sourceFingerprint!==sourceFingerprint(sources)
     ||!replacementExpression(replacement))return undefined
-  const draft=findDraftArgument(sources,sdk,path,cursor),source=sources.get(path)
+  const draft=findDraftArgument(sources,sdk,path,cursor,current.entry.file),source=sources.get(path)
   if(!draft||source===undefined)return undefined
   const patched=new Map(sources).set(path,source.slice(0,cursor)+replacement+source.slice(cursor))
-  const program=createProgram(patched,sdk),checker=program.getTypeChecker(),file=program.getSourceFile(AUTHOR+path)
+  const program=createProgram(patched,sdk,current.entry.file),checker=program.getTypeChecker(),file=program.getSourceFile(AUTHOR+path)
   if(!file)return undefined
   let verified=false
   const visit=(node:ts.Node)=>{
@@ -447,7 +457,7 @@ export function planIncompleteEdit(prior:ExecutionIdentity,current:ExecutionIden
       if(arg&&arg.getStart(file)===cursor&&arg.end===cursor+replacement.length&&role
         &&role.operation===draft.operation&&role.role===draft.argument.role&&role.type===draft.argument.type
         &&(!reference(arg)||definitionOf(checker,arg)!==undefined)
-        &&verifyDraftCompletion(patched,sdk,path,node,draft.index,role,program))verified=true
+        &&verifyDraftCompletion(patched,sdk,path,current.entry.file,node,draft.index,role,program))verified=true
     }
     ts.forEachChild(node,visit)
   }

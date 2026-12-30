@@ -230,7 +230,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
 export function inspectDraftArgument(snapshot:PatternSnapshot,entry:Entry,path:string,cursor:number){
   const sources=fileMap(snapshot.files)
   if(snapshot.dependencies.length>0)return undefined
-  const argument=incompleteArgument(sources,readSdk(),path,cursor)
+  const argument=incompleteArgument(sources,readSdk(),path,cursor,entry.file)
   return argument?{identity:identityFor(snapshot,entry,sources),file:path,argument}:undefined
 }
 

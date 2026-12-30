@@ -224,3 +224,27 @@ test('unimported script globals and ambient-only declarations cannot authorize e
   assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'unimported'),undefined)
   assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'7')?.newText,'7')
 })
+
+test('ambient member augmentation never grants a source edit, reachable or not',async()=>{
+  const {preparePattern,planSourceEdit,inspectDraftArgument,planDraftEdit}=await import('../src/compiler.ts')
+  const entry={file:'entry.ts',exportName:'view'}
+  for(const imported of [false,true]){
+    const text=(imported?"import './ambient.ts'; ":'')+"import {point} from '@nuinuicad/sdk'; const actual={present:7}; export function view(){return point(1,2)}"
+    const ambient='export {}; declare global { interface Object { absent:number; nested:{x:number} } }'
+    const snapshot={projectId:'source-test',revision:String(imported),files:[{path:'entry.ts',text},{path:'ambient.ts',text:ambient}],dependencies:[]}
+    const authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+    const prepared=await preparePattern(snapshot,entry,authority,{sourceIdentity:true})
+    const table=prepared.sourceSites!,site=table.calls[0]!.id
+    assert.equal(planSourceEdit(table,snapshot,entry,authority,site,'y','actual.absent'),undefined)
+    assert.equal(planSourceEdit(table,snapshot,entry,authority,site,'y','actual.nested.x'),undefined)
+    assert.equal(planSourceEdit(table,snapshot,entry,authority,site,'y','actual.present')?.newText,'actual.present')
+    const draftText=text.replace('point(1,2)','point(1, )')
+    const draft={...snapshot,files:[{path:'entry.ts',text:draftText},snapshot.files[1]!]}
+    const draftAuthority={...inspectPatternIdentity(draft,entry),trusted:true}
+    const cursor=draftText.lastIndexOf(')')
+    const gap=inspectDraftArgument(draft,entry,'entry.ts',cursor)!
+    assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'actual.absent'),undefined)
+    assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'actual.nested.x'),undefined)
+    assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'actual.present')?.newText,'actual.present')
+  }
+})
