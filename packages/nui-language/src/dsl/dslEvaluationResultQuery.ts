@@ -4893,7 +4893,9 @@ const queryDslOrdinaryConstructionOperandInContext = (
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
   if(graphAuthority&&directGraphForm){
     const pointId=proveGraphDirectConstructionPointOperand(compiled,graphAuthority,owner,index,logical,reference,valueSpan,directGraphForm,spendWork);
-    return pointId?{elementId:owner.elementId,pointId,endpoint:directGraphForm==="polar"?"start":"center",consumerForm:directGraphForm,statementIndex:index,sourceRevision:revision,token,offset}:null;
+    if(!pointId)return null;
+    const base={elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset};
+    return directGraphForm==="polar"?{...base,endpoint:"start",consumerForm:"polar"}:{...base,endpoint:"center",consumerForm:"arc"};
   }
   if(graphAuthority&&hit.moduleSite&&(key==="startPoint"||key==="endPoint")&&(endpoint==="start"||endpoint==="end")){
     if(site!==hit.moduleSite)return null;
