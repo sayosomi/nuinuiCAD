@@ -1,11 +1,12 @@
 import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/browser'
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
 import { createCanvasNavigation, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
+import {sameReferenceOccurrence} from '../../packages/pattern-runtime/src/reference-pick'
 import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
-import { hitTestCanvasGeometry, sampleBezierCurveScreenPoints } from '../components/DrawingCanvasHitTest'
+import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints } from '../components/DrawingCanvasHitTest'
 import { worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
 import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
@@ -21,7 +22,7 @@ export type PreviewHostMessage = {type:'prepareNumericDrag'|'verifyNumericDrag';
   | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-export type PreviewViewMessage = {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput}
+export type PreviewViewMessage = {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput}
   | {type:'numericDragCommit';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragCancelled';generation:number;request:number;diagnostic?:string}
@@ -49,7 +50,7 @@ let initialEntry:string|undefined
 let pending:{result:ExecutionResult;entry:string;name:string;sites?:SourceSites}|undefined
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
 let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[]}|undefined
-let provisionalDisplay=false,commitDisplay=false
+let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport}|undefined
 let activePick:{request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>}|undefined
 let proofSession:PatternSession|undefined
@@ -133,8 +134,8 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[]){resetNumericDrag(false);resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
-function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){clearPendingPointer();resetNumericDrag(false);resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
   if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
@@ -148,7 +149,7 @@ window.addEventListener('message',async event=>{
     else if(action==='zoom')canvas.dispatchEvent(new WheelEvent('wheel',{clientX:cx,clientY:cy,deltaY:-100,cancelable:true}))
     else if(action==='dragStart'||action==='dragMove'||action==='dragEnd'){
       const type=action==='dragStart'?'pointerdown':action==='dragMove'?'pointermove':'pointerup'
-      canvas.dispatchEvent(new PointerEvent(type,{pointerId:2,button:0,clientX:cx,clientY:cy}))
+      canvas.dispatchEvent(new PointerEvent(type,{pointerId:2,button:0,clientX:cx,clientY:cy}));send({type:'numericDragInputProcessed',generation,action})
     }else if(action==='click'||action==='pan'){
       canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:1,button:0,clientX:cx,clientY:cy}))
       if(action==='pan')canvas.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,clientX:cx+20,clientY:cy+10}))
@@ -266,8 +267,9 @@ window.addEventListener('message',async event=>{
     return
   }
   if(message.type==='invalidate'){
-    const retained=message.retainNumericDrag!==undefined&&activeDrag?.request===message.retainNumericDrag?activeDrag.final?.geometry:undefined
-    generation=message.generation!;startedGeneration=undefined;clear(retained?'Applying drag…':undefined,retained)
+    const request=message.retainNumericDrag
+    const retained=request!==undefined?(activeDrag?.request===request?activeDrag.final?.geometry:commitDisplayRequest===request?geometry:undefined):undefined
+    generation=message.generation!;startedGeneration=undefined;clear(retained?'Applying drag…':undefined,retained,request)
     if(retained&&message.retainNumericDrag!==undefined)send({type:'numericDragCommitDisplay',generation,request:message.retainNumericDrag,geometry:retained})
     if(message.diagnostic)report(message.diagnostic);return
   }
@@ -276,7 +278,7 @@ window.addEventListener('message',async event=>{
     const current=pending;pending=undefined
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
-    commitDisplay=false;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[]}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[]}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
     status.textContent=current.name;diagnostic.textContent='';paint()
     if(navigationData){
       lastDisplay={generation,geometry,data:navigationData,viewport}
@@ -287,7 +289,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type!=='preview'||!message.pattern||!message.authority||!Array.isArray(message.wasm)||message.generation!==generation||startedGeneration===generation)return
   startedGeneration=generation
-  const retained=commitDisplay?geometry:undefined;clear(retained?'Applying drag…':undefined,retained);authority=message.authority
+  const retained=commitDisplay?geometry:undefined;clear(retained?'Applying drag…':undefined,retained,commitDisplayRequest);authority=message.authority
   const current=generation,entry=message.pattern.entry.file+':'+message.pattern.entry.exportName
   const result=await session.run(message.pattern,Uint8Array.from(message.wasm),{})
   if(current!==generation||result.status==='cancelled')return
@@ -298,18 +300,45 @@ const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();retu
 fit.addEventListener('click',()=>{if(!activeDrag){fitDrawing();paint()}})
 canvas.addEventListener('wheel',event=>{event.preventDefault();if(activeDrag)return;viewport=zoomViewportAt(viewport,event.deltaY<0?1.1:1/1.1,{...screen(event),...size()},zoom=>Number.isFinite(zoom)&&zoom>0?zoom:null);paint()},{passive:false})
 function numericDragCandidate(screenPoint:CanvasPosition):SourceOutput|undefined{
-  if(!navigationData||activePick||activeDrag||provisionalDisplay)return undefined
+  const normal=navigationData
+  if(!normal||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
   const d=data(),rank=new Map(d.ids.map((id,index)=>[id,index]))
-  const offsets=new Set(navigationData.sites.calls.filter(call=>call.operation==='offset').map(call=>call.id))
-  const sourceByPoint=new Map(navigationData.outputs.filter(output=>output.projection==='result'&&offsets.has(output.site)).map(output=>[JSON.stringify(output.path),output]))
-  const points=d.points.filter(point=>sourceByPoint.has(point.elementId)).map(point=>({point,screen:worldToScreen(point,size(),viewport)}))
-  const hit=hitTestCanvasGeometry({screen:screenPoint,lines:[],curves:[],points,paintRank:rank})
-  if(!hit)return undefined
-  const second=hitTestCanvasGeometry({screen:screenPoint,lines:[],curves:[],points:points.filter(value=>value.point.elementId!==hit),paintRank:rank})
-  if(second&&selected!==hit&&selected!==second)return undefined
-  return sourceByPoint.get(selected===second&&second?second:hit)
+  const outputs=new Map(normal.outputs.map(output=>[JSON.stringify(output.path),output]))
+  const offsets=new Set(normal.sites.calls.filter(call=>call.operation==='offset').map(call=>call.id))
+  const editable=normal.outputs.filter(output=>output.projection==='result'&&offsets.has(output.site))
+  const worldPoints=new Map(d.points.map(point=>[point.elementId,point]))
+  const points=d.points.map(point=>({point,screen:worldToScreen(point,size(),viewport)}))
+  const hits=hitTestCanvasGeometryAll({screen:screenPoint,lines:[],curves:[],points,paintRank:rank})
+  // An endpoint may be an actual SDK input alias of the visible offset
+  // point. Coincident coordinates alone are not enough: the current
+  // ordinary use receipt must establish the exact input occurrence.
+  const resolve=(id:string)=>{
+    const output=outputs.get(id),point=worldPoints.get(id)
+    if(!output||!point)return undefined
+    if(output.projection==='result')return offsets.has(output.site)?output:undefined
+    const input=normal.uses.filter(use=>use.role===output.projection
+      &&sameReferenceOccurrence(use.target,{...output,projection:'result'}))
+    if(input.length!==1||!input[0]!.input)return undefined
+    const candidates=editable.filter(candidate=>sameReferenceOccurrence(candidate,input[0]!.input!))
+    return candidates.find(candidate=>{
+      const original=worldPoints.get(JSON.stringify(candidate.path))
+      return original!==undefined&&original.x===point.x&&original.y===point.y
+    })
+  }
+  // Resolve the complete visible hit set (not a prefiltered offset list).
+  // Explicitly selected non-editable/ambiguous points never edit another.
+  const chosen=selected&&hits.find(hit=>hit.elementId===selected)
+  if(chosen)return resolve(chosen.elementId)
+  const candidates=hits.map(hit=>resolve(hit.elementId)),first=candidates[0]
+  return first&&candidates.every(candidate=>candidate&&sameReferenceOccurrence(candidate,first))?first:undefined
 }
 let drag:{id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:SourceOutput;zoom:number}|undefined
+function clearPendingPointer(){
+  const pointer=drag
+  drag=undefined
+  if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
+}
+
 canvas.addEventListener('pointerdown',event=>{
   if(activeDrag||(event.button!==0&&event.button!==1))return
   const p=screen(event),candidate=event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined

@@ -83,6 +83,7 @@ const testNumericDrag=async()=>{
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(3.75,-3.5)});
     await until(()=>doc.getText()===initial.replace(originalCall,actualCall),'exact one source edit from numeric drag');
     assert.equal(doc.version,version+1);
+    await doc.save(); // Same-fingerprint notification must not discard verified handoff.
     view=await renderedAfter(view.generation);assert.ok(!view.diagnostic);assert.deepEqual(view.geometry,final.geometry);
     const after=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('numericDrag')).slice(priorDragEvents);
     assert.equal(after.filter(o=>o.type==='numericDragCommit').length,1);assert.equal(after.filter(o=>o.type==='numericDragVerified').length,1);
@@ -134,7 +135,58 @@ const testNumericDrag=async()=>{
   const staleDragResult=await renderedAfter(heldDrag.generation);assert.ok(!staleDragResult.diagnostic);assert.equal(cancelDragDoc.getText(),changedDrag);
   assert.deepEqual(staleDragResult.geometry,cancelView.geometry);
   write({step:'actual numeric drag expression navigation, cancel and stale proposal rejection',staleDragResult});
+  // Pending pointer-down has no authority across a source revision even
+  // when the call site ID and literal width stay identical.
+  const beforeDown=cancelDragDoc.getText();
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...pointer(staleDragResult)});
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragStart'?o:undefined},'actual pointer down processed before revision change');
+  const changedBeforeMove=beforeDown.replace(/offset\(base, -14(?=[.\d,])/u,'offset(base, -15');
+  assert.notEqual(changedBeforeMove,beforeDown);assert.equal(changedBeforeMove.length,beforeDown.length);
+  await replace(cancelDragDoc,changedBeforeMove);const revised=await renderedAfter(staleDragResult.generation);
+  assert.ok(!revised.diagnostic);
+  const priorStarts=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...pointer(staleDragResult,5,0)});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...pointer(staleDragResult,5,0)});
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'&&o.generation===revised.generation?o:undefined},'old pointer movement discarded after revision');
+  assert.equal(cancelDragDoc.getText(),changedBeforeMove);
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length,priorStarts);
   await cancelDragDoc.save();await cmd('workbench.action.closeAllEditors');
+
+  // Overlapping ordinary coordinate and three offsets are distinct
+  // occurrences. Only an explicitly selected editable point can move.
+  const overlapDoc=await open('drag-overlap.ts');await cmd('nuinuiCAD.openCanvas');const overlap=await renderedAfter(0);
+  assert.ok(!overlap.diagnostic);const overlapText=overlapDoc.getText();
+  const atOverlap=(dx=0,dy=0)=>({x:overlap.size.width/2+overlap.viewport.panX+(-18+dx)*overlap.viewport.zoom,y:overlap.size.height/2+overlap.viewport.panY-(2+dy)*overlap.viewport.zoom});
+  const revealPoint=async(name)=>{
+    const editor=await vscode.window.showTextDocument(overlapDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+    const offset=overlapDoc.getText().indexOf(name+'=')+name.length+2;
+    editor.selection=new vscode.Selection(overlapDoc.positionAt(offset),overlapDoc.positionAt(offset));
+    await cmd('nuinuiCAD.revealInCanvas');await until(canvasActive,'actual overlap Reveal active');
+    return until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length===1&&o.paths[0].join('.')===name?o:undefined},'exact overlapping source point selected');
+  };
+  await revealPoint('ordinary');
+  const ordinaryStarts=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length;
+  // Reveal may Fit to the point; read actual viewport from a test interaction.
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
+  const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'actual overlap viewport');
+  overlap.viewport=fitted.viewport;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...atOverlap()});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...atOverlap(4,0)});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...atOverlap(4,0)});
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'?o:undefined},'ordinary selected overlapping point gesture processed');
+  assert.equal(overlapDoc.getText(),overlapText);assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length,ordinaryStarts);
+  await revealPoint('third');await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
+  const thirdFit=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'third overlap viewport');
+  overlap.viewport=thirdFit.viewport;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...atOverlap()});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...atOverlap(4,0)});
+  const thirdFrame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'selected third overlapping offset moves');
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...atOverlap(4,0)});
+  await until(()=>overlapDoc.getText()===overlapText.replace('third=offset(base,-18,2)','third=offset(base,'+thirdFrame.values.dx+',2)'),'only exact third source occurrence edited');
+  const thirdResult=await renderedAfter(overlap.generation);assert.deepEqual(thirdResult.geometry,thirdFrame.geometry);
+  assert.deepEqual(thirdResult.geometry.find(g=>g.path.join('.')==='ordinary').point,{x:-18,y:2});
+  write({step:'actual pending pointer revision retirement and full overlap selection',thirdResult});
+  await overlapDoc.save();await cmd('workbench.action.closeAllEditors');
 };
 
 exports.run=async()=>{try{

@@ -64,6 +64,15 @@ const Drawing=definePart((_:object)=>({hand:Hand({base:point(0,0)}),a:Sibling({}
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
 }
+writeFileSync(join(workspace,'drag-overlap.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const base=point(0,0)
+  const first=offset(base,-18,2),second=offset(base,-18,2),third=offset(base,-18,2)
+  const ordinary=point(-18,2)
+  return {first,second,third,ordinary}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'mixed-occurrences.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
 const Mixed=definePart((_:object)=>{
   const arr=[10,30].map(x=>segment(point(x,0),point(x,10)))

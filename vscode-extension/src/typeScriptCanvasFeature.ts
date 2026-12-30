@@ -177,10 +177,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         target?:CertifiedDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
         proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
+      let retainedDragDisplay:{request:number;fingerprint:string}|undefined
       let expectedDragCommit:{request:number;document:vscode.TextDocument;version:number;edits:readonly ArgumentEdit[];fingerprint:string}|undefined
 
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
-      const invalidate=(retainNumericDrag?:number)=>{generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;pendingDrag=undefined;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number)=>{if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;pendingDrag=undefined;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
       // One compiler-issued proof for the current revision and selected slot.
       // This is display-only custody; ordinary navigation still needs published.
       const inspectDraft=(editor:vscode.TextEditor,fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>,file:string,start:number,end:number):DraftProof=>{
@@ -263,6 +264,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }
       }
       const schedule=(retainNumericDrag?:number)=>{
+        // A save or disk notification can arrive after the exact native
+        // transaction but before the ordinary publication. Retain only
+        // the same committed fingerprint, never a later changed source.
+        if(retainNumericDrag===undefined&&retainedDragDisplay&&vscode.workspace.isTrusted){
+          try{if(compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===retainedDragDisplay.fingerprint)retainNumericDrag=retainedDragDisplay.request}catch{/* normal invalidation */}
+        }
         invalidate(retainNumericDrag);if(!ready||retired)return
         if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
         if(freshLedger&&ledgerCurrent(freshLedger)){showDraft(freshLedger.predecessor);return}
@@ -649,7 +656,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
             heldCandidates.push(()=>admitCandidate(raw));latestObservation=raw
           }else admitCandidate(raw)
         }else if(!disposed&&raw?.type==='acceptedDisplay'){
-          if(published?.generation===raw.generation&&published.sourceFingerprint===raw.sourceFingerprint)lastAccepted=published
+          if(published?.generation===raw.generation&&published.sourceFingerprint===raw.sourceFingerprint){lastAccepted=published;retainedDragDisplay=undefined}
         }else if(!disposed&&raw?.type==='navigation'){
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
           void receiveNavigation(raw)
@@ -668,7 +675,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }else if(!disposed&&raw?.type==='numericDragCancelled'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
           if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,raw.diagnostic)
-        }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='numericDragFrame'||raw?.type==='numericDragCommitDisplay')){
+        }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='numericDragFrame'||raw?.type==='numericDragCommitDisplay'||raw?.type==='numericDragInputProcessed')){
           latestObservation=raw;pickHistory.push(raw)
         }else if(!disposed&&raw?.type==='referencePickStatus'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
@@ -716,6 +723,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       const relevantChange=()=>{
         if(freshLedger&&!ledgerCurrent(freshLedger))retireFresh()
         if(pendingPick?.fresh&&!pickCurrent(pendingPick))retireFresh(pendingPick.draft?.predecessor)
+        // Save/disk notifications with identical actual source content do
+        // not require another publication after the current Canvas has
+        // already been accepted. Real modifications still invalidate.
+        if(!pendingPick&&!freshLedger&&!expectedDragCommit&&published?.generation===generation&&vscode.workspace.isTrusted){
+          try{if(compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===published.sourceFingerprint)return}catch{/* normal invalidation */}
+        }
         schedule()
       }
       subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
@@ -728,7 +741,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
             &&changes.every((change,i)=>change.rangeOffset===committed.edits[i]!.range.start&&change.rangeLength===committed.edits[i]!.oldText.length&&change.text===committed.edits[i]!.newText)){
             try{
               if(compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===committed.fingerprint){
-                schedule(committed.request);return
+                retainedDragDisplay={request:committed.request,fingerprint:committed.fingerprint};schedule(committed.request);return
               }
             }catch{/* unrelated/stale source change takes normal invalidation */}
           }
