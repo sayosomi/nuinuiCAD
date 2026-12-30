@@ -13136,13 +13136,13 @@ it.each([{consumer:false,ordered:false},{consumer:true,ordered:false},{consumer:
   }finally{await rust.dispose();}
 });
 
-it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration evidence (ordered=%s)",async ordered=>{
+it.each([false,true].flatMap(ordered=>[false,true].map(closed=>({ordered,closed}))))("#2213 S3/S9 rejects inconsistent direct nonpoint declaration evidence ($ordered closed=$closed)",async ({ordered,closed})=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance I=lib::Mark()"]:[]),
     "const Rail:line=segment(start:(-3,2),end:(5,2))","const Twin:line=segment(start:(-3,2),end:(5,2))",
-    "namespace N {","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","}"];
+    "namespace N {",`  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:${closed})`,"}"];
   const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
   const map=doc.statementMap!,analysis=context.analysisFor(root.documentId)!,graph=doc.typedDependencyGraph!;
-  for(const name of ["Rail","Trace"]){
+  for(const name of closed?["Trace"]:["Rail","Trace"]){
     const i=doc.statements.findIndex(st=>st.name===name),sid=artifact.statementIdByStatementIndex.get(i)!,st=doc.statements[i]!;
     if(st.kind!=="typedDeclaration")throw Error("missing typed source");
     const caret={line:st.line-1,character:lines[st.line-1]!.indexOf(name)};
@@ -13171,6 +13171,7 @@ it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration
       geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(geometryValueOccurrenceKey(selected.occurrence),-1)}});
     reject({...doc,typedDependencyGraph:{...graph,
       geometryValueExecutionPositionByOccurrence:new Map([...graph.geometryValueExecutionPositionByOccurrence].filter(([key])=>key!==geometryValueOccurrenceKey(selected.occurrence)))}});
+    if(closed)reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("geometry-value:"+geometryValueOccurrenceKey(selected.occurrence),[])}});
     const refs=construction.kind==="segment"?[construction.start,construction.end]:construction.points;
     const point=refs[0]!,coord=point.coordinate!,scalar=coord.x!;
     const replacePoint=(changed:typeof point)=>alterOwner({construction:construction.kind==="segment"?{...construction,start:changed}:{...construction,points:[changed,...refs.slice(1)]}});
@@ -13181,7 +13182,7 @@ it.each([false,true])("#2213 S3 rejects inconsistent direct nonpoint declaration
     replacePoint({...point,coordinate:{...coord,x:{...scalar,ast:{kind:"numberLiteral",value:0,span:{start:0,end:1}}}}});
     if(construction.kind==="polyline"){
       alterOwner({construction:{...construction,points:[...refs,refs[0]!]}});
-      alterOwner({construction:{...construction,closed:{...construction.closed!,ast:{...construction.closed!.ast,kind:"booleanLiteral",value:true}}}});
+      alterOwner({construction:{...construction,closed:{...construction.closed!,ast:{...construction.closed!.ast,kind:"booleanLiteral",value:!closed}}}});
       alterOwner({construction:{...construction,points:Array.from({length:20001},()=>point)}});
     }
     // Each malformed slot must be rejected without throwing, even when
@@ -16270,5 +16271,107 @@ it.each([false,true])("#2214 S8 graph arc source exclusions (saved instance=%s)"
     const line=lines.findIndex(row=>row.includes("arc "+name+"=")),character=lines[line]!.indexOf("center:"+token)+7;
     const result=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line,character});
     if(name==="Good")expect(result).toMatchObject({consumerForm:"arc",endpoint:"center"});else expect(result).toBeNull();
+  }
+});
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S9 direct literal closed polyline result display ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const P:path=polyline(points:[(0,0),(3,0),(3,4),(0,4)],closed:true)","const Twin:path=polyline(points:[(0,0),(3,0),(3,4),(0,4)],closed:true)","const Tri:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)",
+    "namespace N {","  const P:path=polyline(points:[(6,7),(8,7),(8,10),(6,10)],closed:true)","}",
+    ...(consumer?["path Read=from(source:P)","path Other=from(source:Twin)","path Triangle=from(source:Tri)","path Shadow=from(source:N::P)"]:[])];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n")),semantic=context.analysisFor(root.documentId)!,map=doc.statementMap!,program=doc.geometryValueProgram!,graph=doc.typedDependencyGraph!,ns=doc.sourceLexicalNamespace!;
+  expect(doc.moduleSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+  const cases=[["const P:",14,[0,0],4,90],["const Twin:",14,[0,0],4,90],["const Tri:",12,[0,0],3,53.13010235415598],["  const P:",10,[6,7],4,90]] as const;
+  const rows=cases.map(([prefix,length,xy,count,endAngle])=>{
+    const row=lines.findIndex(line=>line.startsWith(prefix)),offset=lines.slice(0,row).join("\n").length+1,i=doc.statements.findIndex(st=>st.documentRange.from===offset),st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration"||!st.nameSpan)throw Error("missing typed source");
+    const sid=artifact.statementIdByStatementIndex.get(i)!,owner=semantic.geometryValuesByStatementId.get(sid)!,scope=ns.scopeIndex.scopeOfStatement.get(i)!;
+    expect(st.bindingKind).toBe("const");expect(st.valueType).toEqual({kind:"path"});expect(st.exported).toBe(false);
+    expect(owner).toMatchObject({statementId:sid,statementIndex:i,name:st.name,declaredInterfaceType:"path",declaredValueType:{kind:"path"},identity:{documentId:root.documentId,localIdentity:sid},ownerModuleDefinitionStatementId:null,ownerModuleDefinitionStatementIndex:null,initializer:null,backingTarget:null,construction:{kind:"polyline",span:st.payloadSpans.initializer}});
+    expect(semantic.geometryValuesByStatementIndex.get(i)).toBe(owner);expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.elementIdByStatementIndex.has(i)).toBe(false);
+    expect(doc.moduleMaterialization!.elementIdBySourceStatementIndex.has(i)).toBe(false);
+    const lexical=ns.declarationsByScopeAndName.get(scope)?.get(st.name!);expect(lexical).toHaveLength(1);expect(lexical![0]).toMatchObject({statementId:sid,statementIndex:i,scopeId:scope,statement:st});
+    const logical=doc.spans.logicalStatementByRangeFrom.get(st.documentRange.from)!,init=st.payloadSpans.initializer!;
+    expect(logical.logicalText.slice(init.start,init.end)).toBe(st.initializer);expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,init)).toEqual(st.payloadPhysicalSpans?.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,st.nameSpan)).toEqual(st.namePhysicalSpan);
+    const construction=owner.construction;if(construction?.kind!=="polyline")throw Error("missing polyline semantic");
+    expect(construction.points).toHaveLength(count);expect(construction.collection).toBeNull();
+    expect(construction.closed).toMatchObject({type:{kind:"boolean"},ast:{kind:"booleanLiteral",value:true},references:[],geometryProperties:[],geometryBuiltinArguments:[]});
+    expect(logical.logicalText.slice(construction.closed!.ast.span.start,construction.closed!.ast.span.end)).toBe("true");
+    const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence),entry=program.find(item=>geometryValueOccurrenceKey(item.occurrence)===key)!;
+    expect(entry).toMatchObject({sourceStatementId:sid,sourceStatementIndex:i,declaredInterfaceType:"path",occurrence,construction:{kind:"polyline",closed:{kind:"booleanLiteral",value:true,type:{kind:"boolean"},span:construction.closed!.ast.span}}});
+    if(entry.construction.kind!=="polyline")throw Error("missing typed polyline");expect(entry.construction.points).toHaveLength(count);expect(entry.construction.collection).toBeUndefined();
+    for(let k=0;k<count;k++){
+      const point=construction.points[k]!,typed=entry.construction.points[k]!;
+      expect(point).toMatchObject({role:"coordinatePoint",expectedGeometryKind:"point",resolution:"resolved",target:null});
+      if(!point.coordinate||typed.kind!=="coordinate")throw Error("missing literal point");
+      for(const [scalar,node] of [[point.coordinate.x,typed.x],[point.coordinate.y,typed.y]] as const){
+        expect(scalar).toMatchObject({references:[],geometryProperties:[],geometryBuiltinArguments:[],type:{kind:"number"}});
+        expect(node).toMatchObject({kind:"numberLiteral",type:{kind:"number"},span:scalar!.ast.span,value:Number(logical.logicalText.slice(scalar!.ast.span.start,scalar!.ast.span.end))});
+      }
+    }
+    expect(graph.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entry.executionPosition);expect(Number.isSafeInteger(entry.executionPosition)).toBe(true);expect(graph.directByEndpointId.get("geometry-value:"+key)).toBeUndefined();
+    const character=lines[row]!.indexOf(st.name!),from=offset+character;
+    const target={occurrence,statementIndex:i,sourceRevision:root.sourceRevision,token:{from,to:from+st.name!.length},offset:from,publicationKind:"polyline" as const,segmentCount:count,closed:true as const};
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,{line:row,character})).toEqual(target);
+    return {occurrence,key,length,xy,count,endAngle,target};
+  });
+  expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const limit of [undefined,0,...(consumer?[1]:[]),undefined]){
+    const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+    const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.geometryValueProgram).toEqual(program);expect(wire.inspectionSelector).toBeUndefined();
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+      for(const row of rows){const pub=result.computedGeometryValues?.get(row.key);expect(pub?.occurrence).toEqual(row.occurrence);const value=pub?.value;
+        expect(value).toMatchObject({kind:"polyline",closed:true,length:row.length,start:{x:row.xy[0],y:row.xy[1]},end:{x:row.xy[0],y:row.xy[1]}});
+        if(value?.kind!=="polyline")throw Error("missing own closed polyline publication");expect(value.segments).toHaveLength(row.count);
+        expect(computedReferencePathValue(value,"startAngleDeg")).toBe(0);expect(computedReferencePathValue(value,"endAngleDeg")).toBeCloseTo(row.endAngle,10);
+        const resultRows=immutableLinearEvaluationResultRows(result,row.target);
+        expect(resultRows?.slice(0,5)).toEqual([{field:"length",lengthKind:"path",value:row.length},{field:"start",value:row.xy},{field:"end",value:row.xy},{field:"closed",value:true},{field:"startAngleDeg",value:0}]);
+        expect(resultRows?.[5]).toMatchObject({field:"endAngleDeg",value:expect.closeTo(row.endAngle,10)});
+        const reject=(changed:NonNullable<typeof pub>)=>expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:new Map(result.computedGeometryValues).set(row.key,changed)},row.target)).toBeNull();
+        const twin=rows.find(other=>other.key!==row.key&&other.length===row.length&&other.xy[0]===row.xy[0]&&other.xy[1]===row.xy[1]);
+        if(twin)reject({...pub!,occurrence:twin.occurrence});
+        reject({...pub!,value:{kind:"point",x:0,y:0}});
+        reject({...pub!,value:{...value,length:NaN}});
+        reject({...pub!,value:{...value,closed:false}});
+        reject({...pub!,value:{...value,segments:value.segments.slice(0,-1)}});
+        reject({...pub!,value:{...value,segments:Array(value.segments.length)}});
+        reject({...pub!,value:{...value,segments:value.segments.map((segment,i)=>i===0?null:segment) as unknown as typeof value.segments}});
+        reject({...pub!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,length:0}:segment)}});
+        reject({...pub!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,end:{x:NaN,y:0}}:segment)}});
+        reject({...pub!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,end:segment.start}:segment)}});
+        reject({...pub!,value:{...value,segments:value.segments.map((segment,i)=>i===0?{...segment,end:{x:999,y:999}}:segment)}});
+        reject({...pub!,value:{...value,end:{x:99,y:99},segments:value.segments.map((segment,i)=>i===value.segments.length-1?{...segment,end:{x:99,y:99}}:segment)}});
+        const absent=new Map(result.computedGeometryValues);absent.delete(row.key);
+        expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:absent},row.target)).toBeNull();
+        expect(immutableLinearEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"own failed"}]},row.target)).toBeNull();
+        const openTarget={...row.target,closed:undefined};
+        expect(immutableLinearEvaluationResultRows(result,openTarget)).toBeNull();
+
+      }
+    }
+  }}finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2213 S9 closed literal declaration exclusions (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Closed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)",
+    "const Alias:path=Closed","const Chain:path=Alias",
+    "const Open:path=polyline(points:[(0,0),(3,0),(3,4)],closed:false)",
+    "const Default:path=polyline(points:[(0,0),(3,0),(3,4)])",
+    "const Adjacent:path=polyline(points:[(0,0),(0,0),(3,4)],closed:true)",
+    "const Repeated:path=polyline(points:[(0,0),(3,0),(3,4),(0,0)],closed:true)",
+    "const Dynamic:path=polyline(points:[(1+2,0),(3,4),(0,4)],closed:true)",
+    "const Flag:boolean=true","const DynamicClosed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:Flag)",
+    "point P=coordinate(x:0,y:0)","const Referenced:path=polyline(points:[P,(3,0),(3,4)],closed:true)"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const name of ["Closed","Alias","Chain","Open","Default","Adjacent","Repeated","Dynamic","DynamicClosed","Referenced"]){
+    const line=lines.findIndex(row=>row.startsWith("const "+name+":")),character=lines[line]!.indexOf(name);
+    const query=queryDslGraphImmutableGeometryEvaluationResult(doc,{line,character});
+    if(name==="Closed")expect(query).toMatchObject({publicationKind:"polyline",segmentCount:3,closed:true});
+    else if(name==="Open"||name==="Default"){expect(query).toMatchObject({publicationKind:"polyline",segmentCount:2});expect(query).not.toHaveProperty("closed");}
+    else expect(query).toBeNull();
   }
 });

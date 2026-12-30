@@ -10925,7 +10925,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10938,6 +10938,8 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8 registered graph immutable 
     "const Trace:path=polyline(","  points:[(-3,2),(2,2),(2,8)]",")",
     "namespace Shape {","  const Rail:line=segment(start:(6,7),end:(6,11))","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","  const NestedLine:line=Rail","  const NestedPath:path=Trace","  const NestedPathChain:path=NestedPath","}",
     "const AliasLine:line=Rail","const AliasPath:path=Trace","const ChainLine:line=AliasLine","const ChainLineLong:line=ChainLine","const ChainPath:path=AliasPath","const ChainPathLong:path=ChainPath","const Dynamic:line=segment(start:(1+2,2),end:(5,2))","const Closed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)",
+    "const ClosedBox:path=polyline(points:[(0,0),(3,0),(3,4),(0,4)],closed:true)",
+    "namespace ClosedShape {","  const ClosedBox:path=polyline(points:[(6,7),(8,7),(8,10),(6,10)],closed:true)","}",
     "const Flat:line=segment(start:(0,0),end:(0,0))","const BadHop:line=Dynamic","const BadChain:line=BadHop","const ClosedHop:path=Closed","const ClosedChain:path=ClosedHop",
     "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
     "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
@@ -11056,22 +11058,29 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8 registered graph immutable 
       [nameOffset("ChainLine"),["8","(-3, 2)","(5, 2)","0","180"],lineFields],
       [nameOffset("ChainLineLong"),["8","(-3, 2)","(5, 2)","0","180"],lineFields],
       [nameOffset("ChainPathLong"),["11","(-3, 2)","(2, 8)","false","0","270"],pathFields],
-      [nameOffset("NestedPathChain"),["8","(1, 2)","(6, 5)","false","90","180"],pathFields]
+      [nameOffset("NestedPathChain"),["8","(1, 2)","(6, 5)","false","90","180"],pathFields],
+      [nameOffset("Closed"),["12","(0, 0)","(0, 0)","true","0","53.13010235415598"],pathFields],
+      [nameOffset("ClosedBox"),["14","(0, 0)","(0, 0)","true","0","90"],pathFields],
+      [source.lastIndexOf("const ClosedBox:")+6,["10","(6, 7)","(6, 7)","true","0","90"],pathFields]
     ] as const){
       for(let i=0;i<values.length;i++){
         const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
         const picker=await show(offset+Math.min(i,source.indexOf(":",offset)-offset));
-        expect(picker.items.map(item=>item.label)).toEqual([values[0]+" mm",...values.slice(1)]);
+        const labels=picker.items.map(item=>item.label),triangle=offset===nameOffset("Closed");
+        if(triangle){
+          expect(labels.slice(0,5)).toEqual([values[0]+" mm",...values.slice(1,5)]);
+          expect(labels).toHaveLength(6);expect(Number(labels[5])).toBeCloseTo(Math.atan2(4,3)*180/Math.PI,10);
+        }else expect(labels).toEqual([values[0]+" mm",...values.slice(1)]);
         expect(picker.items.map(item=>item.description)).toEqual(fields);
         expect(requests).toHaveBeenCalledTimes(before+1);expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
         picker.selectedItems=[picker.items[i]!];await picker.accept?.();
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies+1);
-        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(values[i]);
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(triangle&&i===5?labels[5]:values[i]);
       }
     }
     const invalidCount=requests.mock.calls.length;
-    for(const name of ["Dynamic","Closed","Flat","BadChain","ClosedChain"])await close(source.indexOf("const "+name+":")+6);
+    for(const name of ["Dynamic","Flat","BadChain","ClosedHop","ClosedChain"])await close(source.indexOf("const "+name+":")+6);
     await close(rail-1);
     expect(requests).toHaveBeenCalledTimes(invalidCount);
     const lineCount=requests.mock.calls.length,lineCopies=mocks.writeReferenceClipboard.mock.calls.length;
@@ -11103,6 +11112,16 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8 registered graph immutable 
     await writeFile(dependency,library+"// chain drift before accept\n");await staleChain.accept?.();await writeFile(dependency,library);
     const cancelledChain=await show(nameOffset("ChainPathLong"));expect(cancelledChain.items[0]?.label).toBe("11 mm");await cancelledChain.dismiss?.();
     expect(requests).toHaveBeenCalledTimes(chainCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(chainCopies);
+    const closedCount=requests.mock.calls.length,closedCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    await close(source.indexOf("polyline(points:",nameOffset("ClosedBox")));
+    await writeFile(dependency,library+"// closed drift before dispatch\n");await close(nameOffset("ClosedBox"));
+    expect(requests).toHaveBeenCalledTimes(closedCount);await writeFile(dependency,library);
+    fail=true;await close(nameOffset("ClosedBox"));fail=false;expect(requests).toHaveBeenCalledTimes(closedCount+1);
+    drift=true;await close(nameOffset("ClosedBox"));drift=false;await writeFile(dependency,library);expect(requests).toHaveBeenCalledTimes(closedCount+2);
+    const staleClosed=await show(nameOffset("ClosedBox"));expect(staleClosed.items[0]?.label).toBe("14 mm");staleClosed.selectedItems=staleClosed.items.slice(0,1);
+    await writeFile(dependency,library+"// closed drift before accept\n");await staleClosed.accept?.();await writeFile(dependency,library);
+    const cancelledClosed=await show(nameOffset("ClosedBox"));expect(cancelledClosed.items[0]?.label).toBe("14 mm");await cancelledClosed.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(closedCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(closedCopies);
     const count=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
     await writeFile(dependency,library+"// changed before dispatch\n");
     await close(first);expect(requests).toHaveBeenCalledTimes(count);await writeFile(dependency,library);
