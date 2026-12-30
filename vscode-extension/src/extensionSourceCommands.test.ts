@@ -10950,7 +10950,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10972,6 +10972,12 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11 registered graph
     "const ArcAlias:path=Round","const ArcDynamic:path=arc(center:(0,0),radius:1+2,start:0,end:90)",
     "const ArcClock:path=arc(center:(0,0),radius:10,start:0,end:90,direction:@clockwise)",
     "const ArcHalf:path=arc(center:(0,0),radius:10,start:0,end:180)",
+    "const BezierRail:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "const BezierTwin:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "namespace BezierShape {","  const BezierRail:path=bezier(start:(6,7),end:(6,11),startAngle:90,startLength:1,endAngle:90,endLength:1)","}",
+    "const BezierBow:path=bezier(start:(0,0),end:(6,0),startAngle:45,startLength:2.8284271247461903,endAngle:-45,endLength:2.8284271247461903)",
+    "const BezierAlias:path=BezierRail","const BezierDynamic:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:1+2,endAngle:0,endLength:3)",
+    "const BezierFlat:path=bezier(start:(0,0),end:(0,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
     "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
     "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
     "const MaybeSome:point?=if(true){coordinate(x:3,y:4)}else{none}",
@@ -11141,6 +11147,38 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11 registered graph
     await writeFile(dependency,library+"// arc drift before accept\n");await staleArc.accept?.();await writeFile(dependency,library);
     const cancelledArc=await show(nameOffset("TwinRound"));expect(cancelledArc.items[0]?.label).toBe(arcRoot[0]+" mm");await cancelledArc.dismiss?.();
     expect(requests).toHaveBeenCalledTimes(arcCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(arcCopies);
+    const curveFields=["= Curve length","= Start point","= End point","= Start angle","= End angle"];
+    for(const [offset,expectedLength,start,end,sa,ea] of [
+      [nameOffset("BezierRail"),10,"(0, 0)","(10, 0)",0,180],
+      [nameOffset("BezierTwin"),10,"(0, 0)","(10, 0)",0,180],
+      [source.lastIndexOf("const BezierRail:")+6,4,"(6, 7)","(6, 11)",90,270],
+      [nameOffset("BezierBow"),3*(Math.SQRT2+Math.asinh(1)),"(0, 0)","(6, 0)",45,135]
+    ] as const){
+      for(let i=0;i<curveFields.length;i++){
+        const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
+        const picker=await show(offset+Math.min(i,source.indexOf(":",offset)-offset));
+        const labels=picker.items.map(item=>item.label);
+        expect(labels).toHaveLength(5);expect(labels[0]).toMatch(/ mm$/);expect(Number(labels[0]!.slice(0,-3))).toBeCloseTo(expectedLength,2);
+        expect(labels.slice(1,3)).toEqual([start,end]);expect(Number(labels[3])).toBeCloseTo(sa,10);expect(Number(labels[4])).toBeCloseTo(ea,10);
+        expect(picker.items.map(item=>item.description)).toEqual(curveFields);
+        expect(requests).toHaveBeenCalledTimes(before+1);expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+        picker.selectedItems=[picker.items[i]!];await picker.accept?.();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies+1);
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(i===0?labels[0]!.slice(0,-3):labels[i]);
+      }
+    }
+    const curveCount=requests.mock.calls.length,curveCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    for(const name of ["BezierAlias","BezierDynamic","BezierFlat"])await close(nameOffset(name));
+    await close(source.indexOf("bezier(start:",nameOffset("BezierRail")));
+    await writeFile(dependency,library+"// bezier drift before dispatch\n");await close(nameOffset("BezierRail"));
+    expect(requests).toHaveBeenCalledTimes(curveCount);await writeFile(dependency,library);
+    fail=true;await close(nameOffset("BezierRail"));fail=false;expect(requests).toHaveBeenCalledTimes(curveCount+1);
+    drift=true;await close(nameOffset("BezierTwin"));drift=false;await writeFile(dependency,library);expect(requests).toHaveBeenCalledTimes(curveCount+2);
+    const staleCurve=await show(nameOffset("BezierRail"));expect(staleCurve.items[0]?.label).toBe("10 mm");staleCurve.selectedItems=staleCurve.items.slice(0,1);
+    await writeFile(dependency,library+"// bezier drift before accept\n");await staleCurve.accept?.();await writeFile(dependency,library);
+    const cancelledCurve=await show(nameOffset("BezierTwin"));expect(cancelledCurve.items[0]?.label).toBe("10 mm");await cancelledCurve.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(curveCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(curveCopies);
     const invalidCount=requests.mock.calls.length;
     for(const name of ["Dynamic","Flat","BadChain"])await close(source.indexOf("const "+name+":")+6);
     await close(rail-1);

@@ -2522,7 +2522,7 @@ type DslImmutableEvaluationResultBase = Omit<DslPointEvaluationResultTarget, "el
 };
 export type DslImmutablePointEvaluationResultTarget = DslImmutableEvaluationResultBase & {publicationKind?:never};
 export type DslImmutableLinearEvaluationResultTarget = DslImmutableEvaluationResultBase &
-  ({publicationKind:"line"|"arcLine"}|{publicationKind:"polyline";segmentCount:number;closed?:true});
+  ({publicationKind:"line"|"arcLine"|"bezierCurve"}|{publicationKind:"polyline";segmentCount:number;closed?:true});
 
 const immutableDeclaredTypeMatches=(type:DslValueType|null|undefined,kind:"point"|"line"|"path",optional=false)=>
   optional?kind==="point"&&type?.kind==="optional"&&type.valueType?.kind==="point":type?.kind===kind;
@@ -2747,16 +2747,14 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
     {occurrence,publicationKind:"polyline",segmentCount:spans.length-1};
 };
 
-/** Direct authored quarter-turn CCW arc declaration only. Reuse the
- * immutable identity and literal proofs without admitting it as an alias
- * terminal or widening the ordinary operand/value occurrence gate. */
-const proveGraphImmutableArcDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
-    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
-    {occurrence:GeometryValueOccurrence;publicationKind:"arcLine"}|null=>{
+/** Exact direct immutable path declaration and authored call. Shared only
+ * within concrete declaration-name admissions, not aliases or source uses. */
+const proveGraphImmutableDirectPathInvocation=(compiled:CompiledDslDocument,index:number,scope:string,
+    expected:"arc"|"bezier",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>)=>{
   const identity=proveImmutableDeclarationIdentity(compiled,index,"path",scope,spend,authority);
   if(!identity)return null;
   const {statement,value,initializer,occurrence}=identity,construction=value.construction;
-  if(value.backingTarget!==null||value.initializer||construction?.kind!=="arc"||
+  if(value.backingTarget!==null||value.initializer||construction?.kind!==expected||
       !construction.span||!sameSpan(construction.span,initializer)||
       (value.valueExpression&&(value.valueExpression.kind!=="construction"||!value.valueExpression.span||
         !sameSpan(value.valueExpression.span,initializer)||
@@ -2767,22 +2765,39 @@ const proveGraphImmutableArcDeclaration=(compiled:CompiledDslDocument,index:numb
   if(!logical)return null;
   const direct=parsePureGeometryConstructionInvocation(statement.initializer,"path",initializer.start),call=direct?.parsed.invocation;
   if(!direct||!call||direct.parsed.diagnostics.length||call.callSpan.end!==initializer.end-1||
-      direct.spec.construction!=="arc"||!spend(call.args.length))return null;
+      direct.spec.construction!==expected||!spend(call.args.length))return null;
   const one=(key:string)=>{const matches=call.args.filter(arg=>arg.key===key);return matches.length===1?matches[0]:undefined;};
+  return {value,initializer,occurrence,construction,logical,call,one};
+};
+
+/** Exact independently authored numeric coordinate literal at a geometry
+ * operand site; no normalization or geometry evaluation. */
+const proveImmutableLiteralCoordinateOperand=(raw:string,ref:ModuleGeometryReferenceSemantic,span:DslSpan,
+    spend:InspectionWorkCharge):readonly [number,number]|null=>{
+  if(!ref?.span||!spend(span.end-span.start+1)||!sameSpan(ref.span,span)||ref.source!==raw.slice(span.start,span.end)||
+      ref.role!=="coordinatePoint"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.target!==null||
+      ref.valueType!==undefined||ref.coordinate?.kind!=="coordinate")return null;
+  const xs=coordinateComponent(raw,span,"x"),ys=coordinateComponent(raw,span,"y");
+  if(!xs||!ys)return null;
+  const x=authoredLiteralNumber(raw,ref.coordinate.x,xs,spend),y=authoredLiteralNumber(raw,ref.coordinate.y,ys,spend);
+  return x!==null&&y!==null?[x,y]:null;
+};
+
+/** Direct authored quarter-turn CCW arc only; no alias terminal expansion. */
+const proveGraphImmutableArcDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
+    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
+    {occurrence:GeometryValueOccurrence;publicationKind:"arcLine"}|null=>{
+  const identity=proveGraphImmutableDirectPathInvocation(compiled,index,scope,"arc",spend,authority);
+  if(!identity)return null;
+  const {value,initializer,occurrence,construction,logical,call,one}=identity;
   const center=one("center"),radius=one("radius"),start=one("start"),end=one("end"),direction=one("direction");
   if(!center||!radius||!start||!end||call.args.length!==(direction?5:4))return null;
   const span=center.valueSpan,raw=logical.logicalText,ccw="@counterclockwise";
   const directionSpan=direction?.valueSpan??{start:call.constructionSpan.end,end:call.constructionSpan.end+ccw.length};
   if(direction&&raw.slice(directionSpan.start,directionSpan.end)!==ccw)return null;
   const proof=(semantic:ModuleGeometryConstructionSemantic|null|undefined):boolean=>{
-    if(semantic?.kind!=="arc"||!semantic.span||!sameSpan(semantic.span,initializer))return false;
-    const ref=semantic.center;
-    if(!ref?.span||!spend(span.end-span.start+1)||!sameSpan(ref.span,span)||ref.source!==raw.slice(span.start,span.end)||
-        ref.role!=="coordinatePoint"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.target!==null||
-        ref.valueType!==undefined||ref.coordinate?.kind!=="coordinate")return false;
-    const xs=coordinateComponent(raw,span,"x"),ys=coordinateComponent(raw,span,"y");
-    if(!xs||!ys||authoredLiteralNumber(raw,ref.coordinate.x,xs,spend)===null||
-      authoredLiteralNumber(raw,ref.coordinate.y,ys,spend)===null)return false;
+    if(semantic?.kind!=="arc"||!semantic.span||!sameSpan(semantic.span,initializer)||
+        !proveImmutableLiteralCoordinateOperand(raw,semantic.center,span,spend))return false;
     const r=authoredLiteralNumber(raw,semantic.radius,radius.valueSpan,spend),
       a=authoredLiteralNumber(raw,semantic.start,start.valueSpan,spend),
       b=authoredLiteralNumber(raw,semantic.end,end.valueSpan,spend),dir=semantic.direction;
@@ -2794,6 +2809,34 @@ const proveGraphImmutableArcDeclaration=(compiled:CompiledDslDocument,index:numb
   if(!proof(construction)||(value.valueExpression?.kind==="construction"&&
       value.valueExpression.construction!==construction&&!proof(value.valueExpression.construction)))return null;
   return{occurrence,publicationKind:"arcLine"};
+};
+
+/** Direct literal single-segment immutable bezier only. All four handles
+ * and both endpoints are independently authored; no intermediate roster. */
+const proveGraphImmutableBezierDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
+    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
+    {occurrence:GeometryValueOccurrence;publicationKind:"bezierCurve"}|null=>{
+  const identity=proveGraphImmutableDirectPathInvocation(compiled,index,scope,"bezier",spend,authority);
+  if(!identity)return null;
+  const {value,initializer,occurrence,construction,logical,call,one}=identity;
+  const start=one("start"),end=one("end"),sa=one("startAngle"),sl=one("startLength"),ea=one("endAngle"),el=one("endLength");
+  if(!start||!end||!sa||!sl||!ea||!el||call.args.length!==6)return null;
+  const raw=logical.logicalText;
+  const proof=(semantic:ModuleGeometryConstructionSemantic|null|undefined):boolean=>{
+    if(semantic?.kind!=="bezier"||!semantic.span||!sameSpan(semantic.span,initializer)||
+        !Array.isArray(semantic.intermediates)||semantic.intermediates.length!==0)return false;
+    const a=proveImmutableLiteralCoordinateOperand(raw,semantic.start,start.valueSpan,spend),
+      b=proveImmutableLiteralCoordinateOperand(raw,semantic.end,end.valueSpan,spend);
+    if(!a||!b||a[0]===b[0]&&a[1]===b[1])return false;
+    const startAngle=authoredLiteralNumber(raw,semantic.startAngle,sa.valueSpan,spend),
+      startLength=authoredLiteralNumber(raw,semantic.startLength,sl.valueSpan,spend),
+      endAngle=authoredLiteralNumber(raw,semantic.endAngle,ea.valueSpan,spend),
+      endLength=authoredLiteralNumber(raw,semantic.endLength,el.valueSpan,spend);
+    return startAngle!==null&&endAngle!==null&&startLength!==null&&startLength>0&&endLength!==null&&endLength>0;
+  };
+  if(!proof(construction)||(value.valueExpression?.kind==="construction"&&
+      value.valueExpression.construction!==construction&&!proof(value.valueExpression.construction)))return null;
+  return{occurrence,publicationKind:"bezierCurve"};
 };
 
 /** Required same-interface const aliases to a direct literal segment or
@@ -3337,7 +3380,8 @@ const queryDslImmutablePointEvaluationResultInContext = (
   }
   if(includeLinear&&authority&&scope&&(kind==="line"||kind==="path")){
     const linear=proveGraphImmutableLinearDeclaration(compiled,index,scope,kind,spend,authority,undefined,true)??
-      (kind==="path"?proveGraphImmutableArcDeclaration(compiled,index,scope,spend,authority):null)??
+      (kind==="path"?(proveGraphImmutableArcDeclaration(compiled,index,scope,spend,authority)??
+        proveGraphImmutableBezierDeclaration(compiled,index,scope,spend,authority)):null)??
       proveGraphImmutableLinearAlias(compiled,index,scope,kind,spend,authority);
     return linear?{...linear,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
   }
