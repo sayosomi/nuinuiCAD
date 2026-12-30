@@ -6111,9 +6111,11 @@ it.each([
   { stage: "S2", ordered: false, materialized: false }, { stage: "S2", ordered: true, materialized: false },
   { stage: "S3a", ordered: false, materialized: true }, { stage: "S3a", ordered: true, materialized: true },
   { stage: "S3b", ordered: false, materialized: true }, { stage: "S3b", ordered: true, materialized: true },
-  { stage: "Operand", ordered: false, materialized: false }, { stage: "Operand", ordered: true, materialized: false }
-].map(entry=>({...entry,issue:entry.stage==="Operand"?"#2214":"#2202",route:entry.stage==="Operand"?"operand":"declaration"})))("$issue $stage registered graph drawable $route (instance/carry=$ordered)", async ({ stage, ordered, materialized }) => {
+  { stage: "Operand", ordered: false, materialized: false }, { stage: "Operand", ordered: true, materialized: false },
+  { stage: "ConstOperand", ordered: false, materialized: true }, { stage: "ConstOperand", ordered: true, materialized: true }
+].map(entry=>({...entry,issue:entry.stage.endsWith("Operand")?"#2214":"#2202",route:entry.stage.endsWith("Operand")?"operand":"declaration"})))("$issue $stage registered graph drawable $route (instance/carry=$ordered)", async ({ stage, ordered, materialized }) => {
   const operand = stage === "Operand";
+  const constOperand = stage === "ConstOperand";
   const member = stage === "S3b";
   const nonpoint = stage === "S2" || stage === "S3a" || member;
   const fromNonpoint = stage === "S3a";
@@ -6124,7 +6126,12 @@ it.each([
   const source = ['nui 1', 'import "./library.nui" as lib',
     ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
       "  next count = count + 1", "}"] : []),
-    ...(operand ? ["point Ratio = coordinate(x: 25,y:10)", "point Other = coordinate(x:-9,y:12)",
+    ...(constOperand ? ["const Immutable:point=coordinate(x:25,y:10)", "const Twin:point=coordinate(x:-9,y:12)",
+      "line RootRead=segment(start:Immutable,end:Twin)", "namespace Details {",
+      "  const Immutable:point=coordinate(x:7,y:8)", "  line NestedRead=segment(start:Immutable,end:(0,0))", "}",
+      "const ConstAlias:point=Immutable", "line AliasConstRead=segment(start:ConstAlias,end:(0,0))",
+      "point FailedSource=coordinate(x:3,y:1/0)", "line FailedRead=segment(start:Immutable,end:FailedSource)"] :
+      operand ? ["point Ratio = coordinate(x: 25,y:10)", "point Other = coordinate(x:-9,y:12)",
       "line RootRead = segment(start: Ratio,end: Other)", "namespace Details {", "  point Ratio = coordinate(x: 7,y:8)",
       "  line NestedRead = segment(start: Ratio,end: Other)", "  namespace Deep {", "    point Anchor = coordinate(x:-3,y:17)", "  }",
       "  line DeepRead = segment(start: (0,0),end: Deep::Anchor)", "}", "line Qualified = segment(start: Details::Ratio,end: Other)",
@@ -6203,7 +6210,11 @@ it.each([
     const lineDescriptions = ["= Line length", "= Start point", "= End point", "= Start angle", "= End angle"] as const;
     const pointDescriptions = ["= Coordinates", "= x", "= y"] as const;
     const pathDescriptions = ["= Path length", "= Start point", "= End point", "= Closed", "= Start angle", "= End angle"] as const;
-    const cases = operand ? [
+    const cases = constOperand ? [
+      {offset:source.indexOf("start:Immutable")+"start:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:Twin")+"end:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:Immutable",source.indexOf("line NestedRead"))+"start:Immutable".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
+    ] : operand ? [
       {offset:source.indexOf("start: Ratio")+"start: ".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("end: Other")+"end: ".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
       {offset:source.indexOf("start: Ratio",source.indexOf("line NestedRead"))+"start: Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
@@ -6277,7 +6288,7 @@ it.each([
     await stale.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     await writeFile(dependency, library);
-    expect((await show(operand ? source.indexOf("::Details::Ratio",source.indexOf("line Absolute")) : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
+    expect((await show(constOperand ? source.indexOf("start:ConstAlias")+"start:".length : operand ? source.indexOf("::Details::Ratio",source.indexOf("line Absolute")) : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
       nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
       materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
     // #2214 admits ordinary relative segment source points. The S2 failed
@@ -6293,7 +6304,7 @@ it.each([
       expect((await show(source.indexOf("extract Split")+8)).items.map(row=>row.label)).toEqual(["Close"]);
       expect(requests).toHaveBeenCalledTimes(count+3);
     }
-    const failed = await show(operand ? source.indexOf("start: FailedSource")+"start: ".length : member ? source.indexOf("Failed: BadSource") : nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
+    const failed = await show(constOperand ? source.indexOf("start:Immutable",source.indexOf("line FailedRead"))+"start:".length : operand ? source.indexOf("start: FailedSource")+"start: ".length : member ? source.indexOf("Failed: BadSource") : nonpoint ? source.indexOf("line Failed =") + 5 : source.indexOf("point Failed =") + 6);
     expect(failed.items.map(row => row.label)).toEqual(["Close"]);
     expect(requests).toHaveBeenCalledTimes(count + 4 + Number(failedOperandAdmitted));
     failed.selectedItems = failed.items.slice(0, 1);
