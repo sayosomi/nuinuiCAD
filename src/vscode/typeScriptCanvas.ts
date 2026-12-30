@@ -197,7 +197,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='requestReferenceCopy'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick||activeDrag)return
-    resetCopy(true)
+    clearPendingPointer();resetCopy(true)
     const selectedOutput=selected&&navigationData?.outputs.find(o=>JSON.stringify(o.path)===selected)
     if(selectedOutput&&selected)activeCopy={request:message.request!,selection:selected,claimed:false}
     send({type:'referenceCopyChoice',generation,request:message.request!,selected:selectedOutput||undefined,uses:navigationData?.uses??[]})
@@ -207,7 +207,7 @@ window.addEventListener('message',async event=>{
     if(message.generation!==generation||!Number.isSafeInteger(message.request)
       ||(message.kind!=='point'&&message.kind!=='path')||typeof message.site!=='string'||typeof message.role!=='string')return
     if(activeDrag)return
-    resetCopy(true);resetPick()
+    clearPendingPointer();resetCopy(true);resetPick()
     const provisional=message.provisionalGeneration!==undefined
     const retained=provisional&&lastDisplay?.generation===message.provisionalGeneration?lastDisplay:undefined
     const data=provisional?retained?.data:navigationData
@@ -245,7 +245,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='revealSource'||message.type==='definitionSource'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick||activeDrag)return
-    resetCopy(true);pendingReveal=undefined
+    clearPendingPointer();resetCopy(true);pendingReveal=undefined
     const index=currentNavigation()
     const prior=selectedNavigation??(selected?index?.fromCanvas(JSON.parse(selected)):undefined)
     const value=message.type==='revealSource'&&typeof message.file==='string'&&Number.isSafeInteger(message.offset)
@@ -259,7 +259,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='applyReveal'){
     if(message.generation!==generation||!pendingReveal||pendingReveal.request!==message.request)return
-    selectedNavigation=pendingReveal.selection;pendingReveal=undefined
+    clearPendingPointer();selectedNavigation=pendingReveal.selection;pendingReveal=undefined
     selected=selectedNavigation.paths.length===1?JSON.stringify(selectedNavigation.paths[0]):null
     status.textContent=selectedNavigation.paths.length===1?selectedNavigation.paths[0]!.join('.'):selectedNavigation.paths.length+' selected'
     fitDrawing(new Set(selectedNavigation.paths.map(path=>JSON.stringify(path))));paint()
@@ -297,8 +297,8 @@ window.addEventListener('message',async event=>{
   send({type:'candidate',generation,sourceFingerprint:message.pattern.sourceFingerprint})
 })
 const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
-fit.addEventListener('click',()=>{if(!activeDrag){fitDrawing();paint()}})
-canvas.addEventListener('wheel',event=>{event.preventDefault();if(activeDrag)return;viewport=zoomViewportAt(viewport,event.deltaY<0?1.1:1/1.1,{...screen(event),...size()},zoom=>Number.isFinite(zoom)&&zoom>0?zoom:null);paint()},{passive:false})
+fit.addEventListener('click',()=>{if(!activeDrag){clearPendingPointer();fitDrawing();paint()}})
+canvas.addEventListener('wheel',event=>{event.preventDefault();if(activeDrag)return;clearPendingPointer();viewport=zoomViewportAt(viewport,event.deltaY<0?1.1:1/1.1,{...screen(event),...size()},zoom=>Number.isFinite(zoom)&&zoom>0?zoom:null);paint()},{passive:false})
 function numericDragCandidate(screenPoint:CanvasPosition):SourceOutput|undefined{
   const normal=navigationData
   if(!normal||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
@@ -341,6 +341,7 @@ function clearPendingPointer(){
 
 canvas.addEventListener('pointerdown',event=>{
   if(activeDrag||(event.button!==0&&event.button!==1))return
+  clearPendingPointer()
   const p=screen(event),candidate=event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
   drag={id:event.pointerId,start:p,last:p,moved:false,zoom:viewport.zoom,...(candidate?{candidate}:{})}
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
@@ -394,7 +395,11 @@ canvas.addEventListener('pointerup',event=>{
   status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??'';paint();send({type:'selection',generation,path,viewport})
 })
 canvas.addEventListener('keydown',event=>{
-  if(event.key==='Escape'&&activeDrag){resetNumericDrag(true,true);drag=undefined;event.preventDefault();return}
+  if(event.key==='Escape'&&activeDrag){clearPendingPointer();resetNumericDrag(true,true);event.preventDefault();return}
+  if(event.key==='Escape'&&drag){
+    clearPendingPointer()
+    if(!activePick&&!activeCopy){event.preventDefault();return}
+  }
   if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
   if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault()}
 })

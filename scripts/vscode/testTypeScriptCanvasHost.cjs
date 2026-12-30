@@ -135,6 +135,18 @@ const testNumericDrag=async()=>{
   const staleDragResult=await renderedAfter(heldDrag.generation);assert.ok(!staleDragResult.diagnostic);assert.equal(cancelDragDoc.getText(),changedDrag);
   assert.deepEqual(staleDragResult.geometry,cancelView.geometry);
   write({step:'actual numeric drag expression navigation, cancel and stale proposal rejection',staleDragResult});
+  // Escape before any threshold motion must retire the pending pointer
+  // and must not later start a certified session on move/up.
+  const beforeEscape=cancelDragDoc.getText();
+  const escapeStarts=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...pointer(staleDragResult)});
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragStart'?o:undefined},'actual prethreshold pointer before Escape');
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...pointer(staleDragResult,4,0)});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...pointer(staleDragResult,4,0)});
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'?o:undefined},'canceled pending pointer move processed');
+  assert.equal(cancelDragDoc.getText(),beforeEscape);
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length,escapeStarts);
   // Pending pointer-down has no authority across a source revision even
   // when the call site ID and literal width stay identical.
   const beforeDown=cancelDragDoc.getText();
@@ -176,6 +188,19 @@ const testNumericDrag=async()=>{
   await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'?o:undefined},'ordinary selected overlapping point gesture processed');
   assert.equal(overlapDoc.getText(),overlapText);assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length,ordinaryStarts);
   await revealPoint('third');await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
+  const beforeRevealFit=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'before explicit selection change viewport');
+  overlap.viewport=beforeRevealFit.viewport;
+  const beforeRevealStarts=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...atOverlap()});
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragStart'?o:undefined},'prethreshold third selected pointer');
+  await revealPoint('ordinary');
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...atOverlap(4,0)});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...atOverlap(4,0)});
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'?o:undefined},'stale selection pointer discarded');
+  assert.equal(overlapDoc.getText(),overlapText);
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length,beforeRevealStarts);
+  await revealPoint('third');await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
+
   const thirdFit=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'third overlap viewport');
   overlap.viewport=thirdFit.viewport;
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...atOverlap()});
