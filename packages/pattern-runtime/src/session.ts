@@ -198,7 +198,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
   }
   const seen=new Set<string>()
   for(const use of uses){
-    if(!use||typeof use.role!=='string'||!verify(use.target)||!verify(use.input)||use.target.projection!=='result')return false
+    if(!use||typeof use.role!=='string'||!verify(use.target)||use.input!==undefined&&!verify(use.input)||use.target.projection!=='result')return false
     const role=calls.get(use.target.site)?.arguments.find(a=>a.role===use.role&&a.referenceKind)
     // Opaque grouped arguments or unmatched roles carry no edit authority.
     if(!role)continue

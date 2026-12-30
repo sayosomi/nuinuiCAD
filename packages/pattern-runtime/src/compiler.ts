@@ -7,7 +7,7 @@ import { authorized } from './contracts.ts'
 import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions } from './source-sites.ts'
 import type { SourceSites, Span } from './source-sites.ts'
 import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
-import { applicableReferenceBindings, referenceDraftHole } from './reference-pick.ts'
+import { applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence } from './reference-pick.ts'
 export {verifyReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts } from './reuse-proof.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
@@ -327,7 +327,23 @@ export function referenceCopyExpressions(table:SourceSites,snapshot:PatternSnaps
   const target=referencePickArgument(table,identity,file,{start:offset,end:offset})
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
   const bindings=(selected.bindings??[]).filter(b=>b.totalCount===1||applicable.includes(b))
+  const declarations=new Map(table.bindings?.map(b=>[b.id,b])??[])
+  const slots=target?uses.filter(u=>u.target.site===target.call.id&&u.role===target.argument.role):[]
+  const alreadyConsumed=slots.length>0&&slots.every(u=>u.input&&sameReferenceOccurrence(u.input,selected))
+  const currentReference=target&&sources.get(file)?.slice(target.argument.value.start,target.argument.value.end)
   return [...scopedReferenceExpressions(table,identity,sources,readSdk(),file,offset,bindings)]
+    .filter(candidate=>{
+      const declaration=declarations.get(candidate.binding)
+      if(!declaration)return false
+      // An earlier actual consuming occurrence can prove an indexed value
+      // even when the array later changes. Never infer earlier array
+      // membership from a final serialized snapshot or TypeScript readonly.
+      if(alreadyConsumed&&candidate.expression===currentReference)return true
+      if(candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member)))return false
+      if(declaration.file===file&&declaration.initializer.end>offset)return false
+      if(target&&!planArgumentEdit(table,identity,sources,readSdk(),target.call.id,target.argument.role,candidate.expression))return false
+      return true
+    })
     .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
 }
 

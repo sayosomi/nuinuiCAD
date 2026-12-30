@@ -5,7 +5,7 @@ type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
 export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'; frames:readonly SourceFrame[] }>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
-export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input:SourceOccurrence}>
+export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;bindingMode:boolean }
@@ -231,14 +231,16 @@ export function sourceCaptureActive():boolean {
 }
 export function recordSourceUses(result:object,inputs:readonly {role:string;value:object}[]):void{
   const source=transaction?.source,target=source?.receipts.get(result)
-  if(!source||!target||source.usesOverflow)return
+  if(!source||source.usesOverflow)return
+  // A traced construction whose parent occurrence was not identifiable
+  // must not silently disappear from the proof's execution census.
+  if(!target){source.usesOverflow=true;source.uses=[];return}
   for(const {role,value} of inputs){
     const input=source.receipts.get(value)
-    if(!input)continue
     const size=(o:SourceOccurrence)=>o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-    source.usesChars+=role.length+size(input)+size(target)
+    source.usesChars+=role.length+(input?size(input):0)+size(target)
     if(source.uses.length>=10000||source.usesChars>2*1024*1024){source.usesOverflow=true;source.uses=[];return}
-    source.uses.push({target,role,input})
+    source.uses.push({target,role,...(input?{input}:{})})
   }
 }
 // Const initializers are evaluated exactly once by the normal author

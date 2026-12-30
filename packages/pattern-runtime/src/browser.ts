@@ -101,7 +101,7 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
   return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
     if(!item||typeof item!=='object')return false
     const r=item as Record<string,unknown>
-    return typeof r.role==='string'&&r.role.length<=16384&&validOccurrence(r.target)&&validOccurrence(r.input)
+    return typeof r.role==='string'&&r.role.length<=16384&&validOccurrence(r.target)&&(r.input===undefined||validOccurrence(r.input))
   })
 }
 

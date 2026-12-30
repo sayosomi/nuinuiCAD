@@ -21,7 +21,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   const argument=target.arguments.find(a=>a.role===role)
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
-  if(!slots.length)return []
+  if(!slots.length||slots.some(use=>!use.input))return []
   return (selected.bindings??[]).filter(binding=>binding.count===1&&slots.every(({target:use})=>
     binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameFrame(frame,use.frames[i]!))))
 }
@@ -68,8 +68,9 @@ export function verifyReferenceProposal(before:SourceSites,after:SourceSites,edi
   const oldSlots=oldUses.filter(use=>use.target.site===target.id&&use.role===role)
   const nextSlots=newUses.filter(use=>use.target.site===site&&use.role===role)
   return oldSlots.length>0&&oldSlots.length===nextSlots.length&&oldSlots.every(old=>{
+    if(!old.input)return false
     const matches=nextSlots.filter(next=>corresponds(before,after,edit,old.target,next.target))
-    return matches.length===1&&corresponds(before,after,edit,selected,matches[0]!.input)
+    return matches.length===1&&!!matches[0]!.input&&corresponds(before,after,edit,selected,matches[0]!.input!)
   })
 }
 
@@ -97,4 +98,9 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
     }
   }
   return matches.length===1?matches[0]:undefined
+}
+
+export function sameReferenceOccurrence(a:SourceOccurrence,b:SourceOccurrence):boolean{
+  return a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection
+    &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
 }

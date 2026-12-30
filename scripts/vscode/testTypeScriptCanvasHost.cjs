@@ -178,11 +178,20 @@ exports.run=async()=>{try{
   }
   pickView=await pickPoint('/* keep */ en','/* keep */ target)',pickView)
   assert.deepEqual(pickView.geometry.find(g=>g.path.join('.')==='positional').end,{x:20,y:15})
+  // The pick itself already returned to the native Source tab above.
+  // Undo/Redo is a separate Source-editor action: explicitly focus that
+  // editor, as a user clicking it would, so Webview focus transfer timing
+  // cannot route the general Undo command to the wrong surface.
+  await vscode.window.showTextDocument(pickDoc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
+  await cmd('workbench.action.focusActiveEditorGroup')
   await cmd('undo')
+  await until(()=>pickDoc.getText().includes('/* keep */ end)'),'actual editor Undo')
   const undone=await renderedAfter(pickView.generation)
   assert.ok(pickDoc.getText().includes('/* keep */ end)'))
   assert.deepEqual(undone.geometry.find(g=>g.path.join('.')==='positional').end,{x:10,y:0})
+  await cmd('workbench.action.focusActiveEditorGroup')
   await cmd('redo')
+  await until(()=>pickDoc.getText().includes('/* keep */ target)'),'actual editor Redo')
   pickView=await renderedAfter(undone.generation)
   assert.ok(pickDoc.getText().includes('/* keep */ target)'))
   pickView=await pickPoint('/* keep shorthand */ en','/* keep shorthand */ end: other}',pickView,'other')

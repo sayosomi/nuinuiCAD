@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, planSourceEdit, verifyReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, planSourceEdit, verifyReferenceProposal } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -174,7 +174,7 @@ export const none=()=>Piece({})
     assert.ok(!endpoints?.some(b=>bindingName(b.binding)==='a'))
     assert.deepEqual((await occurrence(['items','0']))?.occurrence.bindings,pointReceipt.occurrence.bindings)
     const lineUse=drawn.sourceUses?.find(u=>u.target.site===(candidate.sourceSites?.calls.find(c=>c.operation==='segment')?.id)&&u.role==='start')
-    assert.ok(lineUse)
+    assert.ok(lineUse?.input)
     assert.equal(lineUse.input.site,pointReceipt.occurrence.site)
     assert.equal(lineUse.input.instance,pointReceipt.occurrence.instance)
     assert.equal(lineUse.input.ordinal,pointReceipt.occurrence.ordinal)
@@ -208,6 +208,81 @@ export const none=()=>Piece({})
     // Old unchanged evaluation (same coordinates) consumes b, not c.
     assert.equal(verifyReferenceProposal(candidate.sourceSites!,candidate.sourceSites!,edit,lineSite,'end',selectedC,drawn.sourceUses!,drawn.sourceOutputs!,drawn.sourceUses!),false)
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const copyText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0), b=point(10,0)
+  const items=[a]
+  const l=segment(a,a)
+  items[0]=b
+  const later=point(5,3)
+  return { l,b,items,later }
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const copySnapshot={...preview,revision:'copy',files:[{path:'entry.ts',text:copyText}]}
+    const copyPattern=await preparePattern(copySnapshot,entry,auth(copySnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(copySnapshot))
+    const copyRun=await run(copyPattern,{})
+    assert.equal(copyRun.status,'success')
+    if(copyRun.status!=='success')throw Error('copy run failed')
+    const copyTarget=copyPattern.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const copyEnd=copyTarget.arguments.find(a=>a.role==='end')!
+    const later=copyRun.sourceOutputs!.find(o=>o.path.join('.')==='later')!
+    const b=copyRun.sourceOutputs!.find(o=>o.path.join('.')==='b')!
+    const copyLater=referenceCopyExpressions(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',copyEnd.value.start,later,copyRun.sourceUses!)
+    const copyB=referenceCopyExpressions(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',copyEnd.value.start,b,copyRun.sourceUses!)
+    assert.equal(planSourceEdit(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),copyTarget.id,'end','later'),undefined)
+    const invalidCopy=planSourceEdit(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),copyTarget.id,'end','items[0]!')!
+    const mutated={...copySnapshot,revision:'copy-proposed',files:[{path:'entry.ts',text:copyText.slice(0,invalidCopy.range.start)+invalidCopy.newText+copyText.slice(invalidCopy.range.end)}]}
+    const mutatedPattern=await preparePattern(mutated,entry,auth(mutated),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(mutated))
+    const mutatedRun=await run(mutatedPattern,{})
+    assert.equal(mutatedRun.status,'success')
+    if(mutatedRun.status!=='success')throw Error('mutated run failed')
+    assert.equal(verifyReferenceProposal(copyPattern.sourceSites!,mutatedPattern.sourceSites!,invalidCopy,copyTarget,'end',b,copyRun.sourceUses!,mutatedRun.sourceOutputs!,mutatedRun.sourceUses!),false)
+    const repeatText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0),b=point(10,0)
+  const hidden=point.call(undefined,{x:20,y:0})
+  const list=[b]
+  const lines=[]
+  for(let i=0;i<2;i++){
+    if(i===1)list[0]=hidden
+    const old=i===0?a:hidden
+    lines.push(segment(a,old))
+  }
+  list[0]=b
+  return {lines,b,list}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const repeatSnapshot={...preview,revision:'repeat',files:[{path:'entry.ts',text:repeatText}]}
+    const repeatPattern=await preparePattern(repeatSnapshot,entry,auth(repeatSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeatSnapshot))
+    const repeatRun=await run(repeatPattern,{})
+    assert.equal(repeatRun.status,'success')
+    if(repeatRun.status!=='success')throw Error('repeat run failed')
+    const repeatTarget=repeatPattern.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const repeatSelected=repeatRun.sourceOutputs!.find(o=>o.path.join('.')==='b')!
+    const repeatChoices=referencePickExpressions(repeatPattern.sourceSites!,repeatSnapshot,entry,auth(repeatSnapshot),repeatTarget.id,'end',repeatSelected,repeatRun.sourceUses!)
+    assert.deepEqual(repeatChoices,[])
+    const oldRoster=repeatRun.sourceUses!.filter(u=>u.target.site===repeatTarget.id&&u.role==='end')
+    assert.equal(oldRoster.length,2)
+    assert.deepEqual(oldRoster.map(u=>[u.target.ordinal,!!u.input]),[[0,true],[1,false]])
+    const repeatEdit=planSourceEdit(repeatPattern.sourceSites!,repeatSnapshot,entry,auth(repeatSnapshot),repeatTarget.id,'end','list[0]!')!
+    const repeatProposal={...repeatSnapshot,revision:'repeat-proposed',files:[{path:'entry.ts',text:repeatText.slice(0,repeatEdit.range.start)+repeatEdit.newText+repeatText.slice(repeatEdit.range.end)}]}
+    const repeatNew=await preparePattern(repeatProposal,entry,auth(repeatProposal),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeatProposal))
+    const repeatNewRun=await run(repeatNew,{})
+    assert.equal(repeatNewRun.status,'success')
+    if(repeatNewRun.status!=='success')throw Error('repeat proposal failed')
+    const repeatVerified=verifyReferenceProposal(repeatPattern.sourceSites!,repeatNew.sourceSites!,repeatEdit,repeatTarget,'end',repeatSelected,repeatRun.sourceUses!,repeatNewRun.sourceOutputs!,repeatNewRun.sourceUses!)
+    const newRoster=repeatNewRun.sourceUses!.filter(u=>u.target.site===repeatTarget.id&&u.role==='end')
+    assert.equal(newRoster.length,2)
+    assert.deepEqual(newRoster.map(u=>[u.target.ordinal,!!u.input]),[[0,true],[1,false]])
+    assert.equal(repeatVerified,false,'second target consumes untraceable hidden SDK point, must refuse entire edit')
+    assert.deepEqual(copyLater,[])
+    assert.deepEqual(copyB.map(x=>x.expression),['b'])
     const otherEntry={file:'entry.ts',exportName:'other'}
     const otherAuthority={...inspectPatternIdentity(preview,otherEntry),trusted:true}
     const next=await preparePattern(preview,otherEntry,otherAuthority,{canvasPreview:true})
