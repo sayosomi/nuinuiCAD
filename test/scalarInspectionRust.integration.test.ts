@@ -17084,3 +17084,175 @@ it.each([false,true])("#2213 S12 direct literal immutable bezier exclusions (sav
     if(name==="Curve")expect(target).toMatchObject({publicationKind:"bezierCurve"});else expect(target).toBeNull();
   }
 });
+
+it.each([false,true])("#2214 S12 graph between point direct start/end result display (saved instance=%s)",async ordered=>{
+  const tail=",ratio:0.25)";
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+    "point TwinA=coordinate(x:0,y:0)","point TwinB=coordinate(x:10,y:0)",
+    "point Use=between(start:A,end:B"+tail,"point Other=between(start:TwinA,end:TwinB,distance:2.5)",
+    "namespace N {","  point A=coordinate(x:8,y:9)","  point B=coordinate(x:18,y:9)","  point Nested=between(start:A,end:B"+tail,"}"];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n")),map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!,graph=doc.typedDependencyGraph!,ns=doc.sourceLexicalNamespace!;
+  if(ordered){expect(doc.moduleSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);expect(doc.sourceSemanticAnalysis).toBeUndefined();}
+  else {expect(doc.sourceSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization).toBeUndefined();expect(doc.moduleSemanticAnalysis).toBeUndefined();}
+  const index=(prefix:string)=>{const row=lines.findIndex(line=>line.startsWith(prefix)),offset=lines.slice(0,row).join("\n").length+1;
+    const i=doc.statements.findIndex(st=>st.documentRange.from===offset),sid=artifact.statementIdByStatementIndex.get(i)!;
+    expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.statementIndexByStatementId!.get(sid)).toBe(i);
+    return {row,i,sid,id:map.elementIdByStatementIndex.get(i)!,scope:ns.scopeIndex.scopeOfStatement.get(i)!};};
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.inspectionSelector).toBeUndefined();
+  const cases=[[index("point Use="),index("point A="),index("point B="),"A","B",0,0],
+    [index("point Other="),index("point TwinA="),index("point TwinB="),"TwinA","TwinB",0,0],
+    [index("  point Nested="),index("  point A="),index("  point B="),"A","B",8,9]] as const;
+  const targets=cases.flatMap(([consumer,start,end,startName,endName,startX,y])=>{
+    const element=doc.sourceElementsByStatementIndex.get(consumer.i);
+    expect(element).toMatchObject({type:"divisionPoint",id:consumer.id,startPoint:{mode:"reference",pointId:start.id},endPoint:{mode:"reference",pointId:end.id},placement:consumer===cases[1]![0]?{kind:"distance",value:2.5}:{kind:"ratio",value:0.25}});
+    const cell=graph.directByEndpointId.get("element:"+consumer.id)!;expect(cell).toHaveLength(2);
+    return (["start","end"] as const).map(endpoint=>{
+      const point=endpoint==="start"?start:end,name=endpoint==="start"?startName:endName,x=startX+(endpoint==="start"?0:10),key=endpoint==="start"?"startPoint":"endPoint";
+      expect(consumer.scope).toBe(point.scope);expect(point.i).toBeLessThan(consumer.i);expect(point.id).toBeTruthy();
+      const declaration=doc.statements[point.i]!,source=doc.sourceElementsByStatementIndex.get(point.i);
+      expect(declaration).toMatchObject({kind:"element",category:"point",type:"freePoint",construction:"coordinate",name});
+      expect(source).toMatchObject({id:point.id,type:"freePoint",x,y});
+      expect(resolveSourceLexicalDeclaration(ns,consumer.i,name)).toMatchObject({kind:"resolved",declaration:{kind:"geometry",scopeId:point.scope,statementIndex:point.i,statementId:point.sid,statement:declaration}});
+      const sites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey===key);
+      expect(sites).toHaveLength(1);const ref=sites![0]!.reference;
+      expect(ref).toMatchObject({role:"pointReference",expectedGeometryKind:"point",resolution:"resolved",coordinate:null,source:name,target:{kind:"sourceGeometry",statementId:point.sid,statementIndex:point.i,category:"point",geometryKind:"point",identity:{documentId:root.documentId,localIdentity:point.sid},stagePath:["final"]}});
+      const character=lines[consumer.row]!.indexOf(endpoint+":")+endpoint.length+1,from=lines.slice(0,consumer.row).join("\n").length+1+character;
+      const logical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===consumer.row+1)!;
+      for(const span of [ref.span,ref.nameSpan!,sites![0]!.span])expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,span)?.segments).toEqual([{from,to:from+name.length}]);
+      const rootInput=doc.geometryInputTargetsByElementId?.get(consumer.id)?.get(key),runtimeInput=doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(consumer.id)?.get(key),
+        sourceRuntime=doc.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(consumer.id)?.get(key);
+      const nativeInput=wire.geometryInputTargets?.find(entry=>entry.elementId===consumer.id)?.parameters.find(p=>p.parameterKey===key)?.target;
+      if(ordered){expect(rootInput).toMatchObject({kind:"drawable",elementId:point.id,geometryType:"point",sourceText:name,stagePath:["final"]});
+        expect(nativeInput).toMatchObject({kind:"drawable",elementId:point.id,geometryType:"point",stagePath:["final"]});}
+      else {expect(rootInput).toBeUndefined();expect(nativeInput).toBeUndefined();}
+      expect(runtimeInput).toBeUndefined();expect(sourceRuntime).toBeUndefined();
+      const final=transformationStageKey(point.id,undefined,["final"]),base=transformationStageKey(point.id,undefined,["base"]);
+      const edges=cell.filter(edge=>edge.to.id===final),finalCell=graph.directByEndpointId.get("geometry-stage:"+final)!,baseCell=graph.directByEndpointId.get("geometry-stage:"+base)!;
+      expect(edges).toHaveLength(1);expect(finalCell).toHaveLength(1);expect(baseCell).toHaveLength(1);
+      expect(edges[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"element",id:consumer.id,statementIndex:consumer.i},to:{kind:"geometry-stage",id:final,ownerId:point.id,statementIndex:point.i,stagePath:["final"]}});
+      expect(finalCell[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"geometry-stage",id:final,ownerId:point.id,statementIndex:point.i},to:{kind:"geometry-stage",id:base,ownerId:point.id,statementIndex:point.i}});
+      expect(baseCell[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"geometry-stage",id:base,ownerId:point.id,statementIndex:point.i},to:{kind:"element",id:point.id,statementIndex:point.i}});
+      for(const edge of [edges[0]!,finalCell[0]!,baseCell[0]!]){expect(edge.activation).toBeUndefined();expect(edge.moduleCompletion).toBeUndefined();}
+      const target={elementId:consumer.id,pointId:point.id,endpoint,consumerForm:"between-point" as const,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+name.length},offset:from};
+      const caret={line:consumer.row,character},query=(candidate:typeof doc=doc)=>queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret);
+      expect(query()).toEqual(target);
+      if(consumer===cases[0]![0]){
+        const reject=(candidate:typeof doc=doc)=>expect(query(candidate)).toBeNull();
+        const peer=endpoint==="start"?end:start,peerKey=endpoint==="start"?"endPoint":"startPoint";
+        const peerSite=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)!.find(site=>site.parameterKey===peerKey)!;
+        const division=doc.sourceElementsByStatementIndex.get(consumer.i)!;
+        if(division.type!=="divisionPoint")throw Error("missing division source");
+        const corruptElement=(changes:Partial<typeof division>)=>reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...division,...changes})});
+        corruptElement({[key]:{mode:"reference",pointId:peer.id}});corruptElement({[peerKey]:{mode:"reference",pointId:point.id}});
+        const malformedAnchor={mode:"reference" as const,pointId:peer.id,pointKey:"start"};
+        corruptElement({[peerKey]:malformedAnchor});corruptElement({[peerKey]:{mode:"reference",pointId:peer.id,stagePath:["base"]}});
+        for(const primitive of ["A",1,true])corruptElement({[peerKey]:primitive as unknown as typeof division.startPoint});
+        corruptElement({placement:{kind:"ratio",value:0.5}});
+        corruptElement({placement:{kind:"distance",value:0.25}});
+        corruptElement({placement:{kind:"ratio",value:NaN}});
+        corruptElement({placement:{kind:"ratio",value:1}});
+        corruptElement({placement:{kind:"distance",value:0}});
+        const cellKey="element:"+consumer.id,changeCell=(k:string,changed:typeof cell)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(k,changed)}});
+        changeCell(cellKey,[edges[0]!,edges[0]!]);changeCell(cellKey,[edges[0]!]);changeCell(cellKey,Array(2));
+        const peerFinal=transformationStageKey(peer.id,undefined,["final"]),peerEdge=cell.find(edge=>edge.to.id===peerFinal)!;
+        changeCell(cellKey,cell.map(edge=>edge===peerEdge?{...edge,requiredness:"conditional"}:edge));
+        changeCell(cellKey,cell.map(edge=>edge===peerEdge?{...edge,moduleCompletion:"eager-export"}:edge));
+        changeCell(cellKey,cell.map(edge=>edge===peerEdge?{...edge,generatedOccurrenceDemands:[]}:edge));
+        changeCell("geometry-stage:"+peerFinal,[]);
+        changeCell("geometry-stage:"+final,[]);changeCell("geometry-stage:"+base,[]);
+        const override={kind:"drawable" as const,elementId:peer.id,geometryType:"point" as const,sourceText:peerSite.reference.source,stagePath:["final"]};
+        const inputMap=doc.geometryInputTargetsByElementId?.get(consumer.id);
+        const rootChange=(value:typeof override)=>reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map(inputMap).set(peerKey,value))});
+        rootChange({...override,elementId:point.id});rootChange({...override,stagePath:["base"]});
+        if(ordered){
+          for(const primitive of ["A",1,true])rootChange(primitive as unknown as typeof override);
+          const runtime=doc.moduleGeometryRuntime!;
+          reject({...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:new Map(runtime.geometryInputTargetsByRuntimeElementId).set(consumer.id,new Map([[peerKey,override]]))}});
+          reject({...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetSourcesByRuntimeElementId:new Map(runtime.geometryInputTargetSourcesByRuntimeElementId).set(consumer.id,new Map([[peerKey,override]]))}});
+        }else rootChange(override);
+        const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(k=>[k,(object as Record<string,unknown>)[k]]));Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
+        alter(peerSite.reference,{role:"coordinatePoint"});alter(peerSite.reference,{nameSpan:{start:0,end:1}});
+        alter(peerSite.reference,{target:{...peerSite.reference.target,statementId:point.sid,statementIndex:point.i,identity:{documentId:root.documentId,localIdentity:point.sid}}});
+        const st=doc.statements[consumer.i]!;if(st.kind!=="element")throw Error("missing point statement");
+        alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,ratio:{...st.payloadPhysicalSpans!.ratio,segments:[]}}});
+        const peerSlot=endpoint==="start"?"end":"start",peerAttr=st.attrs.find(attr=>attr.key===peerSlot)!;
+        alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,[peerSlot]:{...st.payloadPhysicalSpans![peerSlot],segments:[]}}});
+        alter(peerAttr,{physicalSpan:{...peerAttr.physicalSpan,segments:[]}});
+        expect(query()).toEqual(target);
+      }
+      return {x,y,target};
+    });
+  });
+  expect(new Set(targets.map(row=>row.target.pointId)).size).toBe(targets.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const limit of [undefined,0,1,undefined]){
+    const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,options))]){
+      expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+      for(const {target,x,y} of targets){
+        const rows=segmentPointOperandEvaluationResultRows(result,target);
+        if(limit!==undefined){expect(rows).toBeNull();continue;}
+        expect(result.computedGeometry.get(target.pointId)).toMatchObject({kind:"point",elementId:target.pointId,x,y});
+        const base=result.preMutationGeometry?.get(target.elementId);
+        expect(base).toMatchObject({kind:"point",elementId:target.elementId,x:x+(target.endpoint==="start"?2.5:-7.5),y});
+        expect(rows).toEqual([{field:"coordinates",value:[x,y]},{field:"x",value:x},{field:"y",value:y}]);
+        expect(segmentPointOperandEvaluationResultRows({...result,preMutationGeometry:new Map([...result.preMutationGeometry!].filter(([id])=>id!==target.elementId))},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>id!==target.pointId))},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,preMutationGeometry:new Map(result.preMutationGeometry).set(target.elementId,{...base!,x:NaN})},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,evaluatedElementIds:new Set([target.pointId])},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,effectiveEnabledElementIds:new Set([target.pointId])},target)).toBeNull();
+      }
+    }
+  }}finally{await rust.dispose();}
+});
+
+it("#2214 S12 graph between point source result cannot replace failed consumer",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+    "point Bad=between(start:A,end:B,ratio:1/0)",
+    "point Good=between(start:A,end:B,ratio:0.25)"];
+  const {doc,root}=await compileSavedPointGraph(lines.join("\n")),map=doc.statementMap!;
+  const targets=["Bad","Good"].flatMap(name=>{
+    const statementIndex=doc.statements.findIndex(st=>st.name===name),row=doc.statements[statementIndex]!.line-1;
+    return (["start","end"] as const).map(endpoint=>{
+      const pointId=map.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name===(endpoint==="start"?"A":"B")))!;
+      const character=lines[row]!.indexOf(endpoint+":")+endpoint.length+1,from=lines.slice(0,row).join("\n").length+1+character;
+      const target={elementId:map.elementIdByStatementIndex.get(statementIndex)!,pointId,endpoint,consumerForm:"between-point" as const,statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+1},offset:from};
+      if(name==="Bad")expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character})).toBeNull();else expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character})).toEqual(target);
+      return {name,x:endpoint==="start"?0:10,target};
+    });
+  });
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+    expect(payload.errors.length).toBeGreaterThan(0);const result=evaluationPayloadToResult(payload);
+    for(const {name,x,target} of targets){
+      expect(result.computedGeometry.get(target.pointId)).toMatchObject({kind:"point",elementId:target.pointId,x,y:0});
+      expect(segmentPointOperandEvaluationResultRows(result,target)).toEqual(name==="Bad"?null:[{field:"coordinates",value:[x,0]},{field:"x",value:x},{field:"y",value:0}]);
+    }
+  }}finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2214 S12 graph between point direct endpoint exclusions (saved instance=%s)",async ordered=>{
+  const tail=",ratio:0.25)";
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","point Twin=coordinate(x:0,y:0)",
+    "point Good=between(start:A,end:B"+tail,"point Same=between(start:A,end:A"+tail,"point SameValue=between(start:A,end:Twin"+tail,
+    "const L:number=0.25","point Dynamic=coordinate(x:L,y:4)","point PeerDynamic=between(start:A,end:Dynamic"+tail,
+    "point DynamicPlacement=between(start:A,end:B,ratio:L)",
+    "point ZeroPlacement=between(start:A,end:B,ratio:0)","point EndPlacement=between(start:A,end:B,ratio:1)",
+    "point NegativeDistance=between(start:A,end:B,distance:-1)",
+    "const C:point=coordinate(x:10,y:2)","point ConstPeer=between(start:A,end:C"+tail,
+    "namespace N {","  point P=coordinate(x:1,y:2)","}","point Qualified=between(start:A,end:N::P"+tail];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const [name,token] of [["Good","A"],["Same","A"],["SameValue","A"],["PeerDynamic","A"],["DynamicPlacement","A"],["ZeroPlacement","A"],["EndPlacement","A"],["NegativeDistance","A"],["ConstPeer","A"],["Qualified","A"]] as const){
+    const line=lines.findIndex(row=>row.startsWith("point "+name+"=")),character=lines[line]!.indexOf("start:"+token)+6;
+    const result=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line,character});
+    if(name==="Good")expect(result).toMatchObject({consumerForm:"between-point",endpoint:"start"});else expect(result).toBeNull();
+  }
+});

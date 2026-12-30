@@ -6169,7 +6169,12 @@ it.each([
       "curve BezierEndQualified=bezier(start:Other,end:Details::Ratio,startAngle:0,startLength:3,endAngle:0,endLength:3)",
       "curve BezierEndFailed=bezier(start:Other,end:Ratio,startAngle:1/0,startLength:3,endAngle:0,endLength:3)",
       "namespace BezierScope {","  point Ratio=coordinate(x:7,y:8)","  point Other=coordinate(x:17,y:8)",
-      "  curve BezierNested=bezier(start:Ratio,end:Other,startAngle:0,startLength:3,endAngle:0,endLength:3)","}"] :
+      "  curve BezierNested=bezier(start:Ratio,end:Other,startAngle:0,startLength:3,endAngle:0,endLength:3)","}",
+      "point BetweenRead=between(start:Ratio,end:Other,ratio:0.25)","point BetweenEndRead=between(start:Other,end:Ratio,distance:2.5)",
+      "point BetweenQualified=between(start:Details::Ratio,end:Other,ratio:0.25)","point BetweenFailed=between(start:Ratio,end:Other,ratio:1/0)",
+      "point BetweenEndQualified=between(start:Other,end:Details::Ratio,ratio:0.25)","point BetweenEndFailed=between(start:Other,end:Ratio,distance:1/0)",
+      "namespace BetweenScope {","  point Ratio=coordinate(x:7,y:8)","  point Other=coordinate(x:17,y:8)",
+      "  point BetweenNested=between(start:Ratio,end:Other,ratio:0.25)","}"] :
       member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
       "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
       "  transformCopy Copies(startPoint: (0,0), endPoint: (20,30), parts: [Ratio: Seed])", "}",
@@ -6275,7 +6280,12 @@ it.each([
       {offset:source.indexOf("end:Other",source.indexOf("curve BezierRead"))+"end:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
       {offset:source.indexOf("end:Ratio",source.indexOf("curve BezierEndRead"))+"end:Ratio".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("start:Ratio",source.indexOf("curve BezierNested"))+"start:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
-      {offset:source.indexOf("end:Other",source.indexOf("curve BezierNested"))+"end:Other".length,labels:["(17, 8)","17","8"],values:["(17, 8)","17","8"],descriptions:pointDescriptions}
+      {offset:source.indexOf("end:Other",source.indexOf("curve BezierNested"))+"end:Other".length,labels:["(17, 8)","17","8"],values:["(17, 8)","17","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:Ratio",source.indexOf("point BetweenRead"))+"start:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:Other",source.indexOf("point BetweenRead"))+"end:Other".length,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:Ratio",source.indexOf("point BetweenEndRead"))+"end:Ratio".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:Ratio",source.indexOf("point BetweenNested"))+"start:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:Other",source.indexOf("point BetweenNested"))+"end:Other".length,labels:["(17, 8)","17","8"],values:["(17, 8)","17","8"],descriptions:pointDescriptions}
     ] : member ? [
       { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
         values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
@@ -6294,7 +6304,8 @@ it.each([
           values: ["(2, 3)", "50.8", "25.4", "-30"], descriptions: ["= Origin", "= Width", "= Height", "= Angle"] }] : [])
     ] : [
       { offset: source.indexOf("point Ratio") + 6, labels: ["(25, 10)", "25", "10"], values: ["(25, 10)", "25", "10"], descriptions: pointDescriptions },
-      { offset: source.lastIndexOf("point Ratio") + 6, labels: ["(-9, 12)", "-9", "12"], values: ["(-9, 12)", "-9", "12"], descriptions: pointDescriptions }
+      { offset: source.lastIndexOf("point Ratio") + 6, labels: ["(-9, 12)", "-9", "12"], values: ["(-9, 12)", "-9", "12"], descriptions: pointDescriptions },
+      ...(!materialized ? [{offset:source.indexOf("start: A")+"start: ".length,labels:["(0, 0)","0","0"],values:["(0, 0)","0","0"],descriptions:pointDescriptions}] : [])
     ];
     for (const { offset, values, labels, descriptions } of cases) {
       for (const [row, value] of values.entries()) {
@@ -6342,7 +6353,7 @@ it.each([
     await writeFile(dependency, library);
     expect((await show(constOperand ? source.indexOf("start:DeepAlias")+"start:".length : operand ? source.indexOf("::Details::Ratio",source.indexOf("line Absolute")) : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
       nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
-      materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
+      materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("between(start: A"))).items.map(row => row.label)).toEqual(["Close"]);
     // #2214 admits ordinary relative segment source points. The S2 failed
     // source operand now makes one canonical request and still cannot copy;
     // the construction callee remains outside the new lane.
@@ -6362,7 +6373,7 @@ it.each([
     failed.selectedItems = failed.items.slice(0, 1);
     await failed.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
-    if(operand)for(const [key,category,form] of [["start","line","Polar"],["center","arc","Arc"],["from","point","Offset"],["from","point","PolarPoint"],["start","curve","Bezier"],["end","curve","BezierEnd"]]){
+    if(operand)for(const [key,category,form] of [["start","line","Polar"],["center","arc","Arc"],["from","point","Offset"],["from","point","PolarPoint"],["start","curve","Bezier"],["end","curve","BezierEnd"],["start","point","Between"],["end","point","BetweenEnd"]]){
       const offset=source.indexOf(key+":Ratio",source.indexOf(category+" "+form+"Read"))+key.length+1;
       const before=requests.mock.calls.length;
       for(const [line,token] of [[form+"Qualified","Details::Ratio"],[form+"Failed","Ratio"]]){
