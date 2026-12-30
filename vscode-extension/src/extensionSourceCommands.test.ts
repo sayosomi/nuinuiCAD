@@ -6149,7 +6149,10 @@ it.each([
       "namespace Endpoints {", "  line Base = segment(start:(8,9),end:(12,20))", "  line LocalDerived = segment(start:Base#start,end:Base#end)", "}",
       ...(ordered?["line MovedBase = segment(start:(0,0),end:(10,0))","line BeforeMove = segment(start:MovedBase#start,end:(0,0))",
         "move MovedBase(from:(0,0),to:(10,20))","line AfterMove = segment(start:MovedBase#end,end:(0,0))"]:[]),
-      "point FailedSource = coordinate(x:3,y:1/0)", "line FailedRead = segment(start: FailedSource,end: Other)"] :
+      "point FailedSource = coordinate(x:3,y:1/0)", "line FailedRead = segment(start: FailedSource,end: Other)",
+      "line PolarRead=polar(start:Ratio,angle:0,length:10)","line PolarOther=polar(start:Other,angle:90,length:10)",
+      "namespace PolarScope {","  point Ratio=coordinate(x:7,y:8)","  line PolarNested=polar(start:Ratio,angle:0,length:10)","}",
+      "line PolarQualified=polar(start:Details::Ratio,angle:0,length:10)","line PolarFailed=polar(start:Ratio,angle:0,length:1/0)"] :
       member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
       "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
       "  transformCopy Copies(startPoint: (0,0), endPoint: (20,30), parts: [Ratio: Seed])", "}",
@@ -6238,7 +6241,10 @@ it.each([
       {offset:source.indexOf("Details::Deep::Anchor")+"Details::Deep:".length,labels:["(-3, 17)","-3","17"],values:["(-3, 17)","-3","17"],descriptions:pointDescriptions},
       {offset:source.indexOf("Base#end")+"Base#end".length,labels:["(35, 12)","35","12"],values:["(35, 12)","35","12"],descriptions:pointDescriptions},
       {offset:source.indexOf("Base#start")+4,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
-      {offset:source.indexOf("Base#start",source.indexOf("line LocalDerived"))+6,labels:["(8, 9)","8","9"],values:["(8, 9)","8","9"],descriptions:pointDescriptions}
+      {offset:source.indexOf("Base#start",source.indexOf("line LocalDerived"))+6,labels:["(8, 9)","8","9"],values:["(8, 9)","8","9"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:Ratio",source.indexOf("line PolarRead"))+"start:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:Other",source.indexOf("line PolarOther"))+"start:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:Ratio",source.indexOf("line PolarNested"))+"start:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
     ] : member ? [
       { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
         values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
@@ -6325,6 +6331,26 @@ it.each([
     failed.selectedItems = failed.items.slice(0, 1);
     await failed.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    if(operand){
+      const offset=source.indexOf("start:Ratio",source.indexOf("line PolarRead"))+"start:".length;
+      const before=requests.mock.calls.length;
+      for(const [line,token] of [["PolarQualified","Details::Ratio"],["PolarFailed","Ratio"]]){
+        const at=source.indexOf("start:"+token,source.indexOf("line "+line))+"start:".length;
+        expect((await show(at)).items.map(row=>row.label)).toEqual(["Close"]);
+      }
+      expect(requests).toHaveBeenCalledTimes(before);
+      await writeFile(dependency,library+"// polar stale before dispatch\n");
+      expect((await show(offset)).items.map(row=>row.label)).toEqual(["Close"]);expect(requests).toHaveBeenCalledTimes(before);
+      await writeFile(dependency,library);
+      failNative=true;expect((await show(offset)).items.map(row=>row.label)).toEqual(["Close"]);failNative=false;
+      drift=true;expect((await show(offset)).items.map(row=>row.label)).toEqual(["Close"]);drift=false;
+      expect(requests).toHaveBeenCalledTimes(before+2);await writeFile(dependency,library);
+      const stalePolar=await show(offset);expect(stalePolar.items[0]?.label).toBe("(25, 10)");
+      await writeFile(dependency,library+"// polar stale before accept\n");stalePolar.selectedItems=stalePolar.items.slice(0,1);await stalePolar.accept?.();
+      await writeFile(dependency,library);
+      const cancelled=await show(offset);expect(cancelled.items[0]?.label).toBe("(25, 10)");expect(cancelled.dismiss).toBeTypeOf("function");await cancelled.dismiss?.();
+      expect(requests).toHaveBeenCalledTimes(before+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    }
     if(constOperand){
       for(const [token,failedLine,label] of [["ConstAlias","FailedAliasRead","(25, 10)"],["BetweenMid","FailedBetweenRead","(2, 8)"]]){
         const offset=source.indexOf("start:"+token)+"start:".length;
