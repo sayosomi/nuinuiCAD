@@ -601,6 +601,15 @@ kernels with native evaluation. It accepts resolved numeric construction
 inputs and returns measured geometry synchronously without a document or host
 process. It is not a production TypeScript execution entry point.
 
+The private workspace package `packages/sdk` provides the development-only
+`@nuinuicad/sdk` authored construction API. The explicit
+`@nuinuicad/sdk/development` entry initializes a real WASM module in the test
+host; author calls are then synchronous and pass numeric inputs to Rust.
+The package owns immutable JS value representations and request/response
+marshalling, not geometry arithmetic, source execution, scheduling or output.
+Its standalone Node test compares synthetic authoring results with the
+existing native document evaluator through a separate test oracle.
+
 VS Code and Headless MCP each own their process lifecycle but reuse the same
 Node client/protocol implementation and Rust evaluator.
 

@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { readFileSync, mkdtempSync, mkdirSync, cpSync, symlinkSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
+import test from 'node:test'
+import ts from 'typescript'
+import { bezier, offset, point, polar, segment } from '@nuinuicad/sdk'
+import { initializeGeometryWasm, inspectBezierEvidence } from '@nuinuicad/sdk/development'
+import { drawMeasuredHand } from '../examples/measure.ts'
+import { nativeReference } from './native-reference.ts'
+import type { HandCase } from './native-reference.ts'
+
+const path = process.env.NUI_GEOMETRY_WASM
+if (!path) throw new Error('Set NUI_GEOMETRY_WASM')
+const wasm = resolve(path)
+const initial = { x: 24, y: 8, width: 12 }
+const cases: readonly HandCase[] = [initial, { x: 48, y: -7, width: 12 }, { ...initial, width: 18 }, initial]
+const sdk = fileURLToPath(new URL('../', import.meta.url))
+function near(a: unknown, b: unknown) {
+  assert.equal(typeof a, 'number')
+  assert.equal(typeof b, 'number')
+  assert.ok(Number.isFinite(a) && Number.isFinite(b) && Math.abs((a as number) - (b as number)) < 1e-9, `${a} != ${b}`)
+}
+function record(value: unknown): Record<string, unknown> {
+  assert.ok(value && typeof value === 'object' && !Array.isArray(value))
+  return value as Record<string, unknown>
+}
+function xy(a: unknown, b: unknown) {
+  const aa = record(a), bb = record(b)
+  near(aa.x, bb.x); near(aa.y, bb.y)
+}
+function comparison(actual: ReturnType<typeof drawMeasuredHand>, evidence: ReturnType<typeof inspectBezierEvidence>, reference: Map<string, unknown>) {
+  const hand = actual.hand
+  for (const name of ['upper', 'lower', 'tip'] as const) xy(hand[name], reference.get(name))
+  const curve = record(reference.get('curve'))
+  const baseline = record(reference.get('baseline'))
+  const nativeSegments = curve.segments as unknown[]
+  assert.equal(nativeSegments.length, 2)
+  assert.equal(evidence.segments.length, 2)
+  assert.equal(evidence.joins.length, 1)
+  xy(evidence.joins[0], reference.get('tip'))
+  for (const [i, cubic] of evidence.segments.entries()) {
+    const expected = record(nativeSegments[i])
+    for (const key of ['start', 'control1', 'control2', 'end'] as const) xy(cubic[key], expected[key])
+  }
+  xy(hand.curve.start, reference.get('upper'))
+  xy(hand.curve.end, reference.get('lower'))
+  near(hand.curve.length, curve.length)
+  near(hand.curve.startAngleDeg, curve.startTangentAngleDeg)
+  near(hand.curve.endAngleDeg, curve.endTangentAngleDeg)
+  xy(hand.baseline.start, baseline.start)
+  xy(hand.baseline.end, baseline.end)
+  near(hand.baseline.length, baseline.length)
+  const expectedDistance = (curve.length as number) / 2 + (record(reference.get('upper')).x as number)
+  near(actual.distance, expectedDistance)
+  near(actual.mark.x, record(reference.get('upper')).x)
+  near(actual.mark.y, (record(reference.get('upper')).y as number) + expectedDistance)
+}
+
+test('standalone consumer, real WASM, independent native oracle and changed inputs', () => {
+  // Importing authored modules alone did not evaluate anything.
+  assert.throws(() => point({ x: 1, y: 2 }), /not been initialized/)
+  assert.throws(() => drawMeasuredHand(initial), /not been initialized/)
+  initializeGeometryWasm(new WebAssembly.Module(readFileSync(wasm)))
+  const isolated = mkdtempSync(join(tmpdir(), 'nui-sdk-consumer-'))
+  try {
+    const isolatedSdk = join(isolated, 'sdk')
+    mkdirSync(isolatedSdk)
+    cpSync(join(sdk, 'package.json'), join(isolatedSdk, 'package.json'))
+    cpSync(join(sdk, 'src'), join(isolatedSdk, 'src'), { recursive: true })
+    cpSync(join(sdk, 'examples'), join(isolated, 'examples'), { recursive: true })
+    mkdirSync(join(isolated, 'test'))
+    cpSync(join(sdk, 'test/consumer.ts'), join(isolated, 'test/consumer.ts'))
+    mkdirSync(join(isolated, 'node_modules/@nuinuicad'), { recursive: true })
+    symlinkSync('../../sdk', join(isolated, 'node_modules/@nuinuicad/sdk'), 'dir')
+    const clean = spawnSync(process.execPath, ['test/consumer.ts', JSON.stringify(cases)], {
+      cwd: isolated, env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '', NUI_GEOMETRY_WASM: wasm },
+      encoding: 'utf8', maxBuffer: 1024 * 1024,
+    })
+    assert.equal(clean.status, 0, clean.stderr)
+    const standalone = JSON.parse(clean.stdout)
+    const references = nativeReference(cases)
+    const results = cases.map((c, i) => {
+      const actual = drawMeasuredHand(c)
+      const evidence = inspectBezierEvidence(actual.hand.curve)
+      const reference = references[i]
+      assert.ok(reference)
+      comparison(actual, evidence, reference)
+      // JSON drops only the private type brands; compare its actual SDK values.
+      assert.deepEqual(JSON.parse(JSON.stringify({ ...actual, evidence })), standalone[i])
+      return actual
+    })
+    const first = results[0]!, moved = results[1]!, wider = results[2]!, again = results[3]!
+    near(first.hand.curve.length, moved.hand.curve.length)
+    assert.ok(Math.abs(first.hand.curve.length - wider.hand.curve.length) > 0.1)
+    near(moved.hand.upper.x - first.hand.upper.x, 24)
+    near(moved.hand.upper.y - first.hand.upper.y, -15)
+    near(first.hand.baseline.length, 12)
+    near(wider.hand.baseline.length, 18)
+    assert.notEqual(first.hand.curve, again.hand.curve)
+    assert.deepEqual(first, again)
+
+    // Discriminators: compare an intentionally swapped knot to the actual
+    // native oracle; stale geometry cannot pass the different notch/width case.
+    const curve = bezier({ start: first.hand.upper, startAngle: 150, startLength: 7,
+      intermediates: [{ point: first.hand.tip, angle: -80, incoming: 6, outgoing: 4 }],
+      end: first.hand.lower, endAngle: -160, endLength: 9 })
+    assert.throws(() => comparison({ ...first, hand: { ...first.hand, curve } }, inspectBezierEvidence(curve), references[0]!))
+    assert.throws(() => comparison(first, inspectBezierEvidence(first.hand.curve), references[1]!))
+
+    assert.ok(Object.isFrozen(first.hand) && Object.isFrozen(first.hand.curve) && Object.isFrozen(first.hand.upper))
+    const retained = JSON.stringify(first)
+    assert.throws(() => point({ x: Number.NaN, y: 2 }), /finite/)
+    assert.throws(() => point({ x: '1', y: 2 } as unknown as Parameters<typeof point>[0]), /finite/)
+    assert.throws(() => point({ x: 1 } as unknown as Parameters<typeof point>[0]), /Missing argument/)
+    assert.throws(() => polar({ from: first.hand.upper, angle: 0, distence: 2 } as unknown as Parameters<typeof polar>[0]), /Unknown argument/)
+    assert.throws(() => offset({ from: first.hand.curve, dx: 0, dy: 0 } as unknown as Parameters<typeof offset>[0]), /constructed Point/)
+    assert.throws(() => offset({ from: point({ x: 1e308, y: 0 }), dx: 1e308, dy: 0 }), /Geometry:/)
+    const validBezier = { start: first.hand.upper, startAngle: 150, startLength: 7,
+      end: first.hand.lower, endAngle: -160, endLength: 9 }
+    assert.throws(() => bezier({ ...validBezier, intermediates: null } as unknown as Parameters<typeof bezier>[0]), /array/)
+    assert.throws(() => bezier({ ...validBezier, intermediates: [{ point: first.hand.tip, angle: 0, incoming: NaN, outgoing: 1 }] }), /finite/)
+    assert.throws(() => bezier({ ...validBezier, intermediates: [{ point: first.hand.tip, angle: 0, incoming: 1 }] } as unknown as Parameters<typeof bezier>[0]), /Missing argument/)
+    assert.equal(inspectBezierEvidence(bezier(validBezier)).segments.length, 1)
+    const degenerate = segment({ start: first.hand.upper, end: first.hand.upper })
+    assert.equal(degenerate.length, 0)
+    assert.equal(degenerate.startAngleDeg, undefined)
+    assert.equal(degenerate.endAngleDeg, undefined)
+    assert.deepEqual(drawMeasuredHand(initial), again)
+    assert.equal(JSON.stringify(first), retained)
+    assert.deepEqual(drawMeasuredHand(cases[1]!), moved)
+    assert.throws(() => initializeGeometryWasm(new WebAssembly.Module(readFileSync(wasm))), /already initialized/)
+  } finally {
+    rmSync(isolated, { recursive: true, force: true })
+  }
+})
+
+test('strict SDK types reject invalid author arguments at the intended lines', () => {
+  const configFile = join(sdk, 'tsconfig.json')
+  const config = ts.readConfigFile(configFile, ts.sys.readFile)
+  assert.equal(config.error, undefined)
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, sdk)
+  assert.deepEqual(parsed.errors, [])
+  const host = ts.createCompilerHost(parsed.options)
+  const typeFile = join(sdk, 'test/types.ts')
+  const source = readFileSync(typeFile, 'utf8')
+  const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
+  assert.equal(expected.length, 10)
+  const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
+  assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
+  const read = host.readFile.bind(host)
+  host.readFile = file => file === typeFile ? source.replaceAll('@ts-expect-error', 'negative-control') : read(file)
+  const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
+  const actual = new Set(diagnostics.map(d => d.file?.fileName === typeFile && d.start !== undefined
+    ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : -1))
+  assert.deepEqual([...actual].sort((a, b) => a - b), expected)
+})
