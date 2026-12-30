@@ -5,10 +5,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
-import type { PatternSnapshot } from '../../packages/pattern-runtime/src/compiler'
+import type { PatternSnapshot, CertifiedDragTarget, DragValues } from '../../packages/pattern-runtime/src/compiler'
 import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft, ExistingDraftChange } from '../../packages/pattern-runtime/src/source-sites'
 import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
-import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import type { SourceOutput, SourceUse, CanvasGeometry } from '@nuinuicad/sdk/development'
 import type { PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
 type Compiler = typeof import('../../packages/pattern-runtime/src/compiler')
@@ -172,8 +172,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         state:'choosing'|'planning'|'verifying'|'claimed';
         proposal?:{before:SourceSites;after:SourceSites;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];expression:string}}
       let pendingCopy:CopyRequest|undefined
+      type DragRequest={id:number;generation:number;snapshot:PatternSnapshot;sites:SourceSites;selected:SourceOutput;
+        target?:CertifiedDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
+        proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
+      let pendingDrag:DragRequest|undefined
+      let expectedDragCommit:{request:number;document:vscode.TextDocument;version:number;edits:readonly ArgumentEdit[];fingerprint:string}|undefined
+
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
-      const invalidate=()=>{generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;latestObservation=undefined;post({type:'invalidate',generation});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number)=>{generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;pendingDrag=undefined;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
       // One compiler-issued proof for the current revision and selected slot.
       // This is display-only custody; ordinary navigation still needs published.
       const inspectDraft=(editor:vscode.TextEditor,fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>,file:string,start:number,end:number):DraftProof=>{
@@ -255,8 +261,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           }else refuse()
         }
       }
-      const schedule=()=>{
-        invalidate();if(!ready||retired)return
+      const schedule=(retainNumericDrag?:number)=>{
+        invalidate(retainNumericDrag);if(!ready||retired)return
         if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
         if(freshLedger&&ledgerCurrent(freshLedger)){showDraft(freshLedger.predecessor);return}
         const id=generation;timer=setTimeout(()=>{void run(id)},50)
@@ -279,7 +285,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           &&editor.document.offsetAt(editor.selection.end)===request.selectionEnd
       }
       const requestReveal=(editor:vscode.TextEditor)=>{
-        if(!current()){void vscode.window.showInformationMessage('Canvas source changed. Wait for the current preview.');return}
+        if(expectedDragCommit||pendingDrag||!current()){void vscode.window.showInformationMessage('Canvas source changed. Wait for the current preview.');return}
         const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
         const offset=editor.document.offsetAt(editor.selection.active)
         const selectionStart=editor.document.offsetAt(editor.selection.start),selectionEnd=editor.document.offsetAt(editor.selection.end)
@@ -288,7 +294,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         pendingNavigation=request;post({type:'revealSource',generation,request:request.id,file,offset,selectionStart,selectionEnd})
       }
       const requestDefinition=()=>{
-        if(!panel.active||!current()){void vscode.window.showInformationMessage('Select geometry in the current Canvas preview.');return}
+        if(expectedDragCommit||pendingDrag||!panel.active||!current()){void vscode.window.showInformationMessage('Select geometry in the current Canvas preview.');return}
         const request:NavigationRequest={id:++sequence,kind:'definition'}
         if(pendingCopy)finishCopy(pendingCopy)
         pendingNavigation=request;post({type:'definitionSource',generation,request:request.id})
@@ -328,7 +334,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         else try{await vscode.env.clipboard.writeText(expression)}catch(error){void vscode.window.showErrorMessage('Canvas Copy Reference: '+message(error))}
       }
       const requestCopy=()=>{
-        if(pendingPick||!panel.active||!current()||!sourceEditor){void vscode.window.showInformationMessage('Select geometry in a current Canvas and source context.');return}
+        if(expectedDragCommit||pendingDrag||pendingPick||!panel.active||!current()||!sourceEditor){void vscode.window.showInformationMessage('Select geometry in a current Canvas and source context.');return}
         if(pendingCopy)finishCopy(pendingCopy)
         const editor=sourceEditor,doc=editor.document
         const request:CopyRequest={id:++sequence,editor,version:doc.version,offset:doc.offsetAt(editor.selection.active),
@@ -375,7 +381,81 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(!verified){finishCopy(request,'The proposed reference could not be verified against the selected geometry.');return}
         await completeCopy(request,proposal.expression)
       }
+      const dragCurrent=(request:DragRequest)=>pendingDrag===request&&request.generation===generation&&panel.active&&current()
+        &&(!request.document||!request.document.isClosed&&request.document.version===request.version)
+      const finishDrag=(request:DragRequest,diagnostic?:string,committed=false)=>{
+        if(pendingDrag!==request)return
+        pendingDrag=undefined
+        post({type:'finishNumericDrag',generation,request:request.id,...(diagnostic?{diagnostic}:{}),...(committed?{committed:true}:{})})
+        if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
+      }
+      const requestDrag=async(raw:Extract<PreviewViewMessage,{type:'numericDragStart'}>)=>{
+        if(raw.generation!==generation||!Number.isSafeInteger(raw.request))return
+        if(expectedDragCommit||pendingPick||pendingDrag||!panel.active||!current()){post({type:'finishNumericDrag',generation,request:raw.request});return}
+        if(pendingCopy)finishCopy(pendingCopy)
+        pendingNavigation=undefined
+        const prior=published!,request:DragRequest={id:raw.request,generation,snapshot:prior.snapshot,sites:prior.sites!,selected:raw.selected,state:'preparing'}
+        pendingDrag=request
+        try{
+          const identity=compiler.inspectPatternIdentity(request.snapshot,entry),authority={...identity,trusted:true}
+          const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected}})
+          if(!dragCurrent(request)||!pattern.dragTarget){finishDrag(request);return}
+          const target=pattern.dragTarget,filename=regular(resolve(root,...target.file.split('/')),root)
+          const document=await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
+          if(!dragCurrent(request)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){finishDrag(request);return}
+          request.target=target;request.document=document;request.version=document.version;request.state='moving'
+          post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm})
+        }catch(error){
+          if(!dragCurrent(request)){finishDrag(request);return}
+          const call=request.sites.calls.find(site=>site.id===request.selected.site)
+          const unsupported=call?.arguments.find(arg=>['dx','dy'].includes(arg.role)&&arg.kind!=='literal')
+          const definition=unsupported?.definition??(unsupported&&call?{file:call.file,range:unsupported.value}:undefined)
+          finishDrag(request,'This point cannot be directly dragged: '+message(error))
+          if(definition&&vscode.workspace.isTrusted){
+            const path=regular(resolve(root,...definition.file.split('/')),root)
+            const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+            if(generation===request.generation&&panel.active&&!pendingDrag&&doc.getText()===request.snapshot.files.find(file=>file.path===definition.file)?.text)
+              await vscode.window.showTextDocument(doc,{selection:new vscode.Range(doc.positionAt(definition.range.start),doc.positionAt(definition.range.end))})
+          }
+        }
+      }
+      const receiveDragCommit=async(raw:Extract<PreviewViewMessage,{type:'numericDragCommit'}>)=>{
+        const request=pendingDrag,target=request?.target,doc=request?.document
+        if(!request||!target||!doc||request.state!=='moving'||request.id!==raw.request||raw.generation!==generation||!dragCurrent(request))return
+        request.state='verifying'
+        try{
+          const old=doc.getText(),edits=compiler.planNumericDragEdits(target,old,raw.values)
+          if(!edits){finishDrag(request,'Numeric drag literals changed.');return}
+          if(!edits.length){finishDrag(request);return}
+          const text=[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),old)
+          const proposed:PatternSnapshot={...request.snapshot,revision:String(generation)+'-drag-'+request.id,
+            files:request.snapshot.files.map(source=>source.path===target.file?{...source,text}:source)}
+          const authority={...compiler.inspectPatternIdentity(proposed,entry),trusted:true}
+          const pattern=await compiler.preparePattern(proposed,entry,authority,{canvasPreview:true})
+          if(!dragCurrent(request)||!pattern.sourceSites){finishDrag(request);return}
+          request.proposal={sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,edits,text,values:raw.values,geometry:raw.geometry}
+          post({type:'verifyNumericDrag',generation,request:request.id,pattern,authority,wasm})
+        }catch(error){finishDrag(request,'Numeric drag: '+message(error))}
+      }
+      const receiveDragVerification=async(raw:Extract<PreviewViewMessage,{type:'numericDragVerified'}>)=>{
+        const request=pendingDrag,proposal=request?.proposal,target=request?.target,doc=request?.document
+        if(!request||!proposal||!target||!doc||request.state!=='verifying'||request.id!==raw.request||raw.generation!==generation||!dragCurrent(request))return
+        request.state='claimed'
+        const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.geometry
+          &&JSON.stringify(raw.geometry)===JSON.stringify(proposal.geometry)
+          &&compiler.verifyNumericDragProposal(request.sites,proposal.sites,target,request.selected,proposal.edits,proposal.text,proposal.values,raw.outputs)
+        if(!verified){finishDrag(request,'Numeric drag proposal does not match the selected geometry.');return}
+        if(!dragCurrent(request)||proposal.edits.some(edit=>doc.getText().slice(edit.range.start,edit.range.end)!==edit.oldText)){finishDrag(request);return}
+        const change=new vscode.WorkspaceEdit()
+        for(const edit of proposal.edits)change.replace(doc.uri,new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
+        // Preserve the already verified final geometry only for this exact
+        // native editor transaction; other changes invalidate it normally.
+        expectedDragCommit={request:request.id,document:doc,version:doc.version+1,edits:proposal.edits,fingerprint:proposal.fingerprint}
+        if(!await vscode.workspace.applyEdit(change)){expectedDragCommit=undefined;finishDrag(request,'Numeric drag could not be written.');return}
+        if(pendingDrag===request)finishDrag(request,undefined,true)
+      }
       const requestPick=(editor:vscode.TextEditor)=>{
+        if(expectedDragCommit||pendingDrag)return
         if(pendingCopy)finishCopy(pendingCopy)
         if(pendingPick)finishPick(pendingPick)
         try{
@@ -560,7 +640,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           published=admitted;admitted=undefined;post({type:'accept',generation});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
-      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{refreshContext();if(pendingCopy&&!panel.active)finishCopy(pendingCopy)}),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
+      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{refreshContext();if(pendingCopy&&!panel.active)finishCopy(pendingCopy);if(pendingDrag&&!panel.active)finishDrag(pendingDrag)}),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
         if(!disposed&&raw?.type==='ready'&&!ready){ready=true;schedule()}
         else if(!disposed&&raw?.type==='candidate'){
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate){
@@ -572,7 +652,20 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
           void receiveNavigation(raw)
         }
-        else if(!disposed&&raw?.type==='referencePickStatus'){
+        else if(!disposed&&raw?.type==='numericDragStart'){
+          if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
+          void requestDrag(raw).catch(error=>{if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,message(error))})
+        }else if(!disposed&&raw?.type==='numericDragCommit'){
+          if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
+          void receiveDragCommit(raw)
+        }else if(!disposed&&raw?.type==='numericDragVerified'){
+          if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
+          void receiveDragVerification(raw).catch(error=>{if(expectedDragCommit?.request===raw.request)expectedDragCommit=undefined;if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,message(error))})
+        }else if(!disposed&&raw?.type==='numericDragCancelled'){
+          if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,raw.diagnostic)
+        }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&raw?.type==='numericDragFrame'){
+          latestObservation=raw;pickHistory.push(raw)
+        }else if(!disposed&&raw?.type==='referencePickStatus'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
         }else if(!disposed&&raw?.type==='referenceCopyChoice'){
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
@@ -622,6 +715,19 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       }
       subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
         if(!relevant(event.document.uri))return
+        const committed=expectedDragCommit
+        if(committed&&event.contentChanges.length){
+          expectedDragCommit=undefined
+          const changes=[...event.contentChanges].sort((a,b)=>a.rangeOffset-b.rangeOffset)
+          if(event.document===committed.document&&event.document.version===committed.version&&changes.length===committed.edits.length
+            &&changes.every((change,i)=>change.rangeOffset===committed.edits[i]!.range.start&&change.rangeLength===committed.edits[i]!.oldText.length&&change.text===committed.edits[i]!.newText)){
+            try{
+              if(compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===committed.fingerprint){
+                schedule(committed.request);return
+              }
+            }catch{/* unrelated/stale source change takes normal invalidation */}
+          }
+        }
         if(!event.contentChanges.length&&freshLedger&&ledgerCurrent(freshLedger))return
         const expected=expectedFreshWrite,change=event.contentChanges[0]
         if(expected&&expected.ledger.document===event.document&&event.contentChanges.length===1

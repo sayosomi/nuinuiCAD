@@ -515,6 +515,39 @@ exports.run=async()=>{try{
   write({step:'registered Copy fast path, exact proposed indexed reference, wrong identity, stale selection/source refusal, whole path Copy; no source edits',fastCopy,verifiedCopy,deniedCopy,cancelledCopy,staleCopy:{request:staleCopy.request},pathCopy});
   await copyDoc.save();
   await cmd('workbench.action.closeAllEditors');
+  // Numeric drag uses a real retained certified Worker. The renderer
+  // receives actual pointer events through the test-only registered input
+  // seam, and the Host performs only one two-literal source transaction.
+  for(const [file,originalCall,expectedCall] of [
+    ['drag-positional.ts','offset(base, -18, /* dy */ 2)','offset(base, -14, /* dy */ -1)'],
+    ['drag-named.ts','offset({ from: base, dx: -18, dy: /* dy */ 2 })','offset({ from: base, dx: -14, dy: /* dy */ -1 })']
+  ]){
+    const doc=await open(file);await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0);assert.ok(!view.diagnostic);
+    await until(canvasActive,'actual numeric drag Canvas active');
+    const initial=doc.getText(),version=doc.version,tip=view.geometry.find(g=>g.path.join('.')==='hand.tip').point;
+    const start={x:view.size.width/2+view.viewport.panX+tip.x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-tip.y*view.viewport.zoom};
+    const at=(dx,dy)=>({x:start.x+dx*view.viewport.zoom,y:start.y-dy*view.viewport.zoom});
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...start});
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at(2,-1)});
+    const first=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'?o:undefined},'real first transient Worker frame');
+    assert.deepEqual(first.trace.filter(t=>t.status==='evaluated').length,2);assert.deepEqual(first.trace.filter(t=>t.status==='reused').length,2);
+    assert.equal(doc.getText(),initial);assert.equal(doc.version,version);
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...at(4,-3)});
+    const final=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&Math.abs(o.values.dx+14)<1e-9&&Math.abs(o.values.dy+1)<1e-9?o:undefined},'latest transient frame');
+    assert.equal(doc.getText(),initial);assert.equal(doc.version,version);
+    const actualCall=expectedCall.replace('-14',String(final.values.dx)).replace('-1)',String(final.values.dy)+')').replace('-1 }',String(final.values.dy)+' }');
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...at(4,-3)});
+    await until(()=>doc.getText()===initial.replace(originalCall,actualCall),'exact one source edit from numeric drag');
+    assert.equal(doc.version,version+1);
+    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic);assert.deepEqual(view.geometry,final.geometry);
+    const edited=doc.getText();
+    await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===initial);
+    await cmd('nuinuiCAD.openCanvas');const undone=await renderedAfter(0);assert.deepEqual(undone.geometry.find(g=>g.path.join('.')==='hand.tip').point,tip);
+    await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited);
+    await cmd('nuinuiCAD.openCanvas');const redone=await renderedAfter(0);assert.deepEqual(redone.geometry,final.geometry);
+    write({step:'actual numeric drag atomic literal edit and native Undo/Redo',file,final,redone});
+    await doc.save();await cmd('workbench.action.closeAllEditors');
+  }
   await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
   assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});
   await cmd('workbench.action.closeAllEditors');

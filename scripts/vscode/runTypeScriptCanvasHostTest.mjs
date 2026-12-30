@@ -47,6 +47,19 @@ const Pattern=definePart((_:object)=>{
 })
 export const navigation=canvas({draw:()=>Pattern({})})
 `);
+for(const [name,offsetCall] of [['drag-positional','offset(base, -18, /* dy */ 2)'],['drag-named','offset({ from: base, dx: -18, dy: /* dy */ 2 })'],['drag-expression','offset({ from: base, dx, dy: /* dy */ 2 })']]){
+  writeFileSync(join(workspace,name+'.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const dx=-18
+const Hand=definePart(({base}:{base:Point})=>{
+  const tip=${offsetCall}
+  return {tip,line:segment(base,tip)}
+})
+const Sibling=definePart((_:object)=>({marker:point(10,10)}))
+const Drawing=definePart((_:object)=>({hand:Hand({base:point(0,0)}),a:Sibling({}),b:Sibling({})}))
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+}
 writeFileSync(join(workspace,'mixed-occurrences.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
 const Mixed=definePart((_:object)=>{
   const arr=[10,30].map(x=>segment(point(x,0),point(x,10)))
