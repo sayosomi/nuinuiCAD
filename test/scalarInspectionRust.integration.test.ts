@@ -12956,7 +12956,7 @@ describe("#2213 S0 graph immutable computed occurrences",()=>{
       expect(queryDslLocalImmutablePointEvaluationResult(doc,{line:row,character:char})).toBeNull();
       const selected=queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:char});
       if(entry.construction==="between"||name==="root aliases and distinct declaration identity"||
-        (name==="optional coalesce selects existing point or fallback"&&(entry.name==="Maybe"||entry.name==="Some")))expect(selected).toMatchObject({occurrence,statementIndex:i});
+        (name==="optional coalesce selects existing point or fallback"&&(entry.name==="Maybe"||entry.name==="Some"||entry.name==="Chosen")))expect(selected).toMatchObject({occurrence,statementIndex:i});
       else expect(selected).toBeNull();
       expect(queryDslGraphDrawableEvaluationResult(doc,{line:row,character:char})).toBeNull();
       return {...entry,occurrence,key};
@@ -14757,7 +14757,7 @@ it.each([false,true].flatMap(imported=>["polar","derived","immutable","offsetAnc
   const row=source.split("\n").findIndex(line=>line.includes(read)),char=source.split("\n")[row]!.indexOf(".Rail")+1;
   expect((imported?queryDslGraphMaterializedModuleGeometryOperandEvaluationResult:queryDslMaterializedGeometryOperandEvaluationResult)(doc,{line:row,character:char})).toBeNull();
 });
-it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S5 direct root required point coalesce evidence only ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S5 direct root required point coalesce evidence ($ordered consumer=$consumer)",async({ordered,consumer})=>{
   const cases=[
     ["Chosen","Maybe","coordinate(x:3,y:4)",3,4],
     ["ChosenSome","Some","coordinate(x:99,y:99)",7,8],
@@ -14860,7 +14860,44 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
     expect(edge.from.rootConstruction).toBe(entry.construction);expect(edge.to.rootConstruction).toBe(left.entry.construction);
     expect(edge.from.sourceExecutionPosition).toBe(entry.sourceExecutionPosition);expect(edge.to.sourceExecutionPosition).toBe(left.entry.sourceExecutionPosition);
     const row=st.line-1,char=lines[row]!.indexOf(name);
-    expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:char})).toBeNull();
+    for(const position of [char,char+1,char+name.length])expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:position})).toMatchObject({occurrence,statementIndex:item.i});
+    for(const position of [char-1,lines[row]!.indexOf(leftName,lines[row]!.indexOf("=")),lines[row]!.indexOf("coordinate")])
+      expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:position})).toBeNull();
+    if(name==="Chosen"){
+      const caret={line:row,character:char};
+      const query=(candidate:typeof doc=doc)=>queryDslGraphImmutablePointEvaluationResult(candidate,caret);
+      const reject=(candidate:typeof doc)=>expect(query(candidate)).toBeNull();
+      const changeCell=(cell:typeof edges)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("geometry-value:"+key,cell)}});
+      changeCell([]);changeCell([edge,edge]);changeCell([null] as unknown as typeof edges);changeCell(Array(1));
+      changeCell([{...edge,requiredness:"conditional"}]);changeCell([{...edge,generatedSelectionStage:true}]);changeCell([{...edge,reason:"dynamic"}] as unknown as typeof edges);
+      changeCell([{...edge,from:{...edge.from,sourceExecutionPosition:NaN}}]);
+      changeCell([{...edge,to:{...edge.to,sourceExecutionPosition:-1}}]);
+      changeCell([{...edge,to:{...edge.to,id:geometryValueOccurrenceKey({sourceStatementId:row+"wrong",instancePath:[]})}}]);
+      changeCell([{...edge,to:{...edge.to,name:"foreign"}}]);
+      const node=edge.from.rootConstruction,leftNode=edge.to.rootConstruction;
+      if(node?.kind!=="coalesce"||node.left.kind!=="reference"||node.left.target.kind!=="geometryValue"||
+          node.right.kind!=="coordinate"||leftNode?.kind!=="if"||leftNode.thenBranch.kind!=="coordinate")throw Error("missing actual typed branches");
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...node,left:{...node.left,target:{...node.left.target,statementIndex:999}}}}}]);
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...node,left:{...node.left,target:{...node.left.target,occurrence:{...left.occurrence,sourceStatementId:"foreign"}}}}}}]);
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...node,right:{...node.right,x:{...node.right.x,span:undefined}}}}}] as unknown as typeof edges);
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...node,right:{...node.right,x:{...node.right.x,value:999}}}}}] as unknown as typeof edges);
+      changeCell([{...edge,to:{...edge.to,rootConstruction:{...leftNode,condition:{...leftNode.condition,value:true}}}}] as unknown as typeof edges);
+      changeCell([{...edge,to:{...edge.to,rootConstruction:{...leftNode,elseBranch:node.right}}}]);
+      for(const invalidKey of [key,left.key])reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(invalidKey,-1)}});
+      const changeOwner=(candidate:typeof owner.valueExpression)=>{
+        Object.assign(owner,{valueExpression:candidate});
+        try{reject(doc);}finally{Object.assign(owner,{valueExpression:expr});}
+      };
+      changeOwner({...expr,left:{...expr.left,valueType:left.type}});
+      changeOwner({...expr,left:{...expr.left,reference:{...ref,valueType:{kind:"point"}}}});
+      changeOwner({...expr,left:{...expr.left,reference:{...ref,nameSpan:{start:0,end:1}}}});
+      changeOwner({...expr,left:{...expr.left,reference:{...ref,target:{...ref.target,identity:{documentId:documentIdFromHost("file:///wrong.nui"),localIdentity:left.sid}}}}} as typeof expr);
+      changeOwner({...expr,right:{...expr.right,span:{start:0,end:1}}});
+      const physical=st.payloadPhysicalSpans;
+      Object.assign(st,{payloadPhysicalSpans:{...physical,initializer:{...physical!.initializer,segments:[]}}});
+      try{reject(doc);}finally{Object.assign(st,{payloadPhysicalSpans:physical});}
+      expect(query()).toMatchObject({occurrence,statementIndex:item.i});
+    }
     return {key,occurrence,x,y};
   });
   expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
