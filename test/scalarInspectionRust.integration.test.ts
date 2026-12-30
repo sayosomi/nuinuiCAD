@@ -15594,7 +15594,7 @@ it("#2214 S6 rejects nonadmitted between operand constructions",async()=>{
     if(name==="Direct")expect(result).not.toBeNull();else expect(result).toBeNull();
   }
 });
-it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S7 direct single-hop required nonpoint alias evidence only ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S7 direct single-hop required nonpoint alias ($ordered consumer=$consumer)",async({ordered,consumer})=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
     "const L:line=segment(start:(-3,2),end:(5,2))","const LTwin:line=segment(start:(-3,2),end:(5,2))",
     "const P:path=polyline(points:[(-3,2),(2,2),(2,8)])","const PTwin:path=polyline(points:[(-3,2),(2,2),(2,8)],closed:false)",
@@ -15691,9 +15691,63 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
     expect(edge.from.rootConstruction).toBe(a.entry.construction);expect(edge.to.rootConstruction).toBe(t.entry.construction);
     expect(edge.from.sourceExecutionPosition).toBe(a.entry.sourceExecutionPosition);expect(edge.to.sourceExecutionPosition).toBe(t.entry.sourceExecutionPosition);
     const caret={line:a.row,character:lines[a.row]!.indexOf(a.st.name!)};
-    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,caret)).toBeNull();
     const from=lines.slice(0,a.row).join("\n").length+1+caret.character,base={occurrence:a.occurrence,statementIndex:a.i,sourceRevision:root.sourceRevision,token:{from,to:from+a.st.name!.length},offset:from};
     const target=type==="line"?{...base,publicationKind:"line" as const}:{...base,publicationKind:"polyline" as const,segmentCount};
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,caret)).toEqual(target);
+    for(let i=1;i<=a.st.name!.length;i++)expect(queryDslGraphImmutableGeometryEvaluationResult(doc,{...caret,character:caret.character+i})).toEqual({...target,offset:from+i});
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,{...caret,character:caret.character-1})).toBeNull();
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,{...caret,character:lines[a.row]!.indexOf("=")+1})).toBeNull();
+    if(aliasPrefix==="const Alias:"||aliasPrefix==="const Copy:"){
+      const query=(candidate:typeof doc=doc)=>queryDslGraphImmutableGeometryEvaluationResult(candidate,caret);
+      const reject=(candidate:typeof doc=doc)=>expect(query(candidate)).toBeNull();
+      const ownKey="geometry-value:"+a.key,terminalKey="geometry-value:"+t.key;
+      // The compiler's borrowed construction and clock are nonenumerable.
+      // Preserve both explicitly so a single-field corruption is causal.
+      const fromCopy={...edge.from,rootConstruction:edge.from.rootConstruction,sourceExecutionPosition:edge.from.sourceExecutionPosition},
+        toCopy={...edge.to,rootConstruction:edge.to.rootConstruction,sourceExecutionPosition:edge.to.sourceExecutionPosition};
+      const cell=(id:string,changed:typeof edges)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(id,changed)}});
+      cell(ownKey,[]);cell(ownKey,[edge,edge]);cell(ownKey,[null] as unknown as typeof edges);cell(ownKey,Array(1));
+      cell(terminalKey,[]);cell(terminalKey,[edge]);
+      cell(ownKey,[{...edge,requiredness:"conditional"}]);cell(ownKey,[{...edge,moduleCompletion:"eager-export"}]);
+      cell(ownKey,[{...edge,generatedOccurrenceDemands:[]}]);cell(ownKey,[{...edge,reason:"dynamic"}] as unknown as typeof edges);
+      cell(ownKey,[{...edge,from:{...fromCopy,sourceExecutionPosition:NaN}}]);cell(ownKey,[{...edge,to:{...toCopy,sourceExecutionPosition:-1}}]);
+      cell(ownKey,[{...edge,from:{...fromCopy,name:"wrong"}}]);cell(ownKey,[{...edge,to:{...toCopy,statementIndex:999}}]);
+      const node=edge.from.rootConstruction,terminal=edge.to.rootConstruction;
+      if(node?.kind!=="reference"||node.target.kind!=="geometryValue"||(terminal?.kind!=="segment"&&terminal?.kind!=="polyline"))throw Error("missing canonical alias/terminal nodes");
+      cell(ownKey,[{...edge,from:{...fromCopy,rootConstruction:{...node,target:{...node.target,statementIndex:999}}}}]);
+      cell(ownKey,[{...edge,from:{...fromCopy,rootConstruction:{...node,target:{...node.target,geometryType:type==="line"?"path":"line"}}}}]);
+      cell(ownKey,[{...edge,from:{...fromCopy,rootConstruction:{...node,target:{...node.target,occurrence:{...t.occurrence,sourceStatementId:"foreign"}}}}}]);
+      const twin=locate(type==="line"?"const LTwin:":"const PTwin:",type);
+      cell(ownKey,[{...edge,to:{...toCopy,id:twin.key,name:twin.sid,statementIndex:twin.i},from:{...fromCopy,rootConstruction:{...node,target:{...node.target,statementId:twin.sid,occurrence:twin.occurrence}}}}]);
+      const changeTerminal=(changed:typeof terminal)=>cell(ownKey,[{...edge,to:{...toCopy,rootConstruction:changed}}]);
+      const first=terminal.kind==="segment"?terminal.start:terminal.points[0];
+      if(first?.kind!=="coordinate")throw Error("missing typed coordinate");
+      const wrong={...first,x:{...first.x,span:{start:0,end:1}}};
+      const wrongValue=first.x.kind==="numberLiteral"?{...first.x,value:first.x.value+1}:first.x.kind==="unary"&&first.x.operand.kind==="numberLiteral"
+        ?{...first.x,operand:{...first.x.operand,value:first.x.operand.value+1}}:null;
+      if(!wrongValue)throw Error("missing actual literal payload");
+      if(terminal.kind==="segment")changeTerminal({...terminal,start:{...first,x:wrongValue}});
+      else changeTerminal({...terminal,points:[{...first,x:wrongValue},...terminal.points.slice(1)]});
+      if(terminal.kind==="segment")changeTerminal({...terminal,start:wrong});
+      else {changeTerminal({...terminal,points:[wrong,...terminal.points.slice(1)]});changeTerminal({...terminal,points:terminal.points.slice(0,-1)});
+        changeTerminal({...terminal,points:Array(terminal.points.length)});changeTerminal({...terminal,closed:{...terminal.closed,value:true}} as typeof terminal);}
+      for(const item of [a,t])reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(item.key,-1)}});
+      const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(key=>[key,(object as Record<string,unknown>)[key]]));
+        Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
+      alter(ref!,{role:"pointReference"});alter(ref!,{source:twin.st.name});alter(ref!,{span:{start:0,end:1}});alter(ref!,{valueType:{kind:type==="line"?"path":"line"}});
+      const semanticFirst=construction.kind==="segment"?construction.start:construction.points[0]!;
+      alter(semanticFirst,{span:{start:0,end:1}});
+      alter(a.owner,{backingTarget:{...ref!.target,statementId:twin.sid,statementIndex:twin.i}});
+      alter(ref!,{target:{...ref!.target,identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:t.sid}}});
+      alter(a.st,{payloadPhysicalSpans:{...a.st.payloadPhysicalSpans,initializer:a.st.namePhysicalSpan}});
+      for(const item of [a,t]){
+        alter(item.st,{payloadPhysicalSpans:{...item.st.payloadPhysicalSpans,type:item.st.namePhysicalSpan}});
+        alter(item.st,{payloadPhysicalSpans:{...item.st.payloadPhysicalSpans,type:{...item.st.payloadPhysicalSpans!.type,segments:Array(1)}}});
+        alter(item.st,{payloadPhysicalSpans:{...item.st.payloadPhysicalSpans,type:{...item.st.payloadPhysicalSpans!.type,segments:undefined}}});
+        alter(item.st,{payloadSpans:{...item.st.payloadSpans,type:item.st.nameSpan}});
+      }
+      expect(query()).toEqual(target);
+    }
     return {a,t,type,length,start,end,startAngle,endAngle,target};
   });
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
@@ -15729,4 +15783,18 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
       }
     }
   }finally{await rust.dispose();}
+});
+
+it("#2213 S7 rejects broader nonpoint aliases outside the bounded direct same-kind scope",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"const Rail:line=segment(start:(0,0),end:(3,4))","const Alias:line=Rail","const Chain:line=Alias",
+    "line Drawable=segment(start:(0,0),end:(3,4))","const FromDrawable:line=Drawable","const Widen:path=Rail",
+    "const Dynamic:line=segment(start:(1+2,0),end:(3,4))","const DynamicAlias:line=Dynamic",
+    "const Closed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)","const ClosedAlias:path=Closed",
+    "namespace N {","  const Rail:line=segment(start:(0,0),end:(3,4))","  const Good:line=Rail","}","const Qualified:line=N::Rail"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const name of ["Alias","Chain","FromDrawable","Widen","DynamicAlias","ClosedAlias","Good","Qualified"]){
+    const line=lines.findIndex(row=>row.includes("const "+name+":")),character=lines[line]!.indexOf(name);
+    const result=queryDslGraphImmutableGeometryEvaluationResult(doc,{line,character});
+    if(name==="Alias"||name==="Good")expect(result).toMatchObject({publicationKind:"line"});else expect(result).toBeNull();
+  }
 });
