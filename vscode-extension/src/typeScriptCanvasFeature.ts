@@ -166,7 +166,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       }
       let pendingPick:PickRequest|undefined
       let sourceEditor=vscode.window.activeTextEditor
-      type CopyRequest={id:number;editor:vscode.TextEditor;version:number;offset:number}
+      type CopyRequest={id:number;editor:vscode.TextEditor;version:number;offset:number;selectionStart:number;selectionEnd:number;
+        state:'choosing'|'planning'|'verifying'|'claimed';
+        proposal?:{before:SourceSites;after:SourceSites;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];expression:string}}
       let pendingCopy:CopyRequest|undefined
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
       const invalidate=()=>{generation++;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;latestObservation=undefined;post({type:'invalidate',generation});clearTimeout(timer);timer=undefined}
@@ -216,11 +218,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         const offset=editor.document.offsetAt(editor.selection.active)
         const selectionStart=editor.document.offsetAt(editor.selection.start),selectionEnd=editor.document.offsetAt(editor.selection.end)
         const request:NavigationRequest={id:++sequence,kind:'reveal',editor,version:editor.document.version,offset,selectionStart,selectionEnd}
+        if(pendingCopy)finishCopy(pendingCopy)
         pendingNavigation=request;post({type:'revealSource',generation,request:request.id,file,offset,selectionStart,selectionEnd})
       }
       const requestDefinition=()=>{
         if(!panel.active||!current()){void vscode.window.showInformationMessage('Select geometry in the current Canvas preview.');return}
         const request:NavigationRequest={id:++sequence,kind:'definition'}
+        if(pendingCopy)finishCopy(pendingCopy)
         pendingNavigation=request;post({type:'definitionSource',generation,request:request.id})
       }
       const pickCurrent=(request:PickRequest)=>{
@@ -238,35 +242,75 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation={type:'referencePickStatus',generation,request:request.id,status:'finished',diagnostic};pickHistory.push(latestObservation)}
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
+      const copyCurrent=(request:CopyRequest)=>pendingCopy===request&&!pendingPick&&panel.active&&current()
+        &&sourceEditor===request.editor&&!request.editor.document.isClosed&&request.editor.document.version===request.version
+        &&request.editor.document.offsetAt(request.editor.selection.active)===request.offset
+        &&request.editor.document.offsetAt(request.editor.selection.start)===request.selectionStart
+        &&request.editor.document.offsetAt(request.editor.selection.end)===request.selectionEnd
+      const finishCopy=(request:CopyRequest,diagnostic?:string)=>{
+        if(pendingCopy!==request)return
+        pendingCopy=undefined;post({type:'finishReferenceCopy',generation,request:request.id})
+        if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation={type:'referenceCopyStatus',generation,request:request.id,diagnostic};pickHistory.push(latestObservation)}
+        if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
+      }
+      const completeCopy=async(request:CopyRequest,expression:string)=>{
+        if(!copyCurrent(request)){finishCopy(request);return}
+        request.state='claimed';finishCopy(request)
+        // Isolated Extension Host automation observes the text instead of
+        // changing the user's system clipboard.
+        if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation={type:'referenceCopyResult',generation,request:request.id,expression};pickHistory.push(latestObservation)}
+        else try{await vscode.env.clipboard.writeText(expression)}catch(error){void vscode.window.showErrorMessage('Canvas Copy Reference: '+message(error))}
+      }
       const requestCopy=()=>{
         if(pendingPick||!panel.active||!current()||!sourceEditor){void vscode.window.showInformationMessage('Select geometry in a current Canvas and source context.');return}
-        const editor=sourceEditor
-        const request:CopyRequest={id:++sequence,editor,version:editor.document.version,offset:editor.document.offsetAt(editor.selection.active)}
+        if(pendingCopy)finishCopy(pendingCopy)
+        const editor=sourceEditor,doc=editor.document
+        const request:CopyRequest={id:++sequence,editor,version:doc.version,offset:doc.offsetAt(editor.selection.active),
+          selectionStart:doc.offsetAt(editor.selection.start),selectionEnd:doc.offsetAt(editor.selection.end),state:'choosing'}
         pendingNavigation=undefined;pendingCopy=request
         post({type:'requestReferenceCopy',generation,request:request.id})
       }
       const receiveCopy=async(raw:Extract<PreviewViewMessage,{type:'referenceCopyChoice'}>)=>{
         const request=pendingCopy
-        if(!request||request.id!==raw.request||raw.generation!==generation)return
-        pendingCopy=undefined
-        const {editor,offset,version}=request
-        const stillCurrent=()=>current()&&!editor.document.isClosed&&editor.document.version===version
-          &&editor.document.offsetAt(editor.selection.active)===offset&&!pendingPick
-        if(!stillCurrent()||!raw.selected){void vscode.window.showInformationMessage('No current Canvas selection.');return}
-        const original=snapshot(String(generation)),identity=compiler.inspectPatternIdentity(original,entry)
-        const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
-        const choices=compiler.referenceCopyExpressions(published!.sites!,original,entry,{...identity,trusted:true},file,offset,raw.selected,raw.uses)
-        const labels=[...new Set(choices.map(choice=>choice.expression))]
-        if(!labels.length){void vscode.window.showInformationMessage('No accessible reference matches the selected geometry.');return}
-        const expression=labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Copy reference'})
-        if(expression&&stillCurrent()){
-          // Isolated Extension Host automation observes the text instead of
-          // changing the user's system clipboard.
-          if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation={type:'referenceCopyResult',generation,request:request.id,expression}
-          else await vscode.env.clipboard.writeText(expression)
-        }
+        if(!request||request.state!=='choosing'||request.id!==raw.request||raw.generation!==generation)return
+        request.state='planning'
+        try{
+          if(!copyCurrent(request)||!raw.selected){finishCopy(request,'No current Canvas selection.');return}
+          const {editor}=request
+          const original=snapshot(String(generation)),identity=compiler.inspectPatternIdentity(original,entry)
+          const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
+          const before=published!.sites!,authority={...identity,trusted:true}
+          const {target,choices}=compiler.referenceCopyCandidates(before,original,entry,authority,file,
+            {start:request.selectionStart,end:request.selectionEnd},raw.selected,raw.uses)
+          const labels=[...new Set(choices.map(choice=>choice.expression))]
+          if(!labels.length){finishCopy(request,'No accessible reference matches the selected geometry.');return}
+          const expression=labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Copy reference'})
+          if(!expression||!copyCurrent(request)){finishCopy(request);return}
+          if(choices.some(choice=>choice.expression===expression&&!choice.requiresProposal)){await completeCopy(request,expression);return}
+          if(!target||!choices.some(choice=>choice.expression===expression&&choice.requiresProposal)){finishCopy(request);return}
+          const edit=compiler.planSourceEdit(before,original,entry,authority,target.call.id,target.argument.role,expression)
+          if(!edit){finishCopy(request,'The selected reference does not fit this argument.');return}
+          const proposed:PatternSnapshot={...original,revision:identity.revision+'-copy-'+request.id,files:original.files.map(source=>source.path===edit.file
+            ?{...source,text:source.text.slice(0,edit.range.start)+edit.newText+source.text.slice(edit.range.end)}:source)}
+          const proposalAuthority={...compiler.inspectPatternIdentity(proposed,entry),trusted:true}
+          const pattern=await compiler.preparePattern(proposed,entry,proposalAuthority,{canvasPreview:true})
+          if(!copyCurrent(request)||!pattern.sourceSites){finishCopy(request);return}
+          request.proposal={before,after:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,target:target.call,role:target.argument.role,edit,selected:raw.selected,uses:raw.uses,expression}
+          request.state='verifying'
+          post({type:'verifyReferenceCopy',generation,request:request.id,pattern,authority:proposalAuthority,wasm})
+        }catch(error){finishCopy(request,'Canvas Copy Reference: '+message(error))}
+      }
+      const receiveCopyVerification=async(raw:Extract<PreviewViewMessage,{type:'referenceCopyVerified'}>)=>{
+        const request=pendingCopy,proposal=request?.proposal
+        if(!request||request.state!=='verifying'||!proposal||request.id!==raw.request||raw.generation!==generation)return
+        if(!copyCurrent(request)){finishCopy(request);return}
+        const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.uses&&compiler.verifyReferenceProposal(
+          proposal.before,proposal.after,proposal.edit,proposal.target,proposal.role,proposal.selected,proposal.uses,raw.outputs,raw.uses)
+        if(!verified){finishCopy(request,'The proposed reference could not be verified against the selected geometry.');return}
+        await completeCopy(request,proposal.expression)
       }
       const requestPick=(editor:vscode.TextEditor)=>{
+        if(pendingCopy)finishCopy(pendingCopy)
         if(pendingPick)finishPick(pendingPick)
         try{
           if(disposed||retired||!panel.visible||!vscode.workspace.isTrusted)return
@@ -459,7 +503,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           published=admitted;admitted=undefined;post({type:'accept',generation});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
-      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(refreshContext),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
+      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{refreshContext();if(pendingCopy&&!panel.active)finishCopy(pendingCopy)}),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
         if(!disposed&&raw?.type==='ready'&&!ready){ready=true;schedule()}
         else if(!disposed&&raw?.type==='candidate'){
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate){
@@ -476,6 +520,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }else if(!disposed&&raw?.type==='referenceCopyChoice'){
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
           void receiveCopy(raw).catch(error=>{void vscode.window.showErrorMessage('Canvas Copy Reference: '+message(error))})
+        }else if(!disposed&&raw?.type==='referenceCopyVerified'){
+          if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
+          const apply=()=>{void receiveCopyVerification(raw).catch(error=>{const request=pendingCopy;if(request?.id===raw.request&&raw.generation===generation)finishCopy(request,'Canvas Copy Reference: '+message(error))})}
+          if(context.extensionMode===vscode.ExtensionMode.Test&&holdPickVerification)heldPickVerifications.push(apply)
+          else apply()
+        }else if(!disposed&&raw?.type==='referenceCopyCancelled'){
+          if(pendingCopy?.id===raw.request&&raw.generation===generation)finishCopy(pendingCopy)
         }else if(!disposed&&raw?.type==='referencePickChoice'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
           void receivePickChoice(raw)
@@ -500,8 +551,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       const relevant=(uri:vscode.Uri)=>uri.scheme==='file'&&tracked.has(canonicalPath(uri))
       subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor=>{
         if(editor&&relevant(editor.document.uri))sourceEditor=editor
+        if(pendingCopy&&editor&&editor!==pendingCopy.editor)finishCopy(pendingCopy)
         if(pendingPick&&editor&&editor!==pendingPick.editor)finishPick(pendingPick)
       }),vscode.window.onDidChangeTextEditorSelection(event=>{
+        if(pendingCopy&&event.textEditor===pendingCopy.editor&&!copyCurrent(pendingCopy))finishCopy(pendingCopy)
         const request=pendingPick
         if(request&&event.textEditor===request.editor&&!pickCurrent(request))finishPick(request)
       }))

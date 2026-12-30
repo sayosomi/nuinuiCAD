@@ -15,12 +15,12 @@ import './typeScriptCanvas.css'
 
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number}
 export type PreviewHostMessage = {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
-  | {type:'verifyReferencePick';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-  | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string} | {type:'accept';generation:number} |
+  | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+  | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-export type PreviewViewMessage = {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];uses:readonly SourceUse[]}
-  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[]}
-  | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string} |
+export type PreviewViewMessage = {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];uses:readonly SourceUse[]}
+  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[]} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[]}
+  | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string} |
   {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport}
 
 const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage):void}}).acquireVsCodeApi?.()
@@ -28,7 +28,7 @@ if(!api)throw Error('VS Code Webview API required')
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referencePickCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -45,6 +45,14 @@ let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:reado
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport}|undefined
 let activePick:{request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>}|undefined
 let proofSession:PatternSession|undefined
+let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
+function resetCopy(notify=false){
+  const copy=activeCopy
+  if(!copy)return
+  activeCopy=undefined
+  if(copy.claimed){proofSession?.stop();proofSession=undefined}
+  if(notify)send({type:'referenceCopyCancelled',generation,request:copy.request})
+}
 function resetPick(){if(activePick?.provisional&&!navigationData){geometry=[];selected=null}activePick=undefined;proofSession?.stop();proofSession=undefined}
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path))):undefined)
 let selectedNavigation:CanvasNavigationSelection|undefined
@@ -90,7 +98,7 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…'){resetPick();session.stop();authority=undefined;pending=undefined;geometry=[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…'){resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;geometry=[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -112,14 +120,16 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='requestReferenceCopy'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick)return
+    resetCopy(true)
     const selectedOutput=selected&&navigationData?.outputs.find(o=>JSON.stringify(o.path)===selected)
+    if(selectedOutput&&selected)activeCopy={request:message.request!,selection:selected,claimed:false}
     send({type:'referenceCopyChoice',generation,request:message.request!,selected:selectedOutput||undefined,uses:navigationData?.uses??[]})
     return
   }
   if(message.type==='startReferencePick'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)
       ||(message.kind!=='point'&&message.kind!=='path')||typeof message.site!=='string'||typeof message.role!=='string')return
-    resetPick()
+    resetCopy(true);resetPick()
     const provisional=message.provisionalGeneration!==undefined
     const retained=provisional&&lastDisplay?.generation===message.provisionalGeneration?lastDisplay:undefined
     const data=provisional?retained?.data:navigationData
@@ -129,18 +139,26 @@ window.addEventListener('message',async event=>{
     status.textContent=(provisional?'Draft · previous Canvas · ':'')+(message.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel')
     canvas.focus();paint();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
   }
-  if(message.type==='verifyReferencePick'){
-    const pick=activePick
-    if(message.generation!==generation||!pick?.claimed||pick.request!==message.request||proofSession||!message.pattern||!message.authority||!Array.isArray(message.wasm))return
+  if(message.type==='verifyReferencePick'||message.type==='verifyReferenceCopy'){
+    const pick=activePick,copy=activeCopy,isCopy=message.type==='verifyReferenceCopy'
+    if(message.generation!==generation||proofSession||!message.pattern||!message.authority||!Array.isArray(message.wasm))return
+    if(isCopy){
+      if(!copy||copy.claimed||copy.request!==message.request||copy.selection!==selected||pick)return
+      copy.claimed=true
+    }else if(!pick?.claimed||pick.request!==message.request)return
     const proofAuthority=message.authority,currentGeneration=generation
     const proof=new PatternSession(()=>proofAuthority,()=>new BrowserWorkerTransport(document,nonce),5000)
     proofSession=proof;status.textContent='Verifying reference…'
     const result=await proof.run(message.pattern,Uint8Array.from(message.wasm),{})
-    if(proofSession!==proof||activePick!==pick||currentGeneration!==generation){proof.stop();return}
+    if(proofSession!==proof||currentGeneration!==generation||(isCopy?activeCopy!==copy||copy?.selection!==selected:activePick!==pick)){proof.stop();return}
     proofSession=undefined;proof.stop()
-    send({type:'referencePickVerified',generation,request:pick.request,sourceFingerprint:message.pattern.sourceFingerprint,
+    send({type:isCopy?'referenceCopyVerified':'referencePickVerified',generation,request:message.request!,sourceFingerprint:message.pattern.sourceFingerprint,
       ...(result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{})})
     return
+  }
+  if(message.type==='finishReferenceCopy'){
+    if(message.generation!==generation||activeCopy?.request!==message.request)return
+    resetCopy();status.textContent=selected?geometry.find(item=>JSON.stringify(item.path)===selected)?.path.join('.')??'':initialEntry?.split(':').at(-1)??'';paint();return
   }
   if(message.type==='finishReferencePick'){
     if(message.generation!==generation||activePick?.request!==message.request)return
@@ -148,7 +166,7 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='revealSource'||message.type==='definitionSource'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick)return
-    pendingReveal=undefined
+    resetCopy(true);pendingReveal=undefined
     const index=currentNavigation()
     const prior=selectedNavigation??(selected?index?.fromCanvas(JSON.parse(selected)):undefined)
     const value=message.type==='revealSource'&&typeof message.file==='string'&&Number.isSafeInteger(message.offset)
@@ -215,7 +233,7 @@ canvas.addEventListener('pointerup',event=>{
   const hit=(exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:screen(event),
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),
     points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
-  selected=hit()
+  resetCopy(true);selected=hit()
   const path=selected?d.paths.get(selected)??null:null
   pendingReveal=undefined;selectedNavigation=undefined
   if(activePick){
@@ -237,7 +255,8 @@ canvas.addEventListener('pointerup',event=>{
   status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??'';paint();send({type:'selection',generation,path,viewport})
 })
 canvas.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
   if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault()}
 })
-window.addEventListener('pagehide',()=>{resetPick();session.stop();observer.disconnect();themeObserver.disconnect()})
+window.addEventListener('pagehide',()=>{resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect()})
 paint();send({type:'ready'})

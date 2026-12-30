@@ -379,6 +379,15 @@ export const view=canvas({draw:()=>Piece({})})
   const positional=inspect('  const line=segment( @, )\n','@')
   assert.equal(positional?.selected.role,'start')
   assert.deepEqual(positional?.holes.map(h=>h.role),['start','end'])
+  // A native Tab placeholder may occupy only part of the whitespace
+  // between tokens; trivia either side is not part of its selection.
+  const spaced='  const line=segment(  ,  )\n'
+  const spacedText=before.slice(0,pos)+spaced+before.slice(pos)
+  const spacedIdentity=inspectPatternIdentity({projectId:'draft',revision:'spaced',dependencies:[],files:[{path:'entry.ts',text:spacedText}]},{file:'entry.ts',exportName:'view'})
+  const whitespace=pos+spaced.indexOf('segment(')+'segment('.length
+  const inspectSpan=(start:number,end:number)=>freshReferenceDraft(old,new Map([['entry.ts',spacedText]]),spacedIdentity,sdk,'entry.ts',{start,end})
+  assert.equal(inspectSpan(whitespace+1,whitespace+2)?.selected.role,'start')
+  assert.equal(inspectSpan(whitespace,whitespace+3),undefined,'selection crossing comma cannot be a blank role')
   const named=inspect('  const line=segment({start: a, end: @})\n','@')
   assert.equal(named?.selected.role,'end')
   assert.equal(inspect('  const line=segment(a, /* keep */ @)\n','@')?.selected.role,'end')
