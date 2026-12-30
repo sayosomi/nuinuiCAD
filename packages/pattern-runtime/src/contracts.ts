@@ -1,0 +1,36 @@
+// The host owns these snapshots and receipts. The author runs in a separate
+// isolated execution environment and cannot provide its own authority.
+export type Entry = Readonly<{ file: string; exportName: string }>
+export type DependencyIdentity = Readonly<{ name: string; version: string; fingerprint: string }>
+export type ExecutionIdentity = Readonly<{
+  projectId: string
+  revision: string
+  sourceFingerprint: string
+  entry: Entry
+  dependencies: readonly DependencyIdentity[]
+}>
+export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
+export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string }>
+export type WorkerReply = Readonly<{ status: 'success'; value: unknown } | { status: 'error'; diagnostic: string }>
+export type ExecutionResult = Readonly<WorkerReply | { status: 'cancelled' }>
+export interface ExecutionTransport {
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown): Promise<WorkerReply>
+  dispose(): void
+}
+export type TransportFactory = () => ExecutionTransport
+
+function sameDependencies(a: readonly DependencyIdentity[], b: readonly DependencyIdentity[]) {
+  if (a.length !== b.length) return false
+  const approved = new Map(a.map(d => [d.name, d]))
+  return approved.size === a.length && new Set(b.map(d => d.name)).size === b.length
+    && b.every(d => {
+      const old = approved.get(d.name)
+      return old?.version === d.version && old.fingerprint === d.fingerprint
+    })
+}
+export function authorized(authority: ExecutionAuthority, identity: ExecutionIdentity): boolean {
+  return authority.trusted && authority.projectId === identity.projectId && authority.revision === identity.revision
+    && authority.sourceFingerprint === identity.sourceFingerprint
+    && authority.entry.file === identity.entry.file && authority.entry.exportName === identity.entry.exportName
+    && sameDependencies(authority.dependencies, identity.dependencies)
+}

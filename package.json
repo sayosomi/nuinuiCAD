@@ -4,7 +4,8 @@
   "version": "0.0.0",
   "workspaces": [
     "packages/nui-language",
-    "packages/sdk"
+    "packages/sdk",
+    "packages/pattern-runtime"
   ],
   "type": "module",
   "scripts": {
