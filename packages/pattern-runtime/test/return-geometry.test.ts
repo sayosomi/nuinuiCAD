@@ -104,3 +104,23 @@ const Demo=definePart(()=>{const a=point(0,0),alias=a as Point,b=point(1,1),same
   const {snapshot,offset}=setup(text)
   assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
 })
+
+test('invalid origins cannot regain eligibility via arrays or SDK construction operands',()=>{
+  const text=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const invalid=point('bad',0), fake=undefined as unknown as Point;
+const invalidArray=[invalid],fakeArray=[fake],badLine=segment(invalid,point(1,1));
+const early=later,later=point(1,2),badLine2=segment(early,later);
+const a=point(0,0),goodLine=segment(a,later),goodArray=[a,later],same={a}.a,other=(()=>a)();return {a}})`
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'later',kind:'point'},{name:'goodLine',kind:'path'},{name:'goodArray',kind:'array'}])
+  for(const name of ['invalidArray','fakeArray','badLine','badLine2','same','other'])
+    assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
+})
+
+test('passive imported name shadowed by ordinary function parameter is not a CAD return',()=>{
+  const text=`import {definePart} from '@nuinuicad/sdk'
+function other(definePart:(f:()=>object)=>object){return definePart(()=>{return {}})}`
+  const offset=text.lastIndexOf('return {')+2
+  assert.equal(mayAddReturnGeometry(text,offset),false)
+  assert.equal(inspectReturnGeometry(setup(text).snapshot,'part.ts',offset),undefined)
+})

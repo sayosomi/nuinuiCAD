@@ -1031,6 +1031,20 @@ function syntacticPartCallee(source:ts.SourceFile,callback:ReturnGeometryTarget[
   const call=callback.parent
   if(!ts.isCallExpression(call)||call.arguments[0]!==callback)return false
   const expression=call.expression
+  const binding=ts.isIdentifier(expression)?expression.text
+    :ts.isPropertyAccessExpression(expression)&&ts.isIdentifier(expression.expression)?expression.expression.text:undefined
+  if(!binding)return false
+  const hasName=(name:ts.BindingName):boolean=>ts.isIdentifier(name)?name.text===binding
+    :name.elements.some(element=>!ts.isOmittedExpression(element)&&hasName(element.name))
+  // A direct import is only a coarse, fast context hint; suppress locally
+  // shadowed spellings without type-checking every cursor movement.
+  for(let owner:ts.Node|undefined=call.parent;owner&&owner!==source;owner=owner.parent){
+    if(ts.isFunctionLike(owner)&&owner.parameters.some(parameter=>hasName(parameter.name)))return false
+    if(ts.isCatchClause(owner)&&owner.variableDeclaration&&hasName(owner.variableDeclaration.name))return false
+    if(ts.isBlock(owner)&&owner.statements.some(statement=>
+      ts.isVariableStatement(statement)?statement.declarationList.declarations.some(declaration=>hasName(declaration.name))
+      :(ts.isFunctionDeclaration(statement)||ts.isClassDeclaration(statement))&&statement.name?.text===binding))return false
+  }
   return source.statements.some(statement=>{
     if(!ts.isImportDeclaration(statement)||!ts.isStringLiteral(statement.moduleSpecifier)
       ||statement.moduleSpecifier.text!=='@nuinuicad/sdk'||statement.importClause?.isTypeOnly)return false
@@ -1112,13 +1126,48 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
     &&d.start<declaration.end&&d.start+(d.length??0)>declaration.getStart(source))
   const unsafeAssertion=(node:ts.Node):boolean=>ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)
     ||ts.isNonNullExpression(node)||ts.forEachChild(node,unsafeAssertion)===true
-  const canonical=(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):ts.Symbol|undefined=>{
-    if(seen.has(symbol))return undefined
+  // Only initialized dependencies can justify an offered construction.
+  // Follow local const references in both arrays and ordinary call operands,
+  // including shorthand properties, before admitting the enclosing value.
+  const validity=new Map<ts.Symbol,boolean>()
+  const validLocal=(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):boolean=>{
+    const known=validity.get(symbol)
+    if(known!==undefined)return known
+    if(seen.has(symbol))return false
+    const declaration=local.get(symbol)
+    if(!declaration?.initializer||hasDiagnostic(declaration)||unsafeAssertion(declaration.initializer))return false
+    seen.add(symbol)
+    function invalidDependency(node:ts.Node):boolean{
+      const dependency=ts.isShorthandPropertyAssignment(node)?checker.getShorthandAssignmentValueSymbol(node)
+        :ts.isIdentifier(node)?checker.getSymbolAtLocation(node):undefined
+      const producer=dependency&&local.get(dependency)
+      if(dependency&&producer&&(producer.getStart(source)>=declaration!.getStart(source)||!validLocal(dependency,seen)))return true
+      return ts.forEachChild(node,invalidDependency)===true
+    }
+    const valid=!invalidDependency(declaration.initializer)
+    seen.delete(symbol);validity.set(symbol,valid);return valid
+  }
+  const construction=(expression:ts.Expression):boolean=>{
+    const init=unwrapReturnExpression(expression)
+    if(ts.isIdentifier(init)){
+      const symbol=checker.getSymbolAtLocation(init)
+      return !!symbol&&canonical(symbol)!==undefined
+    }
+    if(ts.isArrayLiteralExpression(init))return init.elements.length>0&&init.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element)&&construction(element))
+    if(!ts.isCallExpression(init)||init.questionDotToken)return false
+    const operation=sdkOperation(checker.getResolvedSignature(init)?.getDeclaration())
+    if(operation&&sdkValue(checker,init.expression,operation))return true
+    const decl=valueDeclaration(checker,init.expression)
+    return !!decl&&ts.isVariableDeclaration(decl)&&!!decl.initializer&&ts.isCallExpression(decl.initializer)
+      &&ts.isVariableDeclarationList(decl.parent)&&!!(decl.parent.flags&ts.NodeFlags.Const)&&!!sdkValue(checker,decl.initializer.expression,'definePart')
+  }
+  function canonical(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):ts.Symbol|undefined{
+    if(seen.has(symbol)||!validLocal(symbol))return undefined
     seen.add(symbol)
     const declaration=local.get(symbol)
-    if(!declaration?.initializer||hasDiagnostic(declaration)||unsafeAssertion(declaration.initializer))return undefined
+    if(!declaration?.initializer)return undefined
     const initializer=unwrapReturnExpression(declaration.initializer)
-    if(!ts.isIdentifier(initializer))return symbol
+    if(!ts.isIdentifier(initializer))return construction(initializer)?symbol:undefined
     const origin=checker.getSymbolAtLocation(initializer),producer=origin&&local.get(origin)
     if(!origin||!producer||producer.getStart(source)>=declaration.getStart(source))return undefined
     return canonical(origin,seen)
