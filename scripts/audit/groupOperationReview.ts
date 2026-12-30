@@ -67,7 +67,7 @@ const nativeRegistrationGroups: readonly {
   { file: "extension.ts", method: "registerCommand", family: "transaction-or-no-group-semantics", arguments: ["\"nuinuiCAD.canvasNativeEditBusy\""] },
   { file: "extension.ts", method: "registerCommand", family: "canvas-presentation", arguments: ["\"nuinuiCAD.openCanvas\"", "\"nuinuiCAD.toggleCanvasGridSnap\""] },
   // Synthetic ExtensionMode.Test only; no production command or Group semantics.
-  { file: "extension.ts", method: "registerCommand", family: "test-only-canvas-observation", arguments: ["\"nuinuiCAD.testTsCanvasObservation\"", "\"nuinuiCAD.testTsCanvasInput\"", "\"nuinuiCAD.testTsCanvasDiscovery\"", "\"nuinuiCAD.testTsCanvasHistory\"", "\"nuinuiCAD.testTsCanvasHold\""] },
+  { file: "extension.ts", method: "registerCommand", family: "test-only-canvas-observation", arguments: ["\"nuinuiCAD.testTsCanvasObservation\"", "\"nuinuiCAD.testTsCanvasInput\"", "\"nuinuiCAD.testTsCanvasDiscovery\"", "\"nuinuiCAD.testTsCanvasHistory\"", "\"nuinuiCAD.testTsCanvasHold\"", "\"nuinuiCAD.testTsCanvasHoldPick\""] },
   { file: "extension.ts", method: "registerCommand", family: "runtime-selection-presentation-transaction-dispatch", arguments: ["command"] },
   { file: "extension.ts", method: "registerCommand", family: "runtime-selection-and-mutation", arguments: ["\"nuinuiCAD.webview.duplicateAsSnapshot\""] },
   { file: "extractModuleCommandFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["VSCODE_EXTRACT_MODULE_COMMAND_ID"] },

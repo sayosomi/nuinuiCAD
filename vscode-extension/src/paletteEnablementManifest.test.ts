@@ -168,8 +168,9 @@ describe("VS Code contextual Command Palette enablement", () => {
 
   it("routes TypeScript Pick and Copy only through the explicit Canvas scope", async () => {
     const manifest=await readManifest();
-    const pick=manifest.contributes?.commands?.find(({command})=>command==="nuinuiCAD.pickReferenceFromCanvas")!;
-    const copy=manifest.contributes?.commands?.find(({command})=>command==="nuinuiCAD.copyCanvasReference")!;
+    const pick=manifest.contributes?.commands?.find(({command})=>command==="nuinuiCAD.pickReferenceFromCanvas");
+    const copy=manifest.contributes?.commands?.find(({command})=>command==="nuinuiCAD.copyCanvasReference");
+    if(!pick?.enablement||!copy?.enablement)throw new Error("Missing Pick or Copy command enablement");
     const source=(available:boolean,editorReadonly=false,resourceExtname=".ts",resourceScheme="file")=>({
       editorLangId:"typescript",resourceExtname,resourceScheme,editorReadonly,nui:"nui",typescript:"typescript",file:"file",
       nuinuiCAD:{tsCanvasRevealAvailable:available}
