@@ -12013,7 +12013,7 @@ it.each([false,true])("#2214 S3 rejects corrupted final source stage and derived
 it.each([false,true])("#2214 S4 direct required coordinate const graph operand proof (saved instance=%s)",async ordered=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
     "const P:point=coordinate(x:4,y:6)","const Twin:point=coordinate(x:4,y:6)",
-    "line Use=segment(start:P,end:(20,0))","line TwinUse=segment(start:(0,0),end:Twin)","namespace N {","  const P:point=coordinate(x:8,y:9)",
+    "line Use=segment(start:P,end:(20,0))","line TwinUse=segment(start:(0,0),end:Twin)","line Both=segment(start:P,end:P)","namespace N {","  const P:point=coordinate(x:8,y:9)",
     "  const Other:point=coordinate(x:12,y:20)","  line Nested=segment(start:P,end:Other)","}",
     ...(ordered?["move Use(from:(0,0),to:(30,40))"]:[])];
   const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
@@ -12029,6 +12029,7 @@ it.each([false,true])("#2214 S4 direct required coordinate const graph operand p
   expect(new Set([p.sid,twin.sid,shadow.sid,other.sid]).size).toBe(4);
   const cases=[
     [index("line Use="),p,"P","start",4,6],[index("line TwinUse="),twin,"Twin","end",4,6],
+    [index("line Both="),p,"P","start",4,6],[index("line Both="),p,"P","end",4,6],
     [index("  line Nested="),shadow,"P","start",8,9],[index("  line Nested="),other,"Other","end",12,20]
   ] as const;
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
@@ -12102,6 +12103,34 @@ it.each([false,true])("#2214 S4 direct required coordinate const graph operand p
       const authored=doc.sourceElementsByStatementIndex.get(consumer.i);
       if(authored?.type!=="line")throw Error("missing actual segment");
       reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...authored,startPoint:{mode:"geometryValue",occurrence:wrong.occurrence}})});
+      for(const missing of [undefined,null]){
+        reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...authored,startPoint:missing})} as unknown as typeof doc);
+      }
+      reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id!,new Map([...inputs].filter(([name])=>name!==paramKey)))});
+      const runtimeAuthority=doc.moduleGeometryRuntime!;
+      reject({...doc,moduleGeometryRuntime:{...runtimeAuthority,geometryInputTargetsByRuntimeElementId:new Map(runtimeAuthority.geometryInputTargetsByRuntimeElementId).set(consumer.id!,new Map([[paramKey,lowered]]))}});
+      reject({...doc,moduleGeometryRuntime:{...runtimeAuthority,geometryInputTargetSourcesByRuntimeElementId:new Map(runtimeAuthority.geometryInputTargetSourcesByRuntimeElementId).set(consumer.id!,new Map([[paramKey,lowered]]))}});
+      const originalSites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)!;
+      const selectedSite=sites![0]!;
+      const siteMap=semantic.rootGeometryReferencesByStatementId as Map<string,typeof originalSites>;
+      const changeSite=(changed:typeof selectedSite)=>{
+        siteMap.set(consumer.sid,originalSites.map(item=>item===selectedSite?changed:item));
+        try{reject(doc);}finally{siteMap.set(consumer.sid,originalSites);}
+      };
+      const sourceTarget=ref.target;
+      if(sourceTarget?.kind!=="geometryValue")throw Error("missing actual source target");
+      changeSite({...selectedSite,reference:{...ref,nameSpan:{start:0,end:1}}});
+      changeSite({...selectedSite,reference:{...ref,target:{...sourceTarget,statementId:twin.sid,statementIndex:twin.i,identity:{documentId:root.documentId,localIdentity:twin.sid}}}});
+      changeSite({...selectedSite,reference:{...ref,target:{...sourceTarget,ownerModuleDefinitionStatementId:twin.sid}}});
+      changeSite({...selectedSite,reference:{...ref,target:{...sourceTarget,identity:{documentId:documentIdFromHost("file:///wrong.nui"),localIdentity:source.sid}}}});
+      const physical=src.payloadPhysicalSpans;
+      if(!physical?.initializer)throw Error("missing physical const initializer");
+      Object.assign(src,{payloadPhysicalSpans:{...physical,initializer:{...physical.initializer,segments:[]}}});
+      try{reject(doc);}finally{Object.assign(src,{payloadPhysicalSpans:physical});}
+      const semanticConstruction=srcOwner.construction;
+      if(semanticConstruction?.kind!=="coordinate"||semanticConstruction.x?.ast?.kind!=="numberLiteral")throw Error("missing source literal semantic");
+      Object.assign(srcOwner,{construction:{...semanticConstruction,x:{...semanticConstruction.x,ast:{...semanticConstruction.x.ast,value:999}}}});
+      try{reject(doc);}finally{Object.assign(srcOwner,{construction:semanticConstruction});}
       expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret)).toEqual(target);
     }
     return {consumer,source,slot,x,y,occurrence,key,target};

@@ -3176,7 +3176,7 @@ const proveGraphLiteralPointOperand=(compiled:CompiledDslDocument,
   const anchor=destination[key];
   const sameOccurrence=(other:GeometryValueOccurrence)=>!!other&&Array.isArray(other.instancePath)&&ordinaryValueOccurrence(other)&&
     other.sourceStatementId===occurrence.sourceStatementId;
-  if(anchor.mode!=="geometryValue"||anchor.pointKey!==undefined||!sameOccurrence(anchor.occurrence))return null;
+  if(anchor?.mode!=="geometryValue"||anchor.pointKey!==undefined||!sameOccurrence(anchor.occurrence))return null;
   const lowered=compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get(key);
   if(!lowered||!("kind" in lowered)||lowered.kind!=="geometryValue"||lowered.geometryType!=="point"||
       lowered.sourceText!==name||lowered.pointKey!==undefined||lowered.stagePath!==undefined||!sameOccurrence(lowered.occurrence)||
