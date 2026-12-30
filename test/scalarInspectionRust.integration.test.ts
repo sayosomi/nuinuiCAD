@@ -15339,3 +15339,139 @@ it.each([false,true])("#2213 S6 choice option token cannot borrow the type keywo
   try{expect(query()).toBeNull();}finally{Object.assign(selector,{choiceOptionSpans:spans});}
   expect(query()).toEqual(selected);
 });
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S7 direct single-hop required nonpoint alias evidence only ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const L:line=segment(start:(-3,2),end:(5,2))","const LTwin:line=segment(start:(-3,2),end:(5,2))",
+    "const P:path=polyline(points:[(-3,2),(2,2),(2,8)])","const PTwin:path=polyline(points:[(-3,2),(2,2),(2,8)],closed:false)",
+    "const Alias:line=L","const AliasTwin:line=LTwin","const Copy:path=P","const CopyTwin:path=PTwin",
+    "namespace N {","  const L:line=segment(start:(6,7),end:(6,11))","  const P:path=polyline(points:[(1,2),(1,5),(6,5),(6,7)],closed:false)",
+    "  const Alias:line=L","  const Copy:path=P","}",
+    ...(consumer?["line Read=from(source:Alias)","path ReadPath=from(source:Copy)","line Shadow=from(source:N::Alias)","path ShadowPath=from(source:N::Copy)"]:[])];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const semantic=context.analysisFor(root.documentId)!,map=doc.statementMap!,program=doc.geometryValueProgram!,ns=doc.sourceLexicalNamespace!,graph=doc.typedDependencyGraph!;
+  expect(doc.moduleSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+  const cases=[
+    ["const Alias:","const L:","line",8,[-3,2],[5,2],0,180],
+    ["const AliasTwin:","const LTwin:","line",8,[-3,2],[5,2],0,180],
+    ["const Copy:","const P:","path",11,[-3,2],[2,8],0,270],
+    ["const CopyTwin:","const PTwin:","path",11,[-3,2],[2,8],0,270],
+    ["  const Alias:","  const L:","line",4,[6,7],[6,11],90,270],
+    ["  const Copy:","  const P:","path",10,[1,2],[6,7],90,270]
+  ] as const;
+  const locate=(prefix:string,type:"line"|"path")=>{
+    const row=lines.findIndex(line=>line.startsWith(prefix)),offset=lines.slice(0,row).join("\n").length+1,
+      i=doc.statements.findIndex(st=>st.documentRange.from===offset),st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration"||!st.nameSpan)throw Error("missing exact authored const");
+    const sid=artifact.statementIdByStatementIndex.get(i)!,owner=semantic.geometryValuesByStatementId.get(sid)!;
+    expect(st.bindingKind).toBe("const");expect(st.valueType).toEqual({kind:type});expect(st.exported).toBe(false);
+    expect(owner).toMatchObject({statementId:sid,statementIndex:i,name:st.name,declaredInterfaceType:type,declaredValueType:{kind:type},
+      identity:{documentId:root.documentId,localIdentity:sid},ownerModuleDefinitionStatementId:null,ownerModuleDefinitionStatementIndex:null});
+    expect(semantic.geometryValuesByStatementIndex.get(i)).toBe(owner);
+    expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.statementIndexByStatementId!.get(sid)).toBe(i);
+    expect(map.statementRangeById.get(sid)).toBe(map.statements[i]);expect(map.elementIdByStatementIndex.has(i)).toBe(false);
+    expect(doc.moduleMaterialization!.elementIdBySourceStatementIndex.has(i)).toBe(false);
+    const scope=ns.scopeIndex.scopeOfStatement.get(i)!;expect(ns.scopeIndex.scopes.get(scope)?.kind).toBe(prefix.startsWith(" ")?"namespace":"root");
+    const lexical=ns.declarationsByScopeAndName.get(scope)?.get(st.name!);expect(lexical).toHaveLength(1);
+    expect(lexical![0]).toMatchObject({statementId:sid,statementIndex:i,scopeId:scope,name:st.name,nameSpan:st.nameSpan,statement:st});
+    const logical=doc.spans.logicalStatementByRangeFrom.get(st.documentRange.from)!,init=st.payloadSpans.initializer!;
+    expect(logical.logicalText.slice(init.start,init.end)).toBe(st.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,init)).toEqual(st.payloadPhysicalSpans?.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,st.nameSpan)).toEqual(st.namePhysicalSpan);
+    const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence),entry=program.find(item=>geometryValueOccurrenceKey(item.occurrence)===key)!;
+    expect(entry).toMatchObject({sourceStatementId:sid,sourceStatementIndex:i,declaredInterfaceType:type,occurrence});
+    expect(graph.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entry.executionPosition);
+    expect(Number.isSafeInteger(entry.executionPosition)).toBe(true);expect(entry.executionPosition).toBeGreaterThanOrEqual(0);
+    expect(Number.isFinite(entry.sourceExecutionPosition)).toBe(true);expect(entry.sourceExecutionPosition).toBeGreaterThanOrEqual(0);
+    return {i,row,st,sid,owner,scope,logical,init,occurrence,key,entry};
+  };
+  const rows=cases.map(([aliasPrefix,terminalPrefix,type,length,start,end,startAngle,endAngle])=>{
+    const a=locate(aliasPrefix,type),t=locate(terminalPrefix,type);
+    expect(a.scope).toBe(t.scope);expect(t.i).toBeLessThan(a.i);
+    const ref=a.owner.initializer;expect(a.owner.construction).toBeNull();expect(a.owner.valueExpression).toBeNull();
+    expect(ref).toMatchObject({source:t.st.name,resolution:"resolved",span:a.init,nameSpan:a.init,role:"lineReference",expectedGeometryKind:"line",valueType:{kind:type},coordinate:null,target:{kind:"geometryValue",
+      statementId:t.sid,statementIndex:t.i,declaredInterfaceType:type,backingTarget:null,identity:{documentId:root.documentId,localIdentity:t.sid}}});
+    expect(a.owner.backingTarget).toEqual(ref!.target);
+    expect(resolveSourceLexicalDeclaration(ns,a.i,t.st.name!)).toMatchObject({kind:"resolved",declaration:{statementId:t.sid,statementIndex:t.i,scopeId:t.scope,statement:t.st}});
+    expect(t.owner.initializer).toBeNull();expect(t.owner.backingTarget).toBeNull();
+    const construction=t.owner.construction,lowered=t.entry.construction;
+    if((construction?.kind!=="segment"&&construction?.kind!=="polyline")||(lowered.kind!=="segment"&&lowered.kind!=="polyline"))throw Error("missing direct literal terminal");
+    expect(construction.kind).toBe(type==="line"?"segment":"polyline");expect(lowered.kind).toBe(construction.kind);expect(construction.span).toEqual(t.init);
+    const points=construction.kind==="segment"?[construction.start,construction.end]:construction.points,
+      typedPoints=lowered.kind==="segment"?[lowered.start,lowered.end]:lowered.points;
+    const segmentCount=type==="path"&&aliasPrefix.startsWith(" ")?3:2;
+    expect(points).toHaveLength(type==="line"?2:segmentCount+1);expect(typedPoints).toHaveLength(points.length);
+    for(let k=0;k<points.length;k++){
+      const point=points[k]!,typed=typedPoints[k]!;
+      expect(point).toMatchObject({role:"coordinatePoint",expectedGeometryKind:"point",resolution:"resolved",target:null});
+      expect(t.logical.logicalText.slice(point.span.start,point.span.end)).toBe(point.source);
+      if(!point.coordinate||typed.kind!=="coordinate")throw Error("missing literal coordinates");
+      for(const [scalar,node] of [[point.coordinate.x,typed.x],[point.coordinate.y,typed.y]] as const){
+        expect(scalar?.references).toEqual([]);expect(scalar?.geometryProperties).toEqual([]);expect(scalar?.geometryBuiltinArguments).toEqual([]);
+        expect(scalar?.type?.kind).toBe("number");expect(node.type?.kind).toBe("number");
+        const ast=scalar!.ast,raw=t.logical.logicalText.slice(ast.span.start,ast.span.end);expect(node.span).toEqual(ast.span);
+        if(ast.kind==="numberLiteral"){expect(ast.value).toBe(Number(raw));expect(node).toMatchObject({kind:"numberLiteral",value:ast.value});}
+        else if(ast.kind==="unary"&&ast.operator==="-"&&ast.operand.kind==="numberLiteral"){
+          expect(-ast.operand.value).toBe(Number(raw));expect(node).toMatchObject({kind:"unary",operator:"-",operand:{kind:"numberLiteral",value:ast.operand.value,span:ast.operand.span}});
+        }else throw Error("nonliteral coordinate");
+      }
+    }
+    if(construction.kind==="polyline"){
+      expect(construction.collection).toBeNull();expect(lowered.kind).toBe("polyline");
+      if(construction.closed){expect(construction.closed.ast).toMatchObject({kind:"booleanLiteral",value:false});expect(construction.closed.references).toEqual([]);}
+      expect(construction.closed?.ast.span).toBeDefined();
+      if(lowered.kind==="polyline"){expect(lowered.closed).toMatchObject({kind:"booleanLiteral",value:false,type:{kind:"boolean"},span:construction.closed!.ast.span});expect(lowered.collection).toBeUndefined();}
+    }
+    const edges=graph.directByEndpointId.get("geometry-value:"+a.key)!;
+    expect(a.entry.construction).toMatchObject({kind:"reference",target:{kind:"geometryValue",geometryType:type,occurrence:t.occurrence,
+      statementId:t.sid,statementIndex:t.entry.sourceExecutionPosition}});
+    if(a.entry.construction.kind!=="reference"||a.entry.construction.target.kind!=="geometryValue")throw Error("missing typed alias");
+    expect(a.entry.construction.target.pointKey).toBeUndefined();expect(a.entry.construction.target.stagePath).toBeUndefined();
+    expect(a.entry.construction.target.occurrence).toEqual(t.occurrence);
+    expect(graph.directByEndpointId.get("geometry-value:"+t.key)).toBeUndefined();
+    expect(edges).toHaveLength(1);const edge=edges[0]!;
+    expect(edge).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"geometry-value",id:a.key,name:a.sid,statementIndex:a.i},
+      to:{kind:"geometry-value",id:t.key,name:t.sid,statementIndex:t.i}});
+    expect(edge.activation).toBeUndefined();
+    if(edge.from.kind!=="geometry-value"||edge.to.kind!=="geometry-value")throw Error("missing exact alias edge");
+    expect(edge.from.rootConstruction).toBe(a.entry.construction);expect(edge.to.rootConstruction).toBe(t.entry.construction);
+    expect(edge.from.sourceExecutionPosition).toBe(a.entry.sourceExecutionPosition);expect(edge.to.sourceExecutionPosition).toBe(t.entry.sourceExecutionPosition);
+    const caret={line:a.row,character:lines[a.row]!.indexOf(a.st.name!)};
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,caret)).toBeNull();
+    const from=lines.slice(0,a.row).join("\n").length+1+caret.character,base={occurrence:a.occurrence,statementIndex:a.i,sourceRevision:root.sourceRevision,token:{from,to:from+a.st.name!.length},offset:from};
+    const target=type==="line"?{...base,publicationKind:"line" as const}:{...base,publicationKind:"polyline" as const,segmentCount};
+    return {a,t,type,length,start,end,startAngle,endAngle,target};
+  });
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const limit of [undefined,0,...(consumer?[1]:[]),undefined]){
+      const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+      const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.geometryValueProgram).toEqual(program);
+      for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+        expect(payload.errors).toEqual([]);expect(payload).not.toHaveProperty("inspectionResult");
+        const result=evaluationPayloadToResult(payload);
+        for(const row of rows){
+          for(const item of [row.a,row.t]){
+            const published=result.computedGeometryValues?.get(item.key);
+            expect(published?.occurrence).toEqual(item.occurrence);
+            expect(published?.value).toMatchObject({kind:row.type==="line"?"line":"polyline",length:row.length,start:{x:row.start[0],y:row.start[1]},end:{x:row.end[0],y:row.end[1]}});
+          }
+          expect(immutableLinearEvaluationResultRows(result,row.target)).toEqual([
+            {field:"length",lengthKind:row.type==="line"?"line":"path",value:row.length},{field:"start",value:row.start},{field:"end",value:row.end},
+            ...(row.type==="path"?[{field:"closed",value:false}]:[]),{field:"startAngleDeg",value:row.startAngle},{field:"endAngleDeg",value:row.endAngle}]);
+          const publication=result.computedGeometryValues!.get(row.a.key)!;
+          const reject=(changed:typeof publication)=>expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:new Map(result.computedGeometryValues).set(row.a.key,changed)},row.target)).toBeNull();
+          reject({...publication,occurrence:row.t.occurrence});reject({...publication,value:{kind:"point",x:1,y:2}});
+          const twin=rows.find(other=>other.a.key!==row.a.key&&other.type===row.type&&other.length===row.length);
+          if(twin)reject({...publication,occurrence:twin.a.occurrence});
+          const value=publication.value;
+          if(value.kind==="line"||value.kind==="polyline")reject({...publication,value:{...value,length:NaN}});
+          if(value.kind==="polyline"){reject({...publication,value:{...value,closed:true}});reject({...publication,value:{...value,segments:[]}});reject({...publication,value:{...value,segments:value.segments.slice(0,-1)}});}
+          const removed=new Map(result.computedGeometryValues);removed.delete(row.a.key);
+          expect(removed.has(row.t.key)).toBe(true);expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:removed},row.target)).toBeNull();
+          expect(immutableLinearEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.a.occurrence,message:"own failure"}]},row.target)).toBeNull();
+        }
+      }
+    }
+  }finally{await rust.dispose();}
+});
