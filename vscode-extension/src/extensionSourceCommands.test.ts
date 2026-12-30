@@ -6155,7 +6155,10 @@ it.each([
       "line PolarQualified=polar(start:Details::Ratio,angle:0,length:10)","line PolarFailed=polar(start:Ratio,angle:0,length:1/0)",
       "arc ArcRead=arc(center:Ratio,radius:5,start:0,end:90)","arc ArcOther=arc(center:Other,radius:5,start:90,end:180)",
       "namespace ArcScope {","  point Ratio=coordinate(x:7,y:8)","  arc ArcNested=arc(center:Ratio,radius:5,start:0,end:90)","}",
-      "arc ArcQualified=arc(center:Details::Ratio,radius:5,start:0,end:90)","arc ArcFailed=arc(center:Ratio,radius:1/0,start:0,end:90)"] :
+      "arc ArcQualified=arc(center:Details::Ratio,radius:5,start:0,end:90)","arc ArcFailed=arc(center:Ratio,radius:1/0,start:0,end:90)",
+      "point OffsetRead=offset(from:Ratio,dx:5,dy:-2)","point OffsetOther=offset(from:Other,dx:-3,dy:4)",
+      "namespace OffsetScope {","  point Ratio=coordinate(x:7,y:8)","  point OffsetNested=offset(from:Ratio,dx:5,dy:-2)","}",
+      "point OffsetQualified=offset(from:Details::Ratio,dx:5,dy:-2)","point OffsetFailed=offset(from:Ratio,dx:1/0,dy:2)"] :
       member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
       "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
       "  transformCopy Copies(startPoint: (0,0), endPoint: (20,30), parts: [Ratio: Seed])", "}",
@@ -6250,7 +6253,10 @@ it.each([
       {offset:source.indexOf("start:Ratio",source.indexOf("line PolarNested"))+"start:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
       {offset:source.indexOf("center:Ratio",source.indexOf("arc ArcRead"))+"center:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("center:Other",source.indexOf("arc ArcOther"))+"center:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
-      {offset:source.indexOf("center:Ratio",source.indexOf("arc ArcNested"))+"center:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
+      {offset:source.indexOf("center:Ratio",source.indexOf("arc ArcNested"))+"center:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("from:Ratio",source.indexOf("point OffsetRead"))+"from:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("from:Other",source.indexOf("point OffsetOther"))+"from:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
+      {offset:source.indexOf("from:Ratio",source.indexOf("point OffsetNested"))+"from:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
     ] : member ? [
       { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
         values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
@@ -6337,7 +6343,7 @@ it.each([
     failed.selectedItems = failed.items.slice(0, 1);
     await failed.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
-    if(operand)for(const [key,category,form] of [["start","line","Polar"],["center","arc","Arc"]]){
+    if(operand)for(const [key,category,form] of [["start","line","Polar"],["center","arc","Arc"],["from","point","Offset"]]){
       const offset=source.indexOf(key+":Ratio",source.indexOf(category+" "+form+"Read"))+key.length+1;
       const before=requests.mock.calls.length;
       for(const [line,token] of [[form+"Qualified","Details::Ratio"],[form+"Failed","Ratio"]]){
