@@ -67,8 +67,8 @@ not the ordinary jsdom Vitest suite.
 ## Same-revision part reuse (#3540)
 
 The host/compiler enables reuse only for a conservatively certified reachable
-author module graph: literal immutable module data, local values, ordinary
-arithmetic and conditional expressions, statically resolved direct SDK and part calls. Mutable/ambient state, external packages, ordinary helper/indirect calls, identity-observing comparisons between objects, unsupported syntax or
+author module graph: literal immutable scalar module captures, named record inputs, local values, ordinary
+arithmetic and conditional expressions, statically resolved direct SDK and part calls. Unproven compound module captures, mutable/ambient state, external packages, ordinary helper/indirect calls, identity-observing comparisons between objects, unsupported syntax or
 unproven callbacks take the standard fresh Worker path. This is a proof of
 eligibility, not an interpreter or a restriction on writing valid ordinary TS
 for fresh execution. Author code supplies no cache tags: direct certified part
@@ -78,7 +78,7 @@ Within a certified, exactly authorized bundle and unchanged WASM artifact, a
 Worker can accept another input. The selected entry runs ordinary JS again;
 the SDK records each part instance using its parent, static call site and
 occurrence, all actual named input values, provenance of constructed objects
-and results, and actual child calls. Scalars from JS arithmetic are compared
+and results (including newly produced nested record/array objects, without relabeling borrowed inputs or child producers), and actual child calls. Scalars from JS arithmetic are compared
 by value. Only exactly matching, successful data results are reused. A changed
 branch replaces obsolete children; an exception clears tentative cache and
 ends that session. Unsupported data/size proof falls back to ordinary execution

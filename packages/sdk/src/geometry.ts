@@ -126,7 +126,7 @@ export function inspectBezierEvidence(curve: Bezier): BezierEvidence {
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
   const definition = allocatePartDefinition()
-  return (input: I, site?: string) => {
+  return (input: I, site: string | undefined = undefined) => {
     requireGeometryWasm()
     if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new TypeError('Expected named part input')
     return evaluateReusablePart(definition, site, input, () => {

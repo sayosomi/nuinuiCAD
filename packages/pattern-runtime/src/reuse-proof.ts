@@ -103,13 +103,12 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
               bind(declaration.name.text,'part',exported(statement))
               module.functions.push(callback)
             } else {
-              // Captures are immutable literal data only. No top-level code
-              // execution can observe or change ambient state.
-              const constant=(n: ts.Expression): boolean => literal(n)
-                || ts.isPrefixUnaryExpression(n) && (n.operator===ts.SyntaxKind.MinusToken || n.operator===ts.SyntaxKind.PlusToken) && ts.isNumericLiteral(n.operand)
-                || ts.isArrayLiteralExpression(n) && n.elements.every(constant)
-                || ts.isObjectLiteralExpression(n) && n.properties.every(p=>ts.isPropertyAssignment(p) && propertyName(p.name) && constant(p.initializer))
-              supported(constant(init))
+              // Only scalar captured constants are certified. A shared
+              // captured object is not a newly produced part result; until
+              // its own immutable module receipt exists, run it fresh.
+              supported(literal(init) || ts.isPrefixUnaryExpression(init)
+                && (init.operator===ts.SyntaxKind.MinusToken || init.operator===ts.SyntaxKind.PlusToken)
+                && ts.isNumericLiteral(init.operand))
               bind(declaration.name.text,'value',exported(statement))
             }
           }

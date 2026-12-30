@@ -241,6 +241,68 @@ export function view(){return {then:({}).hasOwnProperty,p:P({n:1})}}`)
     assert.deepEqual(await run(ordinaryPrepared,{}),{status:'error',diagnostic:'Pattern execution timed out'})
     await page.evaluate(a=>window.patternTest.reset(a,1500),auth(thenable))
     assert.deepEqual(await run(thenablePrepared,{}),{status:'error',diagnostic:'Pattern execution timed out'})
+    const arity=snapshot('7',`import {definePart} from '@nuinuicad/sdk'
+const P=definePart(({n}:{n:number})=>({n}))
+export function view(){return {arity:P.length,p:P({n:1})}}`)
+    const arityPrepared=await prepared(arity)
+    assert.equal(arityPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(arity))
+    assert.deepEqual(await run(arityPrepared,{}),{status:'success',value:{arity:1,p:{n:1}}})
+
+    const nested=snapshot('8',`import {definePart} from '@nuinuicad/sdk'
+const A=definePart(({n}:{n:number})=>({nested:{x:1},n}))
+const B=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n}:{n:number}){const a=A({n});return {a,b:B({nested:a.nested})}}`)
+    const nestedPrepared=await prepared(nested)
+    assert.equal(nestedPrepared.reusable,true)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(nested))
+    const nestedFirst=result(await run(nestedPrepared,{n:1}))
+    assert.deepEqual(nestedFirst.counts,{evaluated:2,reused:0})
+    const producer=nestedFirst.trace[0]!
+    const consumer=nestedFirst.trace[1]!
+    assert.deepEqual(consumer.inputs,[producer.instance])
+    const nestedChanged=result(await run(nestedPrepared,{n:2}))
+    assert.deepEqual(nestedChanged.counts,{evaluated:2,reused:0})
+    assert.deepEqual(nestedChanged.trace[1]!.inputs,[producer.instance])
+    assert.deepEqual(result(await run(nestedPrepared,{n:2})).counts,{evaluated:0,reused:2})
+    const nestedOrdinary=await preparePattern(nested,entry,auth(nested),{forceFresh:true})
+    assert.deepEqual(await fresh(nestedOrdinary,{n:2}),{status:'success',value:nestedChanged.value})
+    // Borrowed input objects do not acquire a false producer receipt merely
+    // because another part returned them. Independent child receipts survive.
+    const borrowed=snapshot('9',`import {definePart} from '@nuinuicad/sdk'
+const A=definePart(({nested,n}:{nested:{x:number};n:number})=>({nested,n}))
+const B=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n}:{n:number}){const nested={x:1};return {a:A({nested,n}),b:B({nested})}}`)
+    const borrowedPrepared=await prepared(borrowed)
+    assert.equal(borrowedPrepared.reusable,true)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(borrowed))
+    const borrowedFirst=result(await run(borrowedPrepared,{n:1}))
+    assert.deepEqual(borrowedFirst.trace[1]!.inputs,[])
+    const borrowedChanged=result(await run(borrowedPrepared,{n:2}))
+    assert.deepEqual(borrowedChanged.counts,{evaluated:1,reused:1})
+    assert.deepEqual(borrowedChanged.trace[1]!.inputs,[])
+    const captured=snapshot('10',`import {definePart} from '@nuinuicad/sdk'
+const shared={x:1}
+const A=definePart(({n}:{n:number})=>({nested:shared,n}))
+export function view(){return A({n:1})}`)
+    const capturedPrepared=await prepared(captured)
+    assert.equal(capturedPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(captured))
+    assert.deepEqual(await run(capturedPrepared,{}),{status:'success',value:{nested:{x:1},n:1}})
+    const through=snapshot('11',`import {definePart} from '@nuinuicad/sdk'
+const Source=definePart(({n}:{n:number})=>({nested:{x:1},n}))
+const Alias=definePart(({nested,m}:{nested:{x:number};m:number})=>({nested,m}))
+const Consumer=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n,m}:{n:number;m:number}){const a=Source({n});const alias=Alias({nested:a.nested,m});return {a,alias,b:Consumer({nested:alias.nested})}}`)
+    const throughPrepared=await prepared(through)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(through))
+    const throughFirst=result(await run(throughPrepared,{n:1,m:1}))
+    assert.deepEqual(throughFirst.counts,{evaluated:3,reused:0})
+    const origin=throughFirst.trace[0]!.instance
+    assert.deepEqual(throughFirst.trace[2]!.inputs,[origin])
+    const throughChanged=result(await run(throughPrepared,{n:1,m:2}))
+    assert.deepEqual(throughChanged.counts,{evaluated:1,reused:2})
+    assert.deepEqual(throughChanged.trace[2]!.inputs,[origin])
     assert.equal(values.length,7)
   }finally{
     await browser?.close()

@@ -27,7 +27,7 @@ function symbolKey(symbol: symbol) {
 
 // Key all data, including producer receipts (not merely equal coordinates)
 // and SDK brands. No identity-observing author expressions are certified.
-function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(), budget = {nodes: 0, chars: 0}): unknown {
+function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(), budget = {nodes: 0, chars: 0}, inputObjects = new WeakSet<object>()): unknown {
   if (++budget.nodes > 10000 || visiting.size > 128) throw new ReuseUnavailable('Part input proof exceeds development limit')
   if (value === null) return ['null']
   if (value === undefined) return ['undefined']
@@ -39,6 +39,7 @@ function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(
   if (typeof value === 'string' || typeof value === 'boolean') return [typeof value,value]
   if (typeof value !== 'object') throw new ReuseUnavailable('Unproven non-data part input')
   if (visiting.has(value)) throw new ReuseUnavailable('Cyclic data in part input')
+  inputObjects.add(value)
   visiting.add(value)
   try {
     const prototype = Object.getPrototypeOf(value)
@@ -49,7 +50,7 @@ function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(
       if(typeof key==='string'){budget.chars+=key.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part input proof exceeds development limit')}
       const descriptor=Object.getOwnPropertyDescriptor(value,key)
       if(!descriptor || !('value' in descriptor))throw new ReuseUnavailable('Unproven part input accessor')
-      return [typeof key==='symbol'?['symbol',symbolKey(key)]:['field',key],keyFor(descriptor.value,inputs,visiting,budget)]
+      return [typeof key==='symbol'?['symbol',symbolKey(key)]:['field',key],keyFor(descriptor.value,inputs,visiting,budget,inputObjects)]
     })
     return [Array.isArray(value)?'array':'record',receipt?[receipt.instance,receipt.version,receipt.ordinal]:null,fields]
   } finally { visiting.delete(value) }
@@ -62,7 +63,7 @@ export function markPartValue<T extends object>(value: T): T {
   return value
 }
 
-function freezeData(value: unknown, visiting=new Set<object>(), budget={nodes:0,chars:0}): void {
+function freezeData(value: unknown, visiting=new Set<object>(), budget={nodes:0,chars:0}, onDataObject?: (value: object)=>void): void {
   if (++budget.nodes>10000||visiting.size>128)throw new ReuseUnavailable('Part result proof exceeds development limit')
   if(typeof value==='string'){budget.chars+=value.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part result proof exceeds development limit')}
   if(value===null||value===undefined||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return
@@ -75,9 +76,10 @@ function freezeData(value: unknown, visiting=new Set<object>(), budget={nodes:0,
       if(typeof key==='string'){budget.chars+=key.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part result proof exceeds development limit')}
       const descriptor=Object.getOwnPropertyDescriptor(value,key)
       if(!descriptor||!('value' in descriptor))throw new ReuseUnavailable('Unproven part result accessor')
-      freezeData(descriptor.value,visiting,budget)
+      freezeData(descriptor.value,visiting,budget,onDataObject)
     }
     Object.freeze(value)
+    onDataObject?.(value)
   } finally{visiting.delete(value)}
 }
 
@@ -127,7 +129,8 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   if(instance.length>16384||pending.stack.length>128)throw new ReuseUnavailable('Part graph exceeds development proof limit')
   parent?.children.push(instance)
   const inputs=new Set<string>()
-  const key=JSON.stringify(keyFor(input,inputs))
+  const inputObjects=new WeakSet<object>()
+  const key=JSON.stringify(keyFor(input,inputs,new Set(),{nodes:0,chars:0},inputObjects))
   if(key.length>MAX_KEY)throw new ReuseUnavailable('Part input exceeds reuse proof limit')
   if(pending.stack.some(frame=>frame.definition===definition&&frame.key===key))throw new Error('Part dependency cycle')
   const cached=saved.get(instance)
@@ -139,9 +142,12 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   pending.stack.push(frame)
   try{
     const value=draw()
-    markPartValue(value)
     const budget={nodes:0,chars:0}
-    freezeData(value,new Set(),budget)
+    freezeData(value,new Set(),budget,object=>{
+      // New nested data produced by this part carries its receipt too.
+      // Do not label borrowed input objects or overwrite child producers.
+      if(!inputObjects.has(object))markPartValue(object)
+    })
     const weight=key.length*2+budget.chars*2+budget.nodes*32+instance.length*2
     remember(instance,{definition,key,value,weight,children:frame.children,inputs:frame.inputs},pending)
     pending.trace.push({instance,definition,status:'evaluated',children:frame.children,inputs:frame.inputs})
