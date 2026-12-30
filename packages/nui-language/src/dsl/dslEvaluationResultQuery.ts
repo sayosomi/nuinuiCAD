@@ -7,7 +7,7 @@ import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthorit
 import { runtimeElementPublicationContract, type RuntimeDrawablePublicationKind } from "../model/runtimeElementPublication";
 import type { DslStatement } from "./dslTypes";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
-import type { GeometryValueProgramTarget } from "./moduleGeometryValueProgram";
+import type { GeometryValueProgramTarget, GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphPublicLengthRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
 import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
@@ -2748,6 +2748,21 @@ const proveExactLiteralCoordinateConstruction=(logicalText:string,span:DslSpan,
     authoredLiteralNumber(logicalText,construction.y,ys[0]!.valueSpan,spend)!==null?construction:null;
 };
 
+/** Match an independently proven authored scalar literal to its typed
+ * program node, including the complete literal span and signed operand. */
+const exactTypedAuthoredLiteral=(source:ModuleScalarExpressionSemantic|null|undefined,
+    runtime:TypedScalarExpression|null|undefined,kind:"number"|"boolean"):boolean=>
+  !!source?.ast?.span&&source.type?.kind===kind&&!!runtime?.span&&runtime.type?.kind===kind&&
+  (kind==="boolean"?source.ast.kind==="booleanLiteral"&&runtime.kind==="booleanLiteral":
+    (runtime.kind==="numberLiteral"||runtime.kind==="unary"&&!!runtime.operand?.span&&
+      runtime.operand.kind==="numberLiteral"&&runtime.operand.type?.kind==="number"))&&
+  sameAuthoredScalarTree(source.ast,runtime);
+
+const exactTypedLiteralCoordinate=(source:ModuleGeometryConstructionSemantic|null|undefined,
+    node:GeometryValueProgramNode|null|undefined):boolean=>
+  source?.kind==="coordinate"&&node?.kind==="coordinate"&&
+  exactTypedAuthoredLiteral(source.x,node.x,"number")&&exactTypedAuthoredLiteral(source.y,node.y,"number");
+
 /** Exact literal point-if declaration only. The semantic branch proof checks
  * the authored producer but never predicts which value the evaluator publishes. */
 const proveGraphLiteralPointIfDeclaration=(compiled:CompiledDslDocument,index:number,optional:boolean,
@@ -2785,6 +2800,69 @@ const proveGraphLiteralPointIfDeclaration=(compiled:CompiledDslDocument,index:nu
       logical.logicalText.slice(absent.span.start,absent.span.end)==="none"?occurrence:null;
   }
   return absent.span.start===expr.span.end&&absent.span.end===expr.span.end?occurrence:null;
+};
+
+/** Required point coalesce only, with the exact already-admitted optional
+ * literal-if owner. The compiler's single direct dependency cell proves
+ * the typed branch identities; the evaluator still selects the value. */
+const proveGraphLiteralPointCoalesceDeclaration=(compiled:CompiledDslDocument,index:number,
+    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):GeometryValueOccurrence|null=>{
+  const namespace=compiled.sourceLexicalNamespace,graph=compiled.typedDependencyGraph,rootScope=namespace?.scopeIndex.rootScopeId;
+  if(!namespace||!graph||!rootScope)return null;
+  const identity=proveImmutableDeclarationIdentity(compiled,index,"point",rootScope,spend,authority);
+  if(!identity)return null;
+  const {statement,value,initializer,occurrence}=identity,expr=value.valueExpression;
+  if(statement.enclosing!==null||value.initializer!==null||value.construction!==null||value.backingTarget!==null||
+      expr?.kind!=="coalesce"||!expr.span||!sameSpan(expr.span,initializer)||!immutableDeclaredTypeMatches(expr.valueType,"point",false))return null;
+  const logical=exactGraphImmutableInitializer(compiled,index,statement,initializer,spend,authority);
+  if(!logical||!spend(statement.initializer.length+1))return null;
+  const parsed=parseScalarExpression(logical.logicalText,initializer,{allowOpaqueNamedCalls:true,rolePostfix:true}),raw=parsed.ast;
+  if(parsed.diagnostics.length||raw?.kind!=="binary"||raw.operator!=="??"||!sameSpan(raw.span,initializer)||
+      raw.left?.kind!=="reference"||raw.right?.kind!=="call"||!ordinaryPointReferenceName.test(raw.left.name))return null;
+  const left=expr.left,right=expr.right;
+  if(left?.kind!=="reference"||left.valueType!==undefined||!left.span||!sameSpan(left.span,raw.left.span)||
+      right?.kind!=="construction"||!right.span||!sameSpan(right.span,raw.right.span)||
+      !immutableDeclaredTypeMatches(right.valueType,"point",false))return null;
+  const ref=left.reference,target=ref?.target,name=raw.left.name;
+  if(!ref||ref.source!==name||logical.logicalText.slice(left.span.start,left.span.end)!==name||
+      ref.role!=="pointReference"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.coordinate!==null||
+      !ref.span||!ref.nameSpan||!sameSpan(ref.span,left.span)||!sameSpan(ref.nameSpan,left.span)||
+      !immutableDeclaredTypeMatches(ref.valueType,"point",true)||target?.kind!=="geometryValue"||
+      target.declaredInterfaceType!=="point"||target.backingTarget!==null||target.pointKey!==undefined||target.stagePath!==undefined||
+      target.ownerModuleDefinitionStatementId!==null||target.ownerModuleDefinitionStatementIndex!==null||
+      target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId||
+      target.statementIndex>=index)return null;
+  const optionalOccurrence=proveGraphLiteralPointIfDeclaration(compiled,target.statementIndex,true,spend,authority);
+  if(!optionalOccurrence||optionalOccurrence.sourceStatementId!==target.statementId)return null;
+  const lookup=resolveSourceLexicalDeclaration(namespace,index,name,spend);
+  if(lookup.kind!=="resolved"||lookup.declaration.kind!=="typedDeclaration"||lookup.declaration.scopeId!==rootScope||
+      lookup.declaration.statement!==compiled.statements[target.statementIndex]||lookup.declaration.statementId!==target.statementId||
+      lookup.declaration.statementIndex!==target.statementIndex)return null;
+  const fallback=proveExactLiteralCoordinateConstruction(logical.logicalText,right.span,right.construction,spend);
+  if(!fallback)return null;
+  const ownKey=geometryValueOccurrenceKey(occurrence),leftKey=geometryValueOccurrenceKey(optionalOccurrence);
+  const cell=graph.directByEndpointId.get("geometry-value:"+ownKey);
+  if(!Array.isArray(cell)||!spend(cell.length)||cell.length!==1)return null;
+  const edge=cell[0];
+  if(!edge||!ordinaryRequiredGeometryEdge(edge)||edge.moduleCompletion||edge.from?.kind!=="geometry-value"||
+      edge.from.id!==ownKey||edge.from.name!==occurrence.sourceStatementId||edge.from.statementIndex!==index||
+      edge.to?.kind!=="geometry-value"||edge.to.id!==leftKey||edge.to.name!==target.statementId||
+      edge.to.statementIndex!==target.statementIndex||!Number.isFinite(edge.from.sourceExecutionPosition)||
+      (edge.from.sourceExecutionPosition??-1)<0||!Number.isFinite(edge.to.sourceExecutionPosition)||(edge.to.sourceExecutionPosition??-1)<0)return null;
+  const coalesce=edge.from.rootConstruction,optional=edge.to.rootConstruction;
+  if(coalesce?.kind!=="coalesce"||coalesce.left?.kind!=="reference"||optional?.kind!=="if"||
+      optional.elseBranch?.kind!=="none"||!exactTypedLiteralCoordinate(fallback,coalesce.right))return null;
+  const lowered=coalesce.left.target;
+  if(lowered?.kind!=="geometryValue"||lowered.statementId!==target.statementId||
+      lowered.statementIndex!==edge.to.sourceExecutionPosition||lowered.geometryType!=="point"||
+      lowered.pointKey!==undefined||lowered.stagePath!==undefined||!lowered.occurrence||
+      !Array.isArray(lowered.occurrence.instancePath)||!ordinaryValueOccurrence(lowered.occurrence)||
+      lowered.occurrence.sourceStatementId!==optionalOccurrence.sourceStatementId)return null;
+  const optionalExpr=compiled.moduleSemanticAnalysis?.geometryValuesByStatementId.get(target.statementId)?.valueExpression;
+  if(optionalExpr?.kind!=="if"||optionalExpr.thenBranch?.kind!=="construction"||
+      !exactTypedAuthoredLiteral(optionalExpr.condition,optional.condition,"boolean")||
+      !exactTypedLiteralCoordinate(optionalExpr.thenBranch.construction,optional.thenBranch))return null;
+  return occurrence;
 };
 
 /** For graph-only alias declarations, identity is rooted in actual lexical
@@ -2943,8 +3021,13 @@ const queryDslImmutablePointEvaluationResultInContext = (
   if(authority&&scope===namespace.scopeIndex.rootScopeId&&(kind==="point"||
       (kind==="optional"&&statement.valueType?.valueType?.kind==="point"))){
     const sid=mapping.statementIdByStatementIndex?.get(index);
-    if(sid&&compiled.moduleSemanticAnalysis?.geometryValuesByStatementId.get(sid)?.valueExpression?.kind==="if"){
+    const expression=sid?compiled.moduleSemanticAnalysis?.geometryValuesByStatementId.get(sid)?.valueExpression:undefined;
+    if(expression?.kind==="if"){
       const occurrence=proveGraphLiteralPointIfDeclaration(compiled,index,kind==="optional",spend,authority);
+      return occurrence?{occurrence,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
+    }
+    if(expression?.kind==="coalesce"){
+      const occurrence=kind==="point"?proveGraphLiteralPointCoalesceDeclaration(compiled,index,spend,authority):null;
       return occurrence?{occurrence,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
     }
   }
@@ -3194,12 +3277,7 @@ const proveGraphLiteralPointOperand=(compiled:CompiledDslDocument,
       !Number.isFinite(edge.to.sourceExecutionPosition)||(edge.to.sourceExecutionPosition??-1)<0)return null;
   const program=edge.to.rootConstruction;
   if(program?.kind!=="coordinate")return null;
-  const exactLiteral=(source:ModuleScalarExpressionSemantic|null,runtime:typeof program.x)=>
-    !!source?.ast&&!!runtime?.span&&runtime.type?.kind==="number"&&
-    (runtime.kind==="numberLiteral"||runtime.kind==="unary"&&!!runtime.operand?.span&&
-      runtime.operand.kind==="numberLiteral"&&runtime.operand.type?.kind==="number")&&
-    sameAuthoredScalarTree(source.ast,runtime);
-  return exactLiteral(construction.x,program.x)&&exactLiteral(construction.y,program.y)?occurrence:null;
+  return exactTypedLiteralCoordinate(construction,program)?occurrence:null;
 };
 
 /** Complete canonical unmutated source stage cells. A recipe-bearing or
