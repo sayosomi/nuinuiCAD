@@ -595,6 +595,12 @@ The ordinary Rust API remains the host-neutral document evaluation entry. The
 stdio binary exposes the persistent process protocol used by production Node
 hosts.
 
+A private development-only WASM construction boundary in
+`rust-evaluator/src/evaluation/direct_geometry.rs` shares the Rust geometry
+kernels with native evaluation. It accepts resolved numeric construction
+inputs and returns measured geometry synchronously without a document or host
+process. It is not a production TypeScript execution entry point.
+
 VS Code and Headless MCP each own their process lifecycle but reuse the same
 Node client/protocol implementation and Rust evaluator.
 

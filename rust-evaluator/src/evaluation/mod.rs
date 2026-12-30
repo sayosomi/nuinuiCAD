@@ -21,6 +21,8 @@ mod corner_radius_path;
 #[cfg(test)]
 mod corner_radius_tests;
 mod corner_radius_trim;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod direct_geometry;
 mod division_placement;
 mod edge_extend_evaluator;
 #[cfg(test)]

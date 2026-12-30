@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+
+const binary = await readFile(process.env.NUI_GEOMETRY_WASM);
+const module = await WebAssembly.compile(binary);
+const cases = JSON.parse(await readFile(new URL('./direct-geometry-cases.json', import.meta.url), 'utf8')).cases;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+async function host() {
+  const instance = await WebAssembly.instantiate(module, {});
+  const e = instance.exports;
+  function raw(text) {
+    const bytes = encoder.encode(text);
+    const ptr = e.nui_geometry_prepare(bytes.length);
+    assert.notEqual(ptr, 0);
+    new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes);
+    const reply = e.nui_geometry_run();
+    const len = e.nui_geometry_result_len();
+    const value = JSON.parse(decoder.decode(new Uint8Array(e.memory.buffer,reply,len)));
+    e.nui_geometry_reset();
+    assert.equal(e.nui_geometry_result_len(),0);
+    return value;
+  }
+  return {e,raw,call:geometry=>raw(JSON.stringify({version:1,geometry}))};
+}
+function close(a,b) {
+  if (Array.isArray(b)) {
+    assert.equal(a.length,b.length);
+    b.forEach((v,i)=>close(a[i],v));
+  } else if (typeof b==='number') {
+    assert.ok(Number.isFinite(a)&&Math.abs(a-b)<1e-9, `${a} != ${b}`);
+  } else assert.equal(a,b);
+}
+const xy=p=>[p.x,p.y];
+
+test('real wasm: independent geometry controls and no imports',async()=>{
+  assert.deepEqual(WebAssembly.Module.imports(module),[]);
+  const h=await host();
+  for (const {op,input,expect} of cases) {
+    const result=h.call({op,...input});
+    assert.equal(result.ok,true,JSON.stringify(result));
+    const g=result.geometry;
+    if (expect.point) close(g.point,expect.point);
+    if (expect.length!==undefined) close(g.length,expect.length);
+    if (expect.start) close(g.start,expect.start);
+    if (expect.end) close(g.end,expect.end);
+    if (expect.directionAvailable===false) { assert.equal(g.startAngle,null);assert.equal(g.endAngle,null); }
+    if (expect.controls) {
+      close(g.start,input.start);close(g.end,input.end);close(g.joins,input.intermediates.map(k=>k.point));
+      assert.equal(g.segments.length,expect.controls.length);
+      g.segments.forEach((s,i)=>{
+        close(xy(s.control1),expect.controls[i][0]);close(xy(s.control2),expect.controls[i][1]);
+        if(expect.anchors){close(xy(s.start),expect.anchors[i]);close(xy(s.end),expect.anchors[i+1]);}
+      });
+    }
+  }
+});
+test('invalid input, ownership, independent instances, memory reuse',async()=>{
+  const a=await host(),b=await host();
+  const valid={op:'point',x:1,y:2};
+  close(a.call(valid).geometry.point,[1,2]);
+  close(b.call({op:'point',x:9,y:8}).geometry.point,[9,8]);
+  for (const malformed of [
+    '[1,{"op":"point","x":1,"y":2}]',
+    '{"version":1,"geometry":["point",1,2]}',
+    '{"version":1,"geometry":{"op":"bezier","start":[0,0],"startAngle":0,"startLength":1,"intermediates":[[[1,2],0,1,1]],"end":[3,4],"endAngle":0,"endLength":1}}',
+    '{"version":1,"version":1,"geometry":{"op":"point","x":1,"y":2}}',
+    '{"version":1,"geometry":{"op":"point","x":1,"x":2,"y":2}}',
+    '{"version":1,"geometry":{"op":"point","x":1}}',
+    '{"version":1,"geometry":{"op":"point","x":1e999,"y":2}}',
+    '{"version":1,"geometry":{"op":"offset","from":[1e308,0],"dx":1e308,"dy":0}}',
+    '{"version":1,"geometry":{"op":"bezier","start":[0,0],"startAngle":0,"startLength":1,"intermediates":[{}],"end":[1,1],"endAngle":0,"endLength":1}}',
+    JSON.stringify({version:1,geometry:{...valid,x:Infinity}}),
+    JSON.stringify({version:9,geometry:valid}),
+  ]) {
+    const failed=a.raw(malformed);
+    assert.equal(failed.ok,false);assert.equal(failed.geometry,undefined);assert.ok(failed.error.length>0);
+    close(a.call({op:'point',x:3,y:4}).geometry.point,[3,4]);
+    close(b.call(valid).geometry.point,[1,2]);
+  }
+  assert.equal(a.e.nui_geometry_prepare(2**21),0);
+  let ptr=a.e.nui_geometry_run();
+  assert.equal(JSON.parse(decoder.decode(new Uint8Array(a.e.memory.buffer,ptr,a.e.nui_geometry_result_len()))).ok,false);
+  a.e.nui_geometry_reset();
+  const large={op:'bezier',start:[0,0],startAngle:0,startLength:1,
+    intermediates:Array.from({length:1000},(_,i)=>({point:[i+1,0],angle:0,incoming:1,outgoing:1})),
+    end:[1001,0],endAngle:0,endLength:1};
+  // Force real memory growth after prepare and before writing to exercise
+  // view invalidation at the ABI, independently of allocator page reuse.
+  const bytes=encoder.encode(JSON.stringify({version:1,geometry:valid}));
+  const request=a.e.nui_geometry_prepare(bytes.length);
+  const oldView=a.e.memory.buffer;
+  a.e.memory.grow(1);
+  assert.notEqual(a.e.memory.buffer,oldView);
+  new Uint8Array(a.e.memory.buffer,request,bytes.length).set(bytes);
+  const grownReply=a.e.nui_geometry_run();
+  close(JSON.parse(decoder.decode(new Uint8Array(a.e.memory.buffer,grownReply,a.e.nui_geometry_result_len()))).geometry.point,[1,2]);
+  a.e.nui_geometry_reset();
+  const first=a.call(large);assert.equal(first.ok,true);
+  assert.equal(first.geometry.segments.length,1001);close(first.geometry.length,1001);
+  const high=a.e.memory.buffer.byteLength;
+  for (let i=0;i<12;i++){assert.deepEqual(a.call(large),first);close(a.call(valid).geometry.point,[1,2]);}
+  assert.equal(a.e.memory.buffer.byteLength,high,'allocation must be reused after reset');
+  assert.equal(a.e.nui_geometry_result_len(),0);
+  close(b.call(valid).geometry.point,[1,2]);
+});

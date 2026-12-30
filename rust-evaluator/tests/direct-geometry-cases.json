@@ -1,0 +1,265 @@
+{
+  "purpose": "Test data only. Point pairs use [x,y] in mm, Y up. Angles in degrees. Controls in traversal order. Adapt the test inputs, not the expected results, to the internal ABI.",
+  "cases": [
+    {
+      "op": "point",
+      "input": {
+        "x": -2,
+        "y": 3
+      },
+      "expect": {
+        "point": [
+          -2,
+          3
+        ]
+      }
+    },
+    {
+      "op": "offset",
+      "input": {
+        "from": [
+          -2,
+          3
+        ],
+        "dx": 5,
+        "dy": -4
+      },
+      "expect": {
+        "point": [
+          3,
+          -1
+        ]
+      }
+    },
+    {
+      "op": "polar",
+      "input": {
+        "from": [
+          2,
+          3
+        ],
+        "angle": 90,
+        "distance": 7
+      },
+      "expect": {
+        "point": [
+          2,
+          10
+        ]
+      }
+    },
+    {
+      "op": "segment",
+      "input": {
+        "start": [
+          0,
+          0
+        ],
+        "end": [
+          3,
+          4
+        ]
+      },
+      "expect": {
+        "length": 5,
+        "start": [
+          0,
+          0
+        ],
+        "end": [
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "op": "segment",
+      "input": {
+        "start": [
+          2,
+          3
+        ],
+        "end": [
+          2,
+          3
+        ]
+      },
+      "expect": {
+        "length": 0,
+        "directionAvailable": false
+      }
+    },
+    {
+      "op": "bezier",
+      "input": {
+        "start": [
+          0,
+          0
+        ],
+        "startAngle": 0,
+        "startLength": 3,
+        "intermediates": [],
+        "end": [
+          12,
+          0
+        ],
+        "endAngle": 0,
+        "endLength": 3
+      },
+      "expect": {
+        "controls": [
+          [
+            [
+              3,
+              0
+            ],
+            [
+              9,
+              0
+            ]
+          ]
+        ],
+        "length": 12
+      }
+    },
+    {
+      "op": "bezier",
+      "input": {
+        "start": [
+          10,
+          20
+        ],
+        "startAngle": 0,
+        "startLength": 20,
+        "intermediates": [
+          {
+            "point": [
+              40,
+              25
+            ],
+            "angle": 90,
+            "incoming": 10,
+            "outgoing": 15
+          }
+        ],
+        "end": [
+          40,
+          65
+        ],
+        "endAngle": 90,
+        "endLength": 20
+      },
+      "expect": {
+        "controls": [
+          [
+            [
+              30,
+              20
+            ],
+            [
+              40,
+              15
+            ]
+          ],
+          [
+            [
+              40,
+              40
+            ],
+            [
+              40,
+              45
+            ]
+          ]
+        ],
+        "anchors": [
+          [
+            10,
+            20
+          ],
+          [
+            40,
+            25
+          ],
+          [
+            40,
+            65
+          ]
+        ],
+        "length": 73.94165382538348,
+        "lengthBasis": "32 equal-parameter chords per cubic, evaluated independently with the Bernstein polynomial and decimal arithmetic. This value is the current estimator, not exact arc length."
+      }
+    },
+    {
+      "op": "bezier",
+      "input": {
+        "start": [
+          0,
+          0
+        ],
+        "startAngle": 0,
+        "startLength": -2,
+        "intermediates": [],
+        "end": [
+          10,
+          0
+        ],
+        "endAngle": 0,
+        "endLength": -3
+      },
+      "expect": {
+        "controls": [
+          [
+            [
+              -2,
+              0
+            ],
+            [
+              13,
+              0
+            ]
+          ]
+        ],
+        "signedHandlesAllowed": true
+      }
+    },
+    {
+      "op": "bezier",
+      "input": {
+        "start": [
+          0,
+          0
+        ],
+        "startAngle": 0,
+        "startLength": 0,
+        "intermediates": [],
+        "end": [
+          10,
+          0
+        ],
+        "endAngle": 0,
+        "endLength": 0
+      },
+      "expect": {
+        "controls": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              10,
+              0
+            ]
+          ]
+        ],
+        "length": 10
+      }
+    }
+  ],
+  "failureControls": [
+    "Missing required coordinate or malformed knot: reject as invalid input without returning earlier geometry.",
+    "Test a non-finite coordinate before serialization and after decoding at the relevant boundary. Do not silently coerce it to zero.",
+    "Use valid -> invalid -> valid sequences and independent instances. Verify result ownership, release and stale-buffer protection across repeated calls."
+  ]
+}
