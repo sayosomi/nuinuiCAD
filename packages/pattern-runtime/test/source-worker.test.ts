@@ -37,7 +37,9 @@ test('real Worker binds serialized selection to exact source site and actual par
     // identical geometry coordinates or source order. Loop and equal-valued
     // appearances are intentionally not part of the conservative reuse proof.
     const source:PatternSnapshot={projectId:'source-occurrences',revision:'source-occurrences',dependencies:[],files:[
-      {path:'entry.ts',text:String.raw`import {point,segment} from '@nuinuicad/sdk'
+      {path:'entry.ts',text:String.raw`#!/usr/bin/env node
+'use strict';
+import {point,segment} from '@nuinuicad/sdk'
 import {Piece} from './piece.ts'
 const __nuiTraceSource\u0043all=point(9,8)
 export function view({n}:{n:number}){
@@ -49,7 +51,7 @@ export function view({n}:{n:number}){
   let reads=0
   const visible={get item(){reads++;return shared}}
   return {pieces,markers,other,shared,visible,global:__nuiTraceSource\u0043all,nested:segment(point(0,0),point(1,0)),get reads(){return reads}}
-}`},
+} // End of the author module`},
       {path:'piece.ts',text:`import {definePart,offset,segment,type Point} from '@nuinuicad/sdk'
 export const Piece=definePart(({base}:{base:Point})=>{
   const end=offset(base,3,4)

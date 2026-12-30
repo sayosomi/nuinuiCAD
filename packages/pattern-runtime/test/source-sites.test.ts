@@ -192,3 +192,35 @@ export function view(){return {p:__nuiTraceSource\u0043all}}`
   assert.ok(prepared.sourceSites?.calls.length)
   assert.equal(prepared.sourceSites.helpers[0]?.name,'__nuiTraceSourceCall_')
 })
+
+test('source identity preserves valid leading hashbang and directive prologue', async()=>{
+  const {preparePattern}=await import('../src/compiler.ts')
+  const text="#!/usr/bin/env node\n'use strict';\nimport {point} from '@nuinuicad/sdk'\nexport function view(){return point(1,2)}"
+  const snapshot={projectId:'source-test',revision:'hashbang',files:[{path:'entry.ts',text}],dependencies:[]}
+  const entry={file:'entry.ts',exportName:'view'},authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  assert.ok((await preparePattern(snapshot,entry,authority,{forceFresh:true})).bundle)
+  const prepared=await preparePattern(snapshot,entry,authority,{sourceIdentity:true})
+  assert.equal(prepared.sourceSites?.calls.length,1)
+})
+
+test('unimported script globals and ambient-only declarations cannot authorize edits',async()=>{
+  const {preparePattern,planSourceEdit,inspectDraftArgument,planDraftEdit}=await import('../src/compiler.ts')
+  const entry={file:'entry.ts',exportName:'view'}
+  const text="import {point} from '@nuinuicad/sdk'; declare const ambient:number; export function view(){return point(1,2)}"
+  const snapshot={projectId:'source-test',revision:'globals',files:[{path:'entry.ts',text},{path:'unrelated.ts',text:'const unimported=7'}],dependencies:[]}
+  const authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  const prepared=await preparePattern(snapshot,entry,authority,{sourceIdentity:true})
+  const table=prepared.sourceSites!,site=table.calls[0]!.id
+  assert.equal(planSourceEdit(table,snapshot,entry,authority,site,'y','unimported'),undefined)
+  assert.equal(planSourceEdit(table,snapshot,entry,authority,site,'y','ambient'),undefined)
+  assert.equal(planSourceEdit(table,snapshot,entry,authority,site,'y','7')?.newText,'7')
+  const draftText=text.replace('point(1,2)','point(1, )')
+  const draft={...snapshot,files:[{path:'entry.ts',text:draftText},snapshot.files[1]!]}
+  const draftAuthority={...inspectPatternIdentity(draft,entry),trusted:true}
+  const cursor=draftText.lastIndexOf(')')
+  const gap=inspectDraftArgument(draft,entry,'entry.ts',cursor)!
+  assert.equal(gap.argument.role,'y')
+  assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'ambient'),undefined)
+  assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'unimported'),undefined)
+  assert.equal(planDraftEdit(gap.identity,draft,entry,draftAuthority,'entry.ts',cursor,'7')?.newText,'7')
+})

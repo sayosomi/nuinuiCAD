@@ -45,7 +45,7 @@ function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<st
   for (const [path, text] of sdk) files.set(SDK + path, text)
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, noEmit: true,
+    moduleResolution: ts.ModuleResolutionKind.Bundler, moduleDetection:ts.ModuleDetectionKind.Force, strict: true, noEmit: true,
     allowImportingTsExtensions: true, exactOptionalPropertyTypes: true,
     noUncheckedIndexedAccess: true, types: [], skipLibCheck: true,
   }
@@ -68,7 +68,10 @@ function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<st
     return { resolvedFileName: path, extension: path.endsWith('.mts') ? ts.Extension.Mts
       : path.endsWith('.js') ? ts.Extension.Js : ts.Extension.Ts }
   })
-  return ts.createProgram([...files.keys()], options, host)
+  // The sealed esbuild module graph never shares script globals across
+  // arbitrary project files. Mirror that ESM boundary in the checker and
+  // do not introduce unimported ambient declarations as extra roots.
+  return ts.createProgram([...files.keys()].filter(file=>!(/\.d\.[cm]?ts$/.test(file))), options, host)
 }
 
 function sdkOperation(declaration: ts.SignatureDeclaration | ts.JSDocSignature | undefined) {
@@ -107,6 +110,14 @@ function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation:
     && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
 }
 
+function runtimeDeclaration(declaration:ts.Declaration):boolean{
+  if(declaration.getSourceFile().isDeclarationFile||ts.isPropertySignature(declaration)||ts.isMethodSignature(declaration))return false
+  for(let node:ts.Node|undefined=declaration;node&&!ts.isSourceFile(node);node=node.parent){
+    if(ts.canHaveModifiers(node)&&ts.getModifiers(node)?.some(modifier=>modifier.kind===ts.SyntaxKind.DeclareKeyword))return false
+  }
+  return true
+}
+
 function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorthand?: ts.ShorthandPropertyAssignment): Definition | undefined {
   let symbol = shorthand ? checker.getShorthandAssignmentValueSymbol(shorthand)
     : checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
@@ -115,7 +126,7 @@ function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorth
   if(declarations?.length===1){
     const declaration=declarations[0]!
     const file=authorPath(declaration.getSourceFile().fileName)
-    if(file){
+    if(file&&runtimeDeclaration(declaration)){
       const named=declaration as ts.NamedDeclaration
       return {file,range:range(named.name??declaration)}
     }
@@ -403,7 +414,10 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   for(const edit of edits.sort((a,b)=>b.start-a.start||b.end-a.end)){
     transformed=transformed.slice(0,edit.start)+edit.text+transformed.slice(edit.end)
   }
-  return 'import {traceSourceCall as '+helper+'} from "nui:source-trace";\n'+transformed
+  // ESM imports are linked before module evaluation regardless of textual
+  // position. Append the trusted import on its own statement rather than
+  // moving a legal leading hashbang, directive prologue or BOM.
+  return transformed+'\n;import {traceSourceCall as '+helper+'} from "nui:source-trace";\n'
 }
 
 export function selectedArgument(table:SourceSites,current:ExecutionIdentity,file:string,selection:Span) {
@@ -432,6 +446,7 @@ export function planIncompleteEdit(prior:ExecutionIdentity,current:ExecutionIden
       const arg=node.arguments[draft.index],role=uniqueRole(viableSignatures(checker,node,draft.index))
       if(arg&&arg.getStart(file)===cursor&&arg.end===cursor+replacement.length&&role
         &&role.operation===draft.operation&&role.role===draft.argument.role&&role.type===draft.argument.type
+        &&(!reference(arg)||definitionOf(checker,arg)!==undefined)
         &&verifyDraftCompletion(patched,sdk,path,node,draft.index,role,program))verified=true
     }
     ts.forEachChild(node,visit)
