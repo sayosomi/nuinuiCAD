@@ -70,7 +70,7 @@ function collinear(a: Path, b: Path) {
 const partitionToleranceMm = 1e-8;
 export type InsertRoot = {
   path: Path;
-  host: Seam;
+  host: Seam | { dart: Assembly["darts"][number]; mouth: Path };
   range: XY;
   output: { reverse: boolean };
   explicit: boolean;
@@ -137,6 +137,9 @@ export function resolveInsertRoots(
   // support a root, even when its requested ends were close to other cuts.
   const hosts = new Map<Seam, { cuts: number[]; stations: Station[] }>();
   function anchors({ host, range: [lo, hi], location }: InsertRoot) {
+    // A dart attachment starts at the welded mouth and ends on its
+    // own leg. Only the mouth can be shared with a different dart.
+    if ("dart" in host) return [vertex(host.mouth), { distanceMm: hi }];
     let partition = hosts.get(host);
     if (!partition) {
       const seam = seams.get(host)!;
@@ -177,6 +180,11 @@ export function resolveInsertRoots(
     }
     if (ordered.length !== group.length)
       throw Error(group[0].location + " の根元は縫い合わせ後に一本の開いた線につなげてください。");
+    if (piece.pairedInsert && ordered.some(r => "dart" in r.host)) {
+      const [a, b] = ordered.map(r => r.host);
+      if (!("dart" in a && "dart" in b) || a.dart === b.dart)
+        throw Error(ordered[1].location + " の根元には別々の外周ダーツを2本指定してください。");
+    }
     if (piece.pairedInsert && ordered[0].host === ordered[1].host && collinear(ordered[0].path, ordered[1].path))
       throw Error(ordered[1].location + " 直線を分けた根元には別々の縫い目を指定してください。");
 

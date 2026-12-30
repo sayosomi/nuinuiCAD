@@ -333,6 +333,13 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         const root = target.startsWith("[") ? foldedRoot(row, target) :
           refersToPiece(row, target) ? section(row, "root") : seam(row, "root", target);
         if (root && into) {
+          const half = arg(row.source, "halfFold");
+          if (half && (half !== "@start" && half !== "@end" || !("a" in into) ||
+              !("a" in root) || !pairs.has(root.a[0]?.piece)))
+            error(row, "halfFold", "halfFold は unfilled を通常の縫い目に挟むときに @start または @end で指定してください。");
+          const start = arg(row.source, "slitStart");
+          if (start && (start !== "@boundary" || !("piece" in into)))
+            error(row, "slitStart", "slitStart は切り込みの口を外周に置くときに @boundary を指定してください。");
           if ("piece" in root) {
             const roots = flat.get(root.piece) ?? [];
             roots.push({ ...row, root });
@@ -432,6 +439,10 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
     const roots = plan.inserts.flatMap(({ root }) => "a" in root && pairs.get(root.a[0]?.piece) === pair ? [root] : []);
     if (!roots.length || roots.length > 2 || new Set(roots).size !== roots.length)
       error(pair, "parts", "unfilled の根元には異なる1本か2本の縫い目を指定してください。");
+    const half = plan.inserts.find(({ source, root }) =>
+      arg(source, "halfFold") && "a" in root && roots.includes(root));
+    if (half && (roots.length !== 1 || plan.tucks.some(t => t.edge.piece === pair.parts[0])))
+      error(half, "halfFold", "halfFold はタックのない根元1本だけに指定してください。");
     for (const t of plan.tucks) {
       if (t.edge.piece !== pair.parts[0]) continue;
       if (!roots.some(s => [...s.a, ...s.b].some(m => sectionKey(m) === sectionKey(t.edge))))

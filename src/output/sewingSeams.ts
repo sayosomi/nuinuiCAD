@@ -1,6 +1,6 @@
 import { eps, gap, insidePanel, insetRootLength, type Panel, type Path, type XY } from "./sewingOutline";
 import { resolveSeamPaths, seamGeometry, station, type Chain } from "./sewingMeasurements";
-import { contact, containsPoint, edges, lineEdge, type Edges } from "./sewingRingContact";
+import { boundarySlit, contact, containsPoint, edges, lineEdge, type Edges } from "./sewingRingContact";
 import { sewingDiamonds } from "./sewingDiamonds";
 import { resolveInsertRoots, ringSuccessors, validateFold, type InsertRoot } from "./sewingInsertRoots";
 import { attr, id, list, memberId, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
@@ -47,7 +47,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const legs = new Set<Path>();
   const { diamonds, excluded, crosses } = sewingDiamonds(plan, panels, v);
   const slits = new Map<Piece, Edges>();
-  function slitHost(m: Member, location: string) {
+  function slitHost(m: Member, location: string, boundary: boolean) {
     const { piece } = m;
     const shape = panel(piece);
     try {
@@ -55,7 +55,10 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       const { start, end } = line.parts[0];
       const segment = lineEdge(line.parts[0]);
       const rim = edges(shape.paths);
-      if (!insidePanel(shape, start) || !insidePanel(shape, end) || !containsPoint(rim, start) || contact(segment, rim))
+      if (boundary) {
+        if (!insidePanel(shape, end) || !boundarySlit(segment[0], rim))
+          throw Error("始点だけを外周上に置き、先端は布の内側に置いてください。");
+      } else if (!insidePanel(shape, start) || !insidePanel(shape, end) || !containsPoint(rim, start) || contact(segment, rim))
         throw Error("全長を外周に触れないよう布の内側に置いてください。");
       const previous = slits.get(piece) ?? [];
       if (excluded(piece, start) || crosses(piece, segment) || contact(segment, previous))
@@ -65,7 +68,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       return {
         a: { piece, paths: [line], reverse: false, length: line.section.lengthMm },
         matchMm: [],
-        slit: { piece: id(piece.name), slit: memberId(m), start, end }
+        slit: { piece: id(piece.name), slit: memberId(m), start, end, ...(boundary ? { boundaryStart: true } : {}) }
       };
     } catch (e) {
       throw Error(location + ` の切り込み「${piece.name}.${memberId(m)}」` + (e instanceof Error ? e.message : e), { cause: e });
@@ -202,7 +205,7 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
   const shapedRoots = new Map<Piece, InsertRoot[]>();
   const inserts = Object.fromEntries(
     plan.inserts.map(({ source, name, root, into, center, reverseRoot }) => {
-      const target = "piece" in into ? slitHost(into, where(source, "into")) :
+      const target = "piece" in into ? slitHost(into, where(source, "into"), !!attr(source, "slitStart")) :
         "left" in into ? dartHosts.get(into)! : resolved.get(into)!;
       const slit = "slit" in target ? target.slit : undefined;
       const { a: host, matchMm } = target;
@@ -229,7 +232,8 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
       }
       if (!pair && !("piece" in root) && !fold && !straight)
         throw invalid("根元には直線を1本指定してください。");
-      const rootLength = base.length + (fold ? resolved.get(fold[1])!.a.length : 0);
+      const halfFold = attr(source, "halfFold") ? { over: choice(source, "halfFold", ["start", "end"]) } : undefined;
+      const rootLength = halfFold ? base.length / 2 : base.length + (fold ? resolved.get(fold[1])!.a.length : 0);
       const widthMm =
         !attr(source, "width") || attr(source, "width") === "@rootLength" ? undefined : field(source, "width");
       let centerId: string | undefined;
@@ -268,11 +272,14 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         throw invalid("切り込みには直線の根元が1本の単布を insetMm 0 で指定してください。");
       if (splitBag && insetMm !== 0)
         throw invalid("二つの根元を持つ先詰め袋の insetMm は 0 にしてください。");
-      if (dart && (fold || chain || pair))
-        throw invalid("外周ダーツには直線の根元が1本の単布または同形の先詰め袋を指定してください。");
+      const splitDart = dart && base.piece.pairedInsert && straight;
+      if (dart && (fold || chain && !splitDart || pair))
+        throw invalid("外周ダーツには直線の根元を持つ単布または同形の先詰め袋を指定してください。");
       if ((fold || chain) && insetMm !== 0)
         throw invalid("単布の曲線・複合経路・複数の根元、ダーツ・縫い目のある単布と折った肩口の insetMm は 0 にしてください。");
       const ease = choice(source, "ease", ["none", "stretchShorter"], pair ? "none" : "stretchShorter");
+      if (splitDart && (lo !== 0 || ease !== "none"))
+        throw invalid("2本の外周ダーツにはそれぞれ口の 0 mm から ease: @none で取り付けてください。");
       if (pair && ease !== "none") throw invalid("unfilled の取付は @none にしてください。");
       const length = insetMm ? insetRootLength(panel(base.piece), base.paths[0], insetMm) : rootLength;
       if (length <= eps) throw invalid("根元が消えるか分割されます。insetMm と pitchMm を確認してください。");
@@ -296,9 +303,9 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
               section: memberId(root),
               reverse: slit || dart || root.reverse ? base.reverse : base.reverse !== dot < 0
             }
-          : { seam: id(root.name), reverse: !!reverseRoot || (!dart && dot < 0) };
+          : { seam: id(root.name), ...(halfFold ? { halfFold } : {}), reverse: !!reverseRoot || (!halfFold && !dart && dot < 0) };
       const layers = pair ?? splitBag;
-      if (layers && "a" in root && "a" in into) {
+      if (!halfFold && layers && "a" in root && "a" in into) {
         const { a, b } = resolved.get(root)!;
         const front = layers.parts[0];
         const side = a.piece === front ? a : b;
@@ -315,10 +322,19 @@ export function sewingSeams(plan: Assembly, panels: Map<Piece, Panel>, v: Values
         });
         shapedRoots.set(front, group);
       }
-      if (chain && "a" in into) {
+      if (chain && !("piece" in into)) {
+        let host: InsertRoot["host"];
+        if ("left" in into) {
+          // Walk past adjoining closed legs to the first surviving rim vertex.
+          const paths = panel(into.left.piece).paths;
+          let i = paths.indexOf(path(into.left));
+          if (!rings.get(into.left.piece)?.length) throw invalid("ダーツの口に外周の縫い目がありません。");
+          while (legs.has(paths[i])) i = (i + 1) % paths.length;
+          host = { dart: into, mouth: paths[i] };
+        } else host = into;
         const group = shapedRoots.get(base.piece) ?? [];
         group.push({
-          path: base.paths[0], host: into, range: rangeMm, output: rootRef,
+          path: base.paths[0], host, range: rangeMm, output: rootRef,
           explicit: !!reverseRoot, perpendicular, location: where(source, "root")
         });
         shapedRoots.set(base.piece, group);

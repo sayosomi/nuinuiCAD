@@ -1,0 +1,53 @@
+nui 1
+
+fabric Cloth(
+  weftDeg: 0, weftStiffness: 55, warpStiffness: 78, shearStiffness: 26,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.87,
+)
+
+fabric Face(
+  weftDeg: 15, weftStiffness: 55, warpStiffness: 78, shearStiffness: 26,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.87,
+)
+
+fabric Lining(
+  weftDeg: 70, weftStiffness: 55, warpStiffness: 78, shearStiffness: 26,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.87,
+)
+
+line Head0 = segment(start: (0, 0), end: (60, 0))
+line Head1 = segment(start: (60, 0), end: (60, 40))
+line Head2 = segment(start: (60, 40), end: (0, 40))
+line Head3 = segment(start: (0, 40), end: (0, 0))
+panel HeadCut(outline: [E0: Head0, E1: Head1, E2: Head2, E3: Head3])
+
+line Ear0 = segment(start: (0, 0), end: (48, 0))
+line Ear1 = segment(start: (48, 0), end: (48, 36))
+line Ear2 = segment(start: (48, 36), end: (40, 52))
+line Ear3 = segment(start: (40, 52), end: (24, 64))
+line Ear4 = segment(start: (24, 64), end: (8, 52))
+line Ear5 = segment(start: (8, 52), end: (0, 36))
+line Ear6 = segment(start: (0, 36), end: (0, 0))
+panel EarCut(outline: [E0: Ear0, E1: Ear1, E2: Ear2, E3: Ear3, E4: Ear4, E5: Ear5, E6: Ear6])
+
+assembly Box(fabric: Cloth, front: Front, pitchMm: 4) {
+  piece Front(panel: HeadCut)
+  piece Back(panel: HeadCut)
+  sew S0(a: [Front.E0], b: [Back.E0])
+  sew S1(a: [Front.E1], b: [Back.E1])
+  sew S2(a: [Front.E2], b: [Back.E2])
+  sew S3(a: [Front.E3], b: [Back.E3])
+  chamber Body(parts: [Front, Back], pressurePa: 130)
+
+  piece Outer(panel: EarCut, fabric: Face)
+  piece Inner(panel: EarCut, fabric: Lining)
+  unfilled Ear(parts: [Outer, Inner])
+  sew Rim0(a: [Outer.E0], b: [Inner.E0], bend: 0.00003)
+  sew Rim1(a: [Outer.E1], b: [Inner.E1], bend: 0.00003)
+  sew Rim2(a: [Outer.E2], b: [Inner.E2], bend: 0.00003)
+  sew Rim3(a: [Outer.E3], b: [Inner.E3], bend: 0.00003)
+  sew Rim4(a: [Outer.E4], b: [Inner.E4], bend: 0.00003)
+  sew Rim5(a: [Outer.E5], b: [Inner.E5], bend: 0.00003)
+  sew Rim6(a: [Outer.E6], b: [Inner.E6], bend: 0.00003)
+  insert Mount(root: Rim0, halfFold: @start, into: S0, rangeMm: [4, 28], ease: @none)
+}

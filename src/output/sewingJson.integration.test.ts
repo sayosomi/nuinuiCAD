@@ -277,6 +277,90 @@ it("closes darts before comparing accumulated lengths and only matches authored 
     .rejects.toThrow(/Top.*第2区間.*20\.0000 mm.*18\.0000 mm.*@bIntoA/);
 });
 
+const tail = readFileSync("examples/sewing-dart-tail.nui", "utf8");
+const halfFold = readFileSync("examples/sewing-half-fold.nui", "utf8");
+const boundarySlit = readFileSync("examples/sewing-boundary-slit.nui", "utf8");
+
+it("joins the two dart mouths in material order on one free-ended cut", async () => {
+  const data = await plan(tail, true);
+  expect(Object.keys(data.pieces)).toEqual(["Front", "Back", "Tail"]);
+  expect(Object.keys(data.seams)).toHaveLength(5);
+  expect(Object.keys(data.chambers)).toEqual(["Body"]);
+  expect(data.pieces.Tail.outline.map(p => p.lengthMm)).toEqual([10, 12, 30, 22, 30]);
+  expect(data.inserts).toEqual({
+    First: { root: { piece: "Tail", section: "E0", reverse: true }, into: { dart: "FoldFront" },
+      rangeMm: [0, 10], insetMm: 0, ease: "none" },
+    Second: { root: { piece: "Tail", section: "E1", reverse: false }, into: { dart: "FoldBack" },
+      rangeMm: [0, 12], insetMm: 0, ease: "none" }
+  });
+  const swapped = tail.replace(/(  insert First.*)\n(  insert Second.*)/, "$2\n$1");
+  expect((await plan(swapped.replace("reverse(Tail.E0)", "Tail.E0"))).inserts).toEqual(data.inserts);
+  const centered = await plan(tail.replace("rangeMm: [0, 10]", "center: Front.Center"));
+  expect(centered.inserts.First).toMatchObject({ center: "Center", root: { reverse: true } });
+  const [x, y] = centered.pieces.Front.marks!.Center;
+  expect(Math.hypot(x - 32, y - 37)).toBeCloseTo(25, 8);
+});
+
+it.each([
+  ["into: FoldBack", "into: Seam0", /別々の外周ダーツ/],
+  ["into: FoldBack", "into: FoldFront", /Second.*重なり/],
+  ["[0, 12]", "[1, 13]", /Second.*0 mm/],
+  ["[0, 12]", "[20, 32]", /Second.*範囲外/],
+  ["Tail.E1,", "reverse(Tail.E1),", /Second.*reverse/],
+  ["ease: @none", "ease: @stretchShorter", /First.*@none/],
+  ["into: FoldBack", "into: FoldBack, insetMm: 1", /Second.*insetMm/]
+] as const)("rejects invalid two-dart attachment %s → %s", async (from, to, reason) => {
+  await expect(plan(tail.replace(from, to))).rejects.toThrow(reason);
+});
+
+it("keeps both 48 mm grain-bearing cuts and folds only their shared root", async () => {
+  const data = await plan(halfFold, true);
+  expect(data.unfilled.Ear).toEqual({ pieces: ["Outer", "Inner"] });
+  expect(data.tucks).toEqual({});
+  expect(data.pieces.Outer.outline[0].lengthMm).toBe(48);
+  expect(data.pieces.Inner.outline).toEqual(data.pieces.Outer.outline);
+  expect([data.pieces.Outer.weftDeg, data.pieces.Inner.weftDeg]).toEqual([15, 70]);
+  expect(data.inserts).toEqual({
+    Mount: { root: { seam: "Rim0", halfFold: { over: "start" }, reverse: false },
+      into: "S0", rangeMm: [4, 28], insetMm: 0, ease: "none" }
+  });
+  const reversed = await plan(halfFold.replace("root: Rim0", "root: reverse(Rim0)").replace("@start", "@end"));
+  expect(reversed.inserts.Mount).toEqual({ ...data.inserts.Mount,
+    root: { seam: "Rim0", halfFold: { over: "end" }, reverse: true } });
+  await expect(plan(halfFold.replace("[4, 28]", "[4, 52]"))).rejects.toThrow(/Mount.*幅/);
+  await expect(plan(halfFold.replace("@start", "@both"))).rejects.toThrow(/halfFold/);
+  await expect(plan(halfFold.replace("  insert Mount", "  insert Extra(root: Rim1, into: S1, rangeMm: [0, 36])\n  insert Mount")))
+    .rejects.toThrow(/halfFold/);
+  await expect(plan(tail.replace("root: Tail.E1,", "root: Tail.E1, halfFold: @end,"))).rejects.toThrow(/halfFold/);
+});
+
+it("keeps the original rim for a selected open-ended slit", async () => {
+  const data = await plan(boundarySlit, true);
+  expect(data.pieces.Front.outline).toEqual(data.pieces.Back.outline);
+  expect(data.pieces.Front.outline.map(p => p.lengthMm)).toEqual([60, 40, 60, 40]);
+  expect(Object.keys(data.seams)).toHaveLength(4);
+  expect(data.inserts.Wing).toMatchObject({
+    into: { piece: "Front", slit: "Slot", boundaryStart: true, start: [0, 20], end: [24, 20] },
+    root: { piece: "Tail", section: "E0", reverse: false }, rangeMm: [3, 21]
+  });
+  const full = boundarySlit.replaceAll("(18,", "(24,").replace("[3, 21]", "[0, 24]").replace("root: Tail.E0", "root: reverse(Tail.E0)");
+  expect((await plan(full)).inserts.Wing).toMatchObject({ root: { reverse: true }, rangeMm: [0, 24] });
+  const oblique = boundarySlit.replaceAll("(0, 40)", "(0.2, 40)").replace("(0, 20)", "(0.1, 20)");
+  expect((await plan(oblique)).inserts.Wing.into).toMatchObject({ start: [0.1, 20] });
+});
+
+it.each([
+  ["slitStart: @boundary, ", "", /Wing.*外周/],
+  ["@boundary", "@end", /slitStart/],
+  ["(0, 20)", "(1, 20)", /Wing.*外周/],
+  ["(24, 20)", "(60, 20)", /Wing.*外周/],
+  ["(24, 20)", "(61, 20)", /Wing.*外周/],
+  ["(24, 20)", "(0, 35)", /Wing.*外周/],
+  ["(24, 20)", "(0, 20)", /長さ|同じ|一致/]
+] as const)("requires just the mouth on the boundary %s → %s", async (from, to, reason) => {
+  await expect(plan(boundarySlit.replace(from, to))).rejects.toThrow(reason);
+});
+
 const slit = readFileSync("examples/sewing-slit.nui", "utf8");
 const splitBag = readFileSync("examples/sewing-split-bag.nui", "utf8");
 
