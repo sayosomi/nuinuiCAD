@@ -3689,6 +3689,22 @@ A seam may have equal totals and still differ between marks. Differences
 remain visible even when easing permits them. A dash means the value
 could not be determined. The command leaves the source and files untouched.
 
+Try [the highlighted seam example](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-highlight.nui).
+Choose **Open Canvas** in the list if needed. Turn on **Highlight on Canvas**,
+then click a seam or use Up and Down to step through seams and inserts.
+On Side.L, match the circle at the start to the other circle. The squares
+mark the ends, arrows show travel and triangles mark explicit matches.
+Both banks measure 30 mm. The mark 8 mm from the start on Front meets
+the mark 22 mm along the original reversed edge on Back.
+
+On Top.L, choose Place.L to see the 12 mm root on the 5–17 mm range.
+The distances before and after it on bank a are 5 and 23 mm. These
+lengths can include other inserts. The root adds nothing to seam totals.
+Use the side selector to isolate a solid or dashed line on overlapping
+cuts. The L and R rows trace the same source half. Use **Zoom to target**
+to change the view explicitly. Turn off highlighting, press Escape in the
+list or close the list to clear the overlay. It also clears during updates.
+
 ### Exporting from VS Code
 
 Save the source and its dependencies. With the `.nui` file active in a
@@ -3895,6 +3911,46 @@ swap endpoints. A main-chamber dart can receive a plain flat piece
 with one straight root or the root seam of an identical two-layer
 prefilled bag. Leave the legs out of `sew`. Use Blender importer 0.8.0
 or later for these dart options.
+
+### One tail across two darts, a folded ear and a slit from the edge
+
+Use Blender importer 0.10.0 or later for these three forms. If an older
+importer rejects a file, update the importer and export the source again.
+
+The [tail](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-dart-tail.nui) is one flat cut drawn
+at its finished size. Divide the 22 mm edge at the notch 10 mm from the
+start. Each straight part starts its attachment at a different dart mouth.
+The mouths must meet after sewing. Use zero inset and equal lengths.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+insert First(root: reverse(Tail.E0), into: FoldFront, rangeMm: [0, 10], ease: @none)
+insert Second(root: Tail.E1, into: FoldBack, rangeMm: [0, 12], ease: @none)
+```
+
+The [folded ear](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-half-fold.nui) keeps both
+48 mm cuts of an `unfilled` pair. Give it one straight root without a
+tuck. Fold both layers together at 24 mm. The two ends meet at 4 mm
+on S0, the middle reaches 28 mm and the tip stays free.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+insert Mount(root: Rim0, halfFold: @start, into: S0, rangeMm: [4, 28], ease: @none)
+```
+
+Use `@start` to lay the first cut's drawn start on top or `@end` for its
+end. Use `reverse(Rim0)` to exchange the ends of the finished attachment.
+Neither reflection nor reversal changes which material end lies on top.
+
+In the [edge slit](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/examples/sewing-boundary-slit.nui), draw
+an `internal` line from the rim to a point strictly inside the cut.
+Keep the rest of the line clear of the outline. The whole 24 mm slit
+closes and its middle 18 mm hold the tab. The perimeter stays intact.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+insert Wing(root: Tail.E0, into: Front.Slot, slitStart: @boundary, rangeMm: [3, 21], ease: @none)
+```
 
 ### Interior slits and prefilled bags across two seams
 

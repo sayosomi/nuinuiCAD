@@ -2744,7 +2744,7 @@ independently of declaration order.
 - A plain single-layer cut with one straight root can also use
   `into: Face.Slot`, where `Slot` names an `internal` member of a main
   chamber piece. Only that explicit selection closes the full slit.
-  Require one nonzero straight line strictly inside the finished outline,
+  Require one nonzero straight line inside the finished outline,
   disjoint from other selected slits and diamond openings on this cut.
   Use each internal occurrence at most once. Require zero inset and an
   explicit increasing `rangeMm` within the line, measured from its
@@ -2753,6 +2753,13 @@ independently of declaration order.
   given interval. JSON 0.3 emits `into` as an object containing `piece`,
   `slit` (the side-qualified member ID), `start` and `end` (pattern
   coordinates in mm). The slit adds no piece or perimeter section.
+  By default both endpoints must be strictly interior. Only
+  `slitStart: @boundary` on this form of insert permits and requires
+  the authored start to lie on the exterior rim (within 1e-8 mm).
+  No other point may touch or cross the rim. Set `into.boundaryStart`
+  to true only for this case. The opening shares the seam vertex on
+  the adjacent cut. The line ends at its interior tip. An interval end
+  within 1e-8 mm of this tip counts as the full distance on this form.
 - A single-layer insert belongs to no chamber. Its `sew` pairs disjoint
   section lists on that same piece, traversing its outline in opposite
   directions. Such a seam cannot serve as an insert root or target or
@@ -2765,7 +2772,12 @@ independently of declaration order.
   and the `@none` comparison. Only a single straight line on a plain cut
   with one root can use a positive inset. Otherwise `insetMm` must be zero.
   A cut without darts or self-seams may have one root or two adjacent
-  roots. A straight edge split in two requires two distinct host seams.
+  roots. A straight edge split in two requires two distinct host seams
+  or two distinct exterior darts. For two darts both roots must be
+  single straight lines. Attach each with `@none` and zero inset from
+  station zero. The mouths must share one vertex after sewing. In
+  outline order the first root ends there and the second begins there.
+  Keep each original interval and its own dart reference.
   Each range must fit its own seam. No range extends to the next seam.
   A cut with darts or self-seams may have multiple roots.
   After closing darts and matching seam endpoints, the roots must form
@@ -2784,6 +2796,19 @@ independently of declaration order.
   distinct adjacent seams as a single open chain, each with one straight
   section per bank. The shared-station rule above applies. Inset is zero.
   Each insert uses `@none`, also its default for this pair.
+- An untucked pair with one root on one ordinary seam can fold both
+  layers together at the midpoint with `insert(..., halfFold: @start)`
+  or `@end`. This names the overlying end of the first cut in original
+  section order. The second cut follows the seam correspondence.
+  Preserve both full lengths L, grain angles and perimeter seams.
+  Only the mount uses width L/2. Station s maps to min(s, L − s)
+  from the start of the mount. Only an explicit `reverse` on the root
+  complements that distance within L/2. Reflection preserves the named
+  material end. JSON 0.3 adds `halfFold: {"over":"start"}` or
+  `{"over":"end"}` beside `seam` and `reverse` on the root.
+  Encode \`over\` in the first cut's exported outline order, exchanging
+  start and end when the drawn line is reversed to form the ring.
+  This adds no interior stitches.
 - An optional `tuck Name(edge: Front.ay, stack: [Front.p, Front.m, Front.q],
   tip: Front.t, layTo: Front.A, stayMm: 2)` references an inserted section
   of the first cut without consuming it. At most one tuck is allowed per

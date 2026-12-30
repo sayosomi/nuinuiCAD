@@ -13,6 +13,7 @@ import type { ReferencePickCandidatePreview } from "./referencePickCanvasSession
 import type { CanvasLayerDefinitionSelection, CanvasLayerRow, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
 import { projectMixedPolarDrag, sameMixedPolarDragConstraint, type MixedPolarDragConstraint } from "../model/mixedPolarDrag";
+import { SeamHighlightOverlay } from "./SeamHighlightOverlay";
 import { ImmutableGeometryRevealOverlay } from "./ImmutableGeometryRevealOverlay";
 import type { TemporaryRevealPresentation } from "./canvasTemporaryRevealGeometry";
 import { loadedImageAssetForSource } from "../components/imageAssetCache";
@@ -162,6 +163,7 @@ export type CanvasDragReleaseHostStatus = {
 };
 
 type VSCodeDrawingCanvasProps = {
+  seamHighlight?: import("./protocol").SewingHighlight | null;
   immutableGeometryReveal?: TemporaryRevealPresentation | LogicalContainerRevealPresentation | null;
   imageResources?: VscodeCanvasImageResources;
   evaluation: EvaluationResult;
@@ -297,7 +299,7 @@ export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
 export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeDrawingCanvasProps>(
   function VSCodeDrawingCanvas({
     imageResources = EMPTY_IMAGE_RESOURCES,
-    immutableGeometryReveal,
+    immutableGeometryReveal, seamHighlight,
     evaluation,
     evaluationState,
     onProductionDrawCompleted,
@@ -3277,6 +3279,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             <CanvasContainerFrame frame={{name:selectedRange.displayName,...containerScreenFrame(rangeBounds,viewportSize,canvasViewport)}}
               identity={{kind:"range",key:selectedRange.key,containerKind:selectedRange.declaration.kind}}/>
           </svg>:null}
+          {seamHighlight && hasCurrentCanvasLayerViewFrame(seamHighlight.frame) &&
+            <SeamHighlightOverlay traces={seamHighlight.traces} size={viewportSize} viewport={canvasViewport} />}
           {immutableGeometryReveal && (immutableGeometryReveal.kind!=="logical-container"||immutableGeometryReveal.shapes.length) ?
             <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal.kind==="logical-container"?{kind:"cohort",shapes:immutableGeometryReveal.shapes}:immutableGeometryReveal}
               size={viewportSize} viewport={canvasViewport} theme={canvasTheme} showPointNames={showCanvasPointNames}
@@ -3470,7 +3474,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasModalMode,
       commitGeometryCommand,
       compilerEditingBlocked,
-      canvasTheme, staleCopyStatus, immutableGeometryReveal,
+      canvasTheme, staleCopyStatus, immutableGeometryReveal, seamHighlight, hasCurrentCanvasLayerViewFrame,
       canvasGridSettings,
       dragPreviewScheduler,
       lockedBezierClient, lockedBezierFrame, dispatchLockedBezierStartLength, dispatchRelativePathStation, relativePathStationIds, runtimePresentation,

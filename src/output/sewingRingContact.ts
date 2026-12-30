@@ -299,6 +299,26 @@ export function containsPoint(boundary: Edges, point: XY) {
   return boundary.some(visit) || inside;
 }
 
+// The receiver splits the sampled rim within 1e-8 mm of a mouth.
+// Exempt only this endpoint from contact, including on an oblique edge
+// whose translated midpoint rounds to either side of the line.
+export function boundarySlit(line: Edge, rim: Edges) {
+  const { a, b } = line;
+  const tolerance = 1e-8;
+  const length = gap(a, b);
+  if (length <= tolerance || !containsPoint(rim, b)) return false;
+  function atMouth({ a: u, b: v }: Edge) {
+    const dx = v[0] - u[0], dy = v[1] - u[1];
+    const t = Math.min(1, Math.max(0, ((a[0] - u[0]) * dx + (a[1] - u[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(a[0] - u[0] - t * dx, a[1] - u[1] - t * dy) <= tolerance;
+  }
+  if (!rim.some(atMouth)) return false;
+  const t = tolerance / length;
+  const start: XY = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+  const interior = chord(start, b, 0, line.span, t, 1 - t);
+  return !rim.some(edge => meets(atMouth(edge) ? interior : line, edge));
+}
+
 // Only consecutive chords in a single ring may share a vertex. Adjacency
 // uses sample identity, so distinct positions with equal coordinates still
 // count as a contact.

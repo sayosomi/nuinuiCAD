@@ -1689,7 +1689,29 @@ export const activate = (
     graphHost: activeVscodeMultiDocumentHost,
     rust: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>
   };
-  context.subscriptions.push(registerSewingExport(sewingHost), registerSeamLengths(sewingHost));
+  let seamSequence = 0;
+  const seamLengths = registerSeamLengths(sewingHost, {
+    open: async document => Boolean(await createCanvasPanel(document, true)),
+    show(document, graph, traces, fit) {
+      const session = sessions.get(documentKey(document), "canvas");
+      if (!session || session.document !== document) return "closed";
+      const post = (display: import("../../src/vscode/protocol").SewingHighlight | null) =>
+        void session.panel.webview.postMessage({ type: "canvasSeamHighlight", sequence: ++seamSequence, display } satisfies ExtensionToVscodeMessage);
+      if (!traces) { post(null); return "off"; }
+      const proof = session.canvasLayerViewProof;
+      if (!session.panel.visible) return "closed";
+      if (!proof || !isOpenDocument(document) || proof.frame.documentVersion !== document.version ||
+          session.authoritativeDocumentVersion !== document.version || session.compilerFailureDocumentVersion === document.version ||
+          surfaceFeedbackDiagnostics.currentCanvasUpdate(session.surfaceFeedbackSession) ||
+          !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, proof.incarnationId) ||
+          !canvasLayerViewAuthorityIsCurrent(session, proof.frame) ||
+          graph && (proof.frame.graphIdentity?.graphRevision !== graph.graphRevision ||
+            proof.frame.graphIdentity.sourceRevision !== graph.graph.rootSource.sourceRevision)) return "pending";
+      post({ hostDocumentUri: session.hostDocumentUri, incarnationId: proof.incarnationId, frame: proof.frame, traces, fit: !!fit });
+      return "shown";
+    }
+  });
+  context.subscriptions.push(registerSewingExport(sewingHost), seamLengths);
 
   const outputPreviewFeature = registerOutputPreviewFeature({
     registry: {
@@ -3392,6 +3414,7 @@ export const activate = (
     session.canvasLayerViewOverrides = (session.canvasLayerViewOverrides ?? []).filter(row =>
       !defaults.has(row.rowId) || defaults.get(row.rowId) === row.sourceVisible);
     publishCanvasLayerView(session);
+    seamLengths.canvasChanged(session.document);
   };
 
   const graphHoverViewFor = (document: vscode.TextDocument, raw: string) =>
@@ -4638,6 +4661,7 @@ export const activate = (
     // Observation removal is URI-scoped; do not remove a newly registered
     // replacement if a synchronous teardown callback already opened one.
     if (!sessions.get(session.documentUri, "canvas")) observationFeature.removeCanvasSession(session.documentUri);
+    seamLengths.canvasChanged(session.document);
     handleExtractModuleCanvasSessionDispose(session.document, session.panel);
     session.referencePickGraphReuse?.invalidateDelivery();
     surfaceFeedbackDiagnostics.disposeSession(session.surfaceFeedbackSession);
@@ -4945,6 +4969,7 @@ export const activate = (
       }
       notifyOverlapFocusLost();
       syncCanvasVisibility(session);
+      seamLengths.canvasChanged(session.document);
       updateActiveCanvasTabContext();
       if (panel.active) {
         lastActiveCanvasSession = session;

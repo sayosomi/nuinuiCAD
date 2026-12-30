@@ -659,6 +659,14 @@ available. The export planner still requires a complete assembly.
 `src/output/sewingMeasurements.ts` owns direction, finished length, marks,
 tolerance and easing for both inspection and export. Inspection can retain
 known totals and per-row diagnostics without guessing invalid intervals.
+`sewingInserts.ts` resolves attachment ranges and root direction for
+both owners. `sewingTraces.ts` maps those results back to source sections
+through the panel's inverse reflections. Only the selected row travels
+to Canvas. The extension checks the live document and dependency snapshot
+against the acknowledged drawing frame. The webview gates the read-only
+SVG on that same frame and projects it through the current viewport.
+Selection and layer overrides remain independent. Only the list's explicit
+zoom action fits the viewport.
 `src/output/sewingJson.ts` joins results by declaration and instance
 identity, builds oriented outlines, resolves rim and internal darts, seams
 and chambers, checks directional ease between explicit matches and
