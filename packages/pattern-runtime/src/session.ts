@@ -1,4 +1,5 @@
 import { authorized } from './contracts.ts'
+import { validCanvasGeometry } from './canvas-geometry.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -78,7 +79,8 @@ export class PatternSession {
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
-    const reusable=pattern.reusable===true
+    const preview=pattern.canvasPreview===true
+    const reusable=pattern.reusable===true&&!preview
     const identity: ExecutionIdentity = Object.freeze({
       projectId: pattern.projectId, revision: pattern.revision, sourceFingerprint: pattern.sourceFingerprint,
       entry: Object.freeze({ ...pattern.entry }),
@@ -108,16 +110,20 @@ export class PatternSession {
       })
       const result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
+      if(result.status==='success'&&(preview?!validCanvasGeometry(result.value,result.canvasGeometry):result.canvasGeometry!==undefined)){
+        const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
+        this.latest={identity,result:failure};return failure
+      }
       if(result.status==='success'&&sites){
         if(!authorized({...identity,trusted:true},sites.identity)||!validOutputs(sites,result.value,result.sourceOutputs)){
           // The geometry result is still useful, but it carries no edit authority.
-          const ordinary={status:'success',value:result.value} as const
+          const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
           this.latest={identity,result:ordinary}
           return ordinary
         }
         this.latest={identity,result,sourceSites:sites}
       }else if(result.status==='success'&&result.sourceOutputs!==undefined){
-        const ordinary={status:'success',value:result.value} as const
+        const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
         this.latest={identity,result:ordinary}
         return ordinary
       }else this.latest = { identity, result }

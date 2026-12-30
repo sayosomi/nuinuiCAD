@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
-import { analyzeSourceSites, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit } from './source-sites.ts'
 import type { SourceSites } from './source-sites.ts'
 import { proveReusableParts } from './reuse-proof.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
@@ -19,11 +19,13 @@ export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
 export type PatternSnapshot = Readonly<{ projectId: string; revision: string; files: readonly SourceFile[]; dependencies: readonly DependencySnapshot[] }>
 
 const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts']
-const readSdk=()=>new Map(SDK_FILES.map(file => [file, readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
+declare const __NUI_PACKAGED_SDK__: Readonly<Record<string,string>> | undefined
+const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK__!=='undefined'
+  ? __NUI_PACKAGED_SDK__![file]! : readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -32,6 +34,7 @@ self.addEventListener('message', async (event) => {
   const stringify = JSON.stringify.bind(JSON);
   const persistent = __NUI_REUSABLE__;
   const recording = __NUI_SOURCE_RECORDING__;
+  const canvasPreview = __NUI_CANVAS_PREVIEW__;
   const { wasm, exportName } = event.data;
   let entry;
   let running = false;
@@ -40,31 +43,40 @@ self.addEventListener('message', async (event) => {
     running = true;
     try {
       const evaluation = persistent ? runReusableEvaluation(() => entry(input))
-        : {value:recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
+        : {value:canvasPreview ? runCanvas(entry) : recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
       // promise/thenable assimilation after non-data proof fallback.
       const value = await evaluation.value;
-      const serialized = recording ? serializeSourceResult(value,stringify) : {json:stringify(value)};
+      const geometry = [];
+      let geometryChars = 0;
+      const collect = canvasPreview ? (object,path) => {
+        const item = canvasGeometry(object,path);
+        if(!item)return;
+        geometryChars += stringify(item).length;
+        if(geometry.length>=10000||geometryChars>maxResultChars)throw new Error('Canvas geometry exceeds result limit');
+        geometry.push(item);
+      } : undefined;
+      const serialized = recording || canvasPreview ? serializeSourceResult(value,stringify,collect) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:serialized.outputs});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,canvasGeometry:canvasPreview?geometry:undefined});
       if (!persistent) close();
     } catch(error) {
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
       close();
-    } finally { if(recording)endSourceEvaluation(); running=false; }
+    } finally { if(recording||canvasPreview)endSourceEvaluation(); running=false; }
   };
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
-    if(recording)beginSourceEvaluation();
+    if(recording||canvasPreview)beginSourceEvaluation();
     const author = await import('nui:entry');
     entry = author[exportName];
-    if (typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
+    if (!canvasPreview && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
     if (persistent) port.onmessage = message => evaluate(message.data);
     await evaluate(event.data);
   } catch(error) {
-    if(recording)endSourceEvaluation();
+    if(recording||canvasPreview)endSourceEvaluation();
     post({status:'error',requestId:event.data.requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
     close();
   }
@@ -134,8 +146,45 @@ export function inspectPatternIdentity(snapshot: PatternSnapshot, entry: Entry):
   return identityFor(snapshot, entry, fileMap(snapshot.files))
 }
 
+// Collect only the selected module and its literal local dependency graph.
+// The host supplies the confined reader (including current editor buffers).
+// Unknown package names are not installation or execution requests.
+export function collectCanvasSources(entry:string,read:(file:string)=>string):readonly SourceFile[] {
+  const seen=new Map<string,string>()
+  let bytes=0
+  function visit(path:string){
+    sourcePath(path)
+    if(seen.has(path))return
+    if(seen.size>=512)throw new Error('Canvas source graph exceeds module limit')
+    const text=read(path)
+    bytes+=Buffer.byteLength(text)
+    if(bytes>MAX_INPUT)throw new Error('Canvas source graph exceeds size limit')
+    seen.set(path,text)
+    checkSource(path,text)
+    const source=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,loader(path)==='ts'?ts.ScriptKind.TS:ts.ScriptKind.JS)
+    function include(specifier:string){
+      if(specifier==='@nuinuicad/sdk')return
+      if(!specifier.startsWith('./')&&!specifier.startsWith('../'))throw new Error('Unapproved Canvas dependency: '+specifier)
+      visit(resolveRelative(path,specifier))
+    }
+    const walk=(node:ts.Node)=>{
+      if((ts.isImportDeclaration(node)||ts.isExportDeclaration(node))&&node.moduleSpecifier&&ts.isStringLiteralLike(node.moduleSpecifier))include(node.moduleSpecifier.text)
+      if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword&&ts.isStringLiteral(node.arguments[0]!))include(node.arguments[0]!.text)
+      if(ts.isImportTypeNode(node)&&ts.isLiteralTypeNode(node.argument)&&ts.isStringLiteralLike(node.argument.literal))include(node.argument.literal.text)
+      ts.forEachChild(node,walk)
+    }
+    walk(source)
+  }
+  visit(entry)
+  return [...seen].map(([path,text])=>({path,text}))
+}
+
+export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):readonly string[] {
+  return discoverCanvasEntries(fileMap(snapshot.files),readSdk(),file)
+}
+
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -153,11 +202,12 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     deps.set(dep.name, { entry: dep.entry, files })
   }
   if (inputBytes > MAX_INPUT) throw new Error('Pattern or dependency snapshot exceeds development limit')
-  const certified = !options.forceFresh && !options.sourceIdentity && deps.size===0 ? proveReusableParts(sources,entry) : undefined
+  const certified = !options.forceFresh && !options.sourceIdentity && !options.canvasPreview && deps.size===0 ? proveReusableParts(sources,entry) : undefined
   const sdk = readSdk()
+  if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
   // Source identity initially uses the actual local sealed project and SDK;
   // unmodeled third-party type graphs fall back to ordinary fresh execution.
-  const sites = options.sourceIdentity && deps.size===0 ? analyzeSourceSites(identity,sources,sdk) : undefined
+  const sites = deps.size!==0?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',
     setup(b) {
@@ -192,7 +242,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
         }
       })
       b.onLoad({filter: /.*/}, args => {
-        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)).replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined)), loader: 'js' }
+        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)).replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined)).replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true)), loader: 'js' }
         const files = args.namespace === 'pattern' ? sources : args.namespace === 'sdk' ? sdk : deps.get(args.namespace.slice(4))?.files
         const text = files?.get(args.path)
         if (text === undefined) return { errors: [{ text: 'Missing sealed module' }] }
@@ -222,7 +272,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}) })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot

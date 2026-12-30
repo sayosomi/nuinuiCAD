@@ -3,6 +3,7 @@ import { allocatePartDefinition, evaluateReusablePart, markPartValue, recordSour
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
+const canvasKind: unique symbol = Symbol('canvas')
 export type Point = Readonly<{ x: number; y: number; [pointKind]: true }>
 export type Path = Readonly<{
   start: Point
@@ -84,6 +85,7 @@ type CheckedBezierOptions<O extends BezierOptions> = O & NoInfer<BezierOptions &
 export type Part<O extends object> = Readonly<O> & Readonly<{ [partKind]: true }>
 
 const points = new WeakSet<object>()
+const paths = new WeakSet<object>()
 function makePoint(x: unknown, y: unknown): Point {
   const p = Object.freeze({ x: finite(x, 'x'), y: finite(y, 'y'), [pointKind]: true as const })
   points.add(p)
@@ -107,14 +109,16 @@ function direction(value: unknown): number | undefined {
   return value === null ? undefined : finite(value, 'tangent direction')
 }
 function pathResult<K extends Path['kind']>(kind: K, value: Record<string, unknown>) {
-  return markPartValue(Object.freeze({
+  const path = Object.freeze({
     kind,
     start: pointFromPair(value.start),
     end: pointFromPair(value.end),
     length: finite(value.length, 'length'),
     startAngleDeg: direction(value.startTangentAngle),
     endAngleDeg: direction(value.endTangentAngle),
-  }))
+  })
+  paths.add(path)
+  return markPartValue(path)
 }
 
 // Named and positional calls have one canonical SDK input per construction.
@@ -241,7 +245,28 @@ export function inspectBezierEvidence(curve: Bezier): BezierEvidence {
   return evidence
 }
 
+export type CanvasPosition = Readonly<{ x:number; y:number }>
+export type CanvasCubic = Readonly<{start:CanvasPosition;control1:CanvasPosition;control2:CanvasPosition;end:CanvasPosition}>
+export type CanvasGeometry = Readonly<{path:readonly string[]} & (
+  {kind:'point';point:CanvasPosition} |
+  {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
+  {kind:'bezier';segments:readonly CanvasCubic[]}
+)>
+const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
+// Exact geometry from genuine SDK identities, not shape matching or a second
+// evaluation. Paths are from the serialization that the Worker actually emits.
+export function canvasGeometry(value:object,path:readonly string[]):CanvasGeometry|undefined {
+  if(points.has(value))return {kind:'point',path,point:position(value as Point)}
+  if(!paths.has(value))return undefined
+  const item=value as Path
+  if(item.kind==='segment')return {kind:'segment',path,start:position(item.start),end:position(item.end)}
+  return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
+    start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)
+  }))}
+}
+
 const partFunctions = new WeakSet<object>()
+const partResults = new WeakSet<object>()
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
@@ -252,11 +277,33 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
     return evaluateReusablePart(definition, site, input, () => {
       const result = draw(input)
       if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
-      return Object.freeze({ ...result, [partKind]: true as const })
+      const value = Object.freeze({ ...result, [partKind]: true as const })
+      partResults.add(value)
+      return value
     })
   }
   partFunctions.add(part)
   return part
+}
+
+// Canvas declarations are lazy, opaque SDK identities. Reading or importing
+// one does not execute its draw callback. Only the trusted selected Worker
+// entry invokes it; author code cannot obtain an execution capability from it.
+export type CanvasView = Readonly<{ [canvasKind]: true }>
+const canvasDraws = new WeakMap<object, () => Part<object>>()
+export function canvas(input: Readonly<{ draw: () => Part<object> }>): CanvasView {
+  const { draw } = objectRecord(input, ['draw'])
+  if (typeof draw !== 'function') throw new TypeError('Expected a Canvas draw callback')
+  const view = Object.freeze({ [canvasKind]: true as const })
+  canvasDraws.set(view, draw as () => Part<object>)
+  return view
+}
+export function runCanvas(view: unknown): Part<object> {
+  const draw = view && typeof view === 'object' ? canvasDraws.get(view) : undefined
+  if (!draw) throw new TypeError('Expected an explicitly declared Canvas preview')
+  const result = draw()
+  if (!result || typeof result !== 'object' || !partResults.has(result)) throw new TypeError('Canvas draw must return a constructed Part')
+  return result
 }
 
 // Only the compiler-injected development entry can call this wrapper. Both

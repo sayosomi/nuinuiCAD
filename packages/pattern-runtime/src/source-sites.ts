@@ -110,6 +110,31 @@ function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation:
     && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
 }
 
+// Only an actual SDK canvas() construction in a const declaration belonging
+// to the selected module is an eligible named preview. This is compiler-only
+// discovery; neither author imports nor callbacks execute here.
+export function discoverCanvasEntries(sources:ReadonlyMap<string,string>, sdk:ReadonlyMap<string,string>, file:string):readonly string[] {
+  if(!sources.has(file))return []
+  return canvasEntriesFromProgram(createProgram(sources,sdk,file),file)
+}
+function canvasEntriesFromProgram(program:ts.Program,file:string):readonly string[] {
+  const checker=program.getTypeChecker()
+  const source=program.getSourceFile(AUTHOR+file)
+  const module=source&&checker.getSymbolAtLocation(source)
+  if(!source||!module)return []
+  return checker.getExportsOfModule(module).flatMap(symbol=>{
+    if(symbol.name==='default' || symbol.name.length>1024)return []
+    if(symbol.declarations?.some(d=>ts.isExportSpecifier(d)&&(d.isTypeOnly||d.parent.parent.isTypeOnly)))return []
+    const local=symbol.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(symbol):symbol
+    const declaration=local.valueDeclaration
+    if(!declaration||!ts.isVariableDeclaration(declaration)||declaration.getSourceFile()!==source
+      ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)
+      ||!declaration.initializer||!ts.isCallExpression(declaration.initializer)||declaration.initializer.questionDotToken
+      ||!sdkValue(checker,declaration.initializer.expression,'canvas'))return []
+    return [symbol.name]
+  }).sort()
+}
+
 function ambientDeclaration(declaration:ts.Declaration):boolean{
   if(declaration.getSourceFile().isDeclarationFile)return true
   for(let node:ts.Node|undefined=declaration;node&&!ts.isSourceFile(node);node=node.parent){
@@ -224,7 +249,16 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
 export function analyzeSourceSites(identity: ExecutionIdentity, sources: ReadonlyMap<string, string>,
   sdk: ReadonlyMap<string, string>): SourceSites {
   if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
-  const program = createProgram(sources, sdk,identity.entry.file)
+  return analyzeProgramSites(identity,createProgram(sources,sdk,identity.entry.file))
+}
+// Share the same actual TypeScript Program for eligibility and provenance.
+export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>):SourceSites {
+  if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
+  const program=createProgram(sources,sdk,identity.entry.file)
+  if(!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
+  return analyzeProgramSites(identity,program)
+}
+function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program):SourceSites {
   const checker = program.getTypeChecker()
   const calls: CallSite[] = []
   const helpers:{file:string;name:string}[]=[]

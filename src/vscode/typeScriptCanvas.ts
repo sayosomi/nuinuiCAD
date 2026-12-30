@@ -1,0 +1,135 @@
+import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/browser'
+import { PatternSession } from '../../packages/pattern-runtime/src/session'
+import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
+import type { CanvasGeometry, CanvasPosition, CanvasCubic } from '@nuinuicad/sdk/development'
+import { renderCanvasGeometry } from '../components/canvasRenderer'
+import { hitTestCanvasGeometry, sampleBezierCurveScreenPoints } from '../components/DrawingCanvasHitTest'
+import { worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport } from '../geometry/viewport'
+import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
+import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
+import type { ComputedPoint } from '../types/geometry'
+import type { CanvasGridSettings } from '../components/canvasGrid'
+import './typeScriptCanvas.css'
+
+export type PreviewTestInput = {action:'click'|'pan'|'zoom';x:number;y:number}
+export type PreviewHostMessage = {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string} | {type:'accept';generation:number} |
+  {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+export type PreviewViewMessage = {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string} |
+  {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport}
+
+const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage):void}}).acquireVsCodeApi?.()
+if(!api)throw Error('VS Code Webview API required')
+const nonce=document.documentElement.dataset.previewNonce
+if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
+const observe=document.documentElement.dataset.previewObservation==='true'
+const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='candidate'||observe)api.postMessage(m)}
+const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
+const status=document.querySelector<HTMLElement>('[role=status]')!
+const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
+const fit=document.querySelector<HTMLButtonElement>('[data-fit]')!
+const context=canvas.getContext('2d')
+if(!context)throw Error('Canvas context unavailable')
+let authority:ExecutionAuthority|undefined
+const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>new BrowserWorkerTransport(document,nonce),5000)
+let generation=0,selected:string|null=null,geometry:readonly CanvasGeometry[]=[],viewport:Viewport={panX:0,panY:0,zoom:1},fitPending=false
+let initialEntry:string|undefined
+let pending:{result:ExecutionResult;entry:string;name:string}|undefined
+let startedGeneration:number|undefined
+const data=()=>{
+  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[]
+  const ids:string[]=[],paths=new Map<string,readonly string[]>()
+  for(const item of geometry){
+    const elementId=JSON.stringify(item.path),name=item.path.join('.')
+    ids.push(elementId);paths.set(elementId,item.path)
+    if(item.kind==='point')points.push({kind:'point',elementId,name,...item.point})
+    else if(item.kind==='segment')lines.push({elementId,name,start:item.start,end:item.end})
+    else curves.push({elementId,name,segments:item.segments})
+  }
+  return {points,lines,curves,ids,paths}
+}
+const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
+const fitDrawing=()=>{
+  const positions=geometry.flatMap(item=>item.kind==='point'?[item.point]:item.kind==='segment'?[item.start,item.end]:item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end]))
+  if(!positions.length)return
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity
+  for(const p of positions){minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y)}
+  const next=fitCanvasViewportToBounds({bounds:{minX,minY,maxX,maxY},size:size(),currentZoom:viewport.zoom,maxZoom:100})
+  if(next)viewport=next
+}
+function paint(){
+  const d=data(),s=size(),dpr=window.devicePixelRatio||1
+  if(s.width<=0||s.height<=0)return
+  if(fitPending){fitPending=false;fitDrawing()}
+  const width=Math.ceil(s.width*dpr),height=Math.ceil(s.height*dpr)
+  if(canvas.width!==width)canvas.width=width
+  if(canvas.height!==height)canvas.height=height
+  context!.setTransform(dpr,0,0,dpr,0,0)
+  // A preview is an evaluated geometry presentation, not a synthetic legacy
+  // document. Use exactly the existing Canvas painter and viewport mapping.
+  const rankById=new Map(d.ids.map((id,index)=>[id,index]))
+  const grid:CanvasGridSettings={enabled:false,snapEnabled:false,spacingMm:10,majorEvery:5}
+  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:[],offsetLines:[],drawingOrder:{ids:d.ids,rankById},
+    visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selected?[selected]:[]),selectedElementId:selected,
+    canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),canvasGridSettings:grid,showCanvasPoints:true,isPointPickActive:false,isNumericReferencePickActive:false,isLinePickActive:false})
+}
+const observer=new ResizeObserver(paint);observer.observe(canvas)
+const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
+function clear(message='Updating Canvas…'){session.stop();authority=undefined;pending=undefined;geometry=[];selected=null;diagnostic.textContent='';status.textContent=message;paint()}
+function report(error:string){diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
+window.addEventListener('message',async event=>{
+  const message=event.data as Partial<PreviewHostMessage>
+  if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
+  if(message.type==='testInput'){
+    if(!observe||message.generation!==generation||!message.input)return
+    const {x,y,action}=message.input
+    if(!Number.isFinite(x)||!Number.isFinite(y))return
+    const r=canvas.getBoundingClientRect(),cx=r.left+x,cy=r.top+y
+    if(action==='zoom')canvas.dispatchEvent(new WheelEvent('wheel',{clientX:cx,clientY:cy,deltaY:-100,cancelable:true}))
+    else if(action==='click'||action==='pan'){
+      canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:1,button:0,clientX:cx,clientY:cy}))
+      if(action==='pan')canvas.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,clientX:cx+20,clientY:cy+10}))
+      canvas.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,button:0,clientX:cx+(action==='pan'?20:0),clientY:cy+(action==='pan'?10:0)}))
+    }
+    if(action!=='click')send({type:'interaction',generation,viewport});return
+  }
+  if(message.type==='invalidate'){
+    generation=message.generation!;startedGeneration=undefined;clear();if(message.diagnostic)report(message.diagnostic);return
+  }
+  if(message.type==='accept'){
+    if(message.generation!==generation||!pending)return
+    const current=pending;pending=undefined
+    if(current.result.status==='cancelled')return
+    if(current.result.status==='error'){report(current.result.diagnostic);return}
+    geometry=current.result.canvasGeometry??[];fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    status.textContent=current.name;diagnostic.textContent='';paint()
+    send({type:'rendered',generation,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size()})
+    return
+  }
+  if(message.type!=='preview'||!message.pattern||!message.authority||!Array.isArray(message.wasm)||message.generation!==generation||startedGeneration===generation)return
+  startedGeneration=generation
+  clear();authority=message.authority
+  const current=generation,entry=message.pattern.entry.file+':'+message.pattern.entry.exportName
+  const result=await session.run(message.pattern,Uint8Array.from(message.wasm),{})
+  if(current!==generation||result.status==='cancelled')return
+  pending={result,entry,name:message.pattern.entry.exportName}
+  send({type:'candidate',generation,sourceFingerprint:message.pattern.sourceFingerprint})
+})
+const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
+fit.addEventListener('click',()=>{fitDrawing();paint()})
+canvas.addEventListener('wheel',event=>{event.preventDefault();viewport=zoomViewportAt(viewport,event.deltaY<0?1.1:1/1.1,{...screen(event),...size()},zoom=>Number.isFinite(zoom)&&zoom>0?zoom:null);paint()},{passive:false})
+let drag:{id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean}|undefined
+canvas.addEventListener('pointerdown',event=>{if(event.button!==0&&event.button!==1)return;const p=screen(event);drag={id:event.pointerId,start:p,last:p,moved:false};if(event.isTrusted)canvas.setPointerCapture(event.pointerId)})
+canvas.addEventListener('pointermove',event=>{if(drag?.id!==event.pointerId)return;const p=screen(event);if(Math.hypot(p.x-drag.start.x,p.y-drag.start.y)>3)drag.moved=true;if(drag.moved){viewport=panViewportByScreenDelta(viewport,p.x-drag.last.x,p.y-drag.last.y);paint()}drag.last=p})
+canvas.addEventListener('pointercancel',()=>{drag=undefined})
+canvas.addEventListener('lostpointercapture',()=>{drag=undefined})
+canvas.addEventListener('pointerup',event=>{
+  if(drag?.id!==event.pointerId)return
+  const moved=drag.moved;drag=undefined
+  if(moved||event.button!==0)return
+  const d=data(),toScreen=(p:CanvasPosition)=>worldToScreen(p,size(),viewport)
+  selected=hitTestCanvasGeometry({screen:screen(event),lines:d.lines.map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)})),curves:d.curves.map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)})),points:d.points.map(point=>({point,screen:toScreen(point)})),paintRank:new Map(d.ids.map((id,index)=>[id,index]))})
+  const path=selected?d.paths.get(selected)??null:null
+  status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??'';paint();send({type:'selection',generation,path,viewport})
+})
+window.addEventListener('pagehide',()=>{session.stop();observer.disconnect();themeObserver.disconnect()})
+paint();send({type:'ready'})
