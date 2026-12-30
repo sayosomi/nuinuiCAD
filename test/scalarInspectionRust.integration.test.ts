@@ -12386,7 +12386,7 @@ it.each([[false,false],[true,false],[false,true],[true,true]] as const)("#2214 S
   expect(query()).toEqual(selected);
 });
 
-it("#2214 S1/S2/S3/S4/S5 admits only proven ordinary graph segment point references",async()=>{
+it("#2214 S1/S2/S3/S4/S5/S9 admits only proven ordinary graph point references",async()=>{
   const lines=["nui 1",'import "./parts.nui" as lib',"point P=coordinate(x:4,y:6)",
     "line RootRead=segment(start:P,end:(0,0))",
     "const A:point=coordinate(x:4,y:6)","line ConstRead=segment(start:A,end:(0,0))",
@@ -12396,7 +12396,7 @@ it("#2214 S1/S2/S3/S4/S5 admits only proven ordinary graph segment point referen
     "const Width:number=4","const Dynamic:point=coordinate(x:Width,y:6)","line DynamicRead=segment(start:Dynamic,end:(0,0))",
     "point Mat=from(source:P)","line MaterializedRead=segment(start:Mat,end:(0,0))",
     "line Base=segment(start:(0,0),end:(20,0))","line DerivedRead=segment(start:Base#start,end:(0,0))",
-    "point OffsetRead=offset(from:P,dx:1,dy:2)",
+    "point OffsetRead=offset(from:P,dx:1,dy:2)","point OffsetFromMaterialized=offset(from:Mat,dx:1,dy:2)",
     "namespace Details {","  point P=coordinate(x:7,y:8)","  const C:point=coordinate(x:7,y:8)","}",
     "line QualifiedConst=segment(start:Details::C,end:(0,0))",
     "line QualifiedRead=segment(start:Details::P,end:(0,0))","line AbsoluteRead=segment(start: ::Details::P,end:(0,0))",
@@ -12416,8 +12416,9 @@ it("#2214 S1/S2/S3/S4/S5 admits only proven ordinary graph segment point referen
   expect(select("line DerivedRead","Base#start")).toBeTruthy();
   expect(select("line ConstRead","A")).toBeTruthy();
   expect(select("line AliasRead","Alias")).toBeTruthy();
+  expect(select("point OffsetRead","P")).toMatchObject({consumerForm:"offset-point",endpoint:"from",pointId:doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name==="P"))});
   for(const [prefix,token] of [
-    ["line DeepAliasRead","DeepAlias"],["line DrawableAliasRead","DrawableAlias"],["line DynamicRead","Dynamic"],["line QualifiedConst","Details::C"],["line MaterializedRead","Mat"],["point OffsetRead","P"],
+    ["line DeepAliasRead","DeepAlias"],["line DrawableAliasRead","DrawableAlias"],["line DynamicRead","Dynamic"],["line QualifiedConst","Details::C"],["line MaterializedRead","Mat"],["point OffsetFromMaterialized","Mat"],
     ["line AbsoluteRead","::Details::P"],["line ExampleRead","EP"],["line GeneratedRead","GP"],["line ConditionalRead","CP"],["line DefinitionRead","MP"],["line ExportRead","I.MP"]
   ])expect(select(prefix!,token!),prefix).toBeNull();
   const local=fixtureFromSource("nui 1\npoint P=coordinate(x:4,y:6)\nline L=segment(start:P,end:(0,0))",true).compiled!.doc;
