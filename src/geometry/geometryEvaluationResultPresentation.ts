@@ -426,18 +426,21 @@ export const immutableLinearEvaluationResultRows = (evaluation:EvaluationResult,
   const value=currentOrdinaryGeometryValue(evaluation,target.occurrence);
   if(!value||value.kind!==target.publicationKind||!Number.isFinite(value.length)||value.length<=0)return null;
   if(target.publicationKind==="polyline"){
-    if(value.kind!=="polyline"||value.closed!==false||!Array.isArray(value.segments)||
-        !Number.isSafeInteger(target.segmentCount)||target.segmentCount<1||target.segmentCount>maximumSegments||
+    const closed=target.closed===true;
+    if((target.closed!==undefined&&!closed)||value.kind!=="polyline"||value.closed!==closed||!Array.isArray(value.segments)||
+        !Number.isSafeInteger(target.segmentCount)||target.segmentCount<(closed?3:1)||target.segmentCount>maximumSegments||
         value.segments.length!==target.segmentCount)return null;
     let prior=value.start;
     for(const segment of value.segments){
       if(!segment||!Number.isFinite(segment.length)||segment.length<=0||
           !Number.isFinite(segment.start?.x)||!Number.isFinite(segment.start?.y)||
           !Number.isFinite(segment.end?.x)||!Number.isFinite(segment.end?.y)||
-          !prior||segment.start.x!==prior.x||segment.start.y!==prior.y)return null;
+          !prior||segment.start.x!==prior.x||segment.start.y!==prior.y||
+          (closed&&segment.start.x===segment.end.x&&segment.start.y===segment.end.y))return null;
       prior=segment.end;
     }
-    if(!prior||!value.end||prior.x!==value.end.x||prior.y!==value.end.y)return null;
+    if(!prior||!value.end||prior.x!==value.end.x||prior.y!==value.end.y||
+        (closed&&(!value.start||value.end.x!==value.start.x||value.end.y!==value.start.y)))return null;
   }
   const rows=projectedRows(value);
   return rows?.length===(target.publicationKind==="line"?5:6)?rows:null;
