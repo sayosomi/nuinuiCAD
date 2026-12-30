@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
+import { proveReusableParts } from './reuse-proof.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
@@ -14,31 +15,47 @@ export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
 
 export type PatternSnapshot = Readonly<{ projectId: string; revision: string; files: readonly SourceFile[]; dependencies: readonly DependencySnapshot[] }>
 
-const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts']
+const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts']
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
   const post = port.postMessage.bind(port);
   const close = port.close.bind(port);
   const stringify = JSON.stringify.bind(JSON);
-  const { wasm, exportName, input, maxResultChars } = event.data;
+  const persistent = __NUI_REUSABLE__;
+  const { wasm, exportName } = event.data;
+  let entry;
+  let running = false;
+  const evaluate = async ({input,maxResultChars,requestId}) => {
+    if (running) return;
+    running = true;
+    try {
+      const evaluation = persistent ? runReusableEvaluation(() => entry(input)) : {value:await entry(input)};
+      const json = stringify(evaluation.value);
+      if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback});
+      if (!persistent) close();
+    } catch(error) {
+      post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
+      close();
+    } finally { running=false; }
+  };
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
     const author = await import('nui:entry');
-    const entry = author[exportName];
+    entry = author[exportName];
     if (typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
-    const result = await entry(input);
-    const json = stringify(result);
-    if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-    post({ status: 'success', json });
-  } catch (error) {
-    post({ status: 'error', diagnostic: String(error instanceof Error ? error.message : error).slice(0, 4096) });
-  } finally { close(); }
+    if (persistent) port.onmessage = message => evaluate(message.data);
+    await evaluate(event.data);
+  } catch(error) {
+    post({status:'error',requestId:event.data.requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
+    close();
+  }
 }, { once: true });
 `
 
@@ -118,6 +135,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     deps.set(dep.name, { entry: dep.entry, files })
   }
   if (inputBytes > MAX_INPUT) throw new Error('Pattern or dependency snapshot exceeds development limit')
+  const certified = deps.size===0 ? proveReusableParts(sources,entry) : undefined
   const sdk = new Map(SDK_FILES.map(file => [file, readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',
@@ -152,13 +170,13 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
         }
       })
       b.onLoad({filter: /.*/}, args => {
-        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP, loader: 'js' }
+        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)), loader: 'js' }
         const files = args.namespace === 'pattern' ? sources : args.namespace === 'sdk' ? sdk : deps.get(args.namespace.slice(4))?.files
         const text = files?.get(args.path)
         if (text === undefined) return { errors: [{ text: 'Missing sealed module' }] }
         try {
           if (args.namespace !== 'sdk') checkSource(args.path, text)
-          return { contents: text, loader: loader(args.path) }
+          return { contents: args.namespace==='pattern' ? certified?.get(args.path)??text : text, loader: loader(args.path) }
         } catch (error) {
           return { errors: [{ text: String(error instanceof Error ? error.message : error) }] }
         }
@@ -172,5 +190,5 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   if (result.warnings.length) throw new Error('Unsupported Worker module: ' + result.warnings.map(w => w.text).join('; '))
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}) })
 }

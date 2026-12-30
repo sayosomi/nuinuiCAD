@@ -56,6 +56,7 @@ export default defineConfig({
       // The SDK real-module test runs in Node with an explicitly built WASM artifact.
       "packages/sdk/test/hand.test.ts",
       "packages/pattern-runtime/test/worker.test.ts",
+      "packages/pattern-runtime/test/part-reuse.test.ts",
       ...(runPerformanceSuites ? [] : performanceSuiteGlobs),
       ...(runBenchmarkSuites ? [] : benchmarkSuiteGlobs)
     ],

@@ -8,6 +8,7 @@ export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPa
 export class PatternSession {
   private sequence = 0
   private active: ExecutionTransport | undefined
+  private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array}|undefined
   private runningIdentity: ExecutionIdentity | undefined
   private latest: { identity: ExecutionIdentity; result: ExecutionResult } | undefined
 
@@ -33,7 +34,8 @@ export class PatternSession {
   // independently, so a delayed event cannot publish an obsolete result.
   authorityChanged(): void {
     if (this.runningIdentity && !this.canRun(this.runningIdentity)
-      || this.latest && !this.canRun(this.latest.identity)) this.stop()
+      || this.latest && !this.canRun(this.latest.identity)
+      || this.retained && !this.canRun(this.retained.identity)) this.stop()
   }
 
   stop(): void {
@@ -42,13 +44,22 @@ export class PatternSession {
     this.runningIdentity = undefined
     const previous = this.active
     this.active = undefined
+    const retained=this.retained
+    this.retained=undefined
     previous?.dispose()
+    if(retained&&retained.transport!==previous)retained.transport.dispose()
   }
 
   async run(pattern: PreparedPattern, wasm: Uint8Array, input: unknown): Promise<ExecutionResult> {
-    this.stop()
-    const sequence = this.sequence
-    if (!this.canRun(pattern)) return { status: 'error', diagnostic: 'Execution not authorized for this project, revision, entry and dependency set' }
+    const retained=this.retained
+    const reusable=pattern.reusable===true
+    const reuse=!!(reusable&&!this.active&&retained&&this.canRun(pattern)
+      &&authorized({...retained.identity,trusted:true},pattern)&&retained.bundle===pattern.bundle
+      &&retained.wasm.length===wasm.length&&retained.wasm.every((b,i)=>b===wasm[i]))
+    if(!reuse)this.stop()
+    else{this.sequence++;this.latest=undefined;this.retained=undefined}
+    const sequence=this.sequence
+    if(!this.canRun(pattern))return {status:'error',diagnostic:'Execution not authorized for this project, revision, entry and dependency set'}
     // Keep the authority receipt, not the compiled bundle, with the result.
     const identity: ExecutionIdentity = Object.freeze({
       projectId: pattern.projectId, revision: pattern.revision, sourceFingerprint: pattern.sourceFingerprint,
@@ -58,8 +69,9 @@ export class PatternSession {
     this.runningIdentity = identity
     let transport: ExecutionTransport | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
+    let keep=false
     try {
-      transport = this.factory()
+      transport = reuse ? retained!.transport : this.factory()
       this.active = transport
       const timeout = new Promise<ExecutionResult>(resolve => {
         timer = setTimeout(() => {
@@ -67,9 +79,13 @@ export class PatternSession {
           transport?.dispose()
         }, this.timeoutMs)
       })
-      const result = await Promise.race([timeout, transport.run(pattern.bundle, wasm, pattern.entry.exportName, input)])
+      const result = await Promise.race([timeout, transport.run(pattern.bundle, wasm, pattern.entry.exportName, input,reusable)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
       this.latest = { identity, result }
+      if(reusable&&result.status==='success'&&!result.reuseFallback){
+        this.retained={transport,identity,bundle:pattern.bundle,wasm:reuse?retained!.wasm:wasm.slice()}
+        keep=true
+      }
       return result
     } catch (error) {
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
@@ -78,7 +94,7 @@ export class PatternSession {
       return result
     } finally {
       if (timer !== undefined) clearTimeout(timer)
-      transport?.dispose()
+      if(!keep)transport?.dispose()
       if (sequence === this.sequence) {
         if (this.active === transport) this.active = undefined
         this.runningIdentity = undefined

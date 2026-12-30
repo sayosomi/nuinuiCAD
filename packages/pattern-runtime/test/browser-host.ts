@@ -21,6 +21,11 @@ const host = {
   authority: (next: ExecutionAuthority) => { authority = next }, // delayed notification control
   notifyAuthority: (next: ExecutionAuthority) => { authority = next; session.authorityChanged() },
   run: (pattern: PreparedPattern, wasm: number[], input: unknown) => session.run(pattern, Uint8Array.from(wasm), input),
+  fresh: async (pattern: PreparedPattern, wasm: number[], input: unknown) => {
+    const independent=new PatternSession(()=>authority,()=>new BrowserWorkerTransport(document),5000)
+    try{return await independent.run(pattern,Uint8Array.from(wasm),input)}
+    finally{independent.stop()}
+  },
   stop: () => session.stop(),
   stats: () => ({ latest: session.result, traffic: transports.map(t => t.traffic), frames: document.querySelectorAll('iframe').length }),
 }

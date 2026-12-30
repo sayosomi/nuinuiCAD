@@ -1,4 +1,5 @@
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
+import type { PartTrace } from '@nuinuicad/sdk/development'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
 const MAX_WASM_BYTES = 16 * 1024 * 1024
@@ -9,7 +10,7 @@ addEventListener('message', function receive(event) {
   if (event.source !== parent || event.ports.length !== 1) return;
   removeEventListener('message', receive);
   const host = event.ports[0];
-  let worker, url, channel, finished = false;
+  let worker, url, channel, finished = false, currentRequestId = event.data.requestId;
   function finish(reply) {
     if (finished) return;
     finished = true;
@@ -20,17 +21,21 @@ addEventListener('message', function receive(event) {
     host.close();
   }
   try {
-    const { bundle, wasm, exportName, input, maxResultChars } = event.data;
+    const { bundle, wasm, exportName, input, maxResultChars, persistent } = event.data;
     url = URL.createObjectURL(new Blob([bundle], { type: 'text/javascript' }));
     worker = new Worker(url); // classic bundle of native TS/ES modules
     channel = new MessageChannel();
     // Ignore normal global worker messages; only the one private relay port
     // can return the data for this run. There are no host command handlers.
-    channel.port1.onmessage = message => finish(message.data);
-    worker.onerror = () => finish({ status: 'error', diagnostic: 'Isolated Worker failed to start or run' });
-    worker.postMessage({ wasm, exportName, input, maxResultChars }, [channel.port2]);
+    channel.port1.onmessage = message => {
+      if (persistent && message.data?.status === 'success') host.postMessage(message.data);
+      else finish(message.data);
+    };
+    if (persistent) host.onmessage = message => { currentRequestId=message.data.requestId; channel.port1.postMessage(message.data); };
+    worker.onerror = () => finish({ status: 'error', requestId: currentRequestId, diagnostic: 'Isolated Worker failed to start or run' });
+    worker.postMessage({ wasm, exportName, input, maxResultChars, requestId: currentRequestId }, [channel.port2]);
   } catch (error) {
-    finish({ status: 'error', diagnostic: String(error instanceof Error ? error.message : error) });
+    finish({ status: 'error', requestId: currentRequestId, diagnostic: String(error instanceof Error ? error.message : error) });
   }
 });
 `
@@ -45,14 +50,27 @@ function frameDocument(): string {
     + '<script nonce="' + nonce + '">' + FRAME_BOOTSTRAP + '</script>'
 }
 
+function validTrace(value:unknown):value is readonly PartTrace[]{
+  return Array.isArray(value)&&value.length<=1024&&value.every((t:unknown)=>{
+    if(!t||typeof t!=='object')return false
+    const r=t as Record<string,unknown>
+    const ids=(v:unknown)=>Array.isArray(v)&&v.length<=1024&&v.every(x=>typeof x==='string'&&x.length<=16384)
+    return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.definition==='number'&&Number.isSafeInteger(r.definition)
+      &&(r.status==='evaluated'||r.status==='reused')&&ids(r.children)&&ids(r.inputs)
+  })
+}
+
 export class BrowserWorkerTransport implements ExecutionTransport {
   private frame: HTMLIFrameElement | undefined
   private port: MessagePort | undefined
   private pendingPort: MessagePort | undefined
   private settle: ((reply: WorkerReply) => void) | undefined
   private started = false
+  private persistent = false
+  private initialized: {bundle:string;exportName:string;wasm:Uint8Array}|undefined
   private requests = 0
   private responses = 0
+  private pendingId: number | undefined
 
   get traffic(): Readonly<{ requests: number; responses: number }> {
     return { requests: this.requests, responses: this.responses }
@@ -60,9 +78,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
 
   constructor(private readonly owner: Document) {}
 
-  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown): Promise<WorkerReply> {
-    if (this.started) return Promise.resolve({ status: 'error', diagnostic: 'Isolation session already used' })
-    this.started = true
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false): Promise<WorkerReply> {
     if (!bundle || bundle.length > MAX_BUNDLE_CHARS) return Promise.resolve({ status: 'error', diagnostic: 'Worker bundle exceeds development limit' })
     if (wasm.byteLength === 0 || wasm.byteLength > MAX_WASM_BYTES) {
       return Promise.resolve({ status: 'error', diagnostic: 'WASM artifact size is invalid' })
@@ -72,6 +88,26 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     if (typeof inputJson !== 'string' || inputJson.length > MAX_INPUT_CHARS) {
       return Promise.resolve({ status: 'error', diagnostic: 'Input is not bounded JSON data' })
     }
+    if (this.started) {
+      const initial=this.initialized
+      if (!persistent || !this.persistent || !this.frame || !this.port || this.settle || !initial
+        || initial.bundle!==bundle || initial.exportName!==exportName
+        || initial.wasm.length!==wasm.length || initial.wasm.some((b,i)=>b!==wasm[i])) {
+        return Promise.resolve({ status: 'error', diagnostic: 'Isolation session is not reusable for this request' })
+      }
+      return new Promise(resolve=>{
+        this.settle=resolve
+        try {
+          this.pendingId=++this.requests
+          this.port!.postMessage({input:JSON.parse(inputJson),maxResultChars:MAX_RESULT_CHARS,requestId:this.pendingId})
+        } catch(error) {
+          this.finish({status:'error',diagnostic:String(error instanceof Error?error.message:error)})
+        }
+      })
+    }
+    this.started=true
+    this.persistent=persistent
+    if(persistent)this.initialized={bundle,exportName,wasm:wasm.slice()}
     return new Promise<WorkerReply>(resolve => {
       this.settle = resolve
       const frame = this.owner.createElement('iframe')
@@ -85,12 +121,20 @@ export class BrowserWorkerTransport implements ExecutionTransport {
       channel.port1.onmessage = event => {
         this.responses++
         const message: unknown = event.data
-        if (message && typeof message === 'object' && 'status' in message) {
+        if (message && typeof message === 'object' && 'status' in message && 'requestId' in message && message.requestId === this.pendingId && this.settle) {
           if (message.status === 'success' && 'json' in message
             && typeof message.json === 'string' && message.json.length <= MAX_RESULT_CHARS) {
             try {
               const value: unknown = JSON.parse(message.json)
-              this.finish({ status: 'success', value })
+              let reply: WorkerReply={status:'success',value}
+              if(this.persistent){
+                if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
+                reply={status:'success',value,trace:message.trace,reuseFallback:message.reuseFallback}
+                const settle=this.settle
+                this.settle=undefined
+                this.pendingId=undefined
+                settle?.(reply)
+              }else this.finish(reply)
               return
             } catch { /* reject malformed result */ }
           }
@@ -99,6 +143,8 @@ export class BrowserWorkerTransport implements ExecutionTransport {
             return
           }
         }
+        // A late or duplicate response is not evidence for this request.
+        if (!message || typeof message!=='object' || !('requestId' in message) || message.requestId!==this.pendingId || !this.settle) return
         this.finish({ status: 'error', diagnostic: 'Invalid isolated Worker response' })
       }
       frame.onload = () => {
@@ -106,9 +152,9 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         frame.onload = null
         try {
           if (!frame.contentWindow) throw new Error('Sandbox frame did not initialize')
-          this.requests++
+          this.pendingId=++this.requests
           frame.contentWindow.postMessage({ bundle, wasm, exportName, input: JSON.parse(inputJson),
-            maxResultChars: MAX_RESULT_CHARS }, '*', [channel.port2])
+            maxResultChars: MAX_RESULT_CHARS, persistent, requestId:this.pendingId }, '*', [channel.port2])
           this.pendingPort = undefined
         } catch (error) {
           channel.port2.close()
@@ -135,6 +181,8 @@ export class BrowserWorkerTransport implements ExecutionTransport {
   private finish(reply: WorkerReply) {
     const settle = this.settle
     this.settle = undefined
+    this.pendingId=undefined
+    this.initialized = undefined
     this.port?.close()
     this.port = undefined
     this.pendingPort?.close()

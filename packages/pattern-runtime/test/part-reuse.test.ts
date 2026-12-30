@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { chromium } from 'playwright'
+import test from 'node:test'
+import { inspectInstalledDependency, inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
+import type { PatternSnapshot } from '../src/compiler.ts'
+import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
+import type { PartTrace } from '@nuinuicad/sdk/development'
+import { proveReusableParts } from '../src/reuse-proof.ts'
+
+const root=fileURLToPath(new URL('../../../',import.meta.url))
+const location=process.env.NUI_GEOMETRY_WASM
+if(!location)throw new Error('Set NUI_GEOMETRY_WASM')
+const wasm=[...readFileSync(resolve(location))]
+const entry:Entry={file:'entry.ts',exportName:'view'}
+const hand=readFileSync(join(root,'packages/sdk/examples/hand.ts'),'utf8')
+const body=`
+import { definePart, offset, segment } from '@nuinuicad/sdk'
+import type { Point } from '@nuinuicad/sdk'
+export const Body = definePart(({base,size}:{base:Point;size:number})=>{
+  const tip=offset({from:base,dx:size,dy:2})
+  const line=segment({start:base,end:tip})
+  return {tip,line}
+})
+`
+const author=`
+import { definePart, point, segment } from '@nuinuicad/sdk'
+import type { Point } from '@nuinuicad/sdk'
+import { Hand } from './hand.ts'
+import { Body } from './body.ts'
+const Seam = definePart(({from,to}:{from:Point;to:Point})=>{
+  return {line:segment({start:from,end:to})}
+})
+const Connect = definePart(({from,to,flag}:{from:Point;to:Point;flag:boolean})=>{
+  if(flag){const result=Seam({from,to});return {result}}
+  else {const result=Seam({from:to,to:from});return {result}}
+})
+const Cycle:(input:{n:number})=>{readonly n:number}=definePart(({n}:{n:number}):{n:number}=>{
+  if(n===0){return Cycle({n})}
+  return {n}
+})
+export function view(input:{width:number;leftX:number;chooseLeft:boolean;fail:boolean;cycle:boolean}){
+  const left=Hand({notch:point({x:input.leftX,y:8}),width:input.width})
+  const right=Hand({notch:point({x:90,y:8}),width:input.width})
+  const torso=Body({base:point({x:45,y:10}),size:input.width})
+  const connection=Connect({from:input.chooseLeft?left.upper:right.upper,to:torso.tip,flag:input.chooseLeft})
+  if(input.fail)throw new Error('synthetic failure')
+  if(input.cycle){const cyclic=Cycle({n:0});return {cyclic}}
+  return {left,right,torso,connection}
+}
+export function unrelated(){throw new Error('unselected preview executed')}
+`
+function snapshot(revision='1',text=author):PatternSnapshot{
+  return {projectId:'synthetic-part-graph',revision,files:[{path:'entry.ts',text},{path:'hand.ts',text:hand},{path:'body.ts',text:body}],dependencies:[]}
+}
+function auth(s:PatternSnapshot,e=entry):ExecutionAuthority{return {...inspectPatternIdentity(s,e),trusted:true}}
+async function prepared(s:PatternSnapshot,e=entry){return preparePattern(s,e,auth(s,e))}
+const counts=(trace:readonly PartTrace[])=>({evaluated:trace.filter(t=>t.status==='evaluated').length,reused:trace.filter(t=>t.status==='reused').length})
+const result=(r:WorkerReply|{status:'cancelled'})=>{
+  assert.equal(r.status,'success')
+  if(r.status!=='success')throw new Error('Expected success')
+  assert.ok(r.trace)
+  return {value:r.value,trace:r.trace,counts:counts(r.trace)}
+}
+
+test('conservative proof accepts direct pure parts and rejects mutable, ambient and identity-observing code',()=>{
+  const s=snapshot()
+  const map=new Map(s.files.map(f=>[f.path,f.text]))
+  const transformed=proveReusableParts(map,entry)
+  assert.ok(transformed)
+  assert.match(transformed.get('entry.ts')!,/Hand\([^\n]+,"entry\.ts:/)
+  for(const unsafe of [
+    "let counter=0; export function view(){return ++counter}",
+    "import {definePart} from '@nuinuicad/sdk'; const P=definePart(({n}:{n:number})=>({n})); function helper(n:number){return P({n})} export function view(){return helper(1)}",
+    "import {definePart} from '@nuinuicad/sdk'; const P=definePart(({x}:{x:number})=>({x,now:Date.now()})); export function view(){return P({x:1})}",
+    "import {definePart,point} from '@nuinuicad/sdk';const P=definePart(({p}:{p:unknown})=>({p})); export function view(){const a=point({x:1,y:2});return {same:P({p:a}).p===a}}",
+    "import {definePart} from '@nuinuicad/sdk';const P=definePart(({x}:{x:number})=>{ if(x>0){const local=x} return {x:local} }); export function view(){return P({x:1})}",
+    "import {definePart} from '@nuinuicad/sdk';const P=definePart(({x}:{x:number})=>{ return {x} }); export function view(){return P({x:1},'forged-site')}",
+  ])assert.equal(proveReusableParts(new Map([['entry.ts',unsafe]]),entry),undefined)
+})
+
+test('real same-revision Worker reuses independent instances, tracks branch and dependency receipts, retires on failure or authority change',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Sandbox-enabled Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage()
+    await page.goto('http://127.0.0.1:'+addr.port)
+    await page.addScriptTag({content:host})
+    const s=snapshot(),p=await prepared(s),a=auth(s)
+    assert.equal(p.reusable,true)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+    const input={width:12,leftX:24,chooseLeft:true,fail:false,cycle:false}
+    const run=(pattern:typeof p, i:unknown, bytes=wasm)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input:i,wasm:bytes})
+    const fresh=(pattern:typeof p,i:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input:i,wasm})
+    const stats=()=>page.evaluate(()=>window.patternTest.stats())
+    const workerCreated=page.waitForEvent('worker')
+    const first=result(await run(p,input))
+    const retained=await workerCreated
+    const retainedClosed=retained.waitForEvent('close')
+    assert.deepEqual(first.counts,{evaluated:5,reused:0})
+    const sameDefinition=first.trace.filter(t=>first.trace.filter(x=>x.definition===t.definition).length===2)
+    assert.equal(sameDefinition.length,2)
+    assert.notEqual(sameDefinition[0]!.instance,sameDefinition[1]!.instance)
+    const values:unknown[]=[]
+    const verify=async(i:typeof input, expected:{evaluated:number;reused:number})=>{
+      const observed=result(await run(p,i))
+      const independent=result(await fresh(p,i))
+      assert.deepEqual(observed.value,independent.value)
+      assert.equal(independent.counts.reused,0)
+      assert.deepEqual(observed.counts,expected)
+      values.push(observed.value)
+      return observed
+    }
+    assert.deepEqual(first.value,result(await fresh(p,input)).value)
+    const twins=result(await fresh(p,{...input,leftX:90}))
+    const equalGeometry=twins.value as {left:unknown;right:unknown}
+    assert.deepEqual(equalGeometry.left,equalGeometry.right)
+    const twinParts=twins.trace.filter(t=>twins.trace.filter(x=>x.definition===t.definition).length===2)
+    assert.equal(twinParts.length,2)
+    assert.notEqual(twinParts[0]!.instance,twinParts[1]!.instance)
+    await verify(input,{evaluated:0,reused:5})
+    const moved={...input,leftX:40}
+    const local=await verify(moved,{evaluated:3,reused:2})
+    const shared={...moved,width:18}
+    const sharedResult=await verify(shared,{evaluated:5,reused:0})
+    assert.notDeepEqual(local.value,sharedResult.value)
+    const switched={...shared,chooseLeft:false}
+    const branch=await verify(switched,{evaluated:2,reused:3})
+    const connectionBefore=sharedResult.trace.find(t=>t.children.length===1)!
+    const connectionAfter=branch.trace.find(t=>t.children.length===1)!
+    assert.equal(connectionBefore.instance,connectionAfter.instance)
+    assert.notDeepEqual(connectionBefore.children,connectionAfter.children)
+    assert.notDeepEqual(connectionBefore.inputs,connectionAfter.inputs)
+    assert.ok(!branch.trace.some(t=>t.instance===connectionBefore.children[0]))
+    await verify(shared,{evaluated:2,reused:3}) // removed branch must be evaluated again
+    assert.deepEqual((await stats()).traffic,[{requests:6,responses:6}])
+    // Same Worker remains initialized across input updates (fresh comparison
+    // workers are separate and are disposed by the oracle).
+    assert.equal((await stats()).frames,1)
+    assert.ok(page.workers().includes(retained))
+    const failed={...shared,fail:true}
+    const failure=await run(p,failed)
+    assert.deepEqual(failure,await fresh(p,failed))
+    assert.equal(failure.status,'error')
+    await retainedClosed
+    assert.equal((await stats()).frames,0)
+    await verify(shared,{evaluated:5,reused:0})
+    const cyclic={...shared,cycle:true}
+    const cycle=await run(p,cyclic)
+    assert.deepEqual(cycle,await fresh(p,cyclic))
+    assert.deepEqual(cycle,{status:'error',diagnostic:'Part dependency cycle'})
+    await verify(shared,{evaluated:5,reused:0})
+    // Same bytes and another revision cannot keep old initialized modules.
+    const next=snapshot('2'),nextPrepared=await prepared(next)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(next))
+    assert.equal((await stats()).frames,0)
+    assert.equal((await stats()).latest,undefined)
+    assert.deepEqual(result(await run(nextPrepared,shared)).counts,{evaluated:5,reused:0})
+    // Trust loss discards retained cache even if authority is immediately restored.
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),{...auth(next),trusted:false})
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(next))
+    assert.equal((await stats()).frames,0)
+    assert.deepEqual(result(await run(nextPrepared,shared)).counts,{evaluated:5,reused:0})
+    // Artifact identity is part of reuse eligibility; a changed invalid binary
+    // must not accidentally evaluate using the old initialized WASM.
+    const wrong=wasm.slice();wrong[0]=255
+    assert.equal((await run(nextPrepared,shared,wrong)).status,'error')
+    assert.deepEqual(result(await run(nextPrepared,shared)).counts,{evaluated:5,reused:0})
+    // Source content changed even with the same revision string: no retained
+    // author modules or part receipts survive. A changed dependency approval
+    // also retires the execution session even if source bytes still match.
+    const sourceChanged:PatternSnapshot={...next,files:next.files.map(f=>f.path==='hand.ts'?{...f,text:f.text.replace('dx: -18','dx: -19')}:f)}
+    const changedPrepared=await prepared(sourceChanged)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(sourceChanged))
+    assert.equal((await stats()).frames,0)
+    const changedResult=result(await run(changedPrepared,shared))
+    assert.deepEqual(changedResult.counts,{evaluated:5,reused:0})
+    assert.notDeepEqual(changedResult.value,sharedResult.value)
+    assert.deepEqual(changedResult.value,result(await fresh(changedPrepared,shared)).value)
+    const depChanged:PatternSnapshot={...sourceChanged,dependencies:[inspectInstalledDependency(root,'decimal.js','decimal.mjs',['decimal.mjs'])]}
+    const depPrepared=await prepared(depChanged)
+    assert.equal(depPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(depChanged))
+    assert.equal((await stats()).frames,0)
+    assert.deepEqual(await run(depPrepared,shared),{status:'success',value:changedResult.value})
+    assert.equal((await stats()).frames,0)
+    // A separate part as selected entry must not start the other preview(s).
+    // Point arguments require SDK construction; use explicit standalone
+    // view in the hand module rather than passing forged point data.
+    const standalone:PatternSnapshot={...next,revision:'3',files:[...next.files,{path:'single.ts',text:`
+import { point } from '@nuinuicad/sdk'
+import { Hand } from './hand.ts'
+export function preview(input:{width:number}){return Hand({notch:point({x:1,y:2}),width:input.width})}
+`}]}
+    const singleEntry:Entry={file:'single.ts',exportName:'preview'}
+    const singlePrepared=await prepared(standalone,singleEntry)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(standalone,singleEntry))
+    assert.deepEqual(result(await run(singlePrepared,{width:12})).counts,{evaluated:1,reused:0})
+    // Observable identity is unproven, so both calls use fresh execution.
+    const unsafe=snapshot('4',`import {definePart,point} from '@nuinuicad/sdk'
+const P=definePart(({p}:{p:unknown})=>({p}))
+export function view(){const a=point({x:1,y:2});return {same:P({p:a}).p===a}}`)
+    const unsafePrepared=await prepared(unsafe)
+    assert.equal(unsafePrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(unsafe))
+    assert.deepEqual(await run(unsafePrepared,{}),{status:'success',value:{same:true}})
+    assert.deepEqual(await run(unsafePrepared,{}),{status:'success',value:{same:true}})
+    assert.equal((await stats()).frames,0)
+    const unprovenData=snapshot('5',`import {definePart} from '@nuinuicad/sdk'
+const P=definePart(({n}:{n:number})=>({n}))
+export function view(){return P({n:1/0})}`)
+    const unprovenPrepared=await prepared(unprovenData)
+    assert.equal(unprovenPrepared.reusable,true)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(unprovenData))
+    assert.deepEqual(await run(unprovenPrepared,{}),{status:'success',value:{n:null},trace:[],reuseFallback:true})
+    assert.equal((await stats()).frames,0)
+    assert.equal(values.length,7)
+  }finally{
+    await browser?.close()
+    await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
+  }
+})
