@@ -4075,9 +4075,11 @@ const proveGraphOrdinaryLineSlotReceipt=(compiled:CompiledDslDocument,
     line:NonNullable<ReturnType<typeof proveGraphLiteralDrawableLineSource>>,spend:InspectionWorkCharge,pointKey?:"start"|"end")=>{
   const id=line.owner.elementId,graph=compiled.typedDependencyGraph;
   if(!graph)return null;
-  const inputs=compiled.geometryInputTargetsByElementId?.get(owner.elementId),root=inputs?.get(key);
-  const runtime=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId),
-    source=compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId);
+  const inputMap=compiled.geometryInputTargetsByElementId,runtimeMap=compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId,
+    sourceMap=compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId;
+  if([inputMap,runtimeMap,sourceMap].some(map=>map!==undefined&&!(map instanceof Map)))return null;
+  const inputs=inputMap?.get(owner.elementId),runtime=runtimeMap?.get(owner.elementId),source=sourceMap?.get(owner.elementId);
+  if([inputs,runtime,source].some(cell=>cell!==undefined&&!(cell instanceof Map)))return null;
   const exact=(input:unknown,sourceText:string|undefined):boolean=>{
     if(!input||typeof input!=="object")return false;
     const value=input as Partial<Extract<GeometryInputTarget,{kind:"drawable"}>>;
@@ -4092,7 +4094,7 @@ const proveGraphOrdinaryLineSlotReceipt=(compiled:CompiledDslDocument,
       !absentOrdinaryGraphInputCell(compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId,owner.elementId))return null;
   }
   if(compiled.moduleMaterialization){
-    if(!exact(root,reference.source)||!exact(runtime?.get(key),undefined)||!exact(source?.get(key),undefined))return null;
+    if(!exact(inputs?.get(key),reference.source)||!exact(runtime?.get(key),undefined)||!exact(source?.get(key),undefined))return null;
   }else if(inputs?.has(key)||runtime?.has(key)||source?.has(key))return null;
   const stage=proveUnmutatedDrawableStageSource(graph,id,spend);
   return stage&&stage.statementIndex===line.index?stage:null;

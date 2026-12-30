@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslGraphOrdinaryConstructionOperandEvaluationResult, queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphImmutableGeometryEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { selectDslEvaluationResultCandidate, queryDslGraphOrdinaryConstructionOperandEvaluationResult, queryDslGraphMaterializedModuleGeometryOperandEvaluationResult, queryDslGraphDrawableEvaluationResult, queryDslGraphImmutablePointEvaluationResult, queryDslGraphImmutableGeometryEvaluationResult, queryDslGraphOrdinaryPointOperandEvaluationResult, queryDslGraphMaterializedModulePointOperandEvaluationResult, queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -17852,7 +17852,7 @@ it.each([false,true])("#2214 S15 graph explicit onLine endpoint result display (
     const pointKey=consumer===cases[1]![0]?"end" as const:"start" as const,token=name+"#"+pointKey;
     expect(doc.sourceElementsByStatementIndex.get(consumer.i)).toMatchObject({type:"lineDivisionPoint",id:consumer.id,endpoint:{lineId:line.id,endpointKey:pointKey},placement:consumer===cases[1]![0]?{kind:"distance",value:2.5}:{kind:"ratio",value:0.25}});
     const cell=graph.directByEndpointId.get("element:"+consumer.id)!;expect(cell).toHaveLength(1);
-    const slot="from",key="endpoint",start=[x,y],end=[x+10,y],angle=0;
+    const slot="from",key="endpoint",start=[x,y],end=[x+10,y];
       expect(consumer.scope).toBe(line.scope);expect(line.i).toBeLessThan(consumer.i);expect(line.id).toBeTruthy();
       const declaration=doc.statements[line.i]!,source=doc.sourceElementsByStatementIndex.get(line.i);
       expect(declaration).toMatchObject({kind:"element",category:"line",type:"line",construction:"segment",name});
@@ -17885,7 +17885,13 @@ it.each([false,true])("#2214 S15 graph explicit onLine endpoint result display (
       for(const edge of [edges[0]!,finalCell[0]!,baseCell[0]!]){expect(edge.activation).toBeUndefined();expect(edge.moduleCompletion).toBeUndefined();}
       const caret={line:consumer.row,character:character+name.length};
       const expected={elementId:consumer.id,consumerForm:"onLine-endpoint" as const,derived:{sourceId:line.id,pointKey,stagePath:["final"]},endpoint:pointKey,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from+name.length};
-      expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret)).toEqual(expected);
+      const selected=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret);
+      expect(selected).toEqual(expected);
+      if(!selected)throw Error("missing exact endpoint candidate");
+      const candidate={kind:"point" as const,value:selected};
+      const competing={kind:"point" as const,value:{...selected,elementId:cases[1]![0].id}};
+      expect(selectDslEvaluationResultCandidate([candidate],expected.offset,doc.spans.sourceMap.source.length)).toEqual(candidate);
+      expect(selectDslEvaluationResultCandidate([candidate,competing],expected.offset,doc.spans.sourceMap.source.length)).toBeNull();
       for(const char of [character,character+token.length-1,character+token.length]){
         expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char})).toEqual({...expected,offset:from+char-character});
       }
@@ -17903,6 +17909,17 @@ it.each([false,true])("#2214 S15 graph explicit onLine endpoint result display (
         changeCell("geometry-stage:"+final,[]);changeCell("geometry-stage:"+base,[]);
         const override={kind:"drawable" as const,elementId:line.id,geometryType:"line" as const,pointKey,stagePath:["final"]};
         const rootInputs=doc.geometryInputTargetsByElementId?.get(consumer.id);
+        for(const invalid of [true,undefined,[],{},new Map([["endpoint",override],["extra",override]])]){
+          reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,invalid as never)});
+          if(ordered){
+            const runtime=doc.moduleGeometryRuntime!;
+            for(const field of ["geometryInputTargetsByRuntimeElementId","geometryInputTargetSourcesByRuntimeElementId"] as const)
+              reject({...doc,moduleGeometryRuntime:{...runtime,[field]:new Map(runtime[field]).set(consumer.id,invalid as never)}});
+          }
+        }
+        reject({...doc,geometryInputTargetsByElementId:true as never});
+        if(ordered)for(const field of ["geometryInputTargetsByRuntimeElementId","geometryInputTargetSourcesByRuntimeElementId"] as const)
+          reject({...doc,moduleGeometryRuntime:{...doc.moduleGeometryRuntime!,[field]:true as never}});
         for(const value of [{...override,elementId:cases[1]![1].id,sourceText:token},{...override,pointKey:"end",sourceText:token},true,undefined])
           reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map(rootInputs).set("endpoint",value as never))});
         if(ordered){
@@ -17927,7 +17944,7 @@ it.each([false,true])("#2214 S15 graph explicit onLine endpoint result display (
         }
         expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret)).toEqual(expected);
       }
-      return {x,y,start,end,angle,target:{elementId:consumer.id,consumerForm:"onLine-endpoint" as const,derived:{sourceId:line.id,pointKey,stagePath:["final"]},endpoint:pointKey,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from}};
+      return {x,y,start,end,target:{elementId:consumer.id,consumerForm:"onLine-endpoint" as const,derived:{sourceId:line.id,pointKey,stagePath:["final"]},endpoint:pointKey,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from}};
   });
   expect(new Set(targets.map(row=>row.target.derived.sourceId)).size).toBe(targets.length);
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
@@ -17936,7 +17953,7 @@ it.each([false,true])("#2214 S15 graph explicit onLine endpoint result display (
     const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});
     for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,options))]){
       expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
-      for(const {target,x,y,start,end,angle} of targets){
+      for(const {target,x,y,start,end} of targets){
         const rows=segmentPointOperandEvaluationResultRows(result,target);
         if(limit!==undefined){expect(rows).toBeNull();continue;}
         expect(result.preMutationGeometry?.get(target.elementId)).toMatchObject({kind:"point",elementId:target.elementId,x:x+(target.endpoint==="start"?2.5:7.5),y});
@@ -17944,6 +17961,19 @@ it.each([false,true])("#2214 S15 graph explicit onLine endpoint result display (
         const expected=target.endpoint==="start"?start:end; expect(rows).toEqual([{field:"coordinates",value:expected},{field:"x",value:expected[0]},{field:"y",value:expected[1]}]);
         expect(segmentPointOperandEvaluationResultRows({...result,preMutationGeometry:new Map([...result.preMutationGeometry!].filter(([id])=>id!==target.elementId))},target)).toBeNull();
         expect(segmentPointOperandEvaluationResultRows({...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>id!==target.derived.sourceId))},target)).toBeNull();
+        const reject=(candidate:typeof result)=>expect(segmentPointOperandEvaluationResultRows(candidate,target)).toBeNull();
+        const sourceId=target.derived.sourceId,consumerId=target.elementId,source=result.computedGeometry.get(sourceId),consumer=result.preMutationGeometry?.get(consumerId);
+        if(source?.kind!=="line"||consumer?.kind!=="point")throw Error("missing exact native publication");
+        reject({...result,computedGeometry:new Map(result.computedGeometry).set(sourceId,{...source,elementId:"foreign"})});
+        reject({...result,computedGeometry:new Map(result.computedGeometry).set(sourceId,{...source,[target.endpoint]:{...source[target.endpoint],x:NaN}})});
+        reject({...result,preMutationGeometry:new Map(result.preMutationGeometry).set(consumerId,{...consumer,elementId:"foreign"})});
+        reject({...result,preMutationGeometry:new Map(result.preMutationGeometry).set(consumerId,{...consumer,y:Infinity})});
+        for(const id of [sourceId,consumerId]){
+          reject({...result,evaluatedElementIds:new Set([...result.evaluatedElementIds!].filter(value=>value!==id))});
+          reject({...result,effectiveEnabledElementIds:new Set([...result.effectiveEnabledElementIds!].filter(value=>value!==id))});
+          reject({...result,conditionInactiveElementIds:new Set([...result.conditionInactiveElementIds!,id])});
+          reject({...result,errors:[{elementId:id,message:"own failure"}]});
+        }
       }
     }
   }}finally{await rust.dispose();}
