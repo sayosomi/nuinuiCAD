@@ -12386,11 +12386,13 @@ it.each([[false,false],[true,false],[false,true],[true,true]] as const)("#2214 S
   expect(query()).toEqual(selected);
 });
 
-it("#2214 S1/S2/S3/S4 admits only proven ordinary graph segment point references",async()=>{
+it("#2214 S1/S2/S3/S4/S5 admits only proven ordinary graph segment point references",async()=>{
   const lines=["nui 1",'import "./parts.nui" as lib',"point P=coordinate(x:4,y:6)",
     "line RootRead=segment(start:P,end:(0,0))",
     "const A:point=coordinate(x:4,y:6)","line ConstRead=segment(start:A,end:(0,0))",
     "const Alias:point=A","line AliasRead=segment(start:Alias,end:(0,0))",
+    "const DeepAlias:point=Alias","line DeepAliasRead=segment(start:DeepAlias,end:(0,0))",
+    "const DrawableAlias:point=P","line DrawableAliasRead=segment(start:DrawableAlias,end:(0,0))",
     "const Width:number=4","const Dynamic:point=coordinate(x:Width,y:6)","line DynamicRead=segment(start:Dynamic,end:(0,0))",
     "point Mat=from(source:P)","line MaterializedRead=segment(start:Mat,end:(0,0))",
     "line Base=segment(start:(0,0),end:(20,0))","line DerivedRead=segment(start:Base#start,end:(0,0))",
@@ -12413,8 +12415,9 @@ it("#2214 S1/S2/S3/S4 admits only proven ordinary graph segment point references
   expect(select("line QualifiedRead","Details::P")).toBeTruthy();
   expect(select("line DerivedRead","Base#start")).toBeTruthy();
   expect(select("line ConstRead","A")).toBeTruthy();
+  expect(select("line AliasRead","Alias")).toBeTruthy();
   for(const [prefix,token] of [
-    ["line AliasRead","Alias"],["line DynamicRead","Dynamic"],["line QualifiedConst","Details::C"],["line MaterializedRead","Mat"],["point OffsetRead","P"],
+    ["line DeepAliasRead","DeepAlias"],["line DrawableAliasRead","DrawableAlias"],["line DynamicRead","Dynamic"],["line QualifiedConst","Details::C"],["line MaterializedRead","Mat"],["point OffsetRead","P"],
     ["line AbsoluteRead","::Details::P"],["line ExampleRead","EP"],["line GeneratedRead","GP"],["line ConditionalRead","CP"],["line DefinitionRead","MP"],["line ExportRead","I.MP"]
   ])expect(select(prefix!,token!),prefix).toBeNull();
   const local=fixtureFromSource("nui 1\npoint P=coordinate(x:4,y:6)\nline L=segment(start:P,end:(0,0))",true).compiled!.doc;
@@ -14929,7 +14932,7 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
     }
   }finally{await rust.dispose();}
 });
-it.each([false,true])("#2214 S5 direct single-hop required point alias operand evidence only (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2214 S5 direct single-hop required point alias operand evidence (saved instance=%s)",async ordered=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
     "const C:point=coordinate(x:4,y:6)","const Other:point=coordinate(x:4,y:6)",
     "const Alias:point=C","point Intervening=coordinate(x:21,y:22)","const Twin:point=Other",
@@ -15021,9 +15024,58 @@ it.each([false,true])("#2214 S5 direct single-hop required point alias operand e
       if(edge.to.kind!=="geometry-value")throw Error("missing canonical consumer edge");
       expect(edge.to.rootConstruction).toBe(source.entry.construction);expect(edge.to.sourceExecutionPosition).toBe(source.entry.sourceExecutionPosition);
     }
-    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char})).toBeNull();
-    return {consumer,x,y,slot,a,t,target:{elementId:consumer.id!,endpoint:slot,occurrence:a.occurrence,statementIndex:consumer.i,
-      sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from}};
+    const expected={elementId:consumer.id!,endpoint:slot,occurrence:a.occurrence,statementIndex:consumer.i,
+      sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from};
+    const selectedTarget=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char});
+    expect(selectedTarget).toEqual(expected);
+    for(let delta=1;delta<=token.length;delta++)
+      expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char+delta})).toEqual({...expected,offset:from+delta});
+    if(!selectedTarget)throw Error("missing admitted alias operand");
+    if(consumer===cases[0]![0]){
+      const caret={line:consumer.row,character:char};
+      const query=(candidate:typeof doc=doc)=>queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret);
+      const reject=(candidate:typeof doc)=>expect(query(candidate)).toBeNull();
+      const changeCell=(id:string,cell:typeof edge)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(id,cell)}});
+      changeCell("geometry-value:"+a.key,[]);changeCell("geometry-value:"+a.key,[edge[0]!,edge[0]!]);
+      changeCell("geometry-value:"+a.key,[null] as unknown as typeof edge);
+      changeCell("geometry-value:"+a.key,[{...edge[0]!,requiredness:"conditional"}]);
+      changeCell("geometry-value:"+a.key,[{...edge[0]!,generatedSelectionStage:true}]);
+      const ownEdges=consumerEdges!;
+      for(const id of [a.key,t.key]){
+        const selectedEdge=ownEdges.find(item=>item.to.kind==="geometry-value"&&item.to.id===id)!;
+        changeCell("element:"+consumer.id,ownEdges.filter(item=>item!==selectedEdge));
+        changeCell("element:"+consumer.id,[...ownEdges,selectedEdge]);
+        changeCell("element:"+consumer.id,ownEdges.map(item=>item===selectedEdge?{...item,to:{...item.to,sourceExecutionPosition:999}}:item));
+        changeCell("element:"+consumer.id,ownEdges.map(item=>item===selectedEdge?{...item,generatedOccurrenceDemands:[]}:item));
+      }
+      changeCell("element:"+consumer.id,[...ownEdges,null] as unknown as typeof edge);
+      const aliasNode=edge[0]!.from.rootConstruction,terminalNode=edge[0]!.to.rootConstruction;
+      if(aliasNode?.kind!=="reference"||aliasNode.target.kind!=="geometryValue"||terminalNode?.kind!=="coordinate"||terminalNode.x.kind!=="numberLiteral")throw Error("missing actual alias nodes");
+      changeCell("geometry-value:"+a.key,[{...edge[0]!,from:{...edge[0]!.from,rootConstruction:{...aliasNode,target:{...aliasNode.target,statementIndex:999}}}}]);
+      changeCell("geometry-value:"+a.key,[{...edge[0]!,to:{...edge[0]!.to,rootConstruction:{...terminalNode,x:{...terminalNode.x,value:999}}}}]);
+      const rootInputs=doc.geometryInputTargetsByElementId!.get(consumer.id!)!;
+      if(!lowered||!("kind" in lowered)||lowered.kind!=="geometryValue"||sourceAnchor?.type!=="line")throw Error("missing root alias input");
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...sourceAnchor,startPoint:{mode:"geometryValue",occurrence:a.occurrence}})});
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...sourceAnchor,startPoint:null})} as unknown as typeof doc);
+      reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id!,new Map(rootInputs).set(paramKey,{...lowered,occurrence:t.occurrence}))});
+      const runtimeAuthority=doc.moduleGeometryRuntime!;
+      reject({...doc,moduleGeometryRuntime:{...runtimeAuthority,geometryInputTargetsByRuntimeElementId:new Map(runtimeAuthority.geometryInputTargetsByRuntimeElementId).set(consumer.id!,new Map([[paramKey,lowered]]))}});
+      for(const item of [a,t])reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(item.key,-1)}});
+      const originalSites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)!;
+      const site=sites![0]!,siteMap=semantic.rootGeometryReferencesByStatementId as Map<string,typeof originalSites>;
+      const changeSite=(changed:typeof site)=>{
+        siteMap.set(consumer.sid,originalSites.map(item=>item===site?changed:item));try{reject(doc);}finally{siteMap.set(consumer.sid,originalSites);}
+      };
+      if(ref.target?.kind!=="geometryValue"||ref.target.backingTarget?.kind!=="geometryValue")throw Error("missing exact alias target");
+      changeSite({...site,reference:{...ref,target:{...ref.target,backingTarget:{...ref.target.backingTarget,statementId:other.sid,statementIndex:other.i,identity:{documentId:root.documentId,localIdentity:other.sid}}}}});
+      changeSite({...site,reference:{...ref,target:{...ref.target,backingTarget:null}}});
+      const originalPhysical=a.source.payloadPhysicalSpans;
+      Object.assign(a.source,{payloadPhysicalSpans:{...originalPhysical,initializer:{...originalPhysical!.initializer,segments:[]}}});
+      try{reject(doc);}finally{Object.assign(a.source,{payloadPhysicalSpans:originalPhysical});}
+      expect(query()).toEqual(selectedTarget);
+    }
+
+    return {consumer,x,y,slot,a,t,target:selectedTarget};
   });
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
   if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
@@ -15066,7 +15118,7 @@ it("#2214 S5 direct alias survives a failed consumer without manufacturing an en
     const statementIndex=doc.statements.findIndex(st=>st.name===name),row=doc.statements[statementIndex]!.line-1;
     const char=lines[row]!.indexOf("Alias"),from=lines.slice(0,row).join("\n").length+1+char;
     const elementId=map.elementIdByStatementIndex.get(statementIndex)!;
-    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character:char})).toBeNull();
+    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character:char})).toMatchObject({elementId,endpoint:"start",occurrence,statementIndex});
     return {elementId,endpoint:"start" as const,occurrence,statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+5},offset:from};
   });
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});

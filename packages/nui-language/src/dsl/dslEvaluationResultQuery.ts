@@ -3223,61 +3223,114 @@ const ordinaryRequiredGeometryEdge=(edge:TypedDependencyEdge)=>edge.kind==="geom
   !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
   edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
 
-/** Direct required literal coordinate const used by an ordinary graph segment.
- * The root authored anchor and its unique dependency edge are independent
- * evidence; never infer a source from the equality of evaluated coordinates. */
+/** Direct required literal coordinate const or a single authored alias to
+ * one. Static anchor may be the terminal while the effective root input is
+ * the selected alias; each is independently proved by canonical graph cells. */
 const proveGraphLiteralPointOperand=(compiled:CompiledDslDocument,
     authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
     owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
     index:number,key:"startPoint"|"endPoint",reference:ModuleGeometryReferenceSemantic,
     name:string,valueSpan:DslSpan,spend:InspectionWorkCharge):GeometryValueOccurrence|null=>{
   const target=reference.target,namespace=compiled.sourceLexicalNamespace,graph=compiled.typedDependencyGraph;
+  const rootPointTarget=(candidate:ModuleGeometrySourceTarget|null|undefined):candidate is Extract<ModuleGeometrySourceTarget,{kind:"geometryValue"}>=>
+    candidate?.kind==="geometryValue"&&candidate.declaredInterfaceType==="point"&&!candidate.directRequiredRecordPathAlias&&
+    candidate.ownerModuleDefinitionStatementId===null&&candidate.ownerModuleDefinitionStatementIndex===null&&
+    candidate.pointKey===undefined&&candidate.stagePath===undefined&&
+    candidate.identity?.documentId===authority.root.documentId&&candidate.identity.localIdentity===candidate.statementId;
   if(!namespace||!graph||reference.role!=="pointReference"||reference.resolution!=="resolved"||
       reference.valueType?.kind!=="point"||!reference.nameSpan||!sameSpan(reference.nameSpan,valueSpan)||
-      target?.kind!=="geometryValue"||target.declaredInterfaceType!=="point"||target.backingTarget!==null||
-      target.ownerModuleDefinitionStatementId!==null||target.ownerModuleDefinitionStatementIndex!==null||
-      target.pointKey!==undefined||target.stagePath!==undefined||
-      target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId)return null;
+      !rootPointTarget(target))return null;
   const identity=proveImmutableDeclarationIdentity(compiled,target.statementIndex,"point",owner.scope,spend,authority);
   if(!identity||identity.occurrence.sourceStatementId!==target.statementId||identity.statement.name!==name)return null;
-  const {statement,value,initializer,occurrence}=identity;
+  const {statement,value,occurrence}=identity;
   const lookup=resolveSourceLexicalDeclaration(namespace,index,name,spend);
   if(lookup.kind!=="resolved"||lookup.declaration.kind!=="typedDeclaration"||
       lookup.declaration.statement!==statement||lookup.declaration.statementIndex!==target.statementIndex||
-      lookup.declaration.statementId!==target.statementId||lookup.declaration.scopeId!==owner.scope||
-      value.initializer!==null||value.backingTarget!==null)return null;
-  const logical=exactGraphImmutableInitializer(compiled,target.statementIndex,statement,initializer,spend,authority);
+      lookup.declaration.statementId!==target.statementId||lookup.declaration.scopeId!==owner.scope)return null;
+  const sameOccurrence=(other:GeometryValueOccurrence|null|undefined,expected:GeometryValueOccurrence)=>
+    !!other&&Array.isArray(other.instancePath)&&ordinaryValueOccurrence(other)&&
+    other.sourceStatementId===expected.sourceStatementId;
+  const exactCell=(endpoint:string)=>{
+    const edges=graph.directByEndpointId.get(endpoint);
+    if(!Array.isArray(edges)||!spend(edges.length))return null;
+    for(let i=0;i<edges.length;i++)if(!edges[i]?.from||!edges[i]?.to)return null;
+    return edges;
+  };
+  const required=(edge:TypedDependencyEdge)=>ordinaryRequiredGeometryEdge(edge)&&!edge.moduleCompletion;
+  const exactValueEndpoint=(endpoint:TypedDependencyEdge["to"],expected:typeof identity)=>
+    endpoint.kind==="geometry-value"&&endpoint.id===geometryValueOccurrenceKey(expected.occurrence)&&
+    endpoint.name===expected.occurrence.sourceStatementId&&endpoint.statementIndex===expected.value.statementIndex&&
+    Number.isFinite(endpoint.sourceExecutionPosition)&&(endpoint.sourceExecutionPosition??-1)>=0;
+  const terminalTarget=target.backingTarget;
+  let terminal=identity;
+  let aliasEdge:TypedDependencyEdge|undefined;
+  if(terminalTarget!==null){
+    const ref=value.initializer,link=ref?.target,backing=value.backingTarget;
+    const sameTerminal=(candidate:ModuleGeometrySourceTarget|null|undefined)=>
+      rootPointTarget(candidate)&&candidate.backingTarget===null&&rootPointTarget(terminalTarget)&&terminalTarget.backingTarget===null&&
+      candidate.statementId===terminalTarget.statementId&&candidate.statementIndex===terminalTarget.statementIndex;
+    if(!ref||value.construction!==null||value.valueExpression!==null||!sameTerminal(terminalTarget)||
+        !sameTerminal(link)||!sameTerminal(backing)||!rootPointTarget(terminalTarget)||
+        ref.valueType?.kind!=="point"||!ref.span||!ref.nameSpan||!sameSpan(ref.span,identity.initializer)||
+        !sameSpan(ref.nameSpan,identity.initializer)||
+        !exactGraphImmutableInitializer(compiled,target.statementIndex,statement,identity.initializer,spend,authority))return null;
+    const next=proveImmutableDeclarationIdentity(compiled,terminalTarget.statementIndex,"point",owner.scope,spend,authority);
+    if(!next||next.occurrence.sourceStatementId!==terminalTarget.statementId||next.statement.name!==ref.source||
+        next.value.initializer!==null||next.value.backingTarget!==null)return null;
+    terminal=next;
+    const aliasCell=exactCell("geometry-value:"+geometryValueOccurrenceKey(occurrence));
+    const edge=aliasCell?.[0];
+    if(aliasCell?.length!==1||!edge||!required(edge)||!exactValueEndpoint(edge.from,identity)||!exactValueEndpoint(edge.to,terminal)||
+        edge.from.kind!=="geometry-value"||edge.to.kind!=="geometry-value"||
+        edge.from.rootConstruction?.kind!=="reference"||edge.to.rootConstruction?.kind!=="coordinate")return null;
+    const lowered=edge.from.rootConstruction.target;
+    if(lowered?.kind!=="geometryValue"||lowered.geometryType!=="point"||lowered.statementId!==terminal.occurrence.sourceStatementId||
+        lowered.statementIndex!==edge.to.sourceExecutionPosition||lowered.pointKey!==undefined||lowered.stagePath!==undefined||
+        !sameOccurrence(lowered.occurrence,terminal.occurrence))return null;
+    // The established alias-name source/lexical proof is safe to reuse only
+    // after the whole selected cell and direct terminal have been bounded.
+    // That proof cannot follow a second link or drawable through this lane.
+    const proven=proveGraphImmutablePointAlias(compiled,target.statementIndex,owner.scope,spend,authority);
+    if(!sameOccurrence(proven,occurrence))return null;
+    aliasEdge=edge;
+  }else if(value.initializer!==null||value.backingTarget!==null)return null;
+  const logical=exactGraphImmutableInitializer(compiled,terminal.value.statementIndex,terminal.statement,terminal.initializer,spend,authority);
   if(!logical)return null;
-  const construction=proveExactLiteralCoordinateConstruction(logical.logicalText,initializer,value.construction,spend);
+  const construction=proveExactLiteralCoordinateConstruction(logical.logicalText,terminal.initializer,terminal.value.construction,spend);
   if(!construction)return null;
-  const expr=value.valueExpression;
-  if(expr&&(expr.kind!=="construction"||!expr.span||!sameSpan(expr.span,initializer)||
+  const expr=terminal.value.valueExpression;
+  if(expr&&(expr.kind!=="construction"||!expr.span||!sameSpan(expr.span,terminal.initializer)||
       (expr.valueType&&expr.valueType.kind!=="point")||
-      !proveExactLiteralCoordinateConstruction(logical.logicalText,initializer,expr.construction,spend)))return null;
+      !proveExactLiteralCoordinateConstruction(logical.logicalText,terminal.initializer,expr.construction,spend)))return null;
   const destination=compiled.sourceElementsByStatementIndex.get(index);
   if(destination?.type!=="line")return null;
   const anchor=destination[key];
-  const sameOccurrence=(other:GeometryValueOccurrence)=>!!other&&Array.isArray(other.instancePath)&&ordinaryValueOccurrence(other)&&
-    other.sourceStatementId===occurrence.sourceStatementId;
-  if(anchor?.mode!=="geometryValue"||anchor.pointKey!==undefined||!sameOccurrence(anchor.occurrence))return null;
+  if(anchor?.mode!=="geometryValue"||anchor.pointKey!==undefined||!sameOccurrence(anchor.occurrence,terminal.occurrence))return null;
   const lowered=compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get(key);
   if(!lowered||!("kind" in lowered)||lowered.kind!=="geometryValue"||lowered.geometryType!=="point"||
-      lowered.sourceText!==name||lowered.pointKey!==undefined||lowered.stagePath!==undefined||!sameOccurrence(lowered.occurrence)||
+      lowered.sourceText!==name||lowered.pointKey!==undefined||lowered.stagePath!==undefined||!sameOccurrence(lowered.occurrence,occurrence)||
       compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.has(key)||
       compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.has(key))return null;
-  const occurrenceKey=geometryValueOccurrenceKey(occurrence);
-  const edges=graph.directByEndpointId.get("element:"+owner.elementId);
-  if(!Array.isArray(edges)||!spend(edges.length))return null;
-  for(let i=0;i<edges.length;i++)if(!edges[i]?.from||!edges[i]?.to)return null;
-  const matching=edges.filter(edge=>edge.to.kind==="geometry-value"&&edge.to.id===occurrenceKey);
-  const edge=matching[0];
-  if(matching.length!==1||!edge||!ordinaryRequiredGeometryEdge(edge)||edge.moduleCompletion||
-      edge.from.kind!=="element"||edge.from.id!==owner.elementId||edge.from.statementIndex!==index||
-      edge.to.kind!=="geometry-value"||edge.to.name!==target.statementId||edge.to.statementIndex!==target.statementIndex||
-      !Number.isFinite(edge.to.sourceExecutionPosition)||(edge.to.sourceExecutionPosition??-1)<0)return null;
-  const program=edge.to.rootConstruction;
-  if(program?.kind!=="coordinate")return null;
-  return exactTypedLiteralCoordinate(construction,program)?occurrence:null;
+  const edges=exactCell("element:"+owner.elementId);
+  if(!edges)return null;
+  const selectedEdge=(expected:typeof identity)=>{
+    const key=geometryValueOccurrenceKey(expected.occurrence);
+    const matching=edges.filter(edge=>edge.to.kind==="geometry-value"&&edge.to.id===key);
+    const edge=matching[0];
+    return matching.length===1&&edge&&required(edge)&&edge.from.kind==="element"&&edge.from.id===owner.elementId&&
+      edge.from.statementIndex===index&&edge.to.kind==="geometry-value"&&exactValueEndpoint(edge.to,expected)?edge:null;
+  };
+  const own=selectedEdge(identity);
+  if(!own||own.to.kind!=="geometry-value")return null;
+  const terminalConsumer=aliasEdge?selectedEdge(terminal):own;
+  if(!terminalConsumer||terminalConsumer.to.kind!=="geometry-value")return null;
+  if(aliasEdge){
+    const from=aliasEdge.from,to=aliasEdge.to;
+    if(from.kind!=="geometry-value"||to.kind!=="geometry-value"||own.to.rootConstruction!==from.rootConstruction||
+        own.to.sourceExecutionPosition!==from.sourceExecutionPosition||terminalConsumer.to.rootConstruction!==to.rootConstruction||
+        terminalConsumer.to.sourceExecutionPosition!==to.sourceExecutionPosition)return null;
+  }
+  return exactTypedLiteralCoordinate(construction,terminalConsumer.to.rootConstruction)?occurrence:null;
 };
 
 /** Complete canonical unmutated source stage cells. A recipe-bearing or
