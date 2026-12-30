@@ -23,7 +23,7 @@ export type SewingAssembly = {
   tucks: (Row & { edge: Member; stack: Member[]; tip: Member; layTo: Member })[];
   diamonds: (Row & { diamond: Member })[];
   darts: Dart[];
-  inserts: (Row & { root: Seam | Member | Fold; reverseRoot?: boolean; into: Seam | Dart | Member; center?: Member })[];
+  inserts: (Row & { root: Seam | Member | Fold; bindingError?: string; reverseRoot?: boolean; into: Seam | Dart | Member; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
   colors: (Row & { targets: Piece[] })[];
@@ -323,6 +323,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         break;
       }
       case "insert": {
+        const before = diagnostics.length;
         const into = insertHost(row);
         const center = arg(row.source, "center") ? mark(row, "center") : undefined;
         if (center && into && !("piece" in into) && center.piece !== ("left" in into ? into.left.piece : into.a[0]?.piece))
@@ -359,7 +360,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
             bagRoots.set(piece, roots);
           }
           if ("a" in into && into.a.length) mounts.add(into.a[0].piece);
-          plan.inserts.push({ ...row, root, into, center, ...(reversed ? { reverseRoot: true } : {}) });
+          plan.inserts.push({ ...row, root, into, center, bindingError: diagnostics[before]?.message, ...(reversed ? { reverseRoot: true } : {}) });
         }
         break;
       }

@@ -1,6 +1,8 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationResult } from "../geometry/evaluationTypes";
 import { eps, gap, sewingOutline, type Panel, type Path, type XY } from "./sewingOutline";
+import { resolveInsertions, type Mount } from "./sewingInserts";
+import { seamTraces, insertTraces } from "./sewingTraces";
 import { sewingTucks } from "./sewingTucks";
 import { attr, id, memberId, sewingValues, type Assembly, type Member, type Piece, type Values } from "./sewingSource";
 
@@ -86,7 +88,7 @@ export function seamGeometry(
   const pairs = new Map(plan.unfilled.flatMap(pair => pair.parts.map(p => [p, pair] as const)));
   const { tucks, folded, finished } = sewingTucks(plan, panel, path, mark, station, v,
     invalidFolds ? (edge, error) => invalidFolds.set(edge, message(error)) : undefined);
-  return { panel, path, mark, pairs, tucks, finished, folded };
+  return { panel, path, mark, pairs, tucks, finished, folded, station };
 }
 
 type Measurement = { a: Chain; b: Chain; matchMm: XY[]; intervals: XY[]; ease: string; tolerance: number };
@@ -272,7 +274,49 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
     });
   }
   const legs = new Set(usable.darts.flatMap(d => [geometry.path(d.left), geometry.path(d.right)]));
-  const { resolved, options } = resolveSeamPaths(usable, geometry, legs, v, issues);
+  const paths = resolveSeamPaths(usable, geometry, legs, v, issues);
+  const { resolved, options } = paths;
+  type Insert = Assembly["inserts"][number];
+  const mounts = new Map<Insert, Mount>(), errors = new Map<Insert, string>();
+  const bySeam = new Map<Seam, Insert[]>();
+  const rootGroup = new Map<Piece, Insert[]>();
+  const inserts = plan.inserts.filter(item => {
+    const { into, root } = item;
+    if (!("a" in into)) return false;
+    const siblings = bySeam.get(into) ?? [];
+    siblings.push(item);
+    bySeam.set(into, siblings);
+    const roots = "piece" in root ? [] : "fold" in root ? root.fold : [root];
+    const pieces = "piece" in root ? [root.piece] : roots.flatMap(s => [...s.a, ...s.b].map(m => m.piece));
+    for (const piece of new Set(pieces)) {
+      const group = rootGroup.get(piece) ?? [];
+      group.push(item);
+      rootGroup.set(piece, group);
+    }
+    const reason = item.bindingError ?? issues.get(into) ?? roots.map(s => issues.get(s)).find(Boolean)
+      ?? pieces.map(p => missing.get(p)).find(Boolean);
+    if (reason) errors.set(item, reason);
+    return !reason;
+  });
+  resolveInsertions({ ...usable, inserts }, geometry, paths, v, undefined, { mounts, issues: errors });
+  // A missing neighbour can change the orientation of the entire root.
+  for (const group of rootGroup.values()) {
+    const reason = group.map(item => errors.get(item)).find(Boolean);
+    if (reason) for (const item of group) errors.set(item, errors.get(item) ?? reason);
+  }
+  function inspectInsert(item: Insert) {
+    const mount = mounts.get(item);
+    const issue = errors.get(item);
+    const span = item.source.namePhysicalSpan?.segments[0] ?? item.source.documentRange;
+    const value = mount && !issue ? mount : undefined;
+    return {
+      name: item.name, span, issue,
+      before: value?.rangeMm[0],
+      width: value && value.rangeMm[1] - value.rangeMm[0],
+      after: value && value.host.length - value.rangeMm[1],
+      traces: value && insertTraces(geometry, item, value, resolved)
+    };
+  }
   return plan.seams.map(s => {
     const measured = resolved.get(s);
     function bank(key: "a" | "b") {
@@ -294,7 +338,9 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
       total: compare(a.length, b.length),
       marks: s.matches.map(([u, w]) => memberName(u) + " / " + memberName(w)),
       intervals: measured?.intervals.map(([x, y]) => compare(x, y)),
-      issue: issues.get(s)
+      issue: issues.get(s),
+      traces: measured && !issues.has(s) ? seamTraces(geometry, s, resolved) : undefined,
+      inserts: (bySeam.get(s) ?? []).map(inspectInsert)
     };
   });
 }

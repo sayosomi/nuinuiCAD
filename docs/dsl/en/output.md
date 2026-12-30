@@ -87,6 +87,22 @@ A seam may have equal totals and still differ between marks. Differences
 remain visible even when easing permits them. A dash means the value
 could not be determined. The command leaves the source and files untouched.
 
+Try [the highlighted seam example](../../../examples/sewing-highlight.nui).
+Choose **Open Canvas** in the list if needed. Turn on **Highlight on Canvas**,
+then click a seam or use Up and Down to step through seams and inserts.
+On Side.L, match the circle at the start to the other circle. The squares
+mark the ends, arrows show travel and triangles mark explicit matches.
+Both banks measure 30 mm. The mark 8 mm from the start on Front meets
+the mark 22 mm along the original reversed edge on Back.
+
+On Top.L, choose Place.L to see the 12 mm root on the 5–17 mm range.
+The distances before and after it on bank a are 5 and 23 mm. These
+lengths can include other inserts. The root adds nothing to seam totals.
+Use the side selector to isolate a solid or dashed line on overlapping
+cuts. The L and R rows trace the same source half. Use **Zoom to target**
+to change the view explicitly. Turn off highlighting, press Escape in the
+list or close the list to clear the overlay. It also clears during updates.
+
 ### Exporting from VS Code
 
 Save the source and its dependencies. With the `.nui` file active in a

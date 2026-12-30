@@ -1,4 +1,10 @@
-import { commandHandlerFor, emitDocumentChange, type TestPanel, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
+import { messageHandlerFor, trackMock, commandHandlerFor, emitDocumentChange, type TestPanel, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
+import { act, render } from "@testing-library/react";
+import { createElement } from "react";
+import type { ExtensionToVscodeMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
+import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
+import { initialCadDocumentState, useCadDocumentStore } from "../../src/state/cadDocumentStore";
+import { initialCadUiState, useCadUiStore } from "../../src/state/cadUiStore";
 import type { SeamLengthRow } from "../../src/output/sewingMeasurements";
 import { runInNewContext } from "node:vm";
 import type * as vscode from "vscode";
@@ -798,3 +804,129 @@ it.each(["q", "t", "A"])("keeps the finished length unknown until tuck mark %s r
     }
   });
 });
+
+it.each(["local", "imported"])("follows list keyboard selection on the matching %s Canvas and retires old geometry", async mode => {
+  const source = mode === "local" ? await readFile("examples/sewing-highlight.nui", "utf8") : imported;
+  await run(source, async ({ doc, folder }) => {
+    const list = await showLengths();
+    const first = await ready(list);
+    const receive = list.webview.onDidReceiveMessage.mock.calls[0][0];
+    const html = new DOMParser().parseFromString(list.webview.html, "text/html");
+    const pending = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    const send = (request: Promise<unknown>) => {
+      pending.add(request);
+      void request.catch(e => errors.push(e)).finally(() => pending.delete(request));
+    };
+    let publish!: (e: { data: unknown }) => void;
+    runInNewContext(html.querySelector("script")!.textContent!, {
+      document: html, acquireVsCodeApi: () => ({ postMessage: (msg: unknown) => send(receive(msg)) }),
+      window: { addEventListener: (_: string, callback: typeof publish) => { publish = callback; } }
+    });
+    list.webview.postMessage.mockImplementation((data: unknown) => { publish({ data }); return Promise.resolve(true); });
+    publish({ data: first });
+    const button = (id: string) => html.querySelector<HTMLButtonElement>("#" + id)!;
+    button("toggle").click();
+    await vi.waitFor(() => expect(button("hint").textContent).toMatch(/Open|開いて/));
+    button("open").click();
+    const panel = mocks.panels.find(p => p.viewType === "nuinuiCAD.canvas")!;
+    expect(panel.documentUri).toEqual(doc.uri);
+    const handle = messageHandlerFor(panel);
+    const previous = vscodeWebviewApi();
+    const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+    const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+    const dimensions = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect"))
+      .mockReturnValue({ width: 500, height: 400, x: 0, y: 0, left: 0, top: 0, right: 500, bottom: 400 } as DOMRect);
+    const ctx = new Proxy({}, {
+      get: (_, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+      set: () => true
+    }) as CanvasRenderingContext2D;
+    const mockCanvas = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(ctx);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    let mounted: ReturnType<typeof render> | undefined;
+    try {
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => send(handle(JSON.parse(JSON.stringify(message)))) };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?sewing");
+      mounted = render(createElement(VSCodeApp, { api }));
+      const overlay = () => mounted!.container.querySelector("[data-sewing-highlight]");
+      const wait = (fn: () => void) => vi.waitFor(fn, { timeout: 6000 });
+      if (mode === "imported") {
+        await wait(() => expect(overlay()?.textContent).toContain("Front.base"));
+        const previous = overlay()!.querySelector("polyline")!.getAttribute("points");
+        const file = join(folder, "cut.nui");
+        await writeFile(file, library.replaceAll("20", "25"));
+        await act(async () => {
+          for (const watcher of mocks.savedFileWatchers) watcher.change?.(testUri("file://" + file, file, "file"));
+        });
+        await wait(() => expect(overlay()).toBeNull());
+        await wait(() => expect(overlay()?.textContent).toContain("Front.base"));
+        expect(overlay()!.querySelector("polyline")!.getAttribute("points")).not.toBe(previous);
+        expect(doc.getText()).toBe(imported);
+        panel.dispose();
+        await wait(() => expect(button("hint").textContent).toMatch(/Open|開いて/));
+        list.dispose();
+        return;
+      }
+      await wait(() => expect(overlay()?.textContent).toContain("Front.L.side"));
+      expect(overlay()!.querySelectorAll("polygon")).toHaveLength(2);
+      expect(overlay()!.querySelectorAll("polyline[stroke-dasharray]")).toHaveLength(1);
+      const start = useCadUiStore.getState();
+      const press = (key: string) => html.querySelector('[aria-current="true"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      press("ArrowDown");
+      await wait(() => expect(overlay()?.textContent).toContain("Front.R.side"));
+      press("ArrowDown");
+      await wait(() => expect(overlay()?.textContent).toContain("Front.L.top"));
+      press("ArrowDown");
+      await wait(() => expect(overlay()?.textContent).toContain("Ear.L.root"));
+      expect(html.querySelector('[aria-current="true"]')!.textContent).toMatch(/12 mm.*5 mm.*23 mm/);
+      expect(overlay()!.querySelectorAll("polygon")).toHaveLength(0);
+      expect(overlay()!.querySelectorAll("circle")).toHaveLength(3);
+      const side = html.querySelector<HTMLSelectElement>("#side")!;
+      side.value = "first";
+      side.dispatchEvent(new Event("change"));
+      await wait(() => expect(overlay()?.querySelectorAll("polyline")).toHaveLength(1));
+      expect(overlay()?.textContent).toContain("Ear.L.root");
+      expect(useCadUiStore.getState().canvasViewport).toEqual(start.canvasViewport);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(start.selectedElementIds);
+      button("fit").click();
+      await wait(() => expect(useCadUiStore.getState().canvasViewport).not.toEqual(start.canvasViewport));
+      const previousFrame = panel.webview.postMessage.mock.calls.map(([m]) => m as ExtensionToVscodeMessage)
+        .findLast(m => m.type === "canvasSeamHighlight" && m.display);
+      await act(async () => { edit(doc, source.replace("[5, 17]", "[36, 48]")); });
+      await wait(() => expect(overlay()).toBeNull());
+      await wait(() => expect(html.querySelector(".insert .problem")?.textContent).toMatch(/範囲外/));
+      act(() => window.dispatchEvent(new MessageEvent("message", { data: previousFrame })));
+      expect(overlay()).toBeNull();
+      await act(async () => { edit(doc, source); });
+      await wait(() => expect(overlay()?.textContent).toContain("Ear.L.root"));
+      press("Escape");
+      await wait(() => expect(overlay()).toBeNull());
+      button("toggle").click();
+      await wait(() => expect(overlay()?.textContent).toContain("Ear.L.root"));
+      list.dispose();
+      await wait(() => expect(overlay()).toBeNull());
+      expect(doc.getText()).toBe(source);
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+      expect(errors).toEqual([]);
+    } finally {
+      await act(async () => { mounted?.unmount(); await Promise.all([...pending]); });
+      if (mode === "local") panel.dispose();
+      setVscodeWebviewApi(previous);
+      dimensions.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+      mockCanvas.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+}, 45000);

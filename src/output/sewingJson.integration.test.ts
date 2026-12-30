@@ -293,7 +293,16 @@ it("joins the two dart mouths in material order on one free-ended cut", async ()
     Second: { root: { piece: "Tail", section: "E1", reverse: false }, into: { dart: "FoldBack" },
       rangeMm: [0, 12], insetMm: 0, ease: "none" }
   });
-  const swapped = tail.replace(/(  insert First.*)\n(  insert Second.*)/, "$2\n$1");
+  const across = tail.replace("Front.E2], b: [Back.E2]", "Front.E2, Front.E5], b: [Back.E2, Back.E5]")
+    .replace(/sew Seam5.*/, "");
+  expect((await plan(across)).inserts).toEqual(data.inserts);
+  // The second mouth is 2 mm further along a seam with identical total length.
+  const other = across.slice(across.indexOf("line Head0"), across.indexOf("line Tab0"))
+    .replaceAll("Head", "Other").replaceAll("42.770329", "44.770329")
+    .replaceAll("21.229670", "23.229670").replaceAll("(32, 37)", "(34, 37)");
+  const apart = across.replace("line Tab0", other + "line Tab0").replace("Back(panel: HeadCut)", "Back(panel: OtherCut)");
+  await expect(plan(apart)).rejects.toThrow(/First|Second/);
+  const swapped = tail.replace(/( {2}insert First.*)\n( {2}insert Second.*)/, "$2\n$1");
   expect((await plan(swapped.replace("reverse(Tail.E0)", "Tail.E0"))).inserts).toEqual(data.inserts);
   const centered = await plan(tail.replace("rangeMm: [0, 10]", "center: Front.Center"));
   expect(centered.inserts.First).toMatchObject({ center: "Center", root: { reverse: true } });
@@ -1835,4 +1844,67 @@ it("withholds only the affected finished bank when a tuck mark is missing", asyn
   expect(rows.find(r => r.name === "Right")!.issue).toBeUndefined();
   expect(rows.find(r => r.name === "Lower")!.total.a).toBeGreaterThan(0);
   expect(() => planSewingJson(doc, evaluation)).toThrow(/Missing/);
+});
+
+const highlight = readFileSync("examples/sewing-highlight.nui", "utf8");
+
+async function inspect(text: string) {
+  const { doc, evaluation } = await evaluate(text);
+  const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+  expect(doc.spans.sourceMap.source).toBe(text);
+  return (name: string) => rows.find(r => r.name === name)!;
+}
+
+it("traces 8 mm from the joined end at 22 mm on the reversed bank in the original half", async () => {
+  const row = await inspect(highlight);
+  const json = await plan(highlight, true);
+  for (const side of ["L", "R"]) {
+    const name = "Side." + side;
+    expect(json.seams[name].matchMm).toEqual([[expect.closeTo(8), expect.closeTo(8)]]);
+    expect(row(name).traces).toEqual([
+      { role: "a", label: "Front." + side + ".side", paths: [[[40, 30], [40, 0]]], marks: [[40, 22]] },
+      { role: "b", label: "Back." + side + ".side", paths: [[[140, 30], [140, 0]]], marks: [[140, 22]] }
+    ]);
+  }
+  const curved = await inspect(pouch);
+  const arc = curved("RimSeam").traces![0];
+  expect(arc.paths[0][0]).toEqual([20, 0]);
+  expect(arc.paths[0].at(-1)).toEqual([-20, expect.closeTo(0)]);
+  expect(arc.paths[0]).toContainEqual([expect.closeTo(0), expect.closeTo(20)]);
+  const split = (await inspect(easePouch))("Rim.R").traces![0];
+  expect(split.paths).toHaveLength(2);
+  expect(split.marks).toHaveLength(1);
+  expect(split.paths[0].at(-1)).toEqual(split.paths[1][0]);
+  expect(split.marks[0]).not.toEqual(split.paths[1][0]);
+});
+
+it("clips each host to its mount without counting inserts as seam intervals", async () => {
+  const row = await inspect(highlight);
+  const centered = await inspect(highlight.replace("rangeMm: [5, 17]", "center: Front.center, width: 12"));
+  const reverse = await inspect(highlight.replace("root: Ear.root", "root: reverse(Ear.root)"));
+  for (const side of ["L", "R"]) {
+    const name = "Top." + side;
+    const top = row(name);
+    expect(top.total).toMatchObject({ a: 40, b: 40 });
+    expect(top.intervals).toHaveLength(1);
+    const mount = top.inserts[0];
+    expect(mount).toMatchObject({ name: "Place." + side, width: 12, before: 5, after: 23 });
+    expect(mount.traces!.map(t => t.paths)).toEqual([
+      [[[5, 50], [17, 50]]], [[[5, 30], [17, 30]]], [[[105, 30], [117, 30]]]
+    ]);
+    expect(centered(name).inserts[0].traces).toEqual(mount.traces);
+    const flipped = reverse(name).inserts[0].traces!;
+    expect(flipped.slice(1)).toEqual(mount.traces!.slice(1));
+    expect(flipped[0].paths).toEqual([[[17, 50], [5, 50]]]);
+  }
+  const invalid = await inspect(highlight.replace("[5, 17]", "[35, 47]"));
+  expect(invalid("Top.L").inserts[0]).toMatchObject({ issue: expect.stringMatching(/範囲外/), traces: undefined, width: undefined });
+  expect(invalid("Side.L").traces).toHaveLength(2);
+  const bag = await inspect(splitBag);
+  const east = bag("East").inserts[0], west = bag("West").inserts[0];
+  expect([east.before, east.width, west.before, west.width]).toEqual([0, 7, 22, 3]);
+  expect(west.traces![2].paths[0].at(-1)).toEqual([25, 0]);
+  expect(east.traces![2].paths[0][0]).toEqual([25, 0]);
+  expect(west.traces![0].paths[0].at(-1)).toEqual([3, 0]);
+  expect(east.traces![0].paths[0][0]).toEqual([3, 0]);
 });
