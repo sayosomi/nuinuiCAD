@@ -2702,7 +2702,7 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
     if(closed){
       closedSpan=closed.valueSpan;
       const raw=logical.logicalText.slice(closedSpan.start,closedSpan.end);
-      if(raw==="true"&&allowClosed&&!borrowed&&spans.length>=3)closedPath=true;
+      if(raw==="true"&&allowClosed&&spans.length>=3)closedPath=true;
       else if(raw!=="false")return null;
     }
   }
@@ -2747,14 +2747,14 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
     {occurrence,publicationKind:"polyline",segmentCount:spans.length-1};
 };
 
-/** Required same-interface const aliases to a direct literal segment or open
- * polyline. The authored hops survive semantic lowering, while every graph
+/** Required same-interface const aliases to a direct literal segment or
+ * literal open/closed polyline. The authored hops survive semantic lowering, while every graph
  * edge reaches the terminal. Prove both identities and read only the selected
  * alias's own publication. */
 const proveGraphImmutableLinearAlias=(compiled:CompiledDslDocument,index:number,scope:string,
     kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
     Pick<DslImmutableLinearEvaluationResultTarget,"occurrence"> &
-    ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number}) | null=>{
+    ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number;closed?:true}) | null=>{
   const namespace=compiled.sourceLexicalNamespace,graph=compiled.typedDependencyGraph;
   const selected=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
   if(!namespace||!graph||!selected?.value.initializer)return null;
@@ -2804,7 +2804,7 @@ const proveGraphImmutableLinearAlias=(compiled:CompiledDslDocument,index:number,
             !lowered.occurrence||!Array.isArray(lowered.occurrence.instancePath)||!ordinaryValueOccurrence(lowered.occurrence)||
             lowered.occurrence.sourceStatementId!==sid)return null;
       }
-      const proof=proveGraphImmutableLinearDeclaration(compiled,value.statementIndex,scope,kind,spend,authority,terminal.rootConstruction);
+      const proof=proveGraphImmutableLinearDeclaration(compiled,value.statementIndex,scope,kind,spend,authority,terminal.rootConstruction,kind==="path");
       return proof?{...proof,occurrence:selected.occurrence}:null;
     }
     const target=ref?.target,backing=value.backingTarget;
