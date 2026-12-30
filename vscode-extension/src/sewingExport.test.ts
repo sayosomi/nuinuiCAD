@@ -587,6 +587,66 @@ async function showLengths() {
   return panel!;
 }
 
+function lengthView(panel: TestPanel) {
+  const html = new DOMParser().parseFromString(panel.webview.html, "text/html");
+  let publish!: (e: { data: LengthFrame }) => void;
+  const postMessage = vi.fn();
+  runInNewContext(html.querySelector("script")!.textContent!, {
+    document: html, acquireVsCodeApi: () => ({ postMessage }),
+    window: { addEventListener: (_: string, callback: typeof publish) => { publish = callback; } }
+  });
+  return { html, publish, postMessage };
+}
+
+it.each(["ja", "en"])("displays current dart legs and drops an unresolved difference in %s", async language => {
+  const text = await readFile("examples/sewing-dart-ease.nui", "utf8");
+  await run(text, async ({ doc }) => {
+    mocks.displayLanguage = language;
+    const panel = await showLengths();
+    const { html, publish, postMessage } = lengthView(panel);
+    const first = await ready(panel);
+    publish({ data: first });
+    const summary = (name: string) => Array.from(html.querySelectorAll("summary"))
+      .find(node => node.querySelector("strong")?.textContent === name)!;
+    const amounts = () => Array.from(summary("FoldFront").querySelectorAll(".amount"), n => n.textContent);
+    const left = language === "ja" ? "左脚" : "Left leg";
+    const right = language === "ja" ? "右脚" : "Right leg";
+    expect(summary("FoldFront").textContent).toContain(left + "  Front.E3");
+    expect(summary("FoldFront").textContent).toContain(right + "  Front.E4");
+    expect(summary("FoldBack").textContent).toContain("Back.E3");
+    expect(amounts()).toEqual(["32 mm", "30 mm", "2 mm"]);
+    expect(summary("FoldFront").querySelector(".difference")?.textContent).toContain(left);
+    html.querySelector<HTMLButtonElement>("#toggle")!.click();
+    summary("FoldFront").click();
+    expect(postMessage.mock.calls.at(-1)![0].type).toBe("clear");
+    expect(html.querySelector<HTMLButtonElement>("#fit")!.disabled).toBe(true);
+
+    // The tip is (32, 37) and the mouth lies on y = 65.
+    const plain = text.replaceAll(", ease: @leftIntoRight", "");
+    const withLeft = (mm: number) => plain.replaceAll("47.491933384829665", String(32 + Math.sqrt(mm ** 2 - 28 ** 2)));
+    const changed = withLeft(29);
+    edit(doc, changed);
+    publish({ data: lastFrame(panel) });
+    expect(summary("FoldFront")).toBeUndefined();
+    const next = await ready(panel, first.generation);
+    publish({ data: next });
+    expect(amounts()).toEqual(["29 mm", "30 mm", "1 mm"]);
+    expect(summary("FoldFront").querySelector(".difference")?.textContent).toContain(right);
+    edit(doc, changed.replace("right: Front.E4", "right: Front.missing"));
+    const missing = await ready(panel, next.generation);
+    publish({ data: missing });
+    publish({ data: first });
+    expect(amounts()).toEqual(["29 mm", "—", "—"]);
+    expect(summary("FoldFront").querySelector(".difference")).toBeNull();
+    expect(summary("FoldBack").textContent).toContain("30 mm");
+    edit(doc, withLeft(30));
+    publish({ data: await ready(panel, missing.generation) });
+    expect(amounts()).toEqual(["30 mm", "30 mm", "0 mm"]);
+    expect(summary("FoldFront").querySelector(".difference")).toBeNull();
+    panel.dispose();
+  });
+});
+
 it("shows current unsaved intervals through the registered command, preserves the selected assembly and navigates by revision", async () => {
   const example = (await readFile("examples/sewing-ease.nui", "utf8"))
     .replace("= 55", "= 50").replace("= 34", "= 32").replace("@aIntoB", "@stretchShorter");
@@ -603,13 +663,7 @@ it("shows current unsaved intervals through the registered command, preserves th
     expect(row.total.difference).toBeCloseTo(0);
     expect(row.intervals?.map(i => [i.longer, i.difference])).toEqual([["a", expect.closeTo(2)], ["b", expect.closeTo(2)]]);
     // Run the exact script from the registered webview against the test DOM.
-    const html = new DOMParser().parseFromString(panel.webview.html, "text/html");
-    let publish!: (e: { data: LengthFrame }) => void;
-    const postMessage = vi.fn();
-    runInNewContext(html.querySelector("script")!.textContent!, {
-      document: html, acquireVsCodeApi: () => ({ postMessage }),
-      window: { addEventListener: (_: string, callback: typeof publish) => { publish = callback; } }
-    });
+    const { html, publish, postMessage } = lengthView(panel);
     publish({ data: first });
     const item = html.querySelectorAll("details")[index];
     item.querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
