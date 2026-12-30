@@ -10937,7 +10937,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10953,6 +10953,12 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10 registered graph imm
     "const ClosedBox:path=polyline(points:[(0,0),(3,0),(3,4),(0,4)],closed:true)",
     "namespace ClosedShape {","  const ClosedBox:path=polyline(points:[(6,7),(8,7),(8,10),(6,10)],closed:true)","  const NestedClosedAlias:path=ClosedBox","  const NestedClosedChain:path=NestedClosedAlias","}",
     "const Flat:line=segment(start:(0,0),end:(0,0))","const BadHop:line=Dynamic","const BadChain:line=BadHop","const ClosedHop:path=Closed","const ClosedChain:path=ClosedHop","const ClosedBoxAlias:path=ClosedBox","const ClosedBoxChain:path=ClosedBoxAlias",
+    "const Round:path=arc(center:(0,0),radius:10,start:0,end:90)",
+    "const TwinRound:path=arc(center:(0,0),radius:10,start:0,end:90,direction:@counterclockwise)",
+    "namespace ArcShape {","  const Round:path=arc(center:(6,7),radius:5,start:90,end:180)","}",
+    "const ArcAlias:path=Round","const ArcDynamic:path=arc(center:(0,0),radius:1+2,start:0,end:90)",
+    "const ArcClock:path=arc(center:(0,0),radius:10,start:0,end:90,direction:@clockwise)",
+    "const ArcHalf:path=arc(center:(0,0),radius:10,start:0,end:180)",
     "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
     "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
     "const MaybeSome:point?=if(true){coordinate(x:3,y:4)}else{none}",
@@ -11095,6 +11101,33 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10 registered graph imm
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(triangle&&i===5?labels[5]:values[i]);
       }
     }
+    const arcFields=["= Arc length","= Radius","= Center point","= Start point","= End point","= Start angle","= End angle","= Sweep angle","= Start radius angle","= End radius angle"];
+    const arcRoot=[String(Math.PI*5),"10","(0, 0)","(10, 0)",`(${Math.cos(Math.PI/2)*10}, 10)`,"90","0","90","0","90"];
+    const arcNested=[String(Math.PI*2.5),"5","(6, 7)","(6, 12)","(1, 7.000000000000001)","180","90","90","90","180"];
+    for(const [offset,values] of [[nameOffset("Round"),arcRoot],[nameOffset("TwinRound"),arcRoot],[source.lastIndexOf("const Round:")+6,arcNested]] as const){
+      for(let i=0;i<values.length;i++){
+        const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
+        const picker=await show(offset+Math.min(i,source.indexOf(":",offset)-offset));
+        expect(picker.items.map(item=>item.label)).toEqual([values[0]+" mm",...values.slice(1)]);
+        expect(picker.items.map(item=>item.description)).toEqual(arcFields);
+        expect(requests).toHaveBeenCalledTimes(before+1);expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+        picker.selectedItems=[picker.items[i]!];await picker.accept?.();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies+1);
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(values[i]);
+      }
+    }
+    const arcCount=requests.mock.calls.length,arcCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    for(const name of ["ArcAlias","ArcDynamic","ArcClock","ArcHalf"])await close(nameOffset(name));
+    await close(source.indexOf("arc(center:",nameOffset("Round")));
+    await writeFile(dependency,library+"// arc drift before dispatch\n");await close(nameOffset("Round"));
+    expect(requests).toHaveBeenCalledTimes(arcCount);await writeFile(dependency,library);
+    fail=true;await close(nameOffset("Round"));fail=false;expect(requests).toHaveBeenCalledTimes(arcCount+1);
+    drift=true;await close(nameOffset("TwinRound"));drift=false;await writeFile(dependency,library);expect(requests).toHaveBeenCalledTimes(arcCount+2);
+    const staleArc=await show(nameOffset("Round"));expect(staleArc.items[0]?.label).toBe(arcRoot[0]+" mm");staleArc.selectedItems=staleArc.items.slice(0,1);
+    await writeFile(dependency,library+"// arc drift before accept\n");await staleArc.accept?.();await writeFile(dependency,library);
+    const cancelledArc=await show(nameOffset("TwinRound"));expect(cancelledArc.items[0]?.label).toBe(arcRoot[0]+" mm");await cancelledArc.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(arcCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(arcCopies);
     const invalidCount=requests.mock.calls.length;
     for(const name of ["Dynamic","Flat","BadChain"])await close(source.indexOf("const "+name+":")+6);
     await close(rail-1);
