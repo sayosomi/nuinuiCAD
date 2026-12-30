@@ -19,6 +19,7 @@ export type CallSite = Readonly<{
 }>
 export type SourceSites = Readonly<{
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
+  helpers: readonly {file:string;name:string}[]
 }>
 const AUTHOR = '/author/'
 const SDK = '/sdk/'
@@ -205,6 +206,7 @@ export function analyzeSourceSites(identity: ExecutionIdentity, sources: Readonl
   const program = createProgram(sources, sdk)
   const checker = program.getTypeChecker()
   const calls: CallSite[] = []
+  const helpers:{file:string;name:string}[]=[]
   const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
   const entryModule=entryFile&&checker.getSymbolAtLocation(entryFile)
   let entrySymbol=entryModule&&checker.getExportsOfModule(entryModule).find(symbol=>symbol.name===identity.entry.exportName)
@@ -216,8 +218,11 @@ export function analyzeSourceSites(identity: ExecutionIdentity, sources: Readonl
     const path = authorPath(file.fileName)
     if (!path) continue
     const fileHash = hash(file.text)
+    const identifiers=new Set<string>()
+    const initialCount=calls.length
     const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
     const visit = (node: ts.Node) => {
+      if(ts.isIdentifier(node))identifiers.add(node.text)
       if (ts.isCallExpression(node) && !node.questionDotToken) {
         const sig = checker.getResolvedSignature(node)
         const decl = valueDeclaration(checker,node.expression)
@@ -239,8 +244,15 @@ export function analyzeSourceSites(identity: ExecutionIdentity, sources: Readonl
       ts.forEachChild(node, visit)
     }
     visit(file)
+    if(calls.length!==initialCount){
+      let name='__nuiTraceSourceCall'
+      // TypeScript normalizes escaped identifier spelling. Text searching
+      // would miss a different spelling of the same lexical binding.
+      while(identifiers.has(name))name+='_'
+      helpers.push({file:path,name})
+    }
   }
-  return { identity, calls, ...(entryDefinition?{entryDefinition}:{}) }
+  return { identity, calls, helpers, ...(entryDefinition?{entryDefinition}:{}) }
 }
 
 // The cursor is allowed only in an actual omitted positional slot, not
@@ -260,13 +272,51 @@ function viableSignatures(checker:ts.TypeChecker,node:ts.CallExpression,index:nu
     })
     if(!acceptable)return []
     const p=params[index]!
-    return [{operation,role:p.name,type:checker.typeToString(checker.getTypeOfSymbolAtLocation(p,node))}]
+    return [{operation,role:p.name,type:checker.typeToString(checker.getTypeOfSymbolAtLocation(p,node)),arity:params.length}]
   })
 }
 function uniqueRole(viable:ReturnType<typeof viableSignatures>){
   const first=viable[0]
-  return first&&viable.every(x=>x.role===first.role&&x.type===first.type&&x.operation===first.operation)
+  return first&&viable.every(x=>x.role===first.role&&x.type===first.type&&x.operation===first.operation&&x.arity===first.arity)
     &&!['input','options'].includes(first.role)?first:undefined
+}
+// Validate the actual present expressions with the real compiler, including
+// temporal-dead-zone and definite-assignment diagnostics. An incomplete call
+// can otherwise select a different overload for its error. Complete only
+// its later missing slots in a throwaway typecheck snapshot using bottom-type
+// holes. These holes are never part of a returned patch and never evaluated.
+function verifyDraftCompletion(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
+  path:string,node:ts.CallExpression,index:number,role:NonNullable<ReturnType<typeof uniqueRole>>,
+  program:ts.Program):boolean{
+  const file=node.getSourceFile(),start=node.getStart(file)
+  const missing=role.arity-node.arguments.length
+  if(missing<0)return false
+  if(missing>0){
+    const close=node.getChildren(file).at(-1)
+    if(close?.kind!==ts.SyntaxKind.CloseParenToken)return false
+    const at=close.getStart(file)
+    const holes=(node.arguments.hasTrailingComma||node.arguments.length===0?'':',')+Array(missing).fill('0 as never').join(',')
+    const completed=new Map(sources).set(path,file.text.slice(0,at)+holes+file.text.slice(at))
+    program=createProgram(completed,sdk)
+  }
+  const completedFile=program.getSourceFile(AUTHOR+path)
+  if(!completedFile)return false
+  const checker=program.getTypeChecker()
+  const diagnostics=[...program.getSyntacticDiagnostics(completedFile),...program.getSemanticDiagnostics(completedFile)]
+  let verified=false
+  const visit=(candidate:ts.Node)=>{
+    if(ts.isCallExpression(candidate)&&candidate.getStart(completedFile)===start){
+      const sig=checker.getResolvedSignature(candidate),op=sdkOperation(sig?.getDeclaration())
+      const parameter=sig?.getParameters()[index],span=range(candidate)
+      if(op===role.operation&&parameter?.name===role.role&&sdkValue(checker,candidate.expression,op)
+        &&candidate.arguments.length===role.arity
+        &&checker.typeToString(checker.getTypeOfSymbolAtLocation(parameter,candidate))===role.type
+        &&!diagnostics.some(d=>d.start!==undefined&&d.start<span.end&&d.start+(d.length??0)>=span.start))verified=true
+    }
+    ts.forEachChild(candidate,visit)
+  }
+  visit(completedFile)
+  return verified
 }
 function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>,
   path: string, cursor: number) {
@@ -286,7 +336,7 @@ function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMa
         && !containsComment(file.text.slice(comma.end,close.getStart(file)))) {
         const index=node.arguments.length
         const role=uniqueRole(viableSignatures(checker,node,index))
-        if(role)found.push({operation:role.operation,index,callStart:node.getStart(file),
+        if(role&&verifyDraftCompletion(sources,sdk,path,node,index,role,program))found.push({operation:role.operation,index,callStart:node.getStart(file),
           argument:{role:role.role,type:role.type,kind:'missing',value:{start:cursor,end:cursor}}})
       }
     }
@@ -339,8 +389,9 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
 export function instrumentSourceSites(table: SourceSites, path: string, text: string): string {
   const sites=table.calls.filter(c=>c.file===path)
   if(!sites.length)return text
-  let helper='__nuiTraceSourceCall'
-  while(text.includes(helper))helper+='_'
+  const helper=table.helpers.find(h=>h.file===path)?.name
+  const currentHash=hash(text)
+  if(!helper||sites.some(site=>site.fileHash!==currentHash))throw new Error('Source trace table is stale')
   const edits=sites.flatMap(site=>[
     {start:site.call.start,end:site.call.start,text:helper+'('+JSON.stringify(site.id)+','},
     {start:site.calleeEnd,end:site.argsStart,text:', ['},
@@ -380,7 +431,8 @@ export function planIncompleteEdit(prior:ExecutionIdentity,current:ExecutionIden
     if(ts.isCallExpression(node)&&node.getStart(file)===draft.callStart){
       const arg=node.arguments[draft.index],role=uniqueRole(viableSignatures(checker,node,draft.index))
       if(arg&&arg.getStart(file)===cursor&&arg.end===cursor+replacement.length&&role
-        &&role.operation===draft.operation&&role.role===draft.argument.role&&role.type===draft.argument.type)verified=true
+        &&role.operation===draft.operation&&role.role===draft.argument.role&&role.type===draft.argument.type
+        &&verifyDraftCompletion(patched,sdk,path,node,draft.index,role,program))verified=true
     }
     ts.forEachChild(node,visit)
   }

@@ -157,3 +157,38 @@ const fromMember=edge(start,positional.end)
   const def=member.arguments[1]!.definition!
   assert.equal(text.slice(def.range.start,def.range.end),'positional')
 })
+
+test('draft patch refuses a type-compatible reference that is not initialized at the use site', async()=>{
+  const {inspectDraftArgument,planDraftEdit}=await import('../src/compiler.ts')
+  const entry={file:'entry.ts',exportName:'view'}
+  const text="import {point,polar} from '@nuinuicad/sdk'; const p=point(0,0); polar(p, ); const later=42"
+  const snapshot={projectId:'source-test',revision:'tdz',files:[{path:'entry.ts',text}],dependencies:[]}
+  const authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  const cursor=text.lastIndexOf(')')
+  const draft=inspectDraftArgument(snapshot,entry,'entry.ts',cursor)!
+  assert.equal(draft.argument.role,'angle')
+  assert.equal(planDraftEdit(draft.identity,snapshot,entry,authority,'entry.ts',cursor,'later'),undefined)
+  assert.equal(planDraftEdit(draft.identity,snapshot,entry,authority,'entry.ts',cursor,'90')?.newText,'90')
+  const completeText="import {point} from '@nuinuicad/sdk'; export function view(){const q=point(1, ); const later=42; return q}"
+  const complete={...snapshot,files:[{path:'entry.ts',text:completeText}]}
+  const completeAuth={...inspectPatternIdentity(complete,entry),trusted:true}
+  const completeCursor=completeText.indexOf('); const later')
+  const completeDraft=inspectDraftArgument(complete,entry,'entry.ts',completeCursor)!
+  assert.equal(completeDraft.argument.role,'y')
+  assert.equal(planDraftEdit(completeDraft.identity,complete,entry,completeAuth,'entry.ts',completeCursor,'later'),undefined)
+  assert.equal(planDraftEdit(completeDraft.identity,complete,entry,completeAuth,'entry.ts',completeCursor,'42')?.newText,'42')
+  const uninitialized=text.replace('const p=point(0,0); polar(p, );','polar(p, ); const p=point(0,0);')
+  assert.equal(incompleteArgument(new Map([['entry.ts',uninitialized]]),sdk,'entry.ts',uninitialized.indexOf('); const p')),undefined)
+})
+
+test('compiler-injected helper does not collide with an escaped author identifier', async()=>{
+  const {preparePattern}=await import('../src/compiler.ts')
+  const text=String.raw`import {point} from '@nuinuicad/sdk'
+const __nuiTraceSource\u0043all=point(0,0)
+export function view(){return {p:__nuiTraceSource\u0043all}}`
+  const snapshot={projectId:'source-test',revision:'escaped',files:[{path:'entry.ts',text}],dependencies:[]}
+  const entry={file:'entry.ts',exportName:'view'},authority={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  const prepared=await preparePattern(snapshot,entry,authority,{sourceIdentity:true})
+  assert.ok(prepared.sourceSites?.calls.length)
+  assert.equal(prepared.sourceSites.helpers[0]?.name,'__nuiTraceSourceCall_')
+})
