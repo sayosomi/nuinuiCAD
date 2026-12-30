@@ -820,7 +820,7 @@ export const activate = (
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
   const typeScriptCanvas = createTypeScriptCanvasFeature(context);
   context.subscriptions.push(typeScriptCanvas);
-  if (vscode.ExtensionMode?.Test !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
+  if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
     context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testTsCanvasObservation", typeScriptCanvas.observation),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasInput", typeScriptCanvas.testInput),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDiscovery", typeScriptCanvas.discovery),

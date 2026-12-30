@@ -229,7 +229,7 @@ const sourceValueStepContextWhen = `${sourcePaletteWhen} && !editorReadonly && n
 const inlineModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.inlineModuleCanvasTarget";
 const extractModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.extractModuleCanvasTarget";
 const sourceOrCanvasPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas'";
-const sourceOrOutputPreviewPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
+const sourceOrOutputPreviewPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview' || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts))";
 const canvasPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const activeCanvasTabPaletteWhen = "nuinuiCAD.activeCanvasTab";
 const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)";

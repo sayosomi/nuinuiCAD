@@ -1,4 +1,5 @@
 import * as vscode from 'vscode'
+import { nativeShowQuickPick } from './nativeQuickInput'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -97,7 +98,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       const entries=compiler.inspectCanvasEntries(initial,entryFile)
       if(context.extensionMode===vscode.ExtensionMode.Test)discovered=entries
       if(!entries.length){void vscode.window.showInformationMessage('This TypeScript source has no explicit Canvas preview.');return}
-      const selected=entries.length===1?entries[0]:await vscode.window.showQuickPick([...entries],{placeHolder:'Select a Canvas preview'})
+      const selected=entries.length===1?entries[0]:await nativeShowQuickPick([...entries],{placeHolder:'Select a Canvas preview'})
       if(!selected||token!==opening||!vscode.workspace.isTrusted)return
       existing?.dispose()
       latestObservation=undefined
