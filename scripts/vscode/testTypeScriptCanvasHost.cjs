@@ -254,7 +254,36 @@ const testNumericStep=async()=>{
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   assert.equal(doc.getText(),source);assert.equal(doc.version,beforeCancel)
   write({step:'native source Step forward/backward shares certified actual Worker and one source write; held proof retired after selection change',view})
-  await doc.save();await cmd('workbench.action.closeAllEditors')
+  const readonlyEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const readonlyAt=source.indexOf('dx: -18')+4
+  readonlyEditor.selection=new vscode.Selection(doc.positionAt(readonlyAt),doc.positionAt(readonlyAt+3))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
+  await cmd('type',{text:'X'})
+  assert.equal(doc.getText(),source,'stock native readonly blocks typing')
+  const readonlyVersion=doc.version,historyStart=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  await until(async()=>doc.version!==readonlyVersion||(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(historyStart)
+    .some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'actual native read-only Step refusal or mutation')
+  assert.equal(doc.getText(),source,'direct command must respect native read-only editor')
+  assert.equal(doc.version,readonlyVersion)
+  write({step:'native read-only command refusal'})
+  await cmd('workbench.action.closeAllEditors')
+
+  const expr=await open('drag-expression.ts');await cmd('nuinuiCAD.openCanvas')
+  const expressionView=await renderedAfter(0);assert.ok(!expressionView.diagnostic)
+  const expressionText=expr.getText(),exprVersion=expr.version,exprEditor=await vscode.window.showTextDocument(expr,{viewColumn:vscode.ViewColumn.One})
+  const expressionAt=expressionText.indexOf(' dx, dy:')+1
+  assert.equal(expressionText.slice(expressionAt,expressionAt+2),'dx')
+  exprEditor.selection=new vscode.Selection(expr.positionAt(expressionAt),expr.positionAt(expressionAt+2))
+  await until(()=>vscode.window.activeTextEditor===exprEditor&&expr.offsetAt(exprEditor.selection.start)===expressionAt,'actual shorthand reference selected')
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  const def=expressionText.indexOf('const dx=')+'const '.length
+  await until(()=>vscode.window.activeTextEditor?.document===expr&&expr.offsetAt(vscode.window.activeTextEditor.selection.start)===def,
+    'exact source Step reference guides to definition')
+  assert.equal(expr.getText(),expressionText);assert.equal(expr.version,exprVersion)
+  write({step:'native Step reference definition guidance, no source mutation'})
+  await cmd('workbench.action.closeAllEditors')
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();

@@ -409,7 +409,29 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
         const selection={start:editor.document.offsetAt(editor.selection.start),end:editor.document.offsetAt(editor.selection.end)}
         const target=compiler.selectedNumericDragLiteral(published!.sites!,file,editor.document.getText(),selection)
-        if(!target){void vscode.window.showInformationMessage('Select a direct offset dx or dy numeric literal.');return}
+        if(!target){
+          const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection)
+          if(selected&&(selected.argument.kind==='reference'||selected.argument.kind==='expression')){
+            const definition=selected.argument.definition??{file:selected.call.file,range:selected.argument.value}
+            const prior=published!,sourceGeneration=generation,version=editor.document.version
+            const anchor=editor.document.offsetAt(editor.selection.anchor),active=editor.document.offsetAt(editor.selection.active)
+            const stillCurrent=()=>generation===sourceGeneration&&published===prior&&current()
+              &&vscode.window.activeTextEditor===editor&&!editor.document.isClosed&&editor.document.version===version
+              &&editor.selections.length===1&&editor.document.offsetAt(editor.selection.anchor)===anchor
+              &&editor.document.offsetAt(editor.selection.active)===active
+            void (async()=>{
+              try{
+                const path=regular(resolve(root,...definition.file.split('/')),root)
+                const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+                if(!stillCurrent()||doc.getText()!==prior.snapshot.files.find(source=>source.path===definition.file)?.text
+                  ||definition.range.start<0||definition.range.end>doc.getText().length)return
+                await vscode.window.showTextDocument(doc,{selection:new vscode.Range(doc.positionAt(definition.range.start),doc.positionAt(definition.range.end))})
+                void vscode.window.showInformationMessage('This value is calculated or shared. Edit its definition instead.')
+              }catch{/* Missing or changed source; never edit it. */}
+            })()
+          }else void vscode.window.showInformationMessage('Select a direct offset dx or dy numeric literal.')
+          return
+        }
         const request:StepRequest={id:++sequence,generation,editor,version:editor.document.version,
           anchor:editor.document.offsetAt(editor.selection.anchor),active:editor.document.offsetAt(editor.selection.active),
           site:target.site,file,role:target.literal.role,direction}
@@ -448,7 +470,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(request.step&&(target.file!==request.step.file||target.site!==request.step.site)){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
           const filename=regular(resolve(root,...target.file.split('/')),root)
           const document=await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
-          if(!dragCurrent(request)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){if(step)stepObservation(step.id,'stale after document');finishDrag(request);return}
+          if(!dragCurrent(request)||(step&&step.editor.document!==document)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){if(step)stepObservation(step.id,'stale after document');finishDrag(request);return}
           request.target=target;request.document=document;request.version=document.version;request.state='moving'
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragPrepared',generation,request:request.id})
           post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm})
@@ -504,7 +526,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         // Preserve the already verified final geometry only for this exact
         // native editor transaction; other changes invalidate it normally.
         expectedDragCommit={request:request.id,document:doc,version:doc.version+1,edits:proposal.edits,fingerprint:proposal.fingerprint}
-        if(!await vscode.workspace.applyEdit(change)){expectedDragCommit=undefined;finishDrag(request,'Numeric drag could not be written.');return}
+        // Source keyboard operations use the active native editor's own
+        // edit API, not a file WorkspaceEdit which bypasses editor read-only
+        // state. Pointer edits may target a separate, non-focused document.
+        const applied=request.step?await request.step.editor.edit(builder=>{
+          for(const edit of proposal.edits)builder.replace(new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
+        },{undoStopBefore:true,undoStopAfter:true}):await vscode.workspace.applyEdit(change)
+        if(!applied||(request.step&&doc.version===request.version&&doc.getText()!==proposal.text)){expectedDragCommit=undefined;finishDrag(request,'Numeric drag could not be written.');return}
         if(pendingDrag===request)finishDrag(request,undefined,true)
       }
       const requestPick=(editor:vscode.TextEditor)=>{

@@ -12,7 +12,7 @@ export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingRefer
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import { certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
 export type { CertifiedDragTarget, DragLiteral, DragValues } from './drag-target.ts'
-export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral} from './drag-target.ts'
+export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
