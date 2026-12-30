@@ -3664,26 +3664,36 @@ const proveOrdinaryDrawableLiteralSlot=(compiled:CompiledDslDocument,owner:NonNu
   return !!literal&&!literal.metadata&&Number.isFinite(Number(literal.raw))&&expected===Number(literal.raw);
 };
 
-/** Shared exact same-scope bare drawable identity for the bounded literal
- * coordinate point and segment line sources. */
+/** Exact physical bare token and ordinary lexical owner, independent of the
+ * selected semantic role. Callers separately prove their specific role. */
+const proveGraphBareDrawableOwner=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    index:number,scope:string,logical:LogicalStatement,ref:ModuleGeometryReferenceSemantic,span:DslSpan,kind:"point"|"line",spend:InspectionWorkCharge)=>{
+  const namespace=compiled.sourceLexicalNamespace,revision=authority.root.sourceRevision;
+  if(!namespace||!ref.span||!ref.nameSpan||!sameSpan(ref.span,span)||!sameSpan(ref.nameSpan,span)||
+      typeof ref.source!=="string"||!spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||logical.logicalText.slice(span.start,span.end)!==ref.source)return null;
+  const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,span);
+  if(physical?.sourceRevision!==revision||physical.segments.length!==1||compiled.spans.sourceMap.source.slice(physical.segments[0]!.from,physical.segments[0]!.to)!==ref.source)return null;
+  const lookup=resolveSourceLexicalDeclaration(namespace,index,ref.source,spend);
+  if(lookup.kind!=="resolved"||lookup.declaration.kind!=="geometry"||lookup.declaration.scopeId!==scope||lookup.declaration.statementIndex>=index)return null;
+  const sourceIndex=lookup.declaration.statementIndex;
+  const owner=proveOrdinaryDrawableOwnerInContext(compiled,sourceIndex,kind,revision,kind==="point"?"coordinate":"segment",spend,authority);
+  if(!owner||owner.scope!==scope||owner.statement.name!==ref.source||
+      owner.statement.type!==(kind==="point"?"freePoint":"line")||owner.statement.exported||owner.statement.opensBlock||owner.statement.extractPart||
+      lookup.declaration.statement!==owner.statement||lookup.declaration.statementId!==owner.statementId)return null;
+  return {owner,index:sourceIndex};
+};
+
+/** Shared exact same-scope bare drawable identity for resolved literal
+ * coordinate point and segment line references. */
 const proveGraphBareDrawableSource=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
     index:number,scope:string,logical:LogicalStatement,ref:ModuleGeometryReferenceSemantic,span:DslSpan,kind:"point"|"line",spend:InspectionWorkCharge)=>{
-  const target=ref.target,namespace=compiled.sourceLexicalNamespace,revision=authority.root.sourceRevision;
-  if(!namespace||!ref.span||!ref.nameSpan||!sameSpan(ref.span,span)||!sameSpan(ref.nameSpan,span)||
-      typeof ref.source!=="string"||!spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||logical.logicalText.slice(span.start,span.end)!==ref.source||
-      ref.role!==(kind==="point"?"pointReference":"lineReference")||ref.expectedGeometryKind!==kind||ref.resolution!=="resolved"||ref.coordinate!==null||
+  const target=ref.target;
+  if(ref.role!==(kind==="point"?"pointReference":"lineReference")||ref.expectedGeometryKind!==kind||ref.resolution!=="resolved"||ref.coordinate!==null||
       ref.valueType!==undefined||ref.rejectedTypeTarget||target?.kind!=="sourceGeometry"||target.category!==kind||target.geometryKind!==kind||
       (target.interfaceType!==undefined&&target.interfaceType!==kind)||target.pointKey!==undefined||!Array.isArray(target.stagePath)||target.stagePath.length!==1||target.stagePath[0]!=="final"||
       target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId||target.statementIndex>=index)return null;
-  const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,span);
-  if(physical?.sourceRevision!==revision||physical.segments.length!==1||compiled.spans.sourceMap.source.slice(physical.segments[0]!.from,physical.segments[0]!.to)!==ref.source)return null;
-  const owner=proveOrdinaryDrawableOwnerInContext(compiled,target.statementIndex,kind,revision,kind==="point"?"coordinate":"segment",spend,authority);
-  const lookup=resolveSourceLexicalDeclaration(namespace,index,ref.source,spend);
-  if(!owner||owner.scope!==scope||owner.statementId!==target.statementId||owner.statement.name!==ref.source||
-      owner.statement.type!==(kind==="point"?"freePoint":"line")||owner.statement.exported||owner.statement.opensBlock||owner.statement.extractPart||lookup.kind!=="resolved"||lookup.declaration.kind!=="geometry"||
-      lookup.declaration.scopeId!==scope||lookup.declaration.statement!==owner.statement||lookup.declaration.statementId!==owner.statementId||
-      lookup.declaration.statementIndex!==target.statementIndex)return null;
-  return {owner,index:target.statementIndex};
+  const proved=proveGraphBareDrawableOwner(compiled,authority,index,scope,logical,ref,span,kind,spend);
+  return proved&&proved.index===target.statementIndex&&proved.owner.statementId===target.statementId?proved:null;
 };
 
 /** No selected point coordinate is computed here; callers prove the source stage. */
@@ -4007,10 +4017,8 @@ const proveGraphPairedConstructionPointOperand=(compiled:CompiledDslDocument,aut
 /** A current bare ordinary line source with an exact literal segment invocation.
  * The two authored coordinate slots corroborate the raw source anchors; the
  * selected result is read from native publication, not reconstructed here. */
-const proveGraphLiteralDrawableLineSource=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
-    index:number,scope:string,logical:LogicalStatement,ref:ModuleGeometryReferenceSemantic,span:DslSpan,spend:InspectionWorkCharge)=>{
-  const proved=proveGraphBareDrawableSource(compiled,authority,index,scope,logical,ref,span,"line",spend);
-  if(!proved)return null;
+const proveGraphLiteralSegmentOwner=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    proved:NonNullable<ReturnType<typeof proveGraphBareDrawableOwner>>,spend:InspectionWorkCharge)=>{
   const {owner,index:sourceIndex}=proved,revision=authority.root.sourceRevision;
   const source=compiled.sourceElementsByStatementIndex.get(sourceIndex),sourceLogical=compiled.spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from);
   const sites=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.rootGeometryReferencesByStatementId.get(owner.statementId);
@@ -4036,6 +4044,12 @@ const proveGraphLiteralDrawableLineSource=(compiled:CompiledDslDocument,authorit
   };
   const start=proveAnchor("start"),end=proveAnchor("end");
   return start&&end?{...proved,start,end}:null;
+};
+
+const proveGraphLiteralDrawableLineSource=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    index:number,scope:string,logical:LogicalStatement,ref:ModuleGeometryReferenceSemantic,span:DslSpan,spend:InspectionWorkCharge)=>{
+  const proved=proveGraphBareDrawableSource(compiled,authority,index,scope,logical,ref,span,"line",spend);
+  return proved?proveGraphLiteralSegmentOwner(compiled,authority,proved,spend):null;
 };
 
 /** Both actual carrier-specific line slot copies must agree, or all must be
@@ -4100,6 +4114,50 @@ const proveGraphIntersectionLineOperand=(compiled:CompiledDslDocument,authority:
   const matches=(entry:typeof a,edge:TypedDependencyEdge)=>exactGraphConsumerDrawableEdge(edge,owner.elementId,index,entry.stage,entry.line.index);
   if(!(matches(a,edges[0])&&matches(b,edges[1])||matches(a,edges[1])&&matches(b,edges[0])))return null;
   return(endpoint==="line1"?a:b).line.owner.elementId;
+};
+
+/** Bare onLine uses the compiler's existing implicit start lowering, whose
+ * authored endpoint site is intentionally invalid/null. Prove only that
+ * exact role, the independent lexical line owner, and the whole raw slot. */
+const proveGraphImplicitOnLineOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,index:number,logical:LogicalStatement,
+    selected:ModuleGeometryReferenceSemantic,spend:InspectionWorkCharge):string|null=>{
+  const element=compiled.sourceElementsByStatementIndex.get(index),statement=owner.statement,graph=compiled.typedDependencyGraph;
+  if(!graph||!statement.nameSpan||statement.exported||statement.opensBlock||statement.extractPart||
+      element?.type!=="lineDivisionPoint"||statement.category!=="point"||statement.type!=="lineDivisionPoint"||statement.construction!=="onLine"||
+      element.endpoint?.endpointKey!=="start"||!element.placement||
+      (element.placement.kind!=="ratio"&&element.placement.kind!=="distance"))return null;
+  const placement=element.placement.kind,revision=authority.root.sourceRevision;
+  if(!exactOrdinaryDrawableInvocation(owner,logical,["from",placement],spend)||
+      !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,placement,element.placement.value,revision,spend))return null;
+  const sites=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.rootGeometryReferencesByStatementId.get(owner.statementId);
+  if(!Array.isArray(sites)||sites.length!==1||!spend(sites.length))return null;
+  const site=sites[0],authored=proveOrdinaryDrawablePhysicalSlot(compiled,owner,index,"from",revision,spend);
+  if(!authored||!site||site.parameterKey!=="endpoint"||site.runtimeOnly||site.reference!==selected||!sameSpan(site.span,authored.payload)||
+      selected.source!==authored.attr.value||selected.role!=="lineEndpointReference"||selected.expectedGeometryKind!=="point"||
+      selected.resolution!=="invalid"||selected.target!==null||selected.coordinate!==null||selected.valueType!==undefined)return null;
+  const proved=proveGraphBareDrawableOwner(compiled,authority,index,owner.scope,logical,selected,authored.payload,"line",spend);
+  const line=proved&&proveGraphLiteralSegmentOwner(compiled,authority,proved,spend);
+  // The compiler's rejected-type receipt identifies the line, but is not a
+  // resolved point endpoint. It must agree with the independent lexical owner.
+  const rejected=selected.rejectedTypeTarget;
+  if(!line||rejected?.kind!=="sourceGeometry"||rejected.statementId!==line.owner.statementId||rejected.statementIndex!==line.index||
+      rejected.category!=="line"||rejected.geometryKind!=="line"||rejected.pointKey!==undefined||
+      (rejected.interfaceType!==undefined&&rejected.interfaceType!=="line")||
+      !Array.isArray(rejected.stagePath)||rejected.stagePath.length!==1||rejected.stagePath[0]!=="final"||
+      rejected.identity?.documentId!==authority.root.documentId||rejected.identity.localIdentity!==line.owner.statementId||
+      element.endpoint.lineId!==line.owner.elementId||owner.elementId===line.owner.elementId||
+      line.start.y!==line.end.y||line.start.x>=line.end.x)return null;
+  const length=line.end.x-line.start.x,value=element.placement.value;
+  if(!Number.isFinite(length)||!(value>0&&value<(placement==="ratio"?1:length)))return null;
+  // Actual implicit-start carriers have no replacement target in any map.
+  if(compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.size||
+      compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.size||
+      compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.size)return null;
+  const stage=proveUnmutatedDrawableStageSource(graph,line.owner.elementId,spend);
+  const edges=graph.directByEndpointId.get("element:"+owner.elementId);
+  return stage&&stage.statementIndex===line.index&&Array.isArray(edges)&&edges.length===1&&spend(edges.length)&&edges[0]&&
+    exactGraphConsumerDrawableEdge(edges[0],owner.elementId,index,stage,line.index)?line.owner.elementId:null;
 };
 
 /** Only an exact ordinary direct segment with no source recipe is admitted.
@@ -5216,7 +5274,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
       :form.category==="curve"&&form.construction==="bezier"&&(endpoint==="start"||endpoint==="end")?"bezier"
       :form.category==="point"&&form.construction==="between"&&(endpoint==="start"||endpoint==="end")?"between-point"
       :form.category==="point"&&form.construction==="intersection"&&(endpoint==="line1"||endpoint==="line2")?"intersection-line"
-      :form.category==="point"&&endpoint==="from"?(form.construction==="offset"?"offset-point":form.construction==="polar"?"polar-point":null):null:null;
+      :form.category==="point"&&endpoint==="from"?(form.construction==="offset"?"offset-point":form.construction==="polar"?"polar-point":form.construction==="onLine"?"onLine-line":null):null:null;
   if (graphOnly && !directGraphForm&&(form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!authoredDerived&&(!path||path.absolute))))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
   if (!owner) return null;
@@ -5236,6 +5294,11 @@ const queryDslOrdinaryConstructionOperandInContext = (
       reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+  if(graphAuthority&&directGraphForm==="onLine-line"){
+    const lineId=proveGraphImplicitOnLineOperand(compiled,graphAuthority,owner,index,logical,reference,spendWork);
+    return lineId?{elementId:owner.elementId,lineId,publicationKind:"line",consumerForm:"onLine-line",
+      statementIndex:index,sourceRevision:revision,token,offset}:null;
+  }
   if(graphAuthority&&directGraphForm==="intersection-line"){
     if(endpoint!=="line1"&&endpoint!=="line2")return null;
     const lineId=proveGraphIntersectionLineOperand(compiled,graphAuthority,owner,index,logical,reference,endpoint,spendWork);
@@ -5249,7 +5312,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     const base={elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset,endpoint};
     return directGraphForm==="bezier"?{...base,consumerForm:"bezier",singleSegment:true}:{...base,consumerForm:"between-point"};
   }
-  if(graphAuthority&&directGraphForm&&directGraphForm!=="bezier"&&directGraphForm!=="between-point"&&directGraphForm!=="intersection-line"){
+  if(graphAuthority&&directGraphForm&&directGraphForm!=="bezier"&&directGraphForm!=="between-point"&&directGraphForm!=="intersection-line"&&directGraphForm!=="onLine-line"){
     const pointId=proveGraphDirectConstructionPointOperand(compiled,graphAuthority,owner,index,logical,reference,valueSpan,directGraphForm,spendWork);
     if(!pointId)return null;
     const base={elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset};
