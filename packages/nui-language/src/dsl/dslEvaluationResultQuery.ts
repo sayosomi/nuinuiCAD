@@ -3756,8 +3756,8 @@ const proveGraphDirectConstructionPointOperand=(compiled:CompiledDslDocument,aut
   const point=proveGraphLiteralDrawablePointSource(compiled,authority,index,owner.scope,logical,reference,span,spend);
   if(!point)return null;
   const id=point.owner.elementId,anchor=destination?.type==="angleLengthLine"?destination.startPoint:destination?.type==="arcLine"?destination.centerPoint:destination?.type==="offsetPoint"?destination.fromPoint:undefined;
-  if(destination?.type==="offsetPoint"&&(destination.fromPointId!==id||anchor&&"pointKey" in anchor))return null;
   if(anchor?.mode!=="reference"||anchor.pointId!==id||anchor.stagePath!==undefined&&(!Array.isArray(anchor.stagePath)||anchor.stagePath.length!==1||anchor.stagePath[0]!=="final"))return null;
+  if(destination?.type==="offsetPoint"&&(destination.fromPointId!==id||typeof anchor!=="object"||"pointKey" in anchor))return null;
   const inputs=compiled.geometryInputTargetsByElementId?.get(owner.elementId),root=inputs?.get(key);
   if(compiled.moduleMaterialization){
     if(!root||!("kind" in root)||root.kind!=="drawable"||root.elementId!==id||root.geometryType!=="point"||root.sourceText!==reference.source||

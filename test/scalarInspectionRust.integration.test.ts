@@ -16447,6 +16447,7 @@ it.each([false,true])("#2214 S9 graph offset point bare from source point (saved
       reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,fromPoint:{mode:"reference",pointId:point.id,stagePath:["base"]}})});
       const malformedAnchor={mode:"reference" as const,pointId:point.id,pointKey:"start"};
       reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,fromPoint:malformedAnchor})});
+      for(const primitive of ["A",1,true])reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,fromPoint:primitive as unknown as typeof consumerElement.fromPoint})});
       reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,dy:999})});
       const pointInput={kind:"drawable" as const,elementId:point.id,geometryType:"point" as const,sourceText:name,stagePath:["final"]};
       const inputs=doc.geometryInputTargetsByElementId?.get(consumer.id);
