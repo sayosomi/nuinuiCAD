@@ -95,7 +95,16 @@ export function resolveInsertions(
     }
     if (!pair && !("piece" in root) && !fold && !straight)
       throw invalid("根元には直線を1本指定してください。");
-    const halfFold = attr(source, "halfFold") ? { over: choice(source, "halfFold", ["start", "end"]) } : undefined;
+    let halfFold: { over: "start" | "end" } | undefined;
+    if (attr(source, "halfFold")) {
+      if (!pair || !("a" in root)) throw invalid("halfFold には unfilled の根元を指定してください。");
+      const { a, b } = resolved.get(root)!;
+      const front = a.piece === pair.parts[0] ? a : b;
+      // Source names the endpoint on the drawn line. The receiver sees
+      // the same material section in ring order, independent of sew travel.
+      const start = choice(source, "halfFold", ["start", "end"]) === "start";
+      halfFold = { over: start !== front.paths[0].reversed ? "start" : "end" };
+    }
     const rootLength = halfFold ? base.length / 2 : base.length + (fold ? resolved.get(fold[1])!.a.length : 0);
     const widthMm =
       !attr(source, "width") || attr(source, "width") === "@rootLength" ? undefined : field(source, "width");
@@ -126,7 +135,10 @@ export function resolveInsertions(
     }
     const [lo, hi] = rangeMm;
     const used = intervals.get(into) ?? [];
-    if (!(0 <= lo && lo < hi && hi <= host.length) || used.some(([x, y]) => lo < y && hi > x))
+    // Only the boundary-slit tip shares the receiver's 1e-8 mm snap.
+    // Keep the authored interval, including a nominally full-length end.
+    const limit = slit?.boundaryStart && Math.abs(hi - host.length) <= 1e-8 ? hi : host.length;
+    if (!(0 <= lo && lo < hi && hi <= limit) || used.some(([x, y]) => lo < y && hi > x))
       throw Error(where(source, center ? "center" : "rangeMm") + " 取付区間が縫い目の範囲外、または別の取付区間と重なります。");
     const insetMm = field(source, "insetMm", 0);
     if (pair && insetMm !== 0) throw invalid("unfilled の insetMm は 0 にしてください。");

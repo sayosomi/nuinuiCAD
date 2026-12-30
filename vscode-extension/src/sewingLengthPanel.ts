@@ -181,12 +181,14 @@ function openPanel(host: SewingHost, canvas: Canvas, doc: vscode.TextDocument, a
     const rows = inspectSeamLengths(drawing, result, plan);
     visible = { state, rows };
     post(state.invalid ?? "", rows);
-    requestHighlight();
   }
   function refresh() {
     if (disposed) return;
     const ticket = ++generation;
     clear();
+    // Only the list can confirm that highlighting is still enabled
+    // when the next generation is displayed.
+    active = undefined;
     visible = undefined;
     post(t("pending"));
     clearTimeout(timer);
@@ -215,8 +217,10 @@ function openPanel(host: SewingHost, canvas: Canvas, doc: vscode.TextDocument, a
         clear();
         return;
       }
-      if (!("generation" in msg) || msg.generation !== generation) return;
+      // Escape revokes the panel's intent even while a replacement
+      // generation is on its way to this webview.
       if (msg.type === "clear") { active = undefined; clear(); return; }
+      if (!("generation" in msg) || msg.generation !== generation) return;
       if (msg.type === "open") {
         if (!doc.isClosed && await canvas.open(doc)) requestHighlight();
         return;

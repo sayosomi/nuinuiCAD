@@ -294,7 +294,7 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
       rootGroup.set(piece, group);
     }
     const reason = item.bindingError ?? issues.get(into) ?? roots.map(s => issues.get(s)).find(Boolean)
-      ?? pieces.map(p => missing.get(p)).find(Boolean);
+      ?? pieces.map(p => p.insertError ?? missing.get(p)).find(Boolean);
     if (reason) errors.set(item, reason);
     return !reason;
   });

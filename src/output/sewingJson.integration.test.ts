@@ -1908,3 +1908,52 @@ it("clips each host to its mount without counting inserts as seam intervals", as
   expect(west.traces![0].paths[0].at(-1)).toEqual([3, 0]);
   expect(east.traces![0].paths[0][0]).toEqual([3, 0]);
 });
+
+it("maps the named material endpoint independently of cut winding, bank order and mount direction", async () => {
+  const drawnBackwards = halfFold.replace("Ear0 = segment(start: (0, 0), end: (48, 0))",
+    "Ear0 = segment(start: (48, 0), end: (0, 0))");
+  for (const text of [drawnBackwards, drawnBackwards.replace("[Outer.E0], b: [Inner.E0]",
+    "[reverse(Inner.E0)], b: [reverse(Outer.E0)]")]) {
+    const data = await plan(text, true);
+    expect(data.pieces.Outer.outline[0]).toMatchObject({ start: [0, 0], segments: [{ to: [48, 0] }] });
+    expect(data.inserts.Mount.root).toEqual({ seam: "Rim0", halfFold: { over: "end" }, reverse: false });
+    const otherEnd = await plan(text.replace("@start", "@end").replace("root: Rim0", "root: reverse(Rim0)"));
+    expect(otherEnd.inserts.Mount.root).toEqual({ seam: "Rim0", halfFold: { over: "start" }, reverse: true });
+  }
+  // Only the first cut was drawn backwards. Its bank is b in Rim0.
+  const separate = drawnBackwards.replace("panel EarCut(", "line OtherRoot = segment(start: (0, 0), end: (48, 0))\n" +
+      "panel OtherCut(outline: [E0: OtherRoot, E1: Ear1, E2: Ear2, E3: Ear3, E4: Ear4, E5: Ear5, E6: Ear6])\npanel EarCut(")
+    .replace("Inner(panel: EarCut", "Inner(panel: OtherCut")
+    .replace("[Outer.E0], b: [Inner.E0]", "[Inner.E0], b: [reverse(Outer.E0)]");
+  expect((await plan(separate)).inserts.Mount.root).toMatchObject({ halfFold: { over: "end" } });
+});
+
+it("admits the nominal full boundary slit after translation but rejects real overrun", async () => {
+  const translated = boundarySlit.replaceAll("(18,", "(24,").replace("[3, 21]", "[0, 24]")
+    .replace(/line (?:Head\d|Cut) = .*/g, line =>
+      line.replaceAll("(0,", "(8.3,").replaceAll("(60,", "(68.3,").replaceAll("(24,", "(32.3,"));
+  expect((await plan(translated, true)).inserts.Wing).toMatchObject({
+    into: { start: [8.3, 20], end: [32.3, 20] }, rangeMm: [0, 24]
+  });
+  await expect(plan(translated.replace("[0, 24]", "[0, 24.0000001]"))).rejects.toThrow(/Wing.*範囲外/);
+});
+
+it("withholds both directions on a shared root until the other attachment is bound", async () => {
+  const normal = (await inspect(toy))("Left").inserts.find(i => i.name === "Above")!;
+  expect(normal.traces![0].paths).toEqual([[[40, 0], [47, 0]]]);
+  for (const invalid of [toy.replace("into: Jaw, rangeMm: [0,", "into: Missing, rangeMm: [0,"),
+    toy.replace("Below(root: Ear.v", "Below(root: Ear.Missing")]) {
+    const doc = compileFreshCanonicalText(invalid).currentCompiled;
+    const drawing = doc.unassignedReferenceDraft?.compiled ?? doc;
+    if (!isLastGoodDslDocument(drawing)) throw Error(JSON.stringify(doc.diagnostics));
+    const options = buildEvaluationOptions({ compiledDocument: drawing, evaluationLimitIndex: undefined });
+    const result = evaluationPayloadToResult(await rust.evaluate(drawing.document.elements, options));
+    const rows = inspectSeamLengths(drawing, result, doc.sewingInspection![0]);
+    const left = rows.find(r => r.name === "Left")!;
+    expect(left.traces).toHaveLength(2);
+    expect(left.inserts.find(i => i.name === "Above")).toMatchObject({
+      issue: expect.stringMatching(/Missing/), width: undefined, traces: undefined
+    });
+    expect(left.inserts.find(i => i.name === "LeftRoot")!.traces).toBeDefined();
+  }
+});

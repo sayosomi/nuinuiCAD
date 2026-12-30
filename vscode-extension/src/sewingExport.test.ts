@@ -1,4 +1,4 @@
-import { messageHandlerFor, trackMock, commandHandlerFor, emitDocumentChange, type TestPanel, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
+import { openPanelFor, messageHandlerFor, trackMock, commandHandlerFor, emitDocumentChange, type TestPanel, documentFor, editorFor, mocks, setup, testUri } from "./extensionTestFixture";
 import { act, render } from "@testing-library/react";
 import { createElement } from "react";
 import type { ExtensionToVscodeMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
@@ -805,9 +805,13 @@ it.each(["q", "t", "A"])("keeps the finished length unknown until tuck mark %s r
   });
 });
 
-it.each(["local", "imported"])("follows list keyboard selection on the matching %s Canvas and retires old geometry", async mode => {
-  const source = mode === "local" ? await readFile("examples/sewing-highlight.nui", "utf8") : imported;
+it.each(["local", "imported", "escape", "switch"])("follows list keyboard selection on the matching %s Canvas and retires old geometry", async mode => {
+  const example = await readFile("examples/sewing-highlight.nui", "utf8");
+  const second = example.slice(example.indexOf("assembly Pouch")).replace("Pouch", "Second")
+    .replace("a: [Front.side], b: [reverse(Back.side)]", "a: [reverse(Front.side)], b: [Back.side]");
+  const source = mode === "imported" ? imported : mode === "switch" ? example + "\n" + second : example;
   await run(source, async ({ doc, folder }) => {
+    if (mode === "switch") mocks.showQuickPick.mockResolvedValue("Pouch");
     const list = await showLengths();
     const first = await ready(list);
     const receive = list.webview.onDidReceiveMessage.mock.calls[0][0];
@@ -823,7 +827,13 @@ it.each(["local", "imported"])("follows list keyboard selection on the matching 
       document: html, acquireVsCodeApi: () => ({ postMessage: (msg: unknown) => send(receive(msg)) }),
       window: { addEventListener: (_: string, callback: typeof publish) => { publish = callback; } }
     });
-    list.webview.postMessage.mockImplementation((data: unknown) => { publish({ data }); return Promise.resolve(true); });
+    const held: unknown[] = [];
+    let pauseList = false;
+    list.webview.postMessage.mockImplementation((data: unknown) => {
+      if (pauseList) held.push(data);
+      else publish({ data });
+      return Promise.resolve(true);
+    });
     publish({ data: first });
     const button = (id: string) => html.querySelector<HTMLButtonElement>("#" + id)!;
     button("toggle").click();
@@ -844,11 +854,15 @@ it.each(["local", "imported"])("follows list keyboard selection on the matching 
     const mockCanvas = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(ctx);
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    const queued: (() => void)[] = [];
+    let pauseCanvas = false;
     let mounted: ReturnType<typeof render> | undefined;
     try {
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
-        queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+        const deliver = () => act(() => window.dispatchEvent(new MessageEvent("message", { data })));
+        if (pauseCanvas && message.type !== "canvasSeamHighlight") queued.push(deliver);
+        else queueMicrotask(deliver);
         return Promise.resolve(true);
       });
       const api: VscodeWebviewApi = { postMessage: message => send(handle(JSON.parse(JSON.stringify(message)))) };
@@ -882,8 +896,85 @@ it.each(["local", "imported"])("follows list keyboard selection on the matching 
       const start = useCadUiStore.getState();
       const press = (key: string) => html.querySelector('[aria-current="true"]')!
         .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const frames = () => panel.webview.postMessage.mock.calls.flatMap(([value]) => {
+        const msg = value as ExtensionToVscodeMessage;
+        return msg.type === "canvasSeamHighlight" && msg.display ? [msg.display] : [];
+      });
+      if (mode === "switch") {
+        expect(frames().at(-1)!.traces[0].paths[0][0]).toEqual([40, 30]);
+        mocks.showQuickPick.mockResolvedValue("Second");
+        expect(await showLengths()).toBe(list);
+        await wait(() => expect(overlay()).toBeNull());
+        await wait(() => expect(frames().at(-1)?.traces[0].paths[0][0]).toEqual([40, 0]));
+        expect(html.querySelector("h1")!.textContent).toContain("Second");
+        const other = documentFor(join(folder, "different.nui"), "file://" + join(folder, "different.nui"), example);
+        other.languageId = "nui";
+        const otherPanel = openPanelFor(editorFor(other));
+        expect(otherPanel).not.toBe(panel);
+        press("ArrowDown");
+        await wait(() => expect(overlay()?.textContent).toContain("Front.R.side"));
+        const native = mocks.actualNativeRustProcess!;
+        const evaluate = native.request.bind(native);
+        const request = vi.spyOn(native, "request");
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        // Delay only the older list evaluation. Deliver the Canvas
+        // update after the inspector has started its real Rust request.
+        request.mockImplementationOnce(async input => {
+          const result = await evaluate(input);
+          await gate;
+          return result;
+        });
+        try {
+          pauseCanvas = true;
+          await act(async () => edit(doc, source.replaceAll("40", "42")));
+          await wait(() => expect(overlay()).toBeNull());
+          await wait(() => expect(request).toHaveBeenCalled());
+          pauseCanvas = false;
+          for (const deliver of queued) deliver();
+          const latest = source.replaceAll("40", "44");
+          await act(async () => edit(doc, latest));
+          await wait(() => expect(frames().at(-1)?.traces[0].paths[0][0]).toEqual([44, 0]));
+          await wait(() => expect(overlay()?.textContent).toContain("Front.R.side"));
+          const latestCount = frames().length;
+          await act(async () => { release(); await request.mock.results[0].value; });
+          expect(frames().slice(latestCount).every(f => f.frame.documentVersion === doc.version)).toBe(true);
+          expect(frames().some(f => f.traces[0].paths[0][0][0] === 42)).toBe(false);
+          expect(frames().at(-1)?.traces[0].paths[0]).toEqual([[44, 0], [44, 30]]);
+          expect(otherPanel.webview.postMessage.mock.calls.flat().some(m => m.type === "canvasSeamHighlight")).toBe(false);
+          expect(doc.getText()).toBe(latest);
+          expect(other.getText()).toBe(example);
+          expect(useCadUiStore.getState().canvasViewport).toEqual(start.canvasViewport);
+          expect(useCadUiStore.getState().selectedElementIds).toEqual(start.selectedElementIds);
+          expect(errors).toEqual([]);
+        } finally {
+          release();
+          request.mockRestore();
+          otherPanel.dispose();
+          list.dispose();
+        }
+        return;
+      }
       press("ArrowDown");
       await wait(() => expect(overlay()?.textContent).toContain("Front.R.side"));
+      if (mode === "escape") {
+        const before = frames().length;
+        pauseList = true;
+        await act(async () => { edit(doc, source + "\n"); });
+        expect(held.length).toBeGreaterThan(0);
+        press("Escape");
+        expect(button("toggle").getAttribute("aria-pressed")).toBe("false");
+        pauseList = false;
+        for (const data of held) publish({ data });
+        await wait(() => expect(html.querySelectorAll("summary")).toHaveLength(first.rows!.length));
+        await wait(() => expect(panel.webview.postMessage.mock.calls.some(([msg]) =>
+          msg.type === "canvasLayerViewRestore" && msg.frame.documentVersion === doc.version)).toBe(true));
+        await act(async () => { await Promise.all([...pending]); });
+        expect(overlay()).toBeNull();
+        expect(frames()).toHaveLength(before);
+        list.dispose();
+        return;
+      }
       press("ArrowDown");
       await wait(() => expect(overlay()?.textContent).toContain("Front.L.top"));
       press("ArrowDown");
@@ -920,7 +1011,7 @@ it.each(["local", "imported"])("follows list keyboard selection on the matching 
       expect(errors).toEqual([]);
     } finally {
       await act(async () => { mounted?.unmount(); await Promise.all([...pending]); });
-      if (mode === "local") panel.dispose();
+      if (mode !== "imported") panel.dispose();
       setVscodeWebviewApi(previous);
       dimensions.mockRestore();
       width.mockRestore();

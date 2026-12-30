@@ -6,7 +6,7 @@ import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 type Side = "L" | "R";
 type Row = { source: SewingSource; index: number; side?: Side; name: string };
-type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true; pairedInsert?: true };
+type Piece = Row & { panel: SewingBinding; fabric: SewingBinding; shapedInsert?: true; pairedInsert?: true; insertError?: string };
 type Member = { piece: Piece; name: string; side?: Side; reverse: boolean };
 type Seam = Row & { a: Member[]; b: Member[]; matches: [Member, Member][]; bend?: string; bindingErrors?: Partial<Record<"a" | "b" | "match", string>> };
 type Dart = Row & { left: Member; right: Member };
@@ -148,6 +148,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
   const seam = (row: Row, key: string, value = arg(row.source, key) ?? "") => seams.get(selected(row, key, value, "sew")[0]?.name);
   const front = one(header, "front");
   const used = new Set<string>();
+  const rootPieces = new Map<Row, Piece>();
   const member = (row: Row, key: string, raw: string, group: SewingSource["members"][number]["group"]): Member | undefined => {
     const reversed = group === "outline" && /^reverse\s*\((.*)\)$/s.exec(raw);
     const item = selected(row, key, reversed ? reversed[1].trim() : raw, "piece", false, true)[0];
@@ -159,6 +160,7 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       error(row, key, `「${raw}」の布「${item.name}」の型紙または生地を解決できません。`);
       return;
     }
+    if (key === "root") rootPieces.set(row, piece);
     const panel = piece.panel.declaration;
     const name = item.field;
     if (!name || !panel.members.some(entry => entry.group === group && entry.name === name)) {
@@ -333,7 +335,15 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         const target = reversed ? reversed[1].trim() : raw;
         const root = target.startsWith("[") ? foldedRoot(row, target) :
           refersToPiece(row, target) ? section(row, "root") : seam(row, "root", target);
-        if (root && into) {
+        if (!root || !into) {
+          // Binding can fail after identifying a cut. Its other roots
+          // still depend on the missing neighbour for their direction.
+          const known = rootPieces.get(row);
+          const cuts = known ? [known] : !root || "piece" in root ? [] :
+            ("fold" in root ? root.fold : [root]).flatMap(s => [...s.a, ...s.b].map(m => m.piece));
+          for (const cut of cuts)
+            cut.insertError ??= diagnostics[before]?.message ?? row.name + " の取付先を確認してください。";
+        } else {
           const half = arg(row.source, "halfFold");
           if (half && (half !== "@start" && half !== "@end" || !("a" in into) ||
               !("a" in root) || !pairs.has(root.a[0]?.piece)))

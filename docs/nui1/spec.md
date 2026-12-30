@@ -2758,7 +2758,8 @@ independently of declaration order.
   the authored start to lie on the exterior rim (within 1e-8 mm).
   No other point may touch or cross the rim. Set `into.boundaryStart`
   to true only for this case. The opening shares the seam vertex on
-  the adjacent cut. The line ends at its interior tip.
+  the adjacent cut. The line ends at its interior tip. An interval end
+  within 1e-8 mm of this tip counts as the full distance on this form.
 - A single-layer insert belongs to no chamber. Its `sew` pairs disjoint
   section lists on that same piece, traversing its outline in opposite
   directions. Such a seam cannot serve as an insert root or target or
@@ -2805,6 +2806,8 @@ independently of declaration order.
   complements that distance within L/2. Reflection preserves the named
   material end. JSON 0.3 adds `halfFold: {"over":"start"}` or
   `{"over":"end"}` beside `seam` and `reverse` on the root.
+  Encode \`over\` in the first cut's exported outline order, exchanging
+  start and end when the drawn line is reversed to form the ring.
   This adds no interior stitches.
 - An optional `tuck Name(edge: Front.ay, stack: [Front.p, Front.m, Front.q],
   tip: Front.t, layTo: Front.A, stayMm: 2)` references an inserted section
