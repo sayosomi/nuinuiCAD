@@ -567,7 +567,11 @@ export function scopedReferenceExpressions(table:SourceSites,current:ExecutionId
   if(!source||offset>source.end)return []
   let location:ts.Node=source
   const visit=(node:ts.Node)=>{
-    if(node.getStart(source)<=offset&&offset<=node.end){
+    // A caret at the end of a child is already outside that child.
+    // In particular, the closing brace belongs to the block but the
+    // insertion position immediately after it does not. The source file
+    // itself remains the lexical location at EOF.
+    if(node===source||(node.getStart(source)<=offset&&offset<node.end)){
       location=node;ts.forEachChild(node,visit)
     }
   }

@@ -185,14 +185,14 @@ export const none=()=>Piece({})
     // sibling. Proposal verification uses the consumed SDK object receipt.
     const lineSite=candidate.sourceSites!.calls.find(c=>c.operation==='segment')!
     const end=lineSite.arguments.find(a=>a.role==='end')!
-    const selectedC=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["c"]')!
+    const selectedC=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["c"]')
     assert.ok(selectedC)
     assert.equal(inspectReferencePick(candidate.sourceSites!,preview,entry,auth(preview),'entry.ts',{start:end.value.end,end:end.value.end})?.argument.role,'end')
     const choices=referencePickExpressions(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end',selectedC,drawn.sourceUses!)
     assert.ok(choices.some(choice=>choice.expression==='c'))
     assert.ok(choices.some(choice=>choice.expression==='items[2]!'))
     assert.ok(!choices.some(choice=>choice.expression==='b'))
-    const generatedPoint=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["generated","1"]')!
+    const generatedPoint=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["generated","1"]')
     assert.ok(generatedPoint)
     assert.ok(referencePickExpressions(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end',generatedPoint,drawn.sourceUses!)
       .some(choice=>choice.expression==='generated[1]!'))
@@ -315,6 +315,38 @@ export const view=canvas({draw:()=>Piece({})})
     const consumedA=orderRun.sourceOutputs!.find(o=>o.path.join('.')==='a')!
     const consumedChoices=referenceCopyExpressions(orderPattern.sourceSites!,orderSnapshot,entry,auth(orderSnapshot),'entry.ts',orderEnd.value.start,consumedA,orderRun.sourceUses!)
     assert.deepEqual(consumedChoices.map(c=>c.expression),['a'],'the actual consumed outer binding remains copyable')
+
+    // Independent generic Copy scope boundary witness: caret after a closed ordinary block.
+    const boundaryText=`import {canvas,definePart,point,type Point} from '@nuinuicad/sdk'
+const rootPoint=point(7,4)
+const Piece=definePart((_:object)=>{
+let output:Point
+{
+const inner=point(5,3)
+output=inner
+} // after this brace, inner is out of lexical scope
+return {output,rootPoint}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const boundarySnapshot={...preview,revision:'copy-boundary',files:[{path:'entry.ts',text:boundaryText}]}
+    const boundaryPattern=await preparePattern(boundarySnapshot,entry,auth(boundarySnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(boundarySnapshot))
+    const boundaryRun=await run(boundaryPattern,{})
+    assert.equal(boundaryRun.status,'success',JSON.stringify(boundaryRun))
+    if(boundaryRun.status!=='success')throw Error('boundary run failed')
+    const boundarySelected=boundaryRun.sourceOutputs!.find(o=>o.path.join('.')==='output')!
+    const closeBrace=boundaryText.indexOf('} // after')
+    const insideChoices=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',closeBrace,boundarySelected,boundaryRun.sourceUses!)
+    assert.deepEqual(insideChoices.map(c=>c.expression),['inner'],'Copy immediately before closing brace retains lexical binding')
+    const cursor=closeBrace+1
+    const boundaryChoices=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',cursor,boundarySelected,boundaryRun.sourceUses!)
+    assert.deepEqual(boundaryChoices,[],'Copy after closing brace must not offer now-out-of-scope inner')
+    const rootSelected=boundaryRun.sourceOutputs!.find(o=>o.path.join('.')==='rootPoint')!
+    const eofChoices=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',boundaryText.length,rootSelected,boundaryRun.sourceUses!)
+    assert.deepEqual(eofChoices.map(c=>c.expression),['rootPoint'],'source EOF retains module scope')
+    const eofInner=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',boundaryText.length,boundarySelected,boundaryRun.sourceUses!)
+    assert.deepEqual(eofInner,[],'source EOF excludes nested locals')
 
     const otherEntry={file:'entry.ts',exportName:'other'}
     const otherAuthority={...inspectPatternIdentity(preview,otherEntry),trusted:true}
