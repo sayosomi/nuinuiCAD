@@ -55,6 +55,19 @@ already consumed exact reference or sequentially initialized stable binding
 is required. Textual order across functions and final mutable array values
 do not establish initialization or use-site identity.
 
+A freshly inserted ordinary SDK-call statement (including native snippet
+placeholder selections) may use the previous display only when removing
+that statement and its inserted whitespace restores the exact previous
+source and lexical container. The compiler resolves all blank roles with
+a type-only completion that is never executed. A partial confirmed pick
+writes only its exact slot with an ordinary undo step, and retains an
+ephemeral ledger only for the expected editor transaction. Tab and cursor
+movement alone do not change the source authority. Unrelated edits,
+Undo/Redo, changed dependencies and cancellation retire the ledger.
+When the last blank is filled, run a complete isolated proposal and verify
+every recorded choice against actual consumed SDK identities before the
+last editor edit; refusal leaves earlier partial text intact.
+
 
 Palette visibility and context-menu visibility are separate surface contracts.
 Do not create a context menu entry solely because an operation appears in the

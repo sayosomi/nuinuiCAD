@@ -39,7 +39,10 @@ function siteAfterEdit(before:SourceSites,after:SourceSites,edit:ArgumentEdit,si
     if(position>=edit.range.end)return position+delta
     return undefined
   }
-  const start=move(old.call.start),end=move(old.call.end)
+  // For a pure insertion, a prior call ending at the insertion boundary
+  // has not grown. A following call starting at that position has moved.
+  const start=move(old.call.start),end=edit.range.start===edit.range.end&&old.call.end===edit.range.start
+    ?old.call.end:move(old.call.end)
   if(start===undefined||end===undefined)return undefined
   const matches=after.calls.filter(c=>c.file===old.file&&c.operation===old.operation&&c.call.start===start&&c.call.end===end)
   return matches.length===1?matches[0]!.id:undefined
@@ -103,4 +106,29 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
 export function sameReferenceOccurrence(a:SourceOccurrence,b:SourceOccurrence):boolean{
   return a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection
     &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
+}
+
+export type FreshReferenceChoice=Readonly<{role:string;selected:SourceOutput}>
+// A newly inserted call has no predecessor target roster. The complete
+// real Worker must provide a unique new site and an actual consuming slot
+// for every pick, and all actual invocations must consume that same
+// predecessor geometry. Never accept partially typed synthetic arguments.
+export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSites,insertion:ArgumentEdit,
+  call:Readonly<{start:number;end:number}>,operation:string,choices:readonly FreshReferenceChoice[],
+  newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  if(before.identity.projectId!==after.identity.projectId||before.identity.entry.file!==after.identity.entry.file
+    ||before.identity.entry.exportName!==after.identity.entry.exportName
+    ||JSON.stringify(before.identity.dependencies)!==JSON.stringify(after.identity.dependencies)
+    ||insertion.range.start!==insertion.range.end||insertion.oldText!==''||!choices.length
+    ||call.start<insertion.range.start||call.end>insertion.range.start+insertion.newText.length
+    ||new Set(choices.map(c=>c.role)).size!==choices.length)return false
+  const targets=after.calls.filter(c=>c.file===insertion.file&&c.operation===operation&&c.call.start===call.start&&c.call.end===call.end)
+  if(targets.length!==1)return false
+  const target=targets[0]!
+  return choices.every(({role,selected})=>{
+    if(!target.arguments.some(a=>a.role===role&&a.kind==='reference'&&a.referenceKind===referenceKind(before,selected)))return false
+    if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&corresponds(before,after,insertion,selected,output)).length!==1)return false
+    const slots=newUses.filter(use=>use.target.site===target.id&&use.role===role)
+    return slots.length>0&&slots.every(slot=>!!slot.input&&corresponds(before,after,insertion,selected,slot.input))
+  })
 }

@@ -63,6 +63,23 @@ const Drawing=definePart((_:object)=>{
 })
 export const pick=canvas({draw:()=>Drawing({})})
 `);
+writeFileSync(join(workspace,'fresh-pick.ts'),`import {canvas,definePart,point,segment,bezier} from '@nuinuicad/sdk'
+const Front=definePart((_:object)=>{ return {handNotch:point(-15,12)} })
+const Drawing=definePart((_:object)=>{
+  const a=point(0,0), b=point(16,12), c=point(30,4)
+  const front=Front({}), items=[point(-10,-10),point(20,-10)]
+  return {a,b,c,front,items}
+})
+export const fresh=canvas({draw:()=>Drawing({})})
+`);
+writeFileSync(join(workspace,'fresh-negative.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const a=point(0,0), items=[point(10,10)]
+  items[0]=point(20,15)
+  return {a,items}
+})
+export const fresh=canvas({draw:()=>Drawing({})})
+`);
 writeFileSync(join(workspace,'param.ts'),'export const tipX=6\n');writeFileSync(join(workspace,'plain.ts'),'export const plain=3\n');writeFileSync(join(workspace,'legacy.nui'),'point P = coordinate(x: 1, y: 2)\n');
 let networkRequests=0;
 const sentinel=createServer((_request,response)=>{networkRequests++;response.end('test-local');});

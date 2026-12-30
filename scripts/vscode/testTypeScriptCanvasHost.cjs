@@ -13,6 +13,22 @@ const until=async(fn,description)=>{
   while(Date.now()<deadline){const result=await fn();if(result)return result;await new Promise(resolve=>setTimeout(resolve,30));}
   throw Error('Timed out: '+description);
 };
+// Check the Pick's Source return separately (below), then test native
+// editor Undo/Redo with the competing Webview closed. A global Undo is
+// dispatched by keyboard focus, not the selected tab, and a background
+// Extension Host can retain the Webview DOM focus even with a native
+// Source tab selected. Use an actual editor undo stack and reopen the
+// real preview to check the resulting evaluation, not a simulated edit.
+const sourceOnlyForUndo=async doc=>{
+  for(const group of vscode.window.tabGroups.all){
+    for(const tab of [...group.tabs]){
+      if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert.ok(await vscode.window.tabGroups.close(tab));
+    }
+  }
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false});
+  await until(()=>panels('nuinuiCAD.tsCanvas')===0&&vscode.window.activeTextEditor?.document===doc
+    &&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===doc.uri.fsPath,'Source-only native editor for Undo/Redo');
+};
 const open=async name=>{
   const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,name)));
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One});return doc;
@@ -182,17 +198,18 @@ exports.run=async()=>{try{
   // Undo/Redo is a separate Source-editor action: explicitly focus that
   // editor, as a user clicking it would, so Webview focus transfer timing
   // cannot route the general Undo command to the wrong surface.
-  await vscode.window.showTextDocument(pickDoc,{viewColumn:vscode.ViewColumn.One,preview:false,preserveFocus:false})
-  await cmd('workbench.action.focusActiveEditorGroup')
+  await sourceOnlyForUndo(pickDoc)
   await cmd('undo')
   await until(()=>pickDoc.getText().includes('/* keep */ end)'),'actual editor Undo')
-  const undone=await renderedAfter(pickView.generation)
+  await cmd('nuinuiCAD.openCanvas')
+  const undone=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.viewName==='pick'&&o.geometry?.find(g=>g.path.join('.')==='positional')?.end?.x===10?o:undefined},'actual reevaluation after native Undo')
   assert.ok(pickDoc.getText().includes('/* keep */ end)'))
   assert.deepEqual(undone.geometry.find(g=>g.path.join('.')==='positional').end,{x:10,y:0})
-  await cmd('workbench.action.focusActiveEditorGroup')
+  await sourceOnlyForUndo(pickDoc)
   await cmd('redo')
   await until(()=>pickDoc.getText().includes('/* keep */ target)'),'actual editor Redo')
-  pickView=await renderedAfter(undone.generation)
+  await cmd('nuinuiCAD.openCanvas')
+  pickView=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.viewName==='pick'&&o.geometry?.find(g=>g.path.join('.')==='positional')?.end?.x===20?o:undefined},'actual reevaluation after native Redo')
   assert.ok(pickDoc.getText().includes('/* keep */ target)'))
   pickView=await pickPoint('/* keep shorthand */ en','/* keep shorthand */ end: other}',pickView,'other')
   assert.deepEqual(pickView.geometry.find(g=>g.path.join('.')==='named').end,{x:-10,y:10})
@@ -234,6 +251,111 @@ exports.run=async()=>{try{
   assert.equal(pickDoc.getText(),changed)
   write({step:'registered cancel, scoped copy, and stale proposal rejected',copied,staleRequest:staleProof.request})
   await pickDoc.save();await cmd('workbench.action.closeAllEditors');
+  const freshDoc=await open('fresh-pick.ts');await cmd('nuinuiCAD.openCanvas')
+  let freshView=await renderedAfter(0);assert.ok(!freshView.diagnostic)
+  const insertEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+  const insertAt=freshDoc.positionAt(freshDoc.getText().indexOf('  return {a,b,c,front,items}'));
+  // Use the real native snippet session and real Tab-navigation command.
+  // The blanks are actual selected placeholder spans, not fake identifiers.
+  assert.ok(await insertEditor.insertSnippet(new vscode.SnippetString('  const added=segment(${1: },${2: })\n'),new vscode.Range(insertAt,insertAt),{keepWhitespace:true}));
+  const pickFresh=async(name,expected)=>{
+    const active=vscode.window.activeTextEditor;
+    assert.equal(active?.document,freshDoc);
+    assert.equal(freshDoc.getText(active.selection),' ');
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'fresh snippet Pick activates Canvas');
+    const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'fresh snippet provisional ready');
+    const point=freshView.geometry.find(g=>g.path.join('.')===name).point;
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom});
+    try{await until(()=>freshDoc.getText().includes(expected),'fresh snippet selected reference')}
+    catch(error){write({step:'fresh failure',text:freshDoc.getText(),observation:await observation(),history:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(x=>x.type.startsWith('referencePick'))});throw error}
+    await until(()=>vscode.window.activeTextEditor?.document===freshDoc&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===freshDoc.uri.fsPath,'fresh return to Source');
+  };
+  await pickFresh('a','segment(a, )');
+  await cmd('jumpToNextSnippetPlaceholder');
+  await until(()=>{const editor=vscode.window.activeTextEditor;return editor?.document===freshDoc&&freshDoc.getText(editor.selection)===' '&&freshDoc.offsetAt(editor.selection.start)===freshDoc.getText().indexOf('segment(a, )')+'segment(a,'.length},'real snippet Tab to second hole');
+  await pickFresh('b','segment(a,b)');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  write({step:'registered new two-hole native snippet via Tab, whole proposal verification',text:freshDoc.getText(),freshView});
+  const finalFresh=freshDoc.getText();
+  await sourceOnlyForUndo(freshDoc);await cmd('undo');
+  await until(()=>freshDoc.getText().includes('added=segment(a, )'),'fresh last-slot native Undo');
+  await cmd('redo');
+  await until(()=>freshDoc.getText()===finalFresh,'fresh last-slot native Redo');
+  await cmd('nuinuiCAD.openCanvas')
+  freshView=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.viewName==='fresh'&&o.generation===1?o:undefined},'actual reevaluation after fresh snippet Redo');assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  write({step:'fresh native Undo and Redo preserve separate slot edits',freshView});
+  const snippet=async(text,doc=freshDoc,marker='  return {a,b,c,front,items}')=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false});
+    const pos=doc.positionAt(doc.getText().indexOf(marker));
+    assert.ok(await editor.insertSnippet(new vscode.SnippetString(text),new vscode.Range(pos,pos),{keepWhitespace:true}));
+  };
+  const nextPlaceholder=async(doc=freshDoc)=>{await cmd('jumpToNextSnippetPlaceholder');await until(()=>{const e=vscode.window.activeTextEditor;return e?.document===doc&&doc.getText(e.selection)===' '},'real Tab advances to next blank');};
+  await snippet('  const namedFresh=segment({start:${1: },end:/* keep */${2: }})\n');
+  await pickFresh('front.handNotch','segment({start:front.handNotch,end:/* keep */ })');
+  await nextPlaceholder();
+  await pickFresh('items.1','segment({start:front.handNotch,end:/* keep */items[1]!})');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  await snippet('  const mixedFresh=bezier(a,${1: },{startAngle:0,startLength:1,intermediates:[{point:${2: },angle:0,incoming:1,outgoing:1}],endAngle:0,endLength:1})\n');
+  await pickFresh('b','bezier(a,b,{');
+  await nextPlaceholder();
+  await pickFresh('c','intermediates:[{point:c,');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  write({step:'registered named part/array refs and mixed intermediate two-hole snippet',text:freshDoc.getText(),freshView});
+  // An unrelated author edit during a sequence retires its previous
+  // Canvas and all partial pick authority; the next blank is not edited.
+  const validFresh=freshDoc.getText();
+  await snippet('  const staleFresh=segment(${1: },${2: })\n');
+  await pickFresh('a','staleFresh=segment(a, )');
+  await nextPlaceholder();
+  const changedFresh=freshDoc.getText()+'// unrelated\n';
+  await replace(freshDoc,changedFresh);
+  const staleFreshEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+  const staleOffset=freshDoc.getText().indexOf('staleFresh=segment(a, )')+'staleFresh=segment(a,'.length;
+  staleFreshEditor.selection=new vscode.Selection(freshDoc.positionAt(staleOffset),freshDoc.positionAt(staleOffset+1));
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');
+  assert.equal(vscode.window.activeTextEditor?.document,freshDoc);
+  assert.equal(freshDoc.getText(),changedFresh);
+  await replace(freshDoc,validFresh);
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  write({step:'partial fresh draft retired on unrelated edit',freshView});
+  // Cancel an active second Pick after the first partial write.
+  await snippet('  const cancelFresh=segment(${1: },${2: })\n');
+  await pickFresh('a','cancelFresh=segment(a, )');
+  await nextPlaceholder();
+  const cancelPartial=freshDoc.getText();
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'fresh second pick active before Esc');
+  const cancelFreshReady=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'fresh ready before Esc');
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0});
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===cancelFreshReady.request&&o.status==='finished'?o:undefined},'fresh cancellation retires partial proof');
+  const cancelledEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false})
+  const cancelledOffset=freshDoc.getText().indexOf('cancelFresh=segment(a, )')+'cancelFresh=segment(a,'.length;
+  cancelledEditor.selection=new vscode.Selection(freshDoc.positionAt(cancelledOffset),freshDoc.positionAt(cancelledOffset+1));
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');assert.equal(vscode.window.activeTextEditor?.document,freshDoc);
+  assert.equal(freshDoc.getText(),cancelPartial);
+  await replace(freshDoc,validFresh);freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic);
+  write({step:'partial fresh cancelled without later write',freshView});
+  await freshDoc.save();await cmd('workbench.action.closeAllEditors');
+  const negativeDoc=await open('fresh-negative.ts');await cmd('nuinuiCAD.openCanvas');
+  const negativeView=await renderedAfter(0);assert.ok(!negativeView.diagnostic);
+  const negativeOriginal=negativeDoc.getText();
+  await snippet('  const unverified=segment(${1: },${2: })\n',negativeDoc,'  items[0]=point(20,15)');
+  const pickNegative=async(name)=>{
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'negative fresh Pick Canvas');
+    const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'negative fresh Pick ready');
+    const point=negativeView.geometry.find(g=>g.path.join('.')===name).point;
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom});
+    return ready;
+  }
+  await pickNegative('a');
+  await until(()=>negativeDoc.getText().includes('unverified=segment(a, )'),'negative first partial edit');
+  await until(()=>vscode.window.activeTextEditor?.document===negativeDoc,'negative first partial returned');
+  await nextPlaceholder(negativeDoc);
+  const rejectedText=negativeDoc.getText(),negativeReady=await pickNegative('items.0');
+  const rejected=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===negativeReady.request&&o.status==='finished'?o:undefined},'actual final proposal refusal');
+  assert.match(rejected.diagnostic,/could not be verified/);
+  assert.equal(negativeDoc.getText(),rejectedText);
+  write({step:'final fresh proposal refuses earlier mutable array identity; preserves partial source',rejected});
+  await replace(negativeDoc,negativeOriginal);await negativeDoc.save();await cmd('workbench.action.closeAllEditors');
   await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
   assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});
   await cmd('workbench.action.closeAllEditors');

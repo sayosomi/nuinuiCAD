@@ -356,3 +356,45 @@ test('draft retains only an exact prior reference hole with unchanged other file
     assert.equal(referenceDraftHole(sites,before,new Map(current).set('entry.ts',text+'\n'),'entry.ts',range.start+1),undefined)
   }
 })
+
+test('fresh snippet holes use only actual SDK role, exact inserted statement and compiler-only completion', async()=>{
+  const {freshReferenceDraft}=await import('../src/source-sites.ts')
+  const before=`import {canvas,definePart,point,segment,bezier} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0),b=point(2,2)
+  return {a,b}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+  const pos=before.indexOf('  return {a,b}')
+  const old=new Map([['entry.ts',before]])
+  const inspect=(snippet:string,anchor:string,other='')=>{
+    const marker=snippet.indexOf(anchor)
+    const body=snippet.replace(anchor,'')
+    const text=before.slice(0,pos)+body+before.slice(pos)+other
+    const files=[{path:'entry.ts',text}]
+    const identity=inspectPatternIdentity({projectId:'draft',revision:'1',files,dependencies:[]},{file:'entry.ts',exportName:'view'})
+    return freshReferenceDraft(old,new Map([['entry.ts',text]]),identity,sdk,'entry.ts',{start:pos+marker,end:pos+marker})
+  }
+  const positional=inspect('  const line=segment( @, )\n','@')
+  assert.equal(positional?.selected.role,'start')
+  assert.deepEqual(positional?.holes.map(h=>h.role),['start','end'])
+  const named=inspect('  const line=segment({start: a, end: @})\n','@')
+  assert.equal(named?.selected.role,'end')
+  assert.equal(inspect('  const line=segment(a, /* keep */ @)\n','@')?.selected.role,'end')
+  assert.equal(inspect('  const line=segment({start:a,end: /* keep */ @})\n','@')?.selected.role,'end')
+  const mixed=inspect('  const c=bezier(a, @, {startAngle:0,startLength:1,endAngle:0,endLength:1})\n','@')
+  assert.equal(mixed?.selected.role,'end')
+  const knot=inspect('  const c=bezier(a,b,{startAngle:0,startLength:1,intermediates:[{point: @,angle:0,incoming:1,outgoing:1}],endAngle:0,endLength:1})\n','@')
+  assert.equal(knot?.selected.role,'intermediates[0].point')
+  assert.equal(inspect('  const line=segment(@)\n','@'),undefined)
+  assert.equal(inspect('  const line=segment(a, @)\n','@','// unrelated edit'),undefined)
+  assert.equal(inspect('  const line=segment({start:a,end: @,unexpected:b})\n','@'),undefined)
+  const withComment=before.replace('  return {a,b}','  // note\n  return {a,b}')
+  const commentEnd=withComment.indexOf('// note')+'// n'.length
+  const commentInsert='\n  const line=segment(a, )\n'
+  const changed=withComment.slice(0,commentEnd)+commentInsert+withComment.slice(commentEnd)
+  const current=inspectPatternIdentity({projectId:'draft',revision:'2',dependencies:[],files:[{path:'entry.ts',text:changed}]},{file:'entry.ts',exportName:'view'})
+  const caret=changed.indexOf('segment(a, )')+'segment(a, '.length
+  assert.equal(freshReferenceDraft(new Map([['entry.ts',withComment]]),new Map([['entry.ts',changed]]),current,sdk,'entry.ts',{start:caret,end:caret}),undefined,'insertion inside an existing comment is not a statement-boundary proof')
+})

@@ -689,3 +689,221 @@ export function planIncompleteEdit(prior:ExecutionIdentity,current:ExecutionIden
   visit(file)
   return verified?{file:path,range:draft.argument.value,oldText:'',newText:replacement}:undefined
 }
+
+// A fresh snippet is a single new ordinary statement inserted into the
+// exact previously executed source. The placeholder program is used only
+// for TypeScript role/type evidence, never to run the author's pattern.
+export type FreshReferenceDraft=Readonly<{
+  file:string; insertion:Span; call:Span; operation:string;
+  holes:readonly ArgumentSite[]; selected:ArgumentSite;
+}>
+const draftPlaceholder=(kind:'point'|'path')=>"(0 as unknown as import('@nuinuicad/sdk')."+(kind==='point'?'Point':'Path')+")"
+// Find an actual blank after optional comments. Single-line comments
+// require a newline before an insertion; comments themselves are never
+// selected, replaced or fed into a synthetic completion.
+function leadingDraftTrivia(text:string,start:number,limit:number):Span{
+  const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text.slice(start,limit))
+  let blank=start,end=start,lineComment=false
+  for(let token=scanner.scan();token!==ts.SyntaxKind.EndOfFileToken;token=scanner.scan()){
+    if(token===ts.SyntaxKind.WhitespaceTrivia||token===ts.SyntaxKind.NewLineTrivia){
+      end=start+scanner.getTextPos()
+      if(lineComment&&token===ts.SyntaxKind.NewLineTrivia){blank=end;lineComment=false}
+    }else if(token===ts.SyntaxKind.SingleLineCommentTrivia||token===ts.SyntaxKind.MultiLineCommentTrivia){
+      end=start+scanner.getTextPos();blank=end;lineComment=token===ts.SyntaxKind.SingleLineCommentTrivia
+    }else break
+  }
+  // If there is no newline after a line comment, the position is not a
+  // usable hole. The caller requires a complete trivia span.
+  return lineComment?{start:limit+1,end}: {start:blank,end}
+}
+function whitespaceOnly(text:string,start:number,end:number){return /^\s*$/u.test(text.slice(start,end))}
+function insertionBounds(previous:string,current:string,statement:Span):Span|undefined{
+  const length=current.length-previous.length
+  if(length<=0||length<statement.end-statement.start)return undefined
+  // Find the interval in which exactly one insertion reconstructs the old
+  // bytes. Multiple equivalent whitespace anchors need not guess a token.
+  let prefix=0,suffix=0
+  while(prefix<previous.length&&previous[prefix]===current[prefix])prefix++
+  while(suffix<previous.length&&previous[previous.length-1-suffix]===current[current.length-1-suffix])suffix++
+  const start=Math.min(prefix,statement.start)
+  if(start<Math.max(previous.length-suffix,statement.end-length,0)
+    ||!whitespaceOnly(current,start,statement.start)||!whitespaceOnly(current,statement.end,start+length)
+    ||current.slice(0,start)+current.slice(start+length)!==previous)return undefined
+  return {start,end:start+length}
+}
+// Removing the inserted statement must also preserve its lexical
+// container: an insertion inside an existing expression/comment is not
+// a newly authorized statement, even if textual subtraction is possible.
+function insertionAtStatementBoundary(previous:string,current:ts.SourceFile,statement:ts.Node,insertion:Span):boolean{
+  const old=ts.createSourceFile(current.fileName,previous,ts.ScriptTarget.Latest,true)
+  const offset=insertion.start,delta=insertion.end-offset
+  const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,previous)
+  for(let token=scanner.scan();token!==ts.SyntaxKind.EndOfFileToken;token=scanner.scan()){
+    if(scanner.getTokenPos()>offset)break
+    if(scanner.getTokenPos()<offset&&offset<scanner.getTextPos()
+      &&token!==ts.SyntaxKind.WhitespaceTrivia&&token!==ts.SyntaxKind.NewLineTrivia)return false
+    if(token===ts.SyntaxKind.SingleLineCommentTrivia&&scanner.getTextPos()===offset)return false
+  }
+  const parent=statement.parent
+  let matches=0
+  const visit=(node:ts.Node)=>{
+    if((ts.isBlock(node)&&ts.isBlock(parent)||ts.isSourceFile(node)&&ts.isSourceFile(parent))
+      &&node.getStart(old)===parent.getStart(current)&&node.end+delta===parent.end
+      &&(ts.isBlock(node)?node.getStart(old)<offset&&offset<=node.end-1:offset>=0&&offset<=node.end)
+      &&!node.statements.some(s=>s.getStart(old)<offset&&offset<s.end))matches++
+    ts.forEachChild(node,visit)
+  }
+  visit(old)
+  return matches===1
+}
+function newStatementCall(node:ts.Node):ts.CallExpression|undefined{
+  if(!node.parent||!ts.isBlock(node.parent)&&!ts.isSourceFile(node.parent))return undefined
+  if(ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression))return node.expression
+  if(ts.isVariableStatement(node)&&!node.modifiers?.length
+    &&node.declarationList.flags&ts.NodeFlags.Const&&node.declarationList.declarations.length===1){
+    const decl=node.declarationList.declarations[0]
+    if(decl&&ts.isIdentifier(decl.name)&&decl.initializer&&ts.isCallExpression(decl.initializer))return decl.initializer
+  }
+  return undefined
+}
+type RawDraftHole=Readonly<{span:Span;trailing?:true}>
+function rawDraftHoles(file:ts.SourceFile,call:ts.CallExpression):readonly RawDraftHole[]{
+  const result:RawDraftHole[]=[]
+  const children=call.getChildren(file),list=children.find(child=>child.kind===ts.SyntaxKind.SyntaxList&&child.pos===call.arguments.pos)
+  const close=children.at(-1)
+  if(!list||close?.kind!==ts.SyntaxKind.CloseParenToken)return []
+  const commas=list.getChildren(file).filter(child=>child.kind===ts.SyntaxKind.CommaToken)
+  let start=call.arguments.pos
+  for(const comma of commas){
+    const end=comma.getStart(file)
+    const span=leadingDraftTrivia(file.text,start,end)
+    if(span.end===end&&span.start<=span.end)result.push({span})
+    start=comma.end
+  }
+  const end=close.getStart(file)
+  const span=leadingDraftTrivia(file.text,start,end)
+  if(span.end===end&&span.start<=span.end)result.push({span,trailing:true})
+  const properties=(node:ts.Node)=>{
+    if(ts.isPropertyAssignment(node)&&node.initializer.getWidth(file)===0){
+      const colon=node.getChildren(file).find(child=>child.kind===ts.SyntaxKind.ColonToken)
+      if(colon){
+        const span=leadingDraftTrivia(file.text,colon.end,call.end)
+        if(span.start<=span.end)result.push({span})
+      }
+      return
+    }
+    // Traverse the actual object/array fields, not nested author calls.
+    if(ts.isObjectLiteralExpression(node)||ts.isArrayLiteralExpression(node)||ts.isPropertyAssignment(node))
+      ts.forEachChild(node,properties)
+  }
+  for(const arg of call.arguments)properties(arg)
+  return result.sort((a,b)=>a.span.start-b.span.start)
+}
+
+function typedDraftHoles(current:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
+  file:string,call:Span,raw:readonly RawDraftHole[],placeholder:string):{operation:string;holes:ArgumentSite[]}|undefined{
+  if(!raw.length||raw.length>16)return undefined
+  const text=sources.get(file)!
+  let completed=text
+  for(const hole of [...raw].reverse())completed=completed.slice(0,hole.span.start)+placeholder+completed.slice(hole.span.start)
+  const filled=new Map(sources).set(file,completed)
+  const identity={...current,sourceFingerprint:sourceFingerprint(filled)}
+  const table=analyzeCanvasSourceSites(identity,filled,sdk)
+  const target=table.calls.find(c=>c.file===file&&c.call.start===call.start&&c.call.end===call.end+raw.length*placeholder.length)
+  if(!target)return undefined
+  const holes:ArgumentSite[]=[]
+  for(const [i,hole] of raw.entries()){
+    const start=hole.span.start+i*placeholder.length
+    const arg=target.arguments.find(a=>a.value.start===start&&a.value.end===start+placeholder.length)
+    if(!arg?.referenceKind)return undefined
+    holes.push({...arg,kind:'missing',value:hole.span})
+  }
+  if(new Set(holes.map(a=>a.role)).size!==holes.length)return undefined
+  return {operation:target.operation,holes}
+}
+export function freshReferenceDraft(previous:ReadonlyMap<string,string>,sources:ReadonlyMap<string,string>,current:ExecutionIdentity,
+  sdk:ReadonlyMap<string,string>,file:string,selection:Span):FreshReferenceDraft|undefined{
+  const old=previous.get(file),text=sources.get(file)
+  if(old===undefined||text===undefined||old===text||previous.size!==sources.size
+    ||[...previous].some(([path,value])=>path!==file&&sources.get(path)!==value)
+    ||!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
+    ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
+  const parsed=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true)
+  const found:FreshReferenceDraft[]=[]
+  const visit=(node:ts.Node)=>{
+    const call=newStatementCall(node)
+    if(call&&!call.questionDotToken&&selection.start>=call.getStart(parsed)&&selection.end<=call.end){
+      const insertion=insertionBounds(old,text,{start:node.getStart(parsed),end:node.end})
+      if(insertion&&insertionAtStatementBoundary(old,parsed,node,insertion)){
+        const raw=rawDraftHoles(parsed,call)
+        const alternatives=[raw,...(raw.some(h=>h.trailing)?[raw.filter(h=>!h.trailing)]:[])]
+        for(const holes of alternatives){
+          // A never probe can expose a concrete signature, but generic
+          // options may infer never for a missing nested field. Probe the
+          // actual SDK branded reference types; require the resolved role
+          // and type, and reject materially different viable interpretations.
+          for(const placeholder of ['0 as never',draftPlaceholder('point'),draftPlaceholder('path')]){
+            const typed=typedDraftHoles(current,sources,sdk,file,range(call),holes,placeholder)
+            if(!typed)continue
+            const selected=typed.holes.filter(a=>selection.start>=a.value.start&&selection.end<=a.value.end
+              &&(selection.start===selection.end||selection.start===a.value.start&&selection.end===a.value.end))
+            if(selected.length===1&&!found.some(item=>item.call.start===call.getStart(parsed)&&item.operation===typed.operation
+              &&item.holes.length===typed.holes.length&&item.holes.every((hole,i)=>hole.role===typed.holes[i]?.role
+                &&hole.referenceKind===typed.holes[i]?.referenceKind&&hole.value.start===typed.holes[i]?.value.start)))
+              found.push({file,insertion,call:range(call),operation:typed.operation,holes:typed.holes,selected:selected[0]!})
+          }
+        }
+      }
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(parsed)
+  return found.length===1?found[0]:undefined
+}
+
+export type FreshReferenceEdit=Readonly<{write:ArgumentEdit; completed:boolean; insertion:Span; call:Span}>
+// Validate the chosen actual declaration and role in a throwaway completed
+// type-checking view. Other holes use their proven SDK types. Only the
+// real chosen expression enters the returned editor patch.
+export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<string,string>,sources:ReadonlyMap<string,string>,
+  current:ExecutionIdentity,sdk:ReadonlyMap<string,string>,file:string,selection:Span,candidate:ReferenceExpression,
+  verifiedDraft?:FreshReferenceDraft):FreshReferenceEdit|undefined{
+  if(!replacementExpression(candidate.expression))return undefined
+  const draft=verifiedDraft??freshReferenceDraft(previous,sources,current,sdk,file,selection)
+  const original=previous.get(file),text=sources.get(file)
+  const binding=table.bindings?.find(b=>b.id===candidate.binding)
+  if(!draft||original===undefined||text===undefined||!binding)return undefined
+  const write:ArgumentEdit={file,range:selection,oldText:text.slice(selection.start,selection.end),newText:candidate.expression}
+  const edits=draft.holes.map(h=>h.role===draft.selected.role
+    ?{range:selection,text:candidate.expression,role:h.role,kind:h.referenceKind!}
+    :{range:{start:h.value.start,end:h.value.start},text:draftPlaceholder(h.referenceKind!),role:h.role,kind:h.referenceKind!})
+    .sort((a,b)=>a.range.start-b.range.start)
+  let synthetic=text,delta=0
+  const ranges=new Map<string,{span:Span;kind:'point'|'path'}>()
+  for(const edit of edits){
+    const start=edit.range.start+delta,end=edit.range.end+delta
+    synthetic=synthetic.slice(0,start)+edit.text+synthetic.slice(end)
+    ranges.set(edit.role,{span:{start,end:start+edit.text.length},kind:edit.kind})
+    delta+=edit.text.length-(end-start)
+  }
+  const filled=new Map(sources).set(file,synthetic)
+  const identity={...current,sourceFingerprint:sourceFingerprint(filled)}
+  const typed=analyzeCanvasSourceSites(identity,filled,sdk)
+  const call=typed.calls.find(c=>c.file===file&&c.call.start===draft.call.start&&c.call.end===draft.call.end+delta&&c.operation===draft.operation)
+  if(!call||[...ranges].some(([role,{span,kind}])=>!call.arguments.some(a=>a.role===role&&a.referenceKind===kind
+    &&a.value.start===span.start&&a.value.end===span.end)))return undefined
+  const chosen=call.arguments.find(a=>a.role===draft.selected.role)
+  if(chosen?.kind!=='reference'||!chosen.definition)return undefined
+  const movedBindingPosition=binding.name.start+(binding.file===file&&binding.name.start>=draft.insertion.start?synthetic.length-original.length:0)
+  const mappedBinding=binding.file+':binding:'+movedBindingPosition
+  const requalified=scopedReferenceExpressions(typed,identity,filled,sdk,file,chosen.value.start,[{binding:mappedBinding,members:candidate.members}])
+    .find(c=>c.expression===candidate.expression)
+  if(!requalified)return undefined
+  // Earlier partial picks must not rely on dynamic indexed membership or
+  // control-flow execution proof that has not happened yet.
+  if(draft.holes.length>1&&(!candidate.sequentialInitialization||!requalified.sequentialInitialization
+    ||candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))))return undefined
+  const writeDelta=candidate.expression.length-write.oldText.length
+  return {write,completed:draft.holes.length===1,insertion:{start:draft.insertion.start,end:draft.insertion.end+writeDelta},
+    call:{start:draft.call.start,end:draft.call.end+writeDelta}}
+}
