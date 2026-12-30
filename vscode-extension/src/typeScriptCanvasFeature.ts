@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 import type { PatternSnapshot } from '../../packages/pattern-runtime/src/compiler'
+import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
+import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
 import type { PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
 type Compiler = typeof import('../../packages/pattern-runtime/src/compiler')
@@ -53,7 +55,25 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel):
 
 export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   let runtime:Promise<{compiler:Compiler;wasm:number[]}>|undefined
-  const sessions=new Map<string,{dispose:()=>void}>()
+  type PreviewSession={dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;definition:()=>void}
+  const sessions=new Map<string,PreviewSession>()
+  let editorListener:vscode.Disposable|undefined
+  const matching=(doc:vscode.TextDocument)=>[...sessions.values()].filter(session=>session.canReveal(doc))
+  const refreshContext=()=>{
+    const editor=vscode.window.activeTextEditor
+    const available=!!editor&&isTypeScriptCanvasSource(editor.document)&&matching(editor.document).length===1
+    void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasRevealAvailable',available)
+  }
+  const reveal=(editor:vscode.TextEditor)=>{
+    const candidates=matching(editor.document)
+    if(candidates.length!==1){void vscode.window.showInformationMessage('Select one current Canvas preview before Reveal.');return}
+    candidates[0]!.reveal(editor)
+  }
+  const definition=()=>{
+    const current=[...sessions.values()].filter(session=>session.active())
+    if(current.length!==1)return false
+    current[0]!.definition();return true
+  }
   let opening=0
   let latestObservation:PreviewViewMessage|undefined
   let testInput:((input:PreviewTestInput)=>void)|undefined
@@ -61,12 +81,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   const heldCandidates:Array<()=>void>=[]
   const renderedHistory:PreviewViewMessage[]=[]
   let discovered:readonly string[]=[]
-  const dispose=()=>{opening++;testInput=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
+  const dispose=()=>{opening++;testInput=undefined;editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
     const token=++opening
     if(!isTypeScriptCanvasSource(document)||!vscode.workspace.isTrusted){void vscode.window.showErrorMessage('Canvas preview requires a trusted TypeScript source.');return}
     try{
       const key=document.uri.toString()
+      const sourceColumn=vscode.window.activeTextEditor?.viewColumn??vscode.ViewColumn.One
       const existing=sessions.get(key)
       // Selecting again with the explicit source command replaces the selected
       // preview; no execution is triggered by an ordinary tab or trust event.
@@ -106,9 +127,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       const panel=vscode.window.createWebviewPanel('nuinuiCAD.tsCanvas',`Canvas: ${selected}`,vscode.ViewColumn.Beside,{enableScripts:true,retainContextWhenHidden:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'dist','pattern-webview')]})
       const subscriptions:vscode.Disposable[]=[]
       let disposed=false,ready=false,retired=false,timer:ReturnType<typeof setTimeout>|undefined
-      let admitted:{generation:number;sourceFingerprint:string}|undefined
+      let admitted:{generation:number;sourceFingerprint:string;sites?:SourceSites}|undefined
+      let published:typeof admitted
+      let sequence=0
+      type NavigationRequest={id:number;kind:'reveal'|'definition';editor?:vscode.TextEditor;version?:number;offset?:number;selectionStart?:number;selectionEnd?:number}
+      let pendingNavigation:NavigationRequest|undefined
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
-      const invalidate=()=>{generation++;admitted=undefined;latestObservation=undefined;post({type:'invalidate',generation});clearTimeout(timer);timer=undefined}
+      const invalidate=()=>{generation++;admitted=undefined;published=undefined;pendingNavigation=undefined;latestObservation=undefined;post({type:'invalidate',generation});clearTimeout(timer);timer=undefined}
       const run=async(id:number)=>{
         try{
           if(disposed||!ready||id!==generation||retired)return
@@ -123,7 +148,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           // even if a watcher or change event has not been delivered yet.
           const fresh=compiler.inspectPatternIdentity(snapshot(String(id)),entry)
           if(fresh.sourceFingerprint!==identity.sourceFingerprint){schedule();return}
-          admitted={generation:id,sourceFingerprint:identity.sourceFingerprint}
+          admitted={generation:id,sourceFingerprint:identity.sourceFingerprint,sites:pattern.sourceSites}
           post({type:'preview',generation:id,authority,pattern,wasm})
         }catch(error){if(!disposed&&id===generation)post({type:'invalidate',generation:id,diagnostic:message(error)})}
       }
@@ -132,23 +157,87 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
         const id=generation;timer=setTimeout(()=>{void run(id)},50)
       }
-      const sessionDispose=()=>{if(disposed)return;disposed=true;generation++;clearTimeout(timer);if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose()}
-      sessions.set(key,{dispose:sessionDispose})
+      const current=()=>{
+        if(disposed||retired||!panel.visible||!published?.sites||published.generation!==generation||!vscode.workspace.isTrusted)return false
+        try{
+          const identity=compiler.inspectPatternIdentity(snapshot(String(generation)),entry)
+          if(identity.sourceFingerprint!==published.sourceFingerprint){schedule();return false}
+          return true
+        }catch{schedule();return false}
+      }
+      const requestCurrent=(request:NavigationRequest)=>{
+        if(pendingNavigation!==request||!current())return false
+        if(request.kind==='definition')return panel.active
+        const editor=request.editor!
+        return vscode.window.activeTextEditor===editor&&editor.document.version===request.version
+          &&editor.document.offsetAt(editor.selection.active)===request.offset
+          &&editor.document.offsetAt(editor.selection.start)===request.selectionStart
+          &&editor.document.offsetAt(editor.selection.end)===request.selectionEnd
+      }
+      const requestReveal=(editor:vscode.TextEditor)=>{
+        if(!current()){void vscode.window.showInformationMessage('Canvas source changed. Wait for the current preview.');return}
+        const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
+        const offset=editor.document.offsetAt(editor.selection.active)
+        const selectionStart=editor.document.offsetAt(editor.selection.start),selectionEnd=editor.document.offsetAt(editor.selection.end)
+        const request:NavigationRequest={id:++sequence,kind:'reveal',editor,version:editor.document.version,offset,selectionStart,selectionEnd}
+        pendingNavigation=request;post({type:'revealSource',generation,request:request.id,file,offset,selectionStart,selectionEnd})
+      }
+      const requestDefinition=()=>{
+        if(!panel.active||!current()){void vscode.window.showInformationMessage('Select geometry in the current Canvas preview.');return}
+        const request:NavigationRequest={id:++sequence,kind:'definition'}
+        pendingNavigation=request;post({type:'definitionSource',generation,request:request.id})
+      }
+      const receiveNavigation=async(raw:Extract<PreviewViewMessage,{type:'navigation'}>)=>{
+        const request=pendingNavigation
+        if(!request||request.id!==raw.request||raw.generation!==generation||!requestCurrent(request))return
+        const target=raw.target
+        const location=target&&(target.kind==='call'||target.kind==='definition')&&typeof target.site==='string'
+          ?canvasSourceLocation(published!.sites!,target):undefined
+        if(!location){
+          pendingNavigation=undefined
+          void vscode.window.showInformationMessage('No unique visible Canvas occurrence matches this source location.')
+          return
+        }
+        if(request.kind==='reveal'){post({type:'applyReveal',generation,request:request.id});return}
+        try{
+          const file=regular(resolve(root,...location.file.split('/')),root)
+          const document=await vscode.workspace.openTextDocument(vscode.Uri.file(file))
+          if(!requestCurrent(request)||location.range.start<0||location.range.end<=location.range.start||location.range.end>document.getText().length)return
+          const range=new vscode.Range(document.positionAt(location.range.start),document.positionAt(location.range.end))
+          pendingNavigation=undefined
+          const column=vscode.window.visibleTextEditors.find(editor=>editor.document===document)?.viewColumn??sourceColumn
+          await vscode.window.showTextDocument(document,{viewColumn:column,selection:range,preview:false})
+        }catch(error){if(requestCurrent(request))void vscode.window.showErrorMessage('Canvas definition: '+message(error))}
+      }
+      const sessionDispose=()=>{if(disposed)return;disposed=true;generation++;clearTimeout(timer);if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshContext()}
+      sessions.set(key,{dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,definition:requestDefinition})
+      editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
+      refreshContext()
       const admitCandidate=(raw:Extract<PreviewViewMessage,{type:'candidate'}>)=>{
         if(disposed||raw.generation!==generation||admitted?.generation!==generation||raw.sourceFingerprint!==admitted.sourceFingerprint)return
         if(!vscode.workspace.isTrusted){retired=true;invalidate();post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
         try{
           const latest=compiler.inspectPatternIdentity(snapshot(String(generation)),entry)
           if(latest.sourceFingerprint!==admitted.sourceFingerprint){schedule();return}
-          admitted=undefined;post({type:'accept',generation})
+          published=admitted;admitted=undefined;post({type:'accept',generation});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
-      subscriptions.push(panel.onDidDispose(sessionDispose),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
+      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(refreshContext),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
         if(!disposed&&raw?.type==='ready'&&!ready){ready=true;schedule()}
         else if(!disposed&&raw?.type==='candidate'){
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate){
             heldCandidates.push(()=>admitCandidate(raw));latestObservation=raw
           }else admitCandidate(raw)
+        }else if(!disposed&&raw?.type==='navigation'){
+          if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
+          void receiveNavigation(raw)
+        }
+        else if(!disposed&&raw?.type==='revealApplied'){
+          const request=pendingNavigation
+          if(request?.kind==='reveal'&&raw.generation===generation&&raw.request===request.id&&requestCurrent(request)){
+            pendingNavigation=undefined;panel.reveal()
+          }
+          if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
         }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='rendered'||raw?.type==='selection'||raw?.type==='interaction')&&raw.generation===generation){
           latestObservation=raw
           if(raw.type==='rendered'){renderedHistory.push(raw);if(renderedHistory.length>100)renderedHistory.shift()}
@@ -166,6 +255,6 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {open,dispose,observation:()=>latestObservation,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>renderedHistory.slice(),
+  return {open,dispose,reveal,definition,observation:()=>latestObservation,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>renderedHistory.slice(),
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}}}
 }

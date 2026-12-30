@@ -164,3 +164,22 @@ NUINUICAD_RUST_EVALUATION_BINARY=/absolute/task/target/debug/evaluation_stdio no
 ```
 
 The test creates synthetic sources, renders the real hand geometry, exercises selection/pan/zoom, dependency edits and recovery, holds a real stale Worker candidate, selects named previews, verifies the opaque Worker cannot access a local test endpoint, exercises timeout/recovery, and confirms the existing .nui command. The test runs only in a disposable synthetic trusted profile. It does not claim user operation-feel or untrusted-workspace execution permission.
+
+### Source and Canvas navigation (#3543)
+
+Use the existing Reveal command from a Source file of one visible selected
+preview, and F12 in that Canvas. A unique part invocation reveals only its
+actual generated members; a picked individual geometry navigates to its
+compiler-owned creating call, including a different local file. The exact
+selected range from that navigation can round-trip the same displayed
+occurrence. Ordinary caret matching prefers start/interior over an exact
+terminal hit, then the most specific eligible compiler range. A repeated
+definition or array call without a current disambiguating selection is
+refused rather than choosing one arbitrarily. Hidden, removed, unadmitted or
+stale results are not navigation targets. Ordinary TS F12 and .nui commands
+remain unchanged; no source edits or execution are initiated by Reveal/F12.
+
+The isolated real Extension Host test also checks separate part calls,
+array generation, cross-file navigation and repeated/deleted/stale cases
+through the actual registered commands, plus the built-in TS definition
+provider.

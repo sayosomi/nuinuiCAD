@@ -660,6 +660,15 @@ and other execution entries are not enabled. The actual isolated automated
 VS Code Extension Host test verifies command, rendering, cancellation,
 current-source publication, diagnostics and normal legacy route.
 
+For #3543, the registered Reveal and Canvas F12 commands use the accepted
+preview's actual displayed path/occurrence receipts and the sealed source
+table. The navigation index is built only on invocation, and groups are
+resolved by actual part frame identity rather than names or coordinates.
+The host rechecks the source snapshot, generation, selected source range and
+panel before admitting a navigation result; a result can name a compiler site
+but cannot choose its own file/range. Ordinary TypeScript definition providers
+and the legacy .nui route remain separate. No source mutation is involved.
+
 VS Code and Headless MCP each own their process lifecycle but reuse the same
 Node client/protocol implementation and Rust evaluator.
 
