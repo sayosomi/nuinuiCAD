@@ -14,12 +14,12 @@ import type { CanvasGridSettings } from '../components/canvasGrid'
 import './typeScriptCanvas.css'
 
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number}
-export type PreviewHostMessage = {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
+export type PreviewHostMessage = {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-export type PreviewViewMessage = {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];uses:readonly SourceUse[]}
-  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[]} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[]}
+export type PreviewViewMessage = {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];uses:readonly SourceUse[]}
+  | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string} |
   {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport}
 
@@ -42,6 +42,7 @@ let initialEntry:string|undefined
 let pending:{result:ExecutionResult;entry:string;name:string;sites?:SourceSites}|undefined
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
 let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[]}|undefined
+let provisionalDisplay=false
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport}|undefined
 let activePick:{request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>}|undefined
 let proofSession:PatternSession|undefined
@@ -53,7 +54,7 @@ function resetCopy(notify=false){
   if(copy.claimed){proofSession?.stop();proofSession=undefined}
   if(notify)send({type:'referenceCopyCancelled',generation,request:copy.request})
 }
-function resetPick(){if(activePick?.provisional&&!navigationData){geometry=[];selected=null}activePick=undefined;proofSession?.stop();proofSession=undefined}
+function resetPick(){if(activePick?.provisional&&!navigationData){geometry=[];selected=null;provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined}
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path))):undefined)
 let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
@@ -98,7 +99,7 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…'){resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;geometry=[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…'){resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;geometry=[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -118,6 +119,13 @@ window.addEventListener('message',async event=>{
     }
     if(action!=='click'&&action!=='cancel')send({type:'interaction',generation,viewport});return
   }
+  if(message.type==='showReferenceDraft'){
+    const retained=lastDisplay
+    if(message.generation!==generation||activePick||navigationData||!retained||retained.generation!==message.predecessor)return
+    provisionalDisplay=true;geometry=retained.geometry;viewport=retained.viewport;selected=null;selectedNavigation=undefined
+    diagnostic.textContent='';status.textContent='Draft · previous Canvas · Option+Enter to pick';paint()
+    send({type:'referenceDraftDisplay',generation,predecessor:retained.generation,geometry,viewport,size:size(),status:status.textContent});return
+  }
   if(message.type==='requestReferenceCopy'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick)return
     resetCopy(true)
@@ -134,7 +142,7 @@ window.addEventListener('message',async event=>{
     const retained=provisional&&lastDisplay?.generation===message.provisionalGeneration?lastDisplay:undefined
     const data=provisional?retained?.data:navigationData
     if(!data)return
-    if(retained){geometry=retained.geometry;viewport=retained.viewport;selectedNavigation=undefined;selected=null}
+    if(retained){geometry=retained.geometry;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selectedNavigation=undefined;selected=null}
     activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,claimed:false,provisional,data}
     status.textContent=(provisional?'Draft · previous Canvas · ':'')+(message.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel')
     canvas.focus();paint();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
@@ -153,7 +161,8 @@ window.addEventListener('message',async event=>{
     if(proofSession!==proof||currentGeneration!==generation||(isCopy?activeCopy!==copy||copy?.selection!==selected:activePick!==pick)){proof.stop();return}
     proofSession=undefined;proof.stop()
     send({type:isCopy?'referenceCopyVerified':'referencePickVerified',generation,request:message.request!,sourceFingerprint:message.pattern.sourceFingerprint,
-      ...(result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{})})
+      ...(result.status==='success'&&result.sourceOutputs&&result.sourceUses?{outputs:result.sourceOutputs,uses:result.sourceUses}:{}),
+      ...(observe&&result.status==='error'?{diagnostic:result.diagnostic}:{})})
     return
   }
   if(message.type==='finishReferenceCopy'){
@@ -224,7 +233,7 @@ canvas.addEventListener('lostpointercapture',()=>{drag=undefined})
 canvas.addEventListener('pointerup',event=>{
   if(drag?.id!==event.pointerId)return
   const moved=drag.moved;drag=undefined
-  if(moved||event.button!==0)return
+  if(moved||event.button!==0||provisionalDisplay&&!activePick)return
   const d=data(),toScreen=(p:CanvasPosition)=>worldToScreen(p,size(),viewport)
   const lines=(activePick?.kind==='point'?[]:d.lines).map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)}))
   const curves=(activePick?.kind==='point'?[]:d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))

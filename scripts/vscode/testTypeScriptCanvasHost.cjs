@@ -11,6 +11,9 @@ const observation=()=>cmd('nuinuiCAD.testTsCanvasObservation');
 const until=async(fn,description)=>{
   const deadline=Date.now()+15000;
   while(Date.now()<deadline){const result=await fn();if(result)return result;await new Promise(resolve=>setTimeout(resolve,30));}
+  write({step:'native wait failed',description,observation:await observation(),active:vscode.window.activeTextEditor?.document.uri.fsPath,
+    tabs:vscode.window.tabGroups.all.map(group=>({active:group.activeTab?.input?.viewType??group.activeTab?.input?.uri?.fsPath,tabs:group.tabs.map(tab=>tab.input?.viewType??tab.input?.uri?.fsPath)})),
+    history:(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(-8)});
   throw Error('Timed out: '+description);
 };
 // Native Undo/Redo is a focus-routed workbench command. The isolated
@@ -183,10 +186,14 @@ exports.run=async()=>{try{
   await cmd('workbench.action.closeAllEditors');
   const pickDoc=await open('pick.ts');await cmd('nuinuiCAD.openCanvas')
   let pickView=await renderedAfter(0);assert.ok(!pickView.diagnostic)
-  const pickPoint=async(marker,expect,view,name='target')=>{
+  const pickPoint=async(marker,expect,view,name='target',draft=false)=>{
     const editor=await vscode.window.showTextDocument(pickDoc,{viewColumn:vscode.ViewColumn.One,preview:false})
     const offset=pickDoc.getText().indexOf(marker)+marker.length
     editor.selection=new vscode.Selection(pickDoc.positionAt(offset),pickDoc.positionAt(offset))
+    if(draft){
+      const display=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===view.generation?o:undefined},'existing single trailing blank remains a certified draft');
+      assert.deepEqual(display.geometry,view.geometry);
+    }
     await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'registered reference Pick activates Canvas')
     const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'actual Pick view ready')
     const point=view.geometry.find(g=>g.path.join('.')===name).point
@@ -218,7 +225,7 @@ exports.run=async()=>{try{
   // The previous valid drawing is only a provisional Pick display for the
   // exact emptied slot. It does not restore ordinary Reveal/Copy authority.
   await replace(pickDoc,pickDoc.getText().replace('/* keep */ target)','/* keep */ )'))
-  pickView=await pickPoint('/* keep */ ','/* keep */ draftTarget)',pickView,'draftTarget')
+  pickView=await pickPoint('/* keep */ ','/* keep */ draftTarget)',pickView,'draftTarget',true)
   assert.ok(!pickView.diagnostic,pickView.diagnostic)
   assert.deepEqual(pickView.geometry.find(g=>g.path.join('.')==='positional').end,{x:5,y:18})
   write({step:'exact provisional draft reference hole verified and committed',pickView})
@@ -256,9 +263,29 @@ exports.run=async()=>{try{
   let freshView=await renderedAfter(0);assert.ok(!freshView.diagnostic)
   const insertEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
   const insertAt=freshDoc.positionAt(freshDoc.getText().indexOf('  return {a,b,c,front,items}'));
+  const previousHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').length;
   // Use the real native snippet session and real Tab-navigation command.
   // The blanks are actual selected placeholder spans, not fake identifiers.
   assert.ok(await insertEditor.insertSnippet(new vscode.SnippetString('  const added=segment(${1: },${2: })\n'),new vscode.Range(insertAt,insertAt),{keepWhitespace:true}));
+  const displayDraftAfter=async(previous)=>{
+    const draft=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.generation>previous?o:undefined},'verified blank displays previous geometry before Pick');
+    assert.equal(draft.predecessor,freshView.generation);assert.deepEqual(draft.geometry,freshView.geometry);
+    assert.match(draft.status,/Draft.*previous Canvas.*Option\+Enter/);
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').slice(previousHistory);
+    assert.ok(!history.some(o=>o.type==='rendered'&&o.generation===draft.generation),'draft must not publish ordinary execution or diagnostic');
+    return draft;
+  };
+  const firstDraft=await displayDraftAfter(freshView.generation);
+  const priorPoint=firstDraft.geometry.find(g=>g.path.join('.')==='a').point;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:firstDraft.size.width/2+firstDraft.viewport.panX+priorPoint.x*firstDraft.viewport.zoom,y:firstDraft.size.height/2+firstDraft.viewport.panY-priorPoint.y*firstDraft.viewport.zoom});
+  // A passive previous display never becomes an ordinary selection.
+  assert.equal((await observation()).type,'referenceDraftDisplay');
+  await cmd('nuinuiCAD.revealInCanvas');
+  assert.equal(vscode.window.activeTextEditor?.document,freshDoc,'draft cannot Reveal');
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'passive draft Canvas activated');
+  await cmd('nuinuiCAD.copyCanvasReference');
+  assert.equal((await observation()).type,'referenceDraftDisplay','draft cannot Copy Reference');
+  await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false});
   const pickFresh=async(name,expected)=>{
     const active=vscode.window.activeTextEditor;
     assert.equal(active?.document,freshDoc);
@@ -272,6 +299,7 @@ exports.run=async()=>{try{
     await until(()=>vscode.window.activeTextEditor?.document===freshDoc&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===freshDoc.uri.fsPath,'fresh return to Source');
   };
   await pickFresh('a','segment(a, )');
+  await displayDraftAfter(firstDraft.generation);
   await cmd('jumpToNextSnippetPlaceholder');
   await until(()=>{const editor=vscode.window.activeTextEditor;return editor?.document===freshDoc&&freshDoc.getText(editor.selection)===' '&&freshDoc.offsetAt(editor.selection.start)===freshDoc.getText().indexOf('segment(a, )')+'segment(a,'.length},'real snippet Tab to second hole');
   await pickFresh('b','segment(a,b)');
@@ -283,12 +311,53 @@ exports.run=async()=>{try{
   await cmd('nuinuiCAD.openCanvas')
   freshView=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.viewName==='fresh'&&o.generation===1?o:undefined},'actual reevaluation after fresh snippet Redo');assert.ok(!freshView.diagnostic,freshView.diagnostic);
   write({step:'fresh native Undo and Redo preserve separate slot edits',freshView});
+  // Hold the actual rejected compiler completion (not a synthetic
+  // diagnostic) and move the caret into the genuinely incomplete slot.
+  // The same exact source must be checked again before publishing failure.
+  const beforeRace=freshDoc.getText(),raceEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(0),freshDoc.positionAt(0));
+  await cmd('nuinuiCAD.testTsCanvasHold',true);
+  const raceText=beforeRace.replace('  return {a,b,c,front,items}','  const race=segment( , )\n  return {a,b,c,front,items}');
+  await replace(freshDoc,raceText);
+  const heldFailure=await until(async()=>{const o=await observation();return o?.type==='referenceDraftFailurePending'?o:undefined},'genuine compiler failure held before publication');
+  const raceOffset=raceText.indexOf('race=segment(')+'race=segment('.length;
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(raceOffset),freshDoc.positionAt(raceOffset+1));
+  await cmd('nuinuiCAD.testTsCanvasHold',false);
+  const raceDisplay=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.generation===heldFailure.generation?o:undefined},'current exact draft proved after rejected compile await');
+  assert.deepEqual(raceDisplay.geometry,freshView.geometry);
+  await replace(freshDoc,beforeRace);freshView=await renderedAfter(raceDisplay.generation);assert.ok(!freshView.diagnostic);
+  write({step:'selection enters certified blank while actual compiler rejects',raceDisplay,freshView});
+  // A held real rejected compilation cannot resurrect stale draft authority
+  // after an unrelated edit, even if the caret later returns to its blank.
+  const staleRaceText=beforeRace.replace('  return {a,b,c,front,items}','  const staleRace=segment( , )\n  return {a,b,c,front,items}');
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(0),freshDoc.positionAt(0));
+  await cmd('nuinuiCAD.testTsCanvasHold',true);await replace(freshDoc,staleRaceText);
+  const oldFailure=await until(async()=>{const o=await observation();return o?.type==='referenceDraftFailurePending'?o:undefined},'first real draft failure held');
+  await replace(freshDoc,staleRaceText+'// intervening edit\n');
+  const newFailure=await until(async()=>{const o=await observation();return o?.type==='referenceDraftFailurePending'&&o.generation>oldFailure.generation?o:undefined},'new real failure held');
+  const staleRaceOffset=staleRaceText.indexOf('staleRace=segment(')+'staleRace=segment('.length;
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(staleRaceOffset),freshDoc.positionAt(staleRaceOffset+1));
+  await cmd('nuinuiCAD.testTsCanvasHold',false);
+  const refusedRace=await renderedAfter(oldFailure.generation);assert.equal(refusedRace.generation,newFailure.generation);assert.ok(refusedRace.diagnostic);assert.deepEqual(refusedRace.paths,[]);
+  await replace(freshDoc,beforeRace);freshView=await renderedAfter(refusedRace.generation);assert.ok(!freshView.diagnostic);
+  write({step:'held obsolete compiler failure does not grant draft authority',refusedRace,freshView});
+
   const snippet=async(text,doc=freshDoc,marker='  return {a,b,c,front,items}')=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false});
     const pos=doc.positionAt(doc.getText().indexOf(marker));
     assert.ok(await editor.insertSnippet(new vscode.SnippetString(text),new vscode.Range(pos,pos),{keepWhitespace:true}));
   };
   const nextPlaceholder=async(doc=freshDoc)=>{await cmd('jumpToNextSnippetPlaceholder');await until(()=>{const e=vscode.window.activeTextEditor;return e?.document===doc&&doc.getText(e.selection)===' '},'real Tab advances to next blank');};
+  // TS accepts a trailing comma even though the required SDK operand
+  // is blank. Do not execute this otherwise-transpilable draft.
+  const trailingHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').length;
+  await snippet('  const trailing=segment(a, ${1: })\n');
+  const trailingView=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===freshView.generation?o:undefined},'syntactically valid trailing argument is draft before Worker');
+  assert.deepEqual(trailingView.geometry,freshView.geometry);
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').slice(trailingHistory).some(o=>o.type==='rendered'&&o.generation===trailingView.generation));
+  await pickFresh('b','trailing=segment(a, b)');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic);
+  write({step:'trailing comma certified before execution',freshView});
   await snippet('  const namedFresh=segment({start:${1: },end:/* keep */${2: }})\n');
   await pickFresh('front.handNotch','segment({start:front.handNotch,end:/* keep */ })');
   await nextPlaceholder();
@@ -336,6 +405,7 @@ exports.run=async()=>{try{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');
   assert.equal(vscode.window.activeTextEditor?.document,freshDoc);
   assert.equal(freshDoc.getText(),changedFresh);
+  const badDraft=await renderedAfter(freshView.generation);assert.ok(badDraft.diagnostic);assert.deepEqual(badDraft.paths,[]);
   await replace(freshDoc,validFresh);
   freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
   write({step:'partial fresh draft retired on unrelated edit',freshView});
