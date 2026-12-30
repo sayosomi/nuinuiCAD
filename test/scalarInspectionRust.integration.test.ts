@@ -12010,7 +12010,7 @@ it.each([false,true])("#2214 S3 rejects corrupted final source stage and derived
   expect(query()).toEqual(selected);
 });
 
-it.each([false,true])("#2214 S4 direct required coordinate const graph operand proof only (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2214 S4 direct required coordinate const graph operand proof (saved instance=%s)",async ordered=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
     "const P:point=coordinate(x:4,y:6)","const Twin:point=coordinate(x:4,y:6)",
     "line Use=segment(start:P,end:(20,0))","line TwinUse=segment(start:(0,0),end:Twin)","namespace N {","  const P:point=coordinate(x:8,y:9)",
@@ -12072,9 +12072,39 @@ it.each([false,true])("#2214 S4 direct required coordinate const graph operand p
     if(edge?.to.kind!=="geometry-value")throw Error("missing canonical direct immutable edge");
     expect(edge.to.name).toBe(source.sid);expect(edge.to.rootConstruction).toBe(entry.construction);
     expect(edge.to.sourceExecutionPosition).toBe(entry.sourceExecutionPosition);
-    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char})).toBeNull();
-    return {consumer,source,slot,x,y,occurrence,key,target:{elementId:consumer.id!,endpoint:slot,occurrence,statementIndex:consumer.i,
-      sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from}};
+    const expected={elementId:consumer.id!,endpoint:slot,occurrence,statementIndex:consumer.i,
+      sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from};
+    const target=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char});
+    expect(target).toEqual(expected);
+    for(let delta=1;delta<token.length;delta++)
+      expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char+delta})).toEqual({...expected,offset:from+delta});
+    if(!target)throw Error("missing admitted operand");
+    if(consumer===cases[0]![0]){
+      const caret={line:consumer.row,character:char};
+      const reject=(candidate:typeof doc)=>expect(queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret)).toBeNull();
+      const cell=graph.directByEndpointId.get("element:"+consumer.id)!;
+      const change=(edges:typeof cell)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("element:"+consumer.id,edges)}});
+      change(cell.filter(item=>item!==edge));change([...cell,edge]);change([...cell,null] as unknown as typeof cell);
+      const sparse=[...cell];sparse.length++;change(sparse);
+      change(cell.map(item=>item===edge?{...edge,requiredness:"conditional"}:item));
+      change(cell.map(item=>item===edge?{...edge,generatedSelectionStage:true}:item));
+      change(cell.map(item=>item===edge?{...edge,to:{...edge.to,sourceExecutionPosition:NaN}}:item));
+      change(cell.map(item=>item===edge?{...edge,to:{...edge.to,name:twin.sid}}:item));
+      const typed=edge.to.rootConstruction;
+      if(typed?.kind!=="coordinate"||typed.x.kind!=="numberLiteral")throw Error("missing actual typed literal");
+      change(cell.map(item=>item===edge?{...edge,to:{...edge.to,rootConstruction:{...typed,x:{...typed.x,value:999}}}}:item));
+      change(cell.map(item=>item===edge?{...edge,to:{...edge.to,rootConstruction:{...typed,x:{...typed.x,span:undefined}}}}:item) as unknown as typeof cell);
+      reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,-1)}});
+      const inputs=doc.geometryInputTargetsByElementId!.get(consumer.id!)!;
+      if(!lowered||!("kind" in lowered)||lowered.kind!=="geometryValue")throw Error("missing immutable root override");
+      const wrong={...lowered,occurrence:{sourceStatementId:twin.sid,instancePath:[]}};
+      reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id!,new Map(inputs).set(paramKey,wrong))});
+      const authored=doc.sourceElementsByStatementIndex.get(consumer.i);
+      if(authored?.type!=="line")throw Error("missing actual segment");
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...authored,startPoint:{mode:"geometryValue",occurrence:wrong.occurrence}})});
+      expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret)).toEqual(target);
+    }
+    return {consumer,source,slot,x,y,occurrence,key,target};
   });
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
   if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
@@ -12327,14 +12357,17 @@ it.each([[false,false],[true,false],[false,true],[true,true]] as const)("#2214 S
   expect(query()).toEqual(selected);
 });
 
-it("#2214 S1/S2/S3 admits only proven ordinary graph segment point references",async()=>{
+it("#2214 S1/S2/S3/S4 admits only proven ordinary graph segment point references",async()=>{
   const lines=["nui 1",'import "./parts.nui" as lib',"point P=coordinate(x:4,y:6)",
     "line RootRead=segment(start:P,end:(0,0))",
     "const A:point=coordinate(x:4,y:6)","line ConstRead=segment(start:A,end:(0,0))",
+    "const Alias:point=A","line AliasRead=segment(start:Alias,end:(0,0))",
+    "const Width:number=4","const Dynamic:point=coordinate(x:Width,y:6)","line DynamicRead=segment(start:Dynamic,end:(0,0))",
     "point Mat=from(source:P)","line MaterializedRead=segment(start:Mat,end:(0,0))",
     "line Base=segment(start:(0,0),end:(20,0))","line DerivedRead=segment(start:Base#start,end:(0,0))",
     "point OffsetRead=offset(from:P,dx:1,dy:2)",
-    "namespace Details {","  point P=coordinate(x:7,y:8)","}",
+    "namespace Details {","  point P=coordinate(x:7,y:8)","  const C:point=coordinate(x:7,y:8)","}",
+    "line QualifiedConst=segment(start:Details::C,end:(0,0))",
     "line QualifiedRead=segment(start:Details::P,end:(0,0))","line AbsoluteRead=segment(start: ::Details::P,end:(0,0))",
     "example {","  point EP=coordinate(x:4,y:6)","  line ExampleRead=segment(start:EP,end:(0,0))","}",
     "for i in range(min:0,max:0,step:1) {","  point GP=coordinate(x:i,y:6)","  line GeneratedRead=segment(start:GP,end:(0,0))","}",
@@ -12350,8 +12383,9 @@ it("#2214 S1/S2/S3 admits only proven ordinary graph segment point references",a
   expect(select("line RootRead","P")).toBeTruthy();
   expect(select("line QualifiedRead","Details::P")).toBeTruthy();
   expect(select("line DerivedRead","Base#start")).toBeTruthy();
+  expect(select("line ConstRead","A")).toBeTruthy();
   for(const [prefix,token] of [
-    ["line ConstRead","A"],["line MaterializedRead","Mat"],["point OffsetRead","P"],
+    ["line AliasRead","Alias"],["line DynamicRead","Dynamic"],["line QualifiedConst","Details::C"],["line MaterializedRead","Mat"],["point OffsetRead","P"],
     ["line AbsoluteRead","::Details::P"],["line ExampleRead","EP"],["line GeneratedRead","GP"],["line ConditionalRead","CP"],["line DefinitionRead","MP"],["line ExportRead","I.MP"]
   ])expect(select(prefix!,token!),prefix).toBeNull();
   const local=fixtureFromSource("nui 1\npoint P=coordinate(x:4,y:6)\nline L=segment(start:P,end:(0,0))",true).compiled!.doc;
