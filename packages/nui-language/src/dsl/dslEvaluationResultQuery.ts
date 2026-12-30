@@ -35,6 +35,7 @@ import { resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSou
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
 import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
+import { parseDslDeclaredValueType, type DslTypeDiagnostic } from "./dslTypeParser";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { inlineRecordCollectionMemberId, readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic, type RecordValueSemantic } from "./recordSemanticAnalysis";
 import { dslValueTypesEqual, type DslValueType } from "./dslValueTypes";
@@ -2904,11 +2905,26 @@ const proveGraphLiteralChoiceSelector=(compiled:CompiledDslDocument,index:number
       !Array.isArray(physical.segments)||physical.segments.length!==1||projected.segments.length!==1||
       !physical.segments[0]||physical.segments[0].from!==projected.segments[0]!.from||physical.segments[0].to!==projected.segments[0]!.to||
       compiled.spans.sourceMap.source.slice(projected.segments[0]!.from,projected.segments[0]!.to)!==selector.name)return null;
-  if(!Array.isArray(selector.choiceOptionSpans)||selector.choiceOptionSpans.length!==2||!spend(2))return null;
-  let prior=selector.nameSpan.end;
+  const typeSpan=selector.payloadSpans.type,typePhysical=selector.payloadPhysicalSpans?.type;
+  if(!typeSpan||typeSpan.start<selector.nameSpan.end||typeSpan.end>init.start||typeSpan.end<=typeSpan.start||
+      !spend(typeSpan.end-typeSpan.start+1))return null;
+  const projectedType=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,typeSpan);
+  if(typePhysical?.sourceRevision!==authority.root.sourceRevision||projectedType?.sourceRevision!==authority.root.sourceRevision||
+      !Array.isArray(typePhysical.segments)||typePhysical.segments.length!==projectedType.segments.length||
+      !spend(typePhysical.segments.length))return null;
+  for(let k=0;k<projectedType.segments.length;k++){
+    const expected=projectedType.segments[k]!,actual=typePhysical.segments[k];
+    if(!actual||actual.from!==expected.from||actual.to!==expected.to)return null;
+  }
+  const typeDiagnostics:DslTypeDiagnostic[]=[];
+  const parsedType=parseDslDeclaredValueType(logical.logicalText,typeSpan,typeDiagnostics);
+  if(typeDiagnostics.length||!exactTwoOptionChoice(parsedType.valueType,options)||
+      !Array.isArray(selector.choiceOptionSpans)||selector.choiceOptionSpans.length!==2||parsedType.choiceOptionSpans.length!==2||
+      !spend(2))return null;
+  let prior=typeSpan.start;
   for(let k=0;k<2;k++){
     const span=selector.choiceOptionSpans[k],option=options[k]!;
-    if(!span||span.start<prior||span.end>init.start||span.end-span.start!==option.length||
+    if(!span||!sameSpan(span,parsedType.choiceOptionSpans[k]!)||span.start<prior||span.end>typeSpan.end||span.end-span.start!==option.length||
       logical.logicalText.slice(span.start,span.end)!==option)return null;
     const optionPhysical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,span);
     if(optionPhysical?.sourceRevision!==authority.root.sourceRevision||optionPhysical.segments.length!==1||
@@ -2961,7 +2977,8 @@ const proveGraphLiteralChoicePointMatchDeclaration=(compiled:CompiledDslDocument
       scrutinee.optionalMembers?.length||scrutinee.staticNames?.length||scrutinee.loopMemberReferences?.length||
       scrutinee.sourceOptionalMatchBindings?.length||scrutinee.localArgumentOccurrences?.size)return null;
   const ref=scrutinee.references[0];
-  if(!ref||ref.name!==raw.scrutinee.name||!ref.span||!ref.nameSpan||!sameSpan(ref.span,raw.scrutinee.span)||
+  if(!ref||ref.optionalGeometryMatch!==undefined||ref.optionalCollectionMatch!==undefined||
+      ref.name!==raw.scrutinee.name||!ref.span||!ref.nameSpan||!sameSpan(ref.span,raw.scrutinee.span)||
       !sameSpan(ref.nameSpan,raw.scrutinee.nameSpan)||logical.logicalText.slice(raw.scrutinee.span.start,raw.scrutinee.span.end)!==ref.name)return null;
   const source=proveGraphLiteralChoiceSelector(compiled,index,ref,spend,authority);
   if(!source||!exactTwoOptionChoice(scrutinee.type,source.options))return null;
@@ -2976,7 +2993,9 @@ const proveGraphLiteralChoicePointMatchDeclaration=(compiled:CompiledDslDocument
       !edge.to.span||!source.selector.nameSpan||!sameSpan(edge.to.span,source.selector.nameSpan)||
       !edge.span||!sameSpan(edge.span,raw.scrutinee.span)||graph.directByEndpointId.has("binding:"+source.target.bindingId))return null;
   const match=edge.from.rootConstruction,typed=match?.kind==="match"?match.scrutinee:undefined;
-  if(match?.kind!=="match"||typed?.kind!=="reference"||!typed.span||!typed.nameSpan||typed.bindingId!==source.target.bindingId||
+  if(match?.kind!=="match"||typed?.kind!=="reference"||typed.optionalGeometryMatch!==undefined||
+      typed.optionalGeometryMatchExplicitNone!==undefined||typed.optionalCollectionMatch!==undefined||
+      !typed.span||!typed.nameSpan||typed.bindingId!==source.target.bindingId||
       typed.name!==ref.name||!sameSpan(typed.span,ref.span)||!sameSpan(typed.nameSpan,ref.nameSpan)||
       !exactTwoOptionChoice(typed.type,source.options)||!Array.isArray(expr.arms)||!Array.isArray(raw.arms)||!Array.isArray(match.arms)||
       expr.arms.length!==2||raw.arms.length!==2||match.arms.length!==2||!spend(6))return null;

@@ -15255,6 +15255,9 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
       const match=edge.from.rootConstruction;
       if(match.scrutinee.kind!=="reference"||match.arms[0]?.expression.kind!=="coordinate")throw Error("missing typed selector/arm");
       changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,scrutinee:{...match.scrutinee,bindingId:"binding:wrong"}}}}]);
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,scrutinee:{...match.scrutinee,optionalGeometryMatch:null}}}}]);
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,scrutinee:{...match.scrutinee,optionalGeometryMatchExplicitNone:true}}}}]);
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,scrutinee:{...match.scrutinee,optionalCollectionMatch:{collectionValueId:"foreign"}}}}}] as unknown as typeof edges);
       changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,arms:[match.arms[0]!,match.arms[0]!]}}}]);
       const firstArm=match.arms[0]!,firstCoordinate=firstArm.expression;
       if(firstCoordinate.kind!=="coordinate")throw Error("missing typed arm coordinate");
@@ -15270,6 +15273,8 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
         Object.assign(owner,{valueExpression:changed});try{reject(doc);}finally{Object.assign(owner,{valueExpression:expr});}
       };
       const selectorExpr=expr.scrutinee!;
+      changeOwner({...expr,scrutinee:{...selectorExpr,references:[{...ref,optionalGeometryMatch:null}]} as unknown as typeof selectorExpr});
+      changeOwner({...expr,scrutinee:{...selectorExpr,references:[{...ref,optionalCollectionMatch:{collectionValueId:"foreign"}}]} as unknown as typeof selectorExpr});
       changeOwner({...expr,scrutinee:{...selectorExpr,references:[{...ref,target:{...ref.target,identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:selector.sid}}}]} as typeof selectorExpr});
       changeOwner({...expr,arms:[expr.arms[0]!,expr.arms[0]!]});
       changeOwner({...expr,arms:[{...expr.arms[0]!,labelSpan:{start:0,end:1}},expr.arms[1]!]});
@@ -15314,4 +15319,23 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
       }
     }
   }finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2213 S6 choice option token cannot borrow the type keyword (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Side:choice(choice,right)=@right","const Chosen:point=match Side { @choice=>coordinate(x:1,y:2) @right=>coordinate(x:3,y:4) }"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  const selector=doc.statements.find(st=>st.name==="Side");
+  if(selector?.kind!=="typedDeclaration")throw Error("missing actual choice selector");
+  const row=lines.length-1,caret={line:row,character:lines[row]!.indexOf("Chosen")};
+  const query=()=>queryDslGraphImmutablePointEvaluationResult(doc,caret);
+  const selected=query();expect(selected).toBeTruthy();
+  const spans=selector.choiceOptionSpans,typeSpan=selector.payloadSpans.type!;
+  const fake={start:typeSpan.start,end:typeSpan.start+"choice".length};
+  const logical=doc.spans.logicalStatementByRangeFrom.get(selector.documentRange.from)!;
+  expect(logical.logicalText.slice(fake.start,fake.end)).toBe("choice");
+  expect(fake).not.toEqual(spans[0]);
+  Object.assign(selector,{choiceOptionSpans:[fake,spans[1]]});
+  try{expect(query()).toBeNull();}finally{Object.assign(selector,{choiceOptionSpans:spans});}
+  expect(query()).toEqual(selected);
 });
