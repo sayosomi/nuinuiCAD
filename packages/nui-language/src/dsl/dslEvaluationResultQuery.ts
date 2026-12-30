@@ -3380,9 +3380,79 @@ const ordinaryRequiredDependencyEdge=(edge:TypedDependencyEdge)=>edge.requiredne
   edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
 const ordinaryRequiredGeometryEdge=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&ordinaryRequiredDependencyEdge(edge);
 
-/** Direct required literal coordinate const or a single authored alias to
- * one. Static anchor may be the terminal while the effective root input is
- * the selected alias; each is independently proved by canonical graph cells. */
+/** A direct, literal-coordinate ordinary source point used by a bounded
+ * between operand. No selected coordinate is computed here. */
+const proveBetweenLiteralSourcePoint=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    index:number,scope:string,logical:LogicalStatement,ref:ModuleGeometryReferenceSemantic,span:DslSpan,spend:InspectionWorkCharge)=>{
+  const target=ref.target,namespace=compiled.sourceLexicalNamespace,revision=authority.root.sourceRevision;
+  if(!namespace||!ref.span||!ref.nameSpan||!sameSpan(ref.span,span)||!sameSpan(ref.nameSpan,span)||
+      !spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||logical.logicalText.slice(span.start,span.end)!==ref.source||
+      ref.role!=="pointReference"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.coordinate!==null||
+      ref.valueType!==undefined||ref.rejectedTypeTarget||target?.kind!=="sourceGeometry"||target.category!=="point"||target.geometryKind!=="point"||
+      (target.interfaceType!==undefined&&target.interfaceType!=="point")||target.pointKey!==undefined||target.stagePath?.length!==1||target.stagePath[0]!=="final"||
+      target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId||target.statementIndex>=index)return null;
+  const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,span);
+  if(physical?.sourceRevision!==revision||physical.segments.length!==1||compiled.spans.sourceMap.source.slice(physical.segments[0]!.from,physical.segments[0]!.to)!==ref.source)return null;
+  const owner=proveOrdinaryDrawableOwnerInContext(compiled,target.statementIndex,"point",revision,"coordinate",spend,authority);
+  const lookup=resolveSourceLexicalDeclaration(namespace,index,ref.source,spend);
+  if(!owner||owner.scope!==scope||owner.statementId!==target.statementId||owner.statement.name!==ref.source||
+      owner.statement.type!=="freePoint"||owner.statement.extractPart||lookup.kind!=="resolved"||lookup.declaration.kind!=="geometry"||
+      lookup.declaration.scopeId!==scope||lookup.declaration.statement!==owner.statement||lookup.declaration.statementId!==owner.statementId||
+      lookup.declaration.statementIndex!==target.statementIndex)return null;
+  const source=compiled.sourceElementsByStatementIndex.get(target.statementIndex),pointLogical=compiled.spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from);
+  if(source?.type!=="freePoint"||!pointLogical||!spend(owner.statement.attrs.length+pointLogical.segments.length))return null;
+  for(const axis of ["x","y"] as const){
+    const attrs=owner.statement.attrs.filter(attr=>attr.key===axis),attr=attrs[0],payload=owner.statement.payloadSpans[axis];
+    if(attrs.length!==1||!attr||!payload||!sameSpan(payload,{start:attr.valueStart,end:attr.valueEnd})||
+        !exactModuleSourceToken(compiled,target.statementIndex,attr.value,payload,owner.statement.payloadPhysicalSpans?.[axis],revision,spend)||
+        !exactModuleSourceToken(compiled,target.statementIndex,attr.value,payload,attr.physicalSpan,revision,spend))return null;
+    const literal=authoredNumericLiteralParts(pointLogical.logicalText.slice(payload.start,payload.end));
+    if(!literal||literal.metadata||!Number.isFinite(Number(literal.raw))||source[axis]!==Number(literal.raw))return null;
+  }
+  const clock=compiled.scalarExecutionPositionByRuntimeElementId?.get(owner.elementId);
+  if(clock===undefined||!ordinaryOrder(clock)||compiled.moduleMaterialization?.scalarExecutionPositionByRuntimeElementId?.get(owner.elementId)!==clock)return null;
+  return {owner,index:target.statementIndex,clock};
+};
+
+/** Prove the exact borrowed between program and its two whole-stage sources.
+ * The native selected own value + consumer base endpoint remain the oracle. */
+const proveGraphBetweenPointOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    identity:NonNullable<ReturnType<typeof proveImmutableDeclarationIdentity>>,scope:string,logical:LogicalStatement,
+    source:ModuleGeometryConstructionSemantic|null|undefined,consumer:Extract<TypedDependencyEdge["to"],{kind:"geometry-value"}>,spend:InspectionWorkCharge):boolean=>{
+  const {initializer,occurrence,value}=identity,graph=compiled.typedDependencyGraph;
+  if(!graph||source?.kind!=="between"||!source.span||!sameSpan(source.span,initializer)||source.placement?.kind!=="ratio"||
+      !spend(initializer.end-initializer.start+1))return false;
+  const invocation=parsePureGeometryConstructionInvocation(logical.logicalText.slice(initializer.start,initializer.end),"point",initializer.start),call=invocation?.parsed.invocation;
+  if(!invocation||invocation.spec.construction!=="between"||!call||invocation.parsed.diagnostics.length||
+      call.callSpan.end!==initializer.end-1||call.args.length!==3||!spend(call.args.length))return false;
+  const args=(name:string)=>call.args.filter(arg=>arg.key===name);
+  const starts=args("start"),ends=args("end"),ratios=args("ratio");
+  if(starts.length!==1||ends.length!==1||ratios.length!==1||!source.start||!source.end)return false;
+  const ratio=authoredLiteralNumber(logical.logicalText,source.placement.value,ratios[0]!.valueSpan,spend);
+  if(ratio===null||ratio<0||ratio>1)return false;
+  const start=proveBetweenLiteralSourcePoint(compiled,authority,value.statementIndex,scope,logical,source.start,starts[0]!.valueSpan,spend),
+    end=proveBetweenLiteralSourcePoint(compiled,authority,value.statementIndex,scope,logical,source.end,ends[0]!.valueSpan,spend);
+  const node=consumer.rootConstruction,clock=consumer.sourceExecutionPosition;
+  if(!start||!end||start.owner.elementId===end.owner.elementId||clock===undefined||!ordinaryOrder(clock)||start.clock>=clock||end.clock>=clock||
+      node?.kind!=="between"||node.start?.kind!=="target"||node.end?.kind!=="target"||node.placement?.kind!=="ratio"||
+      !exactTypedAuthoredLiteral(source.placement.value,node.placement.value,"number"))return false;
+  const key=geometryValueOccurrenceKey(occurrence),cell=graph.directByEndpointId.get("geometry-value:"+key);
+  if(!Array.isArray(cell)||cell.length!==2||!spend(cell.length))return false;
+  const point=(proven:typeof start,lowered:GeometryValueProgramTarget)=>{
+    const id=proven.owner.elementId,stage=proveUnmutatedDrawableStageSource(graph,id,spend);
+    if(!stage||stage.statementIndex!==proven.index||!lowered||(lowered.kind!==undefined&&lowered.kind!=="drawable")||lowered.geometryType!=="point"||
+        lowered.statementId!==id||lowered.statementIndex!==proven.clock||lowered.pointKey!==undefined||lowered.stagePath?.length!==1||lowered.stagePath[0]!=="final")return false;
+    const matches=cell.filter(edge=>edge?.to?.kind==="geometry-stage"&&edge.to.id===stage.final),edge=matches[0];
+    return matches.length===1&&!!edge&&ordinaryRequiredGeometryEdge(edge)&&!edge.moduleCompletion&&edge.from?.kind==="geometry-value"&&
+      edge.from.id===key&&edge.from.name===occurrence.sourceStatementId&&edge.from.statementIndex===value.statementIndex&&
+      edge.from.rootConstruction===node&&edge.from.sourceExecutionPosition===clock&&stage.exactStage(edge.to,stage.final,"final")&&edge.to.statementIndex===proven.index;
+  };
+  return point(start,node.start.target)&&point(end,node.end.target);
+};
+
+/** Direct literal coordinate/between const or a single authored alias to a
+ * literal coordinate. The static anchor and effective root input each need
+ * independent proof from canonical graph cells. */
 const proveGraphLiteralPointOperand=(compiled:CompiledDslDocument,
     authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
     owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
@@ -3453,12 +3523,13 @@ const proveGraphLiteralPointOperand=(compiled:CompiledDslDocument,
   }else if(value.initializer!==null||value.backingTarget!==null)return null;
   const logical=exactGraphImmutableInitializer(compiled,terminal.value.statementIndex,terminal.statement,terminal.initializer,spend,authority);
   if(!logical)return null;
-  const construction=proveExactLiteralCoordinateConstruction(logical.logicalText,terminal.initializer,terminal.value.construction,spend);
-  if(!construction)return null;
+  const directBetween=!aliasEdge&&terminal.value.construction?.kind==="between";
+  const construction=directBetween?null:proveExactLiteralCoordinateConstruction(logical.logicalText,terminal.initializer,terminal.value.construction,spend);
+  if(!directBetween&&!construction)return null;
   const expr=terminal.value.valueExpression;
   if(expr&&(expr.kind!=="construction"||!expr.span||!sameSpan(expr.span,terminal.initializer)||
       (expr.valueType&&expr.valueType.kind!=="point")||
-      !proveExactLiteralCoordinateConstruction(logical.logicalText,terminal.initializer,expr.construction,spend)))return null;
+      (!directBetween&&!proveExactLiteralCoordinateConstruction(logical.logicalText,terminal.initializer,expr.construction,spend))))return null;
   const destination=compiled.sourceElementsByStatementIndex.get(index);
   if(destination?.type!=="line")return null;
   const anchor=destination[key];
@@ -3487,12 +3558,18 @@ const proveGraphLiteralPointOperand=(compiled:CompiledDslDocument,
         own.to.sourceExecutionPosition!==from.sourceExecutionPosition||terminalConsumer.to.rootConstruction!==to.rootConstruction||
         terminalConsumer.to.sourceExecutionPosition!==to.sourceExecutionPosition)return null;
   }
+  if(directBetween){
+    if(!proveGraphBetweenPointOperand(compiled,authority,identity,owner.scope,logical,value.construction,own.to,spend)||
+        (expr?.kind==="construction"&&expr.construction!==value.construction&&
+          !proveGraphBetweenPointOperand(compiled,authority,identity,owner.scope,logical,expr.construction,own.to,spend)))return null;
+    return occurrence;
+  }
   return exactTypedLiteralCoordinate(construction,terminalConsumer.to.rootConstruction)?occurrence:null;
 };
 
 /** Complete canonical unmutated source stage cells. A recipe-bearing or
  * malformed graph must not be mistaken for a direct final construction. */
-const proveUnmutatedLineStageSource=(graph:NonNullable<CompiledDslDocument["typedDependencyGraph"]>,
+const proveUnmutatedDrawableStageSource=(graph:NonNullable<CompiledDslDocument["typedDependencyGraph"]>,
     id:string,spend:InspectionWorkCharge)=>{
   const final=transformationStageKey(id,undefined,["final"]),base=transformationStageKey(id,undefined,["base"]);
   const finalEdges=graph.directByEndpointId.get("geometry-stage:"+final),baseEdges=graph.directByEndpointId.get("geometry-stage:"+base);
@@ -3525,7 +3602,7 @@ const proveUnmutatedModuleLineOperand=(compiled:CompiledDslDocument,owner:NonNul
   if(!receipt||!("kind" in receipt)||receipt.kind!=="drawable"||!sourceReceipt||!("kind" in sourceReceipt)||sourceReceipt.kind!=="drawable"||
     receipt.sourceText!==sourceReceipt.sourceText||receipt.stagePath?.length!==sourceReceipt.stagePath?.length||
     receipt.stagePath?.[0]!==sourceReceipt.stagePath?.[0])return false;
-  const stage=proveUnmutatedLineStageSource(graph,id,spend),edges=graph.directByEndpointId.get("element:"+owner.elementId);
+  const stage=proveUnmutatedDrawableStageSource(graph,id,spend),edges=graph.directByEndpointId.get("element:"+owner.elementId);
   if(!stage||!edges||!spend(edges.length))return false;
   const {final,exactStage,required,statementIndex}=stage;
   const consumer=(edge:TypedDependencyEdge)=>required(edge)&&edge.from.kind==="element"&&edge.from.id===owner.elementId&&edge.from.statementIndex===index;
@@ -4372,7 +4449,7 @@ const proveSegmentDerivedPointPublication = (
   if(graphAuthority){
     const graph=compiled.typedDependencyGraph;
     if(!graph||source.scope!==owner.scope)return null;
-    const proof=proveUnmutatedLineStageSource(graph,source.elementId,spendWork);
+    const proof=proveUnmutatedDrawableStageSource(graph,source.elementId,spendWork);
     const edges=graph.directByEndpointId.get("element:"+owner.elementId);
     if(!proof||proof.statementIndex!==target.statementIndex||!Array.isArray(edges)||!spendWork(edges.length))return null;
     // Verify dense canonical edge cells before the common effective-slot

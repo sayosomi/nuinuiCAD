@@ -15339,7 +15339,7 @@ it.each([false,true])("#2213 S6 choice option token cannot borrow the type keywo
   try{expect(query()).toBeNull();}finally{Object.assign(selector,{choiceOptionSpans:spans});}
   expect(query()).toEqual(selected);
 });
-it.each([false,true])("#2214 S6 direct required between point const graph operand evidence only (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2214 S6 direct required between point const graph operand (saved instance=%s)",async ordered=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
     "point A=coordinate(x:-4,y:6)","point B=coordinate(x:20,y:14)",
     "point X=coordinate(x:-4,y:6)","point Y=coordinate(x:20,y:14)",
@@ -15458,7 +15458,64 @@ it.each([false,true])("#2214 S6 direct required between point const graph operan
       to:{kind:"geometry-value",id:key,name:selected.sid,statementIndex:selected.i}});
     expect(edge.activation).toBeUndefined();if(edge.to.kind!=="geometry-value")throw Error("missing own consumer value edge");
     expect(edge.to.rootConstruction).toBe(entry.construction);expect(edge.to.sourceExecutionPosition).toBe(entry.sourceExecutionPosition);
-    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char})).toBeNull();
+    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char})).toMatchObject({elementId:consumer.id,endpoint:slot,occurrence,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from});
+    if(consumer===cases[0]![0]){
+      const caret={line:consumer.row,character:char},query=(candidate:typeof doc=doc)=>queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret);
+      const reject=(candidate:typeof doc=doc)=>expect(query(candidate)).toBeNull();
+      for(let i=1;i<=token.length;i++)expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{...caret,character:char+i})).toMatchObject({occurrence,offset:from+i});
+      const ownKey="geometry-value:"+key,consumerKey="element:"+consumer.id;
+      const graphEdit=(updates:ReadonlyArray<readonly [string,typeof ownEdges]>)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map([...graph.directByEndpointId,...updates])}});
+      const cell=(id:string,cell:typeof ownEdges)=>graphEdit([[id,cell]]);
+      cell(ownKey,[]);cell(ownKey,[ownEdges[0]!]);cell(ownKey,[ownEdges[0]!,ownEdges[0]!]);cell(ownKey,[...ownEdges,ownEdges[0]!]);
+      cell(ownKey,[ownEdges[0]!,null] as unknown as typeof ownEdges);
+      cell(ownKey,[{...ownEdges[0]!,requiredness:"conditional"},ownEdges[1]!]);
+      cell(ownKey,[{...ownEdges[0]!,generatedOccurrenceDemands:[]},ownEdges[1]!]);
+      cell(ownKey,[{...ownEdges[0]!,from:{...ownEdges[0]!.from,sourceExecutionPosition:999}},ownEdges[1]!]);
+      cell(ownKey,[{...ownEdges[0]!,from:{...ownEdges[0]!.from,name:"other"}},ownEdges[1]!]);
+      cell(consumerKey,[]);cell(consumerKey,[edge,edge]);cell(consumerKey,[{...edge,generatedSelectionStage:true}]);
+      for(const point of [start,end]){
+        const final="geometry-stage:"+transformationStageKey(point.id!,undefined,["final"]),base="geometry-stage:"+transformationStageKey(point.id!,undefined,["base"]);
+        for(const id of [final,base]){
+          const original=graph.directByEndpointId.get(id)!;
+          cell(id,[]);cell(id,[...original,...original]);cell(id,[{...original[0]!,requiredness:"conditional"}]);
+          cell(id,[{...original[0]!,generatedSelectionStage:true}]);
+          cell(id,[{...original[0]!,to:{...original[0]!.to,statementIndex:999}}]);
+        }
+      }
+      const node=entry.construction;
+      if(node.kind!=="between"||node.start.kind!=="target"||node.end.kind!=="target"||node.placement.value.kind!=="numberLiteral"||
+          !("statementIndex" in node.start.target)||!("statementIndex" in node.end.target))throw Error("missing canonical between node");
+      const changeNode=(next:typeof node,clock=entry.sourceExecutionPosition)=>graphEdit([[ownKey,ownEdges.map(e=>({...e,from:{...e.from,rootConstruction:next,sourceExecutionPosition:clock}}))],
+        [consumerKey,[{...edge,to:{...edge.to,rootConstruction:next,sourceExecutionPosition:clock}}]]]);
+      changeNode({...node,start:{...node.start,target:{...node.start.target,statementId:x.id!}}});
+      changeNode({...node,start:{...node.start,target:{...node.start.target,statementIndex:999}}});
+      changeNode({...node,start:node.end,end:node.start});
+      changeNode({...node,placement:{...node.placement,kind:"distance"}});
+      changeNode({...node,placement:{...node.placement,value:{...node.placement.value,value:0.5}}});
+      changeNode({...node,placement:{...node.placement,value:{...node.placement.value,span:{start:0,end:1}}}});
+      changeNode(node,NaN);changeNode(node,0);
+      reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,-1)}});
+      reject({...doc,scalarExecutionPositionByRuntimeElementId:new Map(doc.scalarExecutionPositionByRuntimeElementId).set(start.id!,999)});
+      const alter=(target:object,change:Record<string,unknown>)=>{
+        const prior=Object.fromEntries(Object.keys(change).map(key=>[key,(target as Record<string,unknown>)[key]]));
+        Object.assign(target,change);try{reject();}finally{Object.assign(target,prior);}
+      };
+      alter(between.start,{nameSpan:{start:0,end:1}});alter(between.start,{source:"X"});alter(between.start,{role:"coordinatePoint"});
+      alter(between.start,{target:{...between.start.target,statementId:x.sid,statementIndex:x.i}});
+      alter(between.placement,{kind:"distance"});alter(between.placement.value,{ast:{...between.placement.value.ast,value:0.5}});
+      alter(between.placement.value,{optionalMembers:[{}]});
+      const pointStatement=doc.statements[start.i]!;
+      if(pointStatement.kind!=="element")throw Error("missing source point");
+      alter(pointStatement,{payloadPhysicalSpans:{...pointStatement.payloadPhysicalSpans,x:{sourceRevision:root.sourceRevision,segments:[]}}});
+      alter(source,{payloadPhysicalSpans:{...source.payloadPhysicalSpans,initializer:{sourceRevision:root.sourceRevision,segments:[]}}});
+      if(sourceAnchor?.type!=="line"||!lowered||!("kind" in lowered)||lowered.kind!=="geometryValue")throw Error("missing root point anchor");
+      const foreign={sourceStatementId:twin.sid,instancePath:[]},inputs=doc.geometryInputTargetsByElementId!.get(consumer.id!)!;
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...sourceAnchor,startPoint:{mode:"geometryValue",occurrence:foreign}})});
+      reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id!,new Map(inputs).set(paramKey,{...lowered,occurrence:foreign}))});
+      const runtime=doc.moduleGeometryRuntime!;
+      reject({...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetSourcesByRuntimeElementId:new Map(runtime.geometryInputTargetSourcesByRuntimeElementId).set(consumer.id!,new Map([[paramKey,lowered]]))}});
+      expect(query()).toMatchObject({occurrence,endpoint:slot});
+    }
     return {consumer,start,end,px,py,slot,occurrence,key,target:{elementId:consumer.id!,endpoint:slot,occurrence,statementIndex:consumer.i,
       sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from}};
   });
@@ -15505,7 +15562,7 @@ it("#2214 S6 direct between survives failed consumer and is not a substitute for
   const targets=["Failed","Good"].map(name=>{
     const statementIndex=doc.statements.findIndex(st=>st.name===name),row=doc.statements[statementIndex]!.line-1;
     const char=lines[row]!.indexOf("Mid"),from=lines.slice(0,row).join("\n").length+1+char,elementId=map.elementIdByStatementIndex.get(statementIndex)!;
-    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character:char})).toBeNull();
+    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character:char})).toMatchObject({elementId,endpoint:"start",occurrence,statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+3},offset:from});
     return {elementId,endpoint:"start" as const,occurrence,statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+3},offset:from};
   });
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
@@ -15521,4 +15578,19 @@ it("#2214 S6 direct between survives failed consumer and is not a substitute for
       expect(segmentPointOperandEvaluationResultRows(result,targets[1]!)).toEqual([{field:"coordinates",value:[2,8]},{field:"x",value:2},{field:"y",value:8}]);
     }
   }finally{await rust.dispose();}
+});
+
+it("#2214 S6 rejects nonadmitted between operand constructions",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:20)",
+    "const Ratio:number=0.5","const Dynamic:point=between(start:A,end:B,ratio:Ratio)","const Distance:point=between(start:A,end:B,distance:5)",
+    "const Direct:point=between(start:A,end:B,ratio:0.5)","const Alias:point=Direct","const Same:point=between(start:A,end:A,ratio:0.5)",
+    "point DynamicPoint=coordinate(x:Ratio,y:10)","const DynamicSource:point=between(start:A,end:DynamicPoint,ratio:0.5)",
+    "line L1=segment(start:Dynamic,end:(0,0))","line L2=segment(start:Distance,end:(0,0))","line L3=segment(start:Alias,end:(0,0))",
+    "line L4=segment(start:Same,end:(0,0))","line L5=segment(start:DynamicSource,end:(0,0))","line Good=segment(start:Direct,end:(0,0))"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const name of ["Dynamic","Distance","Alias","Same","DynamicSource","Direct"]){
+    const line=lines.findIndex(row=>row.includes("segment(start:"+name+",")),character=lines[line]!.indexOf("start:")+6;
+    const result=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line,character});
+    if(name==="Direct")expect(result).not.toBeNull();else expect(result).toBeNull();
+  }
 });
