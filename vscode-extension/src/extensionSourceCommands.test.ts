@@ -6128,9 +6128,12 @@ it.each([
       "  next count = count + 1", "}"] : []),
     ...(constOperand ? ["const Immutable:point=coordinate(x:25,y:10)", "const Twin:point=coordinate(x:-9,y:12)",
       "line RootRead=segment(start:Immutable,end:Twin)", "namespace Details {",
-      "  const Immutable:point=coordinate(x:7,y:8)", "  line NestedRead=segment(start:Immutable,end:(0,0))", "}",
-      "const ConstAlias:point=Immutable", "line AliasConstRead=segment(start:ConstAlias,end:(0,0))",
-      "point FailedSource=coordinate(x:3,y:1/0)", "line FailedRead=segment(start:Immutable,end:FailedSource)"] :
+      "  const Immutable:point=coordinate(x:7,y:8)", "  line NestedRead=segment(start:Immutable,end:(0,0))",
+      "  const NestedAlias:point=Immutable","  line NestedAliasRead=segment(start:(0,0),end:NestedAlias)", "}",
+      "const ConstAlias:point=Immutable", "line AliasConstRead=segment(start:ConstAlias,end:ConstAlias)",
+      "const DeepAlias:point=ConstAlias","line DeepAliasRead=segment(start:DeepAlias,end:(0,0))",
+      "point FailedSource=coordinate(x:3,y:1/0)", "line FailedRead=segment(start:Immutable,end:FailedSource)",
+      "line FailedAliasRead=segment(start:ConstAlias,end:FailedSource)"] :
       operand ? ["point Ratio = coordinate(x: 25,y:10)", "point Other = coordinate(x:-9,y:12)",
       "line RootRead = segment(start: Ratio,end: Other)", "namespace Details {", "  point Ratio = coordinate(x: 7,y:8)",
       "  line NestedRead = segment(start: Ratio,end: Other)", "  namespace Deep {", "    point Anchor = coordinate(x:-3,y:17)", "  }",
@@ -6213,7 +6216,10 @@ it.each([
     const cases = constOperand ? [
       {offset:source.indexOf("start:Immutable")+"start:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("end:Twin")+"end:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
-      {offset:source.indexOf("start:Immutable",source.indexOf("line NestedRead"))+"start:Immutable".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
+      {offset:source.indexOf("start:Immutable",source.indexOf("line NestedRead"))+"start:Immutable".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:ConstAlias")+"start:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:ConstAlias")+"end:ConstAlias".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:NestedAlias")+"end:".length+1,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
     ] : operand ? [
       {offset:source.indexOf("start: Ratio")+"start: ".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("end: Other")+"end: ".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
@@ -6288,7 +6294,7 @@ it.each([
     await stale.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
     await writeFile(dependency, library);
-    expect((await show(constOperand ? source.indexOf("start:ConstAlias")+"start:".length : operand ? source.indexOf("::Details::Ratio",source.indexOf("line Absolute")) : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
+    expect((await show(constOperand ? source.indexOf("start:DeepAlias")+"start:".length : operand ? source.indexOf("::Details::Ratio",source.indexOf("line Absolute")) : member ? source.indexOf("source: Seed") + "source: ".length : fromNonpoint ? source.indexOf("source: RootSource") + "source: ".length :
       nonpoint ? source.indexOf("start: FailedSource") + "start: ".length :
       materialized ? source.indexOf("source: P") + "source: ".length : source.indexOf("start: A") + "start: ".length)).items.map(row => row.label)).toEqual(["Close"]);
     // #2214 admits ordinary relative segment source points. The S2 failed
@@ -6310,6 +6316,23 @@ it.each([
     failed.selectedItems = failed.items.slice(0, 1);
     await failed.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    if(constOperand){
+      const aliasOffset=source.indexOf("start:ConstAlias")+"start:".length;
+      const before=requests.mock.calls.length;
+      await writeFile(dependency,library+"// alias stale before dispatch\n");
+      expect((await show(aliasOffset)).items.map(row=>row.label)).toEqual(["Close"]);expect(requests).toHaveBeenCalledTimes(before);
+      await writeFile(dependency,library);
+      failNative=true;expect((await show(aliasOffset)).items.map(row=>row.label)).toEqual(["Close"]);failNative=false;
+      drift=true;expect((await show(aliasOffset)).items.map(row=>row.label)).toEqual(["Close"]);drift=false;
+      expect(requests).toHaveBeenCalledTimes(before+2);await writeFile(dependency,library);
+      const staleAlias=await show(aliasOffset);expect(staleAlias.items[0]?.label).toBe("(25, 10)");
+      await writeFile(dependency,library+"// alias stale before accept\n");staleAlias.selectedItems=staleAlias.items.slice(0,1);await staleAlias.accept?.();
+      await writeFile(dependency,library);
+      const failedAlias=await show(source.indexOf("start:ConstAlias",source.indexOf("line FailedAliasRead"))+"start:".length);
+      expect(failedAlias.items.map(row=>row.label)).toEqual(["Close"]);
+      failedAlias.selectedItems=failedAlias.items.slice(0,1);await failedAlias.accept?.();
+      expect(requests).toHaveBeenCalledTimes(before+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    }
     expect(document.getText()).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
   } finally {
