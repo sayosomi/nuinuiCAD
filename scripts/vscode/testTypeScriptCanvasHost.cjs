@@ -11,6 +11,9 @@ const observation=()=>cmd('nuinuiCAD.testTsCanvasObservation');
 const until=async(fn,description)=>{
   const deadline=Date.now()+15000;
   while(Date.now()<deadline){const result=await fn();if(result)return result;await new Promise(resolve=>setTimeout(resolve,30));}
+  write({step:'native wait failed',description,observation:await observation(),active:vscode.window.activeTextEditor?.document.uri.fsPath,
+    tabs:vscode.window.tabGroups.all.map(group=>({active:group.activeTab?.input?.viewType??group.activeTab?.input?.uri?.fsPath,tabs:group.tabs.map(tab=>tab.input?.viewType??tab.input?.uri?.fsPath)})),
+    history:(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(-8)});
   throw Error('Timed out: '+description);
 };
 // Native Undo/Redo is a focus-routed workbench command. The isolated
@@ -183,10 +186,14 @@ exports.run=async()=>{try{
   await cmd('workbench.action.closeAllEditors');
   const pickDoc=await open('pick.ts');await cmd('nuinuiCAD.openCanvas')
   let pickView=await renderedAfter(0);assert.ok(!pickView.diagnostic)
-  const pickPoint=async(marker,expect,view,name='target')=>{
+  const pickPoint=async(marker,expect,view,name='target',draft=false)=>{
     const editor=await vscode.window.showTextDocument(pickDoc,{viewColumn:vscode.ViewColumn.One,preview:false})
     const offset=pickDoc.getText().indexOf(marker)+marker.length
     editor.selection=new vscode.Selection(pickDoc.positionAt(offset),pickDoc.positionAt(offset))
+    if(draft){
+      const display=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===view.generation?o:undefined},'existing single trailing blank remains a certified draft');
+      assert.deepEqual(display.geometry,view.geometry);
+    }
     await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'registered reference Pick activates Canvas')
     const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'actual Pick view ready')
     const point=view.geometry.find(g=>g.path.join('.')===name).point
@@ -218,7 +225,7 @@ exports.run=async()=>{try{
   // The previous valid drawing is only a provisional Pick display for the
   // exact emptied slot. It does not restore ordinary Reveal/Copy authority.
   await replace(pickDoc,pickDoc.getText().replace('/* keep */ target)','/* keep */ )'))
-  pickView=await pickPoint('/* keep */ ','/* keep */ draftTarget)',pickView,'draftTarget')
+  pickView=await pickPoint('/* keep */ ','/* keep */ draftTarget)',pickView,'draftTarget',true)
   assert.ok(!pickView.diagnostic,pickView.diagnostic)
   assert.deepEqual(pickView.geometry.find(g=>g.path.join('.')==='positional').end,{x:5,y:18})
   write({step:'exact provisional draft reference hole verified and committed',pickView})
@@ -310,6 +317,16 @@ exports.run=async()=>{try{
     assert.ok(await editor.insertSnippet(new vscode.SnippetString(text),new vscode.Range(pos,pos),{keepWhitespace:true}));
   };
   const nextPlaceholder=async(doc=freshDoc)=>{await cmd('jumpToNextSnippetPlaceholder');await until(()=>{const e=vscode.window.activeTextEditor;return e?.document===doc&&doc.getText(e.selection)===' '},'real Tab advances to next blank');};
+  // TS accepts a trailing comma even though the required SDK operand
+  // is blank. Do not execute this otherwise-transpilable draft.
+  const trailingHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').length;
+  await snippet('  const trailing=segment(a, ${1: })\n');
+  const trailingView=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===freshView.generation?o:undefined},'syntactically valid trailing argument is draft before Worker');
+  assert.deepEqual(trailingView.geometry,freshView.geometry);
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').slice(trailingHistory).some(o=>o.type==='rendered'&&o.generation===trailingView.generation));
+  await pickFresh('b','trailing=segment(a, b)');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic);
+  write({step:'trailing comma certified before execution',freshView});
   await snippet('  const namedFresh=segment({start:${1: },end:/* keep */${2: }})\n');
   await pickFresh('front.handNotch','segment({start:front.handNotch,end:/* keep */ })');
   await nextPlaceholder();

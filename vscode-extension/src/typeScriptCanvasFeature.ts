@@ -193,13 +193,18 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         return proof
       }
       const showDraft=(predecessor:number)=>post({type:'showReferenceDraft',generation,predecessor})
-      const showVerifiedDraft=()=>{
+      const showVerifiedDraft=(fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>)=>{
         const editor=sourceEditor,prior=lastAccepted
         if(!editor||editor.document.isClosed||!prior?.sites||prior.generation>=generation||pendingPick||freshLedger||!vscode.workspace.isTrusted)return false
         try{
-          const fresh=snapshot(String(generation)),identity=compiler.inspectPatternIdentity(fresh,entry)
           const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
           const start=editor.document.offsetAt(editor.selection.start),end=editor.document.offsetAt(editor.selection.end)
+          const text=fresh.files.find(source=>source.path===file)?.text
+          if(text===undefined||!/^\s*$/u.test(text.slice(start,end)))return false
+          // Ordinary typing in a token is not an empty reference slot.
+          // Avoid even the draft parser in the common caret-in-token case;
+          // punctuation, comments and whitespace still go through the exact proof.
+          if(start===end&&(/\p{ID_Continue}/u.test(text[start-1]??'')||/\p{ID_Continue}/u.test(text[start]??'')))return false
           const {hole,inserted}=inspectDraft(editor,fresh,identity,file,start,end)
           if(!hole?.argument.referenceKind&&!inserted?.selected.referenceKind)return false
           showDraft(prior.generation);return true
@@ -211,6 +216,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
           const current=snapshot(String(id))
           const identity=compiler.inspectPatternIdentity(current,entry)
+          // A missing trailing positional argument can still be legal TS
+          // syntax. Prove the actual blank before compiling or executing it,
+          // not only after esbuild reports an error.
+          if(showVerifiedDraft(current,identity))return
           const authority={...identity,trusted:true}
           const pattern=await compiler.preparePattern(current,entry,authority,{canvasPreview:true})
           if(disposed||id!==generation||pendingPick?.draft||freshLedger)return
@@ -219,9 +228,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           // even if a watcher or change event has not been delivered yet.
           const fresh=compiler.inspectPatternIdentity(snapshot(String(id)),entry)
           if(fresh.sourceFingerprint!==identity.sourceFingerprint){schedule();return}
+          if(showVerifiedDraft(current,identity))return
           admitted={generation:id,sourceFingerprint:identity.sourceFingerprint,sites:pattern.sourceSites,snapshot:current}
           post({type:'preview',generation:id,authority,pattern,wasm})
-        }catch(error){if(!disposed&&id===generation&&!pendingPick?.draft&&!freshLedger&&!showVerifiedDraft())post({type:'invalidate',generation:id,diagnostic:message(error)})}
+        }catch(error){if(!disposed&&id===generation&&!pendingPick?.draft&&!freshLedger)post({type:'invalidate',generation:id,diagnostic:message(error)})}
       }
       const schedule=()=>{
         invalidate();if(!ready||retired)return
