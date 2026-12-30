@@ -1,0 +1,466 @@
+import ts from 'typescript'
+import { createHash } from 'node:crypto'
+import { posix } from 'node:path'
+import { sourceFingerprint } from './dependencies.ts'
+import { authorized } from './contracts.ts'
+import type { ExecutionIdentity } from './contracts.ts'
+
+export type Span = Readonly<{ start: number; end: number }>
+export type Definition = Readonly<{ file: string; range: Span }>
+export type ArgumentSite = Readonly<{
+  role: string; type: string; value: Span; key?: Span; shorthand?: true
+  kind: 'literal' | 'reference' | 'expression' | 'missing'
+  definition?: Definition
+}>
+export type CallSite = Readonly<{
+  id: string; file: string; fileHash: string; call: Span; operation: string
+  calleeEnd: number; argsStart: number; definition?:Definition
+  arguments: readonly ArgumentSite[]
+}>
+export type SourceSites = Readonly<{
+  identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
+  helpers: readonly {file:string;name:string}[]
+}>
+const AUTHOR = '/author/'
+const SDK = '/sdk/'
+const SDK_GEOMETRY = SDK + 'geometry.ts'
+const SDK_INDEX = SDK + 'index.ts'
+const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
+const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+function containsComment(text: string): boolean {
+  const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
+  for(let token=scanner.scan();token!==ts.SyntaxKind.EndOfFileToken;token=scanner.scan()){
+    if(token===ts.SyntaxKind.SingleLineCommentTrivia||token===ts.SyntaxKind.MultiLineCommentTrivia)return true
+  }
+  return false
+}
+const range = (node: ts.Node): Span => ({ start: node.getStart(), end: node.getEnd() })
+const authorPath = (file: string) => file.startsWith(AUTHOR) ? file.slice(AUTHOR.length) : undefined
+
+// The compiler's sealed module snapshots are the only author inputs. The
+// standard TypeScript library is loaded from this installed compiler, not
+// resolved through the author directory or ambient node_modules.
+function createProgram(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>, entry:string) {
+  const files = new Map([...sources].map(([path, text]) => [AUTHOR + path, text]))
+  for (const [path, text] of sdk) files.set(SDK + path, text)
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler, moduleDetection:ts.ModuleDetectionKind.Force, strict: true, noEmit: true,
+    allowImportingTsExtensions: true, exactOptionalPropertyTypes: true,
+    noUncheckedIndexedAccess: true, types: [], skipLibCheck: true,
+  }
+  const standardLib = posix.dirname(ts.getDefaultLibFilePath(options))
+  const isLib = (file: string) => posix.dirname(file) === standardLib && /^lib\..*\.d\.ts$/.test(posix.basename(file))
+  const read = (file: string) => files.get(file) ?? (isLib(file) ? ts.sys.readFile(file) : undefined)
+  const host = ts.createCompilerHost(options)
+  host.getCurrentDirectory = () => '/'
+  host.readFile = read
+  host.fileExists = file => files.has(file) || isLib(file) && ts.sys.fileExists(file)
+  host.getSourceFile = (file, language) => {
+    const text = read(file)
+    return text === undefined ? undefined : ts.createSourceFile(file, text, language, true)
+  }
+  host.resolveModuleNames = (names, importer) => names.map(name => {
+    const path = name === '@nuinuicad/sdk' && importer.startsWith(AUTHOR) ? SDK_INDEX
+      : name.startsWith('./') || name.startsWith('../') ? posix.normalize(posix.join(posix.dirname(importer), name)) : ''
+    if (!files.has(path) || !(path.startsWith(AUTHOR) && importer.startsWith(AUTHOR)
+      || path.startsWith(SDK) && importer.startsWith(SDK) || name === '@nuinuicad/sdk' && path === SDK_INDEX)) return undefined
+    return { resolvedFileName: path, extension: path.endsWith('.mts') ? ts.Extension.Mts
+      : path.endsWith('.js') ? ts.Extension.Js : ts.Extension.Ts }
+  })
+  // Follow the selected module's actual imports. Treating the entire
+  // snapshot as roots would give unreachable global augmentations
+  // authority over source edits in the executable entry.
+  return ts.createProgram([AUTHOR+entry], options, host)
+}
+
+function sdkOperation(declaration: ts.SignatureDeclaration | ts.JSDocSignature | undefined) {
+  if (!declaration || declaration.getSourceFile().fileName !== SDK_GEOMETRY
+      || !ts.isFunctionDeclaration(declaration) || !declaration.name) return undefined
+  return operations.has(declaration.name.text) ? declaration.name.text : undefined
+}
+
+// Resolved signatures also appear on user functions annotated with an SDK
+// function type. Require the actual value binding, not that structural type.
+function valueDeclaration(checker: ts.TypeChecker, expression: ts.Expression, seen = new Set<ts.Symbol>()): ts.Declaration | undefined {
+  if (!ts.isIdentifier(expression) && !ts.isPropertyAccessExpression(expression)) return undefined
+  if (ts.isPropertyAccessExpression(expression)) {
+    // Namespace imports are actual module bindings; an arbitrary object
+    // merely typed as the SDK namespace is not.
+    if (!ts.isIdentifier(expression.expression) || expression.questionDotToken) return undefined
+    const ns = checker.getSymbolAtLocation(expression.expression)
+    if (ns?.declarations?.length !== 1 || !ts.isNamespaceImport(ns.declarations[0]!)) return undefined
+  }
+  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
+  if (symbol?.flags && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
+  if (!symbol || seen.has(symbol)) return undefined
+  seen.add(symbol)
+  const declaration = symbol.valueDeclaration
+  if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer
+      && ts.isVariableDeclarationList(declaration.parent) && declaration.parent.flags & ts.NodeFlags.Const
+      && (ts.isIdentifier(declaration.initializer) || ts.isPropertyAccessExpression(declaration.initializer))) {
+    return valueDeclaration(checker, declaration.initializer, seen)
+  }
+  return declaration
+}
+
+function sdkValue(checker: ts.TypeChecker, expression: ts.Expression, operation: string) {
+  const declaration = valueDeclaration(checker, expression)
+  return declaration && ts.isFunctionDeclaration(declaration)
+    && declaration.getSourceFile().fileName === SDK_GEOMETRY && declaration.name?.text === operation
+}
+
+function ambientDeclaration(declaration:ts.Declaration):boolean{
+  if(declaration.getSourceFile().isDeclarationFile)return true
+  for(let node:ts.Node|undefined=declaration;node&&!ts.isSourceFile(node);node=node.parent){
+    if(ts.canHaveModifiers(node)&&ts.getModifiers(node)?.some(modifier=>modifier.kind===ts.SyntaxKind.DeclareKeyword))return true
+  }
+  return false
+}
+function runtimeDeclaration(declaration:ts.Declaration):boolean{
+  return !ambientDeclaration(declaration)&&!ts.isPropertySignature(declaration)&&!ts.isMethodSignature(declaration)
+}
+
+function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorthand?: ts.ShorthandPropertyAssignment): Definition | undefined {
+  const member=ts.isPropertyAccessExpression(expression)||ts.isElementAccessExpression(expression)
+  const base=member?definitionOf(checker,expression.expression):undefined
+  // Every link in a reference must have a current, non-ambient binding.
+  // A type-only augmentation of a base object does not create a property.
+  if(member&&!base)return undefined
+  let symbol = shorthand ? checker.getShorthandAssignmentValueSymbol(shorthand)
+    : checker.getSymbolAtLocation(ts.isPropertyAccessExpression(expression) ? expression.name : expression)
+  if(ts.isElementAccessExpression(expression)&&ts.isNumericLiteral(expression.argumentExpression))
+    symbol=checker.getPropertyOfType(checker.getTypeAtLocation(expression.expression),expression.argumentExpression.text)??symbol
+  if (symbol?.flags && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
+  const declarations = symbol?.declarations
+  if(declarations?.some(ambientDeclaration))return undefined
+  if(declarations?.length===1){
+    const declaration=declarations[0]!
+    const file=authorPath(declaration.getSourceFile().fileName)
+    if(file&&runtimeDeclaration(declaration)){
+      const named=declaration as ts.NamedDeclaration
+      return {file,range:range(named.name??declaration)}
+    }
+  }
+  // SDK structural members (e.g. path.end) and ordinary typed member
+  // access may navigate to the actual base value, but only after ruling
+  // out ambient member evidence and verifying the full reference chain.
+  if(ts.isPropertyAccessExpression(expression)&&!declarations?.length)return undefined
+  return base
+}
+
+function literal(expression: ts.Expression) {
+  return ts.isNumericLiteral(expression) || ts.isPrefixUnaryExpression(expression)
+    && (expression.operator === ts.SyntaxKind.MinusToken || expression.operator === ts.SyntaxKind.PlusToken)
+    && ts.isNumericLiteral(expression.operand)
+}
+
+function reference(expression: ts.Expression): boolean {
+  return ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression)
+    && !expression.questionDotToken && reference(expression.expression)
+    || ts.isElementAccessExpression(expression) && !expression.questionDotToken
+      && ts.isNumericLiteral(expression.argumentExpression) && reference(expression.expression)
+}
+
+function propertyKey(name: ts.PropertyName) {
+  return ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
+}
+
+function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expression: ts.Expression,
+  key?: ts.PropertyName, shorthand?: ts.ShorthandPropertyAssignment): ArgumentSite {
+  const def = reference(expression) ? definitionOf(checker, expression, shorthand) : undefined
+  const actual=checker.getTypeAtLocation(expression)
+  const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression) ? 'literal' : def ? 'reference' : 'expression'
+  return { role, type: checker.typeToString(expected), value: range(expression), kind,
+    ...(key ? { key: range(key) } : {}), ...(shorthand ? { shorthand: true } : {}),
+    ...(def ? { definition: def } : {}) }
+}
+
+function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts.CallExpression): ArgumentSite[] | undefined {
+  const parameters = signature.getParameters()
+  if (call.arguments.some(ts.isSpreadElement) || call.arguments.length !== parameters.length) return undefined
+  const result: ArgumentSite[] = []
+  let opaque=false
+  function properties(expression: ts.Expression, type: ts.Type, prefix: string): boolean {
+    if (!ts.isObjectLiteralExpression(expression)) return false
+    const seen = new Set<string>()
+    for (const p of expression.properties) {
+      if (!ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p)) return false
+      const key = propertyKey(p.name)
+      if (key === undefined || seen.has(key)) return false
+      seen.add(key)
+      const symbol = checker.getPropertyOfType(type, key)
+      if (!symbol) return false
+      const expected = checker.getTypeOfSymbolAtLocation(symbol, p)
+      const value = ts.isPropertyAssignment(p) ? p.initializer : p.name
+      const role = prefix ? prefix + '.' + key : key
+      if (key === 'intermediates' && ts.isArrayLiteralExpression(value)) {
+        const elementType = checker.getIndexTypeOfType(checker.getNonNullableType(expected), ts.IndexKind.Number)
+        if (!elementType || !value.elements.every((element, index) => properties(element, elementType, role + '[' + index + ']'))) return false
+      } else {
+        result.push(argument(checker, role, expected, value, p.name, ts.isShorthandPropertyAssignment(p) ? p : undefined))
+      }
+    }
+    return true
+  }
+  for (const [index, parameter] of parameters.entries()) {
+    const expression = call.arguments[index]!
+    const expected = checker.getTypeOfSymbolAtLocation(parameter, call)
+    // Only the published named/mixed overload's object parameter expands.
+    if (parameter.name === 'input' || parameter.name === 'options') {
+      const before=result.length
+      if (!properties(expression, expected, '')) {
+        result.splice(before)
+        result.push({...argument(checker,parameter.name,expected,expression),kind:'expression'})
+        opaque=true
+      }
+    } else result.push(argument(checker, parameter.name, expected, expression))
+  }
+  return opaque ? result.map(a=>({...a,kind:'expression'})) : result
+}
+
+// This table is revision-owned, not derived from rendered coordinates or
+// inlay hints. Its roles originate in the actual resolved SDK signature.
+export function analyzeSourceSites(identity: ExecutionIdentity, sources: ReadonlyMap<string, string>,
+  sdk: ReadonlyMap<string, string>): SourceSites {
+  if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
+  const program = createProgram(sources, sdk,identity.entry.file)
+  const checker = program.getTypeChecker()
+  const calls: CallSite[] = []
+  const helpers:{file:string;name:string}[]=[]
+  const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
+  const entryModule=entryFile&&checker.getSymbolAtLocation(entryFile)
+  let entrySymbol=entryModule&&checker.getExportsOfModule(entryModule).find(symbol=>symbol.name===identity.entry.exportName)
+  if(entrySymbol?.flags&&entrySymbol.flags&ts.SymbolFlags.Alias)entrySymbol=checker.getAliasedSymbol(entrySymbol)
+  const entryDecl=entrySymbol?.valueDeclaration
+  const entryPath=entryDecl&&authorPath(entryDecl.getSourceFile().fileName)
+  const entryDefinition=entryPath&&entryDecl?{file:entryPath,range:range((entryDecl as ts.NamedDeclaration).name??entryDecl)}:undefined
+  for (const file of program.getSourceFiles()) {
+    const path = authorPath(file.fileName)
+    if (!path) continue
+    const fileHash = hash(file.text)
+    const identifiers=new Set<string>()
+    const initialCount=calls.length
+    const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
+    const visit = (node: ts.Node) => {
+      if(ts.isIdentifier(node))identifiers.add(node.text)
+      if (ts.isCallExpression(node) && !node.questionDotToken) {
+        const sig = checker.getResolvedSignature(node)
+        const decl = valueDeclaration(checker,node.expression)
+        const part = decl && ts.isVariableDeclaration(decl) && decl.initializer && ts.isCallExpression(decl.initializer)
+          && ts.isVariableDeclarationList(decl.parent) && decl.parent.flags & ts.NodeFlags.Const
+          && sdkValue(checker,decl.initializer.expression,'definePart')
+        const operation = sdkOperation(sig?.getDeclaration()) ?? (part ? 'part' : undefined)
+        const call = range(node)
+        if (operation && sig && (part || sdkValue(checker,node.expression,operation)) && !diagnostics.some(d => d.start !== undefined && d.start < call.end
+          && d.start + (d.length ?? 0) >= call.start)) {
+          const args = part ? [] : argumentsFor(checker, sig, node)
+          // Opaque object arguments retain their source/navigation evidence,
+          // but no individual writable field is inferred.
+          const definitionFile=part&&decl&&authorPath(decl.getSourceFile().fileName)
+          const definition=definitionFile&&decl?{file:definitionFile,range:range((decl as ts.NamedDeclaration).name??decl)}:undefined
+          calls.push({ ...(definition?{definition}:{}),id: path + ':' + call.start, file: path, fileHash, call, operation, calleeEnd:node.expression.end,argsStart:node.arguments.pos,arguments: args ?? [] })
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(file)
+    if(calls.length!==initialCount){
+      let name='__nuiTraceSourceCall'
+      // TypeScript normalizes escaped identifier spelling. Text searching
+      // would miss a different spelling of the same lexical binding.
+      while(identifiers.has(name))name+='_'
+      helpers.push({file:path,name})
+    }
+  }
+  return { identity, calls, helpers, ...(entryDefinition?{entryDefinition}:{}) }
+}
+
+// The cursor is allowed only in an actual omitted positional slot, not
+// inside arbitrary author text. Filter real overload candidates by all
+// present arguments; an unresolved or disagreeing role is not writable.
+function viableSignatures(checker:ts.TypeChecker,node:ts.CallExpression,index:number){
+  const candidates:ts.Signature[]=[]
+  checker.getResolvedSignature(node,candidates)
+  return candidates.flatMap(signature=>{
+    const operation=sdkOperation(signature.getDeclaration()),params=signature.getParameters()
+    if(!operation||!sdkValue(checker,node.expression,operation)||params.length<=index||params.length<node.arguments.length)return []
+    const acceptable=node.arguments.every((arg,i)=>{
+      if(ts.isSpreadElement(arg)||ts.isOmittedExpression(arg))return false
+      const actual=checker.getTypeAtLocation(arg)
+      return !(actual.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown))
+        &&checker.isTypeAssignableTo(actual,checker.getTypeOfSymbolAtLocation(params[i]!,node))
+    })
+    if(!acceptable)return []
+    const p=params[index]!
+    return [{operation,role:p.name,type:checker.typeToString(checker.getTypeOfSymbolAtLocation(p,node)),arity:params.length}]
+  })
+}
+function uniqueRole(viable:ReturnType<typeof viableSignatures>){
+  const first=viable[0]
+  return first&&viable.every(x=>x.role===first.role&&x.type===first.type&&x.operation===first.operation&&x.arity===first.arity)
+    &&!['input','options'].includes(first.role)?first:undefined
+}
+// Validate the actual present expressions with the real compiler, including
+// temporal-dead-zone and definite-assignment diagnostics. An incomplete call
+// can otherwise select a different overload for its error. Complete only
+// its later missing slots in a throwaway typecheck snapshot using bottom-type
+// holes. These holes are never part of a returned patch and never evaluated.
+function verifyDraftCompletion(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
+  path:string,entry:string,node:ts.CallExpression,index:number,role:NonNullable<ReturnType<typeof uniqueRole>>,
+  program:ts.Program):boolean{
+  const file=node.getSourceFile(),start=node.getStart(file)
+  const missing=role.arity-node.arguments.length
+  if(missing<0)return false
+  if(missing>0){
+    const close=node.getChildren(file).at(-1)
+    if(close?.kind!==ts.SyntaxKind.CloseParenToken)return false
+    const at=close.getStart(file)
+    const holes=(node.arguments.hasTrailingComma||node.arguments.length===0?'':',')+Array(missing).fill('0 as never').join(',')
+    const completed=new Map(sources).set(path,file.text.slice(0,at)+holes+file.text.slice(at))
+    program=createProgram(completed,sdk,entry)
+  }
+  const completedFile=program.getSourceFile(AUTHOR+path)
+  if(!completedFile)return false
+  const checker=program.getTypeChecker()
+  const diagnostics=[...program.getSyntacticDiagnostics(completedFile),...program.getSemanticDiagnostics(completedFile)]
+  let verified=false
+  const visit=(candidate:ts.Node)=>{
+    if(ts.isCallExpression(candidate)&&candidate.getStart(completedFile)===start){
+      const sig=checker.getResolvedSignature(candidate),op=sdkOperation(sig?.getDeclaration())
+      const parameter=sig?.getParameters()[index],span=range(candidate)
+      if(op===role.operation&&parameter?.name===role.role&&sdkValue(checker,candidate.expression,op)
+        &&candidate.arguments.length===role.arity
+        &&checker.typeToString(checker.getTypeOfSymbolAtLocation(parameter,candidate))===role.type
+        &&!diagnostics.some(d=>d.start!==undefined&&d.start<span.end&&d.start+(d.length??0)>=span.start))verified=true
+    }
+    ts.forEachChild(candidate,visit)
+  }
+  visit(completedFile)
+  return verified
+}
+function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMap<string, string>,
+  path: string, cursor: number,entry:string) {
+  const program = createProgram(sources,sdk,entry)
+  const checker = program.getTypeChecker()
+  const file = program.getSourceFile(AUTHOR+path)
+  if (!file || cursor < 0 || cursor > file.text.length) return undefined
+  const found:{argument:ArgumentSite;callStart:number;index:number;operation:string}[]=[]
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && !node.questionDotToken && cursor <= node.end && cursor >= node.arguments.pos) {
+      const list = node.getChildren(file).find(child=>child.kind === ts.SyntaxKind.SyntaxList
+        && child.pos === node.arguments.pos)
+      const comma = list?.getChildren(file).at(-1)
+      const close = node.getChildren(file).at(-1)
+      if (node.arguments.hasTrailingComma && comma?.kind === ts.SyntaxKind.CommaToken
+        && close?.kind === ts.SyntaxKind.CloseParenToken && cursor >= comma.end && cursor <= close.getStart(file)
+        && !containsComment(file.text.slice(comma.end,close.getStart(file)))) {
+        const index=node.arguments.length
+        const role=uniqueRole(viableSignatures(checker,node,index))
+        if(role&&verifyDraftCompletion(sources,sdk,path,entry,node,index,role,program))found.push({operation:role.operation,index,callStart:node.getStart(file),
+          argument:{role:role.role,type:role.type,kind:'missing',value:{start:cursor,end:cursor}}})
+      }
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(file)
+  return found.length===1?found[0]:undefined
+}
+export function incompleteArgument(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,path:string,cursor:number,entry=path){
+  return findDraftArgument(sources,sdk,path,cursor,entry)?.argument
+}
+function replacementExpression(replacement:string):boolean{
+  const parsed=ts.createSourceFile('replacement.ts','('+replacement+')',ts.ScriptTarget.Latest,true)
+  const statement=parsed.statements[0]
+  if(parsed.statements.length!==1 || !statement || !ts.isExpressionStatement(statement)
+    || !ts.isParenthesizedExpression(statement.expression))return false
+  const expr=statement.expression.expression
+  return expr.getStart(parsed)===1&&expr.end===replacement.length+1&&!containsComment(expr.getText())
+    &&(literal(expr)||reference(expr))
+}
+
+export type ArgumentEdit = Readonly<{ file:string; range:Span; oldText:string; newText:string }>
+
+// Build a patch only from the current source revision's exact table.
+// The caller applies it through the editor's normal edit boundary.
+export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity, sources: ReadonlyMap<string,string>, sdk: ReadonlyMap<string,string>,
+  site: string, role: string, replacement: string): ArgumentEdit | undefined {
+  if (!authorized({...current,trusted:true},table.identity)||current.sourceFingerprint!==sourceFingerprint(sources)) return undefined
+  const call=table.calls.find(c=>c.id===site), arg=call?.arguments.find(a=>a.role===role)
+  const source=call&&sources.get(call.file)
+  if(!call || !arg || source===undefined || hash(source)!==call.fileHash || arg.kind==='expression' || arg.kind==='missing')return undefined
+  // Restrict replacement to a literal or reference; actual TypeScript
+  // resolution of the candidate below also verifies the resulting role.
+  if(!replacementExpression(replacement))return undefined
+  const oldText=source.slice(arg.value.start,arg.value.end)
+  const newText=arg.shorthand ? oldText+': '+replacement : replacement
+  const candidate=new Map(sources)
+  candidate.set(call.file,source.slice(0,arg.value.start)+newText+source.slice(arg.value.end))
+  // The actual compiler must still resolve the same geometry operation and
+  // role after the minimal edit; invalid types/bindings do not get a patch.
+  const verified=analyzeSourceSites({...current,sourceFingerprint:sourceFingerprint(candidate)},candidate,sdk)
+  const next=verified.calls.find(c=>c.id===site&&c.operation===call.operation)?.arguments.find(a=>a.role===role)
+  if(!next||next.kind==='expression')return undefined
+  return {file:call.file,range:arg.value,oldText,newText}
+}
+
+// These edits are for the transient compiler input only. Argument evaluation
+// and callee evaluation retain their JS order; no author value is inspected
+// twice. The original source table never uses transformed offsets.
+export function instrumentSourceSites(table: SourceSites, path: string, text: string): string {
+  const sites=table.calls.filter(c=>c.file===path)
+  if(!sites.length)return text
+  const helper=table.helpers.find(h=>h.file===path)?.name
+  const currentHash=hash(text)
+  if(!helper||sites.some(site=>site.fileHash!==currentHash))throw new Error('Source trace table is stale')
+  const edits=sites.flatMap(site=>[
+    {start:site.call.start,end:site.call.start,text:helper+'('+JSON.stringify(site.id)+','},
+    {start:site.calleeEnd,end:site.argsStart,text:', ['},
+    {start:site.call.end-1,end:site.call.end-1,text:']'},
+  ])
+  // At a shared offset, insert closing inner wrapper before opening the
+  // following wrapper. Nested calls never overlap callee replacement spans.
+  let transformed=text
+  for(const edit of edits.sort((a,b)=>b.start-a.start||b.end-a.end)){
+    transformed=transformed.slice(0,edit.start)+edit.text+transformed.slice(edit.end)
+  }
+  // ESM imports are linked before module evaluation regardless of textual
+  // position. Append the trusted import on its own statement rather than
+  // moving a legal leading hashbang, directive prologue or BOM.
+  return transformed+'\n;import {traceSourceCall as '+helper+'} from "nui:source-trace";\n'
+}
+
+export function selectedArgument(table:SourceSites,current:ExecutionIdentity,file:string,selection:Span) {
+  if(!authorized({...current,trusted:true},table.identity)||selection.start>=selection.end)return undefined
+  const matches=table.calls.filter(call=>call.file===file).flatMap(call=>call.arguments
+    .filter(arg=>arg.kind!=='expression'&&arg.value.start===selection.start&&arg.value.end===selection.end)
+    .map(argument=>({call,argument})))
+  return matches.length===1?matches[0]:undefined
+}
+
+// A partially typed positional call may still need later required arguments.
+// Validate the inserted expression against every remaining compatible actual
+// signature, rather than demanding that the entire draft compile already.
+export function planIncompleteEdit(prior:ExecutionIdentity,current:ExecutionIdentity,
+  sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,path:string,cursor:number,replacement:string):ArgumentEdit|undefined{
+  if(!authorized({...current,trusted:true},prior)||current.sourceFingerprint!==sourceFingerprint(sources)
+    ||!replacementExpression(replacement))return undefined
+  const draft=findDraftArgument(sources,sdk,path,cursor,current.entry.file),source=sources.get(path)
+  if(!draft||source===undefined)return undefined
+  const patched=new Map(sources).set(path,source.slice(0,cursor)+replacement+source.slice(cursor))
+  const program=createProgram(patched,sdk,current.entry.file),checker=program.getTypeChecker(),file=program.getSourceFile(AUTHOR+path)
+  if(!file)return undefined
+  let verified=false
+  const visit=(node:ts.Node)=>{
+    if(ts.isCallExpression(node)&&node.getStart(file)===draft.callStart){
+      const arg=node.arguments[draft.index],role=uniqueRole(viableSignatures(checker,node,draft.index))
+      if(arg&&arg.getStart(file)===cursor&&arg.end===cursor+replacement.length&&role
+        &&role.operation===draft.operation&&role.role===draft.argument.role&&role.type===draft.argument.type
+        &&(!reference(arg)||definitionOf(checker,arg)!==undefined)
+        &&verifyDraftCompletion(patched,sdk,path,current.entry.file,node,draft.index,role,program))verified=true
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(file)
+  return verified?{file:path,range:draft.argument.value,oldText:'',newText:replacement}:undefined
+}

@@ -2,14 +2,19 @@
 // certified host bootstrap. The ordinary definePart path never consults a
 // cache. No geometry arithmetic or source interpretation lives here.
 type Status = 'evaluated' | 'reused'
+export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
+export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'; frames:readonly SourceFrame[] }>
+export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[] }>
+type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number }
+
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
 type CacheEntry = { definition: number; key: string; value: object; weight: number; borrowedSlots: readonly {index:number;value:object}[]; children: readonly string[]; inputs: readonly string[] }
-type Frame = { instance: string; definition: number; key: string; version: number; children: string[]; inputs: string[]; ordinal: number }
+type Frame = { instance: string; definition: number; key: string; version: number; children: string[]; inputs: string[]; ordinal: number; sourceKnown?:boolean; sourceFrame?:SourceFrame }
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-let transaction: { next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number } | undefined
+let transaction: { next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
 class ReuseUnavailable extends Error {}
@@ -60,7 +65,7 @@ function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(
 function currentFrame() { return transaction?.stack.at(-1) }
 export function markPartValue<T extends object>(value: T): T {
   const frame=currentFrame()
-  if(frame && !provenance.has(value)) provenance.set(value,{instance:frame.instance,version:frame.version,ordinal:frame.ordinal++})
+  if(frame && !transaction?.source && !provenance.has(value)) provenance.set(value,{instance:frame.instance,version:frame.version,ordinal:frame.ordinal++})
   return value
 }
 
@@ -117,18 +122,26 @@ function copySubtree(instance: string, pending: NonNullable<typeof transaction>)
 
 export function evaluateReusablePart<O extends object>(definition: number, site: string | undefined, input: object, draw:()=>O): O {
   const pending=transaction
-  if(!pending)return draw()
+  if(!pending||pending.source?.disabled)return draw()
   // Certificate guarantees direct calls have a compiler-assigned site;
   // the explicitly selected part may itself be the root callable.
-  if(site===undefined&&pending.stack.length>0)throw new Error('Unproven part occurrence')
+  if(!pending.source&&site===undefined&&pending.stack.length>0)throw new Error('Unproven part occurrence')
   const parent=currentFrame()
-  const component=JSON.stringify([definition,site??'selected-entry'])
+  const component=pending.source ? definition+':'+(site??'unresolved') : JSON.stringify([definition,site??'selected-entry'])
   const coordinate=(parent?.instance??'entry')+'/'+component.length+':'+component
   const ordinal=pending.calls.get(coordinate)??0
   pending.calls.set(coordinate,ordinal+1)
   const instance=coordinate+'#'+ordinal
-  if(instance.length>16384||pending.stack.length>128)throw new ReuseUnavailable('Part graph exceeds development proof limit')
+  if(instance.length>16384||pending.stack.length>128||pending.source&&pending.calls.size>10000){
+    if(pending.source){pending.source.disabled=true;return draw()}
+    throw new ReuseUnavailable('Part graph exceeds development proof limit')
+  }
   parent?.children.push(instance)
+  if(pending.source){
+    const frame:Frame={instance,definition,key:'',version:0,children:[],inputs:[],ordinal:0,sourceKnown:site!==undefined&&parent?.sourceKnown!==false,...(site?{sourceFrame:{instance,site,definition,ordinal}}:{})}
+    pending.stack.push(frame)
+    try{return draw()} finally{pending.stack.pop()}
+  }
   const inputs=new Set<string>()
   const inputObjects=new WeakSet<object>()
   const inputOrder:object[]=[]
@@ -178,4 +191,63 @@ export function runReusableEvaluation<T>(draw:()=>T): {value:T;trace:readonly Pa
     if(error instanceof ReuseUnavailable)return {value:draw(),trace:[],fallback:true}
     throw error
   }
+}
+
+// Source recording is an explicit fresh evaluation mode of the same part
+// transaction. It never keys, freezes, or replays author values for caching.
+export function beginSourceEvaluation() {
+  beginPartEvaluation()
+  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0}
+}
+export function endSourceEvaluation() {
+  finishPartEvaluation(false)
+}
+export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object]) {
+  const source=transaction?.source
+  if(!source||source.disabled||currentFrame()?.sourceKnown===false)return
+  if(++source.recorded>10000){source.disabled=true;return}
+  const instance=currentFrame()?.instance??'entry'
+  const coordinate=instance.length+':'+instance+site
+  const ordinal=source.calls.get(coordinate)??0
+  source.calls.set(coordinate,ordinal+1)
+  const frames:SourceFrame[]=[]
+  for(let i=0;i<transaction!.stack.length;i++){
+    const frame=transaction!.stack[i]!.sourceFrame
+    if(frame)frames[frames.length]=frame
+  }
+  source.receipts.set(value,{instance,site,ordinal,frames,projection:'result'})
+  if(endpoints){
+    source.receipts.set(endpoints[0],{instance,site,ordinal,frames,projection:'start'})
+    source.receipts.set(endpoints[1],{instance,site,ordinal,frames,projection:'end'})
+  }
+}
+
+// Observe only values that the normal JSON conversion actually emits.
+// Do not traverse getters or read arbitrary properties separately. The
+// path describes the serialized selection, not an inferred authored slot.
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify): {json:string|undefined;outputs:readonly SourceOutput[]} {
+  const source=transaction?.source
+  if(!source)throw new Error('Source evaluation is not active')
+  const paths=new WeakMap<object,readonly string[]>()
+  const outputs:SourceOutput[]=[]
+  let first=true
+  let chars=0
+  const json=stringify(value,function(this:object,key:string,current:unknown){
+    const parent=paths.get(this)
+    const path:string[]|undefined=first||parent?[]:undefined
+    if(path&&parent){for(let i=0;i<parent.length;i++)path[i]=parent[i]!;path[parent.length]=key}
+    first=false
+    if(path && path.length>1024)source.disabled=true
+    if(!source.disabled && path && current!==null && typeof current==='object'){
+      paths.set(current,path)
+      const receipt=source.receipts.get(current)
+      if(receipt){
+        chars+=receipt.instance.length+receipt.site.length+receipt.frames.reduce((n,frame)=>n+frame.instance.length+frame.site.length,0)+path.reduce((n,k)=>n+k.length,0)
+        if(outputs.length>=10000||chars>2*1024*1024)source.disabled=true
+        else outputs.push({...receipt,path})
+      }
+    }
+    return current
+  })
+  return {json,outputs:source.disabled?[]:outputs}
 }

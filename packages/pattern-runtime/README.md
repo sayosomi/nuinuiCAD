@@ -100,3 +100,54 @@ of the same definition with distinct occurrence identities, independent/shared
 changes and changed branches. It also verifies source/dependency/WASM/trust
 retirement, unproven identity and data fallback, and separate selected preview.
 These are development structural counts, not a drag/Canvas latency claim.
+
+## Source identity and edit ranges (#3541)
+
+A development host can request `preparePattern(..., {sourceIdentity:true})`.
+The compiler builds a revision-specific source table from TypeScript's actual
+resolved SDK signatures and bindings, using the same sealed local project
+and SDK source as bundling. It distinguishes positional, named and mixed
+arguments (including shorthand and indexed Bezier knots), original key and
+value ranges, reference definitions and computed/opaque expressions. The
+source table is not an inlay-hint interpretation.
+
+The requested mode runs fresh, without the reuse proof's data-keying or
+fallback re-execution. Compiler-instrumented direct calls record SDK object
+identity, the enclosing actual part frames and per-site invocation ordinal
+during the same execution. Normal JSON serialization supplies the serialized
+selection path; a shared object may appear at multiple paths without becoming
+multiple creations. These are the objects actually emitted, not a claim about
+an original arbitrary getter or toJSON slot. The receipt does not require
+another author traversal, geometry calculation or host message.
+
+`PatternSession.sourceOccurrence(path, expectedEvaluation?)` resolves a
+selection only against the accepted current evaluation. A caller retaining a
+selection must pass its returned evaluation number when rechecking it.
+`selectedArgument` can identify an exact selected value span; `planSourceEdit`
+produces a minimal candidate patch only when the current snapshot, role,
+original range and resulting TypeScript call agree. For shorthand, the key is
+preserved and only the value expression changes. `inspectDraftArgument` and
+`planDraftEdit` support a trailing positional argument gap when the actual
+overload candidates agree, including a call still missing later arguments.
+These APIs plan edits, not writes. The editor must apply them via its normal
+current-document edit transaction.
+
+Opaque spreads/options, computed values, unresolved bindings or ambiguous
+draft slots do not authorize a write. This milestone's type-aware mode covers
+the sealed local project without third-party dependency type graphs; an
+unmodeled dependency uses ordinary fresh execution without a source sidecar.
+Source receipts are not reused across cached evaluations; normal #3540
+execution is unchanged. Source recording limits retire optional provenance,
+not the ordinary geometry result. No production editor or drag latency claim
+is made.
+
+With the same actual WASM and Chromium setup, run:
+
+```sh
+TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/source-sites.test.ts packages/pattern-runtime/test/source-worker.test.ts
+```
+
+The tests compare exact hand-marked TypeScript ranges, local binding
+definitions, patch and draft controls, actual serialized part/loop and
+shared-object selections against ordinary fresh geometry, and stale result
+retirement.

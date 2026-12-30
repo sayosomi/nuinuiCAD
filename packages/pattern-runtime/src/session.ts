@@ -1,4 +1,6 @@
 import { authorized } from './contracts.ts'
+import type { SourceSites } from './source-sites.ts'
+import type { SourceOutput } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -11,7 +13,7 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; sourceSites?: SourceSites } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -23,6 +25,20 @@ export class PatternSession {
     // Retire an observed stale result, not just an in-flight response.
     this.authorityChanged()
     return this.latest?.result
+  }
+
+  // The selection resolves only against the admitted current evaluation.
+  // The output path identifies the actual serialized occurrence even when
+  // the same source object is displayed at multiple paths.
+  sourceOccurrence(path:readonly string[],expectedEvaluation?:number) {
+    this.authorityChanged()
+    if(expectedEvaluation!==undefined&&expectedEvaluation!==this.sequence)return undefined
+    const latest=this.latest
+    if(!latest?.sourceSites||latest.result.status!=='success')return undefined
+    const occurrence=latest.result.sourceOutputs?.find(output=>output.path.length===path.length
+      &&output.path.every((key,i)=>key===path[i]))
+    const site=occurrence&&latest.sourceSites.calls.find(call=>call.id===occurrence.site)
+    return occurrence&&site ? structuredClone({identity:latest.identity,occurrence,site,evaluation:this.sequence}) : undefined
   }
 
   private canRun(pattern: ExecutionIdentity): boolean {
@@ -60,6 +76,7 @@ export class PatternSession {
       this.stop()
       return {status:'error',diagnostic:String(error instanceof Error?error.message:error)}
     }
+    const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
     const reusable=pattern.reusable===true
     const identity: ExecutionIdentity = Object.freeze({
@@ -91,7 +108,19 @@ export class PatternSession {
       })
       const result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
-      this.latest = { identity, result }
+      if(result.status==='success'&&sites){
+        if(!authorized({...identity,trusted:true},sites.identity)||!validOutputs(sites,result.value,result.sourceOutputs)){
+          // The geometry result is still useful, but it carries no edit authority.
+          const ordinary={status:'success',value:result.value} as const
+          this.latest={identity,result:ordinary}
+          return ordinary
+        }
+        this.latest={identity,result,sourceSites:sites}
+      }else if(result.status==='success'&&result.sourceOutputs!==undefined){
+        const ordinary={status:'success',value:result.value} as const
+        this.latest={identity,result:ordinary}
+        return ordinary
+      }else this.latest = { identity, result }
       if(reusable&&result.status==='success'&&!result.reuseFallback){
         this.retained={transport,identity,bundle,wasm:artifact}
         keep=true
@@ -111,4 +140,32 @@ export class PatternSession {
       }
     }
   }
+}
+
+function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined):boolean {
+  if(!Array.isArray(outputs)||outputs.length>10000)return false
+  const calls=new Map(sites.calls.map(c=>[c.id,c]))
+  const seen=new Set<string>()
+  for(const output of outputs){
+    const call=calls.get(output.site)
+    if(!call||call.operation==='part'||typeof output.instance!=='string'||!Number.isSafeInteger(output.ordinal)
+      ||output.ordinal<0||!Array.isArray(output.path)||!output.path.every((key:unknown)=>typeof key==='string'))return false
+    if(!Array.isArray(output.frames)||output.frames.length>128
+      ||output.instance!==(output.frames.at(-1)?.instance??'entry')
+      ||output.frames.some((frame:SourceOutput['frames'][number],index:number)=>
+        frame.site==='selected-entry'?index!==0||!sites.entryDefinition
+          :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition))return false
+    if(output.projection!=='result'&&((output.projection!=='start'&&output.projection!=='end')
+      ||(call.operation!=='segment'&&call.operation!=='bezier')))return false
+    const path=JSON.stringify(output.path)
+    if(seen.has(path))return false
+    seen.add(path)
+    let selected=value
+    for(const key of output.path){
+      if(!selected||typeof selected!=='object'||!Object.hasOwn(selected,key))return false
+      selected=(selected as Record<string,unknown>)[key]
+    }
+    if(!selected||typeof selected!=='object')return false
+  }
+  return true
 }
