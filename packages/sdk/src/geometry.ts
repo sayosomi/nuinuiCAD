@@ -1,4 +1,5 @@
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
+import { allocatePartDefinition, evaluateReusablePart, markPartValue } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -31,7 +32,7 @@ const points = new WeakSet<object>()
 function makePoint(x: unknown, y: unknown): Point {
   const p = Object.freeze({ x: finite(x, 'x'), y: finite(y, 'y'), [pointKind]: true as const })
   points.add(p)
-  return p
+  return markPartValue(p)
 }
 function tuple(p: unknown): [number, number] {
   if (typeof p !== 'object' || p === null || !points.has(p)) {
@@ -51,14 +52,14 @@ function direction(value: unknown): number | undefined {
   return value === null ? undefined : finite(value, 'tangent direction')
 }
 function pathResult<K extends Path['kind']>(kind: K, value: Record<string, unknown>) {
-  return Object.freeze({
+  return markPartValue(Object.freeze({
     kind,
     start: pointFromPair(value.start),
     end: pointFromPair(value.end),
     length: finite(value.length, 'length'),
     startAngleDeg: direction(value.startTangentAngle),
     endAngleDeg: direction(value.endTangentAngle),
-  })
+  }))
 }
 
 export function point(input: Readonly<{ x: number; y: number }>): Point {
@@ -124,11 +125,14 @@ export function inspectBezierEvidence(curve: Bezier): BezierEvidence {
 
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
-  return input => {
+  const definition = allocatePartDefinition()
+  return (input: I, site: string | undefined = undefined) => {
     requireGeometryWasm()
     if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new TypeError('Expected named part input')
-    const result = draw(input)
-    if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
-    return Object.freeze({ ...result, [partKind]: true as const })
+    return evaluateReusablePart(definition, site, input, () => {
+      const result = draw(input)
+      if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
+      return Object.freeze({ ...result, [partKind]: true as const })
+    })
   }
 }

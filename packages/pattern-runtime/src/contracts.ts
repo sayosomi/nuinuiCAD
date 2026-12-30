@@ -1,3 +1,4 @@
+import type { PartTrace } from '@nuinuicad/sdk/development'
 // The host owns these snapshots and receipts. The author runs in a separate
 // isolated execution environment and cannot provide its own authority.
 export type Entry = Readonly<{ file: string; exportName: string }>
@@ -10,11 +11,11 @@ export type ExecutionIdentity = Readonly<{
   dependencies: readonly DependencyIdentity[]
 }>
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
-export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string }>
-export type WorkerReply = Readonly<{ status: 'success'; value: unknown } | { status: 'error'; diagnostic: string }>
+export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; reusable?: true }>
+export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean } | { status: 'error'; diagnostic: string }>
 export type ExecutionResult = Readonly<WorkerReply | { status: 'cancelled' }>
 export interface ExecutionTransport {
-  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown): Promise<WorkerReply>
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent?: boolean): Promise<WorkerReply>
   dispose(): void
 }
 export type TransportFactory = () => ExecutionTransport

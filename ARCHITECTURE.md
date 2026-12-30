@@ -616,9 +616,15 @@ approved installed dependency snapshots. The host owns authorization,
 source/revision identity, deadlines, cancellation and acceptance of only the
 current result. A separate browser transport runs the bundled author modules
 and the real SDK/WASM inside an opaque-origin sandboxed frame's dedicated
-Worker, with a restrictive CSP and a data-only result channel. The current
-transport establishes a fresh isolation session for each operation; geometry
-operations themselves have no host messages. It is not an arbitrary Node
+Worker, with a restrictive CSP and a data-only result channel. The development transport retains an initialized session only for a
+compiler-certified reusable author snapshot, exact current authority, bundle
+and WASM bytes. The conservative eligibility check accepts ordinary TS
+syntax with proven immutable captures, local computations, SDK calls and
+direct part calls; unknown effects or observable reference identity select
+fresh isolation. The SDK records part occurrence identity, actual input
+values/producer receipts and branch children in a transaction; only successful
+current graph results survive. Definition/module changes retire the session
+at this milestone. Geometry operations themselves have no host messages. It is not an arbitrary Node
 execution sandbox and does not add a VS Code, CLI or MCP execution entry.
 Those hosts must establish equivalent isolation and authorization evidence
 before enabling TypeScript execution.

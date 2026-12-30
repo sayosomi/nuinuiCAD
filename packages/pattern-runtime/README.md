@@ -26,9 +26,10 @@ connected to the editor, CLI, MCP or production file/output commands.
   cancellation, and exposes a transport boundary. The trusted host calls
   `authorityChanged()` on changes to revoke invalidated work immediately; the
   read and publish checks are independent backstops. Restoring trust never
-  resumes an invalidated operation. The browser transport creates a fresh
-  sandboxed opaque-origin frame and classic dedicated Worker per run, after
-  permission, to execute the ES module bundle and real WASM in one Worker.
+  resumes an invalidated operation. The browser transport uses a sandboxed opaque-origin frame and classic
+  dedicated Worker, after permission, to execute the ES module bundle and
+  real WASM together. A certified unchanged bundle can reuse that session;
+  all other author code gets fresh isolation.
   The SDK initializes before the selected author module is evaluated.
   The private message relay transports only one bounded JSON result or
   diagnostic, not filesystem/command requests. No SDK operation crosses it.
@@ -62,3 +63,40 @@ result rejection, corrected execution, and one host request/response for both
 one and 1,000 geometry operations. These are structural transport measurements,
 not Canvas performance claims. The test intentionally runs in Node/Chromium,
 not the ordinary jsdom Vitest suite.
+
+## Same-revision part reuse (#3540)
+
+The host/compiler enables reuse only for a conservatively certified reachable
+author module graph (all executable import edges, including empty named imports;
+reconciled against the actual bundled input graph): literal immutable scalar module captures, named record inputs, local values, ordinary
+arithmetic and conditional expressions, statically resolved direct SDK and part calls. Unproven compound module captures, mutable/ambient state, external packages, ordinary helper/indirect calls, identity-observing comparisons between objects, unsupported syntax or
+unproven callbacks take the standard fresh Worker path. This is a proof of
+eligibility, not an interpreter or a restriction on writing valid ordinary TS
+for fresh execution. Author code supplies no cache tags: direct certified part
+calls receive internal occurrence coordinates from the original source.
+
+Within a certified, exactly authorized bundle and unchanged owned WASM artifact snapshot, a
+Worker can accept another input. The selected entry runs ordinary JS again;
+the SDK records each part instance using its parent, static call site and
+occurrence, all actual named input values, provenance of constructed objects
+and results (including newly produced nested record/array objects, without relabeling borrowed inputs or child producers), and actual child calls. Scalars from JS arithmetic are compared
+by value. Only exactly matching, successful data results are reused. A cached result that borrows an input object also requires the same live object at each retained input occurrence; equal data alone cannot substitute an old alias. A changed
+branch replaces obsolete children; an exception clears tentative cache and
+ends that session. Unsupported data/size proof falls back to ordinary execution
+without retention. The complete entry result must also be plain proof data; both entry paths retain ordinary JS await/thenable semantics. The host requalifies current authorization and request
+identity before accepting or reading results, and stops on revision, source,
+dependency, artifact or trust changes. Module/definition/source edits retire
+the whole session for now; cross-revision reuse is deliberately unproven.
+
+Run the additional real Worker test using the same environment:
+
+```sh
+TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --test packages/pattern-runtime/test/part-reuse.test.ts
+```
+
+It records actual eligible part evaluation/reuse counts against an independent
+fresh Worker for every case (including exceptions and cycles); a host-only forced-fresh option also runs the same original source through the ordinary uninstrumented path, including entry completion/thenable semantics, two instances
+of the same definition with distinct occurrence identities, independent/shared
+changes and changed branches. It also verifies source/dependency/WASM/trust
+retirement, unproven identity and data fallback, and separate selected preview.
+These are development structural counts, not a drag/Canvas latency claim.

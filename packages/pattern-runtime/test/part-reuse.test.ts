@@ -1,0 +1,398 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { chromium } from 'playwright'
+import test from 'node:test'
+import { inspectInstalledDependency, inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
+import type { PatternSnapshot } from '../src/compiler.ts'
+import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
+import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
+import type { PartTrace } from '@nuinuicad/sdk/development'
+import { definePart } from '@nuinuicad/sdk'
+import { proveReusableParts } from '../src/reuse-proof.ts'
+
+const root=fileURLToPath(new URL('../../../',import.meta.url))
+const location=process.env.NUI_GEOMETRY_WASM
+if(!location)throw new Error('Set NUI_GEOMETRY_WASM')
+const wasm=[...readFileSync(resolve(location))]
+const entry:Entry={file:'entry.ts',exportName:'view'}
+const hand=readFileSync(join(root,'packages/sdk/examples/hand.ts'),'utf8')
+const body=`
+import { definePart, offset, segment } from '@nuinuicad/sdk'
+import type { Point } from '@nuinuicad/sdk'
+export const Body = definePart(({base,size}:{base:Point;size:number})=>{
+  const tip=offset({from:base,dx:size,dy:2})
+  const line=segment({start:base,end:tip})
+  return {tip,line}
+})
+`
+const author=`
+import { definePart, point, segment } from '@nuinuicad/sdk'
+import type { Point } from '@nuinuicad/sdk'
+import { Hand } from './hand.ts'
+import { Body } from './body.ts'
+const Seam = definePart(({from,to}:{from:Point;to:Point})=>{
+  return {line:segment({start:from,end:to})}
+})
+const Connect = definePart(({from,to,flag}:{from:Point;to:Point;flag:boolean})=>{
+  if(flag){const result=Seam({from,to});return {result}}
+  else {const result=Seam({from:to,to:from});return {result}}
+})
+const Cycle:(input:{n:number})=>{readonly n:number}=definePart(({n}:{n:number}):{n:number}=>{
+  if(n===0){return Cycle({n})}
+  return {n}
+})
+export function view(input:{width:number;leftX:number;chooseLeft:boolean;fail:boolean;cycle:boolean}){
+  const left=Hand({notch:point({x:input.leftX,y:8}),width:input.width})
+  const right=Hand({notch:point({x:90,y:8}),width:input.width})
+  const torso=Body({base:point({x:45,y:10}),size:input.width})
+  const connection=Connect({from:input.chooseLeft?left.upper:right.upper,to:torso.tip,flag:input.chooseLeft})
+  if(input.fail)throw new Error('synthetic failure')
+  if(input.cycle){const cyclic=Cycle({n:0});return {cyclic}}
+  return {left,right,torso,connection}
+}
+export function unrelated(){throw new Error('unselected preview executed')}
+`
+function snapshot(revision='1',text=author):PatternSnapshot{
+  return {projectId:'synthetic-part-graph',revision,files:[{path:'entry.ts',text},{path:'hand.ts',text:hand},{path:'body.ts',text:body}],dependencies:[]}
+}
+function auth(s:PatternSnapshot,e=entry):ExecutionAuthority{return {...inspectPatternIdentity(s,e),trusted:true}}
+async function prepared(s:PatternSnapshot,e=entry){return preparePattern(s,e,auth(s,e))}
+const counts=(trace:readonly PartTrace[])=>({evaluated:trace.filter(t=>t.status==='evaluated').length,reused:trace.filter(t=>t.status==='reused').length})
+const result=(r:WorkerReply|{status:'cancelled'})=>{
+  assert.equal(r.status,'success')
+  if(r.status!=='success')throw new Error('Expected success')
+  assert.ok(r.trace)
+  return {value:r.value,trace:r.trace,counts:counts(r.trace)}
+}
+
+test('conservative proof accepts direct pure parts and rejects mutable, ambient and identity-observing code',()=>{
+  const s=snapshot()
+  const map=new Map(s.files.map(f=>[f.path,f.text]))
+  const hiddenEntry={file:'entry.js',exportName:'view'}
+  const hiddenSource=`import {} from './support.js'
+import {definePart} from '@nuinuicad/sdk'
+const P=definePart(()=>({probe:({}).probe}))
+export function view(){return {p:P({}),probe:({}).probe}}`
+  const support=`let counter=0;Object.defineProperty(Object.prototype,'probe',{get(){return ++counter}})`
+  assert.equal(proveReusableParts(new Map([['entry.js',hiddenSource],['support.js',support]]),hiddenEntry),undefined)
+  const pureEmpty=proveReusableParts(new Map([['entry.js',hiddenSource],['support.js','export const inert=1']]),hiddenEntry)
+  assert.ok(pureEmpty?.has('support.js'))
+  const namedType=hiddenSource.replace('import {} from', 'import {type T} from').replace('support.js','support.ts')
+  assert.equal(proveReusableParts(new Map([['entry.ts',namedType],['support.ts',support+';export type T=number']]),entry),undefined)
+  const explicitType=namedType.replace('import {type T} from','import type {T} from')
+  assert.ok(proveReusableParts(new Map([['entry.ts',explicitType],['support.ts',support+';export type T=number']]),entry)?.has('entry.ts'))
+  const transformed=proveReusableParts(map,entry)
+  assert.ok(transformed)
+  assert.match(transformed.get('entry.ts')!,/Hand\([^\n]+,"entry\.ts:/)
+  for(const unsafe of [
+    "let counter=0; export function view(){return ++counter}",
+    "import {definePart} from '@nuinuicad/sdk'; const P=definePart(({n}:{n:number})=>({n})); function helper(n:number){return P({n})} export function view(){return helper(1)}",
+    "import {definePart} from '@nuinuicad/sdk'; const P=definePart(({x}:{x:number})=>({x,now:Date.now()})); export function view(){return P({x:1})}",
+    "import {definePart,point} from '@nuinuicad/sdk';const P=definePart(({p}:{p:unknown})=>({p})); export function view(){const a=point({x:1,y:2});return {same:P({p:a}).p===a}}",
+    "import {definePart} from '@nuinuicad/sdk';const P=definePart(({x}:{x:number})=>{ if(x>0){const local=x} return {x:local} }); export function view(){return P({x:1})}",
+    "import {definePart} from '@nuinuicad/sdk';const P=definePart(({x}:{x:number})=>{ return {x} }); export function view(){return P({x:1},'forged-site')}",
+  ])assert.equal(proveReusableParts(new Map([['entry.ts',unsafe]]),entry),undefined)
+})
+
+test('borrowed slots require exact identity, not equal values or set membership',()=>{
+  initializeGeometryWasm(new WebAssembly.Module(Uint8Array.from(wasm)))
+  const Pick=definePart(({first}:{first:{x:number};second:{x:number}})=>({nested:first}))
+  const x={x:1},y={x:1}
+  const first=runReusableEvaluation(()=>Pick({first:x,second:y}))
+  assert.equal(first.value.nested,x)
+  const swapped=runReusableEvaluation(()=>Pick({first:y,second:x}))
+  assert.equal(swapped.value.nested,y)
+  assert.deepEqual(counts(swapped.trace),{evaluated:1,reused:0})
+  const repeated=runReusableEvaluation(()=>Pick({first:y,second:x}))
+  assert.equal(repeated.value.nested,y)
+  assert.deepEqual(counts(repeated.trace),{evaluated:0,reused:1})
+})
+
+test('real same-revision Worker reuses independent instances, tracks branch and dependency receipts, retires on failure or authority change',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Sandbox-enabled Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage()
+    await page.goto('http://127.0.0.1:'+addr.port)
+    await page.addScriptTag({content:host})
+    const s=snapshot(),p=await prepared(s),a=auth(s)
+    const ordinary=await preparePattern(s,entry,a,{forceFresh:true})
+    assert.equal(ordinary.reusable,undefined)
+    assert.equal(p.reusable,true)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+    const input={width:12,leftX:24,chooseLeft:true,fail:false,cycle:false}
+    const run=(pattern:typeof p, i:unknown, bytes=wasm)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input:i,wasm:bytes})
+    const fresh=(pattern:typeof p,i:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input:i,wasm})
+    const stats=()=>page.evaluate(()=>window.patternTest.stats())
+    const workerCreated=page.waitForEvent('worker')
+    const first=result(await run(p,input))
+    const retained=await workerCreated
+    const retainedClosed=retained.waitForEvent('close')
+    assert.deepEqual(first.counts,{evaluated:5,reused:0})
+    const sameDefinition=first.trace.filter(t=>first.trace.filter(x=>x.definition===t.definition).length===2)
+    assert.equal(sameDefinition.length,2)
+    assert.notEqual(sameDefinition[0]!.instance,sameDefinition[1]!.instance)
+    const values:unknown[]=[]
+    const verify=async(i:typeof input, expected:{evaluated:number;reused:number})=>{
+      const observed=result(await run(p,i))
+      const independent=result(await fresh(p,i))
+      assert.deepEqual(observed.value,independent.value)
+      assert.deepEqual(await fresh(ordinary,i),{status:'success',value:observed.value})
+      assert.equal(independent.counts.reused,0)
+      assert.deepEqual(observed.counts,expected)
+      values.push(observed.value)
+      return observed
+    }
+    assert.deepEqual(first.value,result(await fresh(p,input)).value)
+    assert.deepEqual(await fresh(ordinary,input),{status:'success',value:first.value})
+    const twins=result(await fresh(p,{...input,leftX:90}))
+    const equalGeometry=twins.value as {left:unknown;right:unknown}
+    assert.deepEqual(equalGeometry.left,equalGeometry.right)
+    const twinParts=twins.trace.filter(t=>twins.trace.filter(x=>x.definition===t.definition).length===2)
+    assert.equal(twinParts.length,2)
+    assert.notEqual(twinParts[0]!.instance,twinParts[1]!.instance)
+    await verify(input,{evaluated:0,reused:5})
+    const moved={...input,leftX:40}
+    const local=await verify(moved,{evaluated:3,reused:2})
+    const shared={...moved,width:18}
+    const sharedResult=await verify(shared,{evaluated:5,reused:0})
+    assert.notDeepEqual(local.value,sharedResult.value)
+    const switched={...shared,chooseLeft:false}
+    const branch=await verify(switched,{evaluated:2,reused:3})
+    const connectionBefore=sharedResult.trace.find(t=>t.children.length===1)!
+    const connectionAfter=branch.trace.find(t=>t.children.length===1)!
+    assert.equal(connectionBefore.instance,connectionAfter.instance)
+    assert.notDeepEqual(connectionBefore.children,connectionAfter.children)
+    assert.notDeepEqual(connectionBefore.inputs,connectionAfter.inputs)
+    assert.ok(!branch.trace.some(t=>t.instance===connectionBefore.children[0]))
+    await verify(shared,{evaluated:2,reused:3}) // removed branch must be evaluated again
+    assert.deepEqual((await stats()).traffic,[{requests:6,responses:6}])
+    // Same Worker remains initialized across input updates (fresh comparison
+    // workers are separate and are disposed by the oracle).
+    assert.equal((await stats()).frames,1)
+    assert.ok(page.workers().includes(retained))
+    const failed={...shared,fail:true}
+    const failure=await run(p,failed)
+    assert.deepEqual(failure,await fresh(p,failed))
+    assert.deepEqual(failure,await fresh(ordinary,failed))
+    assert.equal(failure.status,'error')
+    await retainedClosed
+    assert.equal((await stats()).frames,0)
+    await verify(shared,{evaluated:5,reused:0})
+    const cyclic={...shared,cycle:true}
+    const cycle=await run(p,cyclic)
+    assert.deepEqual(cycle,await fresh(p,cyclic))
+    assert.deepEqual(cycle,{status:'error',diagnostic:'Part dependency cycle'})
+    assert.equal((await fresh(ordinary,cyclic)).status,'error')
+    await verify(shared,{evaluated:5,reused:0})
+    // Same bytes and another revision cannot keep old initialized modules.
+    const next=snapshot('2'),nextPrepared=await prepared(next)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(next))
+    assert.equal((await stats()).frames,0)
+    assert.equal((await stats()).latest,undefined)
+    assert.deepEqual(result(await run(nextPrepared,shared)).counts,{evaluated:5,reused:0})
+    // Trust loss discards retained cache even if authority is immediately restored.
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),{...auth(next),trusted:false})
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(next))
+    assert.equal((await stats()).frames,0)
+    assert.deepEqual(result(await run(nextPrepared,shared)).counts,{evaluated:5,reused:0})
+    // Artifact identity is part of reuse eligibility; a changed invalid binary
+    // must not accidentally evaluate using the old initialized WASM.
+    const wrong=wasm.slice();wrong[0]=255
+    assert.equal((await run(nextPrepared,shared,wrong)).status,'error')
+    assert.deepEqual(result(await run(nextPrepared,shared)).counts,{evaluated:5,reused:0})
+    // Source content changed even with the same revision string: no retained
+    // author modules or part receipts survive. A changed dependency approval
+    // also retires the execution session even if source bytes still match.
+    const sourceChanged:PatternSnapshot={...next,files:next.files.map(f=>f.path==='hand.ts'?{...f,text:f.text.replace('dx: -18','dx: -19')}:f)}
+    const changedPrepared=await prepared(sourceChanged)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(sourceChanged))
+    assert.equal((await stats()).frames,0)
+    const changedResult=result(await run(changedPrepared,shared))
+    assert.deepEqual(changedResult.counts,{evaluated:5,reused:0})
+    assert.notDeepEqual(changedResult.value,sharedResult.value)
+    assert.deepEqual(changedResult.value,result(await fresh(changedPrepared,shared)).value)
+    const depChanged:PatternSnapshot={...sourceChanged,dependencies:[inspectInstalledDependency(root,'decimal.js','decimal.mjs',['decimal.mjs'])]}
+    const depPrepared=await prepared(depChanged)
+    assert.equal(depPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(depChanged))
+    assert.equal((await stats()).frames,0)
+    assert.deepEqual(await run(depPrepared,shared),{status:'success',value:changedResult.value})
+    assert.equal((await stats()).frames,0)
+    // A separate part as selected entry must not start the other preview(s).
+    // Point arguments require SDK construction; use explicit standalone
+    // view in the hand module rather than passing forged point data.
+    const standalone:PatternSnapshot={...next,revision:'3',files:[...next.files,{path:'single.ts',text:`
+import { point } from '@nuinuicad/sdk'
+import { Hand } from './hand.ts'
+export function preview(input:{width:number}){return Hand({notch:point({x:1,y:2}),width:input.width})}
+`}]}
+    const singleEntry:Entry={file:'single.ts',exportName:'preview'}
+    const singlePrepared=await prepared(standalone,singleEntry)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(standalone,singleEntry))
+    assert.deepEqual(result(await run(singlePrepared,{width:12})).counts,{evaluated:1,reused:0})
+    // Observable identity is unproven, so both calls use fresh execution.
+    const unsafe=snapshot('4',`import {definePart,point} from '@nuinuicad/sdk'
+const P=definePart(({p}:{p:unknown})=>({p}))
+export function view(){const a=point({x:1,y:2});return {same:P({p:a}).p===a}}`)
+    const unsafePrepared=await prepared(unsafe)
+    assert.equal(unsafePrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(unsafe))
+    assert.deepEqual(await run(unsafePrepared,{}),{status:'success',value:{same:true}})
+    assert.deepEqual(await run(unsafePrepared,{}),{status:'success',value:{same:true}})
+    assert.equal((await stats()).frames,0)
+    const unprovenData=snapshot('5',`import {definePart} from '@nuinuicad/sdk'
+const P=definePart(({n}:{n:number})=>({n}))
+export function view(){return P({n:1/0})}`)
+    const unprovenPrepared=await prepared(unprovenData)
+    assert.equal(unprovenPrepared.reusable,true)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(unprovenData))
+    assert.deepEqual(await run(unprovenPrepared,{}),{status:'success',value:{n:null},trace:[],reuseFallback:true})
+    assert.equal((await stats()).frames,0)
+    const thenable=snapshot('6',`import {definePart} from '@nuinuicad/sdk'
+const P=definePart(({n}:{n:number})=>({n}))
+export function view(){return {then:({}).hasOwnProperty,p:P({n:1})}}`)
+    const thenablePrepared=await prepared(thenable)
+    const ordinaryPrepared=await preparePattern(thenable,entry,auth(thenable),{forceFresh:true})
+    assert.equal(thenablePrepared.reusable,true)
+    assert.equal(ordinaryPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.reset(a,1500),auth(thenable))
+    assert.deepEqual(await run(ordinaryPrepared,{}),{status:'error',diagnostic:'Pattern execution timed out'})
+    await page.evaluate(a=>window.patternTest.reset(a,1500),auth(thenable))
+    assert.deepEqual(await run(thenablePrepared,{}),{status:'error',diagnostic:'Pattern execution timed out'})
+    const arity=snapshot('7',`import {definePart} from '@nuinuicad/sdk'
+const P=definePart(({n}:{n:number})=>({n}))
+export function view(){return {arity:P.length,p:P({n:1})}}`)
+    const arityPrepared=await prepared(arity)
+    assert.equal(arityPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(arity))
+    assert.deepEqual(await run(arityPrepared,{}),{status:'success',value:{arity:1,p:{n:1}}})
+
+    const nested=snapshot('8',`import {definePart} from '@nuinuicad/sdk'
+const A=definePart(({n}:{n:number})=>({nested:{x:1},n}))
+const B=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n}:{n:number}){const a=A({n});return {a,b:B({nested:a.nested})}}`)
+    const nestedPrepared=await prepared(nested)
+    assert.equal(nestedPrepared.reusable,true)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(nested))
+    const nestedFirst=result(await run(nestedPrepared,{n:1}))
+    assert.deepEqual(nestedFirst.counts,{evaluated:2,reused:0})
+    const producer=nestedFirst.trace[0]!
+    const consumer=nestedFirst.trace[1]!
+    assert.deepEqual(consumer.inputs,[producer.instance])
+    const nestedChanged=result(await run(nestedPrepared,{n:2}))
+    assert.deepEqual(nestedChanged.counts,{evaluated:2,reused:0})
+    assert.deepEqual(nestedChanged.trace[1]!.inputs,[producer.instance])
+    assert.deepEqual(result(await run(nestedPrepared,{n:2})).counts,{evaluated:0,reused:2})
+    const nestedOrdinary=await preparePattern(nested,entry,auth(nested),{forceFresh:true})
+    assert.deepEqual(await fresh(nestedOrdinary,{n:2}),{status:'success',value:nestedChanged.value})
+    // Borrowed input objects do not acquire a false producer receipt merely
+    // because another part returned them. Independent child receipts survive.
+    const borrowed=snapshot('9',`import {definePart} from '@nuinuicad/sdk'
+const A=definePart(({nested,n}:{nested:{x:number};n:number})=>({nested,n}))
+const B=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n}:{n:number}){const nested={x:1};return {a:A({nested,n}),b:B({nested})}}`)
+    const borrowedPrepared=await prepared(borrowed)
+    assert.equal(borrowedPrepared.reusable,true)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(borrowed))
+    const borrowedFirst=result(await run(borrowedPrepared,{n:1}))
+    assert.deepEqual(borrowedFirst.trace[1]!.inputs,[])
+    const borrowedChanged=result(await run(borrowedPrepared,{n:2}))
+    assert.deepEqual(borrowedChanged.counts,{evaluated:1,reused:1})
+    assert.deepEqual(borrowedChanged.trace[1]!.inputs,[])
+    const captured=snapshot('10',`import {definePart} from '@nuinuicad/sdk'
+const shared={x:1}
+const A=definePart(({n}:{n:number})=>({nested:shared,n}))
+export function view(){return A({n:1})}`)
+    const capturedPrepared=await prepared(captured)
+    assert.equal(capturedPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(captured))
+    assert.deepEqual(await run(capturedPrepared,{}),{status:'success',value:{nested:{x:1},n:1}})
+    const through=snapshot('11',`import {definePart} from '@nuinuicad/sdk'
+const Source=definePart(({n}:{n:number})=>({nested:{x:1},n}))
+const Alias=definePart(({nested,m}:{nested:{x:number};m:number})=>({nested,m}))
+const Consumer=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n,m}:{n:number;m:number}){const a=Source({n});const alias=Alias({nested:a.nested,m});return {a,alias,b:Consumer({nested:alias.nested})}}`)
+    const throughPrepared=await prepared(through)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(through))
+    const throughFirst=result(await run(throughPrepared,{n:1,m:1}))
+    assert.deepEqual(throughFirst.counts,{evaluated:3,reused:0})
+    const origin=throughFirst.trace[0]!.instance
+    assert.deepEqual(throughFirst.trace[2]!.inputs,[origin])
+    const throughChanged=result(await run(throughPrepared,{n:1,m:2}))
+    assert.deepEqual(throughChanged.counts,{evaluated:1,reused:2})
+    assert.deepEqual(throughChanged.trace[2]!.inputs,[origin])
+    // Parent constructs a local object, Child returns the borrowed alias,
+    // and the two paths are fed to separate consumers. On parent recompute,
+    // no stale borrowed object or its previous producer receipt may survive.
+    const parentAlias=snapshot('12',`import {definePart} from '@nuinuicad/sdk'
+const Child=definePart(({nested}:{nested:{x:number}})=>({nested}))
+const Parent=definePart(({n}:{n:number})=>{const nested={x:1};const child=Child({nested});return {n,child,nested}})
+const Consumer=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n}:{n:number}){const parent=Parent({n});return {parent,a:Consumer({nested:parent.child.nested}),b:Consumer({nested:parent.nested})}}`)
+    const parentPrepared=await prepared(parentAlias)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(parentAlias))
+    const aliasFirst=result(await run(parentPrepared,{n:1}))
+    assert.deepEqual(aliasFirst.counts,{evaluated:4,reused:0})
+    const aliasChanged=result(await run(parentPrepared,{n:2}))
+    assert.deepEqual(aliasChanged.counts,{evaluated:4,reused:0})
+    const parentReceipt=aliasChanged.trace.find(t=>t.children.length===1)!
+    const recipients=aliasChanged.trace.filter(t=>t.inputs.includes(parentReceipt.instance))
+    assert.equal(recipients.length,2)
+    assert.ok(recipients.every(t=>t.status==='evaluated'))
+    const parentOrdinary=await preparePattern(parentAlias,entry,auth(parentAlias),{forceFresh:true})
+    assert.deepEqual(await fresh(parentOrdinary,{n:2}),{status:'success',value:aliasChanged.value})
+    assert.deepEqual(result(await run(parentPrepared,{n:2})).counts,{evaluated:0,reused:4})
+    // Empty named imports in ordinary JS still initialize the relative
+    // module. A reachable initializer not represented by a named binding
+    // must prevent certification, and each fresh Worker agrees.
+    const hidden:PatternSnapshot={projectId:s.projectId,revision:'13',dependencies:[],files:[
+      {path:'entry.js',text:`import {} from './support.js'
+import {definePart} from '@nuinuicad/sdk'
+const P=definePart(()=>({probe:({}).probe}))
+export function view(){return {p:P({}),probe:({}).probe}}`},
+      {path:'support.js',text:`let counter=0;Object.defineProperty(Object.prototype,'probe',{get(){return ++counter}})`},
+    ]}
+    const hiddenEntry={file:'entry.js',exportName:'view'}
+    const hiddenPrepared=await prepared(hidden,hiddenEntry)
+    assert.equal(hiddenPrepared.reusable,undefined)
+    const hiddenFresh=await preparePattern(hidden,hiddenEntry,auth(hidden,hiddenEntry),{forceFresh:true})
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(hidden,hiddenEntry))
+    const hiddenExpected={status:'success',value:{p:{probe:1},probe:2}}
+    assert.deepEqual(await run(hiddenPrepared,{}),hiddenExpected)
+    assert.deepEqual(await run(hiddenPrepared,{}),hiddenExpected)
+    assert.deepEqual(await fresh(hiddenFresh,{}),hiddenExpected)
+    assert.equal((await stats()).frames,0)
+    // Valid modules with different synthetic custom sections. Mutating
+    // caller bytes after dispatch begins must not split the retained receipt
+    // from the bytes sent to the real Worker.
+    const aBytes=[...wasm,0,3,1,120,65]
+    const bBytes=[...wasm,0,3,1,120,66]
+    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+    const mutable=await page.evaluate(({p,wasm,input})=>window.patternTest.runMutatingArtifact(p,wasm,input,66),{p,wasm:aBytes,input})
+    assert.deepEqual(result(mutable).counts,{evaluated:5,reused:0})
+    const nextArtifact=result(await run(p,input,bBytes))
+    assert.deepEqual(nextArtifact.counts,{evaluated:5,reused:0})
+    assert.deepEqual(await page.evaluate(({pattern,wasm,input})=>window.patternTest.fresh(pattern,wasm,input),{pattern:ordinary,wasm:bBytes,input}),
+      {status:'success',value:nextArtifact.value})
+    assert.deepEqual(result(await run(p,input,bBytes)).counts,{evaluated:0,reused:5})
+    const direct=await page.evaluate(({p,wasm,input})=>window.patternTest.directArtifactMutation(p,wasm,input),{p,wasm:aBytes,input})
+    assert.deepEqual(result(direct.first).counts,{evaluated:5,reused:0})
+    assert.deepEqual(result(direct.second).counts,{evaluated:0,reused:5})
+    assert.deepEqual(direct.traffic,{requests:2,responses:2})
+    assert.equal(values.length,7)
+  }finally{
+    await browser?.close()
+    await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
+  }
+})
