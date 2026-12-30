@@ -10995,6 +10995,8 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13 register
     "const PolarDown:line=polar(start:(-3,2),angle:-90,length:6)",
     "const PolarAlias:line=PolarRail","const PolarDynamic:line=polar(start:(0,0),angle:0,length:1+2)",
     "const PolarZero:line=polar(start:(0,0),angle:0,length:0)",
+    "const PolarDefaultAngle:line=polar(start:(2,3),length:5)","const PolarDefaultLength:line=polar(start:(2,3),angle:90)",
+    "const PolarAsPath:path=polar(start:(2,3),angle:0,length:5)",
     "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
     "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
     "const MaybeSome:point?=if(true){coordinate(x:3,y:4)}else{none}",
@@ -11219,7 +11221,7 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13 register
       }
     }
     const polarCount=requests.mock.calls.length,polarCopies=mocks.writeReferenceClipboard.mock.calls.length;
-    for(const name of ["PolarAlias","PolarDynamic","PolarZero"])await close(nameOffset(name));
+    for(const name of ["PolarAlias","PolarDynamic","PolarZero","PolarDefaultAngle","PolarDefaultLength","PolarAsPath"])await close(nameOffset(name));
     await close(source.indexOf("polar(start:",nameOffset("PolarRail")));
     await writeFile(dependency,library+"// polar drift before dispatch\n");await close(nameOffset("PolarRail"));
     expect(requests).toHaveBeenCalledTimes(polarCount);await writeFile(dependency,library);

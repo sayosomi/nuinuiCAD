@@ -17357,3 +17357,37 @@ it.each([false,true])("#2213 S13 direct literal immutable polar line exclusions 
     if(name==="Good")expect(target).toMatchObject({publicationKind:"line"});else expect(target).toBeNull();
   }
 });
+
+it.each([false,true])("#2213 S13 valid default and path-typed polar lines remain excluded (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const DefaultAngle:line=polar(start:(2,3),length:5)",
+    "const DefaultLength:line=polar(start:(2,3),angle:90)",
+    "const AsPath:path=polar(start:(2,3),angle:0,length:5)"];
+  const {doc,root,artifact,context}=await compileSavedPointGraph(lines.join("\n"));
+  const semantic=context.analysisFor(root.documentId)!;
+  const cases=[["DefaultAngle",5,7,3,"line"],["DefaultLength",100,2,103,"line"],["AsPath",5,7,3,"path"]] as const;
+  const rows=cases.map(([name,length,x,y,kind])=>{
+    const line=lines.findIndex(text=>text.startsWith("const "+name+":")),character=lines[line]!.indexOf(name),i=doc.statements.findIndex(st=>st.name===name);
+    const sid=artifact.statementIdByStatementIndex.get(i)!,occurrence={sourceStatementId:sid,instancePath:[]};
+    expect(semantic.geometryValuesByStatementId.get(sid)).toMatchObject({declaredInterfaceType:kind,construction:{kind:"polarLine"}});
+    expect(doc.geometryValueProgram?.find(item=>geometryValueOccurrenceKey(item.occurrence)===geometryValueOccurrenceKey(occurrence))).toMatchObject({declaredInterfaceType:kind,construction:{kind:"polarLine"}});
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,{line,character})).toBeNull();
+    return {occurrence,length,x,y};
+  });
+  const options=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,options)).toBe(true);
+  const wire=buildRustEvaluationInput(doc.document.elements,options);expect(wire.inspectionSelector).toBeUndefined();
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,options),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);
+      const result=evaluationPayloadToResult(payload);
+      for(const {occurrence,length,x,y} of rows){
+        const publication=result.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence));
+        expect(publication?.occurrence).toEqual(occurrence);
+        expect(publication?.value).toMatchObject({kind:"line",length,start:{x:2,y:3},end:{x:expect.closeTo(x,12),y:expect.closeTo(y,12)}});
+      }
+    }
+  }finally{await rust.dispose();}
+});
