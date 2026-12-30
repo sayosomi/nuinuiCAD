@@ -16114,7 +16114,7 @@ it("#2213 S8 same-kind collapsed alias terminal identity differs from immediate 
     expect(immutableLinearEvaluationResultRows(result,target)).toEqual([{field:"length",lengthKind:"line",value:5},{field:"start",value:[0,0]},{field:"end",value:[5,0]},{field:"startAngleDeg",value:0},{field:"endAngleDeg",value:180}]);
   }}finally{await rust.dispose();}
 });
-it.each([false,true])("#2214 S8 graph arc bare center source point capability only (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2214 S8 graph arc bare center source point (saved instance=%s)",async ordered=>{
   const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
     "point A=coordinate(x:4,y:6)","point Twin=coordinate(x:4,y:6)","arc Use=arc(center:A,radius:5,start:0,end:90)",
     "arc Other=arc(center:Twin,radius:5,start:90,end:180)","namespace N {","  point A=coordinate(x:8,y:9)","  arc Nested=arc(center:A,radius:5,start:0,end:90)","}",
@@ -16158,8 +16158,52 @@ it.each([false,true])("#2214 S8 graph arc bare center source point capability on
     expect(finalCell[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"geometry-stage",id:final,ownerId:point.id,statementIndex:point.i},to:{kind:"geometry-stage",id:base,ownerId:point.id,statementIndex:point.i}});
     expect(baseCell[0]).toMatchObject({kind:"geometry",requiredness:"required",from:{kind:"geometry-stage",id:base,ownerId:point.id,statementIndex:point.i},to:{kind:"element",id:point.id,statementIndex:point.i}});
     for(const edge of [cell[0]!,finalCell[0]!,baseCell[0]!]){expect(edge.activation).toBeUndefined();expect(edge.moduleCompletion).toBeUndefined();}
-    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character})).toBeNull();
-    return {x,y,target:{elementId:consumer.id,pointId:point.id,endpoint:"center" as const,consumerForm:"arc" as const,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+name.length},offset:from}};
+    const target={elementId:consumer.id,pointId:point.id,endpoint:"center" as const,consumerForm:"arc" as const,statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+name.length},offset:from};
+    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character})).toEqual(target);
+    if(consumer===cases[0]![0]){
+      const caret={line:consumer.row,character},query=(candidate:typeof doc=doc)=>queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret);
+      const reject=(candidate:typeof doc=doc)=>expect(query(candidate)).toBeNull();
+      for(let i=1;i<=name.length;i++)expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{...caret,character:character+i})).toEqual({...target,offset:from+i});
+      expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{...caret,character:character-1})).toBeNull();
+      const cellKey="element:"+consumer.id,finalKey="geometry-stage:"+final,baseKey="geometry-stage:"+base;
+      const changeCell=(key:string,changed:typeof cell)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(key,changed)}});
+      for(const [key,edges] of [[cellKey,cell],[finalKey,finalCell],[baseKey,baseCell]] as const){
+        const edge=edges[0]!;
+        changeCell(key,[]);changeCell(key,[edge,edge]);changeCell(key,Array(1));changeCell(key,[null] as unknown as typeof cell);
+        changeCell(key,[{...edge,requiredness:"conditional"}]);changeCell(key,[{...edge,generatedOccurrenceDemands:[]}]);
+        changeCell(key,[{...edge,moduleCompletion:"eager-export"}]);changeCell(key,[{...edge,from:{...edge.from,statementIndex:999}}]);
+        changeCell(key,[{...edge,to:{...edge.to,statementIndex:999}}]);
+      }
+      changeCell(finalKey,[{...finalCell[0]!,to:{kind:"transformation-recipe",id:"foreign",ownerId:point.id,name:"foreign",branchKey:"foreign",statementIndex:point.i}}]);
+      const twin=cases[1]![1],consumerElement=doc.sourceElementsByStatementIndex.get(consumer.i)!;
+      if(consumerElement.type!=="arcLine"||declaration.kind!=="element")throw Error("missing source/consumer");
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,centerPoint:{mode:"reference",pointId:twin.id}})});
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,radius:999})});
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,direction:"clockwise"})});
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,startAngleDeg:999})});
+      reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(consumer.i,{...consumerElement,endAngleDeg:999})});
+      const pointInput={kind:"drawable" as const,elementId:point.id,geometryType:"point" as const,sourceText:name,stagePath:["final"]};
+      const inputs=doc.geometryInputTargetsByElementId?.get(consumer.id);
+      const rootChange=(next:typeof pointInput)=>reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map(inputs).set("centerPoint",next))});
+      rootChange({...pointInput,elementId:twin.id});rootChange({...pointInput,stagePath:["base"]});
+      if(ordered){
+        reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map())});
+        const runtime=doc.moduleGeometryRuntime!;
+        reject({...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:new Map(runtime.geometryInputTargetsByRuntimeElementId).set(consumer.id,new Map([["centerPoint",pointInput]]))}});
+        reject({...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetSourcesByRuntimeElementId:new Map(runtime.geometryInputTargetSourcesByRuntimeElementId).set(consumer.id,new Map([["centerPoint",pointInput]]))}});
+      }else rootChange(pointInput);
+      const sourceStatement=doc.statements[consumer.i]!;
+      if(sourceStatement.kind!=="element")throw Error("missing source statement");
+      const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(key=>[key,(object as Record<string,unknown>)[key]]));
+        Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
+      alter(ref,{role:"coordinatePoint"});alter(ref,{nameSpan:{start:0,end:1}});alter(ref,{target:{...ref.target,statementId:twin.sid,statementIndex:twin.i,identity:{documentId:root.documentId,localIdentity:twin.sid}}});
+      alter(ref,{target:{...ref.target,identity:{documentId:documentIdFromHost("file:///wrong.nui"),localIdentity:point.sid}}});
+      alter(declaration,{payloadPhysicalSpans:{...declaration.payloadPhysicalSpans,x:{...declaration.payloadPhysicalSpans!.x,segments:Array(1)}}});
+      alter(sourceStatement,{payloadPhysicalSpans:{...sourceStatement.payloadPhysicalSpans,radius:{...sourceStatement.payloadPhysicalSpans!.radius,segments:[]}}});
+      alter(sourceStatement,{payloadSpans:{...sourceStatement.payloadSpans,end:sourceStatement.payloadSpans.start}});
+      expect(query()).toEqual(target);
+    }
+    return {x,y,target};
   });
   expect(new Set(targets.map(row=>row.target.pointId)).size).toBe(targets.length);
   const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
@@ -16178,6 +16222,14 @@ it.each([false,true])("#2214 S8 graph arc bare center source point capability on
         if(twin)expect(segmentPointOperandEvaluationResultRows(result,{...target,pointId:twin.target.pointId})).toBeNull();
         expect(segmentPointOperandEvaluationResultRows({...result,preMutationGeometry:new Map([...result.preMutationGeometry!].filter(([id])=>id!==target.elementId))},target)).toBeNull();
         expect(segmentPointOperandEvaluationResultRows({...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>id!==target.pointId))},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,evaluatedElementIds:new Set([target.pointId])},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,effectiveEnabledElementIds:new Set([target.pointId])},target)).toBeNull();
+        const current=result.computedGeometry.get(target.pointId)!;
+        if(current.kind!=="point")throw Error("missing current source point");
+        expect(segmentPointOperandEvaluationResultRows({...result,computedGeometry:new Map(result.computedGeometry).set(target.pointId,{...current,x:NaN})},target)).toBeNull();
+        const consumer=result.preMutationGeometry!.get(target.elementId)!;
+        if(consumer.kind!=="arcLine")throw Error("missing arc base");
+        expect(segmentPointOperandEvaluationResultRows({...result,preMutationGeometry:new Map(result.preMutationGeometry).set(target.elementId,{...consumer,center:{...consumer.center,elementId:"foreign"}})},target)).toBeNull();
       }
       if(ordered&&limit===undefined)expect(result.computedGeometry.get(targets[0]!.target.elementId)).toMatchObject({kind:"arcLine",center:{x:24,y:36}});
     }
@@ -16188,7 +16240,8 @@ it("#2214 S8 graph arc source result cannot replace failed consumer",async()=>{
   const lines=["nui 1",'import "./parts.nui" as lib',"point A=coordinate(x:4,y:6)","arc Bad=arc(center:A,radius:1/0,start:0,end:90)","arc Good=arc(center:A,radius:5,start:0,end:90)"];
   const {doc,root}=await compileSavedPointGraph(lines.join("\n")),map=doc.statementMap!,pointId=map.elementIdByStatementIndex.get(doc.statements.findIndex(st=>st.name==="A"))!;
   const targets=["Bad","Good"].map(name=>{const statementIndex=doc.statements.findIndex(st=>st.name===name),row=doc.statements[statementIndex]!.line-1,character=lines[row]!.indexOf("center:")+7,from=lines.slice(0,row).join("\n").length+1+character;
-    expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character})).toBeNull();
+    if(name==="Bad")expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character})).toBeNull();
+    else expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character})).toMatchObject({pointId,endpoint:"center",consumerForm:"arc"});
     return {elementId:map.elementIdByStatementIndex.get(statementIndex)!,pointId,endpoint:"center" as const,consumerForm:"arc" as const,statementIndex,sourceRevision:root.sourceRevision,token:{from,to:from+1},offset:from};});
   const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
   expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
@@ -16200,4 +16253,22 @@ it("#2214 S8 graph arc source result cannot replace failed consumer",async()=>{
     expect(segmentPointOperandEvaluationResultRows(result,targets[0]!)).toBeNull();
     expect(segmentPointOperandEvaluationResultRows(result,targets[1]!)).toEqual([{field:"coordinates",value:[4,6]},{field:"x",value:4},{field:"y",value:6}]);
   }}finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2214 S8 graph arc source exclusions (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "point A=coordinate(x:4,y:6)","arc Good=arc(center:A,radius:5,start:0,end:90)",
+    "const K:number=3","point Dynamic=coordinate(x:K,y:4)","arc DynamicSource=arc(center:Dynamic,radius:5,start:0,end:90)",
+    "arc DynamicRadius=arc(center:A,radius:K,start:0,end:90)","arc DynamicStart=arc(center:A,radius:5,start:K,end:90)","arc DynamicEnd=arc(center:A,radius:5,start:0,end:K)",
+    "arc Zero=arc(center:A,radius:0,start:0,end:90)","arc Negative=arc(center:A,radius:-5,start:0,end:90)",
+    "arc ExplicitDirection=arc(center:A,radius:5,start:0,end:90,direction:@counterclockwise)",
+    "const Stable:point=coordinate(x:3,y:4)","arc ConstSource=arc(center:Stable,radius:5,start:0,end:90)",
+    "line Seg=segment(start:A,end:(3,4))","arc DerivedSource=arc(center:Seg#start,radius:5,start:0,end:90)",
+    "namespace N {","  point P=coordinate(x:1,y:2)","  arc Ancestor=arc(center:A,radius:5,start:0,end:90)","}","arc Qualified=arc(center:N::P,radius:5,start:0,end:90)"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const [name,token] of [["Good","A"],["DynamicSource","Dynamic"],["DynamicRadius","A"],["DynamicStart","A"],["DynamicEnd","A"],["Zero","A"],["Negative","A"],["ExplicitDirection","A"],["ConstSource","Stable"],["DerivedSource","Seg#start"],["Ancestor","A"],["Qualified","N::P"]] as const){
+    const line=lines.findIndex(row=>row.includes("arc "+name+"=")),character=lines[line]!.indexOf("center:"+token)+7;
+    const result=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line,character});
+    if(name==="Good")expect(result).toMatchObject({consumerForm:"arc",endpoint:"center"});else expect(result).toBeNull();
+  }
 });
