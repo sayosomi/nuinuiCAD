@@ -340,7 +340,7 @@ export function referenceCopyExpressions(table:SourceSites,snapshot:PatternSnaps
       // membership from a final serialized snapshot or TypeScript readonly.
       if(alreadyConsumed&&candidate.expression===currentReference)return true
       if(candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member)))return false
-      if(declaration.file===file&&declaration.initializer.end>offset)return false
+      if(!candidate.sequentialInitialization)return false
       if(target&&!planArgumentEdit(table,identity,sources,readSdk(),target.call.id,target.argument.role,candidate.expression))return false
       return true
     })

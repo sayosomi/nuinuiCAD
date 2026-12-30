@@ -283,6 +283,39 @@ export const view=canvas({draw:()=>Piece({})})
     assert.equal(repeatVerified,false,'second target consumes untraceable hidden SDK point, must refuse entire edit')
     assert.deepEqual(copyLater,[])
     assert.deepEqual(copyB.map(x=>x.expression),['b'])
+    const orderText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+const a=point(0,0)
+const early=run()
+const later=point(5,3)
+function run(){return segment(a,a)}
+return {early,later,a}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const orderSnapshot={...preview,revision:'copy-order',files:[{path:'entry.ts',text:orderText}]}
+    const orderPattern=await preparePattern(orderSnapshot,entry,auth(orderSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(orderSnapshot))
+    const orderRun=await run(orderPattern,{})
+    assert.equal(orderRun.status,'success',JSON.stringify(orderRun))
+    if(orderRun.status!=='success')throw Error('order run failed')
+    const orderTarget=orderPattern.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const orderEnd=orderTarget.arguments.find(a=>a.role==='end')!
+    const orderSelected=orderRun.sourceOutputs!.find(o=>o.path.join('.')==='later')!
+    assert.ok(orderSelected)
+    const orderChoices=referenceCopyExpressions(orderPattern.sourceSites!,orderSnapshot,entry,auth(orderSnapshot),'entry.ts',orderEnd.value.start,orderSelected,orderRun.sourceUses!)
+    const orderEdit=planSourceEdit(orderPattern.sourceSites!,orderSnapshot,entry,auth(orderSnapshot),orderTarget.id,'end','later')!
+    assert.ok(orderEdit)
+    const orderProposal={...orderSnapshot,revision:'copy-order-proposed',files:[{path:'entry.ts',text:orderText.slice(0,orderEdit.range.start)+orderEdit.newText+orderText.slice(orderEdit.range.end)}]}
+    const orderNew=await preparePattern(orderProposal,entry,auth(orderProposal),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(orderProposal))
+    const orderNewRun=await run(orderNew,{})
+    assert.equal(orderNewRun.status,'error')
+    assert.deepEqual(orderChoices,[],'Copy must not offer const initialized only after actual call')
+    const consumedA=orderRun.sourceOutputs!.find(o=>o.path.join('.')==='a')!
+    const consumedChoices=referenceCopyExpressions(orderPattern.sourceSites!,orderSnapshot,entry,auth(orderSnapshot),'entry.ts',orderEnd.value.start,consumedA,orderRun.sourceUses!)
+    assert.deepEqual(consumedChoices.map(c=>c.expression),['a'],'the actual consumed outer binding remains copyable')
+
     const otherEntry={file:'entry.ts',exportName:'other'}
     const otherAuthority={...inspectPatternIdentity(preview,otherEntry),trusted:true}
     const next=await preparePattern(preview,otherEntry,otherAuthority,{canvasPreview:true})

@@ -50,7 +50,10 @@ edit; identical shorthand is a no-op. A display retained for an exact emptied
 reference slot is provisional Pick data only, never navigation or Copy
 authority. Escape, a changed source, an ambiguous occurrence and an
 unverified runtime reference must not produce a write. Copy Reference uses
-the same scoped binding evidence from the last current source context.
+the same scoped binding evidence from the last current source context; an
+already consumed exact reference or sequentially initialized stable binding
+is required. Textual order across functions and final mutable array values
+do not establish initialization or use-site identity.
 
 
 Palette visibility and context-menu visibility are separate surface contracts.

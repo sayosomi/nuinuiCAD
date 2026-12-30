@@ -552,7 +552,7 @@ export function referencePickArgument(table:SourceSites,current:ExecutionIdentit
 }
 
 export type ReferenceBinding = Readonly<{binding:string;members:readonly string[]}>
-export type ReferenceExpression = Readonly<{binding:string;members:readonly string[];expression:string}>
+export type ReferenceExpression = Readonly<{binding:string;members:readonly string[];expression:string;sequentialInitialization:boolean}>
 
 // Translate actual runtime declaration receipts into ordinary accessible
 // expressions at the current author location. Never use a displayed path
@@ -612,11 +612,30 @@ export function scopedReferenceExpressions(table:SourceSites,current:ExecutionId
     }
     return referenceType(checker,type)?result:undefined
   }
-  const byBinding=new Map<string,{expression:string;type:ts.Type}[]>()
+  // A const textually before a use in another function need not have
+  // initialized when that function actually runs. Prove only sequential
+  // statements in one lexical execution (including nested ordinary blocks),
+  // not ordering across callbacks, switch cases, modules or class code.
+  const sequentialInitialization=(symbol:ts.Symbol):boolean=>{
+    const resolved=symbol.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(symbol):symbol
+    const decl=resolved.valueDeclaration
+    if(!decl||!ts.isVariableDeclaration(decl)||!decl.initializer||decl.getSourceFile()!==source
+      ||!ts.isVariableDeclarationList(decl.parent)||!(decl.parent.flags&ts.NodeFlags.Const)
+      ||!ts.isVariableStatement(decl.parent.parent)||decl.initializer.end>offset)return false
+    const block=decl.parent.parent.parent
+    if(!ts.isBlock(block)&&!ts.isSourceFile(block))return false
+    let node:ts.Node|undefined=location
+    while(node&&node!==block){
+      if(ts.isFunctionLike(node)||ts.isClassLike(node)||ts.isClassStaticBlockDeclaration(node)||ts.isModuleBlock(node))return false
+      node=node.parent
+    }
+    return node===block
+  }
+  const byBinding=new Map<string,{expression:string;type:ts.Type;sequentialInitialization:boolean}[]>()
   const add=(id:string|undefined,expression:string,symbol:ts.Symbol)=>{
     if(!id||!bindingIds.has(id))return
     const list=byBinding.get(id)??[]
-    list.push({expression,type:checker.getTypeOfSymbolAtLocation(symbol,location)});byBinding.set(id,list)
+    list.push({expression,type:checker.getTypeOfSymbolAtLocation(symbol,location),sequentialInitialization:sequentialInitialization(symbol)});byBinding.set(id,list)
   }
   for(const symbol of checker.getSymbolsInScope(location,ts.SymbolFlags.Value|ts.SymbolFlags.Alias)){
     if(!identifier(symbol.name))continue
@@ -634,7 +653,7 @@ export function scopedReferenceExpressions(table:SourceSites,current:ExecutionId
       if(members===undefined)continue
       const expression=base.expression+members
       const key=JSON.stringify([receipt.binding,receipt.members,expression])
-      if(!seen.has(key)){seen.add(key);result.push({binding:receipt.binding,members:receipt.members,expression})}
+      if(!seen.has(key)){seen.add(key);result.push({binding:receipt.binding,members:receipt.members,expression,sequentialInitialization:base.sequentialInitialization})}
     }
   }
   return result
