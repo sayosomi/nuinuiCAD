@@ -7506,6 +7506,7 @@ export const activate = (
     context.canvasDefinitionShortcut === true;
 
   const goToSourceDefinitionFromCanvasShortcut = (): void => {
+    if (typeScriptCanvas.definition()) return;
     const invokedAt = performance.timeOrigin + performance.now();
     pendingDefinitionShortcut = null;
     const session = canvasDefinitionShortcutSession();
@@ -7538,6 +7539,12 @@ export const activate = (
 
   const latestSourceRevealRequest = new WeakMap<vscode.TextDocument, number>();
   const revealInCanvas = (): void => {
+    const tsEditor = vscode.window.activeTextEditor;
+    const tsTab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    if (tsEditor && isTypeScriptCanvasSource(tsEditor.document) && tsTab instanceof vscode.TabInputText && tsTab.uri.toString() === tsEditor.document.uri.toString()) {
+      typeScriptCanvas.reveal(tsEditor);
+      return;
+    }
     const editor = activeNuiEditor();
     if (!editor) return;
     const document = editor.document;
@@ -7822,6 +7829,7 @@ export const activate = (
   );
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
     "nuinuiCAD.goToSourceDefinition", (context?: unknown) => {
+      if (typeScriptCanvas.definition()) return;
       if (isCanvasDefinitionShortcut(context)) {
         const session = canvasDefinitionShortcutSession();
         // Both native F12 bindings must correlate a draft request with the

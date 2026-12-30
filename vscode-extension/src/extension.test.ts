@@ -7403,7 +7403,7 @@ describe("VS Code production document lifecycle", () => {
       const commandEnablement = manifest.contributes.commands.find(item => item.command === command)?.enablement;
       const paletteWhen = manifest.contributes.menus.commandPalette.find(item => item.command === command)?.when;
       expect(f12When).toContain("!inputFocus");
-      expect(paletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas'");
+      expect(paletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'");
       expect(manifest.contributes.menus["webview/context"].find(item => item.command === command)?.when).toBe(
         "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)"
       );

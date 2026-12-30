@@ -30,6 +30,30 @@ export const first=canvas({draw:()=>Piece({x:11})})
 export const second=canvas({draw:()=>Piece({x:22})})
 export const output=()=>{throw Error('formal output invoked')}
 `);
+writeFileSync(join(workspace,'nav-piece.ts'),`import {definePart,point,segment} from '@nuinuicad/sdk'
+export const Piece=definePart(({x}:{x:number})=>{
+  const mark=point(x,2)
+  const start=point(x+4,5),end=point(x+7,8)
+  return {mark,line:segment(start,end)}
+})
+`);
+writeFileSync(join(workspace,'navigation.ts'),`import {canvas,definePart} from '@nuinuicad/sdk'
+import {Piece} from './nav-piece.ts'
+const Pattern=definePart((_:object)=>{
+  const first=Piece({x:10})
+  const second=Piece({x:30})
+  const array=[50,70].map(x=>Piece({x}))
+  return {first,second,array}
+})
+export const navigation=canvas({draw:()=>Pattern({})})
+`);
+writeFileSync(join(workspace,'mixed-occurrences.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Mixed=definePart((_:object)=>{
+  const arr=[10,30].map(x=>segment(point(x,0),point(x,10)))
+  return {whole:arr[0]!,endpoint:arr[1]!.start}
+})
+export const mixed=canvas({draw:()=>Mixed({})})
+`);
 writeFileSync(join(workspace,'param.ts'),'export const tipX=6\n');writeFileSync(join(workspace,'plain.ts'),'export const plain=3\n');writeFileSync(join(workspace,'legacy.nui'),'point P = coordinate(x: 1, y: 2)\n');
 let networkRequests=0;
 const sentinel=createServer((_request,response)=>{networkRequests++;response.end('test-local');});

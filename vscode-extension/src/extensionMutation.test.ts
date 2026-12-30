@@ -11430,12 +11430,12 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
     const shortcut = (targetAvailable:boolean) => {
       const actual = latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget");
       expect(actual).toBe(targetAvailable);
-      const flags = {editorTextFocus:true,editorLangId:"nui",nui:"nui",resourceScheme:"file",file:"file",
+      const flags = {editorTextFocus:true,editorLangId:"nui",nui:"nui",typescript:"typescript",resourceScheme:"file",file:"file",
         resourceExtname:".nui",activeWebviewPanelId:undefined,inputFocus:false,
-        nuinuiCAD:{revealInCanvasSourceTarget:actual,webviewEditableFocus:false}};
-      // VS Code when clauses use unquoted enum tokens; resourceExtname is
-      // the one token not valid as a JS expression. Quote that literal only.
-      const matches = (when?:string) => !when || runInNewContext(when.replace(/== \.nui/g,'== ".nui"'), flags, {timeout:100}) === true;
+        nuinuiCAD:{revealInCanvasSourceTarget:actual,tsCanvasRevealAvailable:false,webviewEditableFocus:false}};
+      // VS Code when clauses use unquoted file extensions; quote all
+      // three actual source-extension literals for the JS context evaluator.
+      const matches = (when?:string) => !when || runInNewContext(when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"'), flags, {timeout:100}) === true;
       const ids = ["nuinuiCAD.revealInCanvas","nuinuiCAD.openCanvas"];
       for (const platform of ["mac","other"] as const) {
         const keys = manifest.keybindings.filter(binding=>ids.includes(binding.command)&&

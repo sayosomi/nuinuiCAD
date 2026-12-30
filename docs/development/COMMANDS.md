@@ -35,6 +35,12 @@ provider-argument targets, insertion anchors, document commands, the
 `dslCaretTarget` contract, and approved exceptions such as
 [#2141](https://github.com/sayosomi/nuinuiCAD/issues/2141).
 
+For the explicit TypeScript Canvas preview (#3543), Reveal uses the active
+caret in the compiler-owned call/definition ranges. An exact source range
+selected by a current Canvas-to-Source jump can round-trip that same displayed
+occurrence; this exception does not treat arbitrary source selections as
+occurrence evidence. No ordinary TypeScript definition command is replaced.
+
 Palette visibility and context-menu visibility are separate surface contracts.
 Do not create a context menu entry solely because an operation appears in the
 Palette. Preserve the established context and visibility conditions.

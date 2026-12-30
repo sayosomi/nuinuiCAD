@@ -1,7 +1,9 @@
 import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/browser'
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
+import { createCanvasNavigation, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
+import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
-import type { CanvasGeometry, CanvasPosition, CanvasCubic } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
 import { hitTestCanvasGeometry, sampleBezierCurveScreenPoints } from '../components/DrawingCanvasHitTest'
 import { worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport } from '../geometry/viewport'
@@ -11,10 +13,10 @@ import type { ComputedPoint } from '../types/geometry'
 import type { CanvasGridSettings } from '../components/canvasGrid'
 import './typeScriptCanvas.css'
 
-export type PreviewTestInput = {action:'click'|'pan'|'zoom';x:number;y:number}
-export type PreviewHostMessage = {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string} | {type:'accept';generation:number} |
+export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit';x:number;y:number}
+export type PreviewHostMessage = {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-export type PreviewViewMessage = {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string} |
+export type PreviewViewMessage = {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string} |
   {type:'selection';generation:number;path:readonly string[]|null;viewport:Viewport} | {type:'interaction';generation:number;viewport:Viewport}
 
 const api=(window as Window & {acquireVsCodeApi?:()=>{postMessage(m:PreviewViewMessage):void}}).acquireVsCodeApi?.()
@@ -22,7 +24,7 @@ if(!api)throw Error('VS Code Webview API required')
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='candidate'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -33,7 +35,12 @@ let authority:ExecutionAuthority|undefined
 const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>new BrowserWorkerTransport(document,nonce),5000)
 let generation=0,selected:string|null=null,geometry:readonly CanvasGeometry[]=[],viewport:Viewport={panX:0,panY:0,zoom:1},fitPending=false
 let initialEntry:string|undefined
-let pending:{result:ExecutionResult;entry:string;name:string}|undefined
+let pending:{result:ExecutionResult;entry:string;name:string;sites?:SourceSites}|undefined
+let navigation:ReturnType<typeof createCanvasNavigation>|undefined
+let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[]}|undefined
+const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path))):undefined)
+let selectedNavigation:CanvasNavigationSelection|undefined
+let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined
 const data=()=>{
   const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[]
@@ -48,8 +55,8 @@ const data=()=>{
   return {points,lines,curves,ids,paths}
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
-const fitDrawing=()=>{
-  const positions=geometry.flatMap(item=>item.kind==='point'?[item.point]:item.kind==='segment'?[item.start,item.end]:item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end]))
+const fitDrawing=(ids?:ReadonlySet<string>)=>{
+  const positions=geometry.filter(item=>!ids||ids.has(JSON.stringify(item.path))).flatMap(item=>item.kind==='point'?[item.point]:item.kind==='segment'?[item.start,item.end]:item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end]))
   if(!positions.length)return
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity
   for(const p of positions){minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y)}
@@ -69,12 +76,12 @@ function paint(){
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
   const grid:CanvasGridSettings={enabled:false,snapEnabled:false,spacingMm:10,majorEvery:5}
   renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:[],offsetLines:[],drawingOrder:{ids:d.ids,rankById},
-    visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selected?[selected]:[]),selectedElementId:selected,
+    visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:selected,
     canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),canvasGridSettings:grid,showCanvasPoints:true,isPointPickActive:false,isNumericReferencePickActive:false,isLinePickActive:false})
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…'){session.stop();authority=undefined;pending=undefined;geometry=[];selected=null;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…'){session.stop();authority=undefined;pending=undefined;geometry=[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -84,13 +91,37 @@ window.addEventListener('message',async event=>{
     const {x,y,action}=message.input
     if(!Number.isFinite(x)||!Number.isFinite(y))return
     const r=canvas.getBoundingClientRect(),cx=r.left+x,cy=r.top+y
-    if(action==='zoom')canvas.dispatchEvent(new WheelEvent('wheel',{clientX:cx,clientY:cy,deltaY:-100,cancelable:true}))
+    if(action==='fit')fit.click()
+    else if(action==='zoom')canvas.dispatchEvent(new WheelEvent('wheel',{clientX:cx,clientY:cy,deltaY:-100,cancelable:true}))
     else if(action==='click'||action==='pan'){
       canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:1,button:0,clientX:cx,clientY:cy}))
       if(action==='pan')canvas.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,clientX:cx+20,clientY:cy+10}))
       canvas.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,button:0,clientX:cx+(action==='pan'?20:0),clientY:cy+(action==='pan'?10:0)}))
     }
     if(action!=='click')send({type:'interaction',generation,viewport});return
+  }
+  if(message.type==='revealSource'||message.type==='definitionSource'){
+    if(message.generation!==generation||!Number.isSafeInteger(message.request))return
+    pendingReveal=undefined
+    const index=currentNavigation()
+    const prior=selectedNavigation??(selected?index?.fromCanvas(JSON.parse(selected)):undefined)
+    const value=message.type==='revealSource'&&typeof message.file==='string'&&Number.isSafeInteger(message.offset)
+      ?index?.fromSource(message.file,message.offset!,prior,Number.isSafeInteger(message.selectionStart)&&Number.isSafeInteger(message.selectionEnd)?{start:message.selectionStart!,end:message.selectionEnd!}:undefined):message.type==='definitionSource'?prior:undefined
+    if(message.type==='revealSource'){
+      if(value)pendingReveal={request:message.request!,selection:value}
+      else {selected=null;selectedNavigation=undefined;status.textContent=initialEntry?.split(':').at(-1)??'';paint()}
+    }
+    send({type:'navigation',generation,request:message.request!,target:value?.target})
+    return
+  }
+  if(message.type==='applyReveal'){
+    if(message.generation!==generation||!pendingReveal||pendingReveal.request!==message.request)return
+    selectedNavigation=pendingReveal.selection;pendingReveal=undefined
+    selected=selectedNavigation.paths.length===1?JSON.stringify(selectedNavigation.paths[0]):null
+    status.textContent=selectedNavigation.paths.length===1?selectedNavigation.paths[0]!.join('.'):selectedNavigation.paths.length+' selected'
+    fitDrawing(new Set(selectedNavigation.paths.map(path=>JSON.stringify(path))));paint()
+    send({type:'revealApplied',generation,request:message.request!,paths:selectedNavigation.paths})
+    return
   }
   if(message.type==='invalidate'){
     generation=message.generation!;startedGeneration=undefined;clear();if(message.diagnostic)report(message.diagnostic);return
@@ -100,7 +131,7 @@ window.addEventListener('message',async event=>{
     const current=pending;pending=undefined
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
-    geometry=current.result.canvasGeometry??[];fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
     status.textContent=current.name;diagnostic.textContent='';paint()
     send({type:'rendered',generation,viewName:current.name,paths:geometry.map(item=>[...item.path]),geometry,viewport,size:size()})
     return
@@ -111,7 +142,7 @@ window.addEventListener('message',async event=>{
   const current=generation,entry=message.pattern.entry.file+':'+message.pattern.entry.exportName
   const result=await session.run(message.pattern,Uint8Array.from(message.wasm),{})
   if(current!==generation||result.status==='cancelled')return
-  pending={result,entry,name:message.pattern.entry.exportName}
+  pending={result,entry,name:message.pattern.entry.exportName,sites:message.pattern.sourceSites}
   send({type:'candidate',generation,sourceFingerprint:message.pattern.sourceFingerprint})
 })
 const screen=(event:MouseEvent)=>{const rect=canvas.getBoundingClientRect();return{x:event.clientX-rect.left,y:event.clientY-rect.top}}
@@ -129,6 +160,7 @@ canvas.addEventListener('pointerup',event=>{
   const d=data(),toScreen=(p:CanvasPosition)=>worldToScreen(p,size(),viewport)
   selected=hitTestCanvasGeometry({screen:screen(event),lines:d.lines.map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)})),curves:d.curves.map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)})),points:d.points.map(point=>({point,screen:toScreen(point)})),paintRank:new Map(d.ids.map((id,index)=>[id,index]))})
   const path=selected?d.paths.get(selected)??null:null
+  pendingReveal=undefined;selectedNavigation=undefined
   status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??'';paint();send({type:'selection',generation,path,viewport})
 })
 window.addEventListener('pagehide',()=>{session.stop();observer.disconnect();themeObserver.disconnect()})
