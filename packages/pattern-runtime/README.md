@@ -22,8 +22,11 @@ connected to the editor, CLI, MCP or production file/output commands.
   Unsupported CommonJS forms, computed imports and bundler warnings fail
   rather than silently changing behavior.
 - `PatternSession` checks the host's **current** authority before launching
-  and before accepting a result, owns its request sequence and cancellation,
-  and exposes a transport boundary. The browser transport creates a fresh
+  and before accepting or reading a result, owns its request sequence and
+  cancellation, and exposes a transport boundary. The trusted host calls
+  `authorityChanged()` on changes to revoke invalidated work immediately; the
+  read and publish checks are independent backstops. Restoring trust never
+  resumes an invalidated operation. The browser transport creates a fresh
   sandboxed opaque-origin frame and classic dedicated Worker per run, after
   permission, to execute the ES module bundle and real WASM in one Worker.
   The SDK initializes before the selected author module is evaluated.

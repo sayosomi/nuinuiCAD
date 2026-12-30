@@ -18,7 +18,8 @@ function reset(next: ExecutionAuthority, timeoutMs: number) {
 }
 const host = {
   reset,
-  authority: (next: ExecutionAuthority) => { authority = next },
+  authority: (next: ExecutionAuthority) => { authority = next }, // delayed notification control
+  notifyAuthority: (next: ExecutionAuthority) => { authority = next; session.authorityChanged() },
   run: (pattern: PreparedPattern, wasm: number[], input: unknown) => session.run(pattern, Uint8Array.from(wasm), input),
   stop: () => session.stop(),
   stats: () => ({ latest: session.result, traffic: transports.map(t => t.traffic), frames: document.querySelectorAll('iframe').length }),

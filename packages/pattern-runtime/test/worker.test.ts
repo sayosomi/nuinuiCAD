@@ -147,6 +147,20 @@ test('actual isolated browser Worker: SDK, dependency, denied access, stop, stal
     assert.equal(value.last.x,7);assert.equal(large.last.x,1006)
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1},{requests:1,responses:1}])
     assert.equal((await stats()).frames,0)
+    // A completed result must not remain current after a host authority
+    // change, even without starting another run first.
+    await page.evaluate(a=>window.patternTest.authority(a),authority(snapshot(source+'\n// revised','2')))
+    assert.equal((await stats()).latest,undefined)
+    await page.evaluate(a=>window.patternTest.authority(a),a)
+    assert.equal((await stats()).latest,undefined)
+    assert.deepEqual(await run(p,{count:1,width:12}),first)
+    await page.evaluate(a=>window.patternTest.authority(a),{...a,trusted:false})
+    assert.equal((await stats()).latest,undefined)
+    await page.evaluate(a=>window.patternTest.authority(a),a)
+    assert.equal((await stats()).latest,undefined)
+    assert.deepEqual(await run(p,{count:1,width:12}),first)
+    await page.evaluate(a=>window.patternTest.authority(a),authority(snapshot(source+'\n// same revision changed bytes')))
+    assert.equal((await stats()).latest,undefined)
 
     // This author attempts only synthetic, local test operations. The browser
     // CSP and opaque origin, not filtering the source text, deny capabilities.
@@ -210,6 +224,22 @@ export async function view(input: {url:string}) {
     await page.evaluate(()=>window.patternTest.stop())
     assert.deepEqual(await stopping,{status:'cancelled'})
     await stoppedClosed
+    assert.equal((await stats()).frames,0)
+    assert.equal((await stats()).latest,undefined)
+
+    // Host trust revocation must terminate an already running operation,
+    // and restoring trust alone cannot resume it.
+    await reset(authority(loop),10000)
+    const revokedEntered=page.waitForEvent('console',{predicate:m=>m.text()==='synthetic-loop-entered'})
+    const revokedWorkerPromise=page.waitForEvent('worker')
+    const revoking=run(loopPattern,{})
+    const revokedWorker=await revokedWorkerPromise
+    const revokedClosed=revokedWorker.waitForEvent('close')
+    await revokedEntered
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),{...authority(loop),trusted:false})
+    assert.deepEqual(await revoking,{status:'cancelled'})
+    await revokedClosed
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),authority(loop))
     assert.equal((await stats()).frames,0)
     assert.equal((await stats()).latest,undefined)
 
