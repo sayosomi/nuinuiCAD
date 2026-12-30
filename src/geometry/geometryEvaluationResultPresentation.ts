@@ -425,6 +425,13 @@ export const immutableLinearEvaluationResultRows = (evaluation:EvaluationResult,
     target:import("@nuinuicad/nui-language").DslImmutableLinearEvaluationResultTarget):readonly DrawableResultRow[]|null=>{
   const value=currentOrdinaryGeometryValue(evaluation,target.occurrence);
   if(!value||value.kind!==target.publicationKind||!Number.isFinite(value.length)||value.length<=0)return null;
+  if(target.publicationKind==="arcLine"){
+    if(value.kind!=="arcLine"||!Number.isFinite(value.radius)||value.radius<=0||
+        !Number.isFinite(value.startAngleDeg)||!Number.isFinite(value.endAngleDeg)||
+        value.startAngleDeg<0||value.endAngleDeg>=360||value.endAngleDeg-value.startAngleDeg!==90||
+        value.sweepAngleDeg!==90||!Number.isFinite(value.startTangentAngleDeg)||!Number.isFinite(value.endTangentAngleDeg)||
+        ![value.center,value.start,value.end].every(point=>Number.isFinite(point?.x)&&Number.isFinite(point?.y)))return null;
+  }
   if(target.publicationKind==="polyline"){
     const closed=target.closed===true;
     if((target.closed!==undefined&&!closed)||value.kind!=="polyline"||value.closed!==closed||!Array.isArray(value.segments)||
@@ -443,7 +450,7 @@ export const immutableLinearEvaluationResultRows = (evaluation:EvaluationResult,
         (closed&&(!value.start||value.end.x!==value.start.x||value.end.y!==value.start.y)))return null;
   }
   const rows=projectedRows(value);
-  return rows?.length===(target.publicationKind==="line"?5:6)?rows:null;
+  return rows?.length===(target.publicationKind==="line"?5:target.publicationKind==="arcLine"?10:6)?rows:null;
 };
 
 /** Read the exact successful materialization, not its later final shape.
