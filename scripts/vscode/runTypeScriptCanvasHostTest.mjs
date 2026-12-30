@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
+const scenario=process.argv.slice(2)
+if(scenario.length>1||(scenario.length===1&&scenario[0]!=='--numeric-drag'))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag]')
+const testScenario=scenario.length?'numericDrag':'canvas'
+
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
 const native=process.env.NUINUICAD_RUST_EVALUATION_BINARY;
@@ -47,6 +51,28 @@ const Pattern=definePart((_:object)=>{
 })
 export const navigation=canvas({draw:()=>Pattern({})})
 `);
+for(const [name,offsetCall] of [['drag-positional','offset(base, -18, /* dy */ 2)'],['drag-named','offset({ from: base, dx: -18, dy: /* dy */ 2 })'],['drag-expression','offset({ from: base, dx, dy: /* dy */ 2 })']]){
+  writeFileSync(join(workspace,name+'.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const dx=-18
+const Hand=definePart(({base}:{base:Point})=>{
+  const tip=${offsetCall}
+  return {tip,line:segment(base,tip)}
+})
+const Sibling=definePart((_:object)=>({marker:point(10,10)}))
+const Drawing=definePart((_:object)=>({hand:Hand({base:point(0,0)}),a:Sibling({}),b:Sibling({})}))
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+}
+writeFileSync(join(workspace,'drag-overlap.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const base=point(0,0)
+  const first=offset(base,-18,2),second=offset(base,-18,2),third=offset(base,-18,2)
+  const ordinary=point(-18,2)
+  return {first,second,third,ordinary}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'mixed-occurrences.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
 const Mixed=definePart((_:object)=>{
   const arr=[10,30].map(x=>segment(point(x,0),point(x,10)))
@@ -117,7 +143,7 @@ const args=['--new-window','--user-data-dir',profile,'--extensions-dir',extensio
 // is instrumented. Native VS Code commands operate on the real editor.
 let app;let result;
 try{
-  app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log},timeout:30000});
+  app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log,NUI_TS_CANVAS_TEST_SCENARIO:testScenario},timeout:30000});
   const proc=app.process();
   const done=new Promise((resolvePromise,reject)=>{
     if(proc.exitCode!==null){resolvePromise(proc.exitCode);return}

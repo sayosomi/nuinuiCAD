@@ -681,9 +681,20 @@ receipts are never cached, replayed, or emitted by the transient artifact.
 Only bounded actual geometry and part traces cross the transient channel;
 unknown topology, duplicate/missing literal visits, a failed reuse proof,
 or revoked authority retire it rather than falling back to full evaluation.
-The authoritative ordinary Canvas remains fresh. Host drag admission, motion
-coalescing and the final verified editor transaction are separate integration
-steps, not implied by this runtime capability.
+The authoritative ordinary Canvas remains fresh. The Host admits a pointer
+gesture only from the current normal preview, verifies a cold baseline
+against its actual visible geometry and retains one transient Worker. The
+motion scheduler keeps at most one in-flight run and the newest queued
+coordinates, with no source edits or author recompilation during motion.
+Release prepares one ordinary proposal from the exact two finite literal
+spans. The normal proposal must emit identical geometry and the edit-mapped
+selected occurrence; only then does the Host perform a single native
+workspace transaction. An exact verified source-change receipt retains the
+final frame during publication without ordinary navigation authority.
+Cancellation, source revision change, ambiguity or rejected verification
+retire the gesture and do not edit the source. Formula/reference arguments
+are not replaced with literals. Keyboard Step routing remains a separate
+integration of the same source-edit proof.
 
 VS Code and Headless MCP each own their process lifecycle but reuse the same
 Node client/protocol implementation and Rust evaluator.

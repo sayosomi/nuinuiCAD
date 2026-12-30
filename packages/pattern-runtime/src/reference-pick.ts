@@ -29,7 +29,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
 // Map source IDs through precisely the one proposed edit, not rendered
 // coordinate equality or a second parser. Reject loss of an occurrence or
 // change of its source role. Repeated frames retain their actual ordinal.
-function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],site:string):string|undefined{
+export function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],site:string):string|undefined{
   const old=before.calls.find(c=>c.id===site)
   if(!old)return undefined
   const local=edits.filter(e=>e.file===old.file).sort((a,b)=>a.range.start-b.range.start)
@@ -49,7 +49,7 @@ function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readonly Argu
   const matches=after.calls.filter(c=>c.file===old.file&&c.operation===old.operation&&c.call.start===start&&c.call.end===end)
   return matches.length===1?matches[0]!.id:undefined
 }
-function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceOccurrence,next:SourceOccurrence){
+export function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceOccurrence,next:SourceOccurrence){
   return siteAfterEdits(before,after,edits,old.site)===next.site&&old.ordinal===next.ordinal&&old.projection===next.projection
     &&old.frames.length===next.frames.length&&old.frames.every((frame,i)=>{
       const actual=next.frames[i]!

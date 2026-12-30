@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectInstalledDependency, inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
+import { inspectInstalledDependency, inspectPatternIdentity, preparePattern, planNumericDragEdits, verifyNumericDragProposal } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
@@ -540,6 +540,14 @@ export const view=canvas({draw:()=>Root({})})
       if(expected.status!=='success')throw Error('ordinary oracle failed')
       assert.deepEqual(changed.value,expected.value)
       assert.deepEqual(changed.canvasGeometry,expected.canvasGeometry)
+      const edits=planNumericDragEdits(drag.dragTarget!,text,values)
+      assert.ok(edits&&expectedPattern.sourceSites&&expected.sourceOutputs)
+      const edited=[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),text)
+      assert.equal(edited,proposed.files[0]!.text,'atomic literal patch agrees with independently written direct source edit')
+      assert.ok(verifyNumericDragProposal(normal.sourceSites,expectedPattern.sourceSites,drag.dragTarget!,selected,edits,edited,values,expected.sourceOutputs))
+      const wrongOutput=expected.sourceOutputs.find(output=>output.path.join('.')==='parent.leaf.line.end')!
+      assert.ok(!verifyNumericDragProposal(normal.sourceSites,expectedPattern.sourceSites,drag.dragTarget!,selected,edits,edited,values,[{...wrongOutput,path:selected.path}]),'coordinate-identical wrong source occurrence cannot prove final edit')
+      assert.ok(!verifyNumericDragProposal(normal.sourceSites,expectedPattern.sourceSites,drag.dragTarget!,selected,edits,edited,{dx:values.dx+1,dy:values.dy},expected.sourceOutputs))
     }
     const stats=await page.evaluate(()=>window.patternTest.stats())
     assert.deepEqual(stats.traffic,[{requests:4,responses:4}],'same compiled Worker, one request per move')

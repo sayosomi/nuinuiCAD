@@ -1,10 +1,11 @@
 import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { sourceFingerprint } from './dependencies.ts'
-import type { ArgumentSite, SourceSites, Span } from './source-sites.ts'
+import type { ArgumentEdit, ArgumentSite, SourceSites, Span } from './source-sites.ts'
 import type { ReusableCanvasProof } from './reuse-proof.ts'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
-import type { NumericDragTarget } from '@nuinuicad/sdk/development'
+import type { NumericDragTarget, NumericDragValues } from '@nuinuicad/sdk/development'
+import { correspondsEdits, siteAfterEdits } from './reference-pick.ts'
 
 export type DragLiteral = Readonly<{role:'dx'|'dy';range:Span;text:string;value:number}>
 type StaticDragTarget = Readonly<Omit<NumericDragTarget,'outputPath'> & {file:string;call:Span;dx:DragLiteral;dy:DragLiteral}>
@@ -74,4 +75,43 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
   const edits=new Map(proof.edits)
   edits.set(target.file,[...(edits.get(target.file)??[]),...additions])
   return edits
+}
+
+export type DragValues=NumericDragValues
+
+// The host supplies the certified target, never a renderer-authored patch.
+// An unchanged axis preserves the original bytes, including signed zero,
+// separators and explicit '+'; only a changed numeric literal is replaced.
+export function planNumericDragEdits(target:CertifiedDragTarget,text:string,values:DragValues):readonly ArgumentEdit[]|undefined{
+  const edits:ArgumentEdit[]=[]
+  for(const literal of [target.dx,target.dy]){
+    const value=values[literal.role]
+    if(!Number.isFinite(value)||literal.range.start<0||literal.range.end>text.length
+      ||literal.range.start>=literal.range.end||text.slice(literal.range.start,literal.range.end)!==literal.text)return undefined
+    if(Object.is(value,literal.value))continue
+    const sign=Object.is(value,-0)||value<0?'-':literal.text.startsWith('+')?'+':''
+    const originalSign=/^[+-](\s*)/u.exec(literal.text)
+    const newText=sign+(sign&&originalSign?originalSign[1]:'')+String(Math.abs(value))
+    edits.push({file:target.file,range:literal.range,oldText:literal.text,newText})
+  }
+  edits.sort((a,b)=>a.range.start-b.range.start)
+  if(edits.some((edit,i)=>i>0&&edits[i-1]!.range.end>edit.range.start))return undefined
+  return edits
+}
+
+// Verify the final real normal evaluation's selected source occurrence via
+// the same edit-aware source-site mapping used by reference Pick. Geometry
+// equality alone (coincident points) cannot establish this identity.
+export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,target:CertifiedDragTarget,
+  selected:SourceOutput,edits:readonly ArgumentEdit[],newText:string,values:DragValues,outputs:readonly SourceOutput[]):boolean{
+  if(selected.site!==target.site||selected.path.length!==target.outputPath.length||selected.path.some((part,i)=>part!==target.outputPath[i]))return false
+  const mapped=siteAfterEdits(before,after,edits,target.site),call=after.calls.find(c=>c.id===mapped)
+  if(!call||call.operation!=='offset'||call.file!==target.file)return false
+  for(const role of ['dx','dy'] as const){
+    const argument=call.arguments.find(a=>a.role===role)
+    const actual=argument&&numericLiteral(newText,argument)
+    if(!actual||!Object.is(actual.value,values[role]))return false
+  }
+  const matches=outputs.filter(output=>output.path.length===target.outputPath.length&&output.path.every((key,i)=>key===target.outputPath[i]))
+  return matches.length===1&&correspondsEdits(before,after,edits,selected,matches[0]!)
 }
