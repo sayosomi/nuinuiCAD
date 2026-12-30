@@ -11,6 +11,10 @@ export type SewingOperation = keyof typeof sewingKeywords;
 export const isPanelGroup = (key: string): key is "outline" | "marks" | "internal" =>
   key === "outline" || key === "marks" || key === "internal";
 
+// Only insert.root accepts forward(sew). The prefix also covers an
+// unfinished operand in completion and keeps the identifier forward legal.
+export const forwardRootPrefix = (value: string) => /^forward\s*\(\s*/u.exec(value)?.[0];
+
 type Arguments = { required: string[]; optional?: string[] };
 export const sewingArguments: Record<Exclude<SewingOperation, "bothSides" | "free">, Arguments> = {
   fabric: { required: ["weftDeg", "weftStiffness", "warpStiffness", "shearStiffness", "bend", "densityKgM2", "roughness"] },

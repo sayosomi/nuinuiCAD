@@ -567,6 +567,7 @@ it("locates a mark by arc length on either curved leg and accepts a separate pre
 ${[0,1,2,3,4].map(i => `  sew Root${i}(a: [Ear.E${i}], b: [Lining.E${i}])`).join("\n")}`)
     .replace("root: Ear.E0", "root: Root0");
   const data = await plan(bag);
+  await expect(plan(bag.replace("root: Root0", "root: forward(Root0)"))).rejects.toThrow(/Mount.*forward/);
   expect(data.chambers.Filling.fill).toBe("beforeInsert");
   expect(data.inserts.Mount.root).toEqual({ seam: "Root0", reverse: false });
   await expect(plan(bag.replace("into: FoldFront", "into: Bad").replace("  sew Root1", "  dart Bad(left: Ear.E1, right: Ear.E2)\n  sew Root1")))
@@ -737,9 +738,97 @@ it("exports one symmetric front, two backs and independent paired inserts with c
   await expect(plan(symmetrical.replace("x:-10,y:15","x:0,y:20"))).rejects.toThrow(/範囲外/);
 });
 
+const rootDirection = readFileSync("examples/sewing-root-direction.nui", "utf8");
+
+it("attaches both banks of an asymmetric bag from the resolved endpoint on a range or center", async () => {
+  for (const centered of [false, true]) {
+    const text = centered ? rootDirection.replace("rangeMm: [5, 25]", "center: Front.slot, width: 20") : rootDirection;
+    const direct = await plan(text, true);
+    const reversed = await plan(text.replace("forward(Base)", "reverse(Base)"));
+    const automatic = await plan(text.replace("forward(Base)", "Base"));
+    expect(automatic).toEqual(reversed);
+    expect(direct.inserts.Mount).toMatchObject({
+      root: { seam: "Base", reverse: false },
+      ...(centered ? { center: "slot", widthMm: 20 } : { rangeMm: [5, 25] })
+    });
+    expect(reversed).toEqual({ ...direct, inserts: {
+      Mount: { ...direct.inserts.Mount, root: { seam: "Base", reverse: true } }
+    } });
+    for (const reverse of [false, true]) {
+      const mount = (await inspect(reverse ? text.replace("forward(Base)", "reverse(Base)") : text))("Host").inserts[0];
+      expect(mount).toMatchObject({ before: 5, width: 20, after: 15 });
+      const root = reverse ? [[-20, 0], [0, 0]] : [[0, 0], [-20, 0]];
+      const host = [[5, 10], [25, 10]];
+      expect(mount.traces!.map(t => t.paths)).toEqual([[root], [root], [host], [host]]);
+    }
+  }
+});
+
+it("keeps explicit root directions through rotations, translations and changes of sew travel", async () => {
+  const turn = (x: number, y: number) => rootDirection.replace(
+    /^line Bag.*$/gm, line => line.replace(/\((-?\d+), (-?\d+)\)/g, (_, a, b) =>
+      "(" + (80 + a * x - b * y) + ", " + (60 + a * y + b * x) + ")"));
+  for (const [x, y] of [[1, 0], [-1, 0], [0, 1]]) {
+    for (const [flipRoot, flipHost] of [[false, false], [true, false], [false, true]]) {
+      let text = turn(x, y);
+      if (flipRoot) text = text.replace("[Top.a], b: [Under.a]", "[reverse(Top.a)], b: [reverse(Under.a)]");
+      if (flipHost) text = text.replace("[Front.a], b: [Back.a]", "[reverse(Front.a)], b: [reverse(Back.a)]");
+      for (const value of ["Base", "forward(Base)", "reverse(Base)"]) {
+        const source = text.replace("forward(Base)", value);
+        const { doc, evaluation } = await evaluate(source);
+        const host = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]).find(row => row.name === "Host")!;
+        const mount = host.inserts[0];
+        if (value === "Base" && x === 0) {
+          expect(() => planSewingJson(doc, evaluation)).toThrow(/直交/);
+          expect(mount).toMatchObject({ issue: expect.stringMatching(/直交/), traces: undefined });
+          continue;
+        }
+        const json = planSewingJson(doc, evaluation);
+        const reverse = value === "Base" ? (x > 0) !== (flipHost !== flipRoot) : value === "reverse(Base)";
+        expect(json.inserts.Mount.root).toEqual({ seam: "Base", reverse });
+        const root = [[80, 60], [80 - 20 * x, 60 - 20 * y]];
+        if (flipRoot !== reverse) root.reverse();
+        const rim = flipHost ? [[35, 10], [15, 10]] : [[5, 10], [25, 10]];
+        expect(mount.traces!.map(t => t.paths)).toEqual([[root], [root], [rim], [rim]]);
+      }
+    }
+  }
+});
+
+it("keeps forward local to the single, sewn root of a prefilled bag", async () => {
+  for (const [source, old, value] of [
+    [splitBag, "RootA", "forward(RootA)"],
+    [splitBag, "RootB", "forward(RootB)"],
+    [toy, "[YFold, EFold]", "forward([YFold, EFold])"],
+    [halfFold, "Rim0", "forward(Rim0)"],
+    [halfFold.replace("halfFold: @start, ", ""), "Rim0", "forward(Rim0)"],
+    [dartInsert, "Ear.E0", "forward(Ear.E0)"],
+    [highlight, "Ear.root", "forward(Ear.root)"],
+    ...["forward()", "forward(Missing)", "forward(Base, Base)", "forward(reverse(Base))", "reverse(forward(Base))",
+      "forward(forward(Base))"].map(value => [rootDirection, "forward(Base)", value]),
+  ]) {
+    const text = source.replace("root: " + old, "root: " + value);
+    const doc = compileFreshCanonicalText(text).currentCompiled;
+    const err = doc.diagnostics.find(d => d.message.includes("の root:"));
+    expect(err?.physicalSpan?.segments[0]?.from, value).toBe(text.indexOf("root: " + value) + 6);
+    expect(doc.sewingAssemblies?.length ?? 0).toBe(0);
+  }
+  await expect(plan(rootDirection.replace("[5, 25]", "[5, 24]"))).rejects.toThrow(/幅/);
+  await expect(plan(rootDirection.replace("[Under.a]", "[Under.b]"))).rejects.toThrow(/二重/);
+});
+
 it("honors reverse on a sewn root that already follows the host direction", async () => {
   const aligned = symmetrical.replace("Base=segment(start:(0,0),end:(8,0))", "Base=segment(start:(8,0),end:(0,0))");
   const automatic = await plan(aligned);
+  const forward = symmetrical.replace("root:Root", "root:forward(Root)");
+  const mirrored = await plan(forward);
+  const rows = await inspect(forward);
+  for (const side of ["L", "R"]) {
+    expect(mirrored.inserts["Joint." + side].root).toEqual({ seam: "Root." + side, reverse: false });
+    expect(rows("Edge." + side).inserts[0].traces!.slice(0, 2).map(t => t.paths)).toEqual([
+      [[[0, 0], [8, 0]]], [[[0, 0], [8, 0]]]
+    ]);
+  }
   const directed = await plan(aligned.replace("root:Root", "root:reverse(Root)"));
   for (const side of ["L", "R"]) {
     const joint = "Joint." + side;

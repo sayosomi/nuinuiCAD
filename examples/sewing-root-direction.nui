@@ -1,0 +1,38 @@
+nui 1
+
+fabric Plush(
+  weftDeg: 0, weftStiffness: 48, warpStiffness: 75, shearStiffness: 25,
+  bend: 0.00003, densityKgM2: 0.3, roughness: 0.84,
+)
+
+line Rim0 = segment(start: (0, 10), end: (40, 10))
+line Rim1 = segment(start: (40, 10), end: (40, 45))
+line Rim2 = segment(start: (40, 45), end: (0, 45))
+line Rim3 = segment(start: (0, 45), end: (0, 10))
+point Center = coordinate(x: 15, y: 10)
+panel BodyCut(outline: [a: Rim0, b: Rim1, c: Rim2, d: Rim3], marks: [slot: Center])
+
+line Bag0 = segment(start: (0, 0), end: (-20, 0))
+line Bag1 = segment(start: (-20, 0), end: (-24, -13))
+line Bag2 = segment(start: (-24, -13), end: (0, -13))
+line Bag3 = segment(start: (0, -13), end: (0, 0))
+panel BagCut(outline: [a: Bag0, b: Bag1, c: Bag2, d: Bag3])
+
+assembly Direction(fabric: Plush, front: Front, pitchMm: 4) {
+  piece Front(panel: BodyCut)
+  piece Back(panel: BodyCut)
+  sew Host(a: [Front.a], b: [Back.a])
+  sew Side(a: [Front.b], b: [Back.b])
+  sew End(a: [Front.c], b: [Back.c])
+  sew Return(a: [Front.d], b: [Back.d])
+  chamber Body(parts: [Front, Back], pressurePa: 130)
+
+  piece Top(panel: BagCut)
+  piece Under(panel: BagCut)
+  sew Base(a: [Top.a], b: [Under.a])
+  sew Outer(a: [Top.b], b: [Under.b])
+  sew Tip(a: [Top.c], b: [Under.c])
+  sew Inner(a: [Top.d], b: [Under.d])
+  chamber Bag(parts: [Top, Under], pressurePa: 120)
+  insert Mount(root: forward(Base), into: Host, rangeMm: [5, 25], ease: @none)
+}
