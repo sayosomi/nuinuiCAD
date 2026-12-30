@@ -1,5 +1,5 @@
 import type { BindingReference, SourceOccurrence, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
-import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites } from './source-sites.ts'
+import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
 
 const equalPath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((v,i)=>v===b[i])
 const sameFrame=(a:SourceOccurrence['frames'][number],b:SourceOccurrence['frames'][number])=>
@@ -29,30 +29,50 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
 // Map source IDs through precisely the one proposed edit, not rendered
 // coordinate equality or a second parser. Reject loss of an occurrence or
 // change of its source role. Repeated frames retain their actual ordinal.
-function siteAfterEdit(before:SourceSites,after:SourceSites,edit:ArgumentEdit,site:string):string|undefined{
+function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],site:string):string|undefined{
   const old=before.calls.find(c=>c.id===site)
   if(!old)return undefined
-  const delta=old.file===edit.file?edit.newText.length-edit.oldText.length:0
-  function move(position:number){
-    if(!delta)return position
-    if(position<edit.range.start)return position
-    if(position>=edit.range.end)return position+delta
-    return undefined
+  const local=edits.filter(e=>e.file===old.file).sort((a,b)=>a.range.start-b.range.start)
+  function move(position:number,endBoundary=false){
+    let delta=0
+    for(const edit of local){
+      // A call ending at a pure insertion boundary did not grow; a
+      // following call starting at that same boundary has moved.
+      if(position<edit.range.start||(endBoundary&&position===edit.range.start&&edit.range.start===edit.range.end))break
+      if(position<edit.range.end)return undefined
+      delta+=edit.newText.length-edit.oldText.length
+    }
+    return position+delta
   }
-  // For a pure insertion, a prior call ending at the insertion boundary
-  // has not grown. A following call starting at that position has moved.
-  const start=move(old.call.start),end=edit.range.start===edit.range.end&&old.call.end===edit.range.start
-    ?old.call.end:move(old.call.end)
+  const start=move(old.call.start),end=move(old.call.end,true)
   if(start===undefined||end===undefined)return undefined
   const matches=after.calls.filter(c=>c.file===old.file&&c.operation===old.operation&&c.call.start===start&&c.call.end===end)
   return matches.length===1?matches[0]!.id:undefined
 }
-function corresponds(before:SourceSites,after:SourceSites,edit:ArgumentEdit,old:SourceOccurrence,next:SourceOccurrence){
-  return siteAfterEdit(before,after,edit,old.site)===next.site&&old.ordinal===next.ordinal&&old.projection===next.projection
+function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceOccurrence,next:SourceOccurrence){
+  return siteAfterEdits(before,after,edits,old.site)===next.site&&old.ordinal===next.ordinal&&old.projection===next.projection
     &&old.frames.length===next.frames.length&&old.frames.every((frame,i)=>{
       const actual=next.frames[i]!
-      return siteAfterEdit(before,after,edit,frame.site)===actual.site&&frame.ordinal===actual.ordinal&&frame.definition===actual.definition
+      return siteAfterEdits(before,after,edits,frame.site)===actual.site&&frame.ordinal===actual.ordinal&&frame.definition===actual.definition
     })
+}
+const corresponds=(before:SourceSites,after:SourceSites,edit:ArgumentEdit,old:SourceOccurrence,next:SourceOccurrence)=>
+  correspondsEdits(before,after,[edit],old,next)
+function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],target:CallSite,role:string,
+  selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  const site=siteAfterEdits(before,after,edits,target.id)
+  if(!site||!after.calls.find(c=>c.id===site)?.arguments.some(a=>a.role===role&&a.referenceKind))return false
+  if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&correspondsEdits(before,after,edits,selected,output)).length!==1)return false
+  const oldSlots=oldUses.filter(use=>use.target.site===target.id&&use.role===role)
+  const nextSlots=newUses.filter(use=>use.target.site===site&&use.role===role)
+  const matched=new Set<SourceUse>()
+  return oldSlots.length>0&&oldSlots.length===nextSlots.length&&oldSlots.every(old=>{
+    if(!old.input)return false
+    const matches=nextSlots.filter(next=>correspondsEdits(before,after,edits,old.target,next.target))
+    if(matches.length!==1||matched.has(matches[0]!)||!matches[0]!.input
+      ||!correspondsEdits(before,after,edits,selected,matches[0]!.input!))return false
+    matched.add(matches[0]!);return true
+  })
 }
 
 // The complete proposal must actually consume the selected SDK value, not
@@ -65,16 +85,7 @@ export function verifyReferenceProposal(before:SourceSites,after:SourceSites,edi
   if(before.identity.projectId!==after.identity.projectId||before.identity.entry.file!==after.identity.entry.file
     ||before.identity.entry.exportName!==after.identity.entry.exportName
     ||JSON.stringify(before.identity.dependencies)!==JSON.stringify(after.identity.dependencies))return false
-  const site=siteAfterEdit(before,after,edit,target.id)
-  if(!site||!after.calls.find(c=>c.id===site)?.arguments.some(a=>a.role===role&&a.referenceKind))return false
-  if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&corresponds(before,after,edit,selected,output)).length!==1)return false
-  const oldSlots=oldUses.filter(use=>use.target.site===target.id&&use.role===role)
-  const nextSlots=newUses.filter(use=>use.target.site===site&&use.role===role)
-  return oldSlots.length>0&&oldSlots.length===nextSlots.length&&oldSlots.every(old=>{
-    if(!old.input)return false
-    const matches=nextSlots.filter(next=>corresponds(before,after,edit,old.target,next.target))
-    return matches.length===1&&!!matches[0]!.input&&corresponds(before,after,edit,selected,matches[0]!.input!)
-  })
+  return verifyExistingRole(before,after,[edit],target,role,selected,oldUses,newOutputs,newUses)
 }
 
 export type ReferenceDraftHole=Readonly<{target:CallSite;argument:ArgumentSite;cursor:number;whitespace:string}>
@@ -131,4 +142,28 @@ export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSite
     const slots=newUses.filter(use=>use.target.site===target.id&&use.role===role)
     return slots.length>0&&slots.every(slot=>!!slot.input&&corresponds(before,after,insertion,selected,slot.input))
   })
+}
+
+
+// All erased slots were owned by this old executed call. Every picked
+// role retains its own actual predecessor roster through the one
+// complete proposal, now mapped through all exact disjoint value edits.
+export type ExistingReferenceChoice=Readonly<FreshReferenceChoice & {uses:readonly SourceUse[]}>
+export function verifyExistingReferenceProposal(before:SourceSites,after:SourceSites,target:CallSite,
+  changes:readonly ExistingDraftChange[],choices:readonly ExistingReferenceChoice[],
+  newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  if(before.identity.projectId!==after.identity.projectId||before.identity.entry.file!==after.identity.entry.file
+    ||before.identity.entry.exportName!==after.identity.entry.exportName
+    ||JSON.stringify(before.identity.dependencies)!==JSON.stringify(after.identity.dependencies)
+    ||changes.length<2||changes.length!==choices.length||new Set(changes.map(c=>c.role)).size!==changes.length
+    ||new Set(choices.map(c=>c.role)).size!==choices.length)return false
+  const actual=before.calls.find(c=>c.id===target.id)
+  if(!actual)return false
+  const sorted=[...changes].sort((a,b)=>a.edit.range.start-b.edit.range.start)
+  if(sorted.some(({role,edit},i)=>{
+    const arg=actual.arguments.find(a=>a.role===role&&a.kind==='reference'&&a.referenceKind&&!a.shorthand)
+    return !arg||edit.file!==actual.file||arg.value.start!==edit.range.start||arg.value.end!==edit.range.end
+      ||!edit.newText.trim()||i>0&&sorted[i-1]!.edit.range.end>edit.range.start||!choices.some(c=>c.role===role)
+  }))return false
+  return choices.every(c=>verifyExistingRole(before,after,sorted.map(c=>c.edit),actual,c.role,c.selected,c.uses,newOutputs,newUses))
 }

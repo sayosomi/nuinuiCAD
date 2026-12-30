@@ -66,7 +66,12 @@ movement alone do not change the source authority. Unrelated edits,
 Undo/Redo, changed dependencies and cancellation retire the ledger.
 When the last blank is filled, run a complete isolated proposal and verify
 every recorded choice against actual consumed SDK identities before the
-last editor edit; refusal leaves earlier partial text intact.
+last editor edit; refusal leaves earlier partial text intact. A previously
+evaluated call with multiple erased reference arguments uses that same
+draft ledger only when the original argument-value ranges and the omitted
+roles exactly reconstruct the retained source. The final proposal must
+retain and verify the predecessor's actual consuming roster for every
+edited role, not infer it from the newly rendered drawing.
 
 
 Palette visibility and context-menu visibility are separate surface contracts.
