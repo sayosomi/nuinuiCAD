@@ -1,6 +1,6 @@
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import type { PartTrace } from '@nuinuicad/sdk/development'
+import type { PartTrace, SourceOutput } from '@nuinuicad/sdk/development'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
 const MAX_INPUT_CHARS = 512 * 1024
@@ -57,6 +57,23 @@ function validTrace(value:unknown):value is readonly PartTrace[]{
     const ids=(v:unknown)=>Array.isArray(v)&&v.length<=1024&&v.every(x=>typeof x==='string'&&x.length<=16384)
     return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.definition==='number'&&Number.isSafeInteger(r.definition)
       &&(r.status==='evaluated'||r.status==='reused')&&ids(r.children)&&ids(r.inputs)
+  })
+}
+
+function validSourceOutputs(value:unknown):value is readonly SourceOutput[]{
+  return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
+    if(!item||typeof item!=='object')return false
+    const r=item as Record<string,unknown>
+    return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.site==='string'&&r.site.length<=16384
+      &&Number.isSafeInteger(r.ordinal)&&typeof r.ordinal==='number'&&r.ordinal>=0
+      &&(r.projection==='result'||r.projection==='start'||r.projection==='end')
+      &&Array.isArray(r.frames)&&r.frames.length<=128&&r.frames.every((frame:unknown)=>{
+        if(!frame||typeof frame!=='object')return false
+        const f=frame as Record<string,unknown>
+        return typeof f.instance==='string'&&f.instance.length<=16384&&typeof f.site==='string'&&f.site.length<=16384
+          &&Number.isSafeInteger(f.definition)&&Number.isSafeInteger(f.ordinal)&&typeof f.ordinal==='number'&&f.ordinal>=0
+      })
+      &&Array.isArray(r.path)&&r.path.length<=1024&&r.path.every(x=>typeof x==='string')
   })
 }
 
@@ -127,6 +144,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
             try {
               const value: unknown = JSON.parse(message.json)
               let reply: WorkerReply={status:'success',value}
+              if('sourceOutputs' in message&&message.sourceOutputs!==undefined){
+                if(!validSourceOutputs(message.sourceOutputs)||this.persistent)throw new Error('Invalid source outputs')
+                reply={...reply,sourceOutputs:message.sourceOutputs}
+              }
               if(this.persistent){
                 if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
                 reply={status:'success',value,trace:message.trace,reuseFallback:message.reuseFallback}

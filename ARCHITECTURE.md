@@ -624,7 +624,19 @@ direct part calls; unknown effects or observable reference identity select
 fresh isolation. The SDK records part occurrence identity, actual input
 values/producer receipts and branch children in a transaction; only successful
 current graph results survive. Definition/module changes retire the session
-at this milestone. Geometry operations themselves have no host messages. It is not an arbitrary Node
+at this milestone. An explicit development source-identity preparation uses
+the TypeScript checker over the same sealed local project and actual SDK
+overloads to index source spans and definitions. It runs fresh, recording
+actual SDK call/part occurrences in the part transaction, separate from
+cache eligibility. The normal JSON result serialization associates the
+actual emitted SDK object with its output path; it does not rediscover
+geometry from coordinates or read author getters again. The host accepts
+the sidecar only for the admitted current execution and resolves selection
+against the matching source table. Source edits are minimal, type-checked
+patch plans; ambiguous arguments, stale revisions and unmodeled dependency
+types do not acquire edit authority. Reuse of source receipts across cached
+evaluations is not established in this milestone. Geometry operations
+themselves have no host messages. It is not an arbitrary Node
 execution sandbox and does not add a VS Code, CLI or MCP execution entry.
 Those hosts must establish equivalent isolation and authorization evidence
 before enabling TypeScript execution.
