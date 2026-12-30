@@ -15136,7 +15136,7 @@ it("#2214 S5 direct alias survives a failed consumer without manufacturing an en
     }
   }finally{await rust.dispose();}
 });
-it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S6 direct root required point literal-choice match evidence only ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S6 direct root required point literal-choice match evidence ($ordered consumer=$consumer)",async({ordered,consumer})=>{
   const cases=[
     ["Chosen","Side","right","match Side { @left=>coordinate(x:1,y:2) @right=>coordinate(x:3,y:4) }",3,4],
     ["Other","OtherSide","left","match OtherSide { @right=>coordinate(x:3,y:4) @left=>coordinate(x:-7,y:8) }",-7,8],
@@ -15237,7 +15237,50 @@ it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consu
       }
     }
     const row=own.st.line-1,char=lines[row]!.indexOf(name);
-    expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:char})).toBeNull();
+    for(const position of [char,char+1,char+name.length])expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:position})).toMatchObject({occurrence,statementIndex:own.i});
+    for(const position of [char-1,lines[row]!.indexOf(side,lines[row]!.indexOf("=")),lines[row]!.indexOf("coordinate")])
+      expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:row,character:position})).toBeNull();
+    if(name==="Chosen"){
+      const caret={line:row,character:char},query=(candidate:typeof doc=doc)=>queryDslGraphImmutablePointEvaluationResult(candidate,caret);
+      const reject=(candidate:typeof doc)=>expect(query(candidate)).toBeNull();
+      const changeCell=(cell:typeof edges)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("geometry-value:"+key,cell)}});
+      changeCell([]);changeCell([edge,edge]);changeCell([null] as unknown as typeof edges);changeCell(Array(1));
+      changeCell([{...edge,requiredness:"conditional"}]);changeCell([{...edge,generatedSelectionStage:true}]);
+      changeCell([{...edge,from:{...edge.from,sourceExecutionPosition:NaN}}]);
+      changeCell([{...edge,from:{...edge.from,sourceExecutionPosition:version.sourceOrder}}]);
+      changeCell([{...edge,to:{...edge.to,id:"binding:foreign"}}]);changeCell([{...edge,span:{start:0,end:1}}]);
+      reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("binding:"+bindingId,[edge])}});
+      reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,-1)}});
+      if(edge.from.kind!=="geometry-value"||edge.from.rootConstruction?.kind!=="match")throw Error("missing lowered match");
+      const match=edge.from.rootConstruction;
+      if(match.scrutinee.kind!=="reference"||match.arms[0]?.expression.kind!=="coordinate")throw Error("missing typed selector/arm");
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,scrutinee:{...match.scrutinee,bindingId:"binding:wrong"}}}}]);
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,arms:[match.arms[0]!,match.arms[0]!]}}}]);
+      const firstArm=match.arms[0]!,firstCoordinate=firstArm.expression;
+      if(firstCoordinate.kind!=="coordinate")throw Error("missing typed arm coordinate");
+      changeCell([{...edge,from:{...edge.from,rootConstruction:{...match,arms:[{...firstArm,expression:{...firstCoordinate,x:{...firstCoordinate.x,span:undefined}}},match.arms[1]!]}}}] as unknown as typeof edges);
+      const changeVersion=(changed:typeof version)=>reject({...doc,bindingVersions:{...versions,versionsById:new Map(versions.versionsById).set(version.id,changed)}});
+      changeVersion({...version,sourceOrder:Infinity});changeVersion({...version,initialState:{kind:"poisoned",reason:"invalid-declaration"}});
+      if(version.initializer?.kind!=="choiceLiteral")throw Error("missing choice literal");
+      changeVersion({...version,initializer:{...version.initializer,value:"left"}});
+      reject({...doc,bindingVersions:{...versions,versionIdsByBindingId:new Map(versions.versionIdsByBindingId).set(bindingId,[version.id,version.id])}});
+      const catalog=doc.bindingAnalysis!.catalog;
+      reject({...doc,bindingAnalysis:{...doc.bindingAnalysis!,catalog:{...catalog,bindingsById:new Map(catalog.bindingsById).set(bindingId,{...binding,statementIndex:999})}}});
+      const changeOwner=(changed:typeof owner.valueExpression)=>{
+        Object.assign(owner,{valueExpression:changed});try{reject(doc);}finally{Object.assign(owner,{valueExpression:expr});}
+      };
+      const selectorExpr=expr.scrutinee!;
+      changeOwner({...expr,scrutinee:{...selectorExpr,references:[{...ref,target:{...ref.target,identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:selector.sid}}}]} as typeof selectorExpr});
+      changeOwner({...expr,arms:[expr.arms[0]!,expr.arms[0]!]});
+      changeOwner({...expr,arms:[{...expr.arms[0]!,labelSpan:{start:0,end:1}},expr.arms[1]!]});
+      const oldSpans=selector.st.choiceOptionSpans;
+      Object.assign(selector.st,{choiceOptionSpans:[oldSpans[0],oldSpans[0]]});
+      try{reject(doc);}finally{Object.assign(selector.st,{choiceOptionSpans:oldSpans});}
+      const oldPhysical=selector.st.payloadPhysicalSpans;
+      Object.assign(selector.st,{payloadPhysicalSpans:{...oldPhysical,initializer:{...oldPhysical!.initializer,segments:[]}}});
+      try{reject(doc);}finally{Object.assign(selector.st,{payloadPhysicalSpans:oldPhysical});}
+      expect(query()).toMatchObject({occurrence,statementIndex:own.i});
+    }
     return {occurrence,key,x,y,version,bindingId,label};
   });
   expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
