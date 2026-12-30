@@ -189,9 +189,19 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   const result = await build({
     entryPoints: ['nui:bootstrap'], plugins: [plugin], bundle: true, platform: 'browser', format: 'iife',
-    target: 'es2022', write: false, logLevel: 'silent', sourcemap: false,
+    target: 'es2022', write: false, logLevel: 'silent', sourcemap: false, metafile: true,
   })
   if (result.warnings.length) throw new Error('Unsupported Worker module: ' + result.warnings.map(w => w.text).join('; '))
+  // Independently reconcile the proof against the actual bundled module
+  // graph. Any executable input not covered by the certified snapshot or
+  // trusted bootstrap/SDK namespace forces an ordinary fresh bundle.
+  if (certified) {
+    const inputs=Object.keys(result.metafile?.inputs??{})
+    const covered=inputs.length>0&&inputs.every(id=>id==='bootstrap:nui:bootstrap'
+      ||id.startsWith('sdk:')&&sdk.has(id.slice(4))
+      ||id.startsWith('pattern:')&&certified.has(id.slice(8)))
+    if(!covered)return preparePattern(snapshot,entry,authority,{forceFresh:true})
+  }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
   return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}) })

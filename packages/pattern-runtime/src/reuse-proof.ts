@@ -69,6 +69,16 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
         const named = clause.namedBindings
         supported(named && ts.isNamedImports(named))
         const specifier = statement.moduleSpecifier.text
+        // An executable import edge exists independently of its bindings.
+        // In particular, JS import {} initializes the target, and a TS
+        // named-import list containing only type bindings can still emit
+        // an empty import. Only an explicit import type is erased here.
+        let target: string | undefined
+        if(specifier!=='@nuinuicad/sdk'){
+          supported(specifier.startsWith('./')||specifier.startsWith('../'))
+          target=sourcePath(posix.normalize(posix.join(posix.dirname(path),specifier)))
+          collect(target)
+        }
         for (const item of named.elements) {
           if (item.isTypeOnly) continue
           const imported = item.propertyName?.text ?? item.name.text
@@ -76,11 +86,9 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
             supported(imported === 'definePart' || GEOMETRY.has(imported))
             bind(item.name.text, imported === 'definePart' ? 'definePart' : 'geometry')
           } else {
-            supported(specifier.startsWith('./') || specifier.startsWith('../'))
-            const target=sourcePath(posix.normalize(posix.join(posix.dirname(path),specifier)))
+            supported(target!==undefined)
             supported(nameIsSafe(item.name.text) && !module.bindings.has(item.name.text) && !module.imports.some(i=>i.local===item.name.text))
             module.imports.push({local:item.name.text,path:target,exported:imported})
-            collect(target)
           }
         }
       }

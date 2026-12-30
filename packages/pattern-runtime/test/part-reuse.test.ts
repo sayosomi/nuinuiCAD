@@ -72,6 +72,19 @@ const result=(r:WorkerReply|{status:'cancelled'})=>{
 test('conservative proof accepts direct pure parts and rejects mutable, ambient and identity-observing code',()=>{
   const s=snapshot()
   const map=new Map(s.files.map(f=>[f.path,f.text]))
+  const hiddenEntry={file:'entry.js',exportName:'view'}
+  const hiddenSource=`import {} from './support.js'
+import {definePart} from '@nuinuicad/sdk'
+const P=definePart(()=>({probe:({}).probe}))
+export function view(){return {p:P({}),probe:({}).probe}}`
+  const support=`let counter=0;Object.defineProperty(Object.prototype,'probe',{get(){return ++counter}})`
+  assert.equal(proveReusableParts(new Map([['entry.js',hiddenSource],['support.js',support]]),hiddenEntry),undefined)
+  const pureEmpty=proveReusableParts(new Map([['entry.js',hiddenSource],['support.js','export const inert=1']]),hiddenEntry)
+  assert.ok(pureEmpty?.has('support.js'))
+  const namedType=hiddenSource.replace('import {} from', 'import {type T} from').replace('support.js','support.ts')
+  assert.equal(proveReusableParts(new Map([['entry.ts',namedType],['support.ts',support+';export type T=number']]),entry),undefined)
+  const explicitType=namedType.replace('import {type T} from','import type {T} from')
+  assert.ok(proveReusableParts(new Map([['entry.ts',explicitType],['support.ts',support+';export type T=number']]),entry)?.has('entry.ts'))
   const transformed=proveReusableParts(map,entry)
   assert.ok(transformed)
   assert.match(transformed.get('entry.ts')!,/Hand\([^\n]+,"entry\.ts:/)
@@ -340,6 +353,26 @@ export function view({n}:{n:number}){const parent=Parent({n});return {parent,a:C
     const parentOrdinary=await preparePattern(parentAlias,entry,auth(parentAlias),{forceFresh:true})
     assert.deepEqual(await fresh(parentOrdinary,{n:2}),{status:'success',value:aliasChanged.value})
     assert.deepEqual(result(await run(parentPrepared,{n:2})).counts,{evaluated:0,reused:4})
+    // Empty named imports in ordinary JS still initialize the relative
+    // module. A reachable initializer not represented by a named binding
+    // must prevent certification, and each fresh Worker agrees.
+    const hidden:PatternSnapshot={projectId:s.projectId,revision:'13',dependencies:[],files:[
+      {path:'entry.js',text:`import {} from './support.js'
+import {definePart} from '@nuinuicad/sdk'
+const P=definePart(()=>({probe:({}).probe}))
+export function view(){return {p:P({}),probe:({}).probe}}`},
+      {path:'support.js',text:`let counter=0;Object.defineProperty(Object.prototype,'probe',{get(){return ++counter}})`},
+    ]}
+    const hiddenEntry={file:'entry.js',exportName:'view'}
+    const hiddenPrepared=await prepared(hidden,hiddenEntry)
+    assert.equal(hiddenPrepared.reusable,undefined)
+    const hiddenFresh=await preparePattern(hidden,hiddenEntry,auth(hidden,hiddenEntry),{forceFresh:true})
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(hidden,hiddenEntry))
+    const hiddenExpected={status:'success',value:{p:{probe:1},probe:2}}
+    assert.deepEqual(await run(hiddenPrepared,{}),hiddenExpected)
+    assert.deepEqual(await run(hiddenPrepared,{}),hiddenExpected)
+    assert.deepEqual(await fresh(hiddenFresh,{}),hiddenExpected)
+    assert.equal((await stats()).frames,0)
     assert.equal(values.length,7)
   }finally{
     await browser?.close()

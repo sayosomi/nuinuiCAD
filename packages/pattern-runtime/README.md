@@ -67,7 +67,8 @@ not the ordinary jsdom Vitest suite.
 ## Same-revision part reuse (#3540)
 
 The host/compiler enables reuse only for a conservatively certified reachable
-author module graph: literal immutable scalar module captures, named record inputs, local values, ordinary
+author module graph (all executable import edges, including empty named imports;
+reconciled against the actual bundled input graph): literal immutable scalar module captures, named record inputs, local values, ordinary
 arithmetic and conditional expressions, statically resolved direct SDK and part calls. Unproven compound module captures, mutable/ambient state, external packages, ordinary helper/indirect calls, identity-observing comparisons between objects, unsupported syntax or
 unproven callbacks take the standard fresh Worker path. This is a proof of
 eligibility, not an interpreter or a restriction on writing valid ordinary TS
