@@ -970,7 +970,7 @@ describe("VS Code production document lifecycle", () => {
       owner.setSourceText(valid);owner.version++;emitDocumentChange(owner);
       if(saved){
         await writeFile(library,valid);
-        for(const listener of mocks.documentSaveListeners)listener(owner);
+        for(const listener of [...mocks.documentSaveListeners])listener(owner);
       }
       await vi.waitFor(()=>{
         expect(host.diagnosticsStateFor(owner as unknown as vscode.TextDocument)).toMatchObject({status:"current",documentVersion:owner.version});
@@ -1025,7 +1025,7 @@ describe("VS Code production document lifecycle", () => {
       const repaired=source.replace("日本#x","2").replace(/\n/g,"\r\n");
       oneDoc.setSourceText(repaired);oneDoc.version++;oneDoc.isDirty=true;emitDocumentChange(oneDoc);
       await writeFile(one,repaired);
-      oneDoc.isDirty=false;for(const listener of mocks.documentSaveListeners)listener(oneDoc);
+      oneDoc.isDirty=false;for(const listener of [...mocks.documentSaveListeners])listener(oneDoc);
       const remaining=()=> (collection.entries.get(`file://${two}`) as readonly vscode.Diagnostic[]|undefined)
         ?.find(row=>row.code==="module-semantic-invalid");
       const checkOnlyTwo=(document:typeof rootDoc)=>{
@@ -1051,7 +1051,7 @@ describe("VS Code production document lifecycle", () => {
       // A notification from the previous lifecycle may arrive after reopen.
       // The registered consumer must re-read current graph ownership rather
       // than resurrect the retained invalid dependency's diagnostic.
-      for(const listener of mocks.multiDocumentDiagnosticsListeners)listener(rootDoc.uri.toString());
+      for(const listener of [...mocks.multiDocumentDiagnosticsListeners])listener(rootDoc.uri.toString());
       await vi.waitFor(()=>checkOnlyTwo(reopened));
     }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
   },15000);
@@ -1426,10 +1426,10 @@ describe("VS Code production document lifecycle", () => {
           const changed={active:other,anchor:other,start:other,end:other};
           if(duringApproval==="multiple")editor.selections=[old,changed];
           else editor.selection=changed;
-          for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
+          for(const listener of [...mocks.selectionChangeListeners])listener({textEditor:editor,kind:1});
           editor.selection=old;
           editor.selections=[old];
-          for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
+          for(const listener of [...mocks.selectionChangeListeners])listener({textEditor:editor,kind:1});
         }
         return choices[0];
       });
@@ -1514,7 +1514,7 @@ describe("VS Code production document lifecycle", () => {
             useCadDocumentStore.setState({ previewElements: [...state.elements] });
           } else {
             editor.selection = { active: otherCaret, anchor: otherCaret, start: otherCaret, end: otherCaret };
-            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+            for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor });
           }
         });
         if (rendererLost) {
@@ -1686,7 +1686,7 @@ describe("VS Code production document lifecycle", () => {
               emitActiveEditorChange(sameDocumentEditor);
             }
             sameDocumentEditor.selection = { active: other, anchor: other, start: other, end: other };
-            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: sameDocumentEditor });
+            for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: sameDocumentEditor });
             await Promise.all([...jobs]);
             mocks.activeTextEditor = editor; // Native edit bridge reuses the originating visible editor.
             if (split) emitActiveEditorChange(editor);
@@ -5293,7 +5293,7 @@ describe("VS Code production document lifecycle", () => {
           mocks.activeTextEditor=otherEditor;
           mocks.visibleTextEditors=snapshotSaveScenario==="missing"?[]:[otherEditor];
           otherEditor.selection.active={line:1,character:7};
-          for(const listener of mocks.selectionChangeListeners)listener({textEditor:otherEditor,kind:1});
+          for(const listener of [...mocks.selectionChangeListeners])listener({textEditor:otherEditor,kind:1});
           const openCount=mocks.showTextDocument.mock.calls.length;
           const dialogCount=mocks.showSaveDialog.mock.calls.length;
           const requestedPlans=()=>toHost.filter(m=>m.type==="canvasSnapshotSavePlan");
@@ -5820,7 +5820,7 @@ describe("VS Code production document lifecycle", () => {
           await act(async () => {
             for (const focused of [false, true]) {
               mocks.windowFocused = focused;
-              for (const listener of mocks.windowStateListeners) listener({ focused, active: focused });
+              for (const listener of [...mocks.windowStateListeners]) listener({ focused, active: focused });
               expect.soft(emptyGate(), "Host native focus updates the keyboard-only gate").toBe(focused);
             }
           });
@@ -11478,7 +11478,7 @@ describe("VS Code production document lifecycle", () => {
         }).savedFileChanged(vscode.Uri.file(guidePath), "change");
         const afterSavedChange = await graphFor(first.graph.revision);
         expect(afterSavedChange.documentVersion).toBe(report.documentVersion);
-        for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+        for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
         expect(errors()).toEqual([]);
         await handle(report);
         expect(errors()).toEqual([]);
@@ -11497,7 +11497,7 @@ describe("VS Code production document lifecycle", () => {
             document.isDirty = true;
             emitDocumentChange(document);
             const current = await graphFor(previousGraph.graph.revision);
-            for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+            for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
             const recovered = await evaluate(current, document.version + 2);
             const oneRemains = name === "J";
             expect(recovered.report.runtimeGeometry.geometryValueErrors).toHaveLength(oneRemains ? 1 : 0);
@@ -11519,7 +11519,7 @@ describe("VS Code production document lifecycle", () => {
           document.isDirty = true;
           emitDocumentChange(document);
           const current = await graphFor(afterSavedChange.graph.revision);
-          for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+          for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
           const recovered = await evaluate(current, document.version + 2);
           expect(recovered.report.runtimeGeometry.geometryValueErrors).toEqual([]);
           expect(recovered.payload.computedGeometry.map(item => item.name).sort()).toEqual(["L", "Q", "Stay", "V"]);
@@ -11658,7 +11658,7 @@ describe("VS Code production document lifecycle", () => {
       });
       editor.edit.mockClear();
       const refreshDiagnostics = () => {
-        for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+        for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
       };
       const valid = latest()!;
       await evaluate(valid, 9);
@@ -12805,7 +12805,7 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editor, [document]);
     record("activation");
     emitDocumentOpen(document);
-    for (const listener of mocks.documentSaveListeners) listener(document);
+    for (const listener of [...mocks.documentSaveListeners]) listener(document);
     document.setSourceText(`${source}\n// ordinary edit`);
     document.version += 1;
     emitDocumentChange(document);
@@ -12821,7 +12821,7 @@ describe("VS Code production document lifecycle", () => {
         start: { line: start!, character: 0 }, end: { line: end!, character: 0 },
         active: { line: end!, character: 0 }, anchor: { line: start!, character: 0 }
       };
-      for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+      for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor });
     }
     emitActiveEditorChange(editor);
     emitTabsChange();
@@ -14351,7 +14351,7 @@ describe("VS Code production document lifecycle", () => {
     if (state?.status !== "current" || state.owner !== "multi-document") {
       throw new Error("missing current Host graph diagnostics state");
     }
-    for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+    for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
     const selectedDiagnostic = state.snapshot.diagnostics.find((diagnostic) =>
       diagnostic.severity === "error" && diagnostic.location.source.kind === "root-current" &&
       diagnostic.location.source.documentId === document.uri.toString()
@@ -14508,7 +14508,7 @@ describe("VS Code production document lifecycle", () => {
       }
       const diagnosticSourceRevision = selectedDiagnostic.location.source.sourceRevision;
       expect(selectedDiagnostic.code ?? selectedDiagnostic.presentation).toBeDefined();
-      for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+      for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
 
       const sourceCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
       await vi.waitFor(() => expect(sourceCollection.entries.get(document.uri.toString())).toEqual(
@@ -14957,7 +14957,7 @@ describe("VS Code production document lifecycle", () => {
       expect(latestContextValueFor("nuinuiCAD.revealInOutputPreviewSourceTarget")).toBe(true);
     });
     diagnosticsState = { status: "building", documentVersion: document.version, rootGeneration: 2 };
-    for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+    for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
     await vi.waitFor(() => {
       expect(latestContextValueFor("nuinuiCAD.revealInOutputPreviewSourceTarget")).toBe(false);
     });
@@ -14968,7 +14968,7 @@ describe("VS Code production document lifecycle", () => {
       ...current, rootGeneration: 2,
       snapshot: { ...snapshot, rootGeneration: 2, graphRevision: semantic.graphRevision + 1 }
     };
-    for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+    for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(document.uri.toString());
     await vi.waitFor(() => {
       expect(latestContextValueFor("nuinuiCAD.revealInOutputPreviewSourceTarget")).toBe(true);
     });
@@ -15127,7 +15127,7 @@ describe("VS Code production document lifecycle", () => {
     const uri = document.uri.toString();
     let diagnosticState: VscodeMultiDocumentDiagnosticsState = { status: "building", documentVersion: 1, rootGeneration: 1 };
     const publish = (publication: VscodeMultiDocumentGraphPublication) => {
-      for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(uri);
+      for (const listener of [...mocks.multiDocumentDiagnosticsListeners]) listener(uri);
       publishVscodeMultiDocumentGraphPublication(uri, publication);
     };
     const publishCurrent = async (revision: number, saved = dependency) => {
@@ -15436,7 +15436,7 @@ describe("VS Code production document lifecycle", () => {
       await waitFor(() => expect(exportButton).toBeDisabled());
       expect(await screen.findByText("Save the Source before exporting.")).toBeVisible();
       document.isDirty = false;
-      act(() => { for (const listener of mocks.documentSaveListeners) listener(document); });
+      act(() => { for (const listener of [...mocks.documentSaveListeners]) listener(document); });
       expect(document.version).toBe(2);
       expect(exportButton).toBeDisabled(); // Save does not substitute for Host acceptance.
       const dialogCount = mocks.showSaveDialog.mock.calls.length;
@@ -16247,12 +16247,12 @@ describe("VS Code production document lifecycle", () => {
       expect(panel.visible).toBe(true);
       expect(panel.active).toBe(false);
       expect(mocks.activeTabInput).toBeInstanceOf(mocks.TabInputText);
-      act(() => { for (const listener of mocks.tabListeners) listener(); });
+      act(() => { for (const listener of [...mocks.tabListeners]) listener(); });
       expect(button).toBeEnabled();
       expect(latestContextValueFor("nuinuiCAD.outputPreviewExportAvailable")).toBe(false);
       mocks.showSaveDialog.mockImplementationOnce(async () => {
         mocks.activeTabInput = new mocks.TabInputWebview("unrelated.webview");
-        for (const listener of mocks.tabListeners) listener();
+        for (const listener of [...mocks.tabListeners]) listener();
         return { scheme: "file", fsPath: "/tmp/first-direct-export" };
       });
 
@@ -16540,7 +16540,7 @@ describe("VS Code production document lifecycle", () => {
           await act(async () => deliver(heldReady!));
         } else {
           document.isDirty = false;
-          act(() => { for (const listener of mocks.documentSaveListeners) listener(document); });
+          act(() => { for (const listener of [...mocks.documentSaveListeners]) listener(document); });
         }
         expect(document.version).toBe(version);
         if (scenario === "edge hole") {
@@ -16556,7 +16556,7 @@ describe("VS Code production document lifecycle", () => {
           document.version++;
           document.setSourceText(source);
           act(() => emitDocumentChange(document));
-          act(() => { for (const listener of mocks.documentSaveListeners) listener(document); });
+          act(() => { for (const listener of [...mocks.documentSaveListeners]) listener(document); });
           await waitFor(() => expect(button()).toBeEnabled());
           expect(states().at(-1)!.sequence).toBeGreaterThan(oldRequest.exportStateSequence);
           await act(async () => deliver({ ...oldRequest, documentVersion: document.version, requestId: 94 }));
@@ -16659,7 +16659,7 @@ describe("VS Code production document lifecycle", () => {
 
       mocks.evaluateRust ??= async input => evaluationResultToPayload(evaluateElementsReference(input.elements));
       document.isDirty = false;
-      for (const listener of mocks.documentSaveListeners) listener(document);
+      for (const listener of [...mocks.documentSaveListeners]) listener(document);
       expect(document.version).toBe(documentVersion);
       if (scenario === "example-only error") {
         await waitFor(() => expect(state()).toMatchObject({
@@ -17477,14 +17477,14 @@ describe("VS Code production document lifecycle", () => {
     const panel = openPanelFor(editor);
     await messageHandlerFor(panel)({ type: "webviewReady" });
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor, kind: 1 });
 
     const other = documentFor("/tmp/other.nui", "file:///tmp/other.nui", "nui 1\n");
     other.languageId = "nui";
     const otherEditor = editorFor(other);
     otherEditor.selection.active.line = 0;
     otherEditor.selection.active.character = 3;
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 2 });
+    for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: otherEditor, kind: 2 });
 
     mocks.activeTabInput = canvasTabInputFor();
     const invoke = commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!;
@@ -18243,7 +18243,7 @@ describe("VS Code production document lifecycle", () => {
       component.unmount();
       component = undefined;
       workspace = {};
-      for (const listener of mocks.configurationChangeListeners) listener({
+      for (const listener of [...mocks.configurationChangeListeners]) listener({
         affectsConfiguration: (section: string) => section.startsWith("nuinuiCAD.canvas.display")
       });
       expect(openPanelFor(a)).toBe(panelA);
@@ -18377,7 +18377,7 @@ describe("VS Code production document lifecycle", () => {
       a.version += 1;
       a.setSourceText(revised);
       emitDocumentChange(a);
-      for (const listener of mocks.documentSaveListeners) listener(a);
+      for (const listener of [...mocks.documentSaveListeners]) listener(a);
       await currentGraph(a);
       await vi.waitFor(() => expect(graphMessages(previewA)).toEqual(expect.arrayContaining([
         expect.objectContaining({ status: "building", documentVersion: 2 }),
@@ -19016,7 +19016,7 @@ describe("VS Code production document lifecycle", () => {
     const panel = openPanelFor(editor);
     await messageHandlerFor(panel)({ type: "webviewReady" });
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor, kind: 1 });
     await messageHandlerFor(panel)({
       type: "canvasPointerPublication",
       documentVersion: 1,
@@ -19088,7 +19088,7 @@ describe("VS Code production document lifecycle", () => {
       await handler({type:"webviewReady"});
       await handler({type:"webviewAuthoritativeDocumentReady",documentVersion:1});
       editor.selection.active={line:2,character:0};
-      for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
+      for(const listener of [...mocks.selectionChangeListeners])listener({textEditor:editor,kind:1});
       if(mode==="visible")mocks.visibleTextEditors=[editor];
       else if(mode==="foreign-visible")mocks.visibleTextEditors=[otherEditor];
       else if(mode==="ambiguous"){
@@ -19474,7 +19474,7 @@ describe("VS Code production document lifecycle", () => {
     const handler = messageHandlerFor(panel);
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor, kind: 1 });
     editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
     const firstRequest = panel.webview.postMessage.mock.calls
@@ -19563,7 +19563,7 @@ describe("VS Code production document lifecycle", () => {
     const handler = messageHandlerFor(panel);
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor, kind: 1 });
 
     const startMessages = () => panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -19602,7 +19602,7 @@ describe("VS Code production document lifecycle", () => {
 
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor, kind: 1 });
     requestStart();
     const third = startMessages()[2];
     expect(third).toBeDefined();
@@ -19637,7 +19637,7 @@ describe("VS Code production document lifecycle", () => {
     const handler = messageHandlerFor(panel);
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor, kind: 1 });
 
     await handler({
       type: "canvasPointerPublication",
@@ -20883,9 +20883,9 @@ describe("VS Code production document lifecycle", () => {
       } else {
         const other = { line: 1, character: 7 };
         editor.selection = { active: other, anchor: other, start: other, end: other };
-        for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+        for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor });
         editor.selection = { active: caret, anchor: caret, start: caret, end: caret };
-        for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+        for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor });
       }
       const cancel = panel.webview.postMessage.mock.calls.map(([message]) => message)
         .find(message => message.type === "coordinatePointConversionCancel");
