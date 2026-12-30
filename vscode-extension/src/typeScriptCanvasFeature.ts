@@ -164,6 +164,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(ledger.document.isClosed||ledger.document.version!==ledger.version||lastAccepted?.generation!==ledger.predecessor)return false
         try{return compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===ledger.fingerprint}catch{return false}
       }
+      type DraftProof={hole:ReturnType<Compiler['inspectReferenceDraftHole']>;inserted:FreshReferenceDraft|undefined}
+      let cachedDraft:{generation:number;fingerprint:string;document:vscode.TextDocument;version:number;file:string;start:number;end:number;predecessor:number;proof:DraftProof}|undefined
       let pendingPick:PickRequest|undefined
       let sourceEditor=vscode.window.activeTextEditor
       type CopyRequest={id:number;editor:vscode.TextEditor;version:number;offset:number;selectionStart:number;selectionEnd:number;
@@ -171,7 +173,38 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         proposal?:{before:SourceSites;after:SourceSites;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];expression:string}}
       let pendingCopy:CopyRequest|undefined
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
-      const invalidate=()=>{generation++;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;latestObservation=undefined;post({type:'invalidate',generation});clearTimeout(timer);timer=undefined}
+      const invalidate=()=>{generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;latestObservation=undefined;post({type:'invalidate',generation});clearTimeout(timer);timer=undefined}
+      // One compiler-issued proof for the current revision and selected slot.
+      // This is display-only custody; ordinary navigation still needs published.
+      const inspectDraft=(editor:vscode.TextEditor,fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>,file:string,start:number,end:number):DraftProof=>{
+        const prior=lastAccepted
+        if(freshLedger&&!ledgerCurrent(freshLedger))retireFresh()
+        const eligible=prior?.sites&&prior.generation<generation&&blockedDraftPredecessor!==prior.generation
+        if(!eligible)return {hole:undefined,inserted:undefined}
+        const cached=cachedDraft
+        if(!freshLedger&&cached?.generation===generation&&cached.predecessor===prior.generation&&cached.fingerprint===identity.sourceFingerprint
+          &&cached.document===editor.document&&cached.version===editor.document.version&&cached.file===file&&cached.start===start&&cached.end===end)return cached.proof
+        const authority={...identity,trusted:true},selection={start,end}
+        const hole=!freshLedger&&start===end?compiler.inspectReferenceDraftHole(prior.sites!,prior.snapshot,fresh,entry,authority,file,start):undefined
+        const freshProof=!hole&&!freshLedger?.changes?compiler.inspectFreshReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,authority,file,selection):undefined
+        const existingProof=!hole&&(!freshLedger||freshLedger.changes)?compiler.inspectExistingReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,authority,file,selection,freshLedger?.changes):undefined
+        const proof={hole,inserted:freshProof&&existingProof?undefined:freshProof??existingProof}
+        if(!freshLedger)cachedDraft={generation,fingerprint:identity.sourceFingerprint,document:editor.document,version:editor.document.version,file,start,end,predecessor:prior.generation,proof}
+        return proof
+      }
+      const showDraft=(predecessor:number)=>post({type:'showReferenceDraft',generation,predecessor})
+      const showVerifiedDraft=()=>{
+        const editor=sourceEditor,prior=lastAccepted
+        if(!editor||editor.document.isClosed||!prior?.sites||prior.generation>=generation||pendingPick||freshLedger||!vscode.workspace.isTrusted)return false
+        try{
+          const fresh=snapshot(String(generation)),identity=compiler.inspectPatternIdentity(fresh,entry)
+          const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
+          const start=editor.document.offsetAt(editor.selection.start),end=editor.document.offsetAt(editor.selection.end)
+          const {hole,inserted}=inspectDraft(editor,fresh,identity,file,start,end)
+          if(!hole?.argument.referenceKind&&!inserted?.selected.referenceKind)return false
+          showDraft(prior.generation);return true
+        }catch{return false}
+      }
       const run=async(id:number)=>{
         try{
           if(disposed||!ready||id!==generation||retired||pendingPick?.draft||freshLedger)return
@@ -188,11 +221,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(fresh.sourceFingerprint!==identity.sourceFingerprint){schedule();return}
           admitted={generation:id,sourceFingerprint:identity.sourceFingerprint,sites:pattern.sourceSites,snapshot:current}
           post({type:'preview',generation:id,authority,pattern,wasm})
-        }catch(error){if(!disposed&&id===generation)post({type:'invalidate',generation:id,diagnostic:message(error)})}
+        }catch(error){if(!disposed&&id===generation&&!pendingPick?.draft&&!freshLedger&&!showVerifiedDraft())post({type:'invalidate',generation:id,diagnostic:message(error)})}
       }
       const schedule=()=>{
         invalidate();if(!ready||retired)return
         if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
+        if(freshLedger&&ledgerCurrent(freshLedger)){showDraft(freshLedger.predecessor);return}
         const id=generation;timer=setTimeout(()=>{void run(id)},50)
       }
       const current=()=>{
@@ -324,16 +358,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(target?.argument.referenceKind)request={...base,original:fresh,sites:published!.sites!,target:target.call,argument:target.argument}
           else{
             const prior=lastAccepted
-            if(freshLedger&&!ledgerCurrent(freshLedger))retireFresh()
-            const eligible=prior?.sites&&prior.generation<generation&&blockedDraftPredecessor!==prior.generation
-            const hole=eligible&&!freshLedger&&selectionStart===selectionEnd
-              ?compiler.inspectReferenceDraftHole(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selectionStart):undefined
-            const selection={start:selectionStart,end:selectionEnd}
-            const freshProof=eligible&&!hole&&!freshLedger?.changes
-              ?compiler.inspectFreshReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selection):undefined
-            const existingProof=eligible&&!hole&&(!freshLedger||freshLedger.changes)
-              ?compiler.inspectExistingReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selection,freshLedger?.changes):undefined
-            const inserted=freshProof&&existingProof?undefined:freshProof??existingProof
+            const {hole,inserted}=inspectDraft(editor,fresh,identity,file,selectionStart,selectionEnd)
             if(!prior?.sites||!hole?.argument.referenceKind&&!inserted?.selected.referenceKind
               ||freshLedger&&(!inserted||freshLedger.document!==editor.document||freshLedger.file!==file
                 ||freshLedger.callStart!==inserted.call.start||freshLedger.operation!==inserted.operation)){
@@ -543,9 +568,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
             pendingNavigation=undefined;panel.reveal()
           }
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
-        }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='rendered'||raw?.type==='selection'||raw?.type==='interaction')&&raw.generation===generation){
+        }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='rendered'||raw?.type==='referenceDraftDisplay'||raw?.type==='selection'||raw?.type==='interaction')&&raw.generation===generation){
           latestObservation=raw
-          if(raw.type==='rendered'){renderedHistory.push(raw);if(renderedHistory.length>100)renderedHistory.shift()}
+          if(raw.type==='rendered'||raw.type==='referenceDraftDisplay'){renderedHistory.push(raw);if(renderedHistory.length>100)renderedHistory.shift()}
         }
       }))
       const relevant=(uri:vscode.Uri)=>uri.scheme==='file'&&tracked.has(canonicalPath(uri))

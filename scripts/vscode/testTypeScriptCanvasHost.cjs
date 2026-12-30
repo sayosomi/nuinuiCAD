@@ -256,9 +256,29 @@ exports.run=async()=>{try{
   let freshView=await renderedAfter(0);assert.ok(!freshView.diagnostic)
   const insertEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
   const insertAt=freshDoc.positionAt(freshDoc.getText().indexOf('  return {a,b,c,front,items}'));
+  const previousHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').length;
   // Use the real native snippet session and real Tab-navigation command.
   // The blanks are actual selected placeholder spans, not fake identifiers.
   assert.ok(await insertEditor.insertSnippet(new vscode.SnippetString('  const added=segment(${1: },${2: })\n'),new vscode.Range(insertAt,insertAt),{keepWhitespace:true}));
+  const displayDraftAfter=async(previous)=>{
+    const draft=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.generation>previous?o:undefined},'verified blank displays previous geometry before Pick');
+    assert.equal(draft.predecessor,freshView.generation);assert.deepEqual(draft.geometry,freshView.geometry);
+    assert.match(draft.status,/Draft.*previous Canvas.*Option\+Enter/);
+    const history=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered'||o.type==='referenceDraftDisplay').slice(previousHistory);
+    assert.ok(!history.some(o=>o.type==='rendered'&&o.generation===draft.generation),'draft must not publish ordinary execution or diagnostic');
+    return draft;
+  };
+  const firstDraft=await displayDraftAfter(freshView.generation);
+  const priorPoint=firstDraft.geometry.find(g=>g.path.join('.')==='a').point;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:firstDraft.size.width/2+firstDraft.viewport.panX+priorPoint.x*firstDraft.viewport.zoom,y:firstDraft.size.height/2+firstDraft.viewport.panY-priorPoint.y*firstDraft.viewport.zoom});
+  // A passive previous display never becomes an ordinary selection.
+  assert.equal((await observation()).type,'referenceDraftDisplay');
+  await cmd('nuinuiCAD.revealInCanvas');
+  assert.equal(vscode.window.activeTextEditor?.document,freshDoc,'draft cannot Reveal');
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'passive draft Canvas activated');
+  await cmd('nuinuiCAD.copyCanvasReference');
+  assert.equal((await observation()).type,'referenceDraftDisplay','draft cannot Copy Reference');
+  await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false});
   const pickFresh=async(name,expected)=>{
     const active=vscode.window.activeTextEditor;
     assert.equal(active?.document,freshDoc);
@@ -272,6 +292,7 @@ exports.run=async()=>{try{
     await until(()=>vscode.window.activeTextEditor?.document===freshDoc&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===freshDoc.uri.fsPath,'fresh return to Source');
   };
   await pickFresh('a','segment(a, )');
+  await displayDraftAfter(firstDraft.generation);
   await cmd('jumpToNextSnippetPlaceholder');
   await until(()=>{const editor=vscode.window.activeTextEditor;return editor?.document===freshDoc&&freshDoc.getText(editor.selection)===' '&&freshDoc.offsetAt(editor.selection.start)===freshDoc.getText().indexOf('segment(a, )')+'segment(a,'.length},'real snippet Tab to second hole');
   await pickFresh('b','segment(a,b)');
@@ -336,6 +357,7 @@ exports.run=async()=>{try{
   await cmd('nuinuiCAD.pickReferenceFromCanvas');
   assert.equal(vscode.window.activeTextEditor?.document,freshDoc);
   assert.equal(freshDoc.getText(),changedFresh);
+  const badDraft=await renderedAfter(freshView.generation);assert.ok(badDraft.diagnostic);assert.deepEqual(badDraft.paths,[]);
   await replace(freshDoc,validFresh);
   freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
   write({step:'partial fresh draft retired on unrelated edit',freshView});
