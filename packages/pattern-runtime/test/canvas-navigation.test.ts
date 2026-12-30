@@ -45,3 +45,14 @@ test('active caret prefers inside over terminal; an exact selected round-trip ra
  assert.deepEqual(nav.fromSource('piece.ts',40,current,{start:20,end:40})?.paths,[['b','line']])
  assert.deepEqual(nav.fromSource('piece.ts',40,current,{start:21,end:40})?.paths,[['outer']])
 })
+
+test('projection priority never erases a different visible ordinal of the same call and frame',()=>{
+ const whole=receipt('a','a1',['whole'])
+ const start=receipt('a','a1',['whole','start'],'start')
+ const endpoint={...receipt('a','a1',['endpoint'],'start'),ordinal:1}
+ const nav=createCanvasNavigation(sites,[whole,start,endpoint],[whole.path,start.path,endpoint.path])
+ assert.equal(nav.fromSource('piece.ts',22),undefined)
+ const exact=nav.fromCanvas(['endpoint'])!
+ assert.deepEqual(nav.fromSource('piece.ts',22,exact)?.paths,[['endpoint']])
+ assert.deepEqual(createCanvasNavigation(sites,[whole,start],[whole.path,start.path]).fromSource('piece.ts',22)?.paths,[['whole']])
+})

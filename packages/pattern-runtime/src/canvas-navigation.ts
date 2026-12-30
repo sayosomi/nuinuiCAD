@@ -71,12 +71,21 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
         }
       }else{
         const candidates=visibleOutputs.filter(o=>o.site===call.id)
-        const direct=candidates.filter(o=>o.projection==='result')
-        // A line's displayed endpoints are projections of the same receipt.
-        // Prefer the actual result; if only an endpoint is drawn, use it.
-        const current=candidates.filter(o=>previousPaths.has(pathKey(o.path)))
-        for (const output of current.length?current:direct.length?direct:candidates) {
-          groups.set(pathKey(output.path),{paths:[output.path],target:{site:call.id,kind:'call'}})
+        // Projection preference is scoped to one actual occurrence. A
+        // visible endpoint of a different loop occurrence must not disappear
+        // merely because another occurrence displays its entire line.
+        const occurrences=new Map<string,SourceOutput[]>()
+        for(const output of candidates){
+          const key=JSON.stringify([output.instance,output.site,output.ordinal])
+          const group=occurrences.get(key)??[]
+          group.push(output);occurrences.set(key,group)
+        }
+        for(const group of occurrences.values()){
+          const direct=group.filter(o=>o.projection==='result')
+          const current=group.filter(o=>previousPaths.has(pathKey(o.path)))
+          for(const output of current.length?current:direct.length?direct:group){
+            groups.set(pathKey(output.path),{paths:[output.path],target:{site:call.id,kind:'call'}})
+          }
         }
       }
     }

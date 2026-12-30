@@ -255,6 +255,6 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {open,dispose,reveal,definition,observation:()=>latestObservation,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>renderedHistory.slice(),
+  return {open,dispose,reveal,definition,observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>renderedHistory.slice(),
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}}}
 }

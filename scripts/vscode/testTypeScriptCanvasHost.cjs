@@ -24,6 +24,11 @@ const replace=async(doc,text)=>{
 const renderedAfter=async(generation)=>until(async()=>{const o=await observation();return o?.type==='rendered'&&o.generation>generation?o:undefined},'fresh accepted Canvas');
 const handTip=o=>o.geometry.find(g=>g.path.join('.')==='tip').point;
 const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab=>tab.input?.viewType===viewType||tab.input?.viewType?.endsWith(viewType)).length;
+// A rendered Reveal is not yet proof that VS Code has delivered activation.
+// Wait for the actual panel.active and native tab state, not a sleep or
+// forced focus in place of the command's own navigation.
+const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
+
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
@@ -76,6 +81,7 @@ exports.run=async()=>{try{
   const navScreen={x:navView.size.width/2+navView.viewport.panX+navPoint.x*navView.viewport.zoom,y:navView.size.height/2+navView.viewport.panY-navPoint.y*navView.viewport.zoom};
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...navScreen});
   const selectedNav=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.mark'?o:undefined},'selected second occurrence');
+  await until(canvasActive,'selected Canvas active for F12');
   await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut');
   const definitionEditor=await until(()=>{const e=vscode.window.activeTextEditor;return e?.document.fileName.endsWith('nav-piece.ts')?e:undefined},'actual F12 across file');
   assert.equal(definitionEditor.document.getText(definitionEditor.selection),'point(x,2)');
@@ -88,6 +94,7 @@ exports.run=async()=>{try{
   await cmd('nuinuiCAD.revealInCanvas');
   const group=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.request!==roundtrip.request?o:undefined},'first part invocation reveal');
   assert.ok(group.paths.length>1);assert.ok(group.paths.every(p=>p[0]==='first'));
+  await until(canvasActive,'Reveal activates the selected Canvas');
   await cmd('nuinuiCAD.goToSourceDefinition');
   const invocation=await until(()=>{const e=vscode.window.activeTextEditor;return e?.document===navDoc&&e.document.getText(e.selection)==='Piece({x:10})'?e:undefined},'instance caller navigation');
   assert.equal(invocation.document.getText(invocation.selection),'Piece({x:10})');
@@ -102,6 +109,7 @@ exports.run=async()=>{try{
   const definitions=await cmd('vscode.executeDefinitionProvider',navDoc.uri,imported);
   assert.ok(definitions?.some(d=>(d.uri??d.targetUri).fsPath.endsWith('nav-piece.ts')));
   await cmd('workbench.action.focusSecondEditorGroup');
+  await until(canvasActive,'native Canvas focus after group switch');
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
   const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'fit actual preview');
   const arrayPoint=navView.geometry.find(g=>g.path.join('.')==='array.1.mark').point;
@@ -131,6 +139,26 @@ exports.run=async()=>{try{
   assert.equal(deleted.target,undefined);
   await arrayDefinition.document.save();
   write({step:'registered TS source and Canvas round trip',selectedNav,roundtrip,group,arrayRoundtrip,deleted,nativeDefinition:true});
+  await cmd('workbench.action.closeAllEditors');
+  const mixedDoc=await open('mixed-occurrences.ts');await cmd('nuinuiCAD.openCanvas');
+  const mixedView=await renderedAfter(0);assert.ok(mixedView.geometry.some(g=>g.path.join('.')==='whole'));const endpoint=mixedView.geometry.find(g=>g.path.join('.')==='endpoint').point;
+  assert.deepEqual(endpoint,{x:30,y:0});
+  const mixedEditor=await vscode.window.showTextDocument(mixedDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+  const mixedCaret=mixedDoc.positionAt(mixedDoc.getText().indexOf('segment(point')+2);mixedEditor.selection=new vscode.Selection(mixedCaret,mixedCaret);
+  await cmd('nuinuiCAD.revealInCanvas');
+  const mixedRefusal=await until(async()=>{const o=await observation();return o?.type==='navigation'?o:undefined},'mixed result/projection ambiguity');
+  assert.equal(mixedRefusal.target,undefined);assert.equal(vscode.window.activeTextEditor?.document,mixedDoc);
+  await cmd('workbench.action.focusSecondEditorGroup');await until(canvasActive,'mixed Canvas activated');
+  const endpointScreen={x:mixedView.size.width/2+mixedView.viewport.panX+endpoint.x*mixedView.viewport.zoom,y:mixedView.size.height/2+mixedView.viewport.panY-endpoint.y*mixedView.viewport.zoom};
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...endpointScreen});
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='endpoint'?o:undefined},'actual endpoint-only occurrence');
+  await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut');
+  const mixedDefinition=await until(()=>{const e=vscode.window.activeTextEditor;return e?.document===mixedDoc&&e.document.getText(e.selection)==='segment(point(x,0),point(x,10))'?e:undefined},'endpoint producer definition');
+  assert.ok(mixedDefinition);
+  await cmd('nuinuiCAD.revealInCanvas');
+  const mixedRoundtrip=await until(async()=>{const o=await observation();return o?.type==='revealApplied'?o:undefined},'endpoint occurrence roundtrip');
+  assert.deepEqual(mixedRoundtrip.paths,[['endpoint']]);await until(canvasActive,'mixed reveal actual activation');
+  write({step:'mixed whole and endpoint occurrence',mixedRefusal,mixedRoundtrip});
   await cmd('workbench.action.closeAllEditors');
   await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
   assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});

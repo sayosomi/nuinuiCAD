@@ -175,7 +175,9 @@ selected range from that navigation can round-trip the same displayed
 occurrence. Ordinary caret matching prefers start/interior over an exact
 terminal hit, then the most specific eligible compiler range. A repeated
 definition or array call without a current disambiguating selection is
-refused rather than choosing one arbitrarily. Hidden, removed, unadmitted or
+refused rather than choosing one arbitrarily. A whole shape is preferred over
+its endpoints only within the same occurrence, never over a different visible
+occurrence. Hidden, removed, unadmitted or
 stale results are not navigation targets. Ordinary TS F12 and .nui commands
 remain unchanged; no source edits or execution are initiated by Reveal/F12.
 
