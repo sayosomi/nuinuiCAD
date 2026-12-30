@@ -16886,6 +16886,9 @@ it.each([false,true])("#2214 S11 graph bezier direct start/end result display (s
         alter(peerSite.reference,{target:{...peerSite.reference.target,statementId:point.sid,statementIndex:point.i,identity:{documentId:root.documentId,localIdentity:point.sid}}});
         const st=doc.statements[consumer.i]!;if(st.kind!=="element")throw Error("missing curve statement");
         alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,startLength:{...st.payloadPhysicalSpans!.startLength,segments:[]}}});
+        const peerSlot=endpoint==="start"?"end":"start",peerAttr=st.attrs.find(attr=>attr.key===peerSlot)!;
+        alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,[peerSlot]:{...st.payloadPhysicalSpans![peerSlot],segments:[]}}});
+        alter(peerAttr,{physicalSpan:{...peerAttr.physicalSpan,segments:[]}});
         expect(query()).toEqual(target);
       }
       return {x,y,target};

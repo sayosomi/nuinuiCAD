@@ -3548,16 +3548,26 @@ const exactOrdinaryDrawableInvocation=(owner:NonNullable<ReturnType<typeof prove
   return true;
 };
 
-/** Exact authored literal scalar slot of an already proved ordinary drawable. */
-const proveOrdinaryDrawableLiteralSlot=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
-    index:number,logical:LogicalStatement,key:string,expected:unknown,revision:number,spend:InspectionWorkCharge):boolean=>{
-  if(!Array.isArray(owner.statement.attrs)||!spend(owner.statement.attrs.length))return false;
+/** Exact recorded current physical token, shared by numeric and geometry
+ * operand slots of an already proved ordinary drawable. */
+const proveOrdinaryDrawablePhysicalSlot=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+    index:number,key:string,revision:number,spend:InspectionWorkCharge)=>{
+  if(!Array.isArray(owner.statement.attrs)||!spend(owner.statement.attrs.length))return null;
   const attrs=owner.statement.attrs.filter(attr=>attr?.key===key),attr=attrs[0],payload=owner.statement.payloadSpans[key],physical=owner.statement.payloadPhysicalSpans?.[key];
   if(attrs.length!==1||!attr||typeof attr.value!=="string"||!payload||!sameSpan(payload,{start:attr.valueStart,end:attr.valueEnd})||
       !physical||!Array.isArray(physical.segments)||physical.segments.length!==1||!physical.segments[0]||
       !attr.physicalSpan||!Array.isArray(attr.physicalSpan.segments)||attr.physicalSpan.segments.length!==1||!attr.physicalSpan.segments[0]||
       !exactModuleSourceToken(compiled,index,attr.value,payload,physical,revision,spend)||
-      !exactModuleSourceToken(compiled,index,attr.value,payload,attr.physicalSpan,revision,spend))return false;
+      !exactModuleSourceToken(compiled,index,attr.value,payload,attr.physicalSpan,revision,spend))return null;
+  return {attr,payload};
+};
+
+/** Exact authored literal scalar slot of an already proved ordinary drawable. */
+const proveOrdinaryDrawableLiteralSlot=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+    index:number,logical:LogicalStatement,key:string,expected:unknown,revision:number,spend:InspectionWorkCharge):boolean=>{
+  const proof=proveOrdinaryDrawablePhysicalSlot(compiled,owner,index,key,revision,spend);
+  if(!proof)return false;
+  const {payload}=proof;
   const literal=authoredNumericLiteralParts(logical.logicalText.slice(payload.start,payload.end));
   return !!literal&&!literal.metadata&&Number.isFinite(Number(literal.raw))&&expected===Number(literal.raw);
 };
@@ -3861,10 +3871,12 @@ const proveGraphDirectBezierPointOperand=(compiled:CompiledDslDocument,authority
   const sites=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.rootGeometryReferencesByStatementId.get(owner.statementId);
   if(!sites||!spend(sites.length)||sites.length!==2)return null;
   const prove=(slot:"start"|"end")=>{
-    const key=slot==="start"?"startPoint":"endPoint",span=statement.payloadSpans[slot],anchor=element[key];
+    const key=slot==="start"?"startPoint":"endPoint",anchor=element[key];
+    const authored=proveOrdinaryDrawablePhysicalSlot(compiled,owner,index,slot,authority.root.sourceRevision,spend);
     const matches=sites.filter(site=>site.parameterKey===key),site=matches[0],ref=site?.reference;
-    if(!span||matches.length!==1||!site||site.runtimeOnly||!ref||!sameSpan(site.span,span)||
-        (slot===endpoint&&ref!==selected))return null;
+    if(!authored||matches.length!==1||!site||site.runtimeOnly||!ref||!sameSpan(site.span,authored.payload)||
+        ref.source!==authored.attr.value||(slot===endpoint&&ref!==selected))return null;
+    const span=authored.payload;
     const point=proveGraphLiteralDrawablePointSource(compiled,authority,index,owner.scope,logical,ref,span,spend);
     if(!point||!anchor||typeof anchor!=="object"||anchor.mode!=="reference"||anchor.pointId!==point.owner.elementId||
         "pointKey" in anchor||anchor.stagePath!==undefined&&(!Array.isArray(anchor.stagePath)||anchor.stagePath.length!==1||anchor.stagePath[0]!=="final"))return null;
@@ -5018,7 +5030,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     const pointId=proveGraphDirectBezierPointOperand(compiled,graphAuthority,owner,index,logical,reference,endpoint,spendWork);
     return pointId?{elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset,endpoint,consumerForm:"bezier",singleSegment:true}:null;
   }
-  if(graphAuthority&&directGraphForm){
+  if(graphAuthority&&directGraphForm&&directGraphForm!=="bezier"){
     const pointId=proveGraphDirectConstructionPointOperand(compiled,graphAuthority,owner,index,logical,reference,valueSpan,directGraphForm,spendWork);
     if(!pointId)return null;
     const base={elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset};
