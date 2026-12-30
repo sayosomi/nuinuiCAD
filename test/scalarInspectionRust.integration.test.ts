@@ -11818,6 +11818,198 @@ it.each([false,true])("#2214 S0 graph derived source-use is the actual anchor an
   }finally{await rust.dispose();}
 });
 
+it.each([false,true])("#2214 S3 direct final graph segment endpoint proof (ordered=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',
+    ...(ordered?["instance Part=lib::Mark()","for i in range(min:0,max:0,step:1) carry count:number=0 {","  next count=count+1","}"]:[]),
+    "point A=coordinate(x:4,y:6)","line Base=segment(start:A,end:(15,7))",
+    "line Twin=segment(start:(4,6),end:(15,7))",
+    "line Use=segment(start:Base#end,end:Base#start)",
+    "line Other=segment(start:(0,0),end:Twin#end)",
+    "namespace N {","  line Base=segment(start:(8,9),end:(12,20))","  line LocalUse=segment(start:Base#start,end:Base#end)","}",
+    ...(ordered?["move Use(from:(0,0),to:(30,40))"]:[])];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!,graph=doc.typedDependencyGraph!;
+  expect(doc.moduleSemanticAnalysis??doc.sourceSemanticAnalysis).toBe(semantic);
+  expect(Boolean(doc.moduleMaterialization)).toBe(ordered);
+  const index=(prefix:string)=>{
+    const row=lines.findIndex(line=>line.startsWith(prefix));
+    const offset=lines.slice(0,row).join("\n").length+1;
+    const i=doc.statements.findIndex(st=>st.documentRange.from===offset),sid=artifact.statementIdByStatementIndex.get(i)!;
+    expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.statementIndexByStatementId!.get(sid)).toBe(i);
+    const id=map.elementIdByStatementIndex.get(i)!;expect(id).toBeTruthy();
+    return {row,i,sid,id};
+  };
+  const base=index("line Base="),twin=index("line Twin="),shadow=index("  line Base=");
+  expect(new Set([base.id,twin.id,shadow.id]).size).toBe(3);
+  const cases=[
+    [index("line Use="),base,"start","end",15,7],[index("line Use="),base,"end","start",4,6],
+    [index("line Other="),twin,"end","end",15,7],[index("  line LocalUse="),shadow,"start","start",8,9],
+    [index("  line LocalUse="),shadow,"end","end",12,20]
+  ] as const;
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.inspectionSelector).toBeUndefined();
+  for(const [consumer,source,slot,pointKey] of cases){
+    const token=(source.id===twin.id?"Twin":"Base")+"#"+pointKey,key=slot+"Point";
+    const sites=semantic.rootGeometryReferencesByStatementId.get(consumer.sid)?.filter(site=>!site.runtimeOnly&&site.parameterKey===key);
+    expect(sites).toHaveLength(1);
+    const ref=sites![0]!.reference;
+    expect(ref).toMatchObject({source:token,role:"derivedPoint",resolution:"resolved",target:{kind:"sourceGeometry",category:"line",geometryKind:"line",
+      statementId:source.sid,statementIndex:source.i,pointKey,stagePath:["final"],identity:{documentId:root.documentId,localIdentity:source.sid}}});
+    const char=lines[consumer.row]!.indexOf(slot+":"+token)+slot.length+1,from=lines.slice(0,consumer.row).join("\n").length+1+char;
+    const logical=doc.spans.sourceMap.statements.find(st=>st.range.startLine===consumer.row+1)!;
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,ref.span)?.segments).toEqual([{from,to:from+token.length}]);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,ref.nameSpan!)?.segments).toEqual([{from,to:from+token.indexOf("#")}]);
+    expect(doc.sourceElementsByStatementIndex.get(consumer.i)).toMatchObject({type:"line",[key]:{mode:"derived",elementId:source.id,pointKey}});
+    const stageKey=transformationStageKey(source.id,undefined,["final"]),baseKey=transformationStageKey(source.id,undefined,["base"]);
+    expect(graph.directByEndpointId.get("element:"+consumer.id)).toEqual(expect.arrayContaining([expect.objectContaining({
+      kind:"geometry",requiredness:"required",from:expect.objectContaining({kind:"element",id:consumer.id,statementIndex:consumer.i}),
+      to:expect.objectContaining({kind:"geometry-stage",id:stageKey,ownerId:source.id,statementIndex:source.i,stagePath:["final"]})})]));
+    const finalEdges=graph.directByEndpointId.get("geometry-stage:"+stageKey)!;
+    expect(finalEdges).toEqual([expect.objectContaining({kind:"geometry",requiredness:"required",to:expect.objectContaining({kind:"geometry-stage",id:baseKey,ownerId:source.id,stagePath:["base"]})})]);
+    const baseEdges=graph.directByEndpointId.get("geometry-stage:"+baseKey)!;
+    expect(baseEdges).toEqual([expect.objectContaining({kind:"geometry",requiredness:"required",to:expect.objectContaining({kind:"element",id:source.id,statementIndex:source.i})})]);
+    expect([...finalEdges,...baseEdges].every(edge=>edge.activation===undefined)).toBe(true);
+    const lowered=doc.geometryInputTargetsByElementId?.get(consumer.id)?.get(key),runtime=doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(consumer.id)?.get(key);
+    const wireTarget=wire.geometryInputTargets?.find(entry=>entry.elementId===consumer.id)?.parameters.find(param=>param.parameterKey===key)?.target;
+    const expected={kind:"drawable",elementId:source.id,geometryType:"line",pointKey,stagePath:["final"]};
+    if(doc.moduleMaterialization){
+      expect(doc.moduleMaterialization.rootDocumentId).toBe(root.documentId);
+      expect(doc.moduleMaterialization.elementIdBySourceStatementIndex.get(consumer.i)).toBe(consumer.id);
+      expect(doc.moduleMaterialization.elementIdBySourceStatementIndex.get(source.i)).toBe(source.id);
+      expect(lowered).toMatchObject({...expected,sourceText:token});
+      expect(wireTarget).toMatchObject(expected);
+      if(runtime)expect(runtime).toMatchObject(expected);
+    }else{
+      expect(lowered).toBeUndefined();expect(runtime).toBeUndefined();expect(wireTarget).toBeUndefined();
+    }
+    for(let position=char;position<=char+token.length;position++)expect(
+      queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:position})).toMatchObject({
+        elementId:consumer.id,endpoint:slot,derived:{sourceId:source.id,pointKey,stagePath:["final"]},
+        statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+token.length}});
+    for(const position of [char-1,char+token.length+1])expect(queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:position})).toBeNull();
+  }
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+      for(const [consumer,source,slot,pointKey,x,y] of cases){
+        expect(runtimeDrawableAtStage(result,source.id,["final"])).toMatchObject({kind:"line",elementId:source.id,[pointKey]:{x,y}});
+        expect(runtimeDrawableAtStage(result,source.id,["base"])).toMatchObject({kind:"line",elementId:source.id,[pointKey]:{x,y}});
+        expect(result.preMutationGeometry?.get(consumer.id)).toMatchObject({kind:"line",elementId:consumer.id,[slot+"PointId"]:source.id,
+          [slot]:{elementId:source.id+":"+pointKey,x,y}});
+        const token=(source.id===twin.id?"Twin":"Base")+"#"+pointKey;
+        const char=lines[consumer.row]!.indexOf(slot+":"+token)+slot.length+1;
+        const from=lines.slice(0,consumer.row).join("\n").length+1+char;
+        const selected=queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:consumer.row,character:char});
+        if(!selected||!selected.derived)throw Error("missing exact derived graph operand");
+        const target=selected;
+        expect(target.token).toEqual({from,to:from+token.length});
+        expect(segmentPointOperandEvaluationResultRows(result,target)).toEqual([{field:"coordinates",value:[x,y]},{field:"x",value:x},{field:"y",value:y}]);
+        expect(segmentPointOperandEvaluationResultRows(result,{...target,derived:{...target.derived,sourceId:source.id===base.id?twin.id:base.id}})).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows(result,{...target,derived:{...target.derived,pointKey:pointKey==="start"?"end":"start"}})).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,evaluatedElementIds:new Set([source.id])},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,computedGeometry:new Map([...result.computedGeometry].filter(([id])=>id!==source.id))},target)).toBeNull();
+        expect(segmentPointOperandEvaluationResultRows({...result,preMutationGeometry:new Map([...result.preMutationGeometry!].filter(([id])=>id!==consumer.id))},target)).toBeNull();
+      }
+      expect(result.computedGeometry.get(cases[0]![0].id)).toMatchObject({kind:"line",start:ordered?{x:45,y:47}:{x:15,y:7},end:ordered?{x:34,y:46}:{x:4,y:6}});
+    }
+    const cutoff=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:0});
+    const cutoffWire=buildRustEvaluationInput(doc.document.elements,cutoff);
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,cutoff),await rust.evaluateInput(cutoffWire)]){
+      const result=evaluationPayloadToResult(payload);
+      for(const [consumer,source,slot,pointKey] of cases){
+        expect(result.evaluatedElementIds?.has(consumer.id)).toBe(false);
+        const token=(source.id===twin.id?"Twin":"Base")+"#"+pointKey;
+        const char=lines[consumer.row]!.indexOf(slot+":"+token)+slot.length+1;
+        const from=lines.slice(0,consumer.row).join("\n").length+1+char;
+        expect(segmentPointOperandEvaluationResultRows(result,{elementId:consumer.id,endpoint:slot,derived:{sourceId:source.id,pointKey,stagePath:["final"]},
+          statementIndex:consumer.i,sourceRevision:root.sourceRevision,token:{from,to:from+token.length},offset:from})).toBeNull();
+      }
+    }
+  }finally{await rust.dispose();}
+});
+
+it("#2214 S3 keeps source recipes, ancestor, qualified and other derived operands outside scope",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"line Base=segment(start:(4,6),end:(15,7))",
+    "line Before=segment(start:Base#start,end:(0,0))","move Base(from:(0,0),to:(10,20))",
+    "line After=segment(start:Base#end,end:(0,0))","line Stable=segment(start:(4,6),end:(15,7))",
+    "namespace N {","  line Interior=segment(start:(8,9),end:(12,20))","  line Ancestor=segment(start:Stable#end,end:(0,0))","}",
+    "line Qualified=segment(start:N::Interior#start,end:(0,0))","point Other=onLine(from:Stable#start,distance:2)",
+    "const Length:number=Stable#length","line Good=segment(start:Stable#start,end:(0,0))"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  const query=(name:string,token:string)=>{
+    const row=lines.findIndex(line=>line.trimStart().startsWith(name));
+    return queryDslGraphOrdinaryPointOperandEvaluationResult(doc,{line:row,character:lines[row]!.indexOf(token)});
+  };
+  expect(query("line Good","Stable#start")).toBeTruthy();
+  for(const [name,token] of [["line Before","Base#start"],["line After","Base#end"],["line Ancestor","Stable#end"],
+    ["line Qualified","N::Interior#start"],["point Other","Stable#start"],["const Length","Stable#length"]] as const)
+    expect(query(name,token),name).toBeNull();
+});
+
+it.each([false,true])("#2214 S3 rejects corrupted final source stage and derived slot (ordered=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "line Base=segment(start:(4,6),end:(15,7))","line Twin=segment(start:(4,6),end:(15,7))",
+    "line Use=segment(start:Base#end,end:Base#start)"];
+  const {root,context,doc}=await compileSavedPointGraph(lines.join("\n"));
+  const map=doc.statementMap!,semantic=context.analysisFor(root.documentId)!,graph=doc.typedDependencyGraph!;
+  const index=(name:string)=>doc.statements.findIndex(st=>st.name===name);
+  const si=index("Base"),ti=index("Twin"),ci=index("Use"),sid=map.statementIdByStatementIndex!.get(si)!,tid=map.statementIdByStatementIndex!.get(ti)!,
+    csid=map.statementIdByStatementIndex!.get(ci)!,source=map.elementIdByStatementIndex.get(si)!,twin=map.elementIdByStatementIndex.get(ti)!,consumer=map.elementIdByStatementIndex.get(ci)!;
+  const caret={line:lines.length-1,character:lines.at(-1)!.indexOf("Base#end")};
+  const query=()=>queryDslGraphOrdinaryPointOperandEvaluationResult(doc,caret);
+  const selected=query();expect(selected).toMatchObject({elementId:consumer,endpoint:"start",derived:{sourceId:source,pointKey:"end",stagePath:["final"]}});
+  const reject=(candidate:typeof doc)=>expect(queryDslGraphOrdinaryPointOperandEvaluationResult(candidate,caret)).toBeNull();
+  const finalKey=transformationStageKey(source,undefined,["final"]),baseKey=transformationStageKey(source,undefined,["base"]);
+  const finalCell=graph.directByEndpointId.get("geometry-stage:"+finalKey)!,baseCell=graph.directByEndpointId.get("geometry-stage:"+baseKey)!,consumerCell=graph.directByEndpointId.get("element:"+consumer)!;
+  expect(finalCell).toHaveLength(1);expect(baseCell).toHaveLength(1);
+  const changed=(key:string,edges:typeof finalCell)=>reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set(key,edges)}});
+  for(const [key,cell] of [["geometry-stage:"+finalKey,finalCell],["geometry-stage:"+baseKey,baseCell]] as const){
+    changed(key,[]);changed(key,[...cell,cell[0]!]);
+    changed(key,Array(cell.length));changed(key,[null] as unknown as typeof cell);
+    changed(key,[{...cell[0]!,from:{...cell[0]!.from,stagePath:undefined}}] as unknown as typeof cell);
+    changed(key,[{...cell[0]!,requiredness:"conditional"}]);
+    changed(key,[{...cell[0]!,generatedSelectionStage:true}]);
+    changed(key,[{...cell[0]!,demandIndexAlternatives:[]}]);
+    changed(key,[{...cell[0]!,generatedOccurrenceDemands:[]}]);
+    changed(key,[{...cell[0]!,to:{...cell[0]!.to,statementIndex:ti}}]);
+    changed(key,[{...cell[0]!,from:{...cell[0]!.from,statementIndex:ti},to:{...cell[0]!.to,statementIndex:ti}}]);
+  }
+  const consumerEdge=consumerCell.find(edge=>edge.to.kind==="geometry-stage"&&edge.to.ownerId===source)!;
+  changed("element:"+consumer,consumerCell.filter(edge=>edge!==consumerEdge));
+  changed("element:"+consumer,[...consumerCell,consumerEdge]);
+  changed("element:"+consumer,[...consumerCell,null] as unknown as typeof consumerCell);
+  const sparse=[...consumerCell];sparse.length+=1;changed("element:"+consumer,sparse);
+  changed("element:"+consumer,consumerCell.map(edge=>edge===consumerEdge?{...edge,requiredness:"conditional"}:edge));
+  changed("element:"+consumer,consumerCell.map(edge=>edge===consumerEdge?{...edge,generatedSelectionStage:true}:edge));
+  changed("element:"+consumer,consumerCell.map(edge=>edge===consumerEdge?{...edge,demandIndexAlternatives:[]}:edge));
+  const sites=semantic.rootGeometryReferencesByStatementId.get(csid)!,site=sites.find(row=>row.parameterKey==="startPoint")!,ref=site.reference;
+  const target=ref.target;if(target?.kind!=="sourceGeometry")throw Error("missing derived semantic target");
+  const siteMap=semantic.rootGeometryReferencesByStatementId as Map<string,typeof sites>;
+  const changeSite=(changed:typeof site)=>{
+    siteMap.set(csid,sites.map(row=>row===site?changed:row));try{expect(query()).toBeNull();}finally{siteMap.set(csid,sites);}
+  };
+  changeSite({...site,reference:{...ref,role:"pointReference"}});
+  changeSite({...site,reference:{...ref,target:{...target,pointKey:"start"}}});
+  changeSite({...site,reference:{...ref,target:{...target,stagePath:["base"]}}});
+  changeSite({...site,reference:{...ref,target:{...target,statementIndex:ti,statementId:tid,identity:{documentId:root.documentId,localIdentity:tid}}}});
+  changeSite({...site,reference:{...ref,target:{...target,identity:{documentId:documentIdFromHost("file:///foreign.nui"),localIdentity:sid}}}});
+  changeSite({...site,reference:{...ref,nameSpan:{start:0,end:1}}});
+  const authored=doc.sourceElementsByStatementIndex.get(ci)!;
+  if(authored.type!=="line")throw Error("missing actual segment");
+  reject({...doc,sourceElementsByStatementIndex:new Map(doc.sourceElementsByStatementIndex).set(ci,{...authored,startPoint:{mode:"derived",elementId:twin,pointKey:"end"}})});
+  if(ordered){
+    const rootInputs=doc.geometryInputTargetsByElementId!.get(consumer)!,input=rootInputs.get("startPoint")!;
+    if(!("kind" in input)||input.kind!=="drawable")throw Error("missing root derived override");
+    reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer,new Map(rootInputs).set("startPoint",{...input,pointKey:"start"}))});
+    reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer,new Map([...rootInputs].filter(([key])=>key!=="startPoint")))});
+  }
+  expect(query()).toEqual(selected);
+});
+
 it("#2214 S0 exact graph root and twin dependency point identities survive identical values and source text", async()=>{
   const lines=["nui 1",'import "./left.nui" as a','import "./right.nui" as b',
     "instance First=a::Mark()","instance Second=b::Mark()","point P=coordinate(x:4,y:6)",
@@ -12036,7 +12228,7 @@ it.each([[false,false],[true,false],[false,true],[true,true]] as const)("#2214 S
   expect(query()).toEqual(selected);
 });
 
-it("#2214 S1/S2 admits only ordinary relative graph segment point references",async()=>{
+it("#2214 S1/S2/S3 admits only proven ordinary graph segment point references",async()=>{
   const lines=["nui 1",'import "./parts.nui" as lib',"point P=coordinate(x:4,y:6)",
     "line RootRead=segment(start:P,end:(0,0))",
     "const A:point=coordinate(x:4,y:6)","line ConstRead=segment(start:A,end:(0,0))",
@@ -12058,8 +12250,9 @@ it("#2214 S1/S2 admits only ordinary relative graph segment point references",as
   };
   expect(select("line RootRead","P")).toBeTruthy();
   expect(select("line QualifiedRead","Details::P")).toBeTruthy();
+  expect(select("line DerivedRead","Base#start")).toBeTruthy();
   for(const [prefix,token] of [
-    ["line ConstRead","A"],["line MaterializedRead","Mat"],["line DerivedRead","Base#start"],["point OffsetRead","P"],
+    ["line ConstRead","A"],["line MaterializedRead","Mat"],["point OffsetRead","P"],
     ["line AbsoluteRead","::Details::P"],["line ExampleRead","EP"],["line GeneratedRead","GP"],["line ConditionalRead","CP"],["line DefinitionRead","MP"],["line ExportRead","I.MP"]
   ])expect(select(prefix!,token!),prefix).toBeNull();
   const local=fixtureFromSource("nui 1\npoint P=coordinate(x:4,y:6)\nline L=segment(start:P,end:(0,0))",true).compiled!.doc;

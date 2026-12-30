@@ -6129,6 +6129,10 @@ it.each([
       "  line NestedRead = segment(start: Ratio,end: Other)", "  namespace Deep {", "    point Anchor = coordinate(x:-3,y:17)", "  }",
       "  line DeepRead = segment(start: (0,0),end: Deep::Anchor)", "}", "line Qualified = segment(start: Details::Ratio,end: Other)",
       "line QualifiedDeep = segment(start: Details::Deep::Anchor,end: Other)", "line Absolute = segment(start: ::Details::Ratio,end: Other)",
+      "line Base = segment(start: Ratio,end: (35,12))", "line Derived = segment(start: Base#end,end: Base#start)",
+      "namespace Endpoints {", "  line Base = segment(start:(8,9),end:(12,20))", "  line LocalDerived = segment(start:Base#start,end:Base#end)", "}",
+      ...(ordered?["line MovedBase = segment(start:(0,0),end:(10,0))","line BeforeMove = segment(start:MovedBase#start,end:(0,0))",
+        "move MovedBase(from:(0,0),to:(10,20))","line AfterMove = segment(start:MovedBase#end,end:(0,0))"]:[]),
       "point FailedSource = coordinate(x:3,y:1/0)", "line FailedRead = segment(start: FailedSource,end: Other)"] :
       member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
       "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
@@ -6202,10 +6206,13 @@ it.each([
     const cases = operand ? [
       {offset:source.indexOf("start: Ratio")+"start: ".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("end: Other")+"end: ".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
-      {offset:source.lastIndexOf("start: Ratio")+"start: Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start: Ratio",source.indexOf("line NestedRead"))+"start: Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
       {offset:source.indexOf("Details::Ratio"),labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
       {offset:source.indexOf("Deep::Anchor")+"Deep::Anchor".length,labels:["(-3, 17)","-3","17"],values:["(-3, 17)","-3","17"],descriptions:pointDescriptions},
-      {offset:source.indexOf("Details::Deep::Anchor")+"Details::Deep:".length,labels:["(-3, 17)","-3","17"],values:["(-3, 17)","-3","17"],descriptions:pointDescriptions}
+      {offset:source.indexOf("Details::Deep::Anchor")+"Details::Deep:".length,labels:["(-3, 17)","-3","17"],values:["(-3, 17)","-3","17"],descriptions:pointDescriptions},
+      {offset:source.indexOf("Base#end")+"Base#end".length,labels:["(35, 12)","35","12"],values:["(35, 12)","35","12"],descriptions:pointDescriptions},
+      {offset:source.indexOf("Base#start")+4,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("Base#start",source.indexOf("line LocalDerived"))+6,labels:["(8, 9)","8","9"],values:["(8, 9)","8","9"],descriptions:pointDescriptions}
     ] : member ? [
       { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
         values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
@@ -6241,7 +6248,12 @@ it.each([
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(value);
       }
     }
-    const rootCase=cases[operand?3:0]!;
+    if(operand&&ordered){
+      const before=requests.mock.calls.length;
+      for(const token of ["MovedBase#start","MovedBase#end"])expect((await show(source.indexOf(token))).items.map(row=>row.label)).toEqual(["Close"]);
+      expect(requests).toHaveBeenCalledTimes(before);
+    }
+    const rootCase=cases[operand?6:0]!;
     const rootOffset = rootCase.offset;
     const count = requests.mock.calls.length;
     const copies = mocks.writeReferenceClipboard.mock.calls.length;
