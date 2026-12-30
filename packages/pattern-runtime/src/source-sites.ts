@@ -693,9 +693,11 @@ export function planIncompleteEdit(prior:ExecutionIdentity,current:ExecutionIden
 // A fresh snippet is a single new ordinary statement inserted into the
 // exact previously executed source. The placeholder program is used only
 // for TypeScript role/type evidence, never to run the author's pattern.
+export type ExistingDraftChange=Readonly<{role:string;edit:ArgumentEdit}>
 export type FreshReferenceDraft=Readonly<{
   file:string; insertion:Span; call:Span; operation:string;
   holes:readonly ArgumentSite[]; selected:ArgumentSite;
+  existing?:Readonly<{target:CallSite;changes:readonly ExistingDraftChange[]}>
 }>
 const draftPlaceholder=(kind:'point'|'path')=>"(0 as unknown as import('@nuinuicad/sdk')."+(kind==='point'?'Point':'Path')+")"
 // Find an actual blank after optional comments. Single-line comments
@@ -821,6 +823,29 @@ function typedDraftHoles(current:ExecutionIdentity,sources:ReadonlyMap<string,st
   if(new Set(holes.map(a=>a.role)).size!==holes.length)return undefined
   return {operation:target.operation,holes}
 }
+function draftInterpretations(current:ExecutionIdentity,sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,
+  file:string,parsed:ts.SourceFile,call:ts.CallExpression){
+  const raw=rawDraftHoles(parsed,call)
+  const alternatives=[raw,...(raw.some(h=>h.trailing)?[raw.filter(h=>!h.trailing)]:[])]
+  const found:{operation:string;holes:ArgumentSite[]}[]=[]
+  for(const holes of alternatives){
+    // A never probe exposes concrete signatures; generic nested options
+    // may infer never, so also probe actual SDK reference brands.
+    for(const placeholder of ['0 as never',draftPlaceholder('point'),draftPlaceholder('path')]){
+      const typed=typedDraftHoles(current,sources,sdk,file,range(call),holes,placeholder)
+      if(typed&&!found.some(item=>item.operation===typed.operation&&item.holes.length===typed.holes.length
+        &&item.holes.every((hole,i)=>hole.role===typed.holes[i]?.role&&hole.referenceKind===typed.holes[i]?.referenceKind
+          &&hole.value.start===typed.holes[i]?.value.start&&hole.value.end===typed.holes[i]?.value.end)))found.push(typed)
+    }
+  }
+  return found
+}
+function selectDraftHole(holes:readonly ArgumentSite[],selection:Span){
+  const selected=holes.filter(a=>selection.start>=a.value.start&&selection.end<=a.value.end
+    &&(selection.start===selection.end||selection.start===a.value.start&&selection.end===a.value.end))
+  return selected.length===1?selected[0]:undefined
+}
+
 export function freshReferenceDraft(previous:ReadonlyMap<string,string>,sources:ReadonlyMap<string,string>,current:ExecutionIdentity,
   sdk:ReadonlyMap<string,string>,file:string,selection:Span):FreshReferenceDraft|undefined{
   const old=previous.get(file),text=sources.get(file)
@@ -835,23 +860,9 @@ export function freshReferenceDraft(previous:ReadonlyMap<string,string>,sources:
     if(call&&!call.questionDotToken&&selection.start>=call.getStart(parsed)&&selection.end<=call.end){
       const insertion=insertionBounds(old,text,{start:node.getStart(parsed),end:node.end})
       if(insertion&&insertionAtStatementBoundary(old,parsed,node,insertion)){
-        const raw=rawDraftHoles(parsed,call)
-        const alternatives=[raw,...(raw.some(h=>h.trailing)?[raw.filter(h=>!h.trailing)]:[])]
-        for(const holes of alternatives){
-          // A never probe can expose a concrete signature, but generic
-          // options may infer never for a missing nested field. Probe the
-          // actual SDK branded reference types; require the resolved role
-          // and type, and reject materially different viable interpretations.
-          for(const placeholder of ['0 as never',draftPlaceholder('point'),draftPlaceholder('path')]){
-            const typed=typedDraftHoles(current,sources,sdk,file,range(call),holes,placeholder)
-            if(!typed)continue
-            const selected=typed.holes.filter(a=>selection.start>=a.value.start&&selection.end<=a.value.end
-              &&(selection.start===selection.end||selection.start===a.value.start&&selection.end===a.value.end))
-            if(selected.length===1&&!found.some(item=>item.call.start===call.getStart(parsed)&&item.operation===typed.operation
-              &&item.holes.length===typed.holes.length&&item.holes.every((hole,i)=>hole.role===typed.holes[i]?.role
-                &&hole.referenceKind===typed.holes[i]?.referenceKind&&hole.value.start===typed.holes[i]?.value.start)))
-              found.push({file,insertion,call:range(call),operation:typed.operation,holes:typed.holes,selected:selected[0]!})
-          }
+        for(const typed of draftInterpretations(current,sources,sdk,file,parsed,call)){
+          const selected=selectDraftHole(typed.holes,selection)
+          if(selected)found.push({file,insertion,call:range(call),operation:typed.operation,holes:typed.holes,selected})
         }
       }
     }
@@ -861,7 +872,85 @@ export function freshReferenceDraft(previous:ReadonlyMap<string,string>,sources:
   return found.length===1?found[0]:undefined
 }
 
-export type FreshReferenceEdit=Readonly<{write:ArgumentEdit; completed:boolean; insertion:Span; call:Span}>
+// Map disjoint edits of known old argument values to the current source.
+// Every untouched byte (including comments and other arguments) must be
+// identical. The prior source table owns the editable slot identities.
+function applyExistingDraftChanges(old:string,target:CallSite,changes:readonly ExistingDraftChange[]){
+  const ordered=[...changes].sort((a,b)=>a.edit.range.start-b.edit.range.start)
+  if(!ordered.length||ordered.length>16||new Set(ordered.map(c=>c.role)).size!==ordered.length)return undefined
+  let text='',from=0
+  const ranges=new Map<string,Span>()
+  for(const {role,edit} of ordered){
+    const arg=target.arguments.find(a=>a.role===role&&a.kind==='reference'&&a.referenceKind&&!a.shorthand)
+    if(!arg||edit.file!==target.file||edit.range.start!==arg.value.start||edit.range.end!==arg.value.end
+      ||edit.range.start<from||old.slice(edit.range.start,edit.range.end)!==edit.oldText)return undefined
+    text+=old.slice(from,edit.range.start)
+    ranges.set(role,{start:text.length,end:text.length+edit.newText.length})
+    text+=edit.newText;from=edit.range.end
+  }
+  return {text:text+old.slice(from),ranges}
+}
+export function existingReferenceDraft(table:SourceSites,previous:ReadonlyMap<string,string>,sources:ReadonlyMap<string,string>,
+  current:ExecutionIdentity,sdk:ReadonlyMap<string,string>,file:string,selection:Span,retained?:readonly ExistingDraftChange[]):FreshReferenceDraft|undefined{
+  const old=previous.get(file),text=sources.get(file)
+  if(old===undefined||text===undefined||old===text||previous.size!==sources.size
+    ||[...previous].some(([path,value])=>path!==file&&sources.get(path)!==value)
+    ||!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
+    ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
+  const parsed=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true)
+  const targets=table.calls.filter(c=>c.file===file&&c.call.start<=selection.start&&c.call.end+(text.length-old.length)>=selection.end
+    &&text.startsWith(old.slice(0,c.call.start))&&text.endsWith(old.slice(c.call.end)))
+  const found:FreshReferenceDraft[]=[]
+  const visit=(node:ts.Node)=>{
+    if(ts.isCallExpression(node)&&!node.questionDotToken){
+      const target=targets.find(c=>c.call.start===node.getStart(parsed)&&c.call.end+(text.length-old.length)===node.end)
+      if(target){
+        for(const typed of draftInterpretations(current,sources,sdk,file,parsed,node)){
+          if(typed.operation!==target.operation)continue
+          const detected=[...typed.holes].sort((a,b)=>a.value.start-b.value.start)
+          let changes:ExistingDraftChange[]|undefined=retained?[...retained]:undefined
+          if(!changes){
+            // Initial admission permits only whitespace in multiple erased
+            // reference values of one actual previously evaluated call.
+            if(detected.length<2)continue
+            const made:ExistingDraftChange[]=[]
+            let delta=0,valid=true
+            for(const hole of detected){
+              const arg=target.arguments.find(a=>a.role===hole.role&&a.kind==='reference'&&a.referenceKind===hole.referenceKind&&!a.shorthand)
+              if(!arg){valid=false;break}
+              const start=arg.value.start+delta
+              const tail=leadingDraftTrivia(old,arg.value.end,target.call.end)
+              const end=hole.value.end-(tail.end-arg.value.end)
+              if(start<hole.value.start||end<start||end>hole.value.end
+                ||!whitespaceOnly(text,start,end)||text.slice(end,hole.value.end)!==old.slice(arg.value.end,tail.end)){valid=false;break}
+              const edit:ArgumentEdit={file,range:arg.value,oldText:old.slice(arg.value.start,arg.value.end),newText:text.slice(start,end)}
+              made.push({role:arg.role,edit});delta+=edit.newText.length-edit.oldText.length
+            }
+            if(!valid)continue
+            changes=made
+          }
+          if(changes.length<2)continue
+          const exact=applyExistingDraftChanges(old,target,changes)
+          if(!exact||exact.text!==text)continue
+          const blanks=changes.filter(c=>whitespaceOnly(c.edit.newText,0,c.edit.newText.length))
+          if(blanks.length!==detected.length||detected.some(h=>!blanks.some(c=>c.role===h.role)
+            ||!target.arguments.some(a=>a.role===h.role&&a.referenceKind===h.referenceKind)))continue
+          const holes=detected.map(h=>({...h,value:exact.ranges.get(h.role)!}))
+          if(holes.some((h,i)=>!h.value||h.value.start<detected[i]!.value.start||h.value.end>detected[i]!.value.end))continue
+          // Cursor or native Tab selection can only edit the erased old
+          // value's exact mapped range, not surrounding argument trivia.
+          const selected=selectDraftHole(holes,selection)
+          if(selected)found.push({file,insertion:range(node),call:range(node),operation:typed.operation,holes,selected,existing:{target,changes}})
+        }
+      }
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(parsed)
+  return found.length===1?found[0]:undefined
+}
+export type FreshReferenceEdit=Readonly<{write:ArgumentEdit; completed:boolean; insertion:Span; call:Span; changes?:readonly ExistingDraftChange[]}>
+
 // Validate the chosen actual declaration and role in a throwaway completed
 // type-checking view. Other holes use their proven SDK types. Only the
 // real chosen expression enters the returned editor patch.
@@ -894,7 +983,9 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
     &&a.value.start===span.start&&a.value.end===span.end)))return undefined
   const chosen=call.arguments.find(a=>a.role===draft.selected.role)
   if(chosen?.kind!=='reference'||!chosen.definition)return undefined
-  const movedBindingPosition=binding.name.start+(binding.file===file&&binding.name.start>=draft.insertion.start?synthetic.length-original.length:0)
+  const mappedBoundary=draft.existing?.target.call.end??draft.insertion.start
+  if(draft.existing&&binding.file===file&&binding.name.start>=draft.existing.target.call.start&&binding.name.start<mappedBoundary)return undefined
+  const movedBindingPosition=binding.name.start+(binding.file===file&&binding.name.start>=mappedBoundary?synthetic.length-original.length:0)
   const mappedBinding=binding.file+':binding:'+movedBindingPosition
   const requalified=scopedReferenceExpressions(typed,identity,filled,sdk,file,chosen.value.start,[{binding:mappedBinding,members:candidate.members}])
     .find(c=>c.expression===candidate.expression)
@@ -904,6 +995,17 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
   if(draft.holes.length>1&&(!candidate.sequentialInitialization||!requalified.sequentialInitialization
     ||candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))))return undefined
   const writeDelta=candidate.expression.length-write.oldText.length
+  let changes:readonly ExistingDraftChange[]|undefined
+  if(draft.existing){
+    const existing=draft.existing
+    const actual=applyExistingDraftChanges(original,existing.target,existing.changes)
+    const slot=actual?.ranges.get(draft.selected.role)
+    if(!actual||actual.text!==text||!slot||selection.start<slot.start||selection.end>slot.end)return undefined
+    changes=existing.changes.map(c=>c.role===draft.selected.role?{...c,edit:{...c.edit,
+      newText:c.edit.newText.slice(0,selection.start-slot.start)+candidate.expression+c.edit.newText.slice(selection.end-slot.start)}}:c)
+    const next=applyExistingDraftChanges(original,existing.target,changes)
+    if(next?.text!==text.slice(0,selection.start)+candidate.expression+text.slice(selection.end))return undefined
+  }
   return {write,completed:draft.holes.length===1,insertion:{start:draft.insertion.start,end:draft.insertion.end+writeDelta},
-    call:{start:draft.call.start,end:draft.call.end+writeDelta}}
+    call:{start:draft.call.start,end:draft.call.end+writeDelta},...(changes?{changes}:{})}
 }

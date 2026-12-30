@@ -398,3 +398,35 @@ export const view=canvas({draw:()=>Piece({})})
   const caret=changed.indexOf('segment(a, )')+'segment(a, '.length
   assert.equal(freshReferenceDraft(new Map([['entry.ts',withComment]]),new Map([['entry.ts',changed]]),current,sdk,'entry.ts',{start:caret,end:caret}),undefined,'insertion inside an existing comment is not a statement-boundary proof')
 })
+
+test('multiple erased prior values must reconstruct one exact executed SDK call',async()=>{
+  const {inspectExistingReferenceDraft}=await import('../src/compiler.ts')
+  const entry={file:'entry.ts',exportName:'view'}
+  const text=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0), b=point(10,10)
+  const positional=segment(a, /* keep */ b)
+  const named=segment({start:a,end: /* retain */ b})
+  return {a,b,positional,named}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+  const prior={projectId:'existing',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const authority={...inspectPatternIdentity(prior,entry),trusted:true}
+  const table=(await preparePattern(prior,entry,authority,{canvasPreview:true})).sourceSites!
+  const inspect=(source:string,marker:string)=>{
+    const current={...prior,revision:'2',files:[{path:'entry.ts',text:source}]}
+    const at=source.indexOf(marker)+marker.length
+    return inspectExistingReferenceDraft(table,prior,current,entry,{...inspectPatternIdentity(current,entry),trusted:true},'entry.ts',{start:at,end:at})
+  }
+  const positional=text.replace('segment(a, /* keep */ b)','segment( , /* keep */ )')
+  const pick=inspect(positional,'segment( ')
+  assert.equal(pick?.selected.role,'start')
+  assert.deepEqual(pick?.holes.map(h=>h.role),['start','end'])
+  assert.equal(inspect(positional,'/* keep */ ')?.selected.role,'end')
+  const named=text.replace('segment({start:a,end: /* retain */ b})','segment({start: ,end: /* retain */ })')
+  assert.equal(inspect(named,'/* retain */ ')?.selected.role,'end')
+  assert.equal(inspect(positional.replace('const named','const altered'),'segment( '),undefined)
+  assert.equal(inspect(positional.replace('/* keep */','/* changed */'),'segment( '),undefined)
+  assert.equal(inspect(text.replace('segment(a, /* keep */ b)','segment( , /* keep */ c)'),'segment( '),undefined)
+})

@@ -301,6 +301,28 @@ exports.run=async()=>{try{
   await pickFresh('c','intermediates:[{point:c,');
   freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
   write({step:'registered named part/array refs and mixed intermediate two-hole snippet',text:freshDoc.getText(),freshView});
+  // Erase two values of one previously evaluated call. The old actual
+  // role rosters, not a newly inserted call, govern both confirmations.
+  const selectBlank=async marker=>{
+    const editor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+    const offset=freshDoc.getText().indexOf(marker)+marker.length;
+    assert.equal(freshDoc.getText().slice(offset,offset+1),' ');
+    editor.selection=new vscode.Selection(freshDoc.positionAt(offset),freshDoc.positionAt(offset+1));
+  };
+  await replace(freshDoc,freshDoc.getText().replace('added=segment(a,b)','added=segment( , )'));
+  await selectBlank('added=segment(');await pickFresh('b','added=segment(b, )');
+  await selectBlank('added=segment(b,');await pickFresh('c','added=segment(b,c)');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  await replace(freshDoc,freshDoc.getText().replace('namedFresh=segment({start:front.handNotch,end:/* keep */items[1]!})','namedFresh=segment({start: ,end:/* keep */ })'));
+  await selectBlank('namedFresh=segment({start:');await pickFresh('front.handNotch','namedFresh=segment({start:front.handNotch,end:/* keep */ })');
+  await selectBlank('namedFresh=segment({start:front.handNotch,end:/* keep */');await pickFresh('items.0','namedFresh=segment({start:front.handNotch,end:/* keep */items[0]!})');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  await replace(freshDoc,freshDoc.getText().replace('mixedFresh=bezier(a,b,','mixedFresh=bezier(a, ,').replace('intermediates:[{point:c,','intermediates:[{point: ,'));
+  await selectBlank('mixedFresh=bezier(a,');await pickFresh('b','mixedFresh=bezier(a,b,');
+  await selectBlank('intermediates:[{point:');await pickFresh('c','intermediates:[{point:c,');
+  freshView=await renderedAfter(freshView.generation);assert.ok(!freshView.diagnostic,freshView.diagnostic);
+  write({step:'registered exact multiple erased existing values: positional, named and mixed knot',text:freshDoc.getText(),freshView});
+
   // An unrelated author edit during a sequence retires its previous
   // Canvas and all partial pick authority; the next blank is not edited.
   const validFresh=freshDoc.getText();

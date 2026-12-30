@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 import type { PatternSnapshot } from '../../packages/pattern-runtime/src/compiler'
-import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft } from '../../packages/pattern-runtime/src/source-sites'
+import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft, ExistingDraftChange } from '../../packages/pattern-runtime/src/source-sites'
 import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
 import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import type { PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
@@ -151,9 +151,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         original:PatternSnapshot;sites:SourceSites;target?:CallSite;argument:ArgumentSite;fresh?:FreshReferenceDraft;state:'choosing'|'planning'|'verifying'|'claimed';
         draft?:{snapshot:PatternSnapshot;fingerprint:string;cursor:number;whitespace:string;predecessor:number};
         proposal?:{sites:SourceSites;fingerprint:string;edit:ArgumentEdit;write:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];
-          fresh?:{insertion:ArgumentEdit;call:{start:number;end:number};operation:string;choices:readonly FreshChoice[]}}}
-      type FreshChoice={role:string;selected:SourceOutput}
-      type FreshLedger={document:vscode.TextDocument;version:number;fingerprint:string;predecessor:number;file:string;callStart:number;operation:string;choices:readonly FreshChoice[]}
+          fresh?:{insertion:ArgumentEdit;call:{start:number;end:number};operation:string;choices:readonly FreshChoice[]};
+          existing?:{target:CallSite;changes:readonly ExistingDraftChange[];choices:readonly FreshChoice[]}}}
+      type FreshChoice={role:string;selected:SourceOutput;uses:readonly SourceUse[]}
+      type FreshLedger={document:vscode.TextDocument;version:number;fingerprint:string;predecessor:number;file:string;callStart:number;operation:string;choices:readonly FreshChoice[];changes?:readonly ExistingDraftChange[]}
       let freshLedger:FreshLedger|undefined,expectedFreshWrite:{ledger:FreshLedger;write:ArgumentEdit}|undefined,blockedDraftPredecessor:number|undefined
       const retireFresh=(predecessor?:number)=>{
         blockedDraftPredecessor=predecessor??freshLedger?.predecessor??expectedFreshWrite?.ledger.predecessor??blockedDraftPredecessor
@@ -283,8 +284,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
             const eligible=prior?.sites&&prior.generation<generation&&blockedDraftPredecessor!==prior.generation
             const hole=eligible&&!freshLedger&&selectionStart===selectionEnd
               ?compiler.inspectReferenceDraftHole(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selectionStart):undefined
-            const inserted=eligible&&!hole
-              ?compiler.inspectFreshReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,{start:selectionStart,end:selectionEnd}):undefined
+            const selection={start:selectionStart,end:selectionEnd}
+            const freshProof=eligible&&!hole&&!freshLedger?.changes
+              ?compiler.inspectFreshReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selection):undefined
+            const existingProof=eligible&&!hole&&(!freshLedger||freshLedger.changes)
+              ?compiler.inspectExistingReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selection,freshLedger?.changes):undefined
+            const inserted=freshProof&&existingProof?undefined:freshProof??existingProof
             if(!prior?.sites||!hole?.argument.referenceKind&&!inserted?.selected.referenceKind
               ||freshLedger&&(!inserted||freshLedger.document!==editor.document||freshLedger.file!==file
                 ||freshLedger.callStart!==inserted.call.start||freshLedger.operation!==inserted.operation)){
@@ -292,7 +297,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
             }
             request=hole?{...base,original:prior.snapshot,sites:prior.sites,target:hole.target,argument:hole.argument,
               draft:{snapshot:fresh,fingerprint:identity.sourceFingerprint,cursor:hole.cursor,whitespace:hole.whitespace,predecessor:prior.generation}}
-              :{...base,original:prior.snapshot,sites:prior.sites,fresh:inserted!,argument:inserted!.selected,
+              :{...base,original:prior.snapshot,sites:prior.sites,fresh:inserted!,...(inserted!.existing?{target:inserted!.existing.target}:{}),argument:inserted!.selected,
               draft:{snapshot:fresh,fingerprint:identity.sourceFingerprint,cursor:selectionStart,whitespace:'',predecessor:prior.generation}}
             clearTimeout(timer);timer=undefined;admitted=undefined
           }
@@ -319,7 +324,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           const currentDraft=request.draft?.snapshot
           const draftAuthority=currentDraft?{...compiler.inspectPatternIdentity(currentDraft,entry),trusted:true}:undefined
           const choices=request.fresh&&currentDraft&&draftAuthority
-            ?compiler.freshReferenceExpressions(request.sites,request.original,currentDraft,entry,draftAuthority,request.fresh.file,selection,selected,request.fresh)
+            ?compiler.freshReferenceExpressions(request.sites,request.original,currentDraft,entry,draftAuthority,request.fresh.file,selection,selected,request.fresh,raw.uses)
             :compiler.referencePickExpressions(request.sites,request.original,entry,{...identity,trusted:true},
               request.target!.id,request.argument.role,selected,raw.uses)
           const labels=[...new Set(choices.map(choice=>choice.expression))]
@@ -335,14 +340,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
               files:currentDraft.files.map(source=>source.path===write.file
                 ?{...source,text:source.text.slice(0,write.range.start)+write.newText+source.text.slice(write.range.end)}:source)}
             const proposalAuthority={...compiler.inspectPatternIdentity(proposed,entry),trusted:true}
-            const all=[...(freshLedger?.choices??[]),{role:request.argument.role,selected}]
+            const all=[...(freshLedger?.choices??[]),{role:request.argument.role,selected,uses:raw.uses}]
             if(new Set(all.map(choice=>choice.role)).size!==all.length||!pickCurrent(request)){finishPick(request);return}
             if(!plan.completed){
               if(doc.getText().slice(write.range.start,write.range.end)!==write.oldText){finishPick(request);return}
               // Only the expected editor transaction can keep this partial
               // proof alive. No execution of placeholder-filled source.
               const ledger:FreshLedger={document:doc,version:doc.version+1,fingerprint:proposalAuthority.sourceFingerprint,
-                predecessor:request.draft!.predecessor,file:write.file,callStart:plan.call.start,operation:request.fresh.operation,choices:all}
+                predecessor:request.draft!.predecessor,file:write.file,callStart:plan.call.start,operation:request.fresh.operation,choices:all,...(plan.changes?{changes:plan.changes}:{})}
               expectedFreshWrite={ledger,write};finishPick(request,undefined,true)
               const range=new vscode.Range(doc.positionAt(write.range.start),doc.positionAt(write.range.end))
               if(!await request.editor.edit(builder=>builder.replace(range,write.newText),{undoStopBefore:true,undoStopAfter:true})
@@ -354,15 +359,25 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
             }
             const old=request.original.files.find(source=>source.path===write.file)?.text
             const next=proposed.files.find(source=>source.path===write.file)?.text
-            if(old===undefined||next===undefined||next.slice(0,plan.insertion.start)+next.slice(plan.insertion.end)!==old){
-              finishPick(request,'The draft no longer matches its previous Canvas.');return
+            if(old===undefined||next===undefined){finishPick(request);return}
+            let freshProof:NonNullable<PickRequest['proposal']>['fresh'],existingProof:NonNullable<PickRequest['proposal']>['existing']
+            if(request.fresh.existing&&plan.changes){
+              // The compiler's planner proved the complete ordered value
+              // edits reconstruct this exact source. Keep all old use
+              // rosters for the final real proposal.
+              existingProof={target:request.fresh.existing.target,changes:plan.changes,choices:all}
+            }else{
+              if(next.slice(0,plan.insertion.start)+next.slice(plan.insertion.end)!==old){
+                finishPick(request,'The draft no longer matches its previous Canvas.');return
+              }
+              const insertion:ArgumentEdit={file:write.file,range:{start:plan.insertion.start,end:plan.insertion.start},
+                oldText:'',newText:next.slice(plan.insertion.start,plan.insertion.end)}
+              freshProof={insertion,call:plan.call,operation:request.fresh.operation,choices:all}
             }
-            const insertion:ArgumentEdit={file:write.file,range:{start:plan.insertion.start,end:plan.insertion.start},
-              oldText:'',newText:next.slice(plan.insertion.start,plan.insertion.end)}
             const pattern=await compiler.preparePattern(proposed,entry,proposalAuthority,{canvasPreview:true})
             if(!pickCurrent(request)||!pattern.sourceSites){finishPick(request);return}
             request.proposal={sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,edit:write,write,selected,uses:[],
-              fresh:{insertion,call:plan.call,operation:request.fresh.operation,choices:all}}
+              ...(freshProof?{fresh:freshProof}:{}),...(existingProof?{existing:existingProof}:{})}
             request.state='verifying'
             post({type:'verifyReferencePick',generation,request:request.id,pattern,authority:proposalAuthority,wasm})
             return
@@ -390,8 +405,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         const request=pendingPick,proposal=request?.proposal
         if(!request||request.state!=='verifying'||!proposal||request.id!==raw.request||raw.generation!==generation||!pickCurrent(request))return
         request.state='claimed'
-        const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.uses&&(proposal.fresh
-          ?compiler.verifyFreshReferenceProposal(request.sites,proposal.sites,proposal.fresh.insertion,proposal.fresh.call,proposal.fresh.operation,proposal.fresh.choices,raw.outputs,raw.uses)
+        const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.uses&&(proposal.existing
+          ?compiler.verifyExistingReferenceProposal(request.sites,proposal.sites,proposal.existing.target,proposal.existing.changes,proposal.existing.choices,raw.outputs,raw.uses)
+          :proposal.fresh?compiler.verifyFreshReferenceProposal(request.sites,proposal.sites,proposal.fresh.insertion,proposal.fresh.call,proposal.fresh.operation,proposal.fresh.choices,raw.outputs,raw.uses)
           :compiler.verifyReferenceProposal(request.sites,proposal.sites,proposal.edit,request.target!,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses))
         if(!verified){
           finishPick(request,'The proposed reference could not be verified against the selected geometry.');return
