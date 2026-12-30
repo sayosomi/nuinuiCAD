@@ -3723,15 +3723,15 @@ const proveUnmutatedDrawableStageSource=(graph:NonNullable<CompiledDslDocument["
   return {final,statementIndex:f.from.statementIndex,exactStage,required};
 };
 
-/** Narrow graph polar start / arc center lanes: exact authored scalar slots,
+/** Narrow graph polar start / arc center / offset from lanes: exact authored scalar slots,
  * ordinary bare literal point source, carrier-specific override and unmutated
  * source stage. The existing reader checks each form’s native point identity. */
 const proveGraphDirectConstructionPointOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
     owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,index:number,logical:LogicalStatement,
-    reference:ModuleGeometryReferenceSemantic,span:DslSpan,form:"polar"|"arc",spend:InspectionWorkCharge):string|null=>{
+    reference:ModuleGeometryReferenceSemantic,span:DslSpan,form:"polar"|"arc"|"offset-point",spend:InspectionWorkCharge):string|null=>{
   const destination=compiled.sourceElementsByStatementIndex.get(index),graph=compiled.typedDependencyGraph,statement=owner.statement;
   if(!graph||!statement.nameSpan||statement.exported||statement.opensBlock||statement.extractPart)return null;
-  const slot=form==="polar"?"start":"center",key=form==="polar"?"startPoint":"centerPoint";
+  const slot=form==="polar"?"start":form==="arc"?"center":"from",key=form==="polar"?"startPoint":form==="arc"?"centerPoint":"fromPoint";
   if(!statement.payloadSpans[slot]||!sameSpan(span,statement.payloadSpans[slot])||
       logical.logicalText.slice(span.start,span.end)!==reference.source)return null;
   if(form==="polar"){
@@ -3739,7 +3739,7 @@ const proveGraphDirectConstructionPointOperand=(compiled:CompiledDslDocument,aut
         statement.type!=="angleLengthLine"||!exactOrdinaryDrawableInvocation(owner,logical,["start","angle","length"],spend)||
         !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,"angle",destination.angleDeg,authority.root.sourceRevision,spend)||
         !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,"length",destination.length,authority.root.sourceRevision,spend))return null;
-  }else{
+  }else if(form==="arc"){
     if(destination?.type!=="arcLine"||statement.category!=="arc"||statement.construction!=="arc"||
         statement.type!=="arcLine"||!exactOrdinaryDrawableInvocation(owner,logical,["center","radius","start","end"],spend)||
         (destination.direction!==undefined&&destination.direction!=="counterclockwise")||
@@ -3747,11 +3747,17 @@ const proveGraphDirectConstructionPointOperand=(compiled:CompiledDslDocument,aut
         !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,"radius",destination.radius,authority.root.sourceRevision,spend)||
         !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,"start",destination.startAngleDeg,authority.root.sourceRevision,spend)||
         !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,"end",destination.endAngleDeg,authority.root.sourceRevision,spend))return null;
+  }else{
+    if(destination?.type!=="offsetPoint"||statement.category!=="point"||statement.construction!=="offset"||
+        statement.type!=="offsetPoint"||!exactOrdinaryDrawableInvocation(owner,logical,["from","dx","dy"],spend)||
+        !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,"dx",destination.dx,authority.root.sourceRevision,spend)||
+        !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,"dy",destination.dy,authority.root.sourceRevision,spend))return null;
   }
   const point=proveGraphLiteralDrawablePointSource(compiled,authority,index,owner.scope,logical,reference,span,spend);
   if(!point)return null;
-  const id=point.owner.elementId,anchor=destination?.type==="angleLengthLine"?destination.startPoint:destination?.type==="arcLine"?destination.centerPoint:undefined;
+  const id=point.owner.elementId,anchor=destination?.type==="angleLengthLine"?destination.startPoint:destination?.type==="arcLine"?destination.centerPoint:destination?.type==="offsetPoint"?destination.fromPoint:undefined;
   if(anchor?.mode!=="reference"||anchor.pointId!==id||anchor.stagePath!==undefined&&(!Array.isArray(anchor.stagePath)||anchor.stagePath.length!==1||anchor.stagePath[0]!=="final"))return null;
+  if(destination?.type==="offsetPoint"&&(destination.fromPointId!==id||typeof anchor!=="object"||"pointKey" in anchor))return null;
   const inputs=compiled.geometryInputTargetsByElementId?.get(owner.elementId),root=inputs?.get(key);
   if(compiled.moduleMaterialization){
     if(!root||!("kind" in root)||root.kind!=="drawable"||root.elementId!==id||root.geometryType!=="point"||root.sourceText!==reference.source||
@@ -4876,7 +4882,8 @@ const queryDslOrdinaryConstructionOperandInContext = (
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
   const directGraphForm=graphOnly&&!hit.moduleSite&&!authoredDerived&&!!path&&!path.absolute&&path.segments.length===1
     ?form.category==="line"&&form.construction==="polar"&&endpoint==="start"?"polar"
-      :form.category==="arc"&&form.construction==="arc"&&endpoint==="center"?"arc":null:null;
+      :form.category==="arc"&&form.construction==="arc"&&endpoint==="center"?"arc"
+      :form.category==="point"&&form.construction==="offset"&&endpoint==="from"?"offset-point":null:null;
   if (graphOnly && !directGraphForm&&(form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!authoredDerived&&(!path||path.absolute))))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
   if (!owner) return null;
@@ -4900,7 +4907,8 @@ const queryDslOrdinaryConstructionOperandInContext = (
     const pointId=proveGraphDirectConstructionPointOperand(compiled,graphAuthority,owner,index,logical,reference,valueSpan,directGraphForm,spendWork);
     if(!pointId)return null;
     const base={elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset};
-    return directGraphForm==="polar"?{...base,endpoint:"start",consumerForm:"polar"}:{...base,endpoint:"center",consumerForm:"arc"};
+    return directGraphForm==="polar"?{...base,endpoint:"start",consumerForm:"polar"}:
+      directGraphForm==="arc"?{...base,endpoint:"center",consumerForm:"arc"}:{...base,endpoint:"from",consumerForm:"offset-point"};
   }
   if(graphAuthority&&hit.moduleSite&&(key==="startPoint"||key==="endPoint")&&(endpoint==="start"||endpoint==="end")){
     if(site!==hit.moduleSite)return null;
