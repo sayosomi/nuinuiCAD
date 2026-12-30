@@ -1,7 +1,7 @@
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import type { PartTrace, SourceOutput } from '@nuinuicad/sdk/development'
+import type { PartTrace, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
 const MAX_INPUT_CHARS = 512 * 1024
@@ -62,20 +62,46 @@ function validTrace(value:unknown):value is readonly PartTrace[]{
   })
 }
 
+function validSourceFrames(value:unknown):boolean{
+  return Array.isArray(value)&&value.length<=128&&value.every((frame:unknown)=>{
+    if(!frame||typeof frame!=='object')return false
+    const f=frame as Record<string,unknown>
+    return typeof f.instance==='string'&&f.instance.length<=16384&&typeof f.site==='string'&&f.site.length<=16384
+      &&Number.isSafeInteger(f.definition)&&Number.isSafeInteger(f.ordinal)&&typeof f.ordinal==='number'&&f.ordinal>=0
+  })
+}
+function validBindingReferences(value:unknown):boolean{
+  return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
+    if(!item||typeof item!=='object')return false
+    const b=item as Record<string,unknown>
+    return typeof b.binding==='string'&&b.binding.length<=16384&&typeof b.instance==='string'&&b.instance.length<=16384
+      &&typeof b.ordinal==='number'&&Number.isSafeInteger(b.ordinal)&&b.ordinal>=0
+      &&typeof b.count==='number'&&Number.isSafeInteger(b.count)&&b.count>b.ordinal
+      &&typeof b.totalCount==='number'&&Number.isSafeInteger(b.totalCount)&&b.totalCount>=b.count
+      &&validSourceFrames(b.frames)&&Array.isArray(b.members)&&b.members.length<=16&&b.members.every(k=>typeof k==='string'&&k.length<=16384)
+  })
+}
+
+function validOccurrence(value:unknown):boolean{
+  if(!value||typeof value!=='object')return false
+  const r=value as Record<string,unknown>
+  return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.site==='string'&&r.site.length<=16384
+    &&Number.isSafeInteger(r.ordinal)&&typeof r.ordinal==='number'&&r.ordinal>=0
+    &&(r.projection==='result'||r.projection==='start'||r.projection==='end')&&validSourceFrames(r.frames)
+}
 function validSourceOutputs(value:unknown):value is readonly SourceOutput[]{
+  return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
+    if(!item||typeof item!=='object'||!validOccurrence(item))return false
+    const r=item as Record<string,unknown>
+    return (r.bindings===undefined||validBindingReferences(r.bindings))
+      &&Array.isArray(r.path)&&r.path.length<=1024&&r.path.every(x=>typeof x==='string')
+  })
+}
+function validSourceUses(value:unknown):value is readonly SourceUse[]{
   return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
     if(!item||typeof item!=='object')return false
     const r=item as Record<string,unknown>
-    return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.site==='string'&&r.site.length<=16384
-      &&Number.isSafeInteger(r.ordinal)&&typeof r.ordinal==='number'&&r.ordinal>=0
-      &&(r.projection==='result'||r.projection==='start'||r.projection==='end')
-      &&Array.isArray(r.frames)&&r.frames.length<=128&&r.frames.every((frame:unknown)=>{
-        if(!frame||typeof frame!=='object')return false
-        const f=frame as Record<string,unknown>
-        return typeof f.instance==='string'&&f.instance.length<=16384&&typeof f.site==='string'&&f.site.length<=16384
-          &&Number.isSafeInteger(f.definition)&&Number.isSafeInteger(f.ordinal)&&typeof f.ordinal==='number'&&f.ordinal>=0
-      })
-      &&Array.isArray(r.path)&&r.path.length<=1024&&r.path.every(x=>typeof x==='string')
+    return typeof r.role==='string'&&r.role.length<=16384&&validOccurrence(r.target)&&validOccurrence(r.input)
   })
 }
 
@@ -149,6 +175,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('sourceOutputs' in message&&message.sourceOutputs!==undefined){
                 if(!validSourceOutputs(message.sourceOutputs)||this.persistent)throw new Error('Invalid source outputs')
                 reply={...reply,sourceOutputs:message.sourceOutputs}
+              }
+              if('sourceUses' in message&&message.sourceUses!==undefined){
+                if(this.persistent||!validSourceUses(message.sourceUses))throw new Error('Invalid source uses')
+                reply={...reply,sourceUses:message.sourceUses}
               }
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')

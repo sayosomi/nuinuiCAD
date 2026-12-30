@@ -284,3 +284,75 @@ test('Canvas local source collection is confined to the selected literal import 
     files['entry.ts']=text;reads.length=0;assert.throws(()=>collectCanvasSources('entry.ts',read));assert.deepEqual(reads,['entry.ts'])
   }
 })
+
+test('reference pick derives the exact SDK reference slot from a caret or Tab selection', async () => {
+  const {referencePickArgument}=await import('../src/source-sites.ts')
+  const table=inspect()
+  for(const [marker,value,role] of [['P','end','end'],['N','end','end'],['S','end','end']] as const){
+    const selection=after(marker,value)
+    for(const cursor of [selection.start,selection.start+1,selection.end]){
+      const match=referencePickArgument(table,table.identity,'entry.ts',{start:cursor,end:cursor})
+      assert.equal(match?.argument.role,role)
+      assert.deepEqual(match?.argument.value,selection)
+    }
+    assert.deepEqual(referencePickArgument(table,table.identity,'entry.ts',selection)?.argument.value,selection)
+    assert.equal(referencePickArgument(table,table.identity,'entry.ts',{start:selection.start,end:selection.end-1}),undefined)
+  }
+  for(const marker of ['X','A','I','E','K']){
+    const selection=after(marker,marker==='X'?'-12':marker==='I'?'90':marker==='K'?'end':'0')
+    assert.equal(referencePickArgument(table,table.identity,'entry.ts',{start:selection.start,end:selection.start}),undefined)
+  }
+  assert.equal(referencePickArgument(table,inspect(main,'2').identity,'entry.ts',after('P','end')),undefined)
+  const knot=table.calls.find(c=>c.operation==='bezier')!.arguments.find(a=>a.role==='intermediates[0].point')!
+  assert.equal(referencePickArgument(table,table.identity,'entry.ts',knot.value)?.argument.role,'intermediates[0].point')
+})
+
+test('runtime binding IDs resolve accessible lexical aliases, not rendered labels or shadowed names',async()=>{
+  const {analyzeCanvasSourceSites,scopedReferenceExpressions}=await import('../src/source-sites.ts')
+  const source=`
+import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+import {external as imported} from './external.ts'
+import * as ns from './external.ts'
+const a=point(0,0)
+const Part=definePart((_:object)=>{const secret=point(5,5);return {handNotch:secret}})
+const front=Part({})
+const list=[a,front.handNotch]
+const Drawing=definePart((_:object)=>{
+  const a=point(1,1)
+  return {line:segment(a,/*TARGET*/imported)}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const other="import {point} from '@nuinuicad/sdk'; export const external=point(2,2)"
+  const files=[{path:'entry.ts',text:source},{path:'external.ts',text:other}]
+  const sources=new Map(files.map(f=>[f.path,f.text]))
+  const identity=inspectPatternIdentity({projectId:'x',revision:'1',files,dependencies:[]},{file:'entry.ts',exportName:'view'})
+  const table=analyzeCanvasSourceSites(identity,sources,sdk)
+  const ids=(name:string)=>table.bindings!.filter(b=>(sources.get(b.file)??'').slice(b.name.start,b.name.end)===name).map(b=>b.id)
+  const [globalA,localA]=ids('a')
+  const selected=[{binding:globalA!,members:[]},{binding:localA!,members:[]},{binding:ids('secret')[0]!,members:[]},
+    {binding:ids('front')[0]!,members:['handNotch']},{binding:ids('list')[0]!,members:['1']},
+    {binding:ids('external')[0]!,members:[]},{binding:'bogus',members:[]}]
+  const cursor=source.indexOf('/*TARGET*/')+'/*TARGET*/'.length
+  const candidates=scopedReferenceExpressions(table,identity,sources,sdk,'entry.ts',cursor,selected)
+  assert.deepEqual(candidates.map(c=>c.expression).sort(),['a','front.handNotch','imported','list[1]!','ns.external'])
+  assert.equal(candidates.find(c=>c.expression==='a')!.binding,localA)
+  assert.deepEqual(scopedReferenceExpressions(table,{...identity,revision:'2'},sources,sdk,'entry.ts',cursor,selected),[])
+})
+
+test('draft retains only an exact prior reference hole with unchanged other files',async()=>{
+  const {referenceDraftHole}=await import('../src/reference-pick.ts')
+  const sites=inspect()
+  const before=new Map([['entry.ts',main],['origin.ts',origin]])
+  for(const marker of ['P','N','S']){
+    const range=after(marker,'end')
+    const text=main.slice(0,range.start)+'  '+main.slice(range.end)
+    const current=new Map(before).set('entry.ts',text)
+    const hole=referenceDraftHole(sites,before,current,'entry.ts',range.start+1)
+    assert.equal(hole?.argument.role,'end')
+    assert.deepEqual(hole?.argument.value,range)
+    assert.equal(hole?.whitespace,'  ')
+    assert.equal(referenceDraftHole(sites,before,new Map(current).set('origin.ts',origin+'\n'),'entry.ts',range.start+1),undefined)
+    assert.equal(referenceDraftHole(sites,before,new Map(current).set('entry.ts',text+'\n'),'entry.ts',range.start+1),undefined)
+  }
+})

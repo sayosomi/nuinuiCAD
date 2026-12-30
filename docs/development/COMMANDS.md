@@ -41,6 +41,18 @@ selected by a current Canvas-to-Source jump can round-trip that same displayed
 occurrence; this exception does not treat arbitrary source selections as
 occurrence evidence. No ordinary TypeScript definition command is replaced.
 
+For TypeScript Canvas reference Pick (#3544), the active editor's exact SDK
+reference argument determines the expected kind and edit range. Candidate
+expressions are compiler-resolved lexical bindings of the actual selected
+Worker value, not names inferred from displayed paths or coordinates. Verify
+a proposed complete edit in an isolated Worker before the one normal editor
+edit; identical shorthand is a no-op. A display retained for an exact emptied
+reference slot is provisional Pick data only, never navigation or Copy
+authority. Escape, a changed source, an ambiguous occurrence and an
+unverified runtime reference must not produce a write. Copy Reference uses
+the same scoped binding evidence from the last current source context.
+
+
 Palette visibility and context-menu visibility are separate surface contracts.
 Do not create a context menu entry solely because an operation appears in the
 Palette. Preserve the established context and visibility conditions.

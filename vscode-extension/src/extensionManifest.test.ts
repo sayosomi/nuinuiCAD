@@ -897,11 +897,11 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.toggleCanvasGridSnap", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasGrid", when: canvasPaletteWhen },
       { command: "nuinuiCAD.configureCanvasGrid", when: canvasPaletteWhen },
-      { command: "nuinuiCAD.copyCanvasReference", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.copyCanvasReference", when: canvasDefinitionPaletteWhen },
       { command: "nuinuiCAD.goToSourceDefinition", when: canvasDefinitionPaletteWhen },
       { command: "nuinuiCAD.revealInCanvas", when: sourceRevealPaletteWhen },
       { command: "nuinuiCAD.revealInOutputPreview", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.pickReferenceFromCanvas", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.pickReferenceFromCanvas", when: sourcePaletteWhen+" || "+tsRevealContextWhen },
       { command: "nuinuiCAD.inlineModuleInstance", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.extractModule", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.convertPointToXYOffset", when: sourceOrCanvasPaletteWhen },
@@ -977,7 +977,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.convertGeometryToConst", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1", group: "1_modification@6" },
       { command: "nuinuiCAD.selectParentGroup", when: "webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange", group: "1_modification@2" },
       { command: "nuinuiCAD.selectInstance", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance", group: "1_modification@3" },
-      { command: "nuinuiCAD.copyCanvasReference", when: "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)", group: "1_modification@5" },
+      { command: "nuinuiCAD.copyCanvasReference", when: "(webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)) || (webviewId == 'nuinuiCAD.tsCanvas' && webviewSection == 'element')", group: "1_modification@5" },
       { command: "nuinuiCAD.goToSourceDefinition", when: `webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && ${canvasDefinitionWhen}`, group: "1_modification@4" },
       { command: "nuinuiCAD.inlineModuleInstance", when: inlineModuleCanvasContextWhen, group: "1_modification@7" },
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },
@@ -1312,13 +1312,13 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.pickReferenceFromCanvas",
         key: "alt+enter",
         mac: "alt+enter",
-        when: sourceKeybindingWhen
+        when: "editorTextFocus && ("+sourcePaletteWhen+" || "+tsRevealContextWhen+")"
       },
       {
         command: "nuinuiCAD.copyCanvasReference",
         key: "ctrl+c",
         mac: "cmd+c",
-        when: "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        when: "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) || activeWebviewPanelId == 'nuinuiCAD.tsCanvas') && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         args: { canvasCopyShortcut: true }
       },
       {

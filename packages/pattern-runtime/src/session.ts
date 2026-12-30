@@ -1,7 +1,7 @@
 import { authorized } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import type { SourceSites } from './source-sites.ts'
-import type { SourceOutput } from '@nuinuicad/sdk/development'
+import type { SourceOutput, BindingReference, SourceUse } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -115,14 +115,14 @@ export class PatternSession {
         this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&sites){
-        if(!authorized({...identity,trusted:true},sites.identity)||!validOutputs(sites,result.value,result.sourceOutputs)){
+        if(!authorized({...identity,trusted:true},sites.identity)||!validOutputs(sites,result.value,result.sourceOutputs)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))){
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
           this.latest={identity,result:ordinary}
           return ordinary
         }
         this.latest={identity,result,sourceSites:sites}
-      }else if(result.status==='success'&&result.sourceOutputs!==undefined){
+      }else if(result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
         this.latest={identity,result:ordinary}
         return ordinary
@@ -151,6 +151,7 @@ export class PatternSession {
 function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined):boolean {
   if(!Array.isArray(outputs)||outputs.length>10000)return false
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
+  const bindings=new Set(sites.bindings?.map(b=>b.id)??[])
   const seen=new Set<string>()
   for(const output of outputs){
     const call=calls.get(output.site)
@@ -161,6 +162,14 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       ||output.frames.some((frame:SourceOutput['frames'][number],index:number)=>
         frame.site==='selected-entry'?index!==0||!sites.entryDefinition
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition))return false
+    if(output.bindings!==undefined){
+      if(!Array.isArray(output.bindings)||output.bindings.length>10000||output.bindings.some((b:BindingReference)=>
+        !b||typeof b!=='object'||!bindings.has(b.binding)||!Number.isSafeInteger(b.ordinal)||b.ordinal<0||!Number.isSafeInteger(b.count)||b.count<=b.ordinal||!Number.isSafeInteger(b.totalCount)||b.totalCount<b.count||!Array.isArray(b.frames)||b.frames.length>128
+        ||b.instance!==(b.frames.at(-1)?.instance??'entry')
+        ||b.frames.some((frame:SourceOutput['frames'][number],index:number)=>frame.site==='selected-entry'?index!==0||!sites.entryDefinition
+          :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
+        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')))return false
+    }
     if(output.projection!=='result'&&((output.projection!=='start'&&output.projection!=='end')
       ||(call.operation!=='segment'&&call.operation!=='bezier')))return false
     const path=JSON.stringify(output.path)
@@ -172,6 +181,30 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       selected=(selected as Record<string,unknown>)[key]
     }
     if(!selected||typeof selected!=='object')return false
+  }
+  return true
+}
+
+function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
+  if(!Array.isArray(uses)||uses.length>10000)return false
+  const calls=new Map(sites.calls.map(c=>[c.id,c]))
+  const verify=(occurrence:SourceUse['target'])=>{
+    const call=occurrence&&calls.get(occurrence.site)
+    return !!call&&call.operation!=='part'&&Number.isSafeInteger(occurrence.ordinal)&&occurrence.ordinal>=0
+      &&Array.isArray(occurrence.frames)&&occurrence.frames.length<=128
+      &&occurrence.instance===(occurrence.frames.at(-1)?.instance??'entry')
+      &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
+      &&(occurrence.projection==='result'||['start','end'].includes(occurrence.projection)&&['segment','bezier'].includes(call.operation))
+  }
+  const seen=new Set<string>()
+  for(const use of uses){
+    if(!use||typeof use.role!=='string'||!verify(use.target)||!verify(use.input)||use.target.projection!=='result')return false
+    const role=calls.get(use.target.site)?.arguments.find(a=>a.role===use.role&&a.referenceKind)
+    // Opaque grouped arguments or unmatched roles carry no edit authority.
+    if(!role)continue
+    const key=JSON.stringify([use.target.instance,use.target.site,use.target.ordinal,use.role])
+    if(seen.has(key))return false
+    seen.add(key)
   }
   return true
 }

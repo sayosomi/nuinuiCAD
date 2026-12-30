@@ -42,11 +42,11 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
   ["nuinuiCAD.moveElementToGroup", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.extractModule", `(${sourceWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.extractModuleCanvasTarget)`],
-  ["nuinuiCAD.copyCanvasReference", `${canvasWhen} && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)`],
+  ["nuinuiCAD.copyCanvasReference", `(${canvasWhen} && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)) || (${tsCanvasWhen} && !terminalFocus && !nuinuiCAD.webviewEditableFocus)`],
   ["nuinuiCAD.goToSourceDefinition", `(${canvasWhen} && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))) || (${tsCanvasWhen} && !nuinuiCAD.webviewEditableFocus && !terminalFocus)`],
   ["nuinuiCAD.revealInCanvas", sourceRevealEnablement],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
-  ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} && !editorReadonly`],
+  ["nuinuiCAD.pickReferenceFromCanvas", `(${sourceWhen} || ${tsSourceWhen}) && !editorReadonly`],
   ["nuinuiCAD.convertPointToXYOffset", `(${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`],
   ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceWhen} && !editorReadonly) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`],
   ["nuinuiCAD.replaceGeometryReferences", `${sourceWhen} && !editorReadonly`],
@@ -72,11 +72,11 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", sourceOrCanvasWhen],
   ["nuinuiCAD.moveElementToGroup", sourceWhen],
   ["nuinuiCAD.extractModule", sourceOrCanvasWhen],
-  ["nuinuiCAD.copyCanvasReference", canvasWhen],
+  ["nuinuiCAD.copyCanvasReference", canvasDefinitionWhen],
   ["nuinuiCAD.goToSourceDefinition", canvasDefinitionWhen],
   ["nuinuiCAD.revealInCanvas", sourceRevealWhen],
   ["nuinuiCAD.revealInOutputPreview", sourceWhen],
-  ["nuinuiCAD.pickReferenceFromCanvas", sourceWhen],
+  ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} || ${tsSourceWhen}`],
   ["nuinuiCAD.convertPointToXYOffset", sourceOrCanvasWhen],
   ["nuinuiCAD.convertPointToAngleDistanceOffset", sourceOrCanvasWhen],
   ["nuinuiCAD.replaceGeometryReferences", sourceWhen],
@@ -164,6 +164,30 @@ describe("VS Code contextual Command Palette enablement", () => {
       expect(evaluate(condition,".ts",true,"javascript")).toBe(false);
       expect(evaluate(condition,".ts",true,"typescript","untitled")).toBe(false);
     }
+  });
+
+  it("routes TypeScript Pick and Copy only through the explicit Canvas scope", async () => {
+    const manifest=await readManifest();
+    const pick=manifest.contributes?.commands?.find(({command})=>command==="nuinuiCAD.pickReferenceFromCanvas")!;
+    const copy=manifest.contributes?.commands?.find(({command})=>command==="nuinuiCAD.copyCanvasReference")!;
+    const source=(available:boolean,editorReadonly=false,resourceExtname=".ts",resourceScheme="file")=>({
+      editorLangId:"typescript",resourceExtname,resourceScheme,editorReadonly,nui:"nui",typescript:"typescript",file:"file",
+      nuinuiCAD:{tsCanvasRevealAvailable:available}
+    });
+    const condition=pick.enablement!.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"');
+    expect(runInNewContext(condition,source(true))).toBe(true);
+    expect(runInNewContext(condition,source(false))).toBe(false);
+    expect(runInNewContext(condition,source(true,true))).toBe(false);
+    expect(runInNewContext(condition,source(true,false,".js"))).toBe(false);
+    expect(runInNewContext(condition,source(true,false,".ts","untitled"))).toBe(false);
+    const view=(activeWebviewPanelId:string,terminalFocus=false,webviewEditableFocus=false)=>({
+      activeWebviewPanelId,activeCustomEditorId:undefined,terminalFocus,
+      nuinuiCAD:{webviewEditableFocus,canvasCanCopyReference:false,canvasCanExplainOverlap:false,canvasCanExplainPrivateCopy:false,canvasCanExplainMultiCopy:false}
+    });
+    expect(runInNewContext(copy.enablement!,view("nuinuiCAD.tsCanvas"))).toBe(true);
+    expect(runInNewContext(copy.enablement!,view("nuinuiCAD.outputPreview"))).toBe(false);
+    expect(runInNewContext(copy.enablement!,view("nuinuiCAD.tsCanvas",true))).toBe(false);
+    expect(runInNewContext(copy.enablement!,view("nuinuiCAD.tsCanvas",false,true))).toBe(false);
   });
 
   it("keeps Export visible in Output Preview even when the Host disallows it", async () => {

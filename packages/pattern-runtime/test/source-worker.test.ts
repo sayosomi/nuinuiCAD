@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, planSourceEdit, verifyReferenceProposal } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -133,7 +133,12 @@ export const view=definePart(({n}:{n:number})=>({p:point(n,0)}))`
 import {canvas,definePart,point,bezier,segment} from '@nuinuicad/sdk'
 const Piece=definePart((_:object)=>{
   const a=point(0,0),b=point(10,0)
-  return {a,b,curve:bezier(a,b,{startAngle:0,startLength:2,endAngle:0,endLength:3}),line:segment(a,b),fake:{x:99,y:99}}
+  const c=point(10,0) // coincident with b, but a separate SDK value
+  const items=[a,b,c],alias=a
+  const generated=[30,40].map(x=>point(x,2))
+  const line=segment(a,b)
+  const curve=bezier(a,b,{startAngle:0,startLength:2,endAngle:0,endLength:3})
+  return {a,b,c,items,generated,alias,curve,line,fake:{x:99,y:99}}
 })
 export const view=canvas({draw:()=>Piece({})})
 export const other=canvas({draw:()=>{throw Error('unselected preview executed')}})
@@ -156,6 +161,52 @@ export const none=()=>Piece({})
     assert.deepEqual(cubic.control1,{x:2,y:0});assert.equal(cubic.control2.x,7)
     assert.ok(Math.abs(cubic.control2.y)<1e-12) // actual sin(pi) floating rounding
     assert.equal((await occurrence(['curve']))?.site.operation,'bezier')
+    const text=preview.files[0]!.text
+    const bindingName=(id:string)=>{const b=candidate.sourceSites?.bindings?.find(b=>b.id===id);return b&&text.slice(b.name.start,b.name.end)}
+    const pointReceipt=await occurrence(['a'])
+    assert.ok(pointReceipt)
+    const aBindings=pointReceipt.occurrence.bindings?.map(b=>[bindingName(b.binding),b.members] as const)
+    assert.ok(aBindings?.some(([name,members])=>name==='a'&&members.length===0))
+    assert.ok(aBindings?.some(([name,members])=>name==='items'&&JSON.stringify(members)==='["0"]'))
+    assert.ok(aBindings?.some(([name,members])=>name==='alias'&&members.length===0))
+    const endpoints=(await occurrence(['line','start']))?.occurrence.bindings
+    assert.ok(endpoints?.some(b=>bindingName(b.binding)==='line'&&JSON.stringify(b.members)==='["start"]'))
+    assert.ok(!endpoints?.some(b=>bindingName(b.binding)==='a'))
+    assert.deepEqual((await occurrence(['items','0']))?.occurrence.bindings,pointReceipt.occurrence.bindings)
+    const lineUse=drawn.sourceUses?.find(u=>u.target.site===(candidate.sourceSites?.calls.find(c=>c.operation==='segment')?.id)&&u.role==='start')
+    assert.ok(lineUse)
+    assert.equal(lineUse.input.site,pointReceipt.occurrence.site)
+    assert.equal(lineUse.input.instance,pointReceipt.occurrence.instance)
+    assert.equal(lineUse.input.ordinal,pointReceipt.occurrence.ordinal)
+    assert.equal(lineUse.input.projection,'result')
+    const curveUse=drawn.sourceUses?.filter(u=>u.target.site===candidate.sourceSites?.calls.find(c=>c.operation==='bezier')?.id)
+    assert.deepEqual(curveUse?.map(u=>u.role).sort(),['end','start'])
+    // The actual selected object differs from its coordinate-identical
+    // sibling. Proposal verification uses the consumed SDK object receipt.
+    const lineSite=candidate.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const end=lineSite.arguments.find(a=>a.role==='end')!
+    const selectedC=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["c"]')!
+    assert.ok(selectedC)
+    assert.equal(inspectReferencePick(candidate.sourceSites!,preview,entry,auth(preview),'entry.ts',{start:end.value.end,end:end.value.end})?.argument.role,'end')
+    const choices=referencePickExpressions(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end',selectedC,drawn.sourceUses!)
+    assert.ok(choices.some(choice=>choice.expression==='c'))
+    assert.ok(choices.some(choice=>choice.expression==='items[2]!'))
+    assert.ok(!choices.some(choice=>choice.expression==='b'))
+    const generatedPoint=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["generated","1"]')!
+    assert.ok(generatedPoint)
+    assert.ok(referencePickExpressions(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end',generatedPoint,drawn.sourceUses!)
+      .some(choice=>choice.expression==='generated[1]!'))
+    const edit=planSourceEdit(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end','c')!
+    assert.ok(edit)
+    const proposed:PatternSnapshot={...preview,revision:'proposal',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+    const proposal=await preparePattern(proposed,entry,auth(proposed),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(proposed))
+    const proposedResult=await run(proposal,{})
+    assert.equal(proposedResult.status,'success')
+    if(proposedResult.status!=='success')throw Error('Proposed preview failed')
+    assert.equal(verifyReferenceProposal(candidate.sourceSites!,proposal.sourceSites!,edit,lineSite,'end',selectedC,drawn.sourceUses!,proposedResult.sourceOutputs!,proposedResult.sourceUses!),true)
+    // Old unchanged evaluation (same coordinates) consumes b, not c.
+    assert.equal(verifyReferenceProposal(candidate.sourceSites!,candidate.sourceSites!,edit,lineSite,'end',selectedC,drawn.sourceUses!,drawn.sourceOutputs!,drawn.sourceUses!),false)
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
     const otherEntry={file:'entry.ts',exportName:'other'}
     const otherAuthority={...inspectPatternIdentity(preview,otherEntry),trusted:true}

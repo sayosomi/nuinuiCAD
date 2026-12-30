@@ -220,13 +220,13 @@
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "key": "alt+enter",
         "mac": "alt+enter",
-        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        "when": "editorTextFocus && (editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable))"
       },
       {
         "command": "nuinuiCAD.copyCanvasReference",
         "key": "ctrl+c",
         "mac": "cmd+c",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) || activeWebviewPanelId == 'nuinuiCAD.tsCanvas') && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         "args": { "canvasCopyShortcut": true }
       },
       {
@@ -296,7 +296,7 @@
         },
         {
           "command": "nuinuiCAD.copyCanvasReference",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.goToSourceDefinition",
@@ -312,7 +312,7 @@
         },
         {
           "command": "nuinuiCAD.pickReferenceFromCanvas",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)"
         },
         {
           "command": "nuinuiCAD.inlineModuleInstance",
@@ -583,7 +583,7 @@
         },
         {
           "command": "nuinuiCAD.copyCanvasReference",
-          "when": "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)",
+          "when": "(webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)) || (webviewId == 'nuinuiCAD.tsCanvas' && webviewSection == 'element')",
           "group": "1_modification@5"
         },
         {
@@ -858,7 +858,7 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "title": "%command.copyCanvasReference.title%",
         "category": "nuinuiCAD",
-        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !terminalFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",
@@ -883,7 +883,7 @@
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "title": "%command.pickReferenceFromCanvas.title%",
         "category": "nuinuiCAD",
-        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)) && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.convertPointToXYOffset",

@@ -1245,7 +1245,8 @@ export const registerVscodeReferencePickFeature = ({
   ensureCanvas,
   displayLanguageFor = vscodeDisplayLanguage,
   rustTransport,
-  nativeProcess
+  nativeProcess,
+  typeScriptPick
 }: {
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
   ensureCanvas: (
@@ -1254,6 +1255,7 @@ export const registerVscodeReferencePickFeature = ({
   displayLanguageFor?: () => string;
   rustTransport?: RustEvaluationTransport;
   nativeProcess?:()=>RustEvaluationProcess;
+  typeScriptPick?:(editor:vscode.TextEditor)=>boolean;
 }): vscode.Disposable & {
   isActiveFor: (document: vscode.TextDocument) => boolean;
   currentDraftDefinitionPickRequestFor: (document: vscode.TextDocument, panel: vscode.WebviewPanel) => number | undefined;
@@ -1896,6 +1898,7 @@ export const registerVscodeReferencePickFeature = ({
 
   const command = vscode.commands.registerCommand(VSCODE_REFERENCE_PICK_COMMAND_ID, async () => {
     const editor = vscode.window.activeTextEditor;
+    if(editor&&typeScriptPick?.(editor))return;
     if (!isSupportedSourceEditor(editor)) return;
     const languageAnalysisSession = languageAnalysisSessionFor(editor.document);
     const captured = referencePickTargetStateFor(editor, languageAnalysisSession);

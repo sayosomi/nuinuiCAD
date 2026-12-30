@@ -83,7 +83,7 @@ exports.run=async()=>{try{
   const selectedNav=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.mark'?o:undefined},'selected second occurrence');
   await until(canvasActive,'selected Canvas active for F12');
   await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut');
-  const definitionEditor=await until(()=>{const e=vscode.window.activeTextEditor;return e?.document.fileName.endsWith('nav-piece.ts')?e:undefined},'actual F12 across file');
+  const definitionEditor=await until(()=>{const e=vscode.window.activeTextEditor;return e?.document.fileName.endsWith('nav-piece.ts')&&e.document.getText(e.selection)==='point(x,2)'?e:undefined},'actual F12 across file');
   assert.equal(definitionEditor.document.getText(definitionEditor.selection),'point(x,2)');
   write({step:'cross file F12',source:definitionEditor.document.fileName,selection:definitionEditor.document.getText(definitionEditor.selection),panels:panels('nuinuiCAD.tsCanvas'),observation:await observation()});
   await cmd('nuinuiCAD.revealInCanvas');
@@ -160,6 +160,71 @@ exports.run=async()=>{try{
   assert.deepEqual(mixedRoundtrip.paths,[['endpoint']]);await until(canvasActive,'mixed reveal actual activation');
   write({step:'mixed whole and endpoint occurrence',mixedRefusal,mixedRoundtrip});
   await cmd('workbench.action.closeAllEditors');
+  const pickDoc=await open('pick.ts');await cmd('nuinuiCAD.openCanvas')
+  let pickView=await renderedAfter(0);assert.ok(!pickView.diagnostic)
+  const pickPoint=async(marker,expect,view,name='target')=>{
+    const editor=await vscode.window.showTextDocument(pickDoc,{viewColumn:vscode.ViewColumn.One,preview:false})
+    const offset=pickDoc.getText().indexOf(marker)+marker.length
+    editor.selection=new vscode.Selection(pickDoc.positionAt(offset),pickDoc.positionAt(offset))
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'registered reference Pick activates Canvas')
+    const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'actual Pick view ready')
+    const point=view.geometry.find(g=>g.path.join('.')===name).point
+    const screen={x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom}
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...screen})
+    try{await until(()=>pickDoc.getText().includes(expect),'verified reference edit')}
+    catch(error){write({step:'pick failure state',text:pickDoc.getText(),observation:await observation(),history:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(x=>x.type.startsWith('referencePick'))});throw error}
+    await until(()=>vscode.window.activeTextEditor?.document===pickDoc&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.uri?.fsPath===pickDoc.uri.fsPath,'return to actual native Source tab')
+    return renderedAfter(view.generation)
+  }
+  pickView=await pickPoint('/* keep */ en','/* keep */ target)',pickView)
+  assert.deepEqual(pickView.geometry.find(g=>g.path.join('.')==='positional').end,{x:20,y:15})
+  await cmd('undo')
+  const undone=await renderedAfter(pickView.generation)
+  assert.ok(pickDoc.getText().includes('/* keep */ end)'))
+  assert.deepEqual(undone.geometry.find(g=>g.path.join('.')==='positional').end,{x:10,y:0})
+  await cmd('redo')
+  pickView=await renderedAfter(undone.generation)
+  assert.ok(pickDoc.getText().includes('/* keep */ target)'))
+  pickView=await pickPoint('/* keep shorthand */ en','/* keep shorthand */ end: other}',pickView,'other')
+  assert.deepEqual(pickView.geometry.find(g=>g.path.join('.')==='named').end,{x:-10,y:10})
+  write({step:'registered Reference Pick with proposed real Worker, exact comment retention and Undo/Redo',pickView})
+  // The previous valid drawing is only a provisional Pick display for the
+  // exact emptied slot. It does not restore ordinary Reveal/Copy authority.
+  await replace(pickDoc,pickDoc.getText().replace('/* keep */ target)','/* keep */ )'))
+  pickView=await pickPoint('/* keep */ ','/* keep */ draftTarget)',pickView,'draftTarget')
+  assert.ok(!pickView.diagnostic,pickView.diagnostic)
+  assert.deepEqual(pickView.geometry.find(g=>g.path.join('.')==='positional').end,{x:5,y:18})
+  write({step:'exact provisional draft reference hole verified and committed',pickView})
+  const pickStart=async()=>{
+    const editor=await vscode.window.showTextDocument(pickDoc,{viewColumn:vscode.ViewColumn.One,preview:false})
+    const pos=pickDoc.positionAt(pickDoc.getText().indexOf('/* keep */ draftTarget')+'/* keep */ draft'.length)
+    editor.selection=new vscode.Selection(pos,pos)
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'pick activated for refusal control')
+    return until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'pick ready for refusal control')
+  }
+  const clickTarget=async ready=>{
+    const point=pickView.geometry.find(g=>g.path.join('.')==='target').point
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+point.x*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-point.y*ready.viewport.zoom})
+  }
+  const cancelReady=await pickStart();const unchanged=pickDoc.getText()
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='finished'?o:undefined},'pick cancel received')
+  await clickTarget(cancelReady)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='target'?o:undefined},'ordinary selection after cancel')
+  assert.equal(pickDoc.getText(),unchanged)
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const o=await observation();return o?.type==='referenceCopyResult'?o:undefined},'registered copy reference without system clipboard')
+  assert.equal(copied.expression,'target')
+  const staleReady=await pickStart()
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',true);await clickTarget(staleReady)
+  const staleProof=await until(async()=>{const o=await observation();return o?.type==='referencePickVerified'?o:undefined},'genuine held proposal result')
+  const changed=pickDoc.getText()+'// intervening edit\n'
+  await replace(pickDoc,changed)
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  const afterStale=await renderedAfter(pickView.generation);assert.ok(!afterStale.diagnostic)
+  assert.equal(pickDoc.getText(),changed)
+  write({step:'registered cancel, scoped copy, and stale proposal rejected',copied,staleRequest:staleProof.request})
+  await pickDoc.save();await cmd('workbench.action.closeAllEditors');
   await open('isolation.ts');await cmd('nuinuiCAD.openCanvas');const isolated=await renderedAfter(0);
   assert.ok(!isolated.diagnostic,isolated.diagnostic);assert.deepEqual(isolated.geometry[0].point,{x:1,y:2});write({step:'actual opaque Worker network denied',isolated});
   await cmd('workbench.action.closeAllEditors');
