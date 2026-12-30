@@ -35,6 +35,7 @@ import { resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSou
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
 import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
+import { parseDslDeclaredValueType, type DslTypeDiagnostic } from "./dslTypeParser";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { inlineRecordCollectionMemberId, readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic, type RecordValueSemantic } from "./recordSemanticAnalysis";
 import { dslValueTypesEqual, type DslValueType } from "./dslValueTypes";
@@ -62,7 +63,7 @@ import { parseScalarExpression } from "../scalars/expressionParser";
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "../scalars/builtinFunctions";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarCallExpressionNode,
   TypedScalarExpression, TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
-import { scalarTypesEqual, type ChoiceScalarType, type ScalarEvaluation, type ScalarValue } from "../scalars/types";
+import { scalarTypesEqual, type ChoiceScalarType, type ScalarExpressionType, type ScalarEvaluation, type ScalarValue } from "../scalars/types";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslSpan } from "./dslTypes";
@@ -2865,6 +2866,157 @@ const proveGraphLiteralPointCoalesceDeclaration=(compiled:CompiledDslDocument,in
   return occurrence;
 };
 
+/** Two-option choice type comparison is exact and bounded. The spelling of
+ * the labels is not special-cased, and malformed type payloads fail closed. */
+const exactTwoOptionChoice=(type:DslValueType|ScalarExpressionType|null|undefined,options:readonly string[]):boolean=>
+  type?.kind==="choice"&&Array.isArray(type.options)&&type.options.length===2&&
+  options.length===2&&type.options[0]===options[0]&&type.options[1]===options[1];
+
+/** The only scalar selector admitted by the bounded literal point match is
+ * an exact preceding root const with an authored choice literal. Its keyed
+ * declaration version, not a scan of the runtime scalar program, is authority. */
+const proveGraphLiteralChoiceSelector=(compiled:CompiledDslDocument,index:number,reference:ModuleScalarReference,
+    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>)=>{
+  const target=reference.target,namespace=compiled.sourceLexicalNamespace,map=authority.map,rootScope=namespace?.scopeIndex.rootScopeId;
+  if(!namespace||!rootScope||reference.resolution!=="resolved"||target?.kind!=="documentBinding"||
+      target.statementIndex>=index||target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId||
+      target.bindingId!==bindingIdForStableStatementId(target.statementId))return null;
+  const i=target.statementIndex,sid=target.statementId,selector=compiled.statements[i],info=map.statements[i];
+  if(selector?.kind!=="typedDeclaration"||selector.bindingKind!=="const"||selector.exported||selector.enclosing!==null||
+      selector.name!==reference.name||!selector.nameSpan||!selector.payloadSpans.initializer||
+      selector.valueType?.kind!=="choice"||!Array.isArray(selector.valueType.options)||selector.valueType.options.length!==2||
+      selector.valueType.options[0]===selector.valueType.options[1]||!selector.valueType.options.every(value=>typeof value==="string"&&ordinaryPointReferenceName.test(value))||
+      !info?.range||authority.artifact.statementIdByStatementIndex.get(i)!==sid||
+      compiled.statements!==authority.artifact.parsed.statements||compiled.moduleMaterialization?.rootDocumentId!==authority.root.documentId||
+      map.elementIdByStatementIndex.has(i)||compiled.moduleMaterialization.elementIdBySourceStatementIndex.has(i)||
+      !exactAuthoredDrawableSourceFacts(compiled,namespace,map,authority.root.sourceRevision,spend).exact(i,sid)||
+      provenOrdinaryScope(compiled,i,authority.root.sourceRevision,spend)!==rootScope)return null;
+  const options=selector.valueType.options,lookup=resolveSourceLexicalDeclaration(namespace,index,reference.name,spend);
+  const cell=namespace.declarationsByScopeAndName.get(rootScope)?.get(reference.name);
+  if(lookup.kind!=="resolved"||lookup.declaration.kind!=="typedDeclaration"||lookup.declaration.statement!==selector||
+      lookup.declaration.statementId!==sid||lookup.declaration.statementIndex!==i||lookup.declaration.scopeId!==rootScope||
+      !cell||!spend(cell.length)||sourceDeclarationsInNamespace(cell).length!==1||
+      !lookup.declaration.nameSpan||!sameSpan(lookup.declaration.nameSpan,selector.nameSpan))return null;
+  const init=selector.payloadSpans.initializer,logical=exactGraphImmutableInitializer(compiled,i,selector,init,spend,authority);
+  if(!logical||!spend(selector.initializer.length+selector.name.length+1)||
+      logical.logicalText.slice(selector.nameSpan.start,selector.nameSpan.end)!==selector.name)return null;
+  const physical=selector.namePhysicalSpan,projected=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,selector.nameSpan);
+  if(physical?.sourceRevision!==authority.root.sourceRevision||projected?.sourceRevision!==authority.root.sourceRevision||
+      !Array.isArray(physical.segments)||physical.segments.length!==1||projected.segments.length!==1||
+      !physical.segments[0]||physical.segments[0].from!==projected.segments[0]!.from||physical.segments[0].to!==projected.segments[0]!.to||
+      compiled.spans.sourceMap.source.slice(projected.segments[0]!.from,projected.segments[0]!.to)!==selector.name)return null;
+  const typeSpan=selector.payloadSpans.type,typePhysical=selector.payloadPhysicalSpans?.type;
+  if(!typeSpan||typeSpan.start<selector.nameSpan.end||typeSpan.end>init.start||typeSpan.end<=typeSpan.start||
+      !spend(typeSpan.end-typeSpan.start+1))return null;
+  const projectedType=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,typeSpan);
+  if(typePhysical?.sourceRevision!==authority.root.sourceRevision||projectedType?.sourceRevision!==authority.root.sourceRevision||
+      !Array.isArray(typePhysical.segments)||typePhysical.segments.length!==projectedType.segments.length||
+      !spend(typePhysical.segments.length))return null;
+  for(let k=0;k<projectedType.segments.length;k++){
+    const expected=projectedType.segments[k]!,actual=typePhysical.segments[k];
+    if(!actual||actual.from!==expected.from||actual.to!==expected.to)return null;
+  }
+  const typeDiagnostics:DslTypeDiagnostic[]=[];
+  const parsedType=parseDslDeclaredValueType(logical.logicalText,typeSpan,typeDiagnostics);
+  if(typeDiagnostics.length||!exactTwoOptionChoice(parsedType.valueType,options)||
+      !Array.isArray(selector.choiceOptionSpans)||selector.choiceOptionSpans.length!==2||parsedType.choiceOptionSpans.length!==2||
+      !spend(2))return null;
+  let prior=typeSpan.start;
+  for(let k=0;k<2;k++){
+    const span=selector.choiceOptionSpans[k],option=options[k]!;
+    if(!span||!sameSpan(span,parsedType.choiceOptionSpans[k]!)||span.start<prior||span.end>typeSpan.end||span.end-span.start!==option.length||
+      logical.logicalText.slice(span.start,span.end)!==option)return null;
+    const optionPhysical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,span);
+    if(optionPhysical?.sourceRevision!==authority.root.sourceRevision||optionPhysical.segments.length!==1||
+      compiled.spans.sourceMap.source.slice(optionPhysical.segments[0]!.from,optionPhysical.segments[0]!.to)!==option)return null;
+    prior=span.end;
+  }
+  const parsed=parseScalarExpression(logical.logicalText,init,{rolePostfix:true}),raw=parsed.ast;
+  if(parsed.diagnostics.length||raw?.kind!=="unresolvedChoiceLiteral"||!sameSpan(raw.span,init)||
+      !options.includes(raw.raw)||selector.initializer!=="@"+raw.raw)return null;
+  const catalog=compiled.bindingAnalysis?.catalog,versions=compiled.bindingVersions;
+  const binding=catalog?.bindingsById.get(target.bindingId),bindings=catalog?.bindingsByEffectiveScopeAndName.get(rootScope)?.get(reference.name);
+  const ids=versions?.versionIdsByBindingId.get(target.bindingId),version=versions?.versionsById.get(sid),literal=version?.initializer;
+  if(!binding||binding.id!==target.bindingId||binding.kind!=="typed"||binding.mutability!=="const"||
+      binding.name!==selector.name||binding.statementIndex!==i||binding.effectiveScopeId!==rootScope||
+      binding.visibility?.kind!=="typed"||binding.visibility.scopeId!==rootScope||binding.resolutionMode!=="sourceLookup"||
+      !binding.nameSpan||!sameSpan(binding.nameSpan,selector.nameSpan)||!exactTwoOptionChoice(binding.declaredType,options)||
+      !Number.isSafeInteger(binding.rank)||binding.rank<0||!Array.isArray(bindings)||!spend(bindings.length)||bindings.length!==1||bindings[0]!==binding||
+      !Array.isArray(ids)||ids.length!==1||ids[0]!==sid||
+      version?.id!==sid||version.kind!=="declare"||version.bindingKind!=="const"||version.bindingId!==target.bindingId||version.scopeId!==rootScope||
+      version.control?.kind!=="linear"||version.control.scopeId!==rootScope||!Array.isArray(version.control.ownerChain)||version.control.ownerChain.length!==0||
+      version.predecessorId!==undefined||version.initialState?.kind!=="uncomputed"||
+      !Number.isFinite(version.sourceOrder)||version.sourceOrder<0||!exactTwoOptionChoice(version.declaredType,options)||
+      literal?.kind!=="choiceLiteral"||!literal.span||!sameSpan(literal.span,init)||literal.value!==raw.raw||
+      !exactTwoOptionChoice(literal.type,options))return null;
+  return {target,selector,options,version};
+};
+
+/** Required point match on a directly authored literal two-option const.
+ * Match selection itself remains the evaluator's responsibility. */
+const proveGraphLiteralChoicePointMatchDeclaration=(compiled:CompiledDslDocument,index:number,
+    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):GeometryValueOccurrence|null=>{
+  const graph=compiled.typedDependencyGraph,rootScope=compiled.sourceLexicalNamespace?.scopeIndex.rootScopeId;
+  if(!graph||!rootScope)return null;
+  const identity=proveImmutableDeclarationIdentity(compiled,index,"point",rootScope,spend,authority);
+  if(!identity)return null;
+  const {statement,value,initializer,occurrence}=identity,expr=value.valueExpression;
+  if(statement.enclosing!==null||value.initializer!==null||value.construction!==null||value.backingTarget!==null||
+      expr?.kind!=="match"||expr.geometryScrutinee!==undefined||!expr.span||!sameSpan(expr.span,initializer)||
+      !immutableDeclaredTypeMatches(expr.valueType,"point",false))return null;
+  const logical=exactGraphImmutableInitializer(compiled,index,statement,initializer,spend,authority);
+  if(!logical||!spend(statement.initializer.length+1))return null;
+  const parsed=parseScalarExpression(logical.logicalText,initializer,{allowOpaqueNamedCalls:true,rolePostfix:true}),raw=parsed.ast;
+  const scrutinee=expr.scrutinee;
+  if(parsed.diagnostics.length||raw?.kind!=="valueMatch"||!sameSpan(raw.span,initializer)||raw.scrutinee?.kind!=="reference"||
+      !ordinaryPointReferenceName.test(raw.scrutinee.name)||scrutinee?.ast?.kind!=="reference"||!scrutinee.ast.span||!scrutinee.ast.nameSpan||
+      !sameSpan(scrutinee.ast.span,raw.scrutinee.span)||!sameSpan(scrutinee.ast.nameSpan,raw.scrutinee.nameSpan)||
+      scrutinee.ast.name!==raw.scrutinee.name||
+      !Array.isArray(scrutinee.references)||scrutinee.references.length!==1||!Array.isArray(scrutinee.geometryProperties)||
+      scrutinee.geometryProperties.length!==0||!Array.isArray(scrutinee.geometryBuiltinArguments)||scrutinee.geometryBuiltinArguments.length!==0||
+      scrutinee.optionalMembers?.length||scrutinee.staticNames?.length||scrutinee.loopMemberReferences?.length||
+      scrutinee.sourceOptionalMatchBindings?.length||scrutinee.localArgumentOccurrences?.size)return null;
+  const ref=scrutinee.references[0];
+  if(!ref||ref.optionalGeometryMatch!==undefined||ref.optionalCollectionMatch!==undefined||
+      ref.name!==raw.scrutinee.name||!ref.span||!ref.nameSpan||!sameSpan(ref.span,raw.scrutinee.span)||
+      !sameSpan(ref.nameSpan,raw.scrutinee.nameSpan)||logical.logicalText.slice(raw.scrutinee.span.start,raw.scrutinee.span.end)!==ref.name)return null;
+  const source=proveGraphLiteralChoiceSelector(compiled,index,ref,spend,authority);
+  if(!source||!exactTwoOptionChoice(scrutinee.type,source.options))return null;
+  const ownKey=geometryValueOccurrenceKey(occurrence),edges=graph.directByEndpointId.get("geometry-value:"+ownKey);
+  if(!Array.isArray(edges)||!spend(edges.length)||edges.length!==1)return null;
+  const edge=edges[0];
+  if(!edge||edge.kind!=="initializer"||!ordinaryRequiredDependencyEdge(edge)||edge.moduleCompletion||
+      edge.from?.kind!=="geometry-value"||edge.from.id!==ownKey||edge.from.name!==occurrence.sourceStatementId||
+      edge.from.statementIndex!==index||!Number.isFinite(edge.from.sourceExecutionPosition)||
+      (edge.from.sourceExecutionPosition??-1)<=source.version.sourceOrder||edge.to?.kind!=="binding"||
+      edge.to.id!==source.target.bindingId||edge.to.name!==ref.name||edge.to.statementIndex!==source.target.statementIndex||
+      !edge.to.span||!source.selector.nameSpan||!sameSpan(edge.to.span,source.selector.nameSpan)||
+      !edge.span||!sameSpan(edge.span,raw.scrutinee.span)||graph.directByEndpointId.has("binding:"+source.target.bindingId))return null;
+  const match=edge.from.rootConstruction,typed=match?.kind==="match"?match.scrutinee:undefined;
+  if(match?.kind!=="match"||typed?.kind!=="reference"||typed.optionalGeometryMatch!==undefined||
+      typed.optionalGeometryMatchExplicitNone!==undefined||typed.optionalCollectionMatch!==undefined||
+      !typed.span||!typed.nameSpan||typed.bindingId!==source.target.bindingId||
+      typed.name!==ref.name||!sameSpan(typed.span,ref.span)||!sameSpan(typed.nameSpan,ref.nameSpan)||
+      !exactTwoOptionChoice(typed.type,source.options)||!Array.isArray(expr.arms)||!Array.isArray(raw.arms)||!Array.isArray(match.arms)||
+      expr.arms.length!==2||raw.arms.length!==2||match.arms.length!==2||!spend(6))return null;
+  const seen=new Set<string>();
+  for(let k=0;k<2;k++){
+    const arm=expr.arms[k],authored=raw.arms[k],lowered=match.arms[k];
+    if(!arm||!authored||!lowered||seen.has(arm.label)||!source.options.includes(arm.label)||
+      authored.label!==arm.label||lowered.label!==arm.label||!arm.labelSpan||!authored.labelSpan||
+      !sameSpan(arm.labelSpan,authored.labelSpan)||authored.choiceMarker!==true||
+      logical.logicalText.slice(arm.labelSpan.start,arm.labelSpan.end)!=="@"+arm.label||
+      arm.binder!==undefined||arm.binderSpan!==undefined||authored.binder!==undefined||authored.binderSpan!==undefined||
+      lowered.binderId!==undefined||lowered.geometryBinderId!==undefined||arm.expression?.kind!=="construction"||
+      authored.expression?.kind!=="call"||!arm.expression.span||!sameSpan(arm.expression.span,authored.expression.span)||
+      !immutableDeclaredTypeMatches(arm.expression.valueType,"point",false))return null;
+    const coordinate=proveExactLiteralCoordinateConstruction(logical.logicalText,arm.expression.span,arm.expression.construction,spend);
+    if(!coordinate||!exactTypedLiteralCoordinate(coordinate,lowered.expression))return null;
+    seen.add(arm.label);
+  }
+  return occurrence;
+};
+
 /** For graph-only alias declarations, identity is rooted in actual lexical
  * links, not names or equal result values. The runtime may collapse multiple
  * aliases to one terminal; each selected alias still has its own publication. */
@@ -3028,6 +3180,10 @@ const queryDslImmutablePointEvaluationResultInContext = (
     }
     if(expression?.kind==="coalesce"){
       const occurrence=kind==="point"?proveGraphLiteralPointCoalesceDeclaration(compiled,index,spend,authority):null;
+      return occurrence?{occurrence,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
+    }
+    if(expression?.kind==="match"){
+      const occurrence=kind==="point"?proveGraphLiteralChoicePointMatchDeclaration(compiled,index,spend,authority):null;
       return occurrence?{occurrence,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
     }
   }
@@ -3218,10 +3374,11 @@ const proveDirectModuleDrawableExportSource=(compiled:ModuleDrawableSourceDocume
   return entry;
 };
 
-const ordinaryRequiredGeometryEdge=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
+const ordinaryRequiredDependencyEdge=(edge:TypedDependencyEdge)=>edge.requiredness==="required"&&!edge.activation&&!edge.reason&&
   edge.demandIndexAlternatives===undefined&&edge.generatedOccurrenceDemands===undefined&&!edge.generatedSelectionStage&&
   !edge.temporalCarryDemand&&!edge.moduleCarryDemandOnly&&edge.moduleConservativeSchedulingOwner===undefined&&
   edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
+const ordinaryRequiredGeometryEdge=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&ordinaryRequiredDependencyEdge(edge);
 
 /** Direct required literal coordinate const or a single authored alias to
  * one. Static anchor may be the terminal while the effective root input is
