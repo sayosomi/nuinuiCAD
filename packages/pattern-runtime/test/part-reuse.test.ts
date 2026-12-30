@@ -97,6 +97,8 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
     await page.goto('http://127.0.0.1:'+addr.port)
     await page.addScriptTag({content:host})
     const s=snapshot(),p=await prepared(s),a=auth(s)
+    const ordinary=await preparePattern(s,entry,a,{forceFresh:true})
+    assert.equal(ordinary.reusable,undefined)
     assert.equal(p.reusable,true)
     await page.evaluate(a=>window.patternTest.reset(a,5000),a)
     const input={width:12,leftX:24,chooseLeft:true,fail:false,cycle:false}
@@ -116,12 +118,14 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
       const observed=result(await run(p,i))
       const independent=result(await fresh(p,i))
       assert.deepEqual(observed.value,independent.value)
+      assert.deepEqual(await fresh(ordinary,i),{status:'success',value:observed.value})
       assert.equal(independent.counts.reused,0)
       assert.deepEqual(observed.counts,expected)
       values.push(observed.value)
       return observed
     }
     assert.deepEqual(first.value,result(await fresh(p,input)).value)
+    assert.deepEqual(await fresh(ordinary,input),{status:'success',value:first.value})
     const twins=result(await fresh(p,{...input,leftX:90}))
     const equalGeometry=twins.value as {left:unknown;right:unknown}
     assert.deepEqual(equalGeometry.left,equalGeometry.right)
@@ -151,6 +155,7 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
     const failed={...shared,fail:true}
     const failure=await run(p,failed)
     assert.deepEqual(failure,await fresh(p,failed))
+    assert.deepEqual(failure,await fresh(ordinary,failed))
     assert.equal(failure.status,'error')
     await retainedClosed
     assert.equal((await stats()).frames,0)
@@ -159,6 +164,7 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
     const cycle=await run(p,cyclic)
     assert.deepEqual(cycle,await fresh(p,cyclic))
     assert.deepEqual(cycle,{status:'error',diagnostic:'Part dependency cycle'})
+    assert.equal((await fresh(ordinary,cyclic)).status,'error')
     await verify(shared,{evaluated:5,reused:0})
     // Same bytes and another revision cannot keep old initialized modules.
     const next=snapshot('2'),nextPrepared=await prepared(next)
@@ -224,6 +230,17 @@ export function view(){return P({n:1/0})}`)
     await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(unprovenData))
     assert.deepEqual(await run(unprovenPrepared,{}),{status:'success',value:{n:null},trace:[],reuseFallback:true})
     assert.equal((await stats()).frames,0)
+    const thenable=snapshot('6',`import {definePart} from '@nuinuicad/sdk'
+const P=definePart(({n}:{n:number})=>({n}))
+export function view(){return {then:({}).hasOwnProperty,p:P({n:1})}}`)
+    const thenablePrepared=await prepared(thenable)
+    const ordinaryPrepared=await preparePattern(thenable,entry,auth(thenable),{forceFresh:true})
+    assert.equal(thenablePrepared.reusable,true)
+    assert.equal(ordinaryPrepared.reusable,undefined)
+    await page.evaluate(a=>window.patternTest.reset(a,1500),auth(thenable))
+    assert.deepEqual(await run(ordinaryPrepared,{}),{status:'error',diagnostic:'Pattern execution timed out'})
+    await page.evaluate(a=>window.patternTest.reset(a,1500),auth(thenable))
+    assert.deepEqual(await run(thenablePrepared,{}),{status:'error',diagnostic:'Pattern execution timed out'})
     assert.equal(values.length,7)
   }finally{
     await browser?.close()

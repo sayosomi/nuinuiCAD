@@ -34,8 +34,11 @@ self.addEventListener('message', async (event) => {
     if (running) return;
     running = true;
     try {
-      const evaluation = persistent ? runReusableEvaluation(() => entry(input)) : {value:await entry(input)};
-      const json = stringify(evaluation.value);
+      const evaluation = persistent ? runReusableEvaluation(() => entry(input)) : {value:entry(input)};
+      // Preserve ordinary JS entry completion in both paths, including
+      // promise/thenable assimilation after non-data proof fallback.
+      const value = await evaluation.value;
+      const json = stringify(value);
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback});
       if (!persistent) close();
@@ -117,7 +120,8 @@ export function inspectPatternIdentity(snapshot: PatternSnapshot, entry: Entry):
   return identityFor(snapshot, entry, fileMap(snapshot.files))
 }
 
-export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority): Promise<PreparedPattern> {
+export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
+  options: Readonly<{ forceFresh?: boolean }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -135,7 +139,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     deps.set(dep.name, { entry: dep.entry, files })
   }
   if (inputBytes > MAX_INPUT) throw new Error('Pattern or dependency snapshot exceeds development limit')
-  const certified = deps.size===0 ? proveReusableParts(sources,entry) : undefined
+  const certified = !options.forceFresh && deps.size===0 ? proveReusableParts(sources,entry) : undefined
   const sdk = new Map(SDK_FILES.map(file => [file, readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',

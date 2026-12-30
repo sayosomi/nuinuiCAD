@@ -153,6 +153,9 @@ export function runReusableEvaluation<T>(draw:()=>T): {value:T;trace:readonly Pa
   beginPartEvaluation()
   try {
     const value=draw()
+    // Entry output participates in the proof too. A callable then/toJSON or
+    // inherited/accessor behavior cannot be treated as cached plain values.
+    freezeData(value)
     return {value,trace:finishPartEvaluation(true),fallback:false}
   }catch(error){
     finishPartEvaluation(false)

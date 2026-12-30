@@ -82,7 +82,7 @@ and results, and actual child calls. Scalars from JS arithmetic are compared
 by value. Only exactly matching, successful data results are reused. A changed
 branch replaces obsolete children; an exception clears tentative cache and
 ends that session. Unsupported data/size proof falls back to ordinary execution
-without retention. The host requalifies current authorization and request
+without retention. The complete entry result must also be plain proof data; both entry paths retain ordinary JS await/thenable semantics. The host requalifies current authorization and request
 identity before accepting or reading results, and stops on revision, source,
 dependency, artifact or trust changes. Module/definition/source edits retire
 the whole session for now; cross-revision reuse is deliberately unproven.
@@ -94,7 +94,7 @@ TSX_TSCONFIG_PATH=packages/pattern-runtime/tsconfig.json node --import tsx --tes
 ```
 
 It records actual eligible part evaluation/reuse counts against an independent
-fresh Worker for every case (including exceptions and cycles), two instances
+fresh Worker for every case (including exceptions and cycles); a host-only forced-fresh option also runs the same original source through the ordinary uninstrumented path, including entry completion/thenable semantics, two instances
 of the same definition with distinct occurrence identities, independent/shared
 changes and changed branches. It also verifies source/dependency/WASM/trust
 retirement, unproven identity and data fallback, and separate selected preview.
