@@ -1,4 +1,5 @@
 import { bezier, point, polar, offset, segment } from '@nuinuicad/sdk'
+import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
 type Assert<T extends true> = T
@@ -83,4 +84,20 @@ export function checkTypes() {
   // @ts-expect-error unreturned name is not inferred
   void h.unknown
   return { numericLength, numericX, shortLength, dartLength, curveLength, formTypes, mixed, dart, shortHand, namedOffset, namedPolar, namedCurve }
+}
+
+// Every possible member matters, not just keys common to the union.
+export function checkUnionOptions(a: Point, b: Point,
+  invalid: (BezierOptions & { start: Point }) | (BezierOptions & { typo: number }),
+  duplicateEndpoints: (BezierOptions & { start: Point }) | (BezierOptions & { end: Point }),
+  maybeInvalid: BezierOptions | (BezierOptions & { typo: number }),
+  valid: BezierOptions | (BezierOptions & { intermediates: [] })
+) {
+  // @ts-expect-error all branches include a forbidden mixed option
+  bezier(a, b, invalid)
+  // @ts-expect-error duplicate start or end in every possible member
+  bezier(a, b, duplicateEndpoints)
+  // @ts-expect-error a possible branch includes a known extra mixed option
+  bezier(a, b, maybeInvalid)
+  return bezier(a, b, valid)
 }

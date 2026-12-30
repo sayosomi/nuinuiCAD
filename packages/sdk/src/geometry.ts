@@ -74,7 +74,10 @@ export type BezierInput = Readonly<{
 export type BezierOptions = Omit<BezierInput, 'start' | 'end'>
 // Keep extra keys (including duplicate endpoints on a variable) out of the
 // mixed call without exposing never-valued endpoint suggestions to the editor.
-type CheckedBezierOptions<O extends BezierOptions> = BezierOptions & O & Record<Exclude<keyof O, keyof BezierOptions>, never>
+// keyof a union contains only its common keys; inspect each member so an
+// invalid key cannot disappear behind a value typed as a union.
+type MemberKeys<T> = T extends unknown ? keyof T : never
+type CheckedBezierOptions<O extends BezierOptions> = BezierOptions & O & Record<Exclude<MemberKeys<O>, keyof BezierOptions>, never>
 export type Part<O extends object> = Readonly<O> & Readonly<{ [partKind]: true }>
 
 const points = new WeakSet<object>()
