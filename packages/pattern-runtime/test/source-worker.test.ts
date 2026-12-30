@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, planSourceEdit, verifyReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -208,6 +208,47 @@ export const none=()=>Piece({})
     // Old unchanged evaluation (same coordinates) consumes b, not c.
     assert.equal(verifyReferenceProposal(candidate.sourceSites!,candidate.sourceSites!,edit,lineSite,'end',selectedC,drawn.sourceUses!,drawn.sourceOutputs!,drawn.sourceUses!),false)
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    // A new two-hole declaration is not executed until the last selected
+    // reference is ready. Its only provisional geometry is the exact prior
+    // real Worker result; verify all picks from the complete real proposal.
+    const insertAt=text.indexOf('  return {a,b,c')
+    const snippet='  const fresh=segment( , )\n'
+    const freshText=text.slice(0,insertAt)+snippet+text.slice(insertAt)
+    const freshSnapshot={...preview,revision:'fresh-draft',files:[{path:'entry.ts',text:freshText}]}
+    const firstOffset=freshText.indexOf('segment( , )')+'segment( '.length
+    const firstSelection={start:firstOffset,end:firstOffset}
+    const firstDraft=inspectFreshReferenceDraft(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection)
+    assert.deepEqual(firstDraft?.holes.map(h=>h.role),['start','end'])
+    const actualA=drawn.sourceOutputs!.find(o=>o.path.join('.')==='a')!
+    const firstChoices=freshReferenceExpressions(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,actualA,firstDraft)
+    assert.ok(firstChoices.some(c=>c.expression==='a'))
+    assert.deepEqual(freshReferenceExpressions(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,actualA,{...firstDraft!}),[],'shape alone cannot authorize a cached role proof')
+    assert.ok(!firstChoices.some(c=>c.expression==='items[0]!'),'partial pick must not assume mutable array membership')
+    const wholePath=drawn.sourceOutputs!.find(o=>o.path.join('.')==='line')!
+    assert.deepEqual(freshReferenceExpressions(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,wholePath),[],'a path cannot fill a point hole')
+    const firstPick=planFreshReference(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,firstChoices.find(c=>c.expression==='a')!,firstDraft)!
+    assert.ok(firstPick&&!firstPick.completed)
+    const partialText=freshText.slice(0,firstPick.write.range.start)+firstPick.write.newText+freshText.slice(firstPick.write.range.end)
+    const partial={...freshSnapshot,revision:'fresh-partial',files:[{path:'entry.ts',text:partialText}]}
+    const secondOffset=partialText.indexOf('segment( a, )')+'segment( a, '.length
+    const secondSelection={start:secondOffset,end:secondOffset}
+    assert.equal(inspectFreshReferenceDraft(candidate.sourceSites!,preview,partial,entry,auth(partial),'entry.ts',secondSelection)?.selected.role,'end')
+    const secondChoices=freshReferenceExpressions(candidate.sourceSites!,preview,partial,entry,auth(partial),'entry.ts',secondSelection,selectedC)
+    const secondPick=planFreshReference(candidate.sourceSites!,preview,partial,entry,auth(partial),'entry.ts',secondSelection,secondChoices.find(c=>c.expression==='c')!)!
+    assert.ok(secondPick?.completed)
+    const finalText=partialText.slice(0,secondPick.write.range.start)+secondPick.write.newText+partialText.slice(secondPick.write.range.end)
+    const finalSnapshot={...partial,revision:'fresh-complete',files:[{path:'entry.ts',text:finalText}]}
+    const finalPattern=await preparePattern(finalSnapshot,entry,auth(finalSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(finalSnapshot))
+    const finalRun=await run(finalPattern,{})
+    assert.equal(finalRun.status,'success',JSON.stringify(finalRun))
+    if(finalRun.status!=='success')throw Error('fresh proposal failed')
+    const insertion={file:'entry.ts',range:{start:secondPick.insertion.start,end:secondPick.insertion.start},oldText:'',newText:finalText.slice(secondPick.insertion.start,secondPick.insertion.end)}
+    const selectedBoth=[{role:'start',selected:actualA},{role:'end',selected:selectedC}]
+    assert.equal(verifyFreshReferenceProposal(candidate.sourceSites!,finalPattern.sourceSites!,insertion,secondPick.call,'segment',selectedBoth,finalRun.sourceOutputs!,finalRun.sourceUses!),true)
+    const otherB=drawn.sourceOutputs!.find(o=>o.path.join('.')==='b')!
+    assert.equal(verifyFreshReferenceProposal(candidate.sourceSites!,finalPattern.sourceSites!,insertion,secondPick.call,'segment',[{role:'start',selected:actualA},{role:'end',selected:otherB}],finalRun.sourceOutputs!,finalRun.sourceUses!),false,'equal coordinates cannot prove a different point')
+    assert.equal(verifyFreshReferenceProposal(candidate.sourceSites!,finalPattern.sourceSites!,insertion,secondPick.call,'segment',selectedBoth,finalRun.sourceOutputs!,finalRun.sourceUses!.filter(u=>u.role!=='start'||u.target.site!=='entry.ts:'+secondPick.call.start)),false,'every picked role needs an actual use')
     const copyText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
 const Piece=definePart((_:object)=>{
   const a=point(0,0), b=point(10,0)

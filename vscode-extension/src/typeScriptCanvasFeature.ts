@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 import type { PatternSnapshot } from '../../packages/pattern-runtime/src/compiler'
-import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit } from '../../packages/pattern-runtime/src/source-sites'
+import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft } from '../../packages/pattern-runtime/src/source-sites'
 import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
 import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import type { PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
@@ -148,9 +148,21 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       type NavigationRequest={id:number;kind:'reveal'|'definition';editor?:vscode.TextEditor;version?:number;offset?:number;selectionStart?:number;selectionEnd?:number}
       let pendingNavigation:NavigationRequest|undefined
       type PickRequest={id:number;editor:vscode.TextEditor;version:number;selectionStart:number;selectionEnd:number;
-        original:PatternSnapshot;sites:SourceSites;target:CallSite;argument:ArgumentSite;state:'choosing'|'planning'|'verifying'|'claimed';
+        original:PatternSnapshot;sites:SourceSites;target?:CallSite;argument:ArgumentSite;fresh?:FreshReferenceDraft;state:'choosing'|'planning'|'verifying'|'claimed';
         draft?:{snapshot:PatternSnapshot;fingerprint:string;cursor:number;whitespace:string;predecessor:number};
-        proposal?:{sites:SourceSites;fingerprint:string;edit:ArgumentEdit;write:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[]}}
+        proposal?:{sites:SourceSites;fingerprint:string;edit:ArgumentEdit;write:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];
+          fresh?:{insertion:ArgumentEdit;call:{start:number;end:number};operation:string;choices:readonly FreshChoice[]}}}
+      type FreshChoice={role:string;selected:SourceOutput}
+      type FreshLedger={document:vscode.TextDocument;version:number;fingerprint:string;predecessor:number;file:string;callStart:number;operation:string;choices:readonly FreshChoice[]}
+      let freshLedger:FreshLedger|undefined,expectedFreshWrite:{ledger:FreshLedger;write:ArgumentEdit}|undefined,blockedDraftPredecessor:number|undefined
+      const retireFresh=(predecessor?:number)=>{
+        blockedDraftPredecessor=predecessor??freshLedger?.predecessor??expectedFreshWrite?.ledger.predecessor??blockedDraftPredecessor
+        freshLedger=undefined;expectedFreshWrite=undefined
+      }
+      const ledgerCurrent=(ledger:FreshLedger)=>{
+        if(ledger.document.isClosed||ledger.document.version!==ledger.version||lastAccepted?.generation!==ledger.predecessor)return false
+        try{return compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===ledger.fingerprint}catch{return false}
+      }
       let pendingPick:PickRequest|undefined
       let sourceEditor=vscode.window.activeTextEditor
       type CopyRequest={id:number;editor:vscode.TextEditor;version:number;offset:number}
@@ -159,13 +171,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       const invalidate=()=>{generation++;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;latestObservation=undefined;post({type:'invalidate',generation});clearTimeout(timer);timer=undefined}
       const run=async(id:number)=>{
         try{
-          if(disposed||!ready||id!==generation||retired||pendingPick?.draft)return
+          if(disposed||!ready||id!==generation||retired||pendingPick?.draft||freshLedger)return
           if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
           const current=snapshot(String(id))
           const identity=compiler.inspectPatternIdentity(current,entry)
           const authority={...identity,trusted:true}
           const pattern=await compiler.preparePattern(current,entry,authority,{canvasPreview:true})
-          if(disposed||id!==generation||pendingPick?.draft)return
+          if(disposed||id!==generation||pendingPick?.draft||freshLedger)return
           if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
           // Close the await gap using the actual buffers and disk contents,
           // even if a watcher or change event has not been delivered yet.
@@ -218,8 +230,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(disposed||retired||!panel.visible||!vscode.workspace.isTrusted||lastAccepted?.generation!==request.draft.predecessor)return false
         try{return compiler.inspectPatternIdentity(snapshot(String(generation)),entry).sourceFingerprint===request.draft.fingerprint}catch{return false}
       }
-      const finishPick=(request:PickRequest,diagnostic?:string)=>{
+      const finishPick=(request:PickRequest,diagnostic?:string,keepFresh=false)=>{
         if(pendingPick!==request)return
+        if(request.fresh&&!keepFresh)retireFresh(request.draft?.predecessor)
         pendingPick=undefined;post({type:'finishReferencePick',generation,request:request.id})
         if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation={type:'referencePickStatus',generation,request:request.id,status:'finished',diagnostic};pickHistory.push(latestObservation)}
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
@@ -266,18 +279,26 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(target?.argument.referenceKind)request={...base,original:fresh,sites:published!.sites!,target:target.call,argument:target.argument}
           else{
             const prior=lastAccepted
-            const hole=prior?.sites&&prior.generation<generation&&selectionStart===selectionEnd
-              ?compiler.inspectReferenceDraftHole(prior.sites,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selectionStart):undefined
-            if(!hole?.argument.referenceKind||!prior?.sites){
+            if(freshLedger&&!ledgerCurrent(freshLedger))retireFresh()
+            const eligible=prior?.sites&&prior.generation<generation&&blockedDraftPredecessor!==prior.generation
+            const hole=eligible&&!freshLedger&&selectionStart===selectionEnd
+              ?compiler.inspectReferenceDraftHole(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,selectionStart):undefined
+            const inserted=eligible&&!hole
+              ?compiler.inspectFreshReferenceDraft(prior.sites!,prior.snapshot,fresh,entry,{...identity,trusted:true},file,{start:selectionStart,end:selectionEnd}):undefined
+            if(!prior?.sites||!hole?.argument.referenceKind&&!inserted?.selected.referenceKind
+              ||freshLedger&&(!inserted||freshLedger.document!==editor.document||freshLedger.file!==file
+                ||freshLedger.callStart!==inserted.call.start||freshLedger.operation!==inserted.operation)){
               void vscode.window.showInformationMessage('No unique reference argument with a current Canvas or verified draft slot.');return
             }
-            request={...base,original:prior.snapshot,sites:prior.sites,target:hole.target,argument:hole.argument,
+            request=hole?{...base,original:prior.snapshot,sites:prior.sites,target:hole.target,argument:hole.argument,
               draft:{snapshot:fresh,fingerprint:identity.sourceFingerprint,cursor:hole.cursor,whitespace:hole.whitespace,predecessor:prior.generation}}
+              :{...base,original:prior.snapshot,sites:prior.sites,fresh:inserted!,argument:inserted!.selected,
+              draft:{snapshot:fresh,fingerprint:identity.sourceFingerprint,cursor:selectionStart,whitespace:'',predecessor:prior.generation}}
             clearTimeout(timer);timer=undefined;admitted=undefined
           }
           pendingNavigation=undefined;pendingCopy=undefined;pendingPick=request
           panel.reveal()
-          post({type:'startReferencePick',generation,request:request.id,kind:request.argument.referenceKind!,site:request.target.id,role:request.argument.role,
+          post({type:'startReferencePick',generation,request:request.id,kind:request.argument.referenceKind!,site:request.target?.id??'',role:request.argument.role,
             ...(request.draft?{provisionalGeneration:request.draft.predecessor}:{})})
         }catch(error){void vscode.window.showErrorMessage('Canvas Pick: '+message(error))}
       }
@@ -294,13 +315,59 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
             if(!candidate||!pickCurrent(request)){finishPick(request);return}
             selected=candidate.value
           }
-          const choices=compiler.referencePickExpressions(request.sites,request.original,entry,{...identity,trusted:true},
-            request.target.id,request.argument.role,selected,raw.uses)
+          const selection={start:request.selectionStart,end:request.selectionEnd}
+          const currentDraft=request.draft?.snapshot
+          const draftAuthority=currentDraft?{...compiler.inspectPatternIdentity(currentDraft,entry),trusted:true}:undefined
+          const choices=request.fresh&&currentDraft&&draftAuthority
+            ?compiler.freshReferenceExpressions(request.sites,request.original,currentDraft,entry,draftAuthority,request.fresh.file,selection,selected,request.fresh)
+            :compiler.referencePickExpressions(request.sites,request.original,entry,{...identity,trusted:true},
+              request.target!.id,request.argument.role,selected,raw.uses)
           const labels=[...new Set(choices.map(choice=>choice.expression))]
           if(!labels.length){finishPick(request,'No accessible reference matches the selected geometry.');return}
           const replacement=labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Select a reference'})
           if(!replacement||!pickCurrent(request)){finishPick(request);return}
-          let edit=compiler.planSourceEdit(request.sites,request.original,entry,{...identity,trusted:true},request.target.id,request.argument.role,replacement)
+          if(request.fresh&&currentDraft&&draftAuthority){
+            const candidate=choices.find(choice=>choice.expression===replacement)
+            const plan=candidate&&compiler.planFreshReference(request.sites,request.original,currentDraft,entry,draftAuthority,request.fresh.file,selection,candidate,request.fresh)
+            if(!plan){finishPick(request,'The selected reference does not fit this draft argument.');return}
+            const write=plan.write,doc=request.editor.document
+            const proposed:PatternSnapshot={...currentDraft,revision:identity.revision+'-draft-'+request.id,
+              files:currentDraft.files.map(source=>source.path===write.file
+                ?{...source,text:source.text.slice(0,write.range.start)+write.newText+source.text.slice(write.range.end)}:source)}
+            const proposalAuthority={...compiler.inspectPatternIdentity(proposed,entry),trusted:true}
+            const all=[...(freshLedger?.choices??[]),{role:request.argument.role,selected}]
+            if(new Set(all.map(choice=>choice.role)).size!==all.length||!pickCurrent(request)){finishPick(request);return}
+            if(!plan.completed){
+              if(doc.getText().slice(write.range.start,write.range.end)!==write.oldText){finishPick(request);return}
+              // Only the expected editor transaction can keep this partial
+              // proof alive. No execution of placeholder-filled source.
+              const ledger:FreshLedger={document:doc,version:doc.version+1,fingerprint:proposalAuthority.sourceFingerprint,
+                predecessor:request.draft!.predecessor,file:write.file,callStart:plan.call.start,operation:request.fresh.operation,choices:all}
+              expectedFreshWrite={ledger,write};finishPick(request,undefined,true)
+              const range=new vscode.Range(doc.positionAt(write.range.start),doc.positionAt(write.range.end))
+              if(!await request.editor.edit(builder=>builder.replace(range,write.newText),{undoStopBefore:true,undoStopAfter:true})
+                ||freshLedger!==ledger||!ledgerCurrent(ledger)){
+                retireFresh(ledger.predecessor);void vscode.window.showErrorMessage('The draft reference could not be kept current.');return
+              }
+              await vscode.window.showTextDocument(doc,{viewColumn:request.editor.viewColumn??sourceColumn,preserveFocus:false,preview:false})
+              return
+            }
+            const old=request.original.files.find(source=>source.path===write.file)?.text
+            const next=proposed.files.find(source=>source.path===write.file)?.text
+            if(old===undefined||next===undefined||next.slice(0,plan.insertion.start)+next.slice(plan.insertion.end)!==old){
+              finishPick(request,'The draft no longer matches its previous Canvas.');return
+            }
+            const insertion:ArgumentEdit={file:write.file,range:{start:plan.insertion.start,end:plan.insertion.start},
+              oldText:'',newText:next.slice(plan.insertion.start,plan.insertion.end)}
+            const pattern=await compiler.preparePattern(proposed,entry,proposalAuthority,{canvasPreview:true})
+            if(!pickCurrent(request)||!pattern.sourceSites){finishPick(request);return}
+            request.proposal={sites:pattern.sourceSites,fingerprint:pattern.sourceFingerprint,edit:write,write,selected,uses:[],
+              fresh:{insertion,call:plan.call,operation:request.fresh.operation,choices:all}}
+            request.state='verifying'
+            post({type:'verifyReferencePick',generation,request:request.id,pattern,authority:proposalAuthority,wasm})
+            return
+          }
+          let edit=compiler.planSourceEdit(request.sites,request.original,entry,{...identity,trusted:true},request.target!.id,request.argument.role,replacement)
           if(!edit){finishPick(request,'The selected reference does not fit this argument.');return}
           let write=edit
           if(request.draft){
@@ -323,13 +390,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         const request=pendingPick,proposal=request?.proposal
         if(!request||request.state!=='verifying'||!proposal||request.id!==raw.request||raw.generation!==generation||!pickCurrent(request))return
         request.state='claimed'
-        if(raw.sourceFingerprint!==proposal.fingerprint||!raw.outputs||!raw.uses||!compiler.verifyReferenceProposal(request.sites,proposal.sites,proposal.edit,
-          request.target,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses)){
+        const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.uses&&(proposal.fresh
+          ?compiler.verifyFreshReferenceProposal(request.sites,proposal.sites,proposal.fresh.insertion,proposal.fresh.call,proposal.fresh.operation,proposal.fresh.choices,raw.outputs,raw.uses)
+          :compiler.verifyReferenceProposal(request.sites,proposal.sites,proposal.edit,request.target!,request.argument.role,proposal.selected,proposal.uses,raw.outputs,raw.uses))
+        if(!verified){
           finishPick(request,'The proposed reference could not be verified against the selected geometry.');return
         }
         const editor=request.editor,doc=editor.document,edit=proposal.write
         if(doc.getText().slice(edit.range.start,edit.range.end)!==edit.oldText||!pickCurrent(request)){finishPick(request);return}
-        finishPick(request)
+        if(request.fresh){freshLedger=undefined;expectedFreshWrite=undefined}
+        finishPick(request,undefined,true)
         if(edit.newText!==edit.oldText){
           const range=new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end))
           if(!await editor.edit(builder=>builder.replace(range,edit.newText),{undoStopBefore:true,undoStopAfter:true})){
@@ -365,7 +435,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
       refreshContext()
       const admitCandidate=(raw:Extract<PreviewViewMessage,{type:'candidate'}>)=>{
-        if(disposed||pendingPick?.draft||raw.generation!==generation||admitted?.generation!==generation||raw.sourceFingerprint!==admitted.sourceFingerprint)return
+        if(disposed||pendingPick?.draft||freshLedger||raw.generation!==generation||admitted?.generation!==generation||raw.sourceFingerprint!==admitted.sourceFingerprint)return
         if(!vscode.workspace.isTrusted){retired=true;invalidate();post({type:'invalidate',generation,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
         try{
           const latest=compiler.inspectPatternIdentity(snapshot(String(generation)),entry)
@@ -419,11 +489,28 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         const request=pendingPick
         if(request&&event.textEditor===request.editor&&!pickCurrent(request))finishPick(request)
       }))
-      subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{if(relevant(event.document.uri))schedule()}),
-        vscode.workspace.onDidSaveTextDocument(doc=>{if(relevant(doc.uri))schedule()}),
-        vscode.workspace.onDidCloseTextDocument(doc=>{if(doc.uri.toString()===key)sessionDispose();else if(relevant(doc.uri))schedule()}))
+      const relevantChange=()=>{
+        if(freshLedger&&!ledgerCurrent(freshLedger))retireFresh()
+        if(pendingPick?.fresh&&!pickCurrent(pendingPick))retireFresh(pendingPick.draft?.predecessor)
+        schedule()
+      }
+      subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
+        if(!relevant(event.document.uri))return
+        if(!event.contentChanges.length&&freshLedger&&ledgerCurrent(freshLedger))return
+        const expected=expectedFreshWrite,change=event.contentChanges[0]
+        if(expected&&expected.ledger.document===event.document&&event.contentChanges.length===1
+          &&change?.rangeOffset===expected.write.range.start&&change.rangeLength===expected.write.oldText.length
+          &&change.text===expected.write.newText&&ledgerCurrent(expected.ledger)){
+          expectedFreshWrite=undefined;freshLedger=expected.ledger;schedule();return
+        }
+        if(freshLedger||expectedFreshWrite)retireFresh()
+        if(pendingPick?.fresh)retireFresh(pendingPick.draft?.predecessor)
+        schedule()
+      }),
+        vscode.workspace.onDidSaveTextDocument(doc=>{if(relevant(doc.uri))relevantChange()}),
+        vscode.workspace.onDidCloseTextDocument(doc=>{if(doc.uri.toString()===key)sessionDispose();else if(relevant(doc.uri))relevantChange()}))
       const watcher=vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root),'**/*.{ts,mts,js,mjs}'))
-      subscriptions.push(watcher,watcher.onDidChange(uri=>{if(relevant(uri))schedule()}),watcher.onDidCreate(uri=>{if(relevant(uri))schedule()}),watcher.onDidDelete(uri=>{if(relevant(uri))schedule()}))
+      subscriptions.push(watcher,watcher.onDidChange(uri=>{if(relevant(uri))relevantChange()}),watcher.onDidCreate(uri=>{if(relevant(uri))relevantChange()}),watcher.onDidDelete(uri=>{if(relevant(uri))relevantChange()}))
       if(context.extensionMode===vscode.ExtensionMode.Test)testInput=input=>{if(!disposed)post({type:'testInput',generation,input})}
       panel.webview.html=previewHtml(context,panel)
     }catch(error){if(token===opening)void vscode.window.showErrorMessage('Canvas preview: '+message(error))}

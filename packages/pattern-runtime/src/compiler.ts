@@ -4,17 +4,17 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
-import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions } from './source-sites.ts'
-import type { SourceSites, Span } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, freshReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
+import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft } from './source-sites.ts'
 import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
-import { applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence } from './reference-pick.ts'
-export {verifyReferenceProposal} from './reference-pick.ts'
+import { applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
+export {verifyReferenceProposal,verifyFreshReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts } from './reuse-proof.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
 export { selectedArgument } from './source-sites.ts'
-export type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, Span } from './source-sites.ts'
+export type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, Span, FreshReferenceDraft, FreshReferenceEdit, ReferenceExpression } from './source-sites.ts'
 export { inspectInstalledDependency } from './dependencies.ts'
 export type { SourceFile, DependencySnapshot } from './dependencies.ts'
 export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
@@ -353,4 +353,45 @@ export function inspectReferenceDraftHole(table:SourceSites,prior:PatternSnapsho
   if(prior.dependencies.length||current.dependencies.length||previous.projectId!==identity.projectId
     ||!authorized(authority,identity)||!authorized({...previous,trusted:true},table.identity))return undefined
   return referenceDraftHole(table,old,fresh,file,cursor)
+}
+
+
+function freshDraftContext(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,authority:ExecutionAuthority){
+  const previous=fileMap(prior.files),sources=fileMap(current.files),old=identityFor(prior,entry,previous),identity=identityFor(current,entry,sources)
+  if(prior.dependencies.length||current.dependencies.length||old.projectId!==identity.projectId
+    ||!authorized(authority,identity)||!authorized({...old,trusted:true},table.identity))return undefined
+  return {previous,sources,old,identity}
+}
+// Reuse the compiler's own exact role proof during one explicit Pick.
+// This avoids reparsing all blank variants for each selection and commit.
+// A foreign or stale proof is not accepted merely from its shape.
+const freshDraftProofs=new WeakMap<FreshReferenceDraft,{old:ExecutionIdentity;current:ExecutionIdentity;selection:Span;draft:FreshReferenceDraft}>()
+function draftForContext(context:NonNullable<ReturnType<typeof freshDraftContext>>,file:string,selection:Span,proof?:FreshReferenceDraft){
+  if(!proof)return freshReferenceDraft(context.previous,context.sources,context.identity,readSdk(),file,selection)
+  const receipt=freshDraftProofs.get(proof)
+  return receipt&&proof.file===file&&receipt.selection.start===selection.start&&receipt.selection.end===selection.end
+    &&authorized({...context.old,trusted:true},receipt.old)&&authorized({...context.identity,trusted:true},receipt.current)?receipt.draft:undefined
+}
+export function inspectFreshReferenceDraft(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,
+  authority:ExecutionAuthority,file:string,selection:Span){
+  const context=freshDraftContext(table,prior,current,entry,authority)
+  const draft=context&&draftForContext(context,file,selection)
+  if(context&&draft)freshDraftProofs.set(draft,{old:context.old,current:context.identity,selection:{...selection},draft:structuredClone(draft)})
+  return draft
+}
+export function freshReferenceExpressions(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,
+  authority:ExecutionAuthority,file:string,selection:Span,selected:SourceOutput,proof?:FreshReferenceDraft){
+  const context=freshDraftContext(table,prior,current,entry,authority)
+  const draft=context&&draftForContext(context,file,selection,proof)
+  if(!context||!draft||referenceKind(table,selected)!==draft.selected.referenceKind)return []
+  const bindings=(selected.bindings??[]).filter(b=>b.count===1&&b.totalCount===1)
+  return [...scopedReferenceExpressions(table,context.old,context.previous,readSdk(),file,draft.insertion.start,bindings)]
+    .filter(c=>draft.holes.length===1||c.sequentialInitialization&&!c.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member)))
+    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
+}
+export function planFreshReference(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,
+  authority:ExecutionAuthority,file:string,selection:Span,candidate:ReferenceExpression,proof?:FreshReferenceDraft){
+  const context=freshDraftContext(table,prior,current,entry,authority)
+  const draft=context&&draftForContext(context,file,selection,proof)
+  return context&&draft&&planFreshReferenceEdit(table,context.previous,context.sources,context.identity,readSdk(),file,selection,candidate,draft)
 }
