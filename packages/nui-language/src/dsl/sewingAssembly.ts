@@ -1,5 +1,6 @@
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import { createNuiDiagnosticSourceProjection } from "../nuiDiagnostics";
+import { forwardRootPrefix } from "./dslSewingSyntax";
 import type { DslDiagnostic } from "./dslTypes";
 import { bindSewingSource, sewingReference, type SewingBinding, type SewingDocument, type SewingSource } from "./sewingBindings";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -24,6 +25,8 @@ export type SewingAssembly = {
   diamonds: (Row & { diamond: Member })[];
   darts: Dart[];
   incompleteDarts?: (Row & { left?: Member; right?: Member; bindingError: string })[];
+  // For a sewn root, absence selects automatic direction. Explicit
+  // false and true follow and oppose the resolved a bank, respectively.
   inserts: (Row & { root: Seam | Member | Fold; bindingError?: string; reverseRoot?: boolean; into: Seam | Dart | Member; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
@@ -336,9 +339,11 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
         if (center && into && !("piece" in into) && center.piece !== ("left" in into ? into.left.piece : into.a[0]?.piece))
           error(row, "center", "left" in into ? "取付先のダーツの合印を指定してください。" : "取付先の a 側にある合印を指定してください。");
         const raw = arg(row.source, "root") ?? "";
+        const forward = raw.endsWith(")") ? forwardRootPrefix(raw) : undefined;
         const reversed = /^reverse\s*\((.*)\)$/s.exec(raw);
         const target = reversed ? reversed[1].trim() : raw;
-        const root = target.startsWith("[") ? foldedRoot(row, target) :
+        const root = forward ? seam(row, "root", raw.slice(forward.length, -1).trimEnd()) :
+          target.startsWith("[") ? foldedRoot(row, target) :
           refersToPiece(row, target) ? section(row, "root") : seam(row, "root", target);
         if (!root || !into) {
           // Binding can fail after identifying a cut. Its other roots
@@ -375,7 +380,8 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
             bagRoots.set(piece, roots);
           }
           if ("a" in into && into.a.length) mounts.add(into.a[0].piece);
-          plan.inserts.push({ ...row, root, into, center, bindingError: diagnostics[before]?.message, ...(reversed ? { reverseRoot: true } : {}) });
+          plan.inserts.push({ ...row, root, into, center, bindingError: diagnostics[before]?.message,
+            ...(forward || reversed ? { reverseRoot: !!reversed } : {}) });
         }
         break;
       }
@@ -448,6 +454,18 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       owners.set(piece, chamber);
     }
     plan.chambers.push(chamber);
+  }
+  // A second root, an unfilled pair or the chamber itself may be declared later.
+  for (const item of plan.inserts) {
+    if (item.reverseRoot !== false) continue;
+    const { root, into } = item;
+    const bag = "a" in root && owners.get(root.a[0]?.piece);
+    if (!bag || bag.fill !== "beforeInsert" || bag.parts.length !== 2 || bag.splitRoot || bag.foldedRoot ||
+        !("a" in into) || owners.get(into.a[0]?.piece)?.fill !== "afterSewing") {
+      const reason = "forward は主室の縫い目に挟む先詰め袋の直線の根元1本にだけ指定できます。";
+      error(item, "root", reason);
+      item.bindingError ??= reason;
+    }
   }
   for (const pair of plan.unfilled) {
     if (pair.parts.some(p => roles.has(p) || flat.has(p)))

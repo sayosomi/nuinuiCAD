@@ -1,7 +1,7 @@
 import type { DslCompletionCandidate, DslCompletionQueryResult } from "./dslCompletionQuery";
 import type { CompiledDslDocument } from "./dslDocument";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { isPanelGroup, sewingArguments, sewingKeywords, type SewingOperation } from "./dslSewingSyntax";
+import { forwardRootPrefix, isPanelGroup, sewingArguments, sewingKeywords, type SewingOperation } from "./dslSewingSyntax";
 import type { DslStatement } from "./dslTypes";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -153,7 +153,8 @@ export function sewingCompletion(
     if (!spec.required.includes(key) && !spec.optional?.includes(key)) return result();
   }
   const before = text.slice(start, from);
-  const role = key === "root" && before.includes("[") ? "sew" : sewingRole(key);
+  const seamOnly = key === "root" && (before.includes("[") || forwardRootPrefix(before.slice(before.indexOf(":") + 1).trimStart()));
+  const role = seamOnly ? "sew" : sewingRole(key);
   if (
     isPanelGroup(key) &&
     !/[^\s:,[]+\s*:(?!:)\s*[^,[]*$/u.test(before.slice(before.lastIndexOf("[") + 1))

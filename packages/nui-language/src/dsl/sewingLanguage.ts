@@ -2,7 +2,7 @@ import { scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
-import { isPanelGroup } from "./dslSewingSyntax";
+import { forwardRootPrefix, isPanelGroup } from "./dslSewingSyntax";
 import type { CompiledDslDocument } from "./dslDocument";
 import { parseDslSourceReferenceAt, readDslReferencePathSegments } from "./dslReferenceTokens";
 import type { DslSemanticIdentity } from "./dslSemanticOccurrenceIndex";
@@ -128,6 +128,11 @@ type Visit = (value: string, start: number, role: SewingRole, key: string) => vo
 export function visitSewingOperands(source: SewingSource, visit: Visit, includeChoices = false) {
   for (const member of source.members) visit(member.value, member.valueSpan.start, sewingRole(member.group), member.group);
   for (const attr of source.attrs) {
+    const forward = attr.key === "root" && forwardRootPrefix(attr.value);
+    if (forward && attr.value.endsWith(")")) {
+      visit(attr.value.slice(forward.length, -1).trimEnd(), attr.valueStart + forward.length, "sew", attr.key);
+      continue;
+    }
     const wrapper = attr.key === "root" && /^reverse\s*\(\s*(?=\[)/u.exec(attr.value);
     const role = wrapper || (attr.key === "root" && attr.value.startsWith("[")) ? "sew" : sewingRole(attr.key);
     if ((!includeChoices && role === "choice") || isPanelGroup(attr.key)) continue;
