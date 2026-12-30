@@ -2742,26 +2742,32 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
   return kind==="line"?{occurrence,publicationKind:"line"}:{occurrence,publicationKind:"polyline",segmentCount:spans.length-1};
 };
 
-/** One required same-interface const alias to a direct literal segment or
- * open polyline. Prove the actual borrowed terminal, but display only the
- * selected alias occurrence's own publication. */
+/** Required same-interface const aliases to a direct literal segment or open
+ * polyline. The authored hops survive semantic lowering, while every graph
+ * edge reaches the terminal. Prove both identities and read only the selected
+ * alias's own publication. */
 const proveGraphImmutableLinearAlias=(compiled:CompiledDslDocument,index:number,scope:string,
     kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
     Pick<DslImmutableLinearEvaluationResultTarget,"occurrence"> &
     ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number}) | null=>{
   const namespace=compiled.sourceLexicalNamespace,graph=compiled.typedDependencyGraph;
   const selected=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
-  if(!namespace||!graph||!selected)return null;
-  const {statement,value,initializer,occurrence}=selected,ref=value.initializer,target=ref?.target,backing=value.backingTarget;
-  const directTarget=(candidate:ModuleGeometrySourceTarget|null|undefined):candidate is Extract<ModuleGeometrySourceTarget,{kind:"geometryValue"}>=>
-    candidate?.kind==="geometryValue"&&candidate.declaredInterfaceType===kind&&!candidate.directRequiredRecordPathAlias&&candidate.backingTarget===null&&
+  if(!namespace||!graph||!selected?.value.initializer)return null;
+  const rootTarget=(candidate:ModuleGeometrySourceTarget|null|undefined,qualified:boolean):candidate is Extract<ModuleGeometrySourceTarget,{kind:"geometryValue"}>=>
+    candidate?.kind==="geometryValue"&&candidate.declaredInterfaceType===kind&&!candidate.directRequiredRecordPathAlias&&
     candidate.ownerModuleDefinitionStatementId===null&&candidate.ownerModuleDefinitionStatementIndex===null&&candidate.pointKey===undefined&&candidate.stagePath===undefined&&
-    candidate.identity?.documentId===authority.root.documentId&&candidate.identity.localIdentity===candidate.statementId;
-  if(!ref||value.construction!==null||value.valueExpression!==null||!directTarget(target)||!directTarget(backing)||
-      backing.statementId!==target.statementId||backing.statementIndex!==target.statementIndex||target.statementIndex>=index||
-      ref.role!=="lineReference"||ref.expectedGeometryKind!=="line"||ref.resolution!=="resolved"||ref.coordinate!==null||ref.rejectedTypeTarget||
-      ref.valueType?.kind!==kind||!ref.span||!ref.nameSpan||!sameSpan(ref.span,initializer)||!sameSpan(ref.nameSpan,initializer)||
-      typeof ref.source!=="string"||!spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||statement.initializer!==ref.source)return null;
+    (candidate.identity?candidate.identity.documentId===authority.root.documentId&&candidate.identity.localIdentity===candidate.statementId:!qualified);
+  // Compiler-local nested backing receipts may omit the document identity;
+  // every actual lexical hop below must independently prove the current root.
+  const sameChain=(left:ModuleGeometrySourceTarget|null|undefined,right:ModuleGeometrySourceTarget|null|undefined,qualified:boolean):boolean=>{
+    const seen=new Set<string>();
+    while(left!==null||right!==null){
+      if(!spend(1)||!rootTarget(left,qualified)||!rootTarget(right,qualified)||left.statementId!==right.statementId||
+          left.statementIndex!==right.statementIndex||seen.has(left.statementId))return false;
+      seen.add(left.statementId);left=left.backingTarget;right=right.backingTarget;qualified=false;
+    }
+    return true;
+  };
   const exactType=(identity:typeof selected)=>{
     const {statement,initializer,value}=identity,typeSpan=statement.payloadSpans.type,nameSpan=statement.nameSpan,physical=statement.payloadPhysicalSpans?.type;
     const logical=exactGraphImmutableInitializer(compiled,value.statementIndex,statement,initializer,spend,authority);
@@ -2770,29 +2776,55 @@ const proveGraphImmutableLinearAlias=(compiled:CompiledDslDocument,index:number,
       logical.logicalText.slice(nameSpan.end,typeSpan.start).trim()===":"&&logical.logicalText.slice(typeSpan.end,initializer.start).trim()==="="&&
       exactModuleSourceToken(compiled,value.statementIndex,kind,typeSpan,physical,authority.root.sourceRevision,spend)?logical:null;
   };
-  const logical=exactType(selected);
-  if(!logical||logical.logicalText.slice(initializer.start,initializer.end)!==ref.source)return null;
-  const terminal=proveImmutableDeclarationIdentity(compiled,target.statementIndex,kind,scope,spend,authority);
-  const lookup=resolveSourceLexicalDeclaration(namespace,index,ref.source,spend);
-  if(!terminal||terminal.occurrence.sourceStatementId!==target.statementId||terminal.statement.name!==ref.source||
-      terminal.value.initializer!==null||terminal.value.backingTarget!==null||lookup.kind!=="resolved"||lookup.declaration.kind!=="typedDeclaration"||
-      lookup.declaration.statement!==terminal.statement||lookup.declaration.statementId!==target.statementId||lookup.declaration.statementIndex!==target.statementIndex||lookup.declaration.scopeId!==scope||!exactType(terminal))return null;
-  const selectedKey=geometryValueOccurrenceKey(occurrence),terminalKey=geometryValueOccurrenceKey(terminal.occurrence),
-    cell=graph.directByEndpointId.get("geometry-value:"+selectedKey);
-  if(!Array.isArray(cell)||cell.length!==1||!spend(cell.length)||graph.directByEndpointId.has("geometry-value:"+terminalKey))return null;
-  const edge=cell[0],from=edge?.from,to=edge?.to;
-  if(!edge||!ordinaryRequiredGeometryEdge(edge)||edge.moduleCompletion||from?.kind!=="geometry-value"||to?.kind!=="geometry-value"||
-      from.id!==selectedKey||from.name!==occurrence.sourceStatementId||from.statementIndex!==index||
-      to.id!==terminalKey||to.name!==terminal.occurrence.sourceStatementId||to.statementIndex!==target.statementIndex||
-      from.sourceExecutionPosition===undefined||to.sourceExecutionPosition===undefined||!ordinaryOrder(from.sourceExecutionPosition)||!ordinaryOrder(to.sourceExecutionPosition)||
-      from.rootConstruction?.kind!=="reference"||!to.rootConstruction)return null;
-  const lowered=from.rootConstruction.target;
-  if(lowered?.kind!=="geometryValue"||lowered.geometryType!==kind||lowered.statementId!==terminal.occurrence.sourceStatementId||
-      lowered.statementIndex!==to.sourceExecutionPosition||lowered.pointKey!==undefined||lowered.stagePath!==undefined||
-      !lowered.occurrence||!Array.isArray(lowered.occurrence.instancePath)||!ordinaryValueOccurrence(lowered.occurrence)||
-      lowered.occurrence.sourceStatementId!==terminal.occurrence.sourceStatementId)return null;
-  const proof=proveGraphImmutableLinearDeclaration(compiled,target.statementIndex,scope,kind,spend,authority,to.rootConstruction);
-  return proof?{...proof,occurrence}:null;
+  const seen=new Set<string>(),clocks=new Map<string,number>();
+  const receipts:Array<{to:Extract<TypedDependencyEdge["to"],{kind:"geometry-value"}>;lowered:GeometryValueProgramTarget;immediateId:string}>=[];
+  let current=selected;
+  while(spend(1)){
+    const {statement,value,initializer,occurrence}=current,ref=value.initializer,sid=occurrence.sourceStatementId;
+    if(seen.has(sid))return null;
+    seen.add(sid);
+    const logical=exactType(current);
+    if(!logical)return null;
+    if(ref===null){
+      if(!receipts.length||value.backingTarget!==null||!spend(receipts.length))return null;
+      const terminalKey=geometryValueOccurrenceKey(occurrence),terminal=receipts.at(-1)!.to;
+      if(graph.directByEndpointId.has("geometry-value:"+terminalKey)||terminal.sourceExecutionPosition===undefined||!terminal.rootConstruction||
+          !ordinaryOrder(terminal.sourceExecutionPosition))return null;
+      clocks.set(sid,terminal.sourceExecutionPosition);
+      for(const {to,lowered,immediateId} of receipts){
+        if(to.id!==terminalKey||to.name!==sid||to.statementIndex!==value.statementIndex||
+            to.sourceExecutionPosition!==terminal.sourceExecutionPosition||to.rootConstruction!==terminal.rootConstruction||
+            lowered?.kind!=="geometryValue"||lowered.geometryType!==kind||lowered.statementId!==sid||
+            !clocks.has(immediateId)||lowered.statementIndex!==clocks.get(immediateId)||lowered.pointKey!==undefined||lowered.stagePath!==undefined||
+            !lowered.occurrence||!Array.isArray(lowered.occurrence.instancePath)||!ordinaryValueOccurrence(lowered.occurrence)||
+            lowered.occurrence.sourceStatementId!==sid)return null;
+      }
+      const proof=proveGraphImmutableLinearDeclaration(compiled,value.statementIndex,scope,kind,spend,authority,terminal.rootConstruction);
+      return proof?{...proof,occurrence:selected.occurrence}:null;
+    }
+    const target=ref?.target,backing=value.backingTarget;
+    if(!ref||value.construction!==null||value.valueExpression!==null||!rootTarget(target,true)||!rootTarget(backing,true)||
+        !sameChain(backing,target,true)||target.statementIndex>=value.statementIndex||
+        ref.role!=="lineReference"||ref.expectedGeometryKind!=="line"||ref.resolution!=="resolved"||ref.coordinate!==null||ref.rejectedTypeTarget||
+        ref.valueType?.kind!==kind||!ref.span||!ref.nameSpan||!sameSpan(ref.span,initializer)||!sameSpan(ref.nameSpan,initializer)||
+        typeof ref.source!=="string"||!spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||statement.initializer!==ref.source||
+        logical.logicalText.slice(initializer.start,initializer.end)!==ref.source)return null;
+    const next=proveImmutableDeclarationIdentity(compiled,target.statementIndex,kind,scope,spend,authority),
+      lookup=resolveSourceLexicalDeclaration(namespace,value.statementIndex,ref.source,spend);
+    if(!next||next.occurrence.sourceStatementId!==target.statementId||next.statement.name!==ref.source||seen.has(target.statementId)||
+        !sameChain(target.backingTarget,next.value.backingTarget,false)||lookup.kind!=="resolved"||lookup.declaration.kind!=="typedDeclaration"||
+        lookup.declaration.statement!==next.statement||lookup.declaration.statementId!==target.statementId||lookup.declaration.statementIndex!==target.statementIndex||lookup.declaration.scopeId!==scope)return null;
+    const key=geometryValueOccurrenceKey(occurrence),cell=graph.directByEndpointId.get("geometry-value:"+key);
+    if(!Array.isArray(cell)||cell.length!==1||!spend(cell.length))return null;
+    const edge=cell[0],from=edge?.from,to=edge?.to;
+    if(!edge||!ordinaryRequiredGeometryEdge(edge)||edge.moduleCompletion||from?.kind!=="geometry-value"||to?.kind!=="geometry-value"||
+        from.id!==key||from.name!==sid||from.statementIndex!==value.statementIndex||from.sourceExecutionPosition===undefined||to.sourceExecutionPosition===undefined||
+        !ordinaryOrder(from.sourceExecutionPosition)||!ordinaryOrder(to.sourceExecutionPosition)||from.rootConstruction?.kind!=="reference"||!to.rootConstruction)return null;
+    clocks.set(sid,from.sourceExecutionPosition);
+    receipts.push({to,lowered:from.rootConstruction.target,immediateId:target.statementId});
+    current=next;
+  }
+  return null;
 };
 
 /** Shared authored literal coordinate proof. This is syntax/identity evidence,
