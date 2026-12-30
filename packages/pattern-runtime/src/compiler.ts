@@ -317,34 +317,54 @@ export function referencePickExpressions(table:SourceSites,snapshot:PatternSnaps
     .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
 }
 
-// Copy is a read-only reference query in the last source context. When no
-// unique actual argument occurrence is known, only a binding with one
-// execution across all frames is unambiguous.
-export function referenceCopyExpressions(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
-  file:string,offset:number,selected:SourceOutput,uses:readonly SourceUse[]){
+// Copy is a read-only reference query. Return stable candidates and, only
+// for an exact actual SDK value slot, candidates that require one complete
+// hypothetical consuming evaluation. Share one lexical query for both.
+export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  file:string,selection:Span,selected:SourceOutput,uses:readonly SourceUse[]){
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
-  if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return []
-  const target=referencePickArgument(table,identity,file,{start:offset,end:offset})
+  if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return {target:undefined, choices:[]}
+  const target=referencePickArgument(table,identity,file,selection)
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
   const bindings=(selected.bindings??[]).filter(b=>b.totalCount===1||applicable.includes(b))
   const declarations=new Map(table.bindings?.map(b=>[b.id,b])??[])
   const slots=target?uses.filter(u=>u.target.site===target.call.id&&u.role===target.argument.role):[]
   const alreadyConsumed=slots.length>0&&slots.every(u=>u.input&&sameReferenceOccurrence(u.input,selected))
   const currentReference=target&&sources.get(file)?.slice(target.argument.value.start,target.argument.value.end)
-  return [...scopedReferenceExpressions(table,identity,sources,readSdk(),file,offset,bindings)]
-    .filter(candidate=>{
+  const sdk=readSdk()
+  const key=(value:{binding:string;members:readonly string[]})=>JSON.stringify([value.binding,value.members])
+  const proposed=new Set(applicable.map(key))
+  const choices=scopedReferenceExpressions(table,identity,sources,sdk,file,target?.argument.value.start??selection.start,bindings)
+    .flatMap(candidate=>{
       const declaration=declarations.get(candidate.binding)
-      if(!declaration)return false
-      // An earlier actual consuming occurrence can prove an indexed value
-      // even when the array later changes. Never infer earlier array
-      // membership from a final serialized snapshot or TypeScript readonly.
-      if(alreadyConsumed&&candidate.expression===currentReference)return true
-      if(candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member)))return false
-      if(!candidate.sequentialInitialization)return false
-      if(target&&!planArgumentEdit(table,identity,sources,readSdk(),target.call.id,target.argument.role,candidate.expression))return false
-      return true
+      if(!declaration)return []
+      // A previously consumed exact reference is proven at the actual use,
+      // even when the object or array later changes. Otherwise only a
+      // sequential const binding or a directly frozen SDK result member
+      // can prove stable membership without a complete proposal. A part
+      // freezes its own properties, not arbitrary nested containers.
+      const sdkInitializer=table.calls.find(call=>call.file===declaration.file
+        &&call.call.start===declaration.initializer.start&&call.call.end===declaration.initializer.end)
+      const stableMember=candidate.members.length===0||candidate.members.length===1
+        &&sdkInitializer!==undefined&&['part','segment','bezier'].includes(sdkInitializer.operation)
+        &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))
+      const stable=alreadyConsumed&&candidate.expression===currentReference
+        ||candidate.sequentialInitialization&&stableMember&&(!target
+          ||!!planArgumentEdit(table,identity,sources,sdk,target.call.id,target.argument.role,candidate.expression))
+      if(stable)return [{...candidate,requiresProposal:false}]
+      if(target&&proposed.has(key(candidate)))return [{...candidate,requiresProposal:true}]
+      return []
     })
     .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
+  return {target,choices}
+}
+
+// Keep the non-evaluating query for callers that cannot run a proposal.
+export function referenceCopyExpressions(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  file:string,offset:number,selected:SourceOutput,uses:readonly SourceUse[]){
+  return referenceCopyCandidates(table,snapshot,entry,authority,file,{start:offset,end:offset},selected,uses)
+    .choices.filter(candidate=>!candidate.requiresProposal)
+    .map(({binding,members,expression,sequentialInitialization})=>({binding,members,expression,sequentialInitialization}))
 }
 
 export function inspectReferenceDraftHole(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,

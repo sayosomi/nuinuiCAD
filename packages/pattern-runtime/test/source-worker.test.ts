@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -252,10 +252,10 @@ export const none=()=>Piece({})
     // Erasing two previously evaluated values is a distinct draft
     // origin, not a newly inserted statement. The ledger maps each old
     // value range and retains the actual old target-use roster per role.
-    const erasedText=text.replace('const line=segment(a,b)','const line=segment( , )')
+    const erasedText=text.replace('const line=segment(a,b)','const line=segment(  ,  )')
     const erased={...preview,revision:'erased-two',files:[{path:'entry.ts',text:erasedText}]}
-    const er1=erasedText.indexOf('segment( , )')+'segment( '.length
-    const erSel1={start:er1,end:er1}
+    const er1=erasedText.indexOf('segment(  ,  )')+'segment( '.length
+    const erSel1={start:er1,end:er1+1}
     const erDraft1=inspectExistingReferenceDraft(candidate.sourceSites!,preview,erased,entry,auth(erased),'entry.ts',erSel1)!
     assert.deepEqual(erDraft1.holes.map(h=>h.role),['start','end'])
     const erChoices1=freshReferenceExpressions(candidate.sourceSites!,preview,erased,entry,auth(erased),'entry.ts',erSel1,otherB,erDraft1,drawn.sourceUses!)
@@ -263,8 +263,8 @@ export const none=()=>Piece({})
     assert.ok(erPlan1&&!erPlan1.completed&&erPlan1.changes)
     const erPartialText=erasedText.slice(0,erPlan1.write.range.start)+erPlan1.write.newText+erasedText.slice(erPlan1.write.range.end)
     const erPartial={...erased,revision:'erased-partial',files:[{path:'entry.ts',text:erPartialText}]}
-    const er2=erPartialText.indexOf('segment( b, )')+'segment( b, '.length
-    const erSel2={start:er2,end:er2}
+    const er2=erPartialText.indexOf('segment( b,  )')+'segment( b, '.length
+    const erSel2={start:er2,end:er2+1}
     assert.equal(inspectExistingReferenceDraft(candidate.sourceSites!,preview,erPartial,entry,auth(erPartial),'entry.ts',erSel2,[...erPlan1.changes!]),undefined,'changed value without genuine partial ledger is inadmissible')
     const erDraft2=inspectExistingReferenceDraft(candidate.sourceSites!,preview,erPartial,entry,auth(erPartial),'entry.ts',erSel2,erPlan1.changes)!
     assert.equal(erDraft2.selected.role,'end')
@@ -272,6 +272,7 @@ export const none=()=>Piece({})
     const erPlan2=planFreshReference(candidate.sourceSites!,preview,erPartial,entry,auth(erPartial),'entry.ts',erSel2,erChoices2.find(c=>c.expression==='c')!,erDraft2)!
     assert.ok(erPlan2?.completed&&erPlan2.changes)
     const erFinalText=erPartialText.slice(0,erPlan2.write.range.start)+erPlan2.write.newText+erPartialText.slice(erPlan2.write.range.end)
+    assert.ok(erFinalText.includes('const line=segment( b, c)'),'exact placeholder bytes replaced, surrounding whitespace retained')
     const erFinal={...erased,revision:'erased-final',files:[{path:'entry.ts',text:erFinalText}]}
     const erPattern=await preparePattern(erFinal,entry,auth(erFinal),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(erFinal))
@@ -283,13 +284,15 @@ export const none=()=>Piece({})
     assert.equal(verifyExistingReferenceProposal(candidate.sourceSites!,erPattern.sourceSites!,lineSite,erPlan2.changes,[erPicks[0]!,{...erPicks[1]!,selected:otherB}],erRun.sourceOutputs!,erRun.sourceUses!),false,'coincident endpoint identity differs')
     assert.equal(verifyExistingReferenceProposal(candidate.sourceSites!,erPattern.sourceSites!,lineSite,erPlan2.changes,[erPicks[0]!,{...erPicks[1]!,uses:[]}],erRun.sourceOutputs!,erRun.sourceUses!),false,'every role retains its old actual roster')
     const copyText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Frozen=definePart((_:object)=>({mark:point(-5,8)}))
 const Piece=definePart((_:object)=>{
   const a=point(0,0), b=point(10,0)
-  const items=[a]
+  const items=[a], wrapper={p:a}, frozen=Frozen({})
   const l=segment(a,a)
   items[0]=b
+  wrapper.p=point(10,0)
   const later=point(5,3)
-  return { l,b,items,later }
+  return { l,b,items,wrapper,frozen,later }
 })
 export const view=canvas({draw:()=>Piece({})})
 `
@@ -314,6 +317,20 @@ export const view=canvas({draw:()=>Piece({})})
     assert.equal(mutatedRun.status,'success')
     if(mutatedRun.status!=='success')throw Error('mutated run failed')
     assert.equal(verifyReferenceProposal(copyPattern.sourceSites!,mutatedPattern.sourceSites!,invalidCopy,copyTarget,'end',b,copyRun.sourceUses!,mutatedRun.sourceOutputs!,mutatedRun.sourceUses!),false)
+    const copySlot={start:copyEnd.value.start,end:copyEnd.value.end}
+    const copyCandidates=referenceCopyCandidates(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',copySlot,b,copyRun.sourceUses!)
+    assert.equal(copyCandidates.target?.call.id,copyTarget.id)
+    assert.equal(copyCandidates.choices.find(c=>c.expression==='b')?.requiresProposal,false)
+    assert.equal(copyCandidates.choices.find(c=>c.expression==='items[0]!')?.requiresProposal,true)
+    const frozen=copyRun.sourceOutputs!.find(o=>o.path.join('.')==='frozen.mark')!
+    const frozenChoices=referenceCopyCandidates(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',copySlot,frozen,copyRun.sourceUses!)
+    assert.equal(frozenChoices.choices.find(c=>c.expression==='frozen.mark')?.requiresProposal,false,'direct frozen SDK part property is stable')
+    const wrapper=copyRun.sourceOutputs!.find(o=>o.path.join('.')==='wrapper.p')!
+    const objectChoices=referenceCopyCandidates(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',copySlot,wrapper,copyRun.sourceUses!)
+    assert.deepEqual(objectChoices.choices,[],'ordinary author objects do not carry SDK binding authority')
+    const genericObject=referenceCopyCandidates(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',{start:copyText.indexOf('const l=segment'),end:copyText.indexOf('const l=segment')},wrapper,copyRun.sourceUses!)
+    assert.deepEqual(genericObject.choices,[],'no exact target for a mutable property proposal')
+
     const repeatText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
 const Piece=definePart((_:object)=>{
   const a=point(0,0),b=point(10,0)

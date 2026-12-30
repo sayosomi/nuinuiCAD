@@ -1,5 +1,5 @@
 // Local, isolated, automated real product Extension Host verification.
-import { spawn } from 'node:child_process';
+import { _electron } from 'playwright';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -80,6 +80,17 @@ const Drawing=definePart((_:object)=>{
 })
 export const fresh=canvas({draw:()=>Drawing({})})
 `);
+writeFileSync(join(workspace,'copy-proposal.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0), fast=point(-15,10)
+  const items=[point(20,10)], changed=[point(5,15)]
+  const end=point(12,-10)
+  const line=segment(a,end)
+  changed[0]=point(30,20)
+  return {a,fast,items,changed,line}
+})
+export const copyProposal=canvas({draw:()=>Piece({})})
+`);
 writeFileSync(join(workspace,'param.ts'),'export const tipX=6\n');writeFileSync(join(workspace,'plain.ts'),'export const plain=3\n');writeFileSync(join(workspace,'legacy.nui'),'point P = coordinate(x: 1, y: 2)\n');
 let networkRequests=0;
 const sentinel=createServer((_request,response)=>{networkRequests++;response.end('test-local');});
@@ -101,12 +112,27 @@ console.log('Synthetic automated host evidence:',scratch);
 const args=['--new-window','--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
-const proc=spawn(executable,args,{env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log},stdio:'ignore'});
-let result;try{result=await new Promise((resolvePromise,reject)=>{
-  const timer=setTimeout(()=>{proc.kill('SIGTERM');reject(Error('Timed out: '+scratch))},90000);
-  proc.on('error',e=>{clearTimeout(timer);reject(e)});
-  proc.on('exit',code=>{clearTimeout(timer);resolvePromise(code)});
-});}finally{await new Promise(resolveClose=>sentinel.close(resolveClose));}
+// Use the actual Electron test window's focus emulation instead of
+// stealing the Mac's foreground application. Only this isolated profile
+// is instrumented. Native VS Code commands operate on the real editor.
+let app;let result;
+try{
+  app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log},timeout:30000});
+  const proc=app.process();
+  const done=new Promise((resolvePromise,reject)=>{
+    if(proc.exitCode!==null){resolvePromise(proc.exitCode);return}
+    const timer=setTimeout(()=>{proc.kill('SIGTERM');reject(Error('Timed out: '+scratch))},90000);
+    proc.on('error',e=>{clearTimeout(timer);reject(e)});
+    proc.on('exit',code=>{clearTimeout(timer);resolvePromise(code)});
+  });
+  const window=await app.firstWindow({timeout:15000});
+  const control=await window.context().newCDPSession(window);
+  await control.send('Emulation.setFocusEmulationEnabled',{enabled:true});
+  result=await done;
+}finally{
+  if(app){try{await app.close()}catch{/* already exited */}}
+  await new Promise(resolveClose=>sentinel.close(resolveClose));
+}
 if(networkRequests!==0)throw Error('Isolated Canvas contacted synthetic endpoint');
 const evidence=existsSync(log)?readFileSync(log,'utf8'):'';process.stdout.write(evidence);
 if(result!==0||!evidence||!JSON.parse(evidence.trim().split('\n').at(-1)).pass)throw Error('Real Extension Host test failed: '+scratch);

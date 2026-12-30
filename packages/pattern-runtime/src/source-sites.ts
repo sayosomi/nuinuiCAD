@@ -841,8 +841,7 @@ function draftInterpretations(current:ExecutionIdentity,sources:ReadonlyMap<stri
   return found
 }
 function selectDraftHole(holes:readonly ArgumentSite[],selection:Span){
-  const selected=holes.filter(a=>selection.start>=a.value.start&&selection.end<=a.value.end
-    &&(selection.start===selection.end||selection.start===a.value.start&&selection.end===a.value.end))
+  const selected=holes.filter(a=>selection.start>=a.value.start&&selection.end<=a.value.end)
   return selected.length===1?selected[0]:undefined
 }
 

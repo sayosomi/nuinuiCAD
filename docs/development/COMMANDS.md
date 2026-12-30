@@ -50,13 +50,23 @@ edit; identical shorthand is a no-op. A display retained for an exact emptied
 reference slot is provisional Pick data only, never navigation or Copy
 authority. Escape, a changed source, an ambiguous occurrence and an
 unverified runtime reference must not produce a write. Copy Reference uses
-the same scoped binding evidence from the last current source context; an
+the same scoped binding evidence from the last current source context. An
 already consumed exact reference or sequentially initialized stable binding
-is required. Textual order across functions and final mutable array values
-do not establish initialization or use-site identity.
+copies without another evaluation. At an exact SDK reference argument, a
+different candidate (such as an array element) may instead be copied only
+after one complete isolated proposal proves the selected object's actual
+consumption at that argument. Copy never edits the source; a changed
+selection, Source revision, active panel or cancellation retires the request.
+A generic source location without a unique target has no such proposal
+authority. Textual order across functions and final mutable membership do not
+establish initialization or use-site identity. The minimal SDK takes Point
+references in its geometry functions; whole Path values can be copied from a
+stable lexical binding, and the same kind check governs concrete Path slots
+as path-consuming SDK functions are introduced.
 
 A freshly inserted ordinary SDK-call statement (including native snippet
-placeholder selections) may use the previous display only when removing
+placeholder selections contained in one blank value, preserving surrounding
+whitespace) may use the previous display only when removing
 that statement and its inserted whitespace restores the exact previous
 source and lexical container. The compiler resolves all blank roles with
 a type-only completion that is never executed. A partial confirmed pick
