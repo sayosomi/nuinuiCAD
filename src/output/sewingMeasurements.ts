@@ -312,7 +312,7 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
       traces: value && insertTraces(geometry, item, value, resolved)
     };
   }
-  return plan.seams.map(s => {
+  const seams = plan.seams.map(s => {
     const measured = resolved.get(s);
     function bank(key: "a" | "b") {
       const members = s[key];
@@ -327,7 +327,7 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
     const a = bank("a"), b = bank("b");
     const span = s.source.namePhysicalSpan?.segments[0] ?? s.source.documentRange;
     return {
-      name: s.name, side: s.side, span, a: a.label, b: b.label,
+      kind: "seam" as const, name: s.name, side: s.side, span, a: a.label, b: b.label,
       ease: attr(s.source, "ease") ?? "@none",
       tolerance: measured?.tolerance,
       total: compare(a.length, b.length),
@@ -338,6 +338,24 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
       inserts: (bySeam.get(s) ?? []).map(inspectInsert)
     };
   });
+  // Measure the declared legs before closure, independently of rim traversal and ease.
+  const darts = plan.incompleteDarts
+    ? [...plan.darts, ...plan.incompleteDarts].sort((a, b) => a.index - b.index)
+    : plan.darts;
+  const legLength = (leg?: Member) => leg && panels.has(leg.piece) ? geometry.path(leg).section.lengthMm : undefined;
+  const dartRows = darts.map(d => {
+    const { source, left, right } = d;
+    const issue = "bindingError" in d ? d.bindingError : missing.get(d.left.piece) ?? missing.get(d.right.piece);
+    return {
+      kind: "dart" as const, name: d.name, side: d.side,
+      span: source.namePhysicalSpan?.segments[0] ?? source.documentRange,
+      a: left ? memberName(left) : attr(source, "left"),
+      b: right ? memberName(right) : attr(source, "right"),
+      total: compare(legLength(left), legLength(right)), issue,
+      marks: [], intervals: undefined, inserts: [], traces: undefined
+    };
+  });
+  return [...seams, ...dartRows];
 }
 
 export type SeamLengthRow = ReturnType<typeof inspectSeamLengths>[number];
