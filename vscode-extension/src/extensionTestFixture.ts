@@ -1,4 +1,5 @@
 import { registerReleasingTestCleanup } from "./registeredTestCleanup";
+import { dispatchFixtureEvent, subscribeFixtureEvent } from "./registeredFixtureEvents";
 export { registerReleasingTestCleanup } from "./registeredTestCleanup";
 // Shared registered Extension Host fixtures. Each test file owns an isolated
 // Vitest worker lifetime; fixture state, native mocks and teardown stay here.
@@ -507,8 +508,7 @@ vi.mock("vscode", () => {
         return { focused: mocks.windowFocused };
       },
       onDidChangeWindowState: (listener: (state: vscode.WindowState) => void) => {
-        mocks.windowStateListeners.add(listener);
-        return { dispose: () => mocks.windowStateListeners.delete(listener) };
+        return fixtureEventRegistration(mocks.windowStateListeners, listener);
       },
       get visibleTextEditors() {
         return mocks.visibleTextEditors;
@@ -538,12 +538,10 @@ vi.mock("vscode", () => {
           return mocks.historyActiveGroupOverride ?? mockTabGroup(mocks.activeTabColumn);
         },
         onDidChangeTabs: (listener: () => void) => {
-          mocks.tabListeners.push(listener);
-          return disposable();
+          return fixtureEventRegistration(mocks.tabListeners, listener);
         },
         onDidChangeTabGroups: (listener: (event?: vscode.TabGroupChangeEvent) => void) => {
-          mocks.tabGroupListeners.push(listener);
-          return disposable();
+          return fixtureEventRegistration(mocks.tabGroupListeners, listener);
         }
       }
     },
@@ -562,18 +560,34 @@ vi.mock("vscode", () => {
       onDidChangeTextDocument: mocks.onDidChangeTextDocument,
       onDidCloseTextDocument: mocks.onDidCloseTextDocument,
       onDidSaveTextDocument: (listener: (document: TestDocument) => void) => {
-        mocks.documentSaveListeners.push(listener);
-        return disposable();
+        return fixtureEventRegistration(mocks.documentSaveListeners, listener);
       },
       registerTextDocumentContentProvider: mocks.registerTextDocumentContentProvider,
       createFileSystemWatcher: () => {
-        const listeners: (typeof mocks.savedFileWatchers)[number] = {};
-        mocks.savedFileWatchers.push(listeners);
+        const watcher: (typeof mocks.savedFileWatchers)[number] = {};
+        type Callback = NonNullable<typeof watcher.change>;
+        const channels: Record<keyof typeof watcher, Callback[]> = { change: [], create: [], delete: [] };
+        const owned: Array<{ dispose: () => void }> = [];
+        let disposed = false;
+        mocks.savedFileWatchers.push(watcher);
+        const register = (kind: keyof typeof watcher, callback: Callback) => {
+          if (disposed) return disposable();
+          const subscription = fixtureEventRegistration(channels[kind], callback);
+          owned.push(subscription);
+          watcher[kind] ??= uri => dispatchFixtureEvent(channels[kind], uri);
+          return subscription;
+        };
         return {
-          onDidChange: (callback: NonNullable<typeof listeners.change>) => { listeners.change = callback; return disposable(); },
-          onDidCreate: (callback: NonNullable<typeof listeners.create>) => { listeners.create = callback; return disposable(); },
-          onDidDelete: (callback: NonNullable<typeof listeners.delete>) => { listeners.delete = callback; return disposable(); },
-          dispose: () => undefined
+          onDidChange: (callback: Callback) => register("change", callback),
+          onDidCreate: (callback: Callback) => register("create", callback),
+          onDidDelete: (callback: Callback) => register("delete", callback),
+          dispose: () => {
+            if (disposed) return;
+            disposed = true;
+            for (const subscription of owned.splice(0)) subscription.dispose();
+            const index = mocks.savedFileWatchers.indexOf(watcher);
+            if (index !== -1) mocks.savedFileWatchers.splice(index, 1);
+          }
         };
       },
       openTextDocument: mocks.openTextDocument,
@@ -778,6 +792,12 @@ const fixtureMock = <Args extends unknown[], Result>(implementation: (...args: A
   trackMock(vi.fn<(...args: Args) => Result>().mockImplementation(implementation));
 
 const disposable = () => ({ dispose: trackMock(vi.fn()) });
+const fixtureEventRegistration = <Args extends unknown[]>(
+  listeners: Array<(...args: Args) => void> | Set<(...args: Args) => void>, listener: (...args: Args) => void
+) => {
+  const registration = subscribeFixtureEvent(listeners, listener);
+  return { dispose: trackMock(vi.fn(() => registration.dispose())) };
+};
 
 const documentFor = (
   fileName = "/tmp/pattern.nui",
@@ -1244,6 +1264,18 @@ const waitForRegisteredSourceDiagnostics=(
   });
 };
 
+// A fixture may reactivate the extension more than once within one test.
+// Retire only the old activation, not other live fixtures or global arrays.
+const retireFixtureContext = (context: { subscriptions: Array<{ dispose: () => void }> }): void => {
+  const index = mocks.contexts.indexOf(context);
+  if (index !== -1) mocks.contexts.splice(index, 1);
+  const errors: unknown[] = [];
+  for (const subscription of context.subscriptions.splice(0)) {
+    try { subscription.dispose(); } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, "Registered fixture context retirement failed");
+};
+
 const setup = (
   benchmark = false,
   activeEditor: TestEditor | null = editorFor(),
@@ -1291,18 +1323,15 @@ const setup = (
     dispose: trackMock(vi.fn())
   }));
   mocks.onDidChangeActiveTextEditor.mockImplementation((listener: (editor?: TestEditor) => void) => {
-    mocks.activeEditorListeners.push(listener);
-    return disposable();
+    return fixtureEventRegistration(mocks.activeEditorListeners, listener);
   });
   mocks.onDidChangeTextEditorSelection.mockImplementation(
     (listener: (event: { textEditor: TestEditor; kind?: number; selections?: TestEditor["selections"] }) => void) => {
-      mocks.selectionChangeListeners.push(listener);
-      return disposable();
+      return fixtureEventRegistration(mocks.selectionChangeListeners, listener);
     }
   );
   mocks.onDidChangeActiveColorTheme.mockImplementation((listener: () => void) => {
-    mocks.activeColorThemeListeners.push(listener);
-    return disposable();
+    return fixtureEventRegistration(mocks.activeColorThemeListeners, listener);
   });
   mocks.createDiagnosticCollection.mockImplementation((name: string) => {
     const entries = new Map<string, readonly unknown[]>();
@@ -1388,21 +1417,17 @@ const setup = (
     return registration;
   });
   mocks.onDidOpenTextDocument.mockImplementation((listener: (document: TestDocument) => void) => {
-    mocks.documentOpenListeners.push(listener);
-    return disposable();
+    return fixtureEventRegistration(mocks.documentOpenListeners, listener);
   });
   mocks.onDidChangeTextDocument.mockImplementation((listener: (event: TestDocumentChangeEvent) => void) => {
-    mocks.documentChangeListeners.push(listener);
-    return disposable();
+    return fixtureEventRegistration(mocks.documentChangeListeners, listener);
   });
   mocks.onDidCloseTextDocument.mockImplementation((listener: (document: TestDocument) => void) => {
-    mocks.documentCloseListeners.push(listener);
-    return disposable();
+    return fixtureEventRegistration(mocks.documentCloseListeners, listener);
   });
   if (mocks.multiDocumentHost) {
     mocks.multiDocumentHost.onDiagnosticsChanged.mockImplementation((listener: (documentUri: string) => void) => {
-      mocks.multiDocumentDiagnosticsListeners.push(listener);
-      return disposable();
+      return fixtureEventRegistration(mocks.multiDocumentDiagnosticsListeners, listener);
     });
   }
   mocks.getConfiguration.mockImplementation((section?: string, scope?: unknown) => {
@@ -1446,12 +1471,17 @@ const setup = (
     };
   });
   mocks.onDidChangeConfiguration.mockImplementation((listener: (event: { affectsConfiguration: (section: string) => boolean }) => void) => {
-    mocks.configurationChangeListeners.push(listener);
-    return disposable();
+    return fixtureEventRegistration(mocks.configurationChangeListeners, listener);
   });
-  startHost?.();
-  activateEntry(context as unknown as Parameters<typeof activate>[0], webviewEditableFocusContext);
-  return context;
+  try {
+    startHost?.();
+    activateEntry(context as unknown as Parameters<typeof activate>[0], webviewEditableFocusContext);
+    return context;
+  } catch (error) {
+    try { retireFixtureContext(context); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], "Registered fixture setup and retirement failed", { cause: cleanupError }); }
+    throw error;
+  }
 };
 
 const emitDocumentChange = (
@@ -1459,27 +1489,27 @@ const emitDocumentChange = (
   reason?: number,
   contentChanges: readonly unknown[] = [{}]
 ): void => {
-  for (const listener of mocks.documentChangeListeners) listener({ document, reason, contentChanges });
+  dispatchFixtureEvent(mocks.documentChangeListeners, { document, reason, contentChanges });
 };
 
 const emitDocumentOpen = (document: TestDocument): void => {
-  for (const listener of mocks.documentOpenListeners) listener(document);
+  dispatchFixtureEvent(mocks.documentOpenListeners, document);
 };
 
 const emitDocumentClose = (document: TestDocument): void => {
-  for (const listener of mocks.documentCloseListeners) listener(document);
+  dispatchFixtureEvent(mocks.documentCloseListeners, document);
 };
 
 const emitActiveEditorChange = (editor?: TestEditor): void => {
-  for (const listener of mocks.activeEditorListeners) listener(editor);
+  dispatchFixtureEvent(mocks.activeEditorListeners, editor);
 };
 
 const emitTabsChange = (): void => {
-  for (const listener of mocks.tabListeners) listener();
+  dispatchFixtureEvent(mocks.tabListeners);
 };
 
 const emitTabGroupsChange = (event?: vscode.TabGroupChangeEvent): void => {
-  for (const listener of mocks.tabGroupListeners) listener(event);
+  dispatchFixtureEvent(mocks.tabGroupListeners, event);
 };
 
 const canvasTabInputFor = (document?: TestDocument) => new mocks.TabInputCustom(
@@ -1804,6 +1834,7 @@ export {
   commandHandlerFor,
   confirmRawCanvasIncarnation,
   contextFor,
+  retireFixtureContext,
   coordinatePointCreationClick,
   coordinatePointCreationClickOnly,
   coordinatePointCreationStartFor,

@@ -25,7 +25,9 @@ import {
   type TestDocument,
   type TestEditor,
   type TestPanel,
-  waitForRegisteredSourceDiagnostics
+  waitForRegisteredSourceDiagnostics,
+  registerReleasingTestCleanup,
+  retireFixtureContext
 } from "./extensionTestFixture";
 import { type VscodeReferencePickConfirmedResult } from "../../src/vscode/referencePickProtocol";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
@@ -86,6 +88,19 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
     let panel: TestPanel | undefined;
+    let context: ReturnType<typeof setup> | undefined;
+    let cleanupPromise: Promise<void> | undefined;
+    const cleanup = () => cleanupPromise ??= (async () => {
+      const errors: unknown[] = [];
+      const actions = [() => panel?.dispose(), () => host.dispose(),
+        () => context && retireFixtureContext(context), () => registry.dispose(),
+        () => rust.dispose(), () => rm(dir, {recursive:true,force:true})];
+      for (const action of actions) {
+        try { await action(); } catch (error) { errors.push(error); }
+      }
+      if (errors.length) throw new AggregateError(errors, "S2b1 registered Host cleanup failed");
+    })();
+    const releaseCleanup = registerReleasingTestCleanup(cleanup);
     try {
       if (!savedPath) await writeFile(root, raw);
       const doc = documentFor(root, `file://${root}`, await readFile(root, "utf8"));
@@ -98,7 +113,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
-      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+      context = setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const patches: {from: number; to: number; text: string}[] = [];
@@ -140,11 +155,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
       const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
-      await receive({ type: "webviewReady" });
-      await vi.waitFor(() => {
-        const s = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
-        expect(s.status).toBe("current");
-      });
+      await Promise.all([waitForRegisteredSourceDiagnostics(host, doc), receive({ type: "webviewReady" })]);
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
@@ -153,8 +164,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
-      panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
-      await rm(dir, {recursive:true,force:true});
+      try { await cleanup(); } finally { releaseCleanup(); }
     }
   };
 
@@ -431,6 +441,71 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
     });
   });
 
+  it("retires the registered Host after an action rejection without clearing a live peer", async () => {
+    const peer = vi.fn();
+    // Install the mock registration implementation before opening the failing
+    // fixture; a second activation must not steal this exact subscription.
+    const peerContext = setup(false, null, [], undefined, undefined, (context) => {
+      context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(peer));
+    });
+    const peerListeners = [...mocks.documentChangeListeners];
+    expect(peerListeners).toHaveLength(1);
+    const failure = new Error("controlled registered action rejection");
+    let doc: TestDocument | undefined;
+    const retired = vi.fn();
+    try {
+      await expect(setupNative(body("extend <?>(to: <?>)"), "header", "<?>", async input => {
+        doc = input.doc;
+        mocks.contexts.at(-1)!.subscriptions.push(vscode.workspace.onDidChangeTextDocument(retired));
+        expect(mocks.documentChangeListeners.length).toBeGreaterThan(peerListeners.length);
+        throw failure;
+      })).rejects.toBe(failure);
+      expect(mocks.documentChangeListeners).toEqual(peerListeners);
+      expect(doc).toBeDefined();
+      emitDocumentChange(doc!);
+      expect(peer).toHaveBeenCalledTimes(1);
+      expect(retired).not.toHaveBeenCalled();
+      expect(mocks.contexts).toEqual([peerContext]);
+    } finally { retireFixtureContext(peerContext); }
+    expect(mocks.documentChangeListeners).toHaveLength(0);
+  });
+
+  it("retired file watcher cannot deliver previously captured notifications to either subscription", () => {
+    const doc = documentFor("/tmp/watcher.nui", "file:///tmp/watcher.nui", "nui 1");
+    const first = vscode.workspace.createFileSystemWatcher("**/*.nui");
+    const second = vscode.workspace.createFileSystemWatcher("**/*.nui");
+    const seen = vi.fn();
+    const active = vi.fn();
+    const retiredSubscription = first.onDidChange(seen);
+    first.onDidChange(seen);
+    second.onDidChange(active);
+    const delivery = mocks.savedFileWatchers[0]!.change!;
+    const current = mocks.savedFileWatchers[1]!.change!;
+    retiredSubscription.dispose();
+    delivery(doc.uri);
+    expect(seen).toHaveBeenCalledTimes(1);
+    first.dispose(); first.dispose();
+    delivery(doc.uri);
+    current(doc.uri);
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(active).toHaveBeenCalledTimes(1);
+    expect(mocks.savedFileWatchers).toHaveLength(1);
+    second.dispose();
+    expect(mocks.savedFileWatchers).toHaveLength(0);
+  });
+
+  it("releases subscriptions from an activation that throws", () => {
+    const failure = new Error("controlled activation rejection");
+    const listener = vi.fn();
+    expect(() => setup(false, null, [], undefined, undefined, (context) => {
+      context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(listener));
+      expect(mocks.documentChangeListeners).toHaveLength(1);
+      throw failure;
+    })).toThrow(failure);
+    expect(mocks.documentChangeListeners).toHaveLength(0);
+    expect(mocks.contexts).toHaveLength(0);
+  });
+
   it("reopens formatted saved Source in a fresh editor and completes its remaining marker", async () => {
     const dir = await mkdtemp(join(tmpdir(),"e2570-reopen-"));
     const saved = join(realpathSync(dir),"saved.nui");
@@ -439,8 +514,16 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       await writeFile(saved,source);
       let editedDocument: TestDocument | undefined;
       let reopened = "";
+      let firstListeners: typeof mocks.documentChangeListeners = [];
+      let firstWatchers: typeof mocks.savedFileWatchers = [];
+      const retiredProbe = vi.fn();
       await setupNative(source,"header","<?>",async({runAndWaitForPickStart,doc,emit,patches})=>{
         editedDocument=doc;
+        mocks.contexts.at(-1)!.subscriptions.push(vscode.workspace.onDidChangeTextDocument(retiredProbe));
+        firstListeners = [...mocks.documentChangeListeners];
+        firstWatchers = [...mocks.savedFileWatchers];
+        expect(firstListeners.length).toBeGreaterThan(1);
+        expect(firstWatchers.length).toBeGreaterThan(0);
         const started = await runAndWaitForPickStart().then(message=>{
           if(!message?.graphSnapshot) throw new Error("Missing first saved editor Pick");
           return message.graphSnapshot.result;
@@ -455,7 +538,13 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         expect(reopened.match(/<\?>/g)).toHaveLength(1);
         await writeFile(saved,reopened);
       },saved);
+      expect(retiredProbe).toHaveBeenCalledTimes(1);
+      retiredProbe.mockClear();
+      const retained = mocks.documentChangeListeners.filter(listener => firstListeners.includes(listener));
+      expect(mocks.savedFileWatchers.filter(watcher => firstWatchers.includes(watcher))).toEqual([]);
+      const liveProbe = vi.fn();
       await setupNative(reopened,"to","<?>",async({runAndWaitForPickStart,doc,emit,proof,patches,host,rust})=>{
+        mocks.contexts.at(-1)!.subscriptions.push(vscode.workspace.onDidChangeTextDocument(liveProbe));
         expect(doc).not.toBe(editedDocument);
         expect(doc.uri.toString()).toBe(editedDocument!.uri.toString());
         expect(doc.getText()).toBe(reopened);
@@ -467,17 +556,24 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         await emit(started);
         await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"Later"}]});
         await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Later"}]));
-        const complete=await vi.waitFor(async()=>{
-          const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-          if(!result||!isLastGoodDslDocument(result)) throw new Error("No completed reopened frame");
-          return result;
-        });
+        const current = await waitForRegisteredSourceDiagnostics(host, doc);
+        const semantic = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+        const complete = semantic?.compiled;
+        if (!semantic || semantic.documentVersion !== current.documentVersion || semantic.documentVersion !== doc.version ||
+            semantic.sourceText !== doc.getText().replace(/\r\n/g, "\n") || !semantic.isCurrentGraph() ||
+            !complete || !isLastGoodDslDocument(complete) ||
+            (current.owner === "multi-document" && complete !== current.snapshot.compiled)) {
+          throw new Error("No exact completed reopened Source frame");
+        }
         const evaluation=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,
           buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
         expect(evaluation.errors).toEqual([]);
         expect(evaluation.computedGeometry.get(complete.document.elements.find(element=>element.name==="After")!.id))
           .toMatchObject({kind:"point",x:28,y:0});
+        expect(liveProbe).toHaveBeenCalledTimes(1);
       },saved);
+      expect({retained:retained.length,retiredCalls:retiredProbe.mock.calls.length})
+        .toEqual({retained:0,retiredCalls:0});
     } finally { await rm(dir,{recursive:true,force:true}); }
   });
 
@@ -10992,7 +11088,7 @@ it.each([
         editor.selection = { active: at, anchor: at, start: at, end: at };
         editor.selections = [editor.selection];
         emitActiveEditorChange(editor);
-        for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, selections: editor.selections });
+        for (const listener of [...mocks.selectionChangeListeners]) listener({ textEditor: editor, selections: editor.selections });
       });
     };
     for (const name of ["Left", "Right", "External"]) {
@@ -11292,7 +11388,7 @@ it("#3302 registered Source container authority, exact rendered frames and viewp
         editor.selection = { anchor:at, active:at, start:at, end:at };
         editor.selections = [editor.selection];
         emitActiveEditorChange(editor);
-        for (const listener of mocks.selectionChangeListeners) listener({textEditor:editor,selections:editor.selections});
+        for (const listener of [...mocks.selectionChangeListeners]) listener({textEditor:editor,selections:editor.selections});
       });
     };
     const shortcut = (targetAvailable:boolean) => {
@@ -12067,7 +12163,7 @@ it.each(["current","cold","module-multiple"] as const)("#3323 registered local g
         editor.selection = { anchor:at, active:at, start:at, end:at };
         editor.selections = [editor.selection];
         emitActiveEditorChange(editor);
-        for (const listener of mocks.selectionChangeListeners) listener({textEditor:editor,selections:editor.selections});
+        for (const listener of [...mocks.selectionChangeListeners]) listener({textEditor:editor,selections:editor.selections});
       });
     };
     if(mode==="cold"){
