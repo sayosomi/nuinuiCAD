@@ -124,3 +124,17 @@ function other(definePart:(f:()=>object)=>object){return definePart(()=>{return 
   assert.equal(mayAddReturnGeometry(text,offset),false)
   assert.equal(inspectReturnGeometry(setup(text).snapshot,'part.ts',offset),undefined)
 })
+
+test('invalid outside-candidate declarations cannot launder typed geometry through a local construction',()=>{
+  const text=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
+const invalidGlobal=point('bad',0), validGlobal=point(0,1)
+const Broken=definePart(()=>{const invalid=point('bad',0);return {invalid}})
+const Demo=definePart(({base}:{base:Point})=>{
+  let invalid=point('bad',0);const {bad}={bad:point('bad',0)}
+  const line=segment(invalid,base),line2=segment(bad,base),line3=segment(invalidGlobal,base),p=Broken({})
+  const good=segment(validGlobal,base);return {}
+})`
+  const {snapshot}=setup(text),offset=text.lastIndexOf('return {}')+2
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'good',kind:'path'}])
+  for(const name of ['line','line2','line3','p'])assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
+})

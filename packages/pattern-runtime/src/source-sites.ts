@@ -1107,7 +1107,7 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
   const parent=callback.parent
   if(!ts.isCallExpression(parent)||parent.arguments[0]!==callback||!sdkValue(checker,parent.expression,'definePart'))return undefined
   if(object.properties.some(property=>!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property)))return undefined
-  const diagnostics=program.getSemanticDiagnostics(source)
+  const diagnostics=new Map<ts.SourceFile,readonly ts.Diagnostic[]>([[source,program.getSemanticDiagnostics(source)]])
   const local=new Map<ts.Symbol,ts.VariableDeclaration>()
   if(statement&&ts.isBlock(callback.body)){
     for(const item of callback.body.statements){
@@ -1122,31 +1122,54 @@ function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyM
   }
   // Follow actual immutable bindings, never the type annotation alone. A
   // direct alias inherits its producer's validity and canonical identity.
-  const hasDiagnostic=(declaration:ts.VariableDeclaration)=>diagnostics.some(d=>d.start!==undefined
-    &&d.start<declaration.end&&d.start+(d.length??0)>declaration.getStart(source))
+  const hasDiagnostic=(declaration:ts.Declaration)=>{
+    const owner=declaration.getSourceFile()
+    let entries=diagnostics.get(owner)
+    if(!entries){entries=[...program.getSyntacticDiagnostics(owner),...program.getSemanticDiagnostics(owner)];diagnostics.set(owner,entries)}
+    return entries.some(d=>d.start!==undefined&&d.start<declaration.end&&d.start+(d.length??0)>declaration.getStart(owner))
+  }
   const unsafeAssertion=(node:ts.Node):boolean=>ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)
     ||ts.isNonNullExpression(node)||ts.forEachChild(node,unsafeAssertion)===true
-  // Only initialized dependencies can justify an offered construction.
-  // Follow local const references in both arrays and ordinary call operands,
-  // including shorthand properties, before admitting the enclosing value.
-  const validity=new Map<ts.Symbol,boolean>()
-  const validLocal=(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):boolean=>{
-    const known=validity.get(symbol)
+  // A candidate inherits diagnostics and initialization evidence through
+  // actual author value declarations, not just the candidate table. SDK and
+  // standard library declarations are sealed by the compiler host.
+  const validity=new Map<ts.Declaration,boolean>()
+  function validDeclaration(declaration:ts.Declaration,seen=new Set<ts.Declaration>()):boolean{
+    if(!authorPath(declaration.getSourceFile().fileName))return true
+    const known=validity.get(declaration)
     if(known!==undefined)return known
-    if(seen.has(symbol))return false
-    const declaration=local.get(symbol)
-    if(!declaration?.initializer||hasDiagnostic(declaration)||unsafeAssertion(declaration.initializer))return false
-    seen.add(symbol)
+    if(seen.has(declaration)||hasDiagnostic(declaration))return false
+    if(ts.isBindingElement(declaration)){
+      let owner:ts.Node=declaration
+      while(ts.isBindingElement(owner)||ts.isObjectBindingPattern(owner)||ts.isArrayBindingPattern(owner))owner=owner.parent
+      return ts.isParameter(owner)&&validDeclaration(owner,seen)
+    }
+    if(ts.isParameter(declaration))return !declaration.initializer||!unsafeAssertion(declaration.initializer)
+    const expression=ts.isVariableDeclaration(declaration)
+      ?ts.isVariableDeclarationList(declaration.parent)&&declaration.parent.flags&ts.NodeFlags.Const?declaration.initializer:undefined
+      :ts.isFunctionDeclaration(declaration)?declaration.body:undefined
+    if(!expression)return false
+    if(unsafeAssertion(expression))return false
+    seen.add(declaration)
     function invalidDependency(node:ts.Node):boolean{
-      const dependency=ts.isShorthandPropertyAssignment(node)?checker.getShorthandAssignmentValueSymbol(node)
+      if(ts.isTypeNode(node))return false
+      let dependency=ts.isShorthandPropertyAssignment(node)?checker.getShorthandAssignmentValueSymbol(node)
         :ts.isIdentifier(node)?checker.getSymbolAtLocation(node):undefined
-      const producer=dependency&&local.get(dependency)
-      if(dependency&&producer&&(producer.getStart(source)>=declaration!.getStart(source)||!validLocal(dependency,seen)))return true
+      if(dependency?.flags&&dependency.flags&ts.SymbolFlags.Alias)dependency=checker.getAliasedSymbol(dependency)
+      const producer=dependency?.valueDeclaration
+      if(producer&&(ts.isVariableDeclaration(producer)||ts.isBindingElement(producer)||ts.isParameter(producer)||ts.isFunctionDeclaration(producer))){
+        const isDeclarationName=producer.name===node
+        if(!isDeclarationName){
+          if(ts.isVariableDeclaration(producer)&&producer.getSourceFile()===node.getSourceFile()&&producer.getStart()>node.getStart())return true
+          if(!validDeclaration(producer,seen))return true
+        }
+      }
       return ts.forEachChild(node,invalidDependency)===true
     }
-    const valid=!invalidDependency(declaration.initializer)
-    seen.delete(symbol);validity.set(symbol,valid);return valid
+    const valid=!invalidDependency(expression)
+    seen.delete(declaration);validity.set(declaration,valid);return valid
   }
+  const validLocal=(symbol:ts.Symbol)=>{const declaration=local.get(symbol);return !!declaration&&validDeclaration(declaration)}
   const construction=(expression:ts.Expression):boolean=>{
     const init=unwrapReturnExpression(expression)
     if(ts.isIdentifier(init)){
