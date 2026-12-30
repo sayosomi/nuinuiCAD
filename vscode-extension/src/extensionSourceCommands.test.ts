@@ -11366,3 +11366,60 @@ it.each([false,true].flatMap(imported=>[false,true].map(ja=>({imported,ja}))))("
     expect(document.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
+
+it.each([false,true])("#2214 S13 registered graph intersection literal segment operands (saved instance=%s)",async ordered=>{
+  const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2214-intersection-")));
+  const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
+  const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
+  const source=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "line H=segment(start:(0,0),end:(10,0))","line V=segment(start:(4,-5),end:(4,5))",
+    "point Cross=intersection(line1:H,line2:V)","line Outside=segment(start:(14,-5),end:(14,5))","point Exterior=intersection(line1:H,line2:Outside)",
+    "const X:number=4","line Dynamic=segment(start:(X,-5),end:(4,5))","point DynamicRead=intersection(line1:H,line2:Dynamic)",
+    "namespace N {","  line V=segment(start:(4,-5),end:(4,5))","}","point Qualified=intersection(line1:H,line2:N::V)"].join("\n");
+  const document=documentFor(path,`file://${path}`,source);document.languageId="nui";
+  const editor=editorFor(document),binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  const requests=trackMock(vi.fn(rust.evaluateInput));let fail=false,drift=false;
+  const pickers:Array<{items:readonly vscode.QuickPickItem[];selectedItems:readonly vscode.QuickPickItem[];accept?:()=>unknown;dismiss?:()=>unknown}>=[];
+  try{
+    await writeFile(path,source);await writeFile(dependency,library);
+    mocks.evaluateRust=async input=>{const result=await requests(input);if(fail)throw Error("Rust unavailable");if(drift)await writeFile(dependency,library+"\n// drift");return result;};
+    mocks.createEvaluationResultPicker=()=>{
+      const picker={items:[] as readonly vscode.QuickPickItem[],selectedItems:[] as readonly vscode.QuickPickItem[],accept:undefined as (()=>unknown)|undefined,dismiss:undefined as (()=>unknown)|undefined,
+        show:trackMock(vi.fn()),hide:trackMock(vi.fn()),dispose:trackMock(vi.fn()),onDidAccept:(listener:()=>unknown)=>{picker.accept=listener;return disposable();},onDidHide:(listener:()=>unknown)=>{picker.dismiss=listener;return disposable();}};
+      pickers.push(picker);return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+    };
+    setup(false,editor,[document],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    await vi.waitFor(()=>expect(host?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current",owner:"multi-document"}));
+    requests.mockClear();mocks.writeReferenceClipboard.mockClear();
+    const run=commandHandlerFor("nuinuiCAD.showEvaluationResult")!;
+    const show=async(offset:number)=>{const position=document.positionAt(offset);editor.selection={active:position,anchor:position,start:position,end:position};await run();return pickers.at(-1)!;};
+    const offset=(name:string,slot:string)=>source.indexOf(slot+":",source.indexOf("point "+name+"="))+slot.length+1;
+    const close=async(at:number)=>expect((await show(at)).items.map(row=>row.label)).toEqual(["Close"]);
+    for(const name of ["Exterior","DynamicRead","Qualified"]){await close(offset(name,"line1"));await close(offset(name,"line2"));}
+    expect(requests).not.toHaveBeenCalled();
+    const descriptions=["= Line length","= Start point","= End point","= Start angle","= End angle"];
+    for(const [slot,values] of [["line1",["10","(0, 0)","(10, 0)","0","180"]],["line2",["10","(4, -5)","(4, 5)","90","270"]]] as const){
+      for(let i=0;i<values.length;i++){
+        const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
+        const picker=await show(offset("Cross",slot));
+        expect(picker.items.map(row=>row.label)).toEqual([values[0]+" mm",...values.slice(1)]);
+        expect(picker.items.map(row=>row.description)).toEqual(descriptions);
+        expect(requests).toHaveBeenCalledTimes(before+1);expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+        picker.selectedItems=[picker.items[i]!];await picker.accept?.();expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies+1);
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(values[i]);
+      }
+    }
+    const at=offset("Cross","line1"),before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
+    await writeFile(dependency,library+"\n// before dispatch");await close(at);expect(requests).toHaveBeenCalledTimes(before);
+    await writeFile(dependency,library);fail=true;await close(at);fail=false;
+    drift=true;await close(at);drift=false;expect(requests).toHaveBeenCalledTimes(before+2);
+    await writeFile(dependency,library);const stale=await show(at);expect(stale.items[0]?.label).toBe("10 mm");stale.selectedItems=stale.items.slice(0,1);
+    await writeFile(dependency,library+"\n// before accept");await stale.accept?.();await writeFile(dependency,library);
+    const cancelled=await show(at);expect(cancelled.items[0]?.label).toBe("10 mm");await cancelled.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(before+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+    expect(document.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
+  }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
+},30_000);
