@@ -17,12 +17,12 @@ import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geom
 import './typeScriptCanvas.css'
 
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
-export type PreviewHostMessage = {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+export type PreviewHostMessage = {type:'startNumericStep';generation:number;request:number;site:string;role:'dx'|'dy';direction:1|-1} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishNumericDrag';generation:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-export type PreviewViewMessage = {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput}
+export type PreviewViewMessage = {type:'numericStepStatus';generation:number;request:number;state:string} | {type:'numericStepUnavailable';generation:number;request:number} | {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput;stepRequest?:number}
   | {type:'numericDragCommit';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragCancelled';generation:number;request:number;diagnostic?:string}
@@ -36,7 +36,7 @@ if(!api)throw Error('VS Code Webview API required')
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -66,11 +66,11 @@ function resetNumericDrag(restore:boolean,notify=false,diagnostic?:string){
   if(restore){geometry=drag.originalGeometry;navigationData=drag.normal;navigation=undefined;selectedNavigation=undefined;selected=JSON.stringify(drag.selected.path);status.textContent=drag.selected.path.join('.');paint()}
   if(notify)send({type:'numericDragCancelled',generation,request:drag.request,...(diagnostic?{diagnostic}:{})})
 }
-function beginNumericDrag(candidate:SourceOutput){
+function beginNumericDrag(candidate:SourceOutput,stepRequest?:number){
   if(activeDrag||activePick||provisionalDisplay||!navigationData)return undefined
   const drag:ActiveDrag={request:++dragSequence,normal:navigationData,originalGeometry:geometry,selected:candidate,delta:{x:0,y:0},released:false}
   activeDrag=drag;resetCopy(true);navigationData=undefined;navigation=undefined;pendingReveal=undefined;selectedNavigation=undefined;selected=JSON.stringify(candidate.path)
-  status.textContent='Preparing drag…';paint();send({type:'numericDragStart',generation,request:drag.request,selected:candidate})
+  status.textContent='Preparing drag…';paint();send({type:'numericDragStart',generation,request:drag.request,selected:candidate,...(stepRequest===undefined?{}:{stepRequest})})
   return drag
 }
 function updateNumericDrag(drag:ActiveDrag,delta:CanvasPosition){
@@ -163,6 +163,22 @@ window.addEventListener('message',async event=>{
     provisionalDisplay=true;geometry=retained.geometry;viewport=retained.viewport;selected=null;selectedNavigation=undefined
     diagnostic.textContent='';status.textContent='Draft · previous Canvas · Option+Enter to pick';paint()
     send({type:'referenceDraftDisplay',generation,predecessor:retained.generation,geometry,viewport,size:size(),status:status.textContent});return
+  }
+  if(message.type==='startNumericStep'){
+    if(message.generation!==generation||!Number.isSafeInteger(message.request))return
+    const request=message.request!
+    const choices=navigationData?.outputs.filter(output=>output.site===message.site&&output.projection==='result'
+      &&geometry.some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(output.path)))??[]
+    if(choices.length!==1||activeDrag||activePick||provisionalDisplay||commitDisplay
+      ||(message.role!=='dx'&&message.role!=='dy')||(message.direction!==1&&message.direction!==-1)){
+      send({type:'numericStepUnavailable',generation,request});return
+    }
+    clearPendingPointer()
+    const drag=beginNumericDrag(choices[0]!,request)
+    if(!drag){send({type:'numericStepUnavailable',generation,request});return}
+    updateNumericDrag(drag,{x:message.role==='dx'?message.direction:0,y:message.role==='dy'?message.direction:0})
+    releaseNumericDrag(drag)
+    return
   }
   if(message.type==='prepareNumericDrag'){
     const drag=activeDrag

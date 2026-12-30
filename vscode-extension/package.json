@@ -73,13 +73,13 @@
         "command": "nuinuiCAD.stepSourceValueForward.keybinding",
         "key": "ctrl+shift+.",
         "mac": "shift+cmd+.",
-        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+        "when": "editorTextFocus && ((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)) && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.stepSourceValueBackward.keybinding",
         "key": "ctrl+shift+,",
         "mac": "shift+cmd+,",
-        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+        "when": "editorTextFocus && ((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)) && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.outputPreviewUndo",
@@ -360,11 +360,11 @@
         },
         {
           "command": "nuinuiCAD.stepSourceValueForward",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)"
         },
         {
           "command": "nuinuiCAD.stepSourceValueBackward",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)"
         },
         {
           "command": "nuinuiCAD.findUnusedItems",
@@ -788,12 +788,12 @@
         },
         {
           "command": "nuinuiCAD.stepSourceValueForward",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget",
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || ((editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable) && !editorReadonly)",
           "group": "3_value@1"
         },
         {
           "command": "nuinuiCAD.stepSourceValueBackward",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget",
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || ((editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable) && !editorReadonly)",
           "group": "3_value@2"
         },
         {
@@ -938,13 +938,13 @@
         "command": "nuinuiCAD.stepSourceValueForward",
         "title": "%command.stepSourceValueForward.title%",
         "category": "nuinuiCAD",
-        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || ((editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable) && !editorReadonly)"
       },
       {
         "command": "nuinuiCAD.stepSourceValueBackward",
         "title": "%command.stepSourceValueBackward.title%",
         "category": "nuinuiCAD",
-        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || ((editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable) && !editorReadonly)"
       },
       {
         "command": "nuinuiCAD.findUnusedItems",

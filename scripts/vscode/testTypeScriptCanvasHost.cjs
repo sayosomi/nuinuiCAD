@@ -214,8 +214,51 @@ const testNumericDrag=async()=>{
   await overlapDoc.save();await cmd('workbench.action.closeAllEditors');
 };
 
+const testNumericStep=async()=>{
+  const doc=await open('drag-named.ts');await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  const source=doc.getText(),version=doc.version
+  // In this fixture the first -18 is an unrelated constant. Select the
+  // exact literal in the named offset, not the constant or field name.
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const start=source.indexOf('dx: -18')+4
+  editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+3))
+  await until(()=>vscode.window.activeTextEditor===editor&&editor.document.getText(editor.selection)==='-18'&&doc.offsetAt(editor.selection.start)===start,'native exact literal selection')
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  await until(()=>doc.getText()===source.replace('dx: -18','dx: -17'),'keyboard Step exact single axis write')
+  assert.equal(doc.version,version+1)
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-17,y:2})
+  const later=doc.getText()
+  const backAt=later.indexOf('dx: -17')+4
+  const focused=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  focused.selection=new vscode.Selection(doc.positionAt(backAt),doc.positionAt(backAt+3))
+  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await until(()=>doc.getText()===source,'keyboard backward shares native atomic route')
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-18,y:2})
+  const events=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragVerified'&&o.outputs)
+  assert.equal(events.length,2)
+  // A real verified but held proposal must be retired when its source
+  // selection changes. Do not rely on a timeout or on text inequality alone.
+  const holdEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const heldAt=source.indexOf('dy: /* dy */ 2')+'dy: /* dy */ '.length
+  holdEditor.selection=new vscode.Selection(doc.positionAt(heldAt),doc.positionAt(heldAt+1))
+  await until(()=>vscode.window.activeTextEditor===holdEditor&&doc.offsetAt(holdEditor.selection.start)===heldAt,'dy literal source selection')
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  const held=await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.outputs?o:undefined},'actual keyboard proposal verified but held')
+  const beforeCancel=doc.version
+  holdEditor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
+  await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'&&o.generation===held.generation)},'keyboard source selection retired')
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  assert.equal(doc.getText(),source);assert.equal(doc.version,beforeCancel)
+  write({step:'native source Step forward/backward shares certified actual Worker and one source write; held proof retired after selection change',view})
+  await doc.save();await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
   const first=await renderedAfter(0);write({step:'actual Worker and shared Canvas',first});assert.ok(!first.diagnostic,first.diagnostic);

@@ -30,6 +30,25 @@ function numericLiteral(text:string,arg:ArgumentSite):DragLiteral|undefined{
   return {role:arg.role as DragLiteral['role'],range:arg.value,text:raw,value}
 }
 
+// Source stepping selects only an entire direct signed literal (or caret
+// within it) from the same current compiler table used by pointer drag.
+export function selectedNumericDragLiteral(table:SourceSites,file:string,text:string,selection:Span):
+  Readonly<{site:string;literal:DragLiteral}>|undefined{
+  if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
+    ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
+  const hash=createHash('sha256').update(text).digest('hex')
+  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&call.operation==='offset').flatMap(call=>
+    call.arguments.flatMap(argument=>{
+      const literal=numericLiteral(text,argument)
+      return literal?[{site:call.id,literal}]:[]
+    }))
+  const inside=candidates.filter(({literal:{range}})=>selection.start===selection.end
+    ?range.start<=selection.start&&selection.start<range.end
+    :range.start===selection.start&&range.end===selection.end)
+  const matches=inside.length||selection.start!==selection.end?inside:candidates.filter(({literal})=>literal.range.end===selection.start)
+  return matches.length===1?matches[0]:undefined
+}
+
 // Intersect the real compiler identity/roles with the stricter certified
 // static invocation graph. Neither authority is invented by Canvas labels.
 export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof):readonly StaticDragTarget[]{

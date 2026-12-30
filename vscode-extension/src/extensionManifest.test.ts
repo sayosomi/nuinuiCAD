@@ -227,8 +227,8 @@ const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && !edi
 const coordinatePointConversionCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget";
 const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceContextWhen}) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`;
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
-const sourceValueStepKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen} && !editorReadonly`;
-const sourceValueStepContextWhen = `${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`;
+const sourceValueStepKeybindingWhen = `editorTextFocus && ((${sourcePaletteWhen}) || ${tsRevealContextWhen}) && !editorReadonly`;
+const sourceValueStepContextWhen = `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget) || (${tsRevealContextWhen} && !editorReadonly)`;
 const inlineModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.inlineModuleCanvasTarget";
 const extractModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.extractModuleCanvasTarget";
 const sourceOrCanvasPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas'";
@@ -912,8 +912,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.convertPointToCoordinate", when: sourcePaletteWhen },
       { command: "nuinuiCAD.convertGeometryToConst", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.convertConstToDrawableGeometry", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.stepSourceValueForward", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.stepSourceValueBackward", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.stepSourceValueForward", when: sourceRevealPaletteWhen },
+      { command: "nuinuiCAD.stepSourceValueBackward", when: sourceRevealPaletteWhen },
       { command: "nuinuiCAD.clearCanvasSelection", when: canvasPaletteWhen },
       { command: "nuinuiCAD.selectParentGroup", when: canvasPaletteWhen },
       { command: "nuinuiCAD.selectInstance", when: canvasPaletteWhen },

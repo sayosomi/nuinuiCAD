@@ -29,10 +29,12 @@ type SourceValueStepGraphAuthority = {
 
 export const registerVscodeSourceValueStepFeature = ({
   languageAnalysisSessionFor,
-  graphAuthorityFor
+  graphAuthorityFor,
+  typeScriptStep
 }: {
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageSession;
   graphAuthorityFor?: (document: vscode.TextDocument) => Promise<SourceValueStepGraphAuthority | null>;
+  typeScriptStep?: (editor:vscode.TextEditor,direction:DslValueStepDirection)=>boolean;
 }): vscode.Disposable => {
   let contextUpdate: Promise<void> = Promise.resolve();
   let sourceGeneration = 0;
@@ -54,6 +56,7 @@ export const registerVscodeSourceValueStepFeature = ({
 
   const execute = async (direction: DslValueStepDirection): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
+    if(editor && typeScriptStep?.(editor,direction))return;
     if (!sourceValueStepIsAvailableForEditor(editor)) return;
     const document = editor.document;
     const documentVersion = document.version;
