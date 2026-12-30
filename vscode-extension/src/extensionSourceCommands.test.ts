@@ -10919,7 +10919,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10930,9 +10930,9 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7 registered graph immutable poi
     "const Alias:point=Saved","const Deep:point=Alias","const DrawAlias:point=A","const Failed:point=coordinate(x:1/0,y:4)","const FailedAlias:point=Failed",
     "const Rail:line=segment(","  start:(-3,2),","  end:(5,2)",")",
     "const Trace:path=polyline(","  points:[(-3,2),(2,2),(2,8)]",")",
-    "namespace Shape {","  const Rail:line=segment(start:(6,7),end:(6,11))","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","  const NestedLine:line=Rail","  const NestedPath:path=Trace","}",
-    "const AliasLine:line=Rail","const AliasPath:path=Trace","const ChainLine:line=AliasLine","const Dynamic:line=segment(start:(1+2,2),end:(5,2))","const Closed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)",
-    "const Flat:line=segment(start:(0,0),end:(0,0))",
+    "namespace Shape {","  const Rail:line=segment(start:(6,7),end:(6,11))","  const Trace:path=polyline(points:[(1,2),(1,5),(6,5)],closed:false)","  const NestedLine:line=Rail","  const NestedPath:path=Trace","  const NestedPathChain:path=NestedPath","}",
+    "const AliasLine:line=Rail","const AliasPath:path=Trace","const ChainLine:line=AliasLine","const ChainLineLong:line=ChainLine","const ChainPath:path=AliasPath","const ChainPathLong:path=ChainPath","const Dynamic:line=segment(start:(1+2,2),end:(5,2))","const Closed:path=polyline(points:[(0,0),(3,0),(3,4)],closed:true)",
+    "const Flat:line=segment(start:(0,0),end:(0,0))","const BadHop:line=Dynamic","const BadChain:line=BadHop","const ClosedHop:path=Closed","const ClosedChain:path=ClosedHop",
     "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
     "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
     "const MaybeSome:point?=if(true){coordinate(x:3,y:4)}else{none}",
@@ -11046,7 +11046,11 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7 registered graph immutable poi
       [nameOffset("AliasLine"),["8","(-3, 2)","(5, 2)","0","180"],lineFields],
       [nameOffset("AliasPath"),["11","(-3, 2)","(2, 8)","false","0","270"],pathFields],
       [nameOffset("NestedLine"),["4","(6, 7)","(6, 11)","90","270"],lineFields],
-      [nameOffset("NestedPath"),["8","(1, 2)","(6, 5)","false","90","180"],pathFields]
+      [nameOffset("NestedPath"),["8","(1, 2)","(6, 5)","false","90","180"],pathFields],
+      [nameOffset("ChainLine"),["8","(-3, 2)","(5, 2)","0","180"],lineFields],
+      [nameOffset("ChainLineLong"),["8","(-3, 2)","(5, 2)","0","180"],lineFields],
+      [nameOffset("ChainPathLong"),["11","(-3, 2)","(2, 8)","false","0","270"],pathFields],
+      [nameOffset("NestedPathChain"),["8","(1, 2)","(6, 5)","false","90","180"],pathFields]
     ] as const){
       for(let i=0;i<values.length;i++){
         const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
@@ -11061,7 +11065,7 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7 registered graph immutable poi
       }
     }
     const invalidCount=requests.mock.calls.length;
-    for(const name of ["ChainLine","Dynamic","Closed","Flat"])await close(source.indexOf("const "+name+":")+6);
+    for(const name of ["Dynamic","Closed","Flat","BadChain","ClosedChain"])await close(source.indexOf("const "+name+":")+6);
     await close(rail-1);
     expect(requests).toHaveBeenCalledTimes(invalidCount);
     const lineCount=requests.mock.calls.length,lineCopies=mocks.writeReferenceClipboard.mock.calls.length;
@@ -11083,6 +11087,16 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7 registered graph immutable poi
     await writeFile(dependency,library+"// linear alias drift before accept\n");await staleLinearAlias.accept?.();await writeFile(dependency,library);
     const cancelledLinearAlias=await show(nameOffset("AliasPath"));expect(cancelledLinearAlias.items[0]?.label).toBe("11 mm");await cancelledLinearAlias.dismiss?.();
     expect(requests).toHaveBeenCalledTimes(linearAliasCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(linearAliasCopies);
+    const chainCount=requests.mock.calls.length,chainCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    await close(source.indexOf("=ChainLine",nameOffset("ChainLineLong"))+1);
+    await writeFile(dependency,library+"// chain drift before dispatch\n");await close(nameOffset("ChainLineLong"));
+    expect(requests).toHaveBeenCalledTimes(chainCount);await writeFile(dependency,library);
+    fail=true;await close(nameOffset("ChainPathLong"));fail=false;expect(requests).toHaveBeenCalledTimes(chainCount+1);
+    drift=true;await close(nameOffset("NestedPathChain"));drift=false;await writeFile(dependency,library);expect(requests).toHaveBeenCalledTimes(chainCount+2);
+    const staleChain=await show(nameOffset("ChainLineLong"));expect(staleChain.items[0]?.label).toBe("8 mm");staleChain.selectedItems=staleChain.items.slice(0,1);
+    await writeFile(dependency,library+"// chain drift before accept\n");await staleChain.accept?.();await writeFile(dependency,library);
+    const cancelledChain=await show(nameOffset("ChainPathLong"));expect(cancelledChain.items[0]?.label).toBe("11 mm");await cancelledChain.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(chainCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(chainCopies);
     const count=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
     await writeFile(dependency,library+"// changed before dispatch\n");
     await close(first);expect(requests).toHaveBeenCalledTimes(count);await writeFile(dependency,library);
