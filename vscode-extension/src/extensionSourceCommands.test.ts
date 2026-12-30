@@ -10961,7 +10961,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10989,6 +10989,12 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12 registered g
     "const BezierBow:path=bezier(start:(0,0),end:(6,0),startAngle:45,startLength:2.8284271247461903,endAngle:-45,endLength:2.8284271247461903)",
     "const BezierAlias:path=BezierRail","const BezierDynamic:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:1+2,endAngle:0,endLength:3)",
     "const BezierFlat:path=bezier(start:(0,0),end:(0,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "const PolarRail:line=polar(start:(0,0),angle:0,length:10)",
+    "const PolarTwin:line=polar(start:(0,0),angle:0,length:10)",
+    "namespace PolarShape {","  const PolarRail:line=polar(start:(6,7),angle:90,length:4)","}",
+    "const PolarDown:line=polar(start:(-3,2),angle:-90,length:6)",
+    "const PolarAlias:line=PolarRail","const PolarDynamic:line=polar(start:(0,0),angle:0,length:1+2)",
+    "const PolarZero:line=polar(start:(0,0),angle:0,length:0)",
     "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
     "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
     "const MaybeSome:point?=if(true){coordinate(x:3,y:4)}else{none}",
@@ -11190,6 +11196,39 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12 registered g
     await writeFile(dependency,library+"// bezier drift before accept\n");await staleCurve.accept?.();await writeFile(dependency,library);
     const cancelledCurve=await show(nameOffset("BezierTwin"));expect(cancelledCurve.items[0]?.label).toBe("10 mm");await cancelledCurve.dismiss?.();
     expect(requests).toHaveBeenCalledTimes(curveCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(curveCopies);
+    for(const [offset,expected] of [
+      [nameOffset("PolarRail"),["10 mm","(0, 0)","(10, 0)","0","180"]],
+      [nameOffset("PolarTwin"),["10 mm","(0, 0)","(10, 0)","0","180"]],
+      [source.lastIndexOf("const PolarRail:")+6,["4 mm","(6, 7)","(6, 11)","90","270"]],
+      [nameOffset("PolarDown"),["6 mm","(-3, 2)","(-3, -4)","270","90"]]
+    ] as const){
+      for(let i=0;i<lineFields.length;i++){
+        const before=requests.mock.calls.length,copies=mocks.writeReferenceClipboard.mock.calls.length;
+        const picker=await show(offset+Math.min(i,source.indexOf(":",offset)-offset));
+        const labels=picker.items.map(item=>item.label);
+        // Native trigonometry retains its raw floating-point precision.
+        expect(labels.slice(0,2)).toEqual(expected.slice(0,2));expect(labels.slice(3)).toEqual(expected.slice(3));
+        const pair=(label:string)=>label.slice(1,-1).split(",").map(Number);
+        expect(pair(labels[2]!)).toEqual(pair(expected[2]).map(n=>expect.closeTo(n,12)));
+        expect(picker.items.map(item=>item.description)).toEqual(lineFields);
+        expect(requests).toHaveBeenCalledTimes(before+1);expect(requests.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
+        picker.selectedItems=[picker.items[i]!];await picker.accept?.();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies+1);
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(i===0?labels[0]!.slice(0,-3):labels[i]);
+      }
+    }
+    const polarCount=requests.mock.calls.length,polarCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    for(const name of ["PolarAlias","PolarDynamic","PolarZero"])await close(nameOffset(name));
+    await close(source.indexOf("polar(start:",nameOffset("PolarRail")));
+    await writeFile(dependency,library+"// polar drift before dispatch\n");await close(nameOffset("PolarRail"));
+    expect(requests).toHaveBeenCalledTimes(polarCount);await writeFile(dependency,library);
+    fail=true;await close(nameOffset("PolarRail"));fail=false;expect(requests).toHaveBeenCalledTimes(polarCount+1);
+    drift=true;await close(nameOffset("PolarTwin"));drift=false;await writeFile(dependency,library);expect(requests).toHaveBeenCalledTimes(polarCount+2);
+    const stalePolar=await show(nameOffset("PolarRail"));expect(stalePolar.items[0]?.label).toBe("10 mm");stalePolar.selectedItems=stalePolar.items.slice(0,1);
+    await writeFile(dependency,library+"// polar drift before accept\n");await stalePolar.accept?.();await writeFile(dependency,library);
+    const cancelledPolar=await show(nameOffset("PolarTwin"));expect(cancelledPolar.items[0]?.label).toBe("10 mm");await cancelledPolar.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(polarCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(polarCopies);
     const invalidCount=requests.mock.calls.length;
     for(const name of ["Dynamic","Flat","BadChain"])await close(source.indexOf("const "+name+":")+6);
     await close(rail-1);
