@@ -3443,13 +3443,45 @@ const ordinaryRequiredDependencyEdge=(edge:TypedDependencyEdge)=>edge.requiredne
   edge.moduleCarryAccessDispatch===undefined&&edge.moduleCarryPhaseIdentity===undefined;
 const ordinaryRequiredGeometryEdge=(edge:TypedDependencyEdge)=>edge.kind==="geometry"&&ordinaryRequiredDependencyEdge(edge);
 
-/** A direct, literal-coordinate ordinary source point used by a bounded
- * between operand. No selected coordinate is computed here. */
-const proveBetweenLiteralSourcePoint=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+/** Prove the complete role roster with the existing authored call parser.
+ * The current source statement and the reparsed physical call must agree. */
+const exactOrdinaryDrawableInvocation=(owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+    logical:LogicalStatement,keys:readonly string[],spend:InspectionWorkCharge):boolean=>{
+  const statement=owner.statement;
+  if(!statement.nameSpan||!statement.keywordSpan||!spend(logical.logicalText.length+1))return false;
+  const begin=statement.keywordSpan.start,parsed=parseDslCallStatement(logical.logicalText.slice(begin)),call=parsed.statement;
+  if(parsed.diagnostics.length||!call?.nameSpan||call.category!==statement.category||call.construction!==statement.construction||call.elementType!==statement.type||
+      call.name!==statement.name||!sameSpan(statement.nameSpan,{start:begin+call.nameSpan.start,end:begin+call.nameSpan.end})||
+      !Array.isArray(call.attrs)||call.attrs.length!==keys.length||!spend(call.attrs.length))return false;
+  for(const key of keys){
+    const matches=call.attrs.filter(attr=>attr?.key===key),attr=matches[0],authored=statement.payloadSpans[key];
+    if(matches.length!==1||!attr||!authored||!sameSpan(authored,{start:begin+attr.valueStart,end:begin+attr.valueEnd})||
+        logical.logicalText.slice(authored.start,authored.end)!==attr.value)return false;
+  }
+  return true;
+};
+
+/** Exact authored literal scalar slot of an already proved ordinary drawable. */
+const proveOrdinaryDrawableLiteralSlot=(compiled:CompiledDslDocument,owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+    index:number,logical:LogicalStatement,key:string,expected:unknown,revision:number,spend:InspectionWorkCharge):boolean=>{
+  if(!Array.isArray(owner.statement.attrs)||!spend(owner.statement.attrs.length))return false;
+  const attrs=owner.statement.attrs.filter(attr=>attr?.key===key),attr=attrs[0],payload=owner.statement.payloadSpans[key],physical=owner.statement.payloadPhysicalSpans?.[key];
+  if(attrs.length!==1||!attr||typeof attr.value!=="string"||!payload||!sameSpan(payload,{start:attr.valueStart,end:attr.valueEnd})||
+      !physical||!Array.isArray(physical.segments)||physical.segments.length!==1||!physical.segments[0]||
+      !attr.physicalSpan||!Array.isArray(attr.physicalSpan.segments)||attr.physicalSpan.segments.length!==1||!attr.physicalSpan.segments[0]||
+      !exactModuleSourceToken(compiled,index,attr.value,payload,physical,revision,spend)||
+      !exactModuleSourceToken(compiled,index,attr.value,payload,attr.physicalSpan,revision,spend))return false;
+  const literal=authoredNumericLiteralParts(logical.logicalText.slice(payload.start,payload.end));
+  return !!literal&&!literal.metadata&&Number.isFinite(Number(literal.raw))&&expected===Number(literal.raw);
+};
+
+/** A direct ordinary literal-coordinate source point. No selected coordinate
+ * is computed here; callers prove the actual source stage/consumer receipt. */
+const proveGraphLiteralDrawablePointSource=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
     index:number,scope:string,logical:LogicalStatement,ref:ModuleGeometryReferenceSemantic,span:DslSpan,spend:InspectionWorkCharge)=>{
   const target=ref.target,namespace=compiled.sourceLexicalNamespace,revision=authority.root.sourceRevision;
   if(!namespace||!ref.span||!ref.nameSpan||!sameSpan(ref.span,span)||!sameSpan(ref.nameSpan,span)||
-      !spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||logical.logicalText.slice(span.start,span.end)!==ref.source||
+      typeof ref.source!=="string"||!spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||logical.logicalText.slice(span.start,span.end)!==ref.source||
       ref.role!=="pointReference"||ref.expectedGeometryKind!=="point"||ref.resolution!=="resolved"||ref.coordinate!==null||
       ref.valueType!==undefined||ref.rejectedTypeTarget||target?.kind!=="sourceGeometry"||target.category!=="point"||target.geometryKind!=="point"||
       (target.interfaceType!==undefined&&target.interfaceType!=="point")||target.pointKey!==undefined||target.stagePath?.length!==1||target.stagePath[0]!=="final"||
@@ -3459,22 +3491,28 @@ const proveBetweenLiteralSourcePoint=(compiled:CompiledDslDocument,authority:Non
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,target.statementIndex,"point",revision,"coordinate",spend,authority);
   const lookup=resolveSourceLexicalDeclaration(namespace,index,ref.source,spend);
   if(!owner||owner.scope!==scope||owner.statementId!==target.statementId||owner.statement.name!==ref.source||
-      owner.statement.type!=="freePoint"||owner.statement.extractPart||lookup.kind!=="resolved"||lookup.declaration.kind!=="geometry"||
+      owner.statement.type!=="freePoint"||owner.statement.exported||owner.statement.opensBlock||owner.statement.extractPart||lookup.kind!=="resolved"||lookup.declaration.kind!=="geometry"||
       lookup.declaration.scopeId!==scope||lookup.declaration.statement!==owner.statement||lookup.declaration.statementId!==owner.statementId||
       lookup.declaration.statementIndex!==target.statementIndex)return null;
   const source=compiled.sourceElementsByStatementIndex.get(target.statementIndex),pointLogical=compiled.spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from);
-  if(source?.type!=="freePoint"||!pointLogical||!spend(owner.statement.attrs.length+pointLogical.segments.length))return null;
+  if(source?.type!=="freePoint"||!pointLogical||!spend(pointLogical.segments.length)||
+      !exactOrdinaryDrawableInvocation(owner,pointLogical,["x","y"],spend))return null;
   for(const axis of ["x","y"] as const){
-    const attrs=owner.statement.attrs.filter(attr=>attr.key===axis),attr=attrs[0],payload=owner.statement.payloadSpans[axis];
-    if(attrs.length!==1||!attr||!payload||!sameSpan(payload,{start:attr.valueStart,end:attr.valueEnd})||
-        !exactModuleSourceToken(compiled,target.statementIndex,attr.value,payload,owner.statement.payloadPhysicalSpans?.[axis],revision,spend)||
-        !exactModuleSourceToken(compiled,target.statementIndex,attr.value,payload,attr.physicalSpan,revision,spend))return null;
-    const literal=authoredNumericLiteralParts(pointLogical.logicalText.slice(payload.start,payload.end));
-    if(!literal||literal.metadata||!Number.isFinite(Number(literal.raw))||source[axis]!==Number(literal.raw))return null;
+    if(!proveOrdinaryDrawableLiteralSlot(compiled,owner,target.statementIndex,pointLogical,axis,source[axis],revision,spend))return null;
   }
+  return {owner,index:target.statementIndex};
+};
+
+/** Between's borrowed typed target needs the actual scalar event clock of
+ * the independently proved ordinary drawable source. */
+const proveBetweenLiteralSourcePoint=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    index:number,scope:string,logical:LogicalStatement,ref:ModuleGeometryReferenceSemantic,span:DslSpan,spend:InspectionWorkCharge)=>{
+  const point=proveGraphLiteralDrawablePointSource(compiled,authority,index,scope,logical,ref,span,spend);
+  if(!point)return null;
+  const {owner}=point;
   const clock=compiled.scalarExecutionPositionByRuntimeElementId?.get(owner.elementId);
   if(clock===undefined||!ordinaryOrder(clock)||compiled.moduleMaterialization?.scalarExecutionPositionByRuntimeElementId?.get(owner.elementId)!==clock)return null;
-  return {owner,index:target.statementIndex,clock};
+  return {...point,clock};
 };
 
 /** Prove the exact borrowed between program and its two whole-stage sources.
@@ -3646,6 +3684,38 @@ const proveUnmutatedDrawableStageSource=(graph:NonNullable<CompiledDslDocument["
     f.from.statementIndex!==f.to.statementIndex||b.from.statementIndex!==b.to.statementIndex||
     f.to.statementIndex!==b.from.statementIndex||f.moduleCompletion||b.moduleCompletion)return null;
   return {final,statementIndex:f.from.statementIndex,exactStage,required};
+};
+
+/** Narrow graph polar line start lane: ordinary bare literal point source,
+ * exact carrier-specific override and unmutated source stage. The existing
+ * reader checks the actual synthetic polar start and its outer source ID. */
+const proveGraphPolarStartOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,index:number,logical:LogicalStatement,
+    reference:ModuleGeometryReferenceSemantic,span:DslSpan,spend:InspectionWorkCharge):string|null=>{
+  const destination=compiled.sourceElementsByStatementIndex.get(index),graph=compiled.typedDependencyGraph,statement=owner.statement;
+  if(!graph||destination?.type!=="angleLengthLine"||statement.category!=="line"||statement.construction!=="polar"||
+      statement.type!=="angleLengthLine"||!statement.nameSpan||statement.exported||statement.opensBlock||statement.extractPart||
+      !exactOrdinaryDrawableInvocation(owner,logical,["start","angle","length"],spend)||!statement.payloadSpans.start||
+      !sameSpan(span,statement.payloadSpans.start)||logical.logicalText.slice(span.start,span.end)!==reference.source)return null;
+  for(const key of ["angle","length"] as const){
+    if(!proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,key,key==="angle"?destination.angleDeg:destination.length,authority.root.sourceRevision,spend))return null;
+  }
+  const point=proveGraphLiteralDrawablePointSource(compiled,authority,index,owner.scope,logical,reference,span,spend);
+  if(!point)return null;
+  const id=point.owner.elementId,anchor=destination.startPoint;
+  if(anchor?.mode!=="reference"||anchor.pointId!==id||anchor.stagePath!==undefined&&(!Array.isArray(anchor.stagePath)||anchor.stagePath.length!==1||anchor.stagePath[0]!=="final"))return null;
+  const inputs=compiled.geometryInputTargetsByElementId?.get(owner.elementId),root=inputs?.get("startPoint");
+  if(compiled.moduleMaterialization){
+    if(!root||!("kind" in root)||root.kind!=="drawable"||root.elementId!==id||root.geometryType!=="point"||root.sourceText!==reference.source||
+        root.pointKey!==undefined||!Array.isArray(root.stagePath)||root.stagePath.length!==1||root.stagePath[0]!=="final")return null;
+  }else if(inputs?.has("startPoint"))return null;
+  if(compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.has("startPoint")||
+      compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.has("startPoint"))return null;
+  const stage=proveUnmutatedDrawableStageSource(graph,id,spend),edges=graph.directByEndpointId.get("element:"+owner.elementId);
+  if(!stage||stage.statementIndex!==point.index||!Array.isArray(edges)||edges.length!==1||!spend(edges.length))return null;
+  const edge=edges[0];
+  return edge&&ordinaryRequiredGeometryEdge(edge)&&!edge.moduleCompletion&&edge.from?.kind==="element"&&edge.from.id===owner.elementId&&
+    edge.from.statementIndex===index&&stage.exactStage(edge.to,stage.final,"final")&&edge.to.statementIndex===point.index?id:null;
 };
 
 /** Only an exact ordinary direct segment with no source recipe is admitted.
@@ -4728,7 +4798,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
       if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
           map.source.slice(span.from, span.to) !== attr.value) continue;
       const recorded = [attr.physicalSpan, statement.payloadPhysicalSpans?.[endpoint]];
-      if (recorded.some(physical => physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
+      if (recorded.some(physical => physical?.sourceRevision !== revision || !Array.isArray(physical.segments) || physical.segments.length !== 1 ||
           physical.segments[0]?.from !== span.from || physical.segments[0]?.to !== span.to)) continue;
       hits.push({ index, span:member?.span??span, valueSpan, endpoint, name: attr.value, path, derived, form,moduleSite:member?.site });
     }
@@ -4756,7 +4826,9 @@ const queryDslOrdinaryConstructionOperandInContext = (
     }
   }
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
-  if (graphOnly && (form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!authoredDerived&&(!path||path.absolute))))) return null;
+  const graphPolar=graphOnly&&form.category==="line"&&form.construction==="polar"&&endpoint==="start"&&
+    !hit.moduleSite&&!authoredDerived&&!!path&&!path.absolute&&path.segments.length===1;
+  if (graphOnly && !graphPolar&&(form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!authoredDerived&&(!path||path.absolute))))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
@@ -4775,6 +4847,10 @@ const queryDslOrdinaryConstructionOperandInContext = (
       reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+  if(graphAuthority&&graphPolar){
+    const pointId=proveGraphPolarStartOperand(compiled,graphAuthority,owner,index,logical,reference,valueSpan,spendWork);
+    return pointId?{elementId:owner.elementId,pointId,endpoint:"start",consumerForm:"polar",statementIndex:index,sourceRevision:revision,token,offset}:null;
+  }
   if(graphAuthority&&hit.moduleSite&&(key==="startPoint"||key==="endPoint")&&(endpoint==="start"||endpoint==="end")){
     if(site!==hit.moduleSite)return null;
     const proof=proveDirectGraphModuleDrawableOperand(compiled,graphAuthority,owner,site,name,valueSpan,index,key,spendWork);
@@ -4920,7 +4996,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
 export const queryDslOrdinaryConstructionOperandEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>
   queryDslOrdinaryConstructionOperandInContext(compiled,caret,false);
 
-/** Explicit graph opt-in: ordinary relative segment point operands, final stage, or proven direct Module members. */
+/** Explicit graph opt-in: ordinary relative segment points, bounded polar start points, or proven direct Module members. */
 export const queryDslGraphOrdinaryPointOperandEvaluationResult=(compiled:CompiledDslDocument,caret:{line:number;character:number})=>{
   const result=queryDslOrdinaryConstructionOperandInContext(compiled,caret,true);
   return result&&!("publicationKind" in result)?result:null;
