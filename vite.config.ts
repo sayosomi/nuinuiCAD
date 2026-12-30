@@ -53,10 +53,12 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       "**/*.browser.test.ts",
-      // The SDK real-module test runs in Node with an explicitly built WASM artifact.
+      // Native node:test SDK/runtime suites use the documented TSX runner with real WASM/Chromium, not jsdom.
       "packages/sdk/test/hand.test.ts",
       "packages/pattern-runtime/test/worker.test.ts",
       "packages/pattern-runtime/test/part-reuse.test.ts",
+      "packages/pattern-runtime/test/source-sites.test.ts",
+      "packages/pattern-runtime/test/source-worker.test.ts",
       ...(runPerformanceSuites ? [] : performanceSuiteGlobs),
       ...(runBenchmarkSuites ? [] : benchmarkSuiteGlobs)
     ],
