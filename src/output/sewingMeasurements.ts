@@ -298,12 +298,7 @@ export function inspectSeamLengths(doc: LastGoodDslDocument, result: EvaluationR
     if (reason) errors.set(item, reason);
     return !reason;
   });
-  resolveInsertions({ ...usable, inserts }, geometry, paths, v, undefined, { mounts, issues: errors });
-  // A missing neighbour can change the orientation of the entire root.
-  for (const group of rootGroup.values()) {
-    const reason = group.map(item => errors.get(item)).find(Boolean);
-    if (reason) for (const item of group) errors.set(item, errors.get(item) ?? reason);
-  }
+  resolveInsertions({ ...usable, inserts }, geometry, paths, v, undefined, { mounts, issues: errors, rootGroup });
   function inspectInsert(item: Insert) {
     const mount = mounts.get(item);
     const issue = errors.get(item);

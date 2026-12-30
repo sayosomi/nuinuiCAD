@@ -1938,22 +1938,32 @@ it("admits the nominal full boundary slit after translation but rejects real ove
   await expect(plan(translated.replace("[0, 24]", "[0, 24.0000001]"))).rejects.toThrow(/Wing.*範囲外/);
 });
 
-it("withholds both directions on a shared root until the other attachment is bound", async () => {
+it.each([
+  ["into: Jaw, rangeMm: [0,", "into: Missing, rangeMm: [0,", /Missing/],
+  ["Below(root: Ear.v", "Below(root: Ear.Missing", /Missing/],
+  ["Below(root: Ear.v", "Below(root: Ear", /Ear\.v/],
+  ["Below(root: Ear.v", "Below(root: Missing", /Ear\.v/],
+  ["[0, EarBottom]", "[0, 99]", /Below.*範囲外/],
+  ["[EarStart, Crown]", "[0, 99]", /Above.*範囲外/],
+] as const)("withholds both directions on a shared root after editing %s to %s", async (original, change, reason) => {
+  const doc = compileFreshCanonicalText(toy.replace(original, change)).currentCompiled;
+  const drawing = doc.unassignedReferenceDraft?.compiled ?? doc;
+  if (!isLastGoodDslDocument(drawing)) throw Error(JSON.stringify(doc.diagnostics));
+  const options = buildEvaluationOptions({ compiledDocument: drawing, evaluationLimitIndex: undefined });
+  const result = evaluationPayloadToResult(await rust.evaluate(drawing.document.elements, options));
+  const rows = inspectSeamLengths(drawing, result, (doc.sewingInspection ?? drawing.sewingAssemblies)![0]);
+  const left = rows.find(r => r.name === "Left")!;
+  const jaw = rows.find(r => r.name === "Jaw")!;
+  expect(left.traces).toHaveLength(2);
+  const error = { issue: expect.stringMatching(reason), before: undefined, width: undefined, after: undefined, traces: undefined };
+  expect(left.inserts.find(i => i.name === "Above")).toMatchObject(error);
+  const below = jaw.inserts.find(i => i.name === "Below");
+  if (original.startsWith("[")) expect(below).toMatchObject(error);
+  else expect(below).toBeUndefined();
+  expect(left.inserts.find(i => i.name === "LeftRoot")!.traces).toBeDefined();
+  expect(jaw.inserts.find(i => i.name === "Shoulder")!.traces).toBeDefined();
+
   const normal = (await inspect(toy))("Left").inserts.find(i => i.name === "Above")!;
+  expect(normal.width).toBeCloseTo(7);
   expect(normal.traces![0].paths).toEqual([[[40, 0], [47, 0]]]);
-  for (const invalid of [toy.replace("into: Jaw, rangeMm: [0,", "into: Missing, rangeMm: [0,"),
-    toy.replace("Below(root: Ear.v", "Below(root: Ear.Missing")]) {
-    const doc = compileFreshCanonicalText(invalid).currentCompiled;
-    const drawing = doc.unassignedReferenceDraft?.compiled ?? doc;
-    if (!isLastGoodDslDocument(drawing)) throw Error(JSON.stringify(doc.diagnostics));
-    const options = buildEvaluationOptions({ compiledDocument: drawing, evaluationLimitIndex: undefined });
-    const result = evaluationPayloadToResult(await rust.evaluate(drawing.document.elements, options));
-    const rows = inspectSeamLengths(drawing, result, doc.sewingInspection![0]);
-    const left = rows.find(r => r.name === "Left")!;
-    expect(left.traces).toHaveLength(2);
-    expect(left.inserts.find(i => i.name === "Above")).toMatchObject({
-      issue: expect.stringMatching(/Missing/), width: undefined, traces: undefined
-    });
-    expect(left.inserts.find(i => i.name === "LeftRoot")!.traces).toBeDefined();
-  }
 });

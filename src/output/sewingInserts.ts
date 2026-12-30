@@ -21,7 +21,11 @@ export type Mount = {
   rootRef: { reverse: boolean };
   inset?: XY[];
 };
-type Inspection = { mounts: Map<Insert, Mount>; issues: Map<Insert, string> };
+type Inspection = {
+  mounts: Map<Insert, Mount>;
+  issues: Map<Insert, string>;
+  rootGroup: Map<Piece, Insert[]>;
+};
 
 function straightRoot({ points }: Path) {
   const start = points[0], end = points.at(-1)!;
@@ -239,6 +243,14 @@ export function resolveInsertions(
       return [];
     }
   });
+  // A missing neighbour can change the orientation of the entire root.
+  // Share the original binding or range error before traversing the chain.
+  if (inspection) for (const [piece, group] of inspection.rootGroup) {
+    const reason = group.map(item => inspection.issues.get(item)).find(Boolean);
+    if (!reason) continue;
+    shapedRoots.delete(piece);
+    for (const item of group) if (!inspection.issues.has(item)) inspection.issues.set(item, reason);
+  }
   resolveInsertRoots(shapedRoots, next, resolved, intervals, inspection && ((group, error) => {
     for (const { item } of group) inspection.issues.set(item, error instanceof Error ? error.message : String(error));
   }));

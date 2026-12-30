@@ -186,6 +186,8 @@ export function resolveInsertRoots(
     return [stations[first], stations[last]];
   }
   function resolve(piece: Piece, group: InsertRoot[]) {
+    if (piece.pairedInsert && group.length !== 2)
+      throw Error(group[0].location + " の根元の向きには隣り合う2区間の取付先が必要です。");
     const forward = new Map<Path, InsertRoot>();
     const incoming = new Set<Path>();
     for (const root of group) {

@@ -467,7 +467,13 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       if (entry.group !== "outline") continue;
       for (const side of arg(panel, "symmetry") ? sides : [undefined]) {
         const id = sectionKey({ piece, name: entry.name, side, reverse: false });
-        if (!used.has(id)) error(piece, "panel", `区間「${id}」に縫い目または自由端が必要です。`, "unassigned-sewing-section");
+        if (!used.has(id)) {
+          const reason = `区間「${id}」に縫い目または自由端が必要です。`;
+          error(piece, "panel", reason, "unassigned-sewing-section");
+          // Even the receiver name may be absent mid-edit. An unbound
+          // edge can be the neighbour that determines this cut's travel.
+          if (flat.has(piece)) piece.insertError ??= reason;
+        }
       }
     }
   }
