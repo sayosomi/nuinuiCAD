@@ -16968,3 +16968,119 @@ it.each([false,true])("#2214 S11 graph bezier direct endpoint exclusions (saved 
     if(name==="Good")expect(result).toMatchObject({consumerForm:"bezier",endpoint:"start",singleSegment:true});else expect(result).toBeNull();
   }
 });
+
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S12 direct literal immutable bezier result display ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Rail:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "const Twin:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "namespace N {","  const Rail:path=bezier(start:(6,7),end:(6,11),startAngle:90,startLength:1,endAngle:90,endLength:1)","}",
+    "const Bow:path=bezier(start:(0,0),end:(6,0),startAngle:45,startLength:2.8284271247461903,endAngle:-45,endLength:2.8284271247461903)",
+    ...(consumer?["path Read=from(source:Rail)","path Other=from(source:Twin)","path Shadow=from(source:N::Rail)","path Bent=from(source:Bow)"]:[])];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n")),semantic=context.analysisFor(root.documentId)!,map=doc.statementMap!,program=doc.geometryValueProgram!,graph=doc.typedDependencyGraph!,ns=doc.sourceLexicalNamespace!;
+  expect(doc.moduleSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+  const cases=[["const Rail:",[0,0],[10,0],0,3,0,3,10,0,180,[3,0],[7,0]],
+    ["const Twin:",[0,0],[10,0],0,3,0,3,10,0,180,[3,0],[7,0]],
+    ["  const Rail:",[6,7],[6,11],90,1,90,1,4,90,270,[6,8],[6,10]],
+    ["const Bow:",[0,0],[6,0],45,Math.sqrt(8),-45,Math.sqrt(8),3*(Math.SQRT2+Math.asinh(1)),45,135,[2,2],[4,2]]] as const;
+  const rows=cases.map(([prefix,start,end,sa,sl,ea,el,length,startAngle,endAngle,c1,c2])=>{
+    const row=lines.findIndex(line=>line.startsWith(prefix)),offset=lines.slice(0,row).join("\n").length+1,i=doc.statements.findIndex(st=>st.documentRange.from===offset),st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration"||!st.nameSpan)throw Error("missing typed source");
+    const sid=artifact.statementIdByStatementIndex.get(i)!,owner=semantic.geometryValuesByStatementId.get(sid)!,scope=ns.scopeIndex.scopeOfStatement.get(i)!;
+    expect(st.bindingKind).toBe("const");expect(st.valueType).toEqual({kind:"path"});expect(st.exported).toBe(false);
+    expect(owner).toMatchObject({statementId:sid,statementIndex:i,name:st.name,declaredInterfaceType:"path",declaredValueType:{kind:"path"},identity:{documentId:root.documentId,localIdentity:sid},ownerModuleDefinitionStatementId:null,ownerModuleDefinitionStatementIndex:null,initializer:null,backingTarget:null,construction:{kind:"bezier",span:st.payloadSpans.initializer}});
+    expect(semantic.geometryValuesByStatementIndex.get(i)).toBe(owner);expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.elementIdByStatementIndex.has(i)).toBe(false);
+    expect(doc.moduleMaterialization!.elementIdBySourceStatementIndex.has(i)).toBe(false);
+    const lexical=ns.declarationsByScopeAndName.get(scope)?.get(st.name!);expect(lexical).toHaveLength(1);expect(lexical![0]).toMatchObject({statementId:sid,statementIndex:i,scopeId:scope,statement:st});
+    const logical=doc.spans.logicalStatementByRangeFrom.get(st.documentRange.from)!,init=st.payloadSpans.initializer!;
+    expect(logical.logicalText.slice(init.start,init.end)).toBe(st.initializer);expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,init)).toEqual(st.payloadPhysicalSpans?.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,st.nameSpan)).toEqual(st.namePhysicalSpan);
+    const construction=owner.construction;if(construction?.kind!=="bezier")throw Error("missing bezier semantic");
+    for(const point of [construction.start,construction.end]){expect(point).toMatchObject({role:"coordinatePoint",expectedGeometryKind:"point",resolution:"resolved",target:null});expect(point.coordinate?.kind).toBe("coordinate");}
+    expect(construction.intermediates).toEqual([]);
+    const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence),entry=program.find(item=>geometryValueOccurrenceKey(item.occurrence)===key)!;
+    expect(entry).toMatchObject({sourceStatementId:sid,sourceStatementIndex:i,declaredInterfaceType:"path",occurrence,construction:{kind:"bezier",intermediates:[]}});
+    const typed=entry.construction;if(typed.kind!=="bezier"||typed.start.kind!=="coordinate"||typed.end.kind!=="coordinate")throw Error("missing typed bezier/coordinates");
+    for(const [scalar,node,value] of [[construction.start.coordinate!.x,typed.start.x,start[0]],[construction.start.coordinate!.y,typed.start.y,start[1]],
+      [construction.end.coordinate!.x,typed.end.x,end[0]],[construction.end.coordinate!.y,typed.end.y,end[1]],
+      [construction.startAngle,typed.startAngleDeg,sa],[construction.startLength,typed.startLength,sl],[construction.endAngle,typed.endAngleDeg,ea],[construction.endLength,typed.endLength,el]] as const){
+      expect(scalar).toMatchObject({references:[],geometryProperties:[],geometryBuiltinArguments:[],type:{kind:"number"}});
+      expect(node.span).toEqual(scalar!.ast.span);
+      expect(Number(logical.logicalText.slice(scalar!.ast.span.start,scalar!.ast.span.end))).toBe(value);
+      if(value>=0)expect(node).toMatchObject({kind:"numberLiteral",type:{kind:"number"},value});
+      else expect(node).toMatchObject({kind:"unary",operator:"-",operand:{kind:"numberLiteral",value:-value}});
+    }
+    expect(graph.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entry.executionPosition);expect(Number.isSafeInteger(entry.executionPosition)).toBe(true);expect(graph.directByEndpointId.get("geometry-value:"+key)).toBeUndefined();
+    const character=lines[row]!.indexOf(st.name!);
+    const caret={line:row,character},query=(candidate:typeof doc=doc)=>queryDslGraphImmutableGeometryEvaluationResult(candidate,caret);
+    const target={occurrence,statementIndex:i,sourceRevision:root.sourceRevision,token:{from:offset+character,to:offset+character+st.name!.length},offset:offset+character,publicationKind:"bezierCurve" as const};
+    expect(query()).toEqual(target);
+    expect(queryDslGraphImmutablePointEvaluationResult(doc,caret)).toBeNull();
+    const reject=(candidate:typeof doc=doc)=>expect(query(candidate)).toBeNull();
+    const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(k=>[k,(object as Record<string,unknown>)[k]]));Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
+    for(const ref of [construction.start,construction.end]){
+      alter(ref,{role:"pointReference"});alter(ref,{source:"(99,99)"});
+      alter(ref.coordinate!.x!.ast,{value:999});
+    }
+    for(const scalar of [construction.startAngle,construction.startLength,construction.endAngle,construction.endLength])alter(scalar!,{type:{kind:"boolean"}});
+    alter(construction,{intermediates:Array(1)});
+    alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,initializer:{...st.payloadPhysicalSpans!.initializer,segments:[]}}});
+    reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,-1)}});
+    reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("geometry-value:"+key,[])}});
+    expect(query()).toEqual(target);
+    return {occurrence,key,length,start,end,startAngle,endAngle,c1,c2,target};
+  });
+  expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const limit of [undefined,0,...(consumer?[1]:[]),undefined]){
+    const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+    const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.geometryValueProgram).toEqual(program);expect(wire.inspectionSelector).toBeUndefined();
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+      for(const row of rows){const pub=result.computedGeometryValues?.get(row.key);expect(pub?.occurrence).toEqual(row.occurrence);const value=pub?.value;
+        if(value?.kind!=="bezierCurve")throw Error("missing own bezier publication");expect(value.segments).toHaveLength(1);
+        const seg=value.segments[0]!;
+        for(const [actual,expected] of [[seg.start,row.start],[seg.end,row.end],[seg.control1,row.c1],[seg.control2,row.c2]] as const){
+          expect(actual.x).toBeCloseTo(expected[0],12);expect(actual.y).toBeCloseTo(expected[1],12);
+        }
+        // Independent analytic length for quadratic-equivalent Bow = integral of sqrt(36+(6-12t)^2).
+        expect(value.length).toBeCloseTo(row.length,2);
+        expect(computedReferencePathValue(value,"startAngleDeg")).toBeCloseTo(row.startAngle,10);
+        expect(computedReferencePathValue(value,"endAngleDeg")).toBeCloseTo(row.endAngle,10);
+        const actual=immutableLinearEvaluationResultRows(result,row.target);
+        expect(actual?.map(field=>field.field)).toEqual(["length","start","end","startAngleDeg","endAngleDeg"]);
+        expect(actual).toEqual([{field:"length",lengthKind:"curve",value:value.length},{field:"start",value:[seg.start.x,seg.start.y]},{field:"end",value:[seg.end.x,seg.end.y]},
+          {field:"startAngleDeg",value:computedReferencePathValue(value,"startAngleDeg")},{field:"endAngleDeg",value:computedReferencePathValue(value,"endAngleDeg")}]);
+        const reject=(next:NonNullable<typeof pub>)=>expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:new Map(result.computedGeometryValues).set(row.key,next)},row.target)).toBeNull();
+        reject({...pub!,value:{kind:"point",x:0,y:0}});reject({...pub!,occurrence:{...row.occurrence,sourceStatementId:"foreign"}});
+        reject({...pub!,value:{...value,length:0}});reject({...pub!,value:{...value,length:NaN}});
+        reject({...pub!,value:{...value,segments:[]}});reject({...pub!,value:{...value,segments:[seg,seg]}});
+        reject({...pub!,value:{...value,segments:[{...seg,control1:{x:NaN,y:0}}]}});
+        reject({...pub!,value:{...value,segments:[{...seg,control2:{x:0,y:Infinity}}]}});
+        reject({...pub!,value:{...value,segments:[{...seg,end:seg.start}]}});
+        const absent=new Map(result.computedGeometryValues);absent.delete(row.key);
+        expect(immutableLinearEvaluationResultRows({...result,computedGeometryValues:absent},row.target)).toBeNull();
+        expect(immutableLinearEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"own failure"}]},row.target)).toBeNull();
+      }
+    }
+  }}finally{await rust.dispose();}
+});
+
+it.each([false,true])("#2213 S12 direct literal immutable bezier exclusions (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Curve:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "const Alias:path=Curve","const R:number=3",
+    "const Dynamic:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:R,endAngle:0,endLength:3)",
+    "const Missing:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0)",
+    "const Flat:path=bezier(start:(0,0),end:(0,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "const Zero:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:0,endAngle:0,endLength:3)",
+    "point P=coordinate(x:0,y:0)","const Reference:path=bezier(start:P,end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3)",
+    "const EmptyIntermediates:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3,intermediates:[])",
+    "const Knotted:path=bezier(start:(0,0),end:(10,0),startAngle:0,startLength:3,endAngle:0,endLength:3,intermediates:[knot(point:(5,2),angle:0,incoming:1,outgoing:1)])"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n"));
+  for(const name of ["Curve","Alias","Dynamic","Missing","Flat","Zero","Reference","EmptyIntermediates","Knotted"]){
+    const line=lines.findIndex(row=>row.startsWith("const "+name+":")),character=lines[line]!.indexOf(name);
+    const target=queryDslGraphImmutableGeometryEvaluationResult(doc,{line,character});
+    if(name==="Curve")expect(target).toMatchObject({publicationKind:"bezierCurve"});else expect(target).toBeNull();
+  }
+});

@@ -2,7 +2,7 @@ import { runtimeDrawableAtStage } from "./runtimeDrawablePublication";
 import type { DslDirectConstructionEvaluationResultTarget, DslOrdinaryLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedModulePointOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
-import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValueLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
+import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValueBezierCurve, ComputedGeometryValueLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
 
 type PointResultRow =
   | { field: "coordinates"; value: readonly [number, number] }
@@ -55,7 +55,7 @@ const numberField = (field: NumericField, value: NumericCellValue, optional?: tr
 const lengthField = (lengthKind: GeometryLengthKind, value: number): ProjectionCell =>
   ({ field: "length", value, lengthKind });
 
-type ProjectableValuePath = ComputedGeometryValueLine | ComputedGeometryValueArcLine | ComputedGeometryValuePolyline;
+type ProjectableValuePath = ComputedGeometryValueLine | ComputedGeometryValueArcLine | ComputedGeometryValueBezierCurve | ComputedGeometryValuePolyline;
 
 const pathDirections = (geometry: ComputedGeometry | ProjectableValuePath): ProjectionCell[] => [
   numberField("startAngleDeg", () => computedReferencePathValue(geometry, "startAngleDeg"), true),
@@ -426,6 +426,12 @@ export const immutableLinearEvaluationResultRows = (evaluation:EvaluationResult,
     target:import("@nuinuicad/nui-language").DslImmutableLinearEvaluationResultTarget):readonly DrawableResultRow[]|null=>{
   const value=currentOrdinaryGeometryValue(evaluation,target.occurrence);
   if(!value||value.kind!==target.publicationKind||!Number.isFinite(value.length)||value.length<=0)return null;
+  if(target.publicationKind==="bezierCurve"){
+    if(value.kind!=="bezierCurve"||!Array.isArray(value.segments)||value.segments.length!==1||!value.segments[0])return null;
+    const {start,end,control1,control2}=value.segments[0];
+    if(![start,end,control1,control2].every(point=>Number.isFinite(point?.x)&&Number.isFinite(point?.y))||
+        start.x===end.x&&start.y===end.y)return null;
+  }
   if(target.publicationKind==="arcLine"){
     if(value.kind!=="arcLine"||!Number.isFinite(value.radius)||value.radius<=0||
         !Number.isFinite(value.startAngleDeg)||!Number.isFinite(value.endAngleDeg)||
@@ -451,7 +457,7 @@ export const immutableLinearEvaluationResultRows = (evaluation:EvaluationResult,
         (closed&&(!value.start||value.end.x!==value.start.x||value.end.y!==value.start.y)))return null;
   }
   const rows=projectedRows(value);
-  return rows?.length===(target.publicationKind==="line"?5:target.publicationKind==="arcLine"?10:6)?rows:null;
+  return rows?.length===(target.publicationKind==="line"||target.publicationKind==="bezierCurve"?5:target.publicationKind==="arcLine"?10:6)?rows:null;
 };
 
 /** Read the exact successful materialization, not its later final shape.
