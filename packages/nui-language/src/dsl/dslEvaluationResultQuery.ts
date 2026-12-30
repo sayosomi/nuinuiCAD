@@ -3773,6 +3773,28 @@ const proveUnmutatedDrawableStageSource=(graph:NonNullable<CompiledDslDocument["
   return {final,statementIndex:f.from.statementIndex,exactStage,required};
 };
 
+/** Carrier-specific exact ordinary point input receipt and unmutated source
+ * stage; shared by single-input constructions and paired endpoints. */
+const proveGraphOrdinaryPointSlotReceipt=(compiled:CompiledDslDocument,
+    owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,key:string,reference:ModuleGeometryReferenceSemantic,
+    point:NonNullable<ReturnType<typeof proveGraphLiteralDrawablePointSource>>,spend:InspectionWorkCharge)=>{
+  const id=point.owner.elementId,graph=compiled.typedDependencyGraph;
+  if(!graph)return null;
+  const inputs=compiled.geometryInputTargetsByElementId?.get(owner.elementId),root=inputs?.get(key);
+  if(compiled.moduleMaterialization){
+    if(!root||typeof root!=="object"||!("kind" in root)||root.kind!=="drawable"||root.elementId!==id||root.geometryType!=="point"||root.sourceText!==reference.source||
+        root.pointKey!==undefined||!Array.isArray(root.stagePath)||root.stagePath.length!==1||root.stagePath[0]!=="final")return null;
+  }else if(inputs?.has(key))return null;
+  if(compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.has(key)||
+      compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.has(key))return null;
+  const stage=proveUnmutatedDrawableStageSource(graph,id,spend);
+  return stage&&stage.statementIndex===point.index?stage:null;
+};
+const exactGraphConsumerPointEdge=(edge:TypedDependencyEdge|undefined,ownerId:string,index:number,
+    stage:NonNullable<ReturnType<typeof proveUnmutatedDrawableStageSource>>,sourceIndex:number)=>
+  !!edge&&ordinaryRequiredGeometryEdge(edge)&&!edge.moduleCompletion&&edge.from?.kind==="element"&&edge.from.id===ownerId&&
+  edge.from.statementIndex===index&&stage.exactStage(edge.to,stage.final,"final")&&edge.to.statementIndex===sourceIndex;
+
 /** Narrow graph polar start / arc center / offset and polar point from lanes: exact authored scalar slots,
  * ordinary bare literal point source, carrier-specific override and unmutated
  * source stage. The existing reader checks each form’s native point identity. */
@@ -3814,18 +3836,49 @@ const proveGraphDirectConstructionPointOperand=(compiled:CompiledDslDocument,aut
   const id=point.owner.elementId,anchor=destination?.type==="angleLengthLine"?destination.startPoint:destination?.type==="arcLine"?destination.centerPoint:(destination?.type==="offsetPoint"||destination?.type==="polarOffsetPoint")?destination.fromPoint:undefined;
   if(anchor?.mode!=="reference"||anchor.pointId!==id||anchor.stagePath!==undefined&&(!Array.isArray(anchor.stagePath)||anchor.stagePath.length!==1||anchor.stagePath[0]!=="final"))return null;
   if((destination?.type==="offsetPoint"||destination?.type==="polarOffsetPoint")&&(destination.fromPointId!==id||typeof anchor!=="object"||"pointKey" in anchor))return null;
-  const inputs=compiled.geometryInputTargetsByElementId?.get(owner.elementId),root=inputs?.get(key);
-  if(compiled.moduleMaterialization){
-    if(!root||typeof root!=="object"||!("kind" in root)||root.kind!=="drawable"||root.elementId!==id||root.geometryType!=="point"||root.sourceText!==reference.source||
-        root.pointKey!==undefined||!Array.isArray(root.stagePath)||root.stagePath.length!==1||root.stagePath[0]!=="final")return null;
-  }else if(inputs?.has(key))return null;
-  if(compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.has(key)||
-      compiled.moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId.get(owner.elementId)?.has(key))return null;
-  const stage=proveUnmutatedDrawableStageSource(graph,id,spend),edges=graph.directByEndpointId.get("element:"+owner.elementId);
-  if(!stage||stage.statementIndex!==point.index||!Array.isArray(edges)||edges.length!==1||!spend(edges.length))return null;
-  const edge=edges[0];
-  return edge&&ordinaryRequiredGeometryEdge(edge)&&!edge.moduleCompletion&&edge.from?.kind==="element"&&edge.from.id===owner.elementId&&
-    edge.from.statementIndex===index&&stage.exactStage(edge.to,stage.final,"final")&&edge.to.statementIndex===point.index?id:null;
+  const stage=proveGraphOrdinaryPointSlotReceipt(compiled,owner,key,reference,point,spend),
+    edges=graph.directByEndpointId.get("element:"+owner.elementId);
+  if(!stage||!Array.isArray(edges)||edges.length!==1||!spend(edges.length))return null;
+  return exactGraphConsumerPointEdge(edges[0],owner.elementId,index,stage,point.index)?id:null;
+};
+
+/** Both ordinary bezier endpoint identities must be proven together.
+ * An exact selected endpoint cannot authorize a different required peer. */
+const proveGraphDirectBezierPointOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+    owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,index:number,logical:LogicalStatement,
+    selected:ModuleGeometryReferenceSemantic,endpoint:"start"|"end",spend:InspectionWorkCharge):string|null=>{
+  const element=compiled.sourceElementsByStatementIndex.get(index),statement=owner.statement,graph=compiled.typedDependencyGraph;
+  if(!graph||!statement.nameSpan||statement.exported||statement.opensBlock||statement.extractPart||
+      element?.type!=="bezierCurve"||statement.category!=="curve"||statement.type!=="bezierCurve"||statement.construction!=="bezier"||
+      !Array.isArray(element.intermediatePoints)||element.intermediatePoints.length!==0||
+      !exactOrdinaryDrawableInvocation(owner,logical,["start","end","startAngle","startLength","endAngle","endLength"],spend)||
+      typeof element.startHandleLength!=="number"||element.startHandleLength<=0||
+      typeof element.endHandleLength!=="number"||element.endHandleLength<=0)return null;
+  for(const [slot,value] of [["startAngle",element.startHandleAngleDeg],["startLength",element.startHandleLength],
+      ["endAngle",element.endHandleAngleDeg],["endLength",element.endHandleLength]] as const){
+    if(!proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,slot,value,authority.root.sourceRevision,spend))return null;
+  }
+  const sites=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.rootGeometryReferencesByStatementId.get(owner.statementId);
+  if(!sites||!spend(sites.length)||sites.length!==2)return null;
+  const prove=(slot:"start"|"end")=>{
+    const key=slot==="start"?"startPoint":"endPoint",span=statement.payloadSpans[slot],anchor=element[key];
+    const matches=sites.filter(site=>site.parameterKey===key),site=matches[0],ref=site?.reference;
+    if(!span||matches.length!==1||!site||site.runtimeOnly||!ref||!sameSpan(site.span,span)||
+        (slot===endpoint&&ref!==selected))return null;
+    const point=proveGraphLiteralDrawablePointSource(compiled,authority,index,owner.scope,logical,ref,span,spend);
+    if(!point||!anchor||typeof anchor!=="object"||anchor.mode!=="reference"||anchor.pointId!==point.owner.elementId||
+        "pointKey" in anchor||anchor.stagePath!==undefined&&(!Array.isArray(anchor.stagePath)||anchor.stagePath.length!==1||anchor.stagePath[0]!=="final"))return null;
+    const stage=proveGraphOrdinaryPointSlotReceipt(compiled,owner,key,ref,point,spend),source=compiled.sourceElementsByStatementIndex.get(point.index);
+    return stage&&source?.type==="freePoint"?{point,stage,source}:null;
+  };
+  const start=prove("start"),end=prove("end");
+  if(!start||!end||start.point.owner.elementId===end.point.owner.elementId||
+      (start.source.x===end.source.x&&start.source.y===end.source.y))return null;
+  const edges=graph.directByEndpointId.get("element:"+owner.elementId);
+  if(!Array.isArray(edges)||edges.length!==2||!spend(edges.length)||!edges[0]||!edges[1])return null;
+  const matches=(entry:typeof start,edge:TypedDependencyEdge)=>exactGraphConsumerPointEdge(edge,owner.elementId,index,entry.stage,entry.point.index);
+  if(!(matches(start,edges[0])&&matches(end,edges[1])||matches(start,edges[1])&&matches(end,edges[0])))return null;
+  return(endpoint==="start"?start:end).point.owner.elementId;
 };
 
 /** Only an exact ordinary direct segment with no source recipe is admitted.
@@ -4400,7 +4453,7 @@ type OtherConstructionPointOperand = {
 } & (
   | { consumerForm: "polar"; endpoint: "start" }
   | { consumerForm: "arc"; endpoint: "center" }
-  | { consumerForm: "bezier"; endpoint: "start" | "end" }
+  | { consumerForm: "bezier"; endpoint: "start" | "end"; singleSegment?:true }
   | { consumerForm: "offset-point" | "polar-point"; endpoint: "from" }
   | { consumerForm: "between-point"; endpoint: "start" | "end" }
 );
@@ -4939,6 +4992,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
   const directGraphForm=graphOnly&&!hit.moduleSite&&!authoredDerived&&!!path&&!path.absolute&&path.segments.length===1
     ?form.category==="line"&&form.construction==="polar"&&endpoint==="start"?"polar"
       :form.category==="arc"&&form.construction==="arc"&&endpoint==="center"?"arc"
+      :form.category==="curve"&&form.construction==="bezier"&&(endpoint==="start"||endpoint==="end")?"bezier"
       :form.category==="point"&&endpoint==="from"?(form.construction==="offset"?"offset-point":form.construction==="polar"?"polar-point":null):null:null;
   if (graphOnly && !directGraphForm&&(form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!authoredDerived&&(!path||path.absolute))))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
@@ -4959,6 +5013,11 @@ const queryDslOrdinaryConstructionOperandInContext = (
       reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+  if(graphAuthority&&directGraphForm==="bezier"){
+    if(endpoint!=="start"&&endpoint!=="end")return null;
+    const pointId=proveGraphDirectBezierPointOperand(compiled,graphAuthority,owner,index,logical,reference,endpoint,spendWork);
+    return pointId?{elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset,endpoint,consumerForm:"bezier",singleSegment:true}:null;
+  }
   if(graphAuthority&&directGraphForm){
     const pointId=proveGraphDirectConstructionPointOperand(compiled,graphAuthority,owner,index,logical,reference,valueSpan,directGraphForm,spendWork);
     if(!pointId)return null;

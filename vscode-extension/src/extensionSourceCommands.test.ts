@@ -6161,7 +6161,15 @@ it.each([
       "point OffsetQualified=offset(from:Details::Ratio,dx:5,dy:-2)","point OffsetFailed=offset(from:Ratio,dx:1/0,dy:2)",
       "point PolarPointRead=polar(from:Ratio,angle:0,distance:5)","point PolarPointOther=polar(from:Other,angle:90,distance:4)",
       "namespace PolarPointScope {","  point Ratio=coordinate(x:7,y:8)","  point PolarPointNested=polar(from:Ratio,angle:0,distance:5)","}",
-      "point PolarPointQualified=polar(from:Details::Ratio,angle:0,distance:5)","point PolarPointFailed=polar(from:Ratio,angle:0,distance:1/0)"] :
+      "point PolarPointQualified=polar(from:Details::Ratio,angle:0,distance:5)","point PolarPointFailed=polar(from:Ratio,angle:0,distance:1/0)",
+      "curve BezierRead=bezier(start:Ratio,end:Other,startAngle:0,startLength:3,endAngle:0,endLength:3)",
+      "curve BezierQualified=bezier(start:Details::Ratio,end:Other,startAngle:0,startLength:3,endAngle:0,endLength:3)",
+      "curve BezierFailed=bezier(start:Ratio,end:Other,startAngle:1/0,startLength:3,endAngle:0,endLength:3)",
+      "curve BezierEndRead=bezier(start:Other,end:Ratio,startAngle:0,startLength:3,endAngle:0,endLength:3)",
+      "curve BezierEndQualified=bezier(start:Other,end:Details::Ratio,startAngle:0,startLength:3,endAngle:0,endLength:3)",
+      "curve BezierEndFailed=bezier(start:Other,end:Ratio,startAngle:1/0,startLength:3,endAngle:0,endLength:3)",
+      "namespace BezierScope {","  point Ratio=coordinate(x:7,y:8)","  point Other=coordinate(x:17,y:8)",
+      "  curve BezierNested=bezier(start:Ratio,end:Other,startAngle:0,startLength:3,endAngle:0,endLength:3)","}"] :
       member ? ["line Seed = segment(start: (0,0), end: (100,0))", "point Cut = coordinate(x: 40,y: 0)",
       "extract Split(source: Seed, parts: [Ratio: start..Cut, Peer: Cut..end])", "namespace Details {",
       "  transformCopy Copies(startPoint: (0,0), endPoint: (20,30), parts: [Ratio: Seed])", "}",
@@ -6262,7 +6270,12 @@ it.each([
       {offset:source.indexOf("from:Ratio",source.indexOf("point OffsetNested"))+"from:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
       {offset:source.indexOf("from:Ratio",source.indexOf("point PolarPointRead"))+"from:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
       {offset:source.indexOf("from:Other",source.indexOf("point PolarPointOther"))+"from:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
-      {offset:source.indexOf("from:Ratio",source.indexOf("point PolarPointNested"))+"from:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions}
+      {offset:source.indexOf("from:Ratio",source.indexOf("point PolarPointNested"))+"from:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions} ,
+      {offset:source.indexOf("start:Ratio",source.indexOf("curve BezierRead"))+"start:".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:Other",source.indexOf("curve BezierRead"))+"end:".length+1,labels:["(-9, 12)","-9","12"],values:["(-9, 12)","-9","12"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:Ratio",source.indexOf("curve BezierEndRead"))+"end:Ratio".length,labels:["(25, 10)","25","10"],values:["(25, 10)","25","10"],descriptions:pointDescriptions},
+      {offset:source.indexOf("start:Ratio",source.indexOf("curve BezierNested"))+"start:Ratio".length,labels:["(7, 8)","7","8"],values:["(7, 8)","7","8"],descriptions:pointDescriptions},
+      {offset:source.indexOf("end:Other",source.indexOf("curve BezierNested"))+"end:Other".length,labels:["(17, 8)","17","8"],values:["(17, 8)","17","8"],descriptions:pointDescriptions}
     ] : member ? [
       { offset: source.indexOf("Ratio: start"), labels: ["40 mm", "(0, 0)", "(40, 0)", "false", "0", "180"],
         values: ["40", "(0, 0)", "(40, 0)", "false", "0", "180"], descriptions:pathDescriptions },
@@ -6349,7 +6362,7 @@ it.each([
     failed.selectedItems = failed.items.slice(0, 1);
     await failed.accept?.();
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(copies);
-    if(operand)for(const [key,category,form] of [["start","line","Polar"],["center","arc","Arc"],["from","point","Offset"],["from","point","PolarPoint"]]){
+    if(operand)for(const [key,category,form] of [["start","line","Polar"],["center","arc","Arc"],["from","point","Offset"],["from","point","PolarPoint"],["start","curve","Bezier"],["end","curve","BezierEnd"]]){
       const offset=source.indexOf(key+":Ratio",source.indexOf(category+" "+form+"Read"))+key.length+1;
       const before=requests.mock.calls.length;
       for(const [line,token] of [[form+"Qualified","Details::Ratio"],[form+"Failed","Ratio"]]){
