@@ -2665,7 +2665,7 @@ const authoredLiteralNumber=(logicalText:string,scalar:ModuleScalarExpressionSem
  * the selected immutable occurrence. The ordinary point/operand proof keeps
  * its existing narrower graph construction contract. */
 const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
-    kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
+    kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,borrowed?:GeometryValueProgramNode):
     Pick<DslImmutableLinearEvaluationResultTarget,"occurrence"> &
     ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number}) | null=>{
   const identity=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
@@ -2704,6 +2704,9 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
       if(logical.logicalText.slice(closedSpan.start,closedSpan.end)!=="false")return null;
     }
   }
+  const typedPoints=borrowed?.kind==="segment"?[borrowed.start,borrowed.end]:borrowed?.kind==="polyline"?borrowed.points:undefined;
+  if(borrowed&&(borrowed.kind!==expected||!Array.isArray(typedPoints)||typedPoints.length!==spans.length||!spend(typedPoints.length)||
+      borrowed.kind==="polyline"&&borrowed.collection!==undefined))return null;
   const proof=(semantic:ModuleGeometryConstructionSemantic|null|undefined):boolean=>{
     if(!semantic||semantic.kind!==expected||!semantic.span||!sameSpan(semantic.span,initializer))return false;
     const refs=semantic.kind==="segment"?[semantic.start,semantic.end]:semantic.points;
@@ -2712,7 +2715,8 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
       const closed=semantic.closed;
       if(semantic.collection||!closed||!independentAuthoredLiteral(closed)||closed.type?.kind!=="boolean"||
           closed.ast?.kind!=="booleanLiteral"||closed.ast.value!==false||!closed.ast.span||
-          !sameSpan(closed.ast.span,closedSpan??{start:call.constructionSpan.end,end:call.constructionSpan.end+5}))return false;
+          !sameSpan(closed.ast.span,closedSpan??{start:call.constructionSpan.end,end:call.constructionSpan.end+5})||
+          (borrowed&&(borrowed.kind!=="polyline"||!exactTypedAuthoredLiteral(closed,borrowed.closed,"boolean"))))return false;
     }
     let previous:readonly [number,number]|undefined;
     for(let i=0;i<refs.length;i++){
@@ -2724,6 +2728,11 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
       if(!xSpan||!ySpan)return false;
       const x=authoredLiteralNumber(logical.logicalText,ref.coordinate.x,xSpan,spend),y=authoredLiteralNumber(logical.logicalText,ref.coordinate.y,ySpan,spend);
       if(x===null||y===null||(previous&&previous[0]===x&&previous[1]===y))return false;
+      if(borrowed){
+        const typed=typedPoints![i];
+        if(typed?.kind!=="coordinate"||!exactTypedAuthoredLiteral(ref.coordinate.x,typed.x,"number")||
+            !exactTypedAuthoredLiteral(ref.coordinate.y,typed.y,"number"))return false;
+      }
       previous=[x,y];
     }
     return true;
@@ -2731,6 +2740,59 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
   if(!proof(construction)||(value.valueExpression?.kind==="construction"&&
       value.valueExpression.construction!==construction&&!proof(value.valueExpression.construction)))return null;
   return kind==="line"?{occurrence,publicationKind:"line"}:{occurrence,publicationKind:"polyline",segmentCount:spans.length-1};
+};
+
+/** One required same-interface const alias to a direct literal segment or
+ * open polyline. Prove the actual borrowed terminal, but display only the
+ * selected alias occurrence's own publication. */
+const proveGraphImmutableLinearAlias=(compiled:CompiledDslDocument,index:number,scope:string,
+    kind:"line"|"path",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):
+    Pick<DslImmutableLinearEvaluationResultTarget,"occurrence"> &
+    ({publicationKind:"line"}|{publicationKind:"polyline";segmentCount:number}) | null=>{
+  const namespace=compiled.sourceLexicalNamespace,graph=compiled.typedDependencyGraph;
+  const selected=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
+  if(!namespace||!graph||!selected)return null;
+  const {statement,value,initializer,occurrence}=selected,ref=value.initializer,target=ref?.target,backing=value.backingTarget;
+  const directTarget=(candidate:ModuleGeometrySourceTarget|null|undefined):candidate is Extract<ModuleGeometrySourceTarget,{kind:"geometryValue"}>=>
+    candidate?.kind==="geometryValue"&&candidate.declaredInterfaceType===kind&&!candidate.directRequiredRecordPathAlias&&candidate.backingTarget===null&&
+    candidate.ownerModuleDefinitionStatementId===null&&candidate.ownerModuleDefinitionStatementIndex===null&&candidate.pointKey===undefined&&candidate.stagePath===undefined&&
+    candidate.identity?.documentId===authority.root.documentId&&candidate.identity.localIdentity===candidate.statementId;
+  if(!ref||value.construction!==null||value.valueExpression!==null||!directTarget(target)||!directTarget(backing)||
+      backing.statementId!==target.statementId||backing.statementIndex!==target.statementIndex||target.statementIndex>=index||
+      ref.role!=="lineReference"||ref.expectedGeometryKind!=="line"||ref.resolution!=="resolved"||ref.coordinate!==null||ref.rejectedTypeTarget||
+      ref.valueType?.kind!==kind||!ref.span||!ref.nameSpan||!sameSpan(ref.span,initializer)||!sameSpan(ref.nameSpan,initializer)||
+      typeof ref.source!=="string"||!spend(ref.source.length+1)||!ordinaryPointReferenceName.test(ref.source)||statement.initializer!==ref.source)return null;
+  const exactType=(identity:typeof selected)=>{
+    const {statement,initializer,value}=identity,typeSpan=statement.payloadSpans.type,nameSpan=statement.nameSpan,physical=statement.payloadPhysicalSpans?.type;
+    const logical=exactGraphImmutableInitializer(compiled,value.statementIndex,statement,initializer,spend,authority);
+    return logical&&typeSpan&&nameSpan&&physical&&Array.isArray(physical.segments)&&physical.segments.length===1&&!!physical.segments[0]&&typeSpan.start>=nameSpan.end&&typeSpan.end<=initializer.start&&
+      typeSpan.end-typeSpan.start===kind.length&&spend(initializer.start-nameSpan.end+1)&&
+      logical.logicalText.slice(nameSpan.end,typeSpan.start).trim()===":"&&logical.logicalText.slice(typeSpan.end,initializer.start).trim()==="="&&
+      exactModuleSourceToken(compiled,value.statementIndex,kind,typeSpan,physical,authority.root.sourceRevision,spend)?logical:null;
+  };
+  const logical=exactType(selected);
+  if(!logical||logical.logicalText.slice(initializer.start,initializer.end)!==ref.source)return null;
+  const terminal=proveImmutableDeclarationIdentity(compiled,target.statementIndex,kind,scope,spend,authority);
+  const lookup=resolveSourceLexicalDeclaration(namespace,index,ref.source,spend);
+  if(!terminal||terminal.occurrence.sourceStatementId!==target.statementId||terminal.statement.name!==ref.source||
+      terminal.value.initializer!==null||terminal.value.backingTarget!==null||lookup.kind!=="resolved"||lookup.declaration.kind!=="typedDeclaration"||
+      lookup.declaration.statement!==terminal.statement||lookup.declaration.statementId!==target.statementId||lookup.declaration.statementIndex!==target.statementIndex||lookup.declaration.scopeId!==scope||!exactType(terminal))return null;
+  const selectedKey=geometryValueOccurrenceKey(occurrence),terminalKey=geometryValueOccurrenceKey(terminal.occurrence),
+    cell=graph.directByEndpointId.get("geometry-value:"+selectedKey);
+  if(!Array.isArray(cell)||cell.length!==1||!spend(cell.length)||graph.directByEndpointId.has("geometry-value:"+terminalKey))return null;
+  const edge=cell[0],from=edge?.from,to=edge?.to;
+  if(!edge||!ordinaryRequiredGeometryEdge(edge)||edge.moduleCompletion||from?.kind!=="geometry-value"||to?.kind!=="geometry-value"||
+      from.id!==selectedKey||from.name!==occurrence.sourceStatementId||from.statementIndex!==index||
+      to.id!==terminalKey||to.name!==terminal.occurrence.sourceStatementId||to.statementIndex!==target.statementIndex||
+      from.sourceExecutionPosition===undefined||to.sourceExecutionPosition===undefined||!ordinaryOrder(from.sourceExecutionPosition)||!ordinaryOrder(to.sourceExecutionPosition)||
+      from.rootConstruction?.kind!=="reference"||!to.rootConstruction)return null;
+  const lowered=from.rootConstruction.target;
+  if(lowered?.kind!=="geometryValue"||lowered.geometryType!==kind||lowered.statementId!==terminal.occurrence.sourceStatementId||
+      lowered.statementIndex!==to.sourceExecutionPosition||lowered.pointKey!==undefined||lowered.stagePath!==undefined||
+      !lowered.occurrence||!Array.isArray(lowered.occurrence.instancePath)||!ordinaryValueOccurrence(lowered.occurrence)||
+      lowered.occurrence.sourceStatementId!==terminal.occurrence.sourceStatementId)return null;
+  const proof=proveGraphImmutableLinearDeclaration(compiled,target.statementIndex,scope,kind,spend,authority,to.rootConstruction);
+  return proof?{...proof,occurrence}:null;
 };
 
 /** Shared authored literal coordinate proof. This is syntax/identity evidence,
@@ -3188,7 +3250,8 @@ const queryDslImmutablePointEvaluationResultInContext = (
     }
   }
   if(includeLinear&&authority&&scope&&(kind==="line"||kind==="path")){
-    const linear=proveGraphImmutableLinearDeclaration(compiled,index,scope,kind,spend,authority);
+    const linear=proveGraphImmutableLinearDeclaration(compiled,index,scope,kind,spend,authority)??
+      proveGraphImmutableLinearAlias(compiled,index,scope,kind,spend,authority);
     return linear?{...linear,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
   }
   const occurrence = proveImmutableOccurrence(compiled,index,"point",scope,authority?spend:undefined,authority??undefined)??
