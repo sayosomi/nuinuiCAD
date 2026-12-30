@@ -4,14 +4,37 @@ use super::geometry_value_kernels::{
     coordinate_geometry_kernel, offset_point_geometry_kernel, polar_point_geometry_kernel,
     segment_geometry_kernel, StructuralPoint,
 };
-use serde::Deserialize;
+use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
+use std::fmt;
+use std::marker::PhantomData;
+
+// Derived struct deserialization also accepts positional sequences. At this
+// JSON boundary named records must be objects, preserving the normal serde
+// field/duplicate validation rather than round-tripping through a Value.
+struct Object<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a named geometry object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     version: u32,
-    geometry: Geometry,
+    geometry: Object<Geometry>,
 }
 
 #[derive(Deserialize)]
@@ -40,7 +63,7 @@ enum Geometry {
         start: [f64; 2],
         start_angle: f64,
         start_length: f64,
-        intermediates: Vec<Knot>,
+        intermediates: Vec<Object<Knot>>,
         end: [f64; 2],
         end_angle: f64,
         end_length: f64,
@@ -120,7 +143,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             finite(&[start_angle, start_length, end_angle, end_length])?;
             let knots = intermediates
                 .into_iter()
-                .map(|k| {
+                .map(|Object(k)| {
                     finite(&[k.angle, k.incoming, k.outgoing])?;
                     Ok(ResolvedKnot {
                         point: point(k.point)?,
@@ -165,11 +188,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
 }
 
 fn execute(bytes: &[u8]) -> Value {
-    let result = serde_json::from_slice::<Request>(bytes)
+    let result = serde_json::from_slice::<Object<Request>>(bytes)
         .map_err(|error| format!("Invalid geometry request: {error}"))
-        .and_then(|request| {
+        .and_then(|Object(request)| {
             if request.version == 1 {
-                construct(request.geometry)
+                construct(request.geometry.0)
             } else {
                 Err("Unsupported geometry request version".into())
             }
@@ -236,6 +259,22 @@ mod wasm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_non_object_records_and_duplicate_fields() {
+        for malformed in [
+            br#"[1,{"op":"point","x":1,"y":2}]"#.as_slice(),
+            br#"{"version":1,"geometry":["point",1,2]}"#,
+            br#"{"version":1,"geometry":{"op":"bezier","start":[0,0],"startAngle":0,"startLength":1,"intermediates":[[[1,2],0,1,1]],"end":[3,4],"endAngle":0,"endLength":1}}"#,
+            br#"{"version":1,"version":1,"geometry":{"op":"point","x":1,"y":2}}"#,
+            br#"{"version":1,"geometry":{"op":"point","x":1,"x":2,"y":2}}"#,
+        ] {
+            let result = execute(malformed);
+            assert_eq!(result["ok"], false, "{result}");
+            assert!(result.get("geometry").is_none());
+            assert_eq!(execute(br#"{"version":1,"geometry":{"op":"point","x":3,"y":4}}"#)["ok"],true);
+        }
+    }
+
     #[test]
     fn rejects_invalid_then_accepts_distinct_point() {
         assert_eq!(

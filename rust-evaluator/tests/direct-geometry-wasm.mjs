@@ -62,6 +62,11 @@ test('invalid input, ownership, independent instances, memory reuse',async()=>{
   close(a.call(valid).geometry.point,[1,2]);
   close(b.call({op:'point',x:9,y:8}).geometry.point,[9,8]);
   for (const malformed of [
+    '[1,{"op":"point","x":1,"y":2}]',
+    '{"version":1,"geometry":["point",1,2]}',
+    '{"version":1,"geometry":{"op":"bezier","start":[0,0],"startAngle":0,"startLength":1,"intermediates":[[[1,2],0,1,1]],"end":[3,4],"endAngle":0,"endLength":1}}',
+    '{"version":1,"version":1,"geometry":{"op":"point","x":1,"y":2}}',
+    '{"version":1,"geometry":{"op":"point","x":1,"x":2,"y":2}}',
     '{"version":1,"geometry":{"op":"point","x":1}}',
     '{"version":1,"geometry":{"op":"point","x":1e999,"y":2}}',
     '{"version":1,"geometry":{"op":"offset","from":[1e308,0],"dx":1e308,"dy":0}}',
