@@ -448,3 +448,14 @@ export function planFreshReference(table:SourceSites,prior:PatternSnapshot,curre
   }
   return plan
 }
+
+// Authoring-only source query; never initializes or evaluates the Worker.
+export {mayAddReturnGeometry,returnGeometryTargetSpans} from './source-sites.ts'
+
+import {returnGeometryCandidates,planReturnGeometryAddition} from './source-sites.ts'
+export function inspectReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number){
+  return returnGeometryCandidates(fileMap(snapshot.files),readSdk(),file,offset)
+}
+export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number,selected:readonly string[]){
+  return planReturnGeometryAddition(fileMap(snapshot.files),readSdk(),file,offset,selected)
+}

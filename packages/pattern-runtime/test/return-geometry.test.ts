@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { inspectReturnGeometry, mayAddReturnGeometry, proposeReturnGeometry } from '../src/compiler.ts'
+import type { PatternSnapshot } from '../src/compiler.ts'
+
+const setup=(text:string)=>({snapshot:{projectId:'return-helper',revision:'1',files:[{path:'part.ts',text}],dependencies:[]} satisfies PatternSnapshot,offset:text.indexOf('return {')+2})
+const apply=(text:string,edits:NonNullable<ReturnType<typeof proposeReturnGeometry>>)=>[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),text)
+test('actual SDK local const candidates exclude returned, aliased, numeric, unresolved and later values',()=>{
+  const text=`import {definePart,point,segment} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{
+  const a=point(0,0), b=point(10,10)
+  const line=segment(a,b)
+  const other=point(4,5)
+  const n=10, invalid=point('bad',0)
+  return {a, alias: other}
+  const later=point(2,4)
+})`
+  const {snapshot,offset}=setup(text)
+  assert.equal(mayAddReturnGeometry(text,offset),true)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'},{name:'line',kind:'path'}])
+  const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['line','b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('return {a, alias: other}','return {a, alias: other, b, line}'))
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['a']),undefined)
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','b']),undefined)
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['later']),undefined)
+})
+test('multiline and CRLF retain existing inline and trailing comments, indentation and existing comma style',()=>{
+  const text=`import {definePart,point} from '@nuinuicad/sdk'
+const demo=definePart(()=>{
+  const a=point(0,0), b=point(1,1)
+  return {
+    a // retained trailing comment
+  }
+})`.replaceAll('\n','\r\n')
+  const {snapshot,offset}=setup(text)
+  const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('a // retained trailing comment\r\n','a, // retained trailing comment\r\n    b\r\n'))
+})
+test('only actual SDK callback and local proven geometry containers, including array and parts',()=>{
+  const text=`import {definePart as part,point,segment} from '@nuinuicad/sdk'
+const Piece=part(()=>({tip:point(0,0)}))
+const Builder=part(()=>{
+  const a=point(0,0), b=point(1,2)
+  const pieces=[Piece({}),Piece({})]
+  const p=Piece({}), mixed=[point(1,5),'not geometry'], fake={x:0,y:0}
+  return {a}
+})
+function fakeReturn(){const a=point(1,1); return {}} `
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'},{name:'pieces',kind:'array'},{name:'p',kind:'part'}])
+  assert.equal(inspectReturnGeometry(snapshot,'part.ts',text.lastIndexOf('return {')+2),undefined)
+})
+test('complex and explicit incompatible return shapes fail without a partial edit',()=>{
+  const spread=`import {definePart,point} from '@nuinuicad/sdk'; const X=definePart(()=>{const a=point(0,0),b=point(1,1); return {...{a}}})`
+  const a=setup(spread)
+  assert.equal(inspectReturnGeometry(a.snapshot,'part.ts',a.offset),undefined)
+  const annotated=`import {definePart,point,type Point} from '@nuinuicad/sdk'; const X=definePart((): {a:Point}=>{const a=point(0,0),b=point(1,1); return {a}})`
+  const b=setup(annotated)
+  assert.deepEqual(inspectReturnGeometry(b.snapshot,'part.ts',b.offset),[{name:'b',kind:'point'}])
+  assert.equal(proposeReturnGeometry(b.snapshot,'part.ts',b.offset,['b']),undefined)
+})
+
+test('inline block comment remains intact when adding a missing field',()=>{
+  const text=`import {definePart,point} from '@nuinuicad/sdk'; const X=definePart(()=>{const a=point(0,0),b=point(1,1); return { a /* note */ }})`
+  const {snapshot,offset}=setup(text),edits=proposeReturnGeometry(snapshot,'part.ts',offset,['b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('a /* note */ }','a, /* note */ b }'))
+})

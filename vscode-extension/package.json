@@ -259,6 +259,10 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "nuinuiCAD.addReturnGeometry",
+          "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"
+        },
+        {
           "command": "nuinuiCAD.openCanvas",
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview' || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts))"
         },
@@ -756,11 +760,16 @@
       "editor/context": [
         {
           "submenu": "nuinuiCAD.sourceContext",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)",
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable)",
           "group": "2_nuinuiCAD@1"
         }
       ],
       "nuinuiCAD.sourceContext": [
+        {
+          "command": "nuinuiCAD.addReturnGeometry",
+          "when": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable",
+          "group": "2_reference@2"
+        },
         {
           "command": "nuinuiCAD.revealInCanvas",
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.revealInCanvasSourceTarget) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)",
@@ -804,6 +813,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "nuinuiCAD.addReturnGeometry",
+        "title": "%command.addReturnGeometry.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable"
+      },
       {
         "command": "nuinuiCAD.openCanvas",
         "title": "%command.openCanvas.title%",

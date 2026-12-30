@@ -285,8 +285,47 @@ const testNumericStep=async()=>{
   write({step:'native Step reference definition guidance, no source mutation'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testReturnGeometry=async()=>{
+  const doc=await open('return-geometry.ts'),original=doc.getText(),version=doc.version
+  const selectReturn=async()=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const offset=doc.getText().indexOf('return { a')+2
+    editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset))
+    await until(()=>vscode.window.activeTextEditor===editor&&doc.offsetAt(editor.selection.active)===offset,'actual return caret')
+    return editor
+  }
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  await selectReturn()
+  write({step:'return quickpick ready'});await cmd('nuinuiCAD.addReturnGeometry')
+  const edited=original.replace('return { a }','return { a, b, line }')
+  write({step:'return quickpick result',history:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='returnGeometryStatus')})
+  assert.equal(doc.getText(),edited);assert.equal(doc.version,version+1)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===edited)
+  await selectReturn()
+  const cancelVersion=doc.version
+  write({step:'return cancel quickpick ready'});await cmd('nuinuiCAD.addReturnGeometry')
+  assert.equal(doc.getText(),edited);assert.equal(doc.version,cancelVersion)
+  await selectReturn()
+  write({step:'return stale quickpick ready'})
+  const pending=cmd('nuinuiCAD.addReturnGeometry')
+  // The test runner waits for native picker visibility then releases the
+  // actual document change, not an artificial mock.
+  await until(()=>fs.existsSync(path.join(root,'return-stale-ready')),'external native picker visibility')
+  await replace(doc,edited+'// unrelated source change\n')
+  const stale=doc.getText(),staleVersion=doc.version
+  write({step:'return stale source updated'});await pending
+  assert.equal(doc.getText(),stale);assert.equal(doc.version,staleVersion)
+  await selectReturn()
+  await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
+  write({step:'return readonly quickpick ready'});await cmd('nuinuiCAD.addReturnGeometry')
+  assert.equal(doc.getText(),stale);assert.equal(doc.version,staleVersion)
+  write({step:'actual native multiple select, cancel, stale, readonly, without Canvas'});await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
