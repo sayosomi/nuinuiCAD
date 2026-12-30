@@ -9,6 +9,7 @@ import ts from 'typescript'
 import { bezier, offset, point, polar, segment } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
+import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
 import { nativeReference } from './native-reference.ts'
 import type { HandCase } from './native-reference.ts'
 
@@ -88,6 +89,22 @@ test('standalone consumer, real WASM, independent native oracle and changed inpu
       const reference = references[i]
       assert.ok(reference)
       comparison(actual, evidence, reference)
+      const positional = drawMeasuredHandPositional(c)
+      const positionalEvidence = inspectBezierEvidence(positional.hand.curve)
+      comparison(positional, positionalEvidence, reference)
+      assert.deepEqual(positional, actual)
+      assert.deepEqual(positionalEvidence, evidence)
+      // The synthetic dart independently exercises reordered keys/shorthand,
+      // option objects, and omission of intermediates. Compare actual controls
+      // as well as measurements, not merely the rendered path.
+      const origin = point(c.x, c.y)
+      const dart = DartNamed({ origin, width: c.width })
+      const mixed = DartMixed({ origin, width: c.width })
+      assert.deepEqual(mixed, dart)
+      assert.deepEqual(inspectBezierEvidence(mixed.curve), inspectBezierEvidence(dart.curve))
+      near(mixed.mouth.length, c.width)
+      near(mixed.tip.y, c.y - c.width * 2)
+      assert.equal(inspectBezierEvidence(mixed.curve).segments.length, 1)
       // JSON drops only the private type brands; compare its actual SDK values.
       assert.deepEqual(JSON.parse(JSON.stringify({ ...actual, evidence })), standalone[i])
       return actual
@@ -124,6 +141,45 @@ test('standalone consumer, real WASM, independent native oracle and changed inpu
     assert.throws(() => bezier({ ...validBezier, intermediates: [{ point: first.hand.tip, angle: 0, incoming: NaN, outgoing: 1 }] }), /finite/)
     assert.throws(() => bezier({ ...validBezier, intermediates: [{ point: first.hand.tip, angle: 0, incoming: 1 }] } as unknown as Parameters<typeof bezier>[0]), /Missing argument/)
     assert.equal(inspectBezierEvidence(bezier(validBezier)).segments.length, 1)
+    const { start, end, ...options } = validBezier
+    assert.deepEqual(bezier(start, end, options), bezier(validBezier))
+    assert.deepEqual(inspectBezierEvidence(bezier(start, end, options)), inspectBezierEvidence(bezier(validBezier)))
+    assert.deepEqual(point(1, 2), point({ x: 1, y: 2 }))
+    assert.deepEqual(polar(start, 90, -4), polar({ from: start, angle: 90, distance: -4 }))
+    assert.deepEqual(offset(start, -3, -2), offset({ from: start, dx: -3, dy: -2 }))
+    assert.deepEqual(segment(end, start), segment({ end: start, start: end }))
+    for (const f of [point, offset, polar, segment, bezier]) assert.equal(f.length, 1)
+    // Ordinary JS bypasses TypeScript types. Keep runtime arity/role validation
+    // at the same SDK boundary for every public form.
+    const invalid = (fn: (...args: never[]) => unknown, args: unknown[], message: RegExp) =>
+      assert.throws(() => Reflect.apply(fn, undefined, args), message)
+    invalid(point, [1], /named object/)
+    invalid(point, [1, 2, 3], /positional arguments/)
+    invalid(point, [{ x: 1, y: 2 }, 3], /finite/)
+    invalid(point, [Number.NaN, 2], /finite/)
+    invalid(offset, [start, 1], /positional arguments/)
+    invalid(offset, [first.hand.curve, 0, 0], /constructed Point/)
+    invalid(offset, [start, Infinity, 0], /finite/)
+    invalid(polar, [start, '90', 5], /finite/)
+    invalid(polar, [start, 90, NaN], /finite/)
+    invalid(segment, [start, end, start], /positional arguments/)
+    invalid(segment, [{ start, end, extra: 1 }], /Unknown argument/)
+    invalid(bezier, [start, end], /start, end, and options/)
+    invalid(bezier, [start, end, options, 5], /start, end, and options/)
+    invalid(bezier, [start, end, { startAngle: 0, startLength: 2, endAngle: 90 }], /Missing argument/)
+    invalid(bezier, [start, end, { ...options, end }], /Unknown argument|cannot contain/)
+    invalid(bezier, [start, end, { ...options, typo: 5 }], /Unknown argument/)
+    invalid(bezier, [start, end, { ...options, intermediates: null }], /array/)
+    invalid(bezier, [start, end, { ...options, endLength: NaN }], /finite/)
+    const hiddenEndpoint = Object.defineProperty({ ...options }, 'start', { value: start })
+    invalid(bezier, [start, end, hiddenEndpoint], /Unknown argument: start/)
+    const hiddenWrongKey = Object.defineProperty({ ...options }, 'typo', { value: 3 })
+    invalid(bezier, [start, end, hiddenWrongKey], /Unknown argument: typo/)
+    const hiddenNamed = Object.defineProperty({ x: 1, y: 2 }, 'typo', { value: 3 })
+    invalid(point, [hiddenNamed], /Unknown argument: typo/)
+    assert.deepEqual(point(start), start) // SDK-private brand is not an authored argument role
+    const hiddenRequired = Object.defineProperty({ ...options }, 'startAngle', { value: options.startAngle, enumerable: false })
+    assert.deepEqual(bezier(start, end, hiddenRequired), bezier(start, end, options))
     const degenerate = segment({ start: first.hand.upper, end: first.hand.upper })
     assert.equal(degenerate.length, 0)
     assert.equal(degenerate.startAngleDeg, undefined)
@@ -147,7 +203,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 10)
+  assert.equal(expected.length, 24)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -156,4 +212,104 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const actual = new Set(diagnostics.map(d => d.file?.fileName === typeFile && d.start !== undefined
     ? d.file.getLineAndCharacterOfPosition(d.start).line + 1 : -1))
   assert.deepEqual([...actual].sort((a, b) => a - b), expected)
+})
+
+test('actual TypeScript Language Service reports resolved SDK signature roles, units and option keys', () => {
+  const file = join(sdk, 'test/synthetic-signature-author.ts')
+  const draftFile = join(sdk, 'test/synthetic-signature-draft.ts')
+  const common = `import { point, offset, polar, segment, bezier } from '@nuinuicad/sdk'\n`
+  const source = common + `
+const start = point(/*PX*/1, /*PY*/2)
+const end = offset(/*OF*/start, /*DX*/2, /*DY*/3)
+const p = polar(/*PF*/start, /*PA*/90, /*PD*/5)
+const l = segment(/*LS*/start, /*LE*/end)
+const q = point(/*PN*/{x:1,y:2})
+const o = offset(/*ON*/{from:start,dx:2,dy:3})
+const r = segment(/*LN*/{end,start})
+const s = polar(/*POLARN*/{from:start, /*KANGLE*/angle:90, /*KDIST*/distance:5})
+const b = bezier(/*BS*/start, /*BE*/end, /*BO*/{/*BANGLE*/startAngle:0,startLength:1,/*EANGLE*/endAngle:90,endLength:2})
+const n = bezier(/*BN*/{start,end,startAngle:0,startLength:1,endAngle:90,endLength:2})
+`
+  // Incomplete author text gives signature help and contextual key completion
+  // without pretending it is a valid executable pattern.
+  const draft = common + `const a=point(0,0); const b=point(1,2);
+const d=bezier(a,b,{/*EMPTY*/}); const p=polar(a,/*ANGLE_DRAFT*/ );`
+  const virtual = new Map([[file, source], [draftFile, draft]])
+  const read = (path: string) => virtual.get(path) ?? ts.sys.readFile(path)
+  const config = ts.readConfigFile(join(sdk, 'tsconfig.json'), ts.sys.readFile)
+  assert.equal(config.error, undefined)
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, sdk)
+  assert.deepEqual(parsed.errors, [])
+  const host: ts.LanguageServiceHost = {
+    getCompilationSettings: () => parsed.options,
+    getScriptFileNames: () => [file, draftFile],
+    getScriptVersion: () => '0',
+    getScriptSnapshot: path => {
+      const value = read(path)
+      return value === undefined ? undefined : ts.ScriptSnapshot.fromString(value)
+    },
+    getCurrentDirectory: () => sdk,
+    getDefaultLibFileName: options => ts.getDefaultLibFilePath(options),
+    fileExists: path => virtual.has(path) || ts.sys.fileExists(path),
+    readFile: read,
+    readDirectory: ts.sys.readDirectory,
+    directoryExists: ts.sys.directoryExists,
+    getDirectories: ts.sys.getDirectories,
+    realpath: path => ts.sys.realpath?.(path) ?? path,
+  }
+  const service = ts.createLanguageService(host)
+  const position = (path: string, marker: string) => {
+    const comment = `/*${marker}*/`
+    const pos = virtual.get(path)!.indexOf(comment)
+    assert.notEqual(pos, -1)
+    return pos + comment.length
+  }
+  const signature = (path: string, marker: string, active: number, names: readonly string[], type: RegExp, doc: RegExp) => {
+    const help = service.getSignatureHelpItems(path, position(path, marker), { triggerReason: { kind: 'invoked' } })
+    assert.ok(help, marker)
+    assert.equal(help.argumentIndex, active, marker)
+    assert.equal(help.items.length, 2, marker)
+    const selected = help.items[help.selectedItemIndex]!
+    assert.deepEqual(selected.parameters.map(p => p.name), names, marker)
+    assert.match(ts.displayPartsToString(selected.parameters[active]!.displayParts), type, marker)
+    assert.match(ts.displayPartsToString(selected.parameters[active]!.documentation), doc, marker)
+    return selected
+  }
+  try {
+    assert.deepEqual(service.getSemanticDiagnostics(file), [])
+    const xy = ['x', 'y'], offsets = ['from', 'dx', 'dy'], polars = ['from', 'angle', 'distance'], ends = ['start', 'end'], curves = ['start', 'end', 'options']
+    signature(file, 'PX', 0, xy, /x: number/, /mm.*right/)
+    signature(file, 'PY', 1, xy, /y: number/, /mm.*up/)
+    signature(file, 'OF', 0, offsets, /from: Point/, /Reference point/)
+    signature(file, 'DX', 1, offsets, /dx: number/, /mm.*right/)
+    signature(file, 'DY', 2, offsets, /dy: number/, /mm.*up/)
+    signature(file, 'PF', 0, polars, /from: Point/, /Reference point/)
+    signature(file, 'PA', 1, polars, /angle: number/, /degrees.*counterclockwise/)
+    signature(file, 'PD', 2, polars, /distance: number/, /mm/)
+    signature(file, 'LS', 0, ends, /start: Point/, /Starting endpoint/)
+    signature(file, 'LE', 1, ends, /end: Point/, /Ending endpoint/)
+    signature(file, 'BS', 0, curves, /start:.*(?:Point|pointKind)/, /Starting endpoint/)
+    signature(file, 'BE', 1, curves, /end:.*(?:Point|pointKind)/, /Ending endpoint/)
+    signature(file, 'BO', 2, curves, /options: (?:Checked)?BezierOptions/, /degrees.*mm.*optional/)
+    signature(file, 'PN', 0, ['input'], /PointInput/, /mm/)
+    signature(file, 'ON', 0, ['input'], /OffsetInput/, /mm/)
+    signature(file, 'POLARN', 0, ['input'], /PolarInput/, /direction.*displacement/)
+    signature(file, 'LN', 0, ['input'], /SegmentInput/, /endpoints/)
+    signature(file, 'BN', 0, ['input'], /BezierInput/, /degrees.*mm/)
+    signature(draftFile, 'ANGLE_DRAFT', 1, polars, /angle: number/, /degrees/)
+    const quick = (marker: string, property: RegExp, doc: RegExp) => {
+      const info = service.getQuickInfoAtPosition(file, position(file, marker) + 1)
+      assert.ok(info, marker)
+      assert.match(ts.displayPartsToString(info.displayParts), property, marker)
+      assert.match(ts.displayPartsToString(info.documentation), doc, marker)
+    }
+    quick('KANGLE', /angle: number/, /degrees.*counterclockwise/)
+    quick('KDIST', /distance: number/, /mm/)
+    quick('BANGLE', /startAngle: number/, /degrees.*counterclockwise/)
+    quick('EANGLE', /endAngle: number/, /180 degrees opposite/)
+    const completions = service.getCompletionsAtPosition(draftFile, position(draftFile, 'EMPTY'), {})
+    assert.ok(completions)
+    assert.deepEqual(completions.entries.map(entry => entry.name).sort(),
+      ['endAngle', 'endLength', 'intermediates', 'startAngle', 'startLength'])
+  } finally { service.dispose() }
 })

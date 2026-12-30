@@ -1,7 +1,28 @@
 # Development-only TypeScript geometry SDK
 
-Use ordinary TypeScript imports, named construction inputs, and inferred
-named part results. See `examples/hand.ts` and `examples/measure.ts`.
+Use ordinary TypeScript imports and inferred named part results. Construction
+functions accept both short positional arguments and named objects. Mixed
+endpoints and options are available for Beziers. All forms use the same SDK
+validation and synchronous native operation; they are not distinct geometry
+commands.
+
+| Construction | Positional / mixed | Named |
+| --- | --- | --- |
+| Point | `point(x, y)` | `point({ x, y })` |
+| Offset | `offset(from, dx, dy)` | `offset({ from, dx, dy })` |
+| Polar | `polar(from, angle, distance)` | `polar({ from, angle, distance })` |
+| Segment | `segment(start, end)` | `segment({ start, end })` |
+| Bezier | `bezier(start, end, { startAngle, startLength, endAngle, endLength })` | `bezier({ start, end, startAngle, startLength, endAngle, endLength })` |
+
+Named keys need not follow declaration order; TypeScript shorthand and aliases
+work normally (`segment({ start: upper, end: lower })`). Optional
+`intermediates` may be omitted in either Bezier form. Do not repeat endpoints
+inside mixed options. All coordinates, offsets, distances and handle lengths
+use mm; angles use degrees counterclockwise from +X with +Y up. Polar angle
+and distance are both ordinary numbers: TypeScript cannot diagnose swapping
+two valid numbers, so signature help and named arguments communicate their
+roles. See the original `examples/hand.ts`, `examples/measure.ts` and the
+comparison `examples/argumentForms.ts`.
 The workspace package is private and is not a production execution entry.
 
 A development host explicitly initializes one real Rust WebAssembly module
@@ -25,7 +46,7 @@ node --test rust-evaluator/tests/direct-geometry-wasm.mjs
 TSX_TSCONFIG_PATH=packages/sdk/tsconfig.json node --import tsx --test packages/sdk/test/hand.test.ts
 ```
 
-The last test runs the synthetic consumer in an isolated directory containing
+The SDK tests also compare positional/named/mixed hand and dart geometry, validate incorrect author arguments, and check the actual TypeScript Language Service resolved signatures, active arguments, parameter documentation and mixed option completions. The native comparison runs the synthetic consumer in an isolated directory containing
 only the SDK, examples and explicitly initialized WASM (no legacy compiler
 or native process). Separately, Cargo runs the existing native evaluator as
 the comparison oracle for endpoints, join, controls, tangents and lengths.

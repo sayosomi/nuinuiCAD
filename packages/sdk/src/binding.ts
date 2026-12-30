@@ -43,7 +43,9 @@ export function objectRecord(value: unknown, required: readonly string[], option
     throw new TypeError('Expected a named object')
   }
   const record = value as Record<string, unknown>
-  for (const key of Object.keys(record)) {
+  // Named argument roles are own string keys, including non-enumerable ones.
+  // Preserve structural point inputs carrying SDK-private symbol brands.
+  for (const key of Object.getOwnPropertyNames(record)) {
     if (!required.includes(key) && !optional.includes(key)) throw new TypeError('Unknown argument: ' + key)
   }
   for (const key of required) {
