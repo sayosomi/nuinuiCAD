@@ -112,6 +112,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
   private settle: ((reply: WorkerReply) => void) | undefined
   private started = false
   private persistent = false
+  private transientCanvas=false
   private initialized: {bundle:string;exportName:string;wasm:Uint8Array}|undefined
   private requests = 0
   private responses = 0
@@ -123,7 +124,8 @@ export class BrowserWorkerTransport implements ExecutionTransport {
 
   constructor(private readonly owner: Document, private readonly parentNonce?:string) {}
 
-  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false): Promise<WorkerReply> {
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false): Promise<WorkerReply> {
+    if(transientCanvas&&!persistent)return Promise.resolve({status:'error',diagnostic:'Transient Canvas requires reuse'})
     if (!bundle || bundle.length > MAX_BUNDLE_CHARS) return Promise.resolve({ status: 'error', diagnostic: 'Worker bundle exceeds development limit' })
     let artifact:Uint8Array
     try{artifact=snapshotWasm(wasm)}
@@ -135,7 +137,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     }
     if (this.started) {
       const initial=this.initialized
-      if (!persistent || !this.persistent || !this.frame || !this.port || this.settle || !initial
+      if (!persistent || !this.persistent || this.transientCanvas!==transientCanvas || !this.frame || !this.port || this.settle || !initial
         || initial.bundle!==bundle || initial.exportName!==exportName
         || !sameWasm(initial.wasm,artifact)) {
         return Promise.resolve({ status: 'error', diagnostic: 'Isolation session is not reusable for this request' })
@@ -152,6 +154,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     }
     this.started=true
     this.persistent=persistent
+    this.transientCanvas=transientCanvas
     if(persistent)this.initialized={bundle,exportName,wasm:artifact}
     return new Promise<WorkerReply>(resolve => {
       this.settle = resolve
@@ -181,12 +184,13 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 reply={...reply,sourceUses:message.sourceUses}
               }
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
-                if(this.persistent||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
+                if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}
               }
               if(this.persistent){
                 if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
-                reply={status:'success',value,trace:message.trace,reuseFallback:message.reuseFallback}
+                if(this.transientCanvas&&(reply.canvasGeometry===undefined||message.reuseFallback))throw new Error('Invalid transient Canvas result')
+                reply={...reply,trace:message.trace,reuseFallback:message.reuseFallback}
                 const settle=this.settle
                 this.settle=undefined
                 this.pendingId=undefined

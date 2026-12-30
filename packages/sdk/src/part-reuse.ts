@@ -10,14 +10,19 @@ export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;bindingMode:boolean }
 
+// Trusted development-only drag contract: original source sites and
+// unique call-site chain, never the ordinary source-recording frame string.
+export type NumericDragTarget = Readonly<{site:string;path:readonly string[];outputPath:readonly string[];original:Readonly<{dx:number;dy:number}>}>
+export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
 type CacheEntry = { definition: number; key: string; value: object; weight: number; borrowedSlots: readonly {index:number;value:object}[]; children: readonly string[]; inputs: readonly string[] }
-type Frame = { instance: string; definition: number; key: string; version: number; children: string[]; inputs: string[]; ordinal: number; sourceKnown?:boolean; sourceFrame?:SourceFrame }
+type Frame = { dragFrame?:Readonly<{site:string;ordinal:number}>; instance: string; definition: number; key: string; version: number; children: string[]; inputs: string[]; ordinal: number; sourceKnown?:boolean; sourceFrame?:SourceFrame }
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-let transaction: { next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
+type DragTransaction = {target:NumericDragTarget;values:NumericDragValues;hits:Set<keyof NumericDragValues>;result?:object}
+let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
 class ReuseUnavailable extends Error {}
@@ -128,7 +133,7 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   if(!pending||pending.source?.disabled)return draw()
   // Certificate guarantees direct calls have a compiler-assigned site;
   // the explicitly selected part may itself be the root callable.
-  if(!pending.source&&site===undefined&&pending.stack.length>0)throw new Error('Unproven part occurrence')
+  if(!pending.source&&site===undefined&&(pending.stack.length>0||pending.drag))throw new Error('Unproven part occurrence')
   const parent=currentFrame()
   const component=pending.source ? definition+':'+(site??'unresolved') : JSON.stringify([definition,site??'selected-entry'])
   const coordinate=(parent?.instance??'entry')+'/'+component.length+':'+component
@@ -152,16 +157,24 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   if(key.length>MAX_KEY)throw new ReuseUnavailable('Part input exceeds reuse proof limit')
   if(pending.stack.some(frame=>frame.definition===definition&&frame.key===key))throw new Error('Part dependency cycle')
   const cached=saved.get(instance)
+  // A cached ancestor can hide the literal altogether. Bypass every
+  // prefix of the unique target's call-site chain, not all parts with
+  // the same definition, input, or equal coordinates. Other consumers
+  // retain the existing dependency/borrowed-input checks.
+  const drag=pending.drag
+  const dirty=!!(drag&&site!==undefined&&ordinal===0&&pending.stack.length<drag.target.path.length
+    &&pending.stack.every((frame,i)=>frame.dragFrame?.site===drag.target.path[i]&&frame.dragFrame?.ordinal===0)
+    &&site===drag.target.path[pending.stack.length])
   // A structurally equal input does not make an old borrowed output alias
   // the current object. Reuse only when every retained borrowed input slot
   // still denotes that exact object; otherwise draw again with current data.
   // Matching the set of objects is insufficient when equal-valued slots swap.
-  if(cached?.definition===definition&&cached.key===key
+  if(!dirty&&cached?.definition===definition&&cached.key===key
     &&cached.borrowedSlots.every(slot=>inputOrder[slot.index]===slot.value)){
     copySubtree(instance,pending)
     return cached.value as O
   }
-  const frame:Frame={instance,definition,key,version:++receiptCounter,children:[],inputs:[...inputs],ordinal:0}
+  const frame:Frame={instance,definition,key,version:++receiptCounter,children:[],inputs:[...inputs],ordinal:0,...(drag&&site!==undefined?{dragFrame:{site,ordinal}}:{})}
   pending.stack.push(frame)
   try{
     const value=draw()
@@ -193,6 +206,52 @@ export function runReusableEvaluation<T>(draw:()=>T): {value:T;trace:readonly Pa
     finishPartEvaluation(false)
     if(error instanceof ReuseUnavailable)return {value:draw(),trace:[],fallback:true}
     throw error
+  }
+}
+
+// Trusted transient literal wrapper, imported only by the specially
+// certified drag artifact. The actual call chain, original value, role
+// and exactly-once execution must all agree; no normal source receipt
+// can be fabricated by this geometry-only session.
+export function readNumericDragLiteral(site:string,role:keyof NumericDragValues,original:number):number{
+  const pending=transaction,drag=pending?.drag
+  if(!pending||!drag||site!==drag.target.site||!['dx','dy'].includes(role)||drag.hits.has(role)
+    ||!Object.is(original,drag.target.original[role])||pending.stack.length!==drag.target.path.length
+    ||!pending.stack.every((frame,i)=>frame.dragFrame?.site===drag.target.path[i]&&frame.dragFrame?.ordinal===0)){
+    throw new Error('Numeric drag target could not be proved')
+  }
+  drag.hits.add(role)
+  return drag.values[role]
+}
+export function recordNumericDragPoint(site:string,point:object):void{
+  const drag=transaction?.drag
+  if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==2)throw Error('Numeric drag result could not be proved')
+  drag.result=point
+}
+export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unknown,draw:()=>T):{value:T;trace:readonly PartTrace[];fallback:false;targetObject:object}{
+  const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
+  if(!value||Object.keys(value).length!==2||typeof value.dx!=='number'||!Number.isFinite(value.dx)
+    ||typeof value.dy!=='number'||!Number.isFinite(value.dy)||!target.path.length||target.path.length>128
+    ||!Number.isFinite(target.original.dx)||!Number.isFinite(target.original.dy))throw new Error('Invalid numeric drag input')
+  // A newly created transient session must prove the untouched source
+  // before admitting motion. JSON transports zero without its sign;
+  // use the original signed zero when an axis has not changed.
+  if(!saved.size&&(value.dx!==target.original.dx||value.dy!==target.original.dy))throw Error('Numeric drag baseline must be evaluated first')
+  beginPartEvaluation()
+  const drag:DragTransaction={target,values:{
+    dx:value.dx===target.original.dx?target.original.dx:value.dx,
+    dy:value.dy===target.original.dy?target.original.dy:value.dy
+  },hits:new Set()}
+  transaction!.drag=drag
+  try{
+    const result=draw()
+    freezeData(result)
+    if(drag.hits.size!==2||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
+    return {value:result,trace:finishPartEvaluation(true),fallback:false,targetObject:drag.result}
+  }catch(error){
+    // Unlike ordinary reuse, a transient drag must NEVER fall back to
+    // a second/full evaluation. The caller retires the session.
+    finishPartEvaluation(false);throw error
   }
 }
 
@@ -280,23 +339,45 @@ function bindingIndex(source:SourceRecording,leaves:BindingLeaves|undefined){
 // Observe only values that the normal JSON conversion actually emits.
 // Do not traverse getters or read arbitrary properties separately. The
 // path describes the serialized selection, not an inferred authored slot.
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[]} {
-  const source=transaction?.source
-  if(!source)throw new Error('Source evaluation is not active')
-  const indexed=bindingIndex(source,leaves)
+function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,observe:(value:unknown,path:readonly string[])=>boolean):string|undefined{
   const paths=new WeakMap<object,readonly string[]>()
-  const outputs:SourceOutput[]=[]
   let first=true
-  let chars=0,outputBindingChars=0
-  const json=stringify(value,function(this:object,key:string,current:unknown){
+  return stringify(value,function(this:object,key:string,current:unknown){
     const parent=paths.get(this)
     const path:string[]|undefined=first||parent?[]:undefined
     if(path&&parent){for(let i=0;i<parent.length;i++)path[i]=parent[i]!;path[parent.length]=key}
     first=false
-    if(path && path.length>1024)source.disabled=true
-    if((!source.disabled||observe) && path && current!==null && typeof current==='object'){
+    if(path&&observe(current,path)&&current!==null&&typeof current==='object')paths.set(current,path)
+    return current
+  })
+}
+export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.stringify,observe:(object:object,path:readonly string[])=>void,
+  expectedPath:readonly string[],target:object):string|undefined{
+  let matched=0
+  const json=serializeObservedObjects(value,stringify,(current,path)=>{
+    if(path.length>1024)throw Error('Canvas result exceeds path limit')
+    if(current!==null&&typeof current==='object'){
+      if(path.length===expectedPath.length&&path.every((key,i)=>key===expectedPath[i])){
+        if(current!==target)throw Error('Numeric drag output path has a different object')
+        matched++
+      }
+      observe(current,path);return true
+    }
+    return false
+  })
+  if(matched!==1)throw Error('Numeric drag output path was not emitted')
+  return json
+}
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[]} {
+  const source=transaction?.source
+  if(!source)throw new Error('Source evaluation is not active')
+  const indexed=bindingIndex(source,leaves)
+  const outputs:SourceOutput[]=[]
+  let chars=0,outputBindingChars=0
+  const json=serializeObservedObjects(value,stringify,(current,path)=>{
+    if(path.length>1024)source.disabled=true
+    if((!source.disabled||observe)&&current!==null&&typeof current==='object'){
       if(observe){if(path.length>1024)throw new Error('Canvas result exceeds path limit');observe(current,path)}
-      paths.set(current,path)
       const receipt=source.disabled?undefined:source.receipts.get(current)
       if(receipt){
         chars+=receipt.instance.length+receipt.site.length+receipt.frames.reduce((n,frame)=>n+frame.instance.length+frame.site.length,0)+path.reduce((n,k)=>n+k.length,0)
@@ -309,8 +390,9 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
           outputs.push({...receipt,path,...(bindings&&!source.bindingOverflow?{bindings}:{})})
         }
       }
+      return true
     }
-    return current
+    return false
   })
   return {json,outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:source.uses}
 }

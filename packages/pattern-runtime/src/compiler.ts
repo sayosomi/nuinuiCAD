@@ -9,7 +9,9 @@ import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, Exist
 import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal} from './reference-pick.ts'
-import { proveReusableParts } from './reuse-proof.ts'
+import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
+import { certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
+export type { CertifiedDragTarget, DragLiteral } from './drag-target.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
@@ -28,7 +30,7 @@ const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -38,6 +40,7 @@ self.addEventListener('message', async (event) => {
   const persistent = __NUI_REUSABLE__;
   const recording = __NUI_SOURCE_RECORDING__;
   const canvasPreview = __NUI_CANVAS_PREVIEW__;
+  const dragTarget = __NUI_DRAG_TARGET__;
   const { wasm, exportName } = event.data;
   let entry;
   let running = false;
@@ -45,24 +48,24 @@ self.addEventListener('message', async (event) => {
     if (running) return;
     running = true;
     try {
-      const evaluation = persistent ? runReusableEvaluation(() => entry(input))
+      const evaluation = dragTarget ? runNumericDragEvaluation(dragTarget,input,()=>runCanvas(entry)) : persistent ? runReusableEvaluation(() => entry(input))
         : {value:canvasPreview ? runCanvas(entry) : recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
       // promise/thenable assimilation after non-data proof fallback.
       const value = await evaluation.value;
       const geometry = [];
       let geometryChars = 0;
-      const collect = canvasPreview ? (object,path) => {
+      const collect = canvasPreview || dragTarget ? (object,path) => {
         const item = canvasGeometry(object,path);
         if(!item)return;
         geometryChars += stringify(item).length;
         if(geometry.length>=10000||geometryChars>maxResultChars)throw new Error('Canvas geometry exceeds result limit');
         geometry.push(item);
       } : undefined;
-      const serialized = recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,canvasGeometry:canvasPreview?geometry:undefined});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent) close();
     } catch(error) {
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
@@ -75,7 +78,7 @@ self.addEventListener('message', async (event) => {
     if(recording||canvasPreview)beginSourceEvaluation(canvasPreview);
     const author = await import('nui:entry');
     entry = author[exportName];
-    if (!canvasPreview && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
+    if (!canvasPreview && !dragTarget && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
     if (persistent) port.onmessage = message => evaluate(message.data);
     await evaluate(event.data);
   } catch(error) {
@@ -187,7 +190,7 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):read
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput}> }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -205,12 +208,21 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     deps.set(dep.name, { entry: dep.entry, files })
   }
   if (inputBytes > MAX_INPUT) throw new Error('Pattern or dependency snapshot exceeds development limit')
-  const certified = !options.forceFresh && !options.sourceIdentity && !options.canvasPreview && deps.size===0 ? proveReusableParts(sources,entry) : undefined
   const sdk = readSdk()
+  if(options.numericDrag&&(options.forceFresh||options.sourceIdentity||options.canvasPreview||deps.size!==0||!authorized({...identity,trusted:true},options.numericDrag.sites.identity)))throw Error('Numeric drag requires a separate certified local Canvas')
+  const dragProof=options.numericDrag?proveReusableCanvasParts(sources,entry):undefined
+  // Derive both variants from the same compiler-owned source site analysis.
+  // The drag variant never exports that table or authorizes source actions.
+  const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
+  const dragTarget=dragSites&&dragProof&&options.numericDrag?selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof),options.numericDrag.selected):undefined
+  if(options.numericDrag&&!dragTarget)throw Error('Numeric drag target is not certified')
+  const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
+    :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
   if(options.canvasPreview&&deps.size!==0&&!discoverCanvasEntries(sources,sdk,entry.file).includes(entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
-  // Source identity initially uses the actual local sealed project and SDK;
-  // unmodeled third-party type graphs fall back to ordinary fresh execution.
   const sites = deps.size!==0?undefined:options.canvasPreview?analyzeCanvasSourceSites(identity,sources,sdk):options.sourceIdentity?analyzeSourceSites(identity,sources,sdk):undefined
+  const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
+  const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',original:{dx:'
+    +numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy)+'}})':'undefined'
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',
     setup(b) {
@@ -226,7 +238,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
             if (!sdk.has(path)) throw new Error('Missing SDK module')
             return { path, namespace: 'sdk' }
           }
-          if (sites && args.namespace === 'pattern' && args.path === 'nui:source-trace') return { path: 'development.ts', namespace: 'sdk' }
+          if ((sites||dragTarget) && args.namespace === 'pattern' && args.path === 'nui:source-trace') return { path: 'development.ts', namespace: 'sdk' }
           if (args.namespace === 'pattern' && args.path === '@nuinuicad/sdk') return { path: 'index.ts', namespace: 'sdk' }
           if (args.namespace === 'pattern' || args.namespace.startsWith('dep:')) {
             if (args.path.startsWith('./') || args.path.startsWith('../')) {
@@ -245,7 +257,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
         }
       })
       b.onLoad({filter: /.*/}, args => {
-        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)).replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined)).replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true)), loader: 'js' }
+        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)).replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined)).replace('__NUI_CANVAS_PREVIEW__',String(options.canvasPreview===true)).replace('__NUI_DRAG_TARGET__',embeddedDrag), loader: 'js' }
         const files = args.namespace === 'pattern' ? sources : args.namespace === 'sdk' ? sdk : deps.get(args.namespace.slice(4))?.files
         const text = files?.get(args.path)
         if (text === undefined) return { errors: [{ text: 'Missing sealed module' }] }
@@ -271,11 +283,11 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     const covered=inputs.length>0&&inputs.every(id=>id==='bootstrap:nui:bootstrap'
       ||id.startsWith('sdk:')&&sdk.has(id.slice(4))
       ||id.startsWith('pattern:')&&certified.has(id.slice(8)))
-    if(!covered)return preparePattern(snapshot,entry,authority,{forceFresh:true})
+    if(!covered){if(dragTarget)throw Error('Numeric drag bundle is not certified');return preparePattern(snapshot,entry,authority,{forceFresh:true})}
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}) })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget?{dragTarget}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot

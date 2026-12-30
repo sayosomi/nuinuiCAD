@@ -12,7 +12,7 @@ import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
 import type { PartTrace } from '@nuinuicad/sdk/development'
 import { definePart } from '@nuinuicad/sdk'
-import { proveReusableParts } from '../src/reuse-proof.ts'
+import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from '../src/reuse-proof.ts'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
 const location=process.env.NUI_GEOMETRY_WASM
@@ -68,6 +68,41 @@ const result=(r:WorkerReply|{status:'cancelled'})=>{
   assert.ok(r.trace)
   return {value:r.value,trace:r.trace,counts:counts(r.trace)}
 }
+
+test('certified Canvas variant proves a unique original part call-site chain without extending ordinary reuse',()=>{
+  const source=`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+import {Hand as Leaf} from './leaf.ts'
+const Parent=definePart((_:object)=>({hand:Leaf({base:point(0,0)})}))
+const Sibling=definePart((_:object)=>({mark:point(10,10)}))
+const Root=definePart((_:object)=>({parent:Parent({}),a:Sibling({}),b:Sibling({})}))
+export const view=canvas({draw:()=>Root({})})
+`
+  const leaf=`import {definePart,offset} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+export const Hand=definePart(({base}:{base:Point})=>({tip:offset(base,-18,2)}))
+`
+  const map=new Map([['entry.ts',source],['leaf.ts',leaf]])
+  assert.equal(proveReusableParts(map,entry),undefined)
+  const proof=proveReusableCanvasParts(map,entry)!
+  assert.ok(proof)
+  const target='leaf.ts:'+leaf.indexOf('offset(base')
+  assert.deepEqual(proof.uniqueGeometryPaths.get(target),[
+    'entry.ts:'+source.indexOf('Root({})'),'entry.ts:'+source.indexOf('Parent({})'),'entry.ts:'+source.indexOf('Leaf({base')])
+  assert.equal(proof.uniqueGeometryPaths.has('entry.ts:'+source.indexOf('point(10,10)')),false,'identical siblings share a source occurrence')
+  const transformed=applyReuseEdits(map,proof.edits)
+  assert.match(transformed.get('entry.ts')!,/Leaf\(\{base:point\(0,0\)\},"entry\.ts:/)
+  assert.match(transformed.get('entry.ts')!,/canvas\(\{draw:\(\)=>Root\(\{\},"entry\.ts:/)
+  const repeated=source.replace('({parent:Parent({}),a:Sibling({}),b:Sibling({})})','{const ignored=Parent({});return {parent:Parent({}),a:Sibling({}),b:Sibling({})}}')
+  const repeatedProof=proveReusableCanvasParts(new Map(map).set('entry.ts',repeated),entry)
+  assert.ok(repeatedProof)
+  assert.equal(repeatedProof.uniqueGeometryPaths.has(target),false,'non-exported second parent invocation is still ambiguous')
+  const conditional=source.replace('parent:Parent({})','parent:true?Parent({}):Parent({})')
+  assert.equal(proveReusableCanvasParts(new Map(map).set('entry.ts',conditional),entry),undefined,'dynamic topology not certified')
+  const recursive=source.replace('({hand:Leaf({base:point(0,0)})})','({parent:Parent({}),hand:Leaf({base:point(0,0)})})')
+  assert.equal(proveReusableCanvasParts(new Map(map).set('entry.ts',recursive),entry),undefined)
+  const impostor=source.replace('import {canvas,definePart,point,offset}', 'import {definePart,point,offset}').replace('export const view=canvas','const canvas=1;export const view=canvas')
+  assert.equal(proveReusableCanvasParts(new Map(map).set('entry.ts',impostor),entry),undefined)
+})
 
 test('conservative proof accepts direct pure parts and rejects mutable, ambient and identity-observing code',()=>{
   const s=snapshot()
@@ -435,5 +470,148 @@ export function view({width}:{width:number}){
   }finally{
     await browser?.close()
     await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
+  }
+})
+
+test('actual certified Canvas transient evaluation proves baseline, revisits target ancestry and reuses independent siblings',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw Error('Sandbox-enabled Chromium required')
+  const code=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  const text=`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+const Leaf=definePart(({base}:{base:Point})=>{
+  const tip=offset({from:base,dx:-18,dy:2})
+  const discarded=offset(base,19,20)
+  return {tip,line:segment(base,tip)}
+})
+const Parent=definePart((_:object)=>({leaf:Leaf({base:point(0,0)})}))
+const Sibling=definePart((_:object)=>({mark:point(10,10)}))
+const Dep=definePart(({p}:{p:Point})=>({marker:offset(p,1,2)}))
+const Root=definePart((_:object)=>{
+  const parent=Parent({}),a=Sibling({}),b=Sibling({})
+  const dep=Dep({p:parent.leaf.tip})
+  return {parent,a,b,dep}
+})
+export const view=canvas({draw:()=>Root({})})
+`
+  const snapshot:PatternSnapshot={projectId:'drag-proof',revision:'1',files:[{path:'entry.ts',text}],dependencies:[]}
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage(),oracle=await browser.newPage()
+    for(const p of [page,oracle]){await p.goto('http://127.0.0.1:'+addr.port);await p.addScriptTag({content:code})}
+    const normal=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const onPage=(p:typeof page,pattern:typeof normal,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
+    const original=await onPage(page,normal,{})
+    assert.equal(original.status,'success')
+    if(original.status!=='success')throw Error('ordinary Canvas failed')
+    const selected=original.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
+    assert.ok(selected&&normal.sourceSites)
+    const drag=await preparePattern(snapshot,entry,auth(snapshot),{numericDrag:{sites:normal.sourceSites,selected}})
+    assert.ok(drag.dragTarget&&drag.reusable)
+    assert.equal(drag.sourceSites,undefined);assert.equal(drag.canvasPreview,undefined)
+    assert.deepEqual(drag.dragTarget.original,{dx:-18,dy:2})
+    assert.equal(text.slice(drag.dragTarget.dx.range.start,drag.dragTarget.dx.range.end),'-18')
+    assert.equal(drag.dragTarget.path.length,3)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const baseline=await onPage(page,drag,{dx:-18,dy:2})
+    assert.equal(baseline.status,'success',JSON.stringify(baseline))
+    if(baseline.status!=='success'||!baseline.trace)throw Error('cold drag proof failed')
+    assert.deepEqual(baseline.value,original.value)
+    assert.deepEqual(baseline.canvasGeometry,original.canvasGeometry)
+    assert.deepEqual(counts(baseline.trace),{evaluated:6,reused:0})
+    assert.equal(baseline.sourceOutputs,undefined);assert.equal(baseline.sourceUses,undefined)
+    assert.equal(await page.evaluate(()=>window.patternTest.occurrence(['parent','leaf','tip'])),undefined)
+    for(const [index,values] of [{dx:-14.25,dy:-3.5},{dx:-10,dy:8},{dx:-18,dy:2}].entries()){
+      const changed=await onPage(page,drag,values)
+      assert.equal(changed.status,'success',JSON.stringify(changed))
+      if(changed.status!=='success'||!changed.trace)throw Error('transient drag failed')
+      assert.deepEqual(counts(changed.trace),{evaluated:4,reused:2},'target and both ancestors plus downstream dependency only')
+      assert.equal(changed.sourceOutputs,undefined);assert.equal(changed.sourceUses,undefined)
+      const proposed={...snapshot,revision:'oracle'+index,files:[{path:'entry.ts',text:text.replace('dx:-18,dy:2','dx:'+values.dx+',dy:'+values.dy)}]}
+      const expectedPattern=await preparePattern(proposed,entry,auth(proposed),{canvasPreview:true})
+      await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(proposed))
+      const expected=await onPage(oracle,expectedPattern,{})
+      assert.equal(expected.status,'success')
+      if(expected.status!=='success')throw Error('ordinary oracle failed')
+      assert.deepEqual(changed.value,expected.value)
+      assert.deepEqual(changed.canvasGeometry,expected.canvasGeometry)
+    }
+    const stats=await page.evaluate(()=>window.patternTest.stats())
+    assert.deepEqual(stats.traffic,[{requests:4,responses:4}],'same compiled Worker, one request per move')
+    assert.equal(stats.frames,1,'one retained transient transport')
+    assert.deepEqual(stats.latest?.status==='success'?stats.latest.canvasGeometry:undefined,original.canvasGeometry,'A→B→A restored exact geometry')
+    // No receipt from a different source version or caller may qualify.
+    const stale={...snapshot,revision:'2'}
+    await assert.rejects(preparePattern(stale,entry,auth(stale),{numericDrag:{sites:normal.sourceSites,selected}}))
+    await assert.rejects(preparePattern(snapshot,entry,auth(snapshot),{numericDrag:{sites:normal.sourceSites,selected:{...selected,ordinal:1}}}))
+    const repeated={...snapshot,revision:'duplicate',files:[{path:'entry.ts',text:text.replace('const parent=Parent({}),','const hidden=Parent({}); const parent=Parent({}),')}]}
+    const repeatedNormal=await preparePattern(repeated,entry,auth(repeated),{canvasPreview:true})
+    await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(repeated))
+    const repeatedResult=await onPage(oracle,repeatedNormal,{})
+    assert.equal(repeatedResult.status,'success')
+    if(repeatedResult.status!=='success')throw Error('repeated normal failed')
+    const repeatedSelected=repeatedResult.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
+    assert.ok(repeatedSelected&&repeatedNormal.sourceSites)
+    await assert.rejects(preparePattern(repeated,entry,auth(repeated),{numericDrag:{sites:repeatedNormal.sourceSites,selected:repeatedSelected}}),'invisible extra instantiation still conflicts with source edit')
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(stale))
+    assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+    assert.equal((await onPage(page,drag,{dx:4,dy:4})).status,'error')
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const skippedBaseline=await onPage(page,drag,{dx:4,dy:4})
+    assert.equal(skippedBaseline.status,'error')
+    if(skippedBaseline.status==='error')assert.match(skippedBaseline.diagnostic,/baseline/)
+    assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+    const discarded=normal.sourceSites.calls.find(call=>call.operation==='offset'&&text.slice(call.call.start,call.call.end)==='offset(base,19,20)')!
+    for(const forged of [{...selected,path:['not-emitted']},{...selected,path:['parent','leaf','line','end']},{...selected,site:discarded.id}]){
+      const forgedDrag=await preparePattern(snapshot,entry,auth(snapshot),{numericDrag:{sites:normal.sourceSites,selected:forged}})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+      const forgedBaseline=await onPage(page,forgedDrag,forgedDrag.dragTarget!.original)
+      assert.equal(forgedBaseline.status,'error','wrong, coordinate-identical, or invisible output cannot establish a drag session')
+      if(forgedBaseline.status==='error')assert.match(forgedBaseline.diagnostic,/output path/)
+      assert.equal((await page.evaluate(()=>window.patternTest.stats())).frames,0)
+    }
+    // Same SDK roles in the ordinary positional form, including a
+    // decimal/signed literal; expression/variable forms remain refused.
+    const positionalText=text.replace('offset({from:base,dx:-18,dy:2})','offset(base,-18.5,2.25)')
+    const positional={...snapshot,revision:'positional',files:[{path:'entry.ts',text:positionalText}]}
+    const positionalNormal=await preparePattern(positional,entry,auth(positional),{canvasPreview:true})
+    await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(positional))
+    const positionalResult=await onPage(oracle,positionalNormal,{})
+    assert.equal(positionalResult.status,'success')
+    if(positionalResult.status!=='success')throw Error('positional preview failed')
+    const positionalSelected=positionalResult.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
+    assert.ok(positionalSelected&&positionalNormal.sourceSites)
+    const positionalDrag=await preparePattern(positional,entry,auth(positional),{numericDrag:{sites:positionalNormal.sourceSites,selected:positionalSelected}})
+    assert.deepEqual(positionalDrag.dragTarget?.original,{dx:-18.5,dy:2.25})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(positional))
+    const positionalBaseline=await onPage(page,positionalDrag,{dx:-18.5,dy:2.25})
+    assert.equal(positionalBaseline.status,'success')
+    if(positionalBaseline.status!=='success')throw Error('positional baseline failed')
+    assert.deepEqual(positionalBaseline.canvasGeometry,positionalResult.canvasGeometry)
+    const positionalMove=await onPage(page,positionalDrag,{dx:-14.25,dy:-3.5})
+    assert.equal(positionalMove.status,'success')
+    if(positionalMove.status!=='success'||!positionalMove.trace)throw Error('positional drag failed')
+    assert.deepEqual(counts(positionalMove.trace),{evaluated:4,reused:2})
+    const tip=positionalMove.canvasGeometry?.find(g=>g.path.join('.')==='parent.leaf.tip')
+    assert.deepEqual(tip?.kind==='point'?tip.point:undefined,{x:-14.25,y:-3.5})
+    for(const variant of [positionalText.replace('offset(base,-18.5,2.25)','offset(base,-18.5+0.5,2.25)'),positionalText.replace('const tip=offset(base,-18.5,2.25)','const dx=-18.5;const tip=offset(base,dx,2.25)')]){
+      const invalid={...snapshot,revision:'expression',files:[{path:'entry.ts',text:variant}]}
+      const invalidNormal=await preparePattern(invalid,entry,auth(invalid),{canvasPreview:true})
+      await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(invalid))
+      const invalidResult=await onPage(oracle,invalidNormal,{})
+      assert.equal(invalidResult.status,'success')
+      if(invalidResult.status!=='success')throw Error('ordinary formula failed')
+      const output=invalidResult.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
+      assert.ok(output&&invalidNormal.sourceSites)
+      await assert.rejects(preparePattern(invalid,entry,auth(invalid),{numericDrag:{sites:invalidNormal.sourceSites,selected:output}}))
+    }
+  }finally{
+    await browser?.close()
+    await new Promise<void>(r=>server.close(()=>r()))
   }
 })

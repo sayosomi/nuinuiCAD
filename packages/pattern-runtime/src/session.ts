@@ -12,7 +12,7 @@ export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPa
 export class PatternSession {
   private sequence = 0
   private active: ExecutionTransport | undefined
-  private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array}|undefined
+  private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
   private latest: { identity: ExecutionIdentity; result: ExecutionResult; sourceSites?: SourceSites } | undefined
 
@@ -79,8 +79,11 @@ export class PatternSession {
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
-    const preview=pattern.canvasPreview===true
+    const preview=pattern.canvasPreview===true,transientCanvas=pattern.dragTarget!==undefined
     const reusable=pattern.reusable===true&&!preview
+    if(transientCanvas&&(!reusable||sites)){
+      this.stop();return {status:'error',diagnostic:'Invalid transient Canvas authority'}
+    }
     const identity: ExecutionIdentity = Object.freeze({
       projectId: pattern.projectId, revision: pattern.revision, sourceFingerprint: pattern.sourceFingerprint,
       entry: Object.freeze({ ...pattern.entry }),
@@ -88,7 +91,7 @@ export class PatternSession {
     })
     const retained=this.retained
     const reuse=!!(reusable&&!this.active&&retained&&this.canRun(identity)
-      &&authorized({...retained.identity,trusted:true},identity)&&retained.bundle===bundle
+      &&authorized({...retained.identity,trusted:true},identity)&&retained.bundle===bundle&&retained.transientCanvas===transientCanvas
       &&sameWasm(retained.wasm,artifact))
     if(!reuse)this.stop()
     else{this.sequence++;this.latest=undefined;this.retained=undefined}
@@ -108,11 +111,14 @@ export class PatternSession {
           transport?.dispose()
         }, this.timeoutMs)
       })
-      const result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable)])
+      const result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable,transientCanvas)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
-      if(result.status==='success'&&(preview?!validCanvasGeometry(result.value,result.canvasGeometry):result.canvasGeometry!==undefined)){
+      if(result.status==='success'&&(preview||transientCanvas?!validCanvasGeometry(result.value,result.canvasGeometry):result.canvasGeometry!==undefined)){
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
+      }
+      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.reuseFallback||!result.trace)){
+        const failure={status:'error',diagnostic:'Invalid transient Canvas result'} as const;this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&sites){
         if(!authorized({...identity,trusted:true},sites.identity)||!validOutputs(sites,result.value,result.sourceOutputs)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))){
@@ -128,7 +134,7 @@ export class PatternSession {
         return ordinary
       }else this.latest = { identity, result }
       if(reusable&&result.status==='success'&&!result.reuseFallback){
-        this.retained={transport,identity,bundle,wasm:artifact}
+        this.retained={transport,identity,bundle,wasm:artifact,transientCanvas}
         keep=true
       }
       return result

@@ -669,6 +669,22 @@ panel before admitting a navigation result; a result can name a compiler site
 but cannot choose its own file/range. Ordinary TypeScript definition providers
 and the legacy .nui route remain separate. No source mutation is involved.
 
+For the #3545 numeric-drag development runtime, a separate compiler-certified
+transient Canvas artifact intersects the normal typed argument table with a
+static, unique original part call-site chain. The first run must consume both
+original offset literals on a cold traversal and emit the actual returned SDK
+Point object at the selected output path; equal coordinates are not identity.
+Subsequent runs use the same
+isolated Worker and skip cache hits along the target's ancestor chain, then
+use ordinary producer/input keys for dependent parts. Source-recording
+receipts are never cached, replayed, or emitted by the transient artifact.
+Only bounded actual geometry and part traces cross the transient channel;
+unknown topology, duplicate/missing literal visits, a failed reuse proof,
+or revoked authority retire it rather than falling back to full evaluation.
+The authoritative ordinary Canvas remains fresh. Host drag admission, motion
+coalescing and the final verified editor transaction are separate integration
+steps, not implied by this runtime capability.
+
 VS Code and Headless MCP each own their process lifecycle but reuse the same
 Node client/protocol implementation and Rust evaluator.
 
