@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use super::bezier_path::approximate_segment_length;
 use super::errors::numeric_error;
+use super::geometry_value_kernels::StructuralPoint;
 use super::math::normalize_degrees;
 use super::numeric_expression::{
     evaluate_numeric_or_push, numeric_value_with_observation, LegacyNumericObservation,
@@ -24,12 +25,83 @@ struct IntermediatePoint {
     outgoing_length: f64,
 }
 
-fn handle_point(point: &Point, angle_deg: f64, length: f64) -> Value {
+pub(crate) struct ResolvedKnot {
+    pub(crate) point: StructuralPoint,
+    pub(crate) angle_deg: f64,
+    pub(crate) incoming_length: f64,
+    pub(crate) outgoing_length: f64,
+}
+
+pub(crate) struct ResolvedBezier {
+    pub(crate) segments: Vec<Value>,
+    pub(crate) length: f64,
+    pub(crate) start_tangent_angle_deg: f64,
+    pub(crate) end_tangent_angle_deg: f64,
+}
+
+fn handle_point(point: StructuralPoint, angle_deg: f64, length: f64) -> Value {
     let angle_rad = angle_deg.to_radians();
     json!({
         "x": point.x + angle_rad.cos() * length,
         "y": point.y + angle_rad.sin() * length
     })
+}
+
+pub(crate) fn resolved_bezier_geometry(
+    start: StructuralPoint,
+    start_angle: f64,
+    start_length: f64,
+    knots: &[ResolvedKnot],
+    end: StructuralPoint,
+    end_angle: f64,
+    end_length: f64,
+) -> ResolvedBezier {
+    let anchors = std::iter::once(start)
+        .chain(knots.iter().map(|knot| knot.point))
+        .chain(std::iter::once(end))
+        .collect::<Vec<_>>();
+    let outgoing = std::iter::once(handle_point(start, start_angle, start_length))
+        .chain(
+            knots
+                .iter()
+                .map(|knot| handle_point(knot.point, knot.angle_deg, knot.outgoing_length)),
+        )
+        .collect::<Vec<_>>();
+    let incoming = knots
+        .iter()
+        .map(|knot| handle_point(knot.point, knot.angle_deg + 180.0, knot.incoming_length))
+        .chain(std::iter::once(handle_point(
+            end,
+            end_angle + 180.0,
+            end_length,
+        )))
+        .collect::<Vec<_>>();
+    let segments = anchors
+        .windows(2)
+        .enumerate()
+        .map(|(i, pair)| {
+            json!({
+                "start": {"x": pair[0].x, "y": pair[0].y},
+                "control1": outgoing[i],
+                "control2": incoming[i],
+                "end": {"x": pair[1].x, "y": pair[1].y}
+            })
+        })
+        .collect::<Vec<_>>();
+    let length = segments
+        .iter()
+        .filter_map(|segment| approximate_segment_length(segment, BEZIER_LENGTH_STEPS))
+        .sum();
+    ResolvedBezier {
+        segments,
+        length,
+        start_tangent_angle_deg: normalize_degrees(
+            start_angle + if start_length < 0.0 { 180.0 } else { 0.0 },
+        ),
+        end_tangent_angle_deg: normalize_degrees(
+            end_angle + 180.0 + if end_length < 0.0 { 180.0 } else { 0.0 },
+        ),
+    }
 }
 
 fn anchor_point_id(anchor: &Value) -> Option<String> {
@@ -403,53 +475,50 @@ fn evaluate_bezier_curve_with_knots(
         )
         .chain(std::iter::once(end.clone()))
         .collect::<Vec<_>>();
-    let outgoing_handles = std::iter::once(handle_point(
-        &start,
+    let point = |p: &Point| StructuralPoint { x: p.x, y: p.y };
+    let knots = intermediate_points
+        .iter()
+        .map(|knot| ResolvedKnot {
+            point: point(&knot.point),
+            angle_deg: knot.angle_deg,
+            incoming_length: knot.incoming_length,
+            outgoing_length: knot.outgoing_length,
+        })
+        .collect::<Vec<_>>();
+    let resolved = resolved_bezier_geometry(
+        point(&start),
         start_handle_angle_deg,
         start_handle_length,
-    ))
-    .chain(intermediate_points.iter().map(|intermediate| {
-        handle_point(
-            &intermediate.point,
-            intermediate.angle_deg,
-            intermediate.outgoing_length,
-        )
-    }))
-    .collect::<Vec<_>>();
-    let incoming_handles = intermediate_points
-        .iter()
-        .map(|intermediate| {
-            handle_point(
-                &intermediate.point,
-                intermediate.angle_deg + 180.0,
-                intermediate.incoming_length,
-            )
-        })
-        .chain(std::iter::once(handle_point(
-            &end,
-            end_handle_angle_deg + 180.0,
-            end_handle_length,
-        )))
-        .collect::<Vec<_>>();
-
-    let segments = anchors
-        .windows(2)
-        .enumerate()
-        .map(|(index, pair)| {
-            json!({
-                "startPointId": pair[0].element_id,
-                "endPointId": pair[1].element_id,
-                "start": computed_point(pair[0].element_id.clone(), pair[0].name.clone(), pair[0].x, pair[0].y),
-                "control1": outgoing_handles[index],
-                "control2": incoming_handles[index],
-                "end": computed_point(pair[1].element_id.clone(), pair[1].name.clone(), pair[1].x, pair[1].y)
-            })
+        &knots,
+        point(&end),
+        end_handle_angle_deg,
+        end_handle_length,
+    );
+    let length = resolved.length;
+    let start_tangent_angle_deg = resolved.start_tangent_angle_deg;
+    let end_tangent_angle_deg = resolved.end_tangent_angle_deg;
+    let segments = resolved
+        .segments
+        .into_iter()
+        .zip(anchors.windows(2))
+        .map(|(mut segment, pair)| {
+            segment["startPointId"] = json!(pair[0].element_id);
+            segment["endPointId"] = json!(pair[1].element_id);
+            segment["start"] = computed_point(
+                pair[0].element_id.clone(),
+                pair[0].name.clone(),
+                pair[0].x,
+                pair[0].y,
+            );
+            segment["end"] = computed_point(
+                pair[1].element_id.clone(),
+                pair[1].name.clone(),
+                pair[1].x,
+                pair[1].y,
+            );
+            segment
         })
         .collect::<Vec<_>>();
-    let length = segments
-        .iter()
-        .filter_map(|segment| approximate_segment_length(segment, BEZIER_LENGTH_STEPS))
-        .sum::<f64>();
     let intermediate_point_ids = element
         .get("intermediatePoints")
         .and_then(Value::as_array)
@@ -479,12 +548,8 @@ fn evaluate_bezier_curve_with_knots(
             })).collect::<Vec<_>>(),
             "segments": segments,
             "length": length,
-            "startTangentAngleDeg": normalize_degrees(
-                start_handle_angle_deg + if start_handle_length < 0.0 { 180.0 } else { 0.0 }
-            ),
-            "endTangentAngleDeg": normalize_degrees(
-                end_handle_angle_deg + 180.0 + if end_handle_length < 0.0 { 180.0 } else { 0.0 }
-            ),
+            "startTangentAngleDeg": start_tangent_angle_deg,
+            "endTangentAngleDeg": end_tangent_angle_deg,
             "startHandleAngleDeg": start_handle_angle_deg,
             "startHandleLength": start_handle_length,
             "endHandleAngleDeg": end_handle_angle_deg,
