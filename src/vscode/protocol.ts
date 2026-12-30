@@ -616,7 +616,16 @@ export type VscodeBenchmarkConfig = {
 /** Presentation URLs belonging to the source snapshot in the same host message. */
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
+export type SewingHighlight = {
+  frame: import("./surfaceFeedbackProtocol").VscodeCanvasFrameIdentity;
+  incarnationId: string;
+  hostDocumentUri: string;
+  traces: import("../output/sewingTraces").SewingTrace[];
+  fit: boolean;
+};
+
 export type ExtensionToVscodeMessage =
+  | { type: "canvasSeamHighlight"; sequence: number; display: SewingHighlight | null }
   | {type:"canvasBelongingRangeChoiceResult";requestId:number;documentVersion:number;key:string|null}
   | LockedBezierStartLengthResult
   | VscodeCanvasHoverReceipt

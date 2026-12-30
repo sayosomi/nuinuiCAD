@@ -277,6 +277,99 @@ it("closes darts before comparing accumulated lengths and only matches authored 
     .rejects.toThrow(/Top.*第2区間.*20\.0000 mm.*18\.0000 mm.*@bIntoA/);
 });
 
+const tail = readFileSync("examples/sewing-dart-tail.nui", "utf8");
+const halfFold = readFileSync("examples/sewing-half-fold.nui", "utf8");
+const boundarySlit = readFileSync("examples/sewing-boundary-slit.nui", "utf8");
+
+it("joins the two dart mouths in material order on one free-ended cut", async () => {
+  const data = await plan(tail, true);
+  expect(Object.keys(data.pieces)).toEqual(["Front", "Back", "Tail"]);
+  expect(Object.keys(data.seams)).toHaveLength(5);
+  expect(Object.keys(data.chambers)).toEqual(["Body"]);
+  expect(data.pieces.Tail.outline.map(p => p.lengthMm)).toEqual([10, 12, 30, 22, 30]);
+  expect(data.inserts).toEqual({
+    First: { root: { piece: "Tail", section: "E0", reverse: true }, into: { dart: "FoldFront" },
+      rangeMm: [0, 10], insetMm: 0, ease: "none" },
+    Second: { root: { piece: "Tail", section: "E1", reverse: false }, into: { dart: "FoldBack" },
+      rangeMm: [0, 12], insetMm: 0, ease: "none" }
+  });
+  const across = tail.replace("Front.E2], b: [Back.E2]", "Front.E2, Front.E5], b: [Back.E2, Back.E5]")
+    .replace(/sew Seam5.*/, "");
+  expect((await plan(across)).inserts).toEqual(data.inserts);
+  // The second mouth is 2 mm further along a seam with identical total length.
+  const other = across.slice(across.indexOf("line Head0"), across.indexOf("line Tab0"))
+    .replaceAll("Head", "Other").replaceAll("42.770329", "44.770329")
+    .replaceAll("21.229670", "23.229670").replaceAll("(32, 37)", "(34, 37)");
+  const apart = across.replace("line Tab0", other + "line Tab0").replace("Back(panel: HeadCut)", "Back(panel: OtherCut)");
+  await expect(plan(apart)).rejects.toThrow(/First|Second/);
+  const swapped = tail.replace(/( {2}insert First.*)\n( {2}insert Second.*)/, "$2\n$1");
+  expect((await plan(swapped.replace("reverse(Tail.E0)", "Tail.E0"))).inserts).toEqual(data.inserts);
+  const centered = await plan(tail.replace("rangeMm: [0, 10]", "center: Front.Center"));
+  expect(centered.inserts.First).toMatchObject({ center: "Center", root: { reverse: true } });
+  const [x, y] = centered.pieces.Front.marks!.Center;
+  expect(Math.hypot(x - 32, y - 37)).toBeCloseTo(25, 8);
+});
+
+it.each([
+  ["into: FoldBack", "into: Seam0", /別々の外周ダーツ/],
+  ["into: FoldBack", "into: FoldFront", /Second.*重なり/],
+  ["[0, 12]", "[1, 13]", /Second.*0 mm/],
+  ["[0, 12]", "[20, 32]", /Second.*範囲外/],
+  ["Tail.E1,", "reverse(Tail.E1),", /Second.*reverse/],
+  ["ease: @none", "ease: @stretchShorter", /First.*@none/],
+  ["into: FoldBack", "into: FoldBack, insetMm: 1", /Second.*insetMm/]
+] as const)("rejects invalid two-dart attachment %s → %s", async (from, to, reason) => {
+  await expect(plan(tail.replace(from, to))).rejects.toThrow(reason);
+});
+
+it("keeps both 48 mm grain-bearing cuts and folds only their shared root", async () => {
+  const data = await plan(halfFold, true);
+  expect(data.unfilled.Ear).toEqual({ pieces: ["Outer", "Inner"] });
+  expect(data.tucks).toEqual({});
+  expect(data.pieces.Outer.outline[0].lengthMm).toBe(48);
+  expect(data.pieces.Inner.outline).toEqual(data.pieces.Outer.outline);
+  expect([data.pieces.Outer.weftDeg, data.pieces.Inner.weftDeg]).toEqual([15, 70]);
+  expect(data.inserts).toEqual({
+    Mount: { root: { seam: "Rim0", halfFold: { over: "start" }, reverse: false },
+      into: "S0", rangeMm: [4, 28], insetMm: 0, ease: "none" }
+  });
+  const reversed = await plan(halfFold.replace("root: Rim0", "root: reverse(Rim0)").replace("@start", "@end"));
+  expect(reversed.inserts.Mount).toEqual({ ...data.inserts.Mount,
+    root: { seam: "Rim0", halfFold: { over: "end" }, reverse: true } });
+  await expect(plan(halfFold.replace("[4, 28]", "[4, 52]"))).rejects.toThrow(/Mount.*幅/);
+  await expect(plan(halfFold.replace("@start", "@both"))).rejects.toThrow(/halfFold/);
+  await expect(plan(halfFold.replace("  insert Mount", "  insert Extra(root: Rim1, into: S1, rangeMm: [0, 36])\n  insert Mount")))
+    .rejects.toThrow(/halfFold/);
+  await expect(plan(tail.replace("root: Tail.E1,", "root: Tail.E1, halfFold: @end,"))).rejects.toThrow(/halfFold/);
+});
+
+it("keeps the original rim for a selected open-ended slit", async () => {
+  const data = await plan(boundarySlit, true);
+  expect(data.pieces.Front.outline).toEqual(data.pieces.Back.outline);
+  expect(data.pieces.Front.outline.map(p => p.lengthMm)).toEqual([60, 40, 60, 40]);
+  expect(Object.keys(data.seams)).toHaveLength(4);
+  expect(data.inserts.Wing).toMatchObject({
+    into: { piece: "Front", slit: "Slot", boundaryStart: true, start: [0, 20], end: [24, 20] },
+    root: { piece: "Tail", section: "E0", reverse: false }, rangeMm: [3, 21]
+  });
+  const full = boundarySlit.replaceAll("(18,", "(24,").replace("[3, 21]", "[0, 24]").replace("root: Tail.E0", "root: reverse(Tail.E0)");
+  expect((await plan(full)).inserts.Wing).toMatchObject({ root: { reverse: true }, rangeMm: [0, 24] });
+  const oblique = boundarySlit.replaceAll("(0, 40)", "(0.2, 40)").replace("(0, 20)", "(0.1, 20)");
+  expect((await plan(oblique)).inserts.Wing.into).toMatchObject({ start: [0.1, 20] });
+});
+
+it.each([
+  ["slitStart: @boundary, ", "", /Wing.*外周/],
+  ["@boundary", "@end", /slitStart/],
+  ["(0, 20)", "(1, 20)", /Wing.*外周/],
+  ["(24, 20)", "(60, 20)", /Wing.*外周/],
+  ["(24, 20)", "(61, 20)", /Wing.*外周/],
+  ["(24, 20)", "(0, 35)", /Wing.*外周/],
+  ["(24, 20)", "(0, 20)", /長さ|同じ|一致/]
+] as const)("requires just the mouth on the boundary %s → %s", async (from, to, reason) => {
+  await expect(plan(boundarySlit.replace(from, to))).rejects.toThrow(reason);
+});
+
 const slit = readFileSync("examples/sewing-slit.nui", "utf8");
 const splitBag = readFileSync("examples/sewing-split-bag.nui", "utf8");
 
@@ -1751,4 +1844,126 @@ it("withholds only the affected finished bank when a tuck mark is missing", asyn
   expect(rows.find(r => r.name === "Right")!.issue).toBeUndefined();
   expect(rows.find(r => r.name === "Lower")!.total.a).toBeGreaterThan(0);
   expect(() => planSewingJson(doc, evaluation)).toThrow(/Missing/);
+});
+
+const highlight = readFileSync("examples/sewing-highlight.nui", "utf8");
+
+async function inspect(text: string) {
+  const { doc, evaluation } = await evaluate(text);
+  const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+  expect(doc.spans.sourceMap.source).toBe(text);
+  return (name: string) => rows.find(r => r.name === name)!;
+}
+
+it("traces 8 mm from the joined end at 22 mm on the reversed bank in the original half", async () => {
+  const row = await inspect(highlight);
+  const json = await plan(highlight, true);
+  for (const side of ["L", "R"]) {
+    const name = "Side." + side;
+    expect(json.seams[name].matchMm).toEqual([[expect.closeTo(8), expect.closeTo(8)]]);
+    expect(row(name).traces).toEqual([
+      { role: "a", label: "Front." + side + ".side", paths: [[[40, 30], [40, 0]]], marks: [[40, 22]] },
+      { role: "b", label: "Back." + side + ".side", paths: [[[140, 30], [140, 0]]], marks: [[140, 22]] }
+    ]);
+  }
+  const curved = await inspect(pouch);
+  const arc = curved("RimSeam").traces![0];
+  expect(arc.paths[0][0]).toEqual([20, 0]);
+  expect(arc.paths[0].at(-1)).toEqual([-20, expect.closeTo(0)]);
+  expect(arc.paths[0]).toContainEqual([expect.closeTo(0), expect.closeTo(20)]);
+  const split = (await inspect(easePouch))("Rim.R").traces![0];
+  expect(split.paths).toHaveLength(2);
+  expect(split.marks).toHaveLength(1);
+  expect(split.paths[0].at(-1)).toEqual(split.paths[1][0]);
+  expect(split.marks[0]).not.toEqual(split.paths[1][0]);
+});
+
+it("clips each host to its mount without counting inserts as seam intervals", async () => {
+  const row = await inspect(highlight);
+  const centered = await inspect(highlight.replace("rangeMm: [5, 17]", "center: Front.center, width: 12"));
+  const reverse = await inspect(highlight.replace("root: Ear.root", "root: reverse(Ear.root)"));
+  for (const side of ["L", "R"]) {
+    const name = "Top." + side;
+    const top = row(name);
+    expect(top.total).toMatchObject({ a: 40, b: 40 });
+    expect(top.intervals).toHaveLength(1);
+    const mount = top.inserts[0];
+    expect(mount).toMatchObject({ name: "Place." + side, width: 12, before: 5, after: 23 });
+    expect(mount.traces!.map(t => t.paths)).toEqual([
+      [[[5, 50], [17, 50]]], [[[5, 30], [17, 30]]], [[[105, 30], [117, 30]]]
+    ]);
+    expect(centered(name).inserts[0].traces).toEqual(mount.traces);
+    const flipped = reverse(name).inserts[0].traces!;
+    expect(flipped.slice(1)).toEqual(mount.traces!.slice(1));
+    expect(flipped[0].paths).toEqual([[[17, 50], [5, 50]]]);
+  }
+  const invalid = await inspect(highlight.replace("[5, 17]", "[35, 47]"));
+  expect(invalid("Top.L").inserts[0]).toMatchObject({ issue: expect.stringMatching(/範囲外/), traces: undefined, width: undefined });
+  expect(invalid("Side.L").traces).toHaveLength(2);
+  const bag = await inspect(splitBag);
+  const east = bag("East").inserts[0], west = bag("West").inserts[0];
+  expect([east.before, east.width, west.before, west.width]).toEqual([0, 7, 22, 3]);
+  expect(west.traces![2].paths[0].at(-1)).toEqual([25, 0]);
+  expect(east.traces![2].paths[0][0]).toEqual([25, 0]);
+  expect(west.traces![0].paths[0].at(-1)).toEqual([3, 0]);
+  expect(east.traces![0].paths[0][0]).toEqual([3, 0]);
+});
+
+it("maps the named material endpoint independently of cut winding, bank order and mount direction", async () => {
+  const drawnBackwards = halfFold.replace("Ear0 = segment(start: (0, 0), end: (48, 0))",
+    "Ear0 = segment(start: (48, 0), end: (0, 0))");
+  for (const text of [drawnBackwards, drawnBackwards.replace("[Outer.E0], b: [Inner.E0]",
+    "[reverse(Inner.E0)], b: [reverse(Outer.E0)]")]) {
+    const data = await plan(text, true);
+    expect(data.pieces.Outer.outline[0]).toMatchObject({ start: [0, 0], segments: [{ to: [48, 0] }] });
+    expect(data.inserts.Mount.root).toEqual({ seam: "Rim0", halfFold: { over: "end" }, reverse: false });
+    const otherEnd = await plan(text.replace("@start", "@end").replace("root: Rim0", "root: reverse(Rim0)"));
+    expect(otherEnd.inserts.Mount.root).toEqual({ seam: "Rim0", halfFold: { over: "start" }, reverse: true });
+  }
+  // Only the first cut was drawn backwards. Its bank is b in Rim0.
+  const separate = drawnBackwards.replace("panel EarCut(", "line OtherRoot = segment(start: (0, 0), end: (48, 0))\n" +
+      "panel OtherCut(outline: [E0: OtherRoot, E1: Ear1, E2: Ear2, E3: Ear3, E4: Ear4, E5: Ear5, E6: Ear6])\npanel EarCut(")
+    .replace("Inner(panel: EarCut", "Inner(panel: OtherCut")
+    .replace("[Outer.E0], b: [Inner.E0]", "[Inner.E0], b: [reverse(Outer.E0)]");
+  expect((await plan(separate)).inserts.Mount.root).toMatchObject({ halfFold: { over: "end" } });
+});
+
+it("admits the nominal full boundary slit after translation but rejects real overrun", async () => {
+  const translated = boundarySlit.replaceAll("(18,", "(24,").replace("[3, 21]", "[0, 24]")
+    .replace(/line (?:Head\d|Cut) = .*/g, line =>
+      line.replaceAll("(0,", "(8.3,").replaceAll("(60,", "(68.3,").replaceAll("(24,", "(32.3,"));
+  expect((await plan(translated, true)).inserts.Wing).toMatchObject({
+    into: { start: [8.3, 20], end: [32.3, 20] }, rangeMm: [0, 24]
+  });
+  await expect(plan(translated.replace("[0, 24]", "[0, 24.0000001]"))).rejects.toThrow(/Wing.*範囲外/);
+});
+
+it.each([
+  ["into: Jaw, rangeMm: [0,", "into: Missing, rangeMm: [0,", /Missing/],
+  ["Below(root: Ear.v", "Below(root: Ear.Missing", /Missing/],
+  ["Below(root: Ear.v", "Below(root: Ear", /Ear\.v/],
+  ["Below(root: Ear.v", "Below(root: Missing", /Ear\.v/],
+  ["[0, EarBottom]", "[0, 99]", /Below.*範囲外/],
+  ["[EarStart, Crown]", "[0, 99]", /Above.*範囲外/],
+] as const)("withholds both directions on a shared root after editing %s to %s", async (original, change, reason) => {
+  const doc = compileFreshCanonicalText(toy.replace(original, change)).currentCompiled;
+  const drawing = doc.unassignedReferenceDraft?.compiled ?? doc;
+  if (!isLastGoodDslDocument(drawing)) throw Error(JSON.stringify(doc.diagnostics));
+  const options = buildEvaluationOptions({ compiledDocument: drawing, evaluationLimitIndex: undefined });
+  const result = evaluationPayloadToResult(await rust.evaluate(drawing.document.elements, options));
+  const rows = inspectSeamLengths(drawing, result, (doc.sewingInspection ?? drawing.sewingAssemblies)![0]);
+  const left = rows.find(r => r.name === "Left")!;
+  const jaw = rows.find(r => r.name === "Jaw")!;
+  expect(left.traces).toHaveLength(2);
+  const error = { issue: expect.stringMatching(reason), before: undefined, width: undefined, after: undefined, traces: undefined };
+  expect(left.inserts.find(i => i.name === "Above")).toMatchObject(error);
+  const below = jaw.inserts.find(i => i.name === "Below");
+  if (original.startsWith("[")) expect(below).toMatchObject(error);
+  else expect(below).toBeUndefined();
+  expect(left.inserts.find(i => i.name === "LeftRoot")!.traces).toBeDefined();
+  expect(jaw.inserts.find(i => i.name === "Shoulder")!.traces).toBeDefined();
+
+  const normal = (await inspect(toy))("Left").inserts.find(i => i.name === "Above")!;
+  expect(normal.width).toBeCloseTo(7);
+  expect(normal.traces![0].paths).toEqual([[[40, 0], [47, 0]]]);
 });
