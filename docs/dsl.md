@@ -97,6 +97,12 @@ front waist while keeping the back and the perimeter unchanged. Name a
 closed path in `panel` with `internal: [waist: Waist]` and select it with
 `dart Fold(diamond: Front.waist)`. See [straight and curved diamond darts](dsl/en/output.md#diamond-darts).
 
+The [root direction example](../examples/sewing-root-direction.nui)
+attaches a prefilled bag by one straight seam. Use `root: Base` for automatic
+direction, `root: forward(Base)` to attach the start of the resolved a side
+first, or `root: reverse(Base)` to attach its end first.
+See [choosing which end of a bag goes first](dsl/en/output.md#choosing-which-end-of-a-bag-goes-first).
+
 The [slit example](../examples/sewing-slit.nui) inserts a flat tab
 into a line inside the front piece. The [split bag example](../examples/sewing-split-bag.nui)
 joins one prefilled bag to two seams at a notch. Both use

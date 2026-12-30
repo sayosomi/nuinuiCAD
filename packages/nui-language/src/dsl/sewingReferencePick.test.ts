@@ -78,6 +78,7 @@ describe("sewing operand pick", () => {
   });
 
   it.each([
+    ["insert Tab(root: forward /* seam */ ( <?> ), into: Join, rangeMm: [0, 5])", "root", ["Join"]],
     ["piece Other(panel: <?>)", "panel", ["Cut"]],
     ["piece Other(panel: Cut, fabric: <?>)", "fabric", ["Soft"]],
     ["piece Other(panel: Cut, facing: <?>)", "facing", ["@front", "@back"]],

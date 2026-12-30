@@ -173,7 +173,7 @@ export function resolveInsertions(
       q = at(base, pair ? base.paths[0].section.lengthMm : base.length);
     const dot = (w[0] - u[0]) * (q[0] - p[0]) + (w[1] - u[1]) * (q[1] - p[1]);
     const perpendicular = Math.abs(dot) < 1e-10;
-    if (!slit && !splitBag && !dart && perpendicular && !chain && !pair && !fold && !reverseRoot)
+    if (!slit && !splitBag && !dart && perpendicular && !chain && !pair && !fold && reverseRoot === undefined)
       throw invalid("根元の向きが取付区間と直交しています。");
     const rootRef = "fold" in root
       ? { fold: root.fold.map(s => id(s.name)), reverse: !!reverseRoot }
@@ -183,7 +183,7 @@ export function resolveInsertions(
             section: memberId(root),
             reverse: slit || dart || root.reverse ? base.reverse : base.reverse !== dot < 0
           }
-        : { seam: id(root.name), ...(halfFold ? { halfFold } : {}), reverse: !!reverseRoot || (!halfFold && !dart && dot < 0) };
+        : { seam: id(root.name), ...(halfFold ? { halfFold } : {}), reverse: reverseRoot ?? (!halfFold && !dart && dot < 0) };
     const layers = pair ?? splitBag;
     if (!halfFold && layers && "a" in root && "a" in into) {
       const { a, b } = resolved.get(root)!;

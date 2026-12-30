@@ -17,6 +17,11 @@ function check(source: string, expected: string) {
 }
 
 describe("sewing source layout", () => {
+  it("formats a forward seam reference without changing the name or comments", () => {
+    check("nui 1\ninsert Tab(root:forward( Base ),into:Host,rangeMm:[5,25]) // keep",
+      "nui 1\ninsert Tab(\n  root: forward(Base),\n  into: Host,\n  rangeMm: [5, 25],\n) // keep");
+  });
+
   it("uses the authored declaration name, including a leading digit, and preserves qualified paths", () => {
     check(`nui 1
 panel   1枚目 ( outline:[ 底:線 ,上:図::カーブ ],marks:[中央:軸#start,端:軸#end],symmetry:[A,B])

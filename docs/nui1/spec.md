@@ -2733,6 +2733,20 @@ independently of declaration order.
   `reverse([First, Second])` to reverse the attachment.
   For a body seam the center mark belongs to the a side. An explicit `rangeMm`
   excludes both `center` and `width`. An `attach` relates two point marks.
+- For a congruent two-cut `@beforeInsert` bag with one straight root seam
+  on an ordinary main-chamber `sew`, let P and Q be the start and end of
+  the root seam's resolved a side. Let S and T be the lower and higher
+  stations of the attachment interval on the host's resolved a side.
+  In `insert.root`, `forward(Base)` maps P to S and Q to T
+  (`root.reverse: false`), and `reverse(Base)` maps Q to S and P to T
+  (`root.reverse: true`). Neither changes seam travel or mark correspondence.
+  Bare `Base` uses the dot product of P→Q and S→T in square millimeters.
+  An absolute value below 1e-10 requires an explicit direction. Otherwise
+  a positive value selects forward and a negative value selects reverse.
+  Both explicit choices also apply to perpendicular vectors.
+  `forward` is contextual here and accepts exactly one seam reference.
+  It does not apply to single layers, split roots, folded openings,
+  unfilled pairs or dart and slit targets.
 - A main-chamber exterior dart with equal legs within tolerance can
   also receive one straight root of a plain single-layer cut or the
   root seam of a congruent prefilled pair. Use the dart name in `into`.
