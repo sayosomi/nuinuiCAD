@@ -39,7 +39,7 @@ const actual = (expr, vars) => expr.split(/\s*&&\s*/).map(s => {
 
 // Mapping of the original Node/serial Rust+parity work, used as the oracle.
 // In particular Full Node and Lifecycle were both selected by full_node.
-const shards = ["full_one", "full_two", "full_three"];
+const shards = ["full_one", "full_two", "full_three", "full_four", "full_five", "full_six"];
 const selection = flags => ({
   node: flags.node === "true",
   rust: flags.rust === "true",
@@ -100,7 +100,7 @@ function runActualAggregate(flags, results, classification = "success") {
   return proc.status === 0;
 }
 
-test("the single always-on CI aggregate directly needs and binds all seven actual lane results", () => {
+test("the single always-on CI aggregate directly needs and binds all ten actual lane results", () => {
   const job = getJob("ci");
   assert.equal((ci.match(/^    name: CI$/gm)??[]).length,1);
   assert.equal(condition(job),"always()");
@@ -182,7 +182,7 @@ test("required commands, provisioning, and diagnostic paths are preserved on the
 });
 
 
-test("three fixed shards use the same pinned setup, ordered gates, and distinct evidence", () => {
+test("six fixed shards use the same pinned setup, ordered gates, and distinct evidence", () => {
   const expectedSteps = ["Checkout", "Setup Rust", "Setup Node", "Install Node dependencies",
     "Prebuild Rust evaluation test binaries", "Prebuild MCP bundle", "Full Node tests",
     "Upload structured test results"];
@@ -190,13 +190,14 @@ test("three fixed shards use the same pinned setup, ordered gates, and distinct 
   for (const [offset, lane] of shards.entries()) {
     const n = offset + 1;
     const job = getJob(lane);
-    assert.ok(job.includes("    name: Full Node (" + n + "/3)\n"));
+    assert.ok(job.includes("    name: Full Node (" + n + "/6)\n"));
     assert.doesNotMatch(job.split("\n    steps:")[0], /^    (?:strategy|continue-on-error|concurrency):/m);
     assert.deepEqual([...job.matchAll(/^      - name: (.+)$/gm)].map(x => x[1]), expectedSteps);
     for (const name of expectedSteps.slice(0, -1))
       assert.doesNotMatch(step(lane, name), /^        (?:if|continue-on-error):/m);
     const testStep = step(lane, "Full Node tests");
-    assert.ok(testStep.split("\n").includes("        run: npm test -- --shard=" + n + "/3"));
+    assert.ok(testStep.split("\n").includes("        run: npm test -- --shard=" + n + "/6"));
+    assert.match(testStep, /^          NUINUICAD_PICK_NATIVE_ALL_SCOPES: "1"$/m);
     const report = "${{ runner.temp }}/full-node-shard-" + n + ".xml";
     assert.ok(testStep.split("\n").includes("          VITEST_JUNIT_OUTPUT_FILE: " + report));
     const upload = step(lane, "Upload structured test results");
@@ -214,7 +215,7 @@ test("three fixed shards use the same pinned setup, ordered gates, and distinct 
       assert.equal(step(lane, name).match(uses)[0], step("parity", name).match(uses)[0]);
     }
     const normalized = job.replace("  " + lane + ":", "  full:")
-      .replaceAll(n + "/3", "N/3").replaceAll("shard-" + n, "shard-N");
+      .replaceAll(n + "/6", "N/6").replaceAll("shard-" + n, "shard-N");
     canonical ??= normalized;
     assert.equal(normalized, canonical);
     const fullSetup=step(lane,"Prebuild Rust evaluation test binaries");
@@ -227,7 +228,7 @@ test("three fixed shards use the same pinned setup, ordered gates, and distinct 
         ...(flag==="true"?["--bin","evaluation_stdio"]:[])]);
     }
   }
-  assert.equal((ci.match(/^        run: npm test -- --shard=[123]\/3$/gm) ?? []).length, 3);
+  assert.equal((ci.match(/^        run: npm test -- --shard=[1-6]\/6$/gm) ?? []).length, 6);
   assert.equal((ci.match(/^        run: npm test$/gm) ?? []).length, 0);
-  assert.equal((ci.match(/^          npm run build:mcp$/gm) ?? []).length, 3);
+  assert.equal((ci.match(/^          npm run build:mcp$/gm) ?? []).length, 6);
 });
