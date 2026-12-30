@@ -1,14 +1,17 @@
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
+import { analyzeSourceSites, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit } from './source-sites.ts'
+import type { SourceSites } from './source-sites.ts'
 import { proveReusableParts } from './reuse-proof.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
-import { dependencyFingerprint, sourcePath } from './dependencies.ts'
+import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
+export { selectedArgument } from './source-sites.ts'
+export type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, Span } from './source-sites.ts'
 export { inspectInstalledDependency } from './dependencies.ts'
 export type { SourceFile, DependencySnapshot } from './dependencies.ts'
 export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
@@ -16,10 +19,11 @@ export type { Entry, ExecutionAuthority, PreparedPattern } from './contracts.ts'
 export type PatternSnapshot = Readonly<{ projectId: string; revision: string; files: readonly SourceFile[]; dependencies: readonly DependencySnapshot[] }>
 
 const SDK_FILES = ['binding.ts', 'geometry.ts', 'index.ts', 'development.ts', 'part-reuse.ts']
+const readSdk=()=>new Map(SDK_FILES.map(file => [file, readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -27,6 +31,7 @@ self.addEventListener('message', async (event) => {
   const close = port.close.bind(port);
   const stringify = JSON.stringify.bind(JSON);
   const persistent = __NUI_REUSABLE__;
+  const recording = __NUI_SOURCE_RECORDING__;
   const { wasm, exportName } = event.data;
   let entry;
   let running = false;
@@ -34,28 +39,32 @@ self.addEventListener('message', async (event) => {
     if (running) return;
     running = true;
     try {
-      const evaluation = persistent ? runReusableEvaluation(() => entry(input)) : {value:entry(input)};
+      const evaluation = persistent ? runReusableEvaluation(() => entry(input))
+        : {value:recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
       // promise/thenable assimilation after non-data proof fallback.
       const value = await evaluation.value;
-      const json = stringify(value);
+      const serialized = recording ? serializeSourceResult(value,stringify) : {json:stringify(value)};
+      const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:serialized.outputs});
       if (!persistent) close();
     } catch(error) {
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
       close();
-    } finally { running=false; }
+    } finally { if(recording)endSourceEvaluation(); running=false; }
   };
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
+    if(recording)beginSourceEvaluation();
     const author = await import('nui:entry');
     entry = author[exportName];
     if (typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
     if (persistent) port.onmessage = message => evaluate(message.data);
     await evaluate(event.data);
   } catch(error) {
+    if(recording)endSourceEvaluation();
     post({status:'error',requestId:event.data.requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
     close();
   }
@@ -94,6 +103,13 @@ function checkSource(path: string, text: string) {
       && (node.arguments.length !== 1 || !ts.isStringLiteral(node.arguments[0]!))) {
       throw new Error('Computed imports are not supported in the isolated Worker')
     }
+    // The internal trace module is compiler-injected only. Never grant
+    // authored code access to the development API through this path.
+    if (ts.isStringLiteralLike(node) && node.text === 'nui:source-trace'
+      && (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent)
+        || ts.isCallExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.ImportKeyword)) {
+      throw new Error('Unapproved import: nui:source-trace')
+    }
     if (ts.isImportEqualsDeclaration(node) || ts.isExportAssignment(node) && node.isExportEquals) {
       throw new Error('CommonJS author modules are not supported')
     }
@@ -106,10 +122,8 @@ function checkSource(path: string, text: string) {
 // the actual TS/ESM transformation. Its resolver cannot fall through to the
 // ambient filesystem, runtime Node modules or unapproved packages.
 function identityFor(snapshot: PatternSnapshot, entry: Entry, sources: Map<string, string>): ExecutionIdentity {
-  const sourceFingerprint = createHash('sha256').update(JSON.stringify(
-    [...sources.entries()].sort((a,b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))).digest('hex')
   return Object.freeze({
-    projectId: snapshot.projectId, revision: snapshot.revision, sourceFingerprint, entry: Object.freeze({ ...entry }),
+    projectId: snapshot.projectId, revision: snapshot.revision, sourceFingerprint:sourceFingerprint(sources), entry: Object.freeze({ ...entry }),
     dependencies: Object.freeze(snapshot.dependencies.map(d => Object.freeze({
       name: d.name, version: d.version, fingerprint: d.fingerprint,
     }))),
@@ -121,7 +135,7 @@ export function inspectPatternIdentity(snapshot: PatternSnapshot, entry: Entry):
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -139,8 +153,11 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
     deps.set(dep.name, { entry: dep.entry, files })
   }
   if (inputBytes > MAX_INPUT) throw new Error('Pattern or dependency snapshot exceeds development limit')
-  const certified = !options.forceFresh && deps.size===0 ? proveReusableParts(sources,entry) : undefined
-  const sdk = new Map(SDK_FILES.map(file => [file, readFileSync(new URL('../../sdk/src/' + file, import.meta.url), 'utf8')]))
+  const certified = !options.forceFresh && !options.sourceIdentity && deps.size===0 ? proveReusableParts(sources,entry) : undefined
+  const sdk = readSdk()
+  // Source identity initially uses the actual local sealed project and SDK;
+  // unmodeled third-party type graphs fall back to ordinary fresh execution.
+  const sites = options.sourceIdentity && deps.size===0 ? analyzeSourceSites(identity,sources,sdk) : undefined
   const plugin: Plugin = {
     name: 'sealed-pattern-modules',
     setup(b) {
@@ -156,6 +173,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
             if (!sdk.has(path)) throw new Error('Missing SDK module')
             return { path, namespace: 'sdk' }
           }
+          if (sites && args.namespace === 'pattern' && args.path === 'nui:source-trace') return { path: 'development.ts', namespace: 'sdk' }
           if (args.namespace === 'pattern' && args.path === '@nuinuicad/sdk') return { path: 'index.ts', namespace: 'sdk' }
           if (args.namespace === 'pattern' || args.namespace.startsWith('dep:')) {
             if (args.path.startsWith('./') || args.path.startsWith('../')) {
@@ -174,13 +192,13 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
         }
       })
       b.onLoad({filter: /.*/}, args => {
-        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)), loader: 'js' }
+        if (args.namespace === 'bootstrap') return { contents: WORKER_BOOTSTRAP.replace('__NUI_REUSABLE__',String(certified!==undefined)).replace('__NUI_SOURCE_RECORDING__',String(sites!==undefined)), loader: 'js' }
         const files = args.namespace === 'pattern' ? sources : args.namespace === 'sdk' ? sdk : deps.get(args.namespace.slice(4))?.files
         const text = files?.get(args.path)
         if (text === undefined) return { errors: [{ text: 'Missing sealed module' }] }
         try {
           if (args.namespace !== 'sdk') checkSource(args.path, text)
-          return { contents: args.namespace==='pattern' ? certified?.get(args.path)??text : text, loader: loader(args.path) }
+          return { contents: args.namespace==='pattern' ? sites ? instrumentSourceSites(sites,args.path,text) : certified?.get(args.path)??text : text, loader: loader(args.path) }
         } catch (error) {
           return { errors: [{ text: String(error instanceof Error ? error.message : error) }] }
         }
@@ -204,5 +222,28 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}) })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}) })
+}
+
+// Host-facing source queries share the same compiler SDK and snapshot
+// identity as preparation. A returned patch is a plan, not a file write.
+export function inspectDraftArgument(snapshot:PatternSnapshot,entry:Entry,path:string,cursor:number){
+  const sources=fileMap(snapshot.files)
+  if(snapshot.dependencies.length>0)return undefined
+  const argument=incompleteArgument(sources,readSdk(),path,cursor)
+  return argument?{identity:identityFor(snapshot,entry,sources),file:path,argument}:undefined
+}
+
+export function planSourceEdit(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  site:string,role:string,replacement:string){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length>0||!authorized(authority,identity))return undefined
+  return planArgumentEdit(table,identity,sources,readSdk(),site,role,replacement)
+}
+
+export function planDraftEdit(prior:ExecutionIdentity,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  file:string,cursor:number,replacement:string){
+  const sources=fileMap(snapshot.files),current=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length>0||!authorized(authority,current))return undefined
+  return planIncompleteEdit(prior,current,sources,readSdk(),file,cursor,replacement)
 }

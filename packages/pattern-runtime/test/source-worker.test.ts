@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { chromium } from 'playwright'
+import test from 'node:test'
+import { inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
+import type { PatternSnapshot } from '../src/compiler.ts'
+import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
+
+const root=fileURLToPath(new URL('../../../',import.meta.url))
+const location=process.env.NUI_GEOMETRY_WASM
+if(!location)throw new Error('Set NUI_GEOMETRY_WASM')
+const wasm=[...readFileSync(resolve(location))]
+const entry:Entry={file:'entry.ts',exportName:'view'}
+function auth(s:PatternSnapshot):ExecutionAuthority{return {...inspectPatternIdentity(s,entry),trusted:true}}
+
+test('real Worker binds serialized selection to exact source site and actual part or loop occurrence',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Sandbox-enabled Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage()
+    await page.goto('http://127.0.0.1:'+addr.port)
+    await page.addScriptTag({content:host})
+    const run=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
+    const fresh=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input,wasm})
+    const stats=()=>page.evaluate(()=>window.patternTest.stats())
+    // A fresh provenance run follows the actual executed instances, not
+    // identical geometry coordinates or source order. Loop and equal-valued
+    // appearances are intentionally not part of the conservative reuse proof.
+    const source:PatternSnapshot={projectId:'source-occurrences',revision:'source-occurrences',dependencies:[],files:[
+      {path:'entry.ts',text:`import {point,segment} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const global=point(9,8)
+export function view({n}:{n:number}){
+  const shared=point(1,2)
+  const pieces=[]
+  const markers=[]
+  for(let i=0;i<n;i++){ pieces.push(Piece({base:shared})); markers.push(point(i, 0)) }
+  const other=Piece({base:shared})
+  let reads=0
+  const visible={get item(){reads++;return shared}}
+  return {pieces,markers,other,shared,visible,global,nested:segment(point(0,0),point(1,0)),get reads(){return reads}}
+}`},
+      {path:'piece.ts',text:`import {definePart,offset,segment,type Point} from '@nuinuicad/sdk'
+export const Piece=definePart(({base}:{base:Point})=>{
+  const end=offset(base,3,4)
+  return {end,line:segment(base,end)}
+})`},
+    ]}
+    const recorded=await preparePattern(source,entry,auth(source),{sourceIdentity:true})
+    const sourceOrdinary=await preparePattern(source,entry,auth(source),{forceFresh:true})
+    assert.equal(recorded.reusable,undefined)
+    assert.ok(recorded.sourceSites)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(source))
+    const traceRun=await run(recorded,{n:2})
+    assert.equal(traceRun.status,'success')
+    if(traceRun.status!=='success')throw Error('Source run failed')
+    assert.deepEqual(await fresh(sourceOrdinary,{n:2}),{status:'success',value:traceRun.value})
+    assert.equal((traceRun.value as {reads:number}).reads,1)
+    const occurrence=(path:string[])=>page.evaluate(path=>window.patternTest.occurrence(path),path)
+    const firstOccurrence=await occurrence(['pieces','0','line'])
+    const second=await occurrence(['pieces','1','line'])
+    const other=await occurrence(['other','line'])
+    assert.ok(firstOccurrence&&second&&other)
+    assert.equal(firstOccurrence.site.file,'piece.ts')
+    assert.equal(firstOccurrence.site.operation,'segment')
+    assert.equal(firstOccurrence.site.id,second.site.id)
+    assert.equal(firstOccurrence.site.id,other.site.id)
+    assert.notEqual(firstOccurrence.occurrence.instance,second.occurrence.instance)
+    const frame=firstOccurrence.occurrence.frames.at(-1)!
+    const partSite=recorded.sourceSites.calls.find(c=>c.id===frame.site)!
+    assert.equal(partSite.operation,'part')
+    assert.equal(partSite.definition?.file,'piece.ts')
+    assert.equal(frame.instance,firstOccurrence.occurrence.instance)
+    assert.equal(second.occurrence.frames.at(-1)?.site,frame.site)
+    assert.notEqual(second.occurrence.frames.at(-1)?.ordinal,frame.ordinal)
+    assert.notEqual(firstOccurrence.occurrence.instance,other.occurrence.instance)
+    const endpoint=await occurrence(['pieces','0','line','end'])
+    assert.equal(endpoint?.occurrence.projection,'end')
+    assert.equal(endpoint?.occurrence.instance,firstOccurrence.occurrence.instance)
+    const marker0=await occurrence(['markers','0'])
+    const marker1=await occurrence(['markers','1'])
+    assert.ok(marker0&&marker1)
+    assert.equal(marker0.occurrence.site,marker1.occurrence.site)
+    assert.equal(marker0.occurrence.instance,marker1.occurrence.instance)
+    assert.notEqual(marker0.occurrence.ordinal,marker1.occurrence.ordinal)
+    const sharedOccurrence=await occurrence(['shared'])
+    const visible=await occurrence(['visible','item'])
+    assert.ok(sharedOccurrence&&visible)
+    assert.equal(sharedOccurrence.occurrence.site,visible.occurrence.site)
+    assert.equal(sharedOccurrence.occurrence.ordinal,visible.occurrence.ordinal)
+    assert.notDeepEqual(sharedOccurrence.occurrence.path,visible.occurrence.path)
+    assert.equal((await occurrence(['nested']))?.site.operation,'segment')
+    assert.equal((await occurrence(['global']))?.site.operation,'point')
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const newer=await run(recorded,{n:1})
+    assert.equal(newer.status,'success')
+    assert.equal(await page.evaluate(({path,evaluation})=>window.patternTest.occurrence(path,evaluation),{
+      path:['pieces','0','line'],evaluation:firstOccurrence.evaluation}),undefined)
+    assert.notEqual((await occurrence(['pieces','0','line']))?.evaluation,firstOccurrence.evaluation)
+    assert.equal(await occurrence(['pieces','1','line']),undefined)
+    await page.evaluate(a=>window.patternTest.authority(a),auth({...source,revision:'new'}))
+    assert.equal(await occurrence(['pieces','0','line']),undefined)
+    assert.equal((await stats()).latest,undefined)
+    // The explicitly selected export may itself be a part. Its direct
+    // root occurrence uses the same transaction identity as nested parts.
+    const selectedPart:PatternSnapshot={...source,revision:'selected-part',files:[{
+      path:'entry.ts',text:`import {definePart,point} from '@nuinuicad/sdk'
+export const view=definePart(({n}:{n:number})=>({p:point(n,0)}))`
+    }]}
+    const selected=await preparePattern(selectedPart,entry,auth(selectedPart),{sourceIdentity:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(selectedPart))
+    const selectedResult=await run(selected,{n:3})
+    assert.equal(selectedResult.status,'success')
+    const selectedOccurrence=await occurrence(['p'])
+    assert.ok(selectedOccurrence)
+    assert.equal(selectedOccurrence.site.operation,'point')
+    assert.notEqual(selectedOccurrence.occurrence.instance,'entry')
+    assert.equal(selectedOccurrence.occurrence.frames[0]?.site,'selected-entry')
+    assert.equal(selected.sourceSites?.entryDefinition?.file,'entry.ts')
+
+  }finally{
+    await browser?.close()
+    await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
+  }
+})

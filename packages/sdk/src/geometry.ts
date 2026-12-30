@@ -1,5 +1,5 @@
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { allocatePartDefinition, evaluateReusablePart, markPartValue } from './part-reuse.ts'
+import { allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -241,10 +241,12 @@ export function inspectBezierEvidence(curve: Bezier): BezierEvidence {
   return evidence
 }
 
+const partFunctions = new WeakSet<object>()
+const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
   const definition = allocatePartDefinition()
-  return (input: I, site: string | undefined = undefined) => {
+  const part = (input: I, site: string | undefined = undefined) => {
     requireGeometryWasm()
     if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new TypeError('Expected named part input')
     return evaluateReusablePart(definition, site, input, () => {
@@ -253,4 +255,20 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
       return Object.freeze({ ...result, [partKind]: true as const })
     })
   }
+  partFunctions.add(part)
+  return part
+}
+
+// Only the compiler-injected development entry can call this wrapper. Both
+// callee and arguments have already evaluated. Runtime identity is checked
+// against the actual SDK functions before recording a geometry occurrence.
+export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
+  if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
+  const value=applySourceFunction(fn,undefined,args)
+  if(fn===point||fn===offset||fn===polar)recordSourceGeometry(site,value as Point)
+  else if(fn===segment||fn===bezier){
+    const path=value as Path
+    recordSourceGeometry(site,path,[path.start,path.end])
+  }
+  return value
 }

@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { analyzeSourceSites, incompleteArgument } from '../src/source-sites.ts'
+import { inspectPatternIdentity } from '../src/compiler.ts'
+import type { Span } from '../src/source-sites.ts'
+
+const sdk = new Map(['binding.ts','geometry.ts','index.ts','development.ts','part-reuse.ts'].map(name =>
+  [name, readFileSync(new URL('../../sdk/src/' + name, import.meta.url), 'utf8')]))
+const main = `
+import { point, segment as edge, bezier, polar } from '@nuinuicad/sdk'
+import { start } from './origin.ts'
+const end = point(/*X*/-12, 4)
+const positional = edge(start, /*P*/end)
+const named = edge({ /*K*/end: /*N*/end, start })
+const short = edge({ start, /*S*/end })
+const b = bezier(start, end, {
+  startAngle: /*A*/0, startLength: 4,
+  intermediates: [{ point: start, angle: /*I*/90, incoming: 3, outgoing: 2 }],
+  endAngle: 180, endLength: 5
+})
+const expression = polar(start, 90, /*E*/2 + 3)
+const opts = { start, end }
+const opaque = edge(opts)
+const expanded = edge({ ...opts })
+function unrelated() {
+  const edge = (a: number, b: number) => a + b
+  return edge(1, 2)
+}
+`
+const origin = `import {point} from '@nuinuicad/sdk'; export const start = point(0, 0)`
+function inspect(text = main, revision = '1') {
+  const files = [{path:'entry.ts',text},{path:'origin.ts',text:origin}]
+  const identity = inspectPatternIdentity({projectId:'source-test',revision,files,dependencies:[]},{file:'entry.ts',exportName:'view'})
+  return analyzeSourceSites(identity, new Map(files.map(f=>[f.path,f.text])), sdk)
+}
+const after = (marker: string, text: string): Span => {
+  const start = main.indexOf('/*'+marker+'*/') + marker.length + 4
+  return {start,end:start+text.length}
+}
+test('actual SDK overloads map exact role and source range through aliases and shadowing', () => {
+  const result = inspect()
+  const calls = result.calls.filter(c=>c.file==='entry.ts')
+  assert.deepEqual(calls.map(c=>c.operation), ['point','segment','segment','segment','bezier','polar','segment','segment'])
+  const [p,pos,named,short,b,expression,opaque,expanded] = calls
+  assert.deepEqual(p!.arguments[0]!.value,after('X','-12'))
+  assert.equal(p!.arguments[0]!.kind,'literal')
+  assert.deepEqual(pos!.arguments[1]!.value,after('P','end'))
+  assert.equal(pos!.arguments[1]!.role,'end')
+  assert.equal(pos!.arguments[0]!.definition?.file,'origin.ts')
+  const n=named!.arguments[0]!
+  assert.equal(n.role,'end')
+  assert.deepEqual(n.key,after('K','end'))
+  assert.deepEqual(n.value,after('N','end'))
+  const s=short!.arguments[1]!
+  assert.equal(s.role,'end')
+  assert.equal(s.shorthand,true)
+  assert.deepEqual(s.key,s.value)
+  assert.deepEqual(s.value,after('S','end'))
+  assert.deepEqual(b!.arguments.find(x=>x.role==='startAngle')?.value,after('A','0'))
+  assert.deepEqual(b!.arguments.find(x=>x.role==='intermediates[0].angle')?.value,after('I','90'))
+  const e=expression!.arguments.find(x=>x.role==='distance')!
+  assert.deepEqual(e.value,after('E','2 + 3'))
+  assert.equal(e.kind,'expression')
+  assert.equal(opaque!.arguments[0]!.role,'input')
+  assert.equal(opaque!.arguments[0]!.kind,'expression')
+  assert.equal(opaque!.arguments[0]!.definition?.file,'entry.ts')
+  assert.equal(expanded!.arguments[0]!.kind,'expression')
+  assert.notEqual(inspect(main+'\n// change','2').identity.sourceFingerprint,result.identity.sourceFingerprint)
+})
+
+test('ordinary typed impostors and stale source cannot create editable occurrences', () => {
+  const text = main + `
+import * as cad from '@nuinuicad/sdk'
+const typedImpostor: typeof cad.point = () => start
+const wrong = typedImpostor(1, 2)
+const fake: typeof cad = { ...cad, point: typedImpostor }
+const other = fake.point(1, 2)
+const real = cad.point(5, 6)
+const alias = cad.point
+const alsoReal = alias(7, 8)
+`
+  const result=inspect(text)
+  const names=result.calls.filter(c=>c.file==='entry.ts').map(c=>text.slice(c.call.start,c.call.end))
+  assert.ok(!names.includes('typedImpostor(1, 2)'))
+  assert.ok(!names.includes('fake.point(1, 2)'))
+  assert.ok(names.includes('cad.point(5, 6)'))
+  assert.ok(names.includes('alias(7, 8)'))
+})
+
+test('minimal literal, reference and shorthand patches; stale and computed refuse', async () => {
+  const {planArgumentEdit}=await import('../src/source-sites.ts')
+  const table=inspect()
+  const sources=new Map([['entry.ts',main],['origin.ts',origin]])
+  const calls=table.calls.filter(c=>c.file==='entry.ts')
+  const patch=planArgumentEdit(table,table.identity,sources,sdk,calls[0]!.id,'x','-20')!
+  assert.deepEqual(patch,{file:'entry.ts',range:after('X','-12'),oldText:'-12',newText:'-20'})
+  const shorthand=planArgumentEdit(table,table.identity,sources,sdk,calls[3]!.id,'end','start')!
+  assert.deepEqual(shorthand,{file:'entry.ts',range:after('S','end'),oldText:'end',newText:'end: start'})
+  assert.equal(planArgumentEdit(table,table.identity,sources,sdk,calls[1]!.id,'end','5'),undefined)
+  assert.equal(planArgumentEdit(table,table.identity,sources,sdk,calls[5]!.id,'distance','12'),undefined)
+  assert.equal(planArgumentEdit(table,table.identity,new Map(sources).set('entry.ts',main+'\n'),sdk,calls[0]!.id,'x','2'),undefined)
+  assert.equal(planArgumentEdit(table,inspect(main,'2').identity,sources,sdk,calls[0]!.id,'x','2'),undefined)
+})
+
+test('incomplete argument slot derives unique role from actual SDK overload candidates', async () => {
+  const {incompleteArgument}=await import('../src/source-sites.ts')
+  const text="import {point,polar} from '@nuinuicad/sdk'; const p=point(0,0); polar(p, )"
+  const pos=text.lastIndexOf(')')
+  assert.deepEqual(incompleteArgument(new Map([['entry.ts',text]]),sdk,'entry.ts',pos),
+    {role:'angle',type:'number',kind:'missing',value:{start:pos,end:pos}})
+  const invalid=text.replace('polar(p, )','polar("x", )')
+  assert.equal(incompleteArgument(new Map([['entry.ts',invalid]]),sdk,'entry.ts',invalid.lastIndexOf(')')),undefined)
+})
+
+test('draft insertion and snippet span use exact current source, real type and unique role', async () => {
+  const {inspectDraftArgument,planDraftEdit,planSourceEdit}=await import('../src/compiler.ts')
+  const {selectedArgument}=await import('../src/source-sites.ts')
+  const text="import {point,polar} from '@nuinuicad/sdk'; const p=point(0,0); polar(p, )"
+  const entry={file:'entry.ts',exportName:'view'}
+  const snapshot={projectId:'source-test',revision:'draft',files:[{path:'entry.ts',text}],dependencies:[]}
+  const auth={...inspectPatternIdentity(snapshot,entry),trusted:true}
+  const cursor=text.lastIndexOf(')')
+  const draft=inspectDraftArgument(snapshot,entry,'entry.ts',cursor)!
+  assert.equal(draft.argument.role,'angle')
+  assert.deepEqual(planDraftEdit(draft.identity,snapshot,entry,auth,'entry.ts',cursor,'90'),
+    {file:'entry.ts',range:{start:cursor,end:cursor},oldText:'',newText:'90'})
+  assert.equal(planDraftEdit(draft.identity,snapshot,entry,auth,'entry.ts',cursor,'p'),undefined)
+  assert.equal(planDraftEdit(draft.identity,{...snapshot,revision:'later'},entry,{...auth,revision:'later'},'entry.ts',cursor,'90'),undefined)
+  const comment=text.replace('polar(p, )','polar(p, /* note */ )')
+  assert.equal(incompleteArgument(new Map([['entry.ts',comment]]),sdk,'entry.ts',comment.lastIndexOf(')')),undefined)
+  const table=inspect()
+  const selected=selectedArgument(table,table.identity,'entry.ts',after('S','end'))
+  assert.equal(selected?.argument.role,'end')
+  assert.equal(selectedArgument(table,table.identity,'entry.ts',{start:after('S','end').start,end:after('S','end').end-1}),undefined)
+  const selectedSnapshot={projectId:'source-test',revision:'1',files:[{path:'entry.ts',text:main},{path:'origin.ts',text:origin}],dependencies:[]}
+  const current={...inspectPatternIdentity(selectedSnapshot,entry),trusted:true}
+  assert.equal(planSourceEdit(table,selectedSnapshot,entry,{...current,trusted:false},selected!.call.id,'end','start'),undefined)
+  assert.equal(planSourceEdit(table,selectedSnapshot,entry,current,selected!.call.id,'end','start')?.newText,'end: start')
+})
+
+test('same-name local bindings and internal comments retain exact definitions without destructive replacement',()=>{
+  const text=main+`
+function one(){const end=point(2,3);return edge(start,end)}
+function two(){const end=point(2,3);return edge(start,end)}
+const signed=point(-/* keep */12,4)
+const fromMember=edge(start,positional.end)
+`
+  const calls=inspect(text).calls.filter(c=>c.file==='entry.ts')
+  const exact=calls.filter(c=>text.slice(c.call.start,c.call.end)==='edge(start,end)')
+  assert.equal(exact.length,2)
+  assert.notDeepEqual(exact[0]!.arguments[1]!.definition,exact[1]!.arguments[1]!.definition)
+  const signed=calls.find(c=>text.slice(c.call.start,c.call.end)==='point(-/* keep */12,4)')!
+  assert.equal(signed.arguments[0]!.kind,'expression')
+  const member=calls.find(c=>text.slice(c.call.start,c.call.end)==='edge(start,positional.end)')!
+  assert.equal(member.arguments[1]!.kind,'reference')
+  const def=member.arguments[1]!.definition!
+  assert.equal(text.slice(def.range.start,def.range.end),'positional')
+})

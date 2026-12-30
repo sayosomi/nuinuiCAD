@@ -23,6 +23,11 @@ function inside(root: string, filename: string): string {
   return actual
 }
 
+export function sourceFingerprint(sources: ReadonlyMap<string,string>):string {
+  return createHash('sha256').update(JSON.stringify(
+    [...sources.entries()].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0))).digest('hex')
+}
+
 export function dependencyFingerprint(name: string, version: string, entry: string, files: readonly SourceFile[]): string {
   return createHash('sha256').update(JSON.stringify([name, version, entry,
     files.map(f => [f.path, f.text]).sort((a,b) => a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : 0)])).digest('hex')

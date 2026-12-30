@@ -43,6 +43,7 @@ const host = {
       return {first,second,traffic:isolated.traffic}
     }finally{isolated.dispose()}
   },
+  occurrence: (path:readonly string[],evaluation?:number) => session.sourceOccurrence(path,evaluation),
   stop: () => session.stop(),
   stats: () => ({ latest: session.result, traffic: transports.map(t => t.traffic), frames: document.querySelectorAll('iframe').length }),
 }
