@@ -211,11 +211,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }catch{return false}
       }
       const run=async(id:number)=>{
+        let attempted:{snapshot:PatternSnapshot;identity:ReturnType<Compiler['inspectPatternIdentity']>}|undefined
         try{
           if(disposed||!ready||id!==generation||retired||pendingPick?.draft||freshLedger)return
           if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
           const current=snapshot(String(id))
           const identity=compiler.inspectPatternIdentity(current,entry)
+          attempted={snapshot:current,identity}
           // A missing trailing positional argument can still be legal TS
           // syntax. Prove the actual blank before compiling or executing it,
           // not only after esbuild reports an error.
@@ -231,7 +233,27 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(showVerifiedDraft(current,identity))return
           admitted={generation:id,sourceFingerprint:identity.sourceFingerprint,sites:pattern.sourceSites,snapshot:current}
           post({type:'preview',generation:id,authority,pattern,wasm})
-        }catch(error){if(!disposed&&id===generation&&!pendingPick?.draft&&!freshLedger)post({type:'invalidate',generation:id,diagnostic:message(error)})}
+        }catch(error){
+          const refuse=()=>{
+            if(disposed||retired||id!==generation||pendingPick?.draft||freshLedger)return
+            if(!vscode.workspace.isTrusted){retired=true;post({type:'invalidate',generation:id,diagnostic:'Canvas preview permission expired. Open it explicitly again.'});return}
+            // The selection can enter a genuine blank while asynchronous
+            // compilation is rejecting. Recheck the exact same source and
+            // latest selection on the failure path too.
+            if(attempted){
+              try{
+                const fresh=compiler.inspectPatternIdentity(snapshot(String(id)),entry)
+                if(fresh.sourceFingerprint!==attempted.identity.sourceFingerprint){schedule();return}
+                if(showVerifiedDraft(attempted.snapshot,attempted.identity))return
+              }catch{/* Actual source collection failure is a diagnostic. */}
+            }
+            post({type:'invalidate',generation:id,diagnostic:message(error)})
+          }
+          if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate&&attempted&&!disposed&&id===generation){
+            heldCandidates.push(refuse)
+            latestObservation={type:'referenceDraftFailurePending',generation:id}
+          }else refuse()
+        }
       }
       const schedule=()=>{
         invalidate();if(!ready||retired)return

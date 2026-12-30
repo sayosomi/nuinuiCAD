@@ -311,6 +311,37 @@ exports.run=async()=>{try{
   await cmd('nuinuiCAD.openCanvas')
   freshView=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.viewName==='fresh'&&o.generation===1?o:undefined},'actual reevaluation after fresh snippet Redo');assert.ok(!freshView.diagnostic,freshView.diagnostic);
   write({step:'fresh native Undo and Redo preserve separate slot edits',freshView});
+  // Hold the actual rejected compiler completion (not a synthetic
+  // diagnostic) and move the caret into the genuinely incomplete slot.
+  // The same exact source must be checked again before publishing failure.
+  const beforeRace=freshDoc.getText(),raceEditor=await vscode.window.showTextDocument(freshDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(0),freshDoc.positionAt(0));
+  await cmd('nuinuiCAD.testTsCanvasHold',true);
+  const raceText=beforeRace.replace('  return {a,b,c,front,items}','  const race=segment( , )\n  return {a,b,c,front,items}');
+  await replace(freshDoc,raceText);
+  const heldFailure=await until(async()=>{const o=await observation();return o?.type==='referenceDraftFailurePending'?o:undefined},'genuine compiler failure held before publication');
+  const raceOffset=raceText.indexOf('race=segment(')+'race=segment('.length;
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(raceOffset),freshDoc.positionAt(raceOffset+1));
+  await cmd('nuinuiCAD.testTsCanvasHold',false);
+  const raceDisplay=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.generation===heldFailure.generation?o:undefined},'current exact draft proved after rejected compile await');
+  assert.deepEqual(raceDisplay.geometry,freshView.geometry);
+  await replace(freshDoc,beforeRace);freshView=await renderedAfter(raceDisplay.generation);assert.ok(!freshView.diagnostic);
+  write({step:'selection enters certified blank while actual compiler rejects',raceDisplay,freshView});
+  // A held real rejected compilation cannot resurrect stale draft authority
+  // after an unrelated edit, even if the caret later returns to its blank.
+  const staleRaceText=beforeRace.replace('  return {a,b,c,front,items}','  const staleRace=segment( , )\n  return {a,b,c,front,items}');
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(0),freshDoc.positionAt(0));
+  await cmd('nuinuiCAD.testTsCanvasHold',true);await replace(freshDoc,staleRaceText);
+  const oldFailure=await until(async()=>{const o=await observation();return o?.type==='referenceDraftFailurePending'?o:undefined},'first real draft failure held');
+  await replace(freshDoc,staleRaceText+'// intervening edit\n');
+  const newFailure=await until(async()=>{const o=await observation();return o?.type==='referenceDraftFailurePending'&&o.generation>oldFailure.generation?o:undefined},'new real failure held');
+  const staleRaceOffset=staleRaceText.indexOf('staleRace=segment(')+'staleRace=segment('.length;
+  raceEditor.selection=new vscode.Selection(freshDoc.positionAt(staleRaceOffset),freshDoc.positionAt(staleRaceOffset+1));
+  await cmd('nuinuiCAD.testTsCanvasHold',false);
+  const refusedRace=await renderedAfter(oldFailure.generation);assert.equal(refusedRace.generation,newFailure.generation);assert.ok(refusedRace.diagnostic);assert.deepEqual(refusedRace.paths,[]);
+  await replace(freshDoc,beforeRace);freshView=await renderedAfter(refusedRace.generation);assert.ok(!freshView.diagnostic);
+  write({step:'held obsolete compiler failure does not grant draft authority',refusedRace,freshView});
+
   const snippet=async(text,doc=freshDoc,marker='  return {a,b,c,front,items}')=>{
     const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false});
     const pos=doc.positionAt(doc.getText().indexOf(marker));
