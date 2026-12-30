@@ -101,3 +101,20 @@ export function checkUnionOptions(a: Point, b: Point,
   bezier(a, b, maybeInvalid)
   return bezier(a, b, valid)
 }
+
+// An annotated intersection must preserve the same forbidden-key evidence
+// as an inferred literal, including optional properties.
+export function checkIntersectionOptions(a: Point, b: Point,
+  duplicate: BezierOptions & { start: Point },
+  maybeDuplicate: BezierOptions & { end?: Point },
+  extra: BezierOptions & { typo: number },
+  valid: BezierOptions & { intermediates: [] }
+) {
+  // @ts-expect-error annotated intersection still contains a duplicate endpoint
+  bezier(a, b, duplicate)
+  // @ts-expect-error optional duplicate endpoint is not an allowed option
+  bezier(a, b, maybeDuplicate)
+  // @ts-expect-error annotated intersection still contains an unknown key
+  bezier(a, b, extra)
+  return bezier(a, b, valid)
+}

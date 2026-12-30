@@ -77,7 +77,10 @@ export type BezierOptions = Omit<BezierInput, 'start' | 'end'>
 // keyof a union contains only its common keys; inspect each member so an
 // invalid key cannot disappear behind a value typed as a union.
 type MemberKeys<T> = T extends unknown ? keyof T : never
-type CheckedBezierOptions<O extends BezierOptions> = BezierOptions & O & Record<Exclude<MemberKeys<O>, keyof BezierOptions>, never>
+// Infer O solely from the actual argument, then check its keys. Otherwise
+// the base options constituent of an intersection can win inference. Keep
+// the base options in the check for contextual completion and documentation.
+type CheckedBezierOptions<O extends BezierOptions> = O & NoInfer<BezierOptions & Record<Exclude<MemberKeys<O>, keyof BezierOptions>, never>>
 export type Part<O extends object> = Readonly<O> & Readonly<{ [partKind]: true }>
 
 const points = new WeakSet<object>()
