@@ -58,12 +58,41 @@ user documentation, active specifications, and reusable manual/test fixtures.
 Update incoming references when removing a document. Do not delete unrelated
 documentation as cleanup.
 
+## TypeScript pattern development
+
+Develop the TypeScript pattern SDK and runtime in this repository alongside
+the supported `nui 1` path. Keep existing `.nui` opening, source editing,
+evaluation, saving and output working throughout the transition. Any product
+entry point for TypeScript execution needs its own explicit contract.
+
+Use ordinary TypeScript for values, types, functions, modules, control flow
+and arithmetic. Keep authored TypeScript as the source for that path. CAD
+owns construction, measurement, the link between source and editable
+geometry, dependency tracking and physical-unit output. Reuse the Rust
+geometry core and the VS Code host. Keep the existing TypeScript reference
+evaluator in its current role.
+
+Before switching the supported format or retiring `.nui`, verify all of the
+following against the latest source:
+
+- Reproduce the sewn reference pattern, including hand-drafted seam allowances,
+  notches, embroidery charts and thread numbers, physical-unit PDF and SVG,
+  tiled printing and Blender sewing data.
+- Preserve independent part editing, dependent updates, reference picking,
+  source navigation, keyboard operation and responsive Canvas dragging.
+- Replace **every** `.nui` in `nuinui-patterns` and rerun the full inventory,
+  including shared modules, examples and expected diagnostic cases. Regenerate
+  the comparison baseline from source. Include changes made during migration.
+- Migrate and verify existing editor, output and headless workflows.
+
+Any unmigrated or unverified case blocks the switch.
+
 ## Evaluation and dependencies
 
-Evaluation follows the canonical compiler-resolved dependency graph. Unrelated
-source positions do not impose evaluation order. Do not introduce a second
-resolver or scheduler, and do not reorder authored source merely to hide
-dependency problems.
+For `nui 1`, evaluation follows the canonical compiler-resolved dependency
+graph. Unrelated source positions do not impose evaluation order. Do not
+introduce a second resolver or scheduler, and do not reorder authored source
+merely to hide dependency problems.
 
 Dependency and evaluation failures should be explicit and actionable. Invalid
 geometry must not be presented as ordinary valid geometry.
