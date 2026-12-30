@@ -2750,8 +2750,9 @@ const proveGraphImmutableLinearDeclaration=(compiled:CompiledDslDocument,index:n
 /** Exact direct immutable declaration and authored constructor call. Shared
  * within concrete declaration-name admissions, not aliases or source uses. */
 const proveGraphImmutableDirectInvocation=(compiled:CompiledDslDocument,index:number,scope:string,
-    expected:"arc"|"bezier"|"polarLine",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>)=>{
-  const kind=expected==="polarLine"?"line":"path",callee=expected==="polarLine"?"polar":expected;
+    expected:"arc"|"bezier"|"polarLine"|"offsetPoint",spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>)=>{
+  const kind=expected==="offsetPoint"?"point":expected==="polarLine"?"line":"path",
+    callee=expected==="offsetPoint"?"offset":expected==="polarLine"?"polar":expected;
   const identity=proveImmutableDeclarationIdentity(compiled,index,kind,scope,spend,authority);
   if(!identity)return null;
   const {statement,value,initializer,occurrence}=identity,construction=value.construction;
@@ -2861,6 +2862,27 @@ const proveGraphImmutablePolarLineDeclaration=(compiled:CompiledDslDocument,inde
   if(!proof(construction)||(value.valueExpression?.kind==="construction"&&
       value.valueExpression.construction!==construction&&!proof(value.valueExpression.construction)))return null;
   return{occurrence,publicationKind:"line"};
+};
+
+/** Direct literal immutable offset declaration name only. The shared
+ * occurrence proof for reference/operand routes is intentionally unchanged. */
+const proveGraphImmutableOffsetPointDeclaration=(compiled:CompiledDslDocument,index:number,scope:string,
+    spend:InspectionWorkCharge,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>):GeometryValueOccurrence|null=>{
+  const identity=proveGraphImmutableDirectInvocation(compiled,index,scope,"offsetPoint",spend,authority);
+  if(!identity)return null;
+  const {value,initializer,occurrence,construction,logical,call,one}=identity;
+  const from=one("from"),dx=one("dx"),dy=one("dy");
+  if(!from||!dx||!dy||call.args.length!==3)return null;
+  const raw=logical.logicalText;
+  const proof=(semantic:ModuleGeometryConstructionSemantic|null|undefined):boolean=>{
+    if(semantic?.kind!=="offsetPoint"||!semantic.span||!sameSpan(semantic.span,initializer)||
+        !proveImmutableLiteralCoordinateOperand(raw,semantic.from,from.valueSpan,spend))return false;
+    return authoredLiteralNumber(raw,semantic.dx,dx.valueSpan,spend)!==null&&
+      authoredLiteralNumber(raw,semantic.dy,dy.valueSpan,spend)!==null;
+  };
+  if(!proof(construction)||(value.valueExpression?.kind==="construction"&&
+      value.valueExpression.construction!==construction&&!proof(value.valueExpression.construction)))return null;
+  return occurrence;
 };
 
 /** Required same-interface const aliases to a direct literal segment or
@@ -3411,6 +3433,7 @@ const queryDslImmutablePointEvaluationResultInContext = (
     return linear?{...linear,statementIndex:index,sourceRevision:map.sourceRevision,token,offset}:null;
   }
   const occurrence = proveImmutableOccurrence(compiled,index,"point",scope,authority?spend:undefined,authority??undefined)??
+    (authority&&scope&&kind==="point"?proveGraphImmutableOffsetPointDeclaration(compiled,index,scope,spend,authority):null)??
     (authority&&scope?proveGraphImmutablePointAlias(compiled,index,scope,spend,authority):null);
   if (!occurrence) return null;
   return { occurrence, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };

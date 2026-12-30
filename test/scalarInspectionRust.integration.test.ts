@@ -17563,3 +17563,115 @@ it.each([false,true])("#2214 S13 graph intersection line operand exclusions (sav
     if(name==="Good")expect(result).toMatchObject({consumerForm:"intersection-line",publicationKind:"line"});else expect(result).toBeNull();
   }
 });
+it.each([false,true].flatMap(ordered=>[false,true].map(consumer=>({ordered,consumer}))))("#2213 S14 direct literal immutable offset points result display ($ordered consumer=$consumer)",async({ordered,consumer})=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "const Offset:point=offset(from:(4,6),dx:5,dy:-2)","const Twin:point=offset(from:(4,6),dx:5,dy:-2)",
+    "namespace N {","  const Offset:point=offset(from:(8,9),dx:5,dy:-2)","}",
+    ...(consumer?["point Read=from(source:Offset)","point Other=from(source:Twin)","point Shadow=from(source:N::Offset)"]:[])];
+  const {root,artifact,context,doc}=await compileSavedPointGraph(lines.join("\n")),semantic=context.analysisFor(root.documentId)!,map=doc.statementMap!,program=doc.geometryValueProgram!,graph=doc.typedDependencyGraph!,ns=doc.sourceLexicalNamespace!;
+  expect(doc.moduleSemanticAnalysis).toBe(semantic);expect(doc.moduleMaterialization?.rootDocumentId).toBe(root.documentId);
+  const cases=[["const Offset:","offsetPoint",[4,6],5,-2,[9,4]],["const Twin:","offsetPoint",[4,6],5,-2,[9,4]],
+    ["  const Offset:","offsetPoint",[8,9],5,-2,[13,7]]] as const;
+  const rows=cases.map(([prefix,kind,xy,a,b,expected])=>{
+    const row=lines.findIndex(line=>line.startsWith(prefix)),offset=lines.slice(0,row).join("\n").length+1,i=doc.statements.findIndex(st=>st.documentRange.from===offset),st=doc.statements[i]!;
+    if(st.kind!=="typedDeclaration"||!st.nameSpan)throw Error("missing typed source");
+    const sid=artifact.statementIdByStatementIndex.get(i)!,owner=semantic.geometryValuesByStatementId.get(sid)!,scope=ns.scopeIndex.scopeOfStatement.get(i)!;
+    expect(st.bindingKind).toBe("const");expect(st.valueType).toEqual({kind:"point"});expect(st.exported).toBe(false);
+    expect(owner).toMatchObject({statementId:sid,statementIndex:i,name:st.name,declaredInterfaceType:"point",declaredValueType:{kind:"point"},identity:{documentId:root.documentId,localIdentity:sid},ownerModuleDefinitionStatementId:null,ownerModuleDefinitionStatementIndex:null,initializer:null,backingTarget:null,construction:{kind,span:st.payloadSpans.initializer}});
+    expect(semantic.geometryValuesByStatementIndex.get(i)).toBe(owner);expect(map.statementIdByStatementIndex!.get(i)).toBe(sid);expect(map.elementIdByStatementIndex.has(i)).toBe(false);
+    expect(doc.moduleMaterialization!.elementIdBySourceStatementIndex.has(i)).toBe(false);
+    const lexical=ns.declarationsByScopeAndName.get(scope)?.get(st.name!);expect(lexical).toHaveLength(1);expect(lexical![0]).toMatchObject({statementId:sid,statementIndex:i,scopeId:scope,statement:st});
+    const logical=doc.spans.logicalStatementByRangeFrom.get(st.documentRange.from)!,init=st.payloadSpans.initializer!;
+    expect(logical.logicalText.slice(init.start,init.end)).toBe(st.initializer);expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,init)).toEqual(st.payloadPhysicalSpans?.initializer);
+    expect(physicalSpanForLogicalRange(doc.spans.sourceMap,logical,st.nameSpan)).toEqual(st.namePhysicalSpan);
+    const construction=owner.construction;if(construction?.kind!=="offsetPoint")throw Error("missing point construction semantic");
+    expect(construction.from).toMatchObject({role:"coordinatePoint",expectedGeometryKind:"point",resolution:"resolved",target:null});expect(construction.from.coordinate?.kind).toBe("coordinate");
+    const occurrence={sourceStatementId:sid,instancePath:[]},key=geometryValueOccurrenceKey(occurrence),entry=program.find(item=>geometryValueOccurrenceKey(item.occurrence)===key)!;
+    expect(entry).toMatchObject({sourceStatementId:sid,sourceStatementIndex:i,declaredInterfaceType:"point",occurrence,construction:{kind}});
+    const typed=entry.construction;if(typed.kind!=="offsetPoint"||typed.from.kind!=="coordinate")throw Error("missing typed literal point construction");
+    const pairs=[[construction.dx,typed.dx,a],[construction.dy,typed.dy,b]] as const;
+    for(const [scalar,node,value] of [[construction.from.coordinate!.x,typed.from.x,xy[0]],[construction.from.coordinate!.y,typed.from.y,xy[1]],...pairs] as const){
+      expect(scalar).toMatchObject({references:[],geometryProperties:[],geometryBuiltinArguments:[],type:{kind:"number"}});
+      expect(node.span).toEqual(scalar!.ast.span);
+      expect(Number(logical.logicalText.slice(scalar!.ast.span.start,scalar!.ast.span.end))).toBe(value);
+      if(value>=0)expect(node).toMatchObject({kind:"numberLiteral",type:{kind:"number"},value});
+      else expect(node).toMatchObject({kind:"unary",operator:"-",operand:{kind:"numberLiteral",value:-value}});
+    }
+    expect(graph.geometryValueExecutionPositionByOccurrence.get(key)).toBe(entry.executionPosition);expect(Number.isSafeInteger(entry.executionPosition)).toBe(true);expect(graph.directByEndpointId.get("geometry-value:"+key)).toBeUndefined();
+    const character=lines[row]!.indexOf(st.name!),from=offset+character,caret={line:row,character};
+    const target={occurrence,statementIndex:i,sourceRevision:root.sourceRevision,token:{from,to:from+st.name!.length},offset:from};
+    const query=(candidate:typeof doc=doc)=>queryDslGraphImmutableGeometryEvaluationResult(candidate,caret);
+    expect(query()).toEqual(target);expect(queryDslGraphImmutablePointEvaluationResult(doc,caret)).toEqual(target);
+    const reject=(candidate:typeof doc=doc)=>expect(query(candidate)).toBeNull();
+    const alter=(object:object,changes:Record<string,unknown>)=>{const old=Object.fromEntries(Object.keys(changes).map(k=>[k,(object as Record<string,unknown>)[k]]));Object.assign(object,changes);try{reject();}finally{Object.assign(object,old);}};
+    alter(construction.from,{role:"pointReference"});alter(construction.from,{source:"(99,99)"});
+    for(const scalar of [construction.from.coordinate!.x,construction.from.coordinate!.y,construction.dx,construction.dy]){
+      alter(scalar!,{type:{kind:"boolean"}});alter(scalar!.ast,{span:{start:0,end:1}});
+      const ast=scalar!.ast;if(ast.kind==="numberLiteral")alter(ast,{value:999});
+      else if(ast.kind==="unary"&&ast.operand.kind==="numberLiteral")alter(ast.operand,{value:999});
+      else throw Error("unexpected literal AST");
+    }
+    alter(st,{payloadPhysicalSpans:{...st.payloadPhysicalSpans,initializer:{...st.payloadPhysicalSpans!.initializer,segments:[]}}});
+    alter(owner,{declaredInterfaceType:"line"});
+    reject({...doc,typedDependencyGraph:{...graph,geometryValueExecutionPositionByOccurrence:new Map(graph.geometryValueExecutionPositionByOccurrence).set(key,-1)}});
+    reject({...doc,typedDependencyGraph:{...graph,directByEndpointId:new Map(graph.directByEndpointId).set("geometry-value:"+key,[])}});
+    expect(query()).toEqual(target);
+    return {occurrence,key,expected};
+  });
+  expect(new Set(rows.map(row=>row.key)).size).toBe(rows.length);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const limit of [undefined,0,...(consumer?[1]:[]),undefined]){
+    const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:limit});expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+    const wire=buildRustEvaluationInput(doc.document.elements,opts);expect(wire.geometryValueProgram).toEqual(program);expect(wire.inspectionSelector).toBeUndefined();
+    for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(wire)]){
+      expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+      for(const row of rows){const pub=result.computedGeometryValues?.get(row.key);expect(pub?.occurrence).toEqual(row.occurrence);const value=pub?.value;
+        expect(value).toMatchObject({kind:"point",x:expect.closeTo(row.expected[0],12),y:expect.closeTo(row.expected[1],12)});
+        expect(immutablePointEvaluationResultRows(result,row.occurrence)).toEqual([{field:"coordinates",value:[expect.closeTo(row.expected[0],12),expect.closeTo(row.expected[1],12)]},{field:"x",value:expect.closeTo(row.expected[0],12)},{field:"y",value:expect.closeTo(row.expected[1],12)}]);
+        if(value?.kind!=="point")throw Error("missing own point publication");
+        const reject=(next:NonNullable<typeof pub>)=>expect(immutablePointEvaluationResultRows({...result,computedGeometryValues:new Map(result.computedGeometryValues).set(row.key,next)},row.occurrence)).toBeNull();
+        reject({...pub!,occurrence:{...row.occurrence,sourceStatementId:"foreign"}});
+        reject({...pub!,value:{...value,x:NaN}});reject({...pub!,value:{...value,y:Infinity}});
+        const absent=new Map(result.computedGeometryValues);absent.delete(row.key);
+        expect(immutablePointEvaluationResultRows({...result,computedGeometryValues:absent},row.occurrence)).toBeNull();
+        expect(immutablePointEvaluationResultRows({...result,geometryValueErrors:[{occurrence:row.occurrence,message:"own failure"}]},row.occurrence)).toBeNull();
+      }
+    }
+  }}finally{await rust.dispose();}
+});
+
+it("#2213 S14 polar point literal from is invalid by current compiler contract",async()=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',"const Polar:point=polar(from:(4,6),angle:90,distance:4)"],source=lines.join("\n");
+  const root={kind:"root-current" as const,sourceRevision:39,normalizedSource:source,documentId:documentIdFromHost("file:///proof/root.nui")},dep=documentIdFromHost("file:///proof/parts.nui");
+  const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dep,savedSourceFingerprint:savedSourceFingerprintFromHost("fixture2213-control"),normalizedSource:"nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}"}})}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  expect(graph.valid).toBe(true);expect(context.valid).toBe(false);
+  expect(context.analysis.diagnostics).toContainEqual(expect.objectContaining({authoredDiagnostic:expect.objectContaining({code:"module-geometry-type-mismatch",severity:"error"})}));
+  const doc=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context});
+  expect(queryDslGraphImmutablePointEvaluationResult(doc,{line:2,character:lines[2]!.indexOf("Polar")})).toBeNull();
+});
+
+it.each([false,true])("#2213 S14 valid excluded immutable offset declarations (saved instance=%s)",async ordered=>{
+  const lines=["nui 1",'import "./parts.nui" as lib',...(ordered?["instance Part=lib::Mark()"]:[]),
+    "point Origin=coordinate(x:4,y:6)","const Offset:point=offset(from:(4,6),dx:5,dy:-2)",
+    "const DefaultDy:point=offset(from:(4,6),dx:5)","const DefaultDx:point=offset(from:(4,6),dy:-2)",
+    "const Dynamic:point=offset(from:(4,6),dx:2+3,dy:-2)","const DynamicFrom:point=offset(from:(4+0,6),dx:5,dy:-2)",
+    "const Named:point=offset(from:Origin,dx:5,dy:-2)","const Alias:point=Offset"];
+  const {doc}=await compileSavedPointGraph(lines.join("\n")),map=doc.statementMap!;
+  const rows=[["DefaultDy",9,6],["DefaultDx",4,4],["Dynamic",9,4],["DynamicFrom",9,4],["Named",9,4],["Alias",9,4]] as const;
+  const targets=rows.map(([name,x,y])=>{
+    const line=lines.findIndex(row=>row.startsWith("const "+name+":")),character=lines[line]!.indexOf(name);
+    expect(queryDslGraphImmutableGeometryEvaluationResult(doc,{line,character})).toBeNull();
+    const index=doc.statements.findIndex(st=>st.name===name),sid=map.statementIdByStatementIndex!.get(index)!;
+    expect(sid).toBeTruthy();return {occurrence:{sourceStatementId:sid,instancePath:[]},x,y};
+  });
+  const opts=buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex});
+  expect(canUseRustEvaluationForElements(doc.document.elements,opts)).toBe(true);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof binary!=="string"||!isAbsolute(binary))throw Error("missing immutable Rust stdio");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const payload of [evaluateElementsReferencePayload(doc.document.elements,opts),await rust.evaluateInput(buildRustEvaluationInput(doc.document.elements,opts))]){
+    expect(payload.errors).toEqual([]);const result=evaluationPayloadToResult(payload);
+    for(const {occurrence,x,y} of targets)expect(immutablePointEvaluationResultRows(result,occurrence)).toEqual([{field:"coordinates",value:[x,y]},{field:"x",value:x},{field:"y",value:y}]);
+  }}finally{await rust.dispose();}
+});

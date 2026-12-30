@@ -10961,7 +10961,7 @@ it.each(["segment","from"] as const)("#2215 S1 registered graph direct public po
   }finally{await rust.dispose();await rm(folder,{recursive:true,force:true});}
 },30_000);
 
-it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
+it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13/S14 registered graph immutable point, alias, literal line/path value-if, coalesce and match names (saved instance=%s)",async ordered=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2213-native-")));
   const path=join(folder,"root.nui"),dependency=join(folder,"parts.nui");
   const library="nui 1\nexport module Mark(){\n  point P=coordinate(x:1,y:2)\n}\n";
@@ -10997,6 +10997,11 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13 register
     "const PolarZero:line=polar(start:(0,0),angle:0,length:0)",
     "const PolarDefaultAngle:line=polar(start:(2,3),length:5)","const PolarDefaultLength:line=polar(start:(2,3),angle:90)",
     "const PolarAsPath:path=polar(start:(2,3),angle:0,length:5)",
+    "const LiteralOffset:point=offset(from:(4,6),dx:5,dy:-2)","const LiteralOffsetTwin:point=offset(from:(4,6),dx:5,dy:-2)",
+    "namespace OffsetShape {","  const LiteralOffset:point=offset(from:(8,9),dx:5,dy:-2)","}",
+    "const OffsetDefaultDy:point=offset(from:(4,6),dx:5)","const OffsetDefaultDx:point=offset(from:(4,6),dy:-2)",
+    "const OffsetDynamic:point=offset(from:(4,6),dx:2+3,dy:-2)","const OffsetDynamicFrom:point=offset(from:(4+0,6),dx:5,dy:-2)",
+    "const OffsetNamed:point=offset(from:A,dx:5,dy:-2)","const OffsetAlias:point=LiteralOffset",
     "const IfPoint:point=if(true){coordinate(x:1,y:2)}else{coordinate(x:7,y:8)}",
     "const IfOther:point=if(false){coordinate(x:1,y:2)}else{coordinate(x:-7,y:8)}",
     "const MaybeSome:point?=if(true){coordinate(x:3,y:4)}else{none}",
@@ -11053,7 +11058,8 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13 register
     await close(source.indexOf("coordinate(x:3"));await close(first-1);expect(requests).not.toHaveBeenCalled();
     const nameOffset=(name:string)=>source.indexOf("const "+name+":")+6;
     const ifPoint=nameOffset("IfPoint"),ifOther=nameOffset("IfOther"),maybeSome=nameOffset("MaybeSome"),omitSome=nameOffset("OmitSome");
-    for(const [offset,x,y] of [[first,3,4],[mid,25,10],[nested,8,9],[alias,3,4],[deep,3,4],[drawAlias,0,0],[nestedAlias,8,9],
+    for(const [offset,x,y] of [[nameOffset("LiteralOffset"),9,4],[nameOffset("LiteralOffsetTwin"),9,4],
+      [source.lastIndexOf("const LiteralOffset:")+6,13,7],[first,3,4],[mid,25,10],[nested,8,9],[alias,3,4],[deep,3,4],[drawAlias,0,0],[nestedAlias,8,9],
       [ifPoint,1,2],[ifOther,-7,8],[maybeSome,3,4],[omitSome,5,6],
       [nameOffset("Fallback"),9,10],[nameOffset("Present"),3,4],[nameOffset("OmittedFallback"),-3,4],[nameOffset("MatchPoint"),3,4],[nameOffset("MatchOther"),-7,8]] as const){
       for(const [index,value] of [`(${x}, ${y})`,String(x),String(y)].entries()){
@@ -11066,6 +11072,19 @@ it.each([false,true])("#2213 S1/S2/S3/S4/S5/S6/S7/S8/S9/S10/S11/S12/S13 register
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(value);
       }
     }
+    const offsetCount=requests.mock.calls.length,offsetCopies=mocks.writeReferenceClipboard.mock.calls.length;
+    for(const name of ["OffsetDefaultDy","OffsetDefaultDx","OffsetDynamic","OffsetDynamicFrom","OffsetNamed","OffsetAlias"])await close(nameOffset(name));
+    await close(source.indexOf("offset(from:",nameOffset("LiteralOffset")));
+    expect(requests).toHaveBeenCalledTimes(offsetCount);
+    await writeFile(dependency,library+"// offset drift before dispatch\n");await close(nameOffset("LiteralOffset"));
+    expect(requests).toHaveBeenCalledTimes(offsetCount);await writeFile(dependency,library);
+    fail=true;await close(nameOffset("LiteralOffset"));fail=false;
+    drift=true;await close(nameOffset("LiteralOffsetTwin"));drift=false;await writeFile(dependency,library);
+    expect(requests).toHaveBeenCalledTimes(offsetCount+2);
+    const staleOffset=await show(nameOffset("LiteralOffset"));expect(staleOffset.items[0]?.label).toBe("(9, 4)");staleOffset.selectedItems=staleOffset.items.slice(0,1);
+    await writeFile(dependency,library+"// offset drift before accept\n");await staleOffset.accept?.();await writeFile(dependency,library);
+    const cancelOffset=await show(nameOffset("LiteralOffsetTwin"));expect(cancelOffset.items[0]?.label).toBe("(9, 4)");await cancelOffset.dismiss?.();
+    expect(requests).toHaveBeenCalledTimes(offsetCount+4);expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(offsetCopies);
     const ifCount=requests.mock.calls.length,ifCopies=mocks.writeReferenceClipboard.mock.calls.length;
     for(const name of ["DynamicIf","OtherBranch","OptionalBoth","NamespaceIf","BadCoalesce","MatchDynamic","MatchWide"])await close(nameOffset(name));
     await close(ifPoint-1);await close(source.indexOf("MaybeNone ??",nameOffset("Fallback")));await close(source.indexOf("match Side",nameOffset("MatchPoint")));
