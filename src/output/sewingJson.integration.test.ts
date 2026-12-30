@@ -1855,6 +1855,64 @@ async function inspect(text: string) {
   return (name: string) => rows.find(r => r.name === name)!;
 }
 
+it("shows the two natural dart lengths even when export requires an ease choice", async () => {
+  for (const text of [dartEase, dartEase.replaceAll(", ease: @leftIntoRight", "")]) {
+    const { doc, evaluation } = await evaluate(text);
+    const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+    for (const piece of ["Front", "Back"]) {
+      const name = "Fold" + piece;
+      const row = rows.find(r => r.name === name)!;
+      expect(row).toMatchObject({
+        a: piece + ".E3", b: piece + ".E4",
+        total: { a: expect.closeTo(32, 8), b: expect.closeTo(30, 8), difference: expect.closeTo(2, 8), longer: "a" }
+      });
+      expect(text.slice(row.span.from, row.span.to)).toBe(name);
+    }
+    if (text !== dartEase) expect(() => planSewingJson(doc, evaluation)).toThrow(/等長/);
+  }
+  const equal = (await inspect(dartBag))("First");
+  expect(equal.total).toEqual({ a: 5, b: 5, difference: 0, longer: undefined });
+});
+
+it("does not report internal diamonds as pairs of exterior legs", async () => {
+  const { doc, evaluation } = await evaluate(diamond);
+  const rows = inspectSeamLengths(doc, evaluation, doc.sewingAssemblies![0]);
+  expect(rows.map(row => row.name)).toEqual(["Side.L", "Side.R"]);
+});
+
+it("keeps dart argument order on both halves and omits both legs from the matched seam", async () => {
+  const text = `nui 1
+${knit}
+line Start = segment(start:(0,0),end:(10,0))
+arc Round = arc(center:(13,0),radius:3,start:180,end:270)
+line Straight = segment(start:(13,-3),end:(17,0))
+line End = segment(start:(17,0),end:(37,0))
+line Side = segment(start:(37,0),end:(37,-20))
+line Base = segment(start:(37,-20),end:(0,-20))
+panel Cut(symmetry:[Start#start,Base#end],outline:[a:Start,l:Round,r:Straight,b:End,c:Side,d:Base],marks:[m:Start#end])
+assembly Toy(fabric:Knit,front:Front) {
+  piece Front(panel:Cut)
+  piece Back(panel:Cut)
+  bothSides {
+    dart Fold(left:Front.l,right:Front.r,ease:@stretchShorter)
+    dart Rear(left:Back.l,right:Back.r,ease:@stretchShorter)
+    sew Top(a:[Front.a,Front.b],b:[Back.a,Back.b],match:[(Front.m,Back.m)])
+    sew Bottom(a:[Front.c,Front.d],b:[Back.c,Back.d])
+  }
+  chamber Body(parts:[Front,Back],pressurePa:140)
+}`;
+  const row = await inspect(text);
+  for (const side of ["L", "R"]) {
+    expect(row("Fold." + side)).toMatchObject({
+      a: "Front." + side + ".l", b: "Front." + side + ".r",
+      total: { a: expect.closeTo(1.5 * Math.PI, 8), b: 5, difference: expect.closeTo(5 - 1.5 * Math.PI, 8), longer: "b" }
+    });
+    const top = row("Top." + side);
+    expect(top.total).toMatchObject({ a: 30, b: 30, difference: 0 });
+    expect(top.intervals?.map(i => [i.a, i.b])).toEqual([[10, 10], [20, 20]]);
+  }
+});
+
 it("traces 8 mm from the joined end at 22 mm on the reversed bank in the original half", async () => {
   const row = await inspect(highlight);
   const json = await plan(highlight, true);

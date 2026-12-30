@@ -7,6 +7,7 @@ export function seamLengthHtml(locale: SupportedLocale) {
   const nonce = randomBytes(18).toString("base64");
   const text = locale === "ja" ? {
     title: "縫い合わせ長", start: "始点", end: "終点", longer: "が長い", diff: "差",
+    dart: "外周ダーツ", left: "左脚", right: "右脚",
     match: "合印", toggle: "Canvasで強調", open: "Canvasを開く", fit: "対象に寄る", both: "両方",
     root: "根元", host: "取付先", width: "取付幅", before: "a 側の始点から", after: "終点まで",
     outside: "前後の長さには他の取付を含む場合があります。", closed: "この文書のCanvasを開いてください。",
@@ -14,6 +15,7 @@ export function seamLengthHtml(locale: SupportedLocale) {
     go: "宣言へ移動", empty: "縫い目がありません。", tolerance: "許容差"
   } : {
     title: "Seam Lengths", start: "Start", end: "End", longer: "longer", diff: "Difference",
+    dart: "Exterior dart", left: "Left leg", right: "Right leg",
     match: "Match", toggle: "Highlight on Canvas", open: "Open Canvas", fit: "Zoom to target", both: "Both",
     root: "Root", host: "Host", width: "Width", before: "From start of a", after: "To end",
     outside: "Lengths outside this range may include other inserts.", closed: "Open the Canvas for this document.",
@@ -78,11 +80,15 @@ let enabled = false, selected, choices = [], current;
 function select(choice, zoom = false) {
   current?.node.removeAttribute("aria-current");
   current = choice;
-  fit.disabled = side.disabled = !choice || !enabled;
+  fit.disabled = side.disabled = !choice || choice.dart || !enabled;
   legend.replaceChildren();
   hint.textContent = "";
   if (!choice) return;
   selected = choice.name;
+  if (choice.dart) {
+    if (enabled) api.postMessage({type:"clear",generation});
+    return;
+  }
   const names = choice.insert === undefined ? ["a","b"] : [ui.root,ui.host];
   side.options[1].textContent = names[0];
   side.options[2].textContent = names[1];
@@ -111,8 +117,8 @@ document.querySelector("#open").onclick = () => api.postMessage({type:"open",gen
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && enabled) { e.preventDefault(); setEnabled(false); }
 });
-function register(node, name, index, insert) {
-  const choice = {node, name, index, insert};
+function register(node, name, index, insert, dart = false) {
+  const choice = {node, name, index, insert, dart};
   choices.push(choice);
   node.onclick = node.onfocus = () => { if (current !== choice) select(choice); };
 }
@@ -124,27 +130,29 @@ function add(parent, tag, label, css) {
   return node;
 }
 const mm = n => n == null ? "—" : (n > 1e-8 && n < 0.00005 ? "<0.0001" : String(Number(n.toFixed(4)))) + " mm";
-function measures(parent, pair, a, b) {
+function measures(parent, pair, a, b, dart = false) {
   const grid = add(parent, "span", undefined, "measure");
-  for (const [name, value] of [["a  " + (a || ""), pair.a], ["b  " + (b || ""), pair.b]]) {
-    add(grid,"span",name);
-    add(grid,"span",mm(value),"amount");
+  const labels = dart ? {a:ui.left, b:ui.right} : {a:"a", b:"b"};
+  for (const [key, name] of [["a",a], ["b",b]]) {
+    add(grid,"span",labels[key] + "  " + (name || ""));
+    add(grid,"span",mm(pair[key]),"amount");
   }
-  const longer = pair.longer ? " · " + pair.longer + " " + ui.longer : "";
+  const longer = pair.longer ? " · " + labels[pair.longer] + " " + ui.longer : "";
   add(grid,"span",ui.diff + longer,pair.longer ? "difference" : "note");
   add(grid,"span",mm(pair.difference),"amount" + (pair.longer ? " difference" : ""));
 }
 function render(row, index, ticket) {
   const item = add(main,"details");
   const title = add(item,"summary");
-  register(title, JSON.stringify([row.name]), index);
+  const dart = row.kind === "dart";
+  register(title, JSON.stringify([row.name]), index, undefined, dart);
   item.open = expanded.has(row.name);
   item.addEventListener("toggle", () => {
     if (item.isConnected) item.open ? expanded.add(row.name) : expanded.delete(row.name);
   });
   add(title,"strong",row.name);
-  add(title,"small",row.ease + (row.tolerance == null ? "" : " · " + ui.tolerance + " " + mm(row.tolerance)));
-  measures(title,row.total,row.a,row.b);
+  add(title,"small",dart ? ui.dart : row.ease + (row.tolerance == null ? "" : " · " + ui.tolerance + " " + mm(row.tolerance)));
+  measures(title,row.total,row.a,row.b,dart);
   if (row.issue) add(title,"span",row.issue,"problem");
   const parts = add(item,"div",undefined,"intervals");
   const marks = [ui.start,...row.marks,ui.end];
@@ -194,7 +202,7 @@ main.onkeydown = e => {
 window.addEventListener("message", ({data}) => {
   if (!Number.isSafeInteger(data?.generation) || data.generation < generation) return;
   if (data.type === "highlightStatus") {
-    if (data.generation === generation && enabled) hint.textContent = ui[data.status] || "";
+    if (data.generation === generation && enabled && !current?.dart) hint.textContent = ui[data.status] || "";
     return;
   }
   generation = data.generation;

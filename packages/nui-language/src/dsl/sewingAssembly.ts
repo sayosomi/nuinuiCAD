@@ -23,6 +23,7 @@ export type SewingAssembly = {
   tucks: (Row & { edge: Member; stack: Member[]; tip: Member; layTo: Member })[];
   diamonds: (Row & { diamond: Member })[];
   darts: Dart[];
+  incompleteDarts?: (Row & { left?: Member; right?: Member; bindingError: string })[];
   inserts: (Row & { root: Seam | Member | Fold; bindingError?: string; reverseRoot?: boolean; into: Seam | Dart | Member; center?: Member })[];
   attachments: (Row & { part: Member; to: Member })[];
   free: Member[];
@@ -241,12 +242,16 @@ function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], rep
       if (diamond) plan.diamonds.push({ ...row, diamond });
       continue;
     }
+    const before = diagnostics.length;
     const left = section(row, "left"), right = section(row, "right");
     if (left && right) {
       if (left.piece !== right.piece) error(row, "right", "ダーツの両脚は同じ布に指定してください。");
       const dart = { ...row, left, right };
       darts.set(row.name, dart);
       plan.darts.push(dart);
+    } else {
+      // Only inspection can use a partial pair. It cannot close the rim or host an insert.
+      (plan.incompleteDarts ??= []).push({ ...row, left, right, bindingError: diagnostics[before].message });
     }
   }
   const roles = new Map<Piece, { owner: Row; fill: Fill }>();
