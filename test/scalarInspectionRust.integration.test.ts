@@ -16457,6 +16457,7 @@ it.each([false,true])("#2214 S9 graph offset point bare from source point (saved
       const rootChange=(next:typeof pointInput)=>reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map(inputs).set("fromPoint",next))});
       rootChange({...pointInput,elementId:twin.id});rootChange({...pointInput,stagePath:["base"]});
       if(ordered){
+        for(const primitive of ["A",1,true])rootChange(primitive as unknown as typeof pointInput);
         reject({...doc,geometryInputTargetsByElementId:new Map(doc.geometryInputTargetsByElementId).set(consumer.id,new Map())});
         const runtime=doc.moduleGeometryRuntime!;
         reject({...doc,moduleGeometryRuntime:{...runtime,geometryInputTargetsByRuntimeElementId:new Map(runtime.geometryInputTargetsByRuntimeElementId).set(consumer.id,new Map([["fromPoint",pointInput]]))}});
