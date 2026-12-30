@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import type { PatternSnapshot, CertifiedDragTarget, DragValues } from '../../packages/pattern-runtime/src/compiler'
 import type { SourceSites, CallSite, ArgumentSite, ArgumentEdit, FreshReferenceDraft, ExistingDraftChange } from '../../packages/pattern-runtime/src/source-sites'
 import { canvasSourceLocation } from '../../packages/pattern-runtime/src/canvas-navigation'
+import { sameCanvasGeometry } from '../../packages/pattern-runtime/src/canvas-geometry'
 import type { SourceOutput, SourceUse, CanvasGeometry } from '@nuinuicad/sdk/development'
 import type { PreviewHostMessage, PreviewViewMessage, PreviewTestInput } from '../../src/vscode/typeScriptCanvas'
 
@@ -404,6 +405,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           const document=await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
           if(!dragCurrent(request)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){finishDrag(request);return}
           request.target=target;request.document=document;request.version=document.version;request.state='moving'
+          if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragPrepared',generation,request:request.id})
           post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm})
         }catch(error){
           if(!dragCurrent(request)){finishDrag(request);return}
@@ -442,7 +444,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(!request||!proposal||!target||!doc||request.state!=='verifying'||request.id!==raw.request||raw.generation!==generation||!dragCurrent(request))return
         request.state='claimed'
         const verified=raw.sourceFingerprint===proposal.fingerprint&&raw.outputs&&raw.geometry
-          &&JSON.stringify(raw.geometry)===JSON.stringify(proposal.geometry)
+          &&sameCanvasGeometry(raw.geometry,proposal.geometry)
           &&compiler.verifyNumericDragProposal(request.sites,proposal.sites,target,request.selected,proposal.edits,proposal.text,proposal.values,raw.outputs)
         if(!verified){finishDrag(request,'Numeric drag proposal does not match the selected geometry.');return}
         if(!dragCurrent(request)||proposal.edits.some(edit=>doc.getText().slice(edit.range.start,edit.range.end)!==edit.oldText)){finishDrag(request);return}
@@ -660,10 +662,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           void receiveDragCommit(raw)
         }else if(!disposed&&raw?.type==='numericDragVerified'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
-          void receiveDragVerification(raw).catch(error=>{if(expectedDragCommit?.request===raw.request)expectedDragCommit=undefined;if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,message(error))})
+          const apply=()=>{void receiveDragVerification(raw).catch(error=>{if(expectedDragCommit?.request===raw.request)expectedDragCommit=undefined;if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,message(error))})}
+          if(context.extensionMode===vscode.ExtensionMode.Test&&holdPickVerification)heldPickVerifications.push(apply)
+          else apply()
         }else if(!disposed&&raw?.type==='numericDragCancelled'){
+          if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
           if(pendingDrag?.id===raw.request&&raw.generation===generation)finishDrag(pendingDrag,raw.diagnostic)
-        }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&raw?.type==='numericDragFrame'){
+        }else if(!disposed&&context.extensionMode===vscode.ExtensionMode.Test&&(raw?.type==='numericDragFrame'||raw?.type==='numericDragCommitDisplay')){
           latestObservation=raw;pickHistory.push(raw)
         }else if(!disposed&&raw?.type==='referencePickStatus'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}

@@ -11,7 +11,8 @@ import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
 import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
 import type { ComputedPoint } from '../types/geometry'
 import type { CanvasGridSettings } from '../components/canvasGrid'
-import {TypeScriptNumericDrag,sameCanvasGeometry} from './typeScriptNumericDrag'
+import {TypeScriptNumericDrag} from './typeScriptNumericDrag'
+import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 import './typeScriptCanvas.css'
 
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
@@ -20,7 +21,7 @@ export type PreviewHostMessage = {type:'prepareNumericDrag'|'verifyNumericDrag';
   | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
-export type PreviewViewMessage = {type:'numericDragStart';generation:number;request:number;selected:SourceOutput}
+export type PreviewViewMessage = {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput}
   | {type:'numericDragCommit';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragCancelled';generation:number;request:number;diagnostic?:string}
@@ -266,7 +267,9 @@ window.addEventListener('message',async event=>{
   }
   if(message.type==='invalidate'){
     const retained=message.retainNumericDrag!==undefined&&activeDrag?.request===message.retainNumericDrag?activeDrag.final?.geometry:undefined
-    generation=message.generation!;startedGeneration=undefined;clear(retained?'Applying drag…':undefined,retained);if(message.diagnostic)report(message.diagnostic);return
+    generation=message.generation!;startedGeneration=undefined;clear(retained?'Applying drag…':undefined,retained)
+    if(retained&&message.retainNumericDrag!==undefined)send({type:'numericDragCommitDisplay',generation,request:message.retainNumericDrag,geometry:retained})
+    if(message.diagnostic)report(message.diagnostic);return
   }
   if(message.type==='accept'){
     if(message.generation!==generation||!pending)return

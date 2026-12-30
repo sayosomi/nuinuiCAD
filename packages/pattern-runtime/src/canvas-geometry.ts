@@ -44,3 +44,6 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
   }
   return true
 }
+
+// Exact deterministic geometry data from two independently evaluated Canvas results.
+export const sameCanvasGeometry=(a:readonly CanvasGeometry[],b:readonly CanvasGeometry[])=>JSON.stringify(a)===JSON.stringify(b)

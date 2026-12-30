@@ -1,6 +1,7 @@
 import type { CanvasGeometry, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import type { PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { PatternSession } from '../../packages/pattern-runtime/src/session'
+import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 
 type DragFrame = Readonly<{values:NumericDragValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]}>
 type DragSession = Pick<PatternSession,'run'|'stop'>
@@ -10,7 +11,6 @@ type Callbacks = {
   failed:(diagnostic:string)=>void
 }
 const same=(a:NumericDragValues,b:NumericDragValues)=>Object.is(a.dx,b.dx)&&Object.is(a.dy,b.dy)
-export const sameCanvasGeometry=(a:readonly CanvasGeometry[],b:readonly CanvasGeometry[])=>JSON.stringify(a)===JSON.stringify(b)
 
 // The caller provides one separately certified pattern, never recompiles
 // while the pointer is moving, and retains only the most recent queued input.

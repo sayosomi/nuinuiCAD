@@ -4,7 +4,7 @@ import type { CanvasGeometry, NumericDragValues } from '@nuinuicad/sdk/developme
 import type { ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 const values=(dx:number,dy:number):NumericDragValues=>({dx,dy})
 const geometry=(dx:number,dy:number):readonly CanvasGeometry[]=>[{kind:'point',path:['tip'],point:{x:dx,y:dy}}]
-const frame=(dx:number,dy:number):ExecutionResult=>({status:'success',value:{},canvasGeometry:geometry(dx,dy),trace:[]})
+const frame=(dx:number,dy:number):Extract<ExecutionResult,{status:'success'}>=>({status:'success',value:{},canvasGeometry:geometry(dx,dy),trace:[]})
 function fixture(){
   const original=values(-18,2)
   const pattern={dragTarget:{original}} as PreparedPattern

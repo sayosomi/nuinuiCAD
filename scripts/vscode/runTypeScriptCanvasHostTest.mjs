@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
+const scenario=process.argv.slice(2)
+if(scenario.length>1||(scenario.length===1&&scenario[0]!=='--numeric-drag'))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag]')
+const testScenario=scenario.length?'numericDrag':'canvas'
+
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
 const native=process.env.NUINUICAD_RUST_EVALUATION_BINARY;
@@ -130,7 +134,7 @@ const args=['--new-window','--user-data-dir',profile,'--extensions-dir',extensio
 // is instrumented. Native VS Code commands operate on the real editor.
 let app;let result;
 try{
-  app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log},timeout:30000});
+  app=await _electron.launch({executablePath:executable,args,env:{...process.env,NUI_TS_CANVAS_TEST_ROOT:workspace,NUI_TS_CANVAS_TEST_LOG:log,NUI_TS_CANVAS_TEST_SCENARIO:testScenario},timeout:30000});
   const proc=app.process();
   const done=new Promise((resolvePromise,reject)=>{
     if(proc.exitCode!==null){resolvePromise(proc.exitCode);return}
