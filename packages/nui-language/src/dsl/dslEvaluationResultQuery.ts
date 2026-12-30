@@ -3896,21 +3896,31 @@ const proveGraphDirectConstructionPointOperand=(compiled:CompiledDslDocument,aut
   return exactGraphConsumerPointEdge(edges[0],owner.elementId,index,stage,point.index)?id:null;
 };
 
-/** Both ordinary bezier endpoint identities must be proven together.
+/** Both ordinary paired endpoint identities must be proven together.
  * An exact selected endpoint cannot authorize a different required peer. */
-const proveGraphDirectBezierPointOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
+const proveGraphPairedConstructionPointOperand=(compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphRootSourceAuthority>>,
     owner:NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,index:number,logical:LogicalStatement,
-    selected:ModuleGeometryReferenceSemantic,endpoint:"start"|"end",spend:InspectionWorkCharge):string|null=>{
+    selected:ModuleGeometryReferenceSemantic,endpoint:"start"|"end",form:"bezier"|"between-point",spend:InspectionWorkCharge):string|null=>{
   const element=compiled.sourceElementsByStatementIndex.get(index),statement=owner.statement,graph=compiled.typedDependencyGraph;
-  if(!graph||!statement.nameSpan||statement.exported||statement.opensBlock||statement.extractPart||
-      element?.type!=="bezierCurve"||statement.category!=="curve"||statement.type!=="bezierCurve"||statement.construction!=="bezier"||
-      !Array.isArray(element.intermediatePoints)||element.intermediatePoints.length!==0||
-      !exactOrdinaryDrawableInvocation(owner,logical,["start","end","startAngle","startLength","endAngle","endLength"],spend)||
-      typeof element.startHandleLength!=="number"||element.startHandleLength<=0||
-      typeof element.endHandleLength!=="number"||element.endHandleLength<=0)return null;
-  for(const [slot,value] of [["startAngle",element.startHandleAngleDeg],["startLength",element.startHandleLength],
-      ["endAngle",element.endHandleAngleDeg],["endLength",element.endHandleLength]] as const){
-    if(!proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,slot,value,authority.root.sourceRevision,spend))return null;
+  if(!graph||!statement.nameSpan||statement.exported||statement.opensBlock||statement.extractPart)return null;
+  if(form==="bezier"){
+    if(element?.type!=="bezierCurve"||statement.category!=="curve"||statement.type!=="bezierCurve"||statement.construction!=="bezier"||
+        !Array.isArray(element.intermediatePoints)||element.intermediatePoints.length!==0||
+        !exactOrdinaryDrawableInvocation(owner,logical,["start","end","startAngle","startLength","endAngle","endLength"],spend)||
+        typeof element.startHandleLength!=="number"||element.startHandleLength<=0||
+        typeof element.endHandleLength!=="number"||element.endHandleLength<=0)return null;
+    for(const [slot,value] of [["startAngle",element.startHandleAngleDeg],["startLength",element.startHandleLength],
+        ["endAngle",element.endHandleAngleDeg],["endLength",element.endHandleLength]] as const){
+      if(!proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,slot,value,authority.root.sourceRevision,spend))return null;
+    }
+  }else{
+    if(element?.type!=="divisionPoint"||statement.category!=="point"||statement.type!=="divisionPoint"||statement.construction!=="between")return null;
+    const placement=element.placement;
+    if(!placement||typeof placement!=="object"||(placement.kind!=="ratio"&&placement.kind!=="distance")||
+        typeof placement.value!=="number"||!Number.isFinite(placement.value)||placement.value<=0||
+        (placement.kind==="ratio"&&placement.value>=1)||
+        !exactOrdinaryDrawableInvocation(owner,logical,["start","end",placement.kind],spend)||
+        !proveOrdinaryDrawableLiteralSlot(compiled,owner,index,logical,placement.kind,placement.value,authority.root.sourceRevision,spend))return null;
   }
   const sites=(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.rootGeometryReferencesByStatementId.get(owner.statementId);
   if(!sites||!spend(sites.length)||sites.length!==2)return null;
@@ -5049,6 +5059,7 @@ const queryDslOrdinaryConstructionOperandInContext = (
     ?form.category==="line"&&form.construction==="polar"&&endpoint==="start"?"polar"
       :form.category==="arc"&&form.construction==="arc"&&endpoint==="center"?"arc"
       :form.category==="curve"&&form.construction==="bezier"&&(endpoint==="start"||endpoint==="end")?"bezier"
+      :form.category==="point"&&form.construction==="between"&&(endpoint==="start"||endpoint==="end")?"between-point"
       :form.category==="point"&&endpoint==="from"?(form.construction==="offset"?"offset-point":form.construction==="polar"?"polar-point":null):null:null;
   if (graphOnly && !directGraphForm&&(form.construction!=="segment" || (endpoint!=="start"&&endpoint!=="end") || (!hit.moduleSite&&(!authoredDerived&&(!path||path.absolute))))) return null;
   const owner=proveOrdinaryDrawableOwnerInContext(compiled,index,form.category,revision,form.construction,spendWork,graphAuthority??undefined);
@@ -5069,12 +5080,14 @@ const queryDslOrdinaryConstructionOperandInContext = (
       reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
-  if(graphAuthority&&directGraphForm==="bezier"){
+  if(graphAuthority&&(directGraphForm==="bezier"||directGraphForm==="between-point")){
     if(endpoint!=="start"&&endpoint!=="end")return null;
-    const pointId=proveGraphDirectBezierPointOperand(compiled,graphAuthority,owner,index,logical,reference,endpoint,spendWork);
-    return pointId?{elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset,endpoint,consumerForm:"bezier",singleSegment:true}:null;
+    const pointId=proveGraphPairedConstructionPointOperand(compiled,graphAuthority,owner,index,logical,reference,endpoint,directGraphForm,spendWork);
+    if(!pointId)return null;
+    const base={elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset,endpoint};
+    return directGraphForm==="bezier"?{...base,consumerForm:"bezier",singleSegment:true}:{...base,consumerForm:"between-point"};
   }
-  if(graphAuthority&&directGraphForm&&directGraphForm!=="bezier"){
+  if(graphAuthority&&directGraphForm&&directGraphForm!=="bezier"&&directGraphForm!=="between-point"){
     const pointId=proveGraphDirectConstructionPointOperand(compiled,graphAuthority,owner,index,logical,reference,valueSpan,directGraphForm,spendWork);
     if(!pointId)return null;
     const base={elementId:owner.elementId,pointId,statementIndex:index,sourceRevision:revision,token,offset};
