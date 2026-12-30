@@ -53,6 +53,8 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       "**/*.browser.test.ts",
+      // The SDK real-module test runs in Node with an explicitly built WASM artifact.
+      "packages/sdk/test/hand.test.ts",
       ...(runPerformanceSuites ? [] : performanceSuiteGlobs),
       ...(runBenchmarkSuites ? [] : benchmarkSuiteGlobs)
     ],
