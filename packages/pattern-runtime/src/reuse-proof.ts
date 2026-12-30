@@ -3,15 +3,25 @@ import { posix } from 'node:path'
 import type { Entry } from './contracts.ts'
 import { sourcePath } from './dependencies.ts'
 
-type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart'
+type Kind = 'value' | 'part' | 'function' | 'geometry' | 'definePart' | 'canvas' | 'canvasView'
 type Module = {
   file: ts.SourceFile
   bindings: Map<string, Kind>
   exports: Map<string, Kind>
   imports: { local: string; path: string; exported: string }[]
   functions: (ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression)[]
-  edits: { at: number; text: string }[]
+  owners: Map<ts.FunctionLikeDeclaration,string>
+  partIds: Map<string,string>
+  canvasIds: Map<string,string>
+  edits: ReuseEdit[]
 }
+type ReuseEdit = Readonly<{at:number;text:string}>
+type PartEdge = Readonly<{from:string;to:string;site:string}>
+export type ReusableCanvasProof = Readonly<{
+  edits: ReadonlyMap<string, readonly ReuseEdit[]>
+  // The original compiler call-site IDs, never runtime frame strings.
+  uniqueGeometryPaths: ReadonlyMap<string, readonly string[]>
+}>
 const GEOMETRY = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
 const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'toJSON', 'valueOf', 'toString'])
 const binary = new Set([
@@ -44,15 +54,39 @@ function exported(node: ts.Node) {
 // mutable or ambient bindings, identity comparisons, unresolved calls and
 // external libraries select the original fresh-isolation path.
 export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: Entry): Map<string, string> | undefined {
+  const proof=prove(sources,entry,false)
+  if(!proof)return undefined
+  return applyReuseEdits(sources,proof.edits)
+}
+
+// A separate stricter Canvas certificate. No dynamic invocation topology
+// in the first editable slice; no expansion of the ordinary #3540 proof.
+export function proveReusableCanvasParts(sources:ReadonlyMap<string,string>,entry:Entry):ReusableCanvasProof|undefined {
+  return prove(sources,entry,true)
+}
+
+export function applyReuseEdits(sources:ReadonlyMap<string,string>,edits:ReadonlyMap<string,readonly ReuseEdit[]>):Map<string,string>{
+  const transformed=new Map<string,string>()
+  for(const [path,changes] of edits){
+    let text=sources.get(path)
+    if(text===undefined)throw Error('Certified source unavailable')
+    for(const edit of [...changes].sort((a,b)=>b.at-a.at))text=text.slice(0,edit.at)+edit.text+text.slice(edit.at)
+    transformed.set(path,text)
+  }
+  return transformed
+}
+
+function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean):ReusableCanvasProof|undefined {
   try {
     const modules = new Map<string, Module>()
+    const edges:PartEdge[]=[], geometry=new Map<string,string>()
     const collect = (path: string): Module => {
       const previous = modules.get(path)
       if (previous) return previous
       const text = sources.get(path)
       supported(text !== undefined)
       const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
-      const module: Module = { file, bindings:new Map(), exports:new Map(), imports:[], functions:[], edits:[] }
+      const module: Module = { file, bindings:new Map(), exports:new Map(), imports:[], functions:[], owners:new Map(),partIds:new Map(),canvasIds:new Map(),edits:[] }
       modules.set(path,module)
       const bind = (name: string, kind: Kind, isExport = false) => {
         supported(nameIsSafe(name) && !module.bindings.has(name) && !module.imports.some(i=>i.local===name))
@@ -83,8 +117,8 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
           if (item.isTypeOnly) continue
           const imported = item.propertyName?.text ?? item.name.text
           if (specifier === '@nuinuicad/sdk') {
-            supported(imported === 'definePart' || GEOMETRY.has(imported))
-            bind(item.name.text, imported === 'definePart' ? 'definePart' : 'geometry')
+            supported(imported === 'definePart' || GEOMETRY.has(imported) || canvasMode&&imported==='canvas')
+            bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':'geometry')
           } else {
             supported(target!==undefined)
             supported(nameIsSafe(item.name.text) && !module.bindings.has(item.name.text) && !module.imports.some(i=>i.local===item.name.text))
@@ -110,6 +144,18 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
                 && modifiersAllowed(callback,[]) && (!ts.isFunctionExpression(callback) || !callback.name))
               bind(declaration.name.text,'part',exported(statement))
               module.functions.push(callback)
+              const id=path+':part:'+declaration.name.getStart(file)
+              module.partIds.set(declaration.name.text,id);module.owners.set(callback,id)
+            } else if(canvasMode&&ts.isCallExpression(init)&&ts.isIdentifier(init.expression)&&module.bindings.get(init.expression.text)==='canvas'){
+              supported(init.arguments.length===1&&ts.isObjectLiteralExpression(init.arguments[0]!))
+              const props=init.arguments[0]!.properties
+              supported(props.length===1&&ts.isPropertyAssignment(props[0]!)&&ts.isIdentifier(props[0]!.name)&&props[0]!.name.text==='draw')
+              const callback=props[0]!.initializer
+              supported((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&!callback.asteriskToken
+                &&modifiersAllowed(callback,[])&&(!ts.isFunctionExpression(callback)||!callback.name)&&callback.parameters.length===0)
+              bind(declaration.name.text,'canvasView',exported(statement))
+              const id=path+':canvas:'+declaration.name.getStart(file)
+              module.canvasIds.set(declaration.name.text,id);module.owners.set(callback,id);module.functions.push(callback)
             } else {
               // Only scalar captured constants are certified. A shared
               // captured object is not a newly produced part result; until
@@ -125,17 +171,21 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
       return module
     }
     const selected = collect(entry.file)
-    supported(selected.exports.get(entry.exportName)==='function' || selected.exports.get(entry.exportName)==='part')
+    supported(canvasMode?selected.exports.get(entry.exportName)==='canvasView':selected.exports.get(entry.exportName)==='function'||selected.exports.get(entry.exportName)==='part')
     for (const module of modules.values()) {
       for (const i of module.imports) {
         const kind=modules.get(i.path)?.exports.get(i.exported)
         supported(kind && !module.bindings.has(i.local))
         module.bindings.set(i.local,kind)
+        if(kind==='part'){
+          const id=modules.get(i.path)?.partIds.get(i.exported);supported(id!==undefined)
+          module.partIds.set(i.local,id)
+        }
       }
     }
     for (const [path,module] of modules) {
       for (const fn of module.functions) {
-        const bindings=new Map(module.bindings)
+        const bindings=new Map(module.bindings),owner=module.owners.get(fn)
         const bindLocal=(n:ts.BindingName):void=>{
           if(ts.isIdentifier(n)){
             supported(nameIsSafe(n.text)&&!bindings.has(n.text))
@@ -170,22 +220,30 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
           if(ts.isPrefixUnaryExpression(n)){supported([ts.SyntaxKind.PlusToken,ts.SyntaxKind.MinusToken,ts.SyntaxKind.ExclamationToken].includes(n.operator));expr(n.operand);return}
           if(ts.isBinaryExpression(n)){
             supported(binary.has(n.operatorToken.kind))
+            if(canvasMode)supported(![ts.SyntaxKind.AmpersandAmpersandToken,ts.SyntaxKind.BarBarToken,ts.SyntaxKind.QuestionQuestionToken].includes(n.operatorToken.kind))
             // Object identity is not a structural cache key. Do not certify
             // identity-observing expressions (comparison with a scalar is safe).
             if(n.operatorToken.kind===ts.SyntaxKind.EqualsEqualsEqualsToken||n.operatorToken.kind===ts.SyntaxKind.ExclamationEqualsEqualsToken)supported(literal(n.left)||literal(n.right))
             expr(n.left);expr(n.right);return
           }
-          if(ts.isConditionalExpression(n)){expr(n.condition);expr(n.whenTrue);expr(n.whenFalse);return}
+          if(ts.isConditionalExpression(n)){supported(!canvasMode);expr(n.condition);expr(n.whenTrue);expr(n.whenFalse);return}
           if(ts.isCallExpression(n)){
             supported(ts.isIdentifier(n.expression)&&!n.questionDotToken)
             const kind=bindings.get(n.expression.text)
             supported(kind==='part'||kind==='geometry') // ordinary helper call context is not certified yet
             for(const argument of n.arguments)expr(argument)
+            const site=path+':'+n.getStart(module.file)
+            if(canvasMode&&owner){
+              if(kind==='part'){
+                const to=module.partIds.get(n.expression.text);supported(to!==undefined)
+                edges.push({from:owner,to,site})
+              }else geometry.set(site,owner)
+            }
             if(kind==='part'){
               supported(n.arguments.length===1)
               // Only certified, statically resolved part calls carry an
               // internal occurrence coordinate. All user expressions remain JS.
-              module.edits.push({at:n.getEnd()-1,text:(n.arguments.hasTrailingComma?'':',')+JSON.stringify(path+':'+n.getStart(module.file))})
+              module.edits.push({at:n.getEnd()-1,text:(n.arguments.hasTrailingComma?'':',')+JSON.stringify(site)})
             }
             return
           }
@@ -204,7 +262,7 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
             return
           }
           if(ts.isReturnStatement(n)){supported(n.expression);expr(n.expression);return}
-          if(ts.isIfStatement(n)){expr(n.expression);statement(n.thenStatement);if(n.elseStatement)statement(n.elseStatement);return}
+          if(ts.isIfStatement(n)){supported(!canvasMode);expr(n.expression);statement(n.thenStatement);if(n.elseStatement)statement(n.elseStatement);return}
           if(ts.isThrowStatement(n)){
             const e=n.expression
             supported(ts.isNewExpression(e)&&ts.isIdentifier(e.expression)&&e.expression.text==='Error'&&e.arguments?.length===1&&ts.isStringLiteral(e.arguments[0]!))
@@ -218,12 +276,27 @@ export function proveReusableParts(sources: ReadonlyMap<string, string>, entry: 
       }
     }
     supported([...modules.values()].some(m=>[...m.bindings.values()].includes('part')))
-    const transformed=new Map<string,string>()
-    for(const [path,module] of modules){
-      let text=module.file.text
-      for(const edit of module.edits.sort((a,b)=>b.at-a.at)) text=text.slice(0,edit.at)+edit.text+text.slice(edit.at)
-      transformed.set(path,text)
+    const edits=new Map([...modules].map(([path,module])=>[path,module.edits] as const))
+    const uniqueGeometryPaths=new Map<string,readonly string[]>()
+    if(canvasMode){
+      const root=selected.canvasIds.get(entry.exportName);supported(root)
+      // Saturate multiplicity through every reachable call-site edge.
+      // A separate invocation of a parent also makes all its descendants
+      // ambiguous. Refuse cycles and bounded overgrowth instead of
+      // interpreting dynamic runtime identity from source text.
+      const paths=new Map<string,readonly string[]|null>()
+      const outgoing=new Map<string,PartEdge[]>()
+      for(const edge of edges){const group=outgoing.get(edge.from)??[];group.push(edge);outgoing.set(edge.from,group)}
+      let visited=0
+      const visit=(owner:string,path:readonly string[],ancestors:ReadonlySet<string>)=>{
+        supported(!ancestors.has(owner)&&++visited<=10000&&path.length<=128)
+        if(paths.has(owner))paths.set(owner,null)
+        else paths.set(owner,path)
+        for(const edge of outgoing.get(owner)??[])visit(edge.to,[...path,edge.site],new Set([...ancestors,owner]))
+      }
+      visit(root,[],new Set())
+      for(const [site,owner] of geometry){const path=paths.get(owner);if(path?.length)uniqueGeometryPaths.set(site,path)}
     }
-    return transformed
+    return {edits,uniqueGeometryPaths}
   } catch { return undefined }
 }
