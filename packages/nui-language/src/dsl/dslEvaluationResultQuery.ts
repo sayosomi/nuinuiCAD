@@ -3760,7 +3760,7 @@ const proveGraphDirectConstructionPointOperand=(compiled:CompiledDslDocument,aut
   if(destination?.type==="offsetPoint"&&(destination.fromPointId!==id||typeof anchor!=="object"||"pointKey" in anchor))return null;
   const inputs=compiled.geometryInputTargetsByElementId?.get(owner.elementId),root=inputs?.get(key);
   if(compiled.moduleMaterialization){
-    if(!root||!("kind" in root)||root.kind!=="drawable"||root.elementId!==id||root.geometryType!=="point"||root.sourceText!==reference.source||
+    if(!root||typeof root!=="object"||!("kind" in root)||root.kind!=="drawable"||root.elementId!==id||root.geometryType!=="point"||root.sourceText!==reference.source||
         root.pointKey!==undefined||!Array.isArray(root.stagePath)||root.stagePath.length!==1||root.stagePath[0]!=="final")return null;
   }else if(inputs?.has(key))return null;
   if(compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(owner.elementId)?.has(key)||
