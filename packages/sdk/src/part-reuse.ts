@@ -4,8 +4,11 @@
 type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
 export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'; frames:readonly SourceFrame[] }>
-export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[] }>
-type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number }
+export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
+export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence}>
+export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
+type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
+type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;bindingMode:boolean }
 
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
@@ -195,9 +198,9 @@ export function runReusableEvaluation<T>(draw:()=>T): {value:T;trace:readonly Pa
 
 // Source recording is an explicit fresh evaluation mode of the same part
 // transaction. It never keys, freezes, or replays author values for caching.
-export function beginSourceEvaluation() {
+export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0}
+  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -222,16 +225,69 @@ export function recordSourceGeometry(site:string, value:object, endpoints?:reado
   }
 }
 
+export function sourceCaptureActive():boolean {
+  const source=transaction?.source
+  return !!source&&source.bindingMode&&!source.disabled&&!source.usesOverflow
+}
+export function recordSourceUses(result:object,inputs:readonly {role:string;value:object}[]):void{
+  const source=transaction?.source,target=source?.receipts.get(result)
+  if(!source||source.usesOverflow)return
+  // A traced construction whose parent occurrence was not identifiable
+  // must not silently disappear from the proof's execution census.
+  if(!target){source.usesOverflow=true;source.uses=[];return}
+  for(const {role,value} of inputs){
+    const input=source.receipts.get(value)
+    const size=(o:SourceOccurrence)=>o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
+    source.usesChars+=role.length+(input?size(input):0)+size(target)
+    if(source.uses.length>=10000||source.usesChars>2*1024*1024){source.usesOverflow=true;source.uses=[];return}
+    source.uses.push({target,role,...(input?{input}:{})})
+  }
+}
+// Const initializers are evaluated exactly once by the normal author
+// execution. Record the value identity and actual lexical part frame only.
+export function recordSourceBinding(binding:string,value:object):void {
+  const source=transaction?.source
+  if(!source||source.disabled||source.bindingOverflow||currentFrame()?.sourceKnown===false)return
+  if(source.bindings.length>=10000){source.bindingOverflow=true;source.bindings=[];return}
+  const instance=currentFrame()?.instance??'entry'
+  const key=instance.length+':'+instance+binding
+  const ordinal=source.bindingCalls.get(key)??0
+  source.bindingCalls.set(key,ordinal+1)
+  const frames:SourceFrame[]=[]
+  for(const frame of transaction!.stack)if(frame.sourceFrame)frames.push(frame.sourceFrame)
+  source.bindings.push({binding,instance,ordinal,frames,value})
+}
+type BindingLeaves=(value:object,visit:(object:object,members:readonly string[])=>void)=>void
+function bindingIndex(source:SourceRecording,leaves:BindingLeaves|undefined){
+  if(!leaves||source.bindingOverflow)return undefined
+  const index=new WeakMap<object,BindingReference[]>()
+  const totals=new Map<string,number>()
+  for(const binding of source.bindings)totals.set(binding.binding,(totals.get(binding.binding)??0)+1)
+  let count=0,chars=0
+  for(const {value,...binding} of source.bindings){
+    leaves(value,(object,members)=>{
+      if(source.bindingOverflow)return
+      chars+=binding.binding.length+binding.instance.length+binding.frames.reduce((n,f)=>n+f.instance.length+f.site.length,0)+members.reduce((n,m)=>n+m.length,0)
+      if(++count>10000||chars>2*1024*1024){source.bindingOverflow=true;return}
+      const list=index.get(object)??[]
+      list.push({...binding,count:source.bindingCalls.get(binding.instance.length+':'+binding.instance+binding.binding)!,totalCount:totals.get(binding.binding)!,members});index.set(object,list)
+    })
+    if(source.bindingOverflow)return undefined
+  }
+  return index
+}
+
 // Observe only values that the normal JSON conversion actually emits.
 // Do not traverse getters or read arbitrary properties separately. The
 // path describes the serialized selection, not an inferred authored slot.
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void): {json:string|undefined;outputs:readonly SourceOutput[]} {
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
+  const indexed=bindingIndex(source,leaves)
   const paths=new WeakMap<object,readonly string[]>()
   const outputs:SourceOutput[]=[]
   let first=true
-  let chars=0
+  let chars=0,outputBindingChars=0
   const json=stringify(value,function(this:object,key:string,current:unknown){
     const parent=paths.get(this)
     const path:string[]|undefined=first||parent?[]:undefined
@@ -245,10 +301,16 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
       if(receipt){
         chars+=receipt.instance.length+receipt.site.length+receipt.frames.reduce((n,frame)=>n+frame.instance.length+frame.site.length,0)+path.reduce((n,k)=>n+k.length,0)
         if(outputs.length>=10000||chars>2*1024*1024)source.disabled=true
-        else outputs.push({...receipt,path})
+        else {
+          const bindings=indexed?.get(current)
+          // Count copied receipt bytes for each rendered alias independently.
+          if(bindings)outputBindingChars+=bindings.reduce((n,b)=>n+b.binding.length+b.instance.length+b.frames.reduce((m,f)=>m+f.instance.length+f.site.length,0)+b.members.reduce((m,k)=>m+k.length,0),0)
+          if(outputBindingChars>2*1024*1024)source.bindingOverflow=true
+          outputs.push({...receipt,path,...(bindings&&!source.bindingOverflow?{bindings}:{})})
+        }
       }
     }
     return current
   })
-  return {json,outputs:source.disabled?[]:outputs}
+  return {json,outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:source.uses}
 }

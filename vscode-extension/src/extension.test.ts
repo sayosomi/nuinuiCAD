@@ -5672,7 +5672,12 @@ describe("VS Code production document lifecycle", () => {
         const ja = "nuinuiCAD: コピーする図形を選択してください。";
         expect(binding).toMatchObject({ key: "ctrl+c", mac: "cmd+c" });
         expect(runInNewContext(enablement, context())).toBe(false);
-        expect(manifest.menus.commandPalette.find(item => item.command === id)?.when).toBe("activeCustomEditorId == 'nuinuiCAD.canvas'");
+        const copyPaletteWhen = manifest.menus.commandPalette.find(item => item.command === id)?.when;
+        expect(copyPaletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'");
+        expect(runInNewContext(copyPaletteWhen!, context())).toBe(true);
+        expect(runInNewContext(copyPaletteWhen!, context(false, "nuinuiCAD.tsCanvas"))).toBe(true);
+        expect(runInNewContext(copyPaletteWhen!, context(false, "nuinuiCAD.outputPreview"))).toBe(false);
+        expect(runInNewContext(copyPaletteWhen!, context(false, ""))).toBe(false);
         expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
         // The platform condition is intersected with the contributed command precondition.
         await vi.waitFor(() => expect(emptyGate()).toBe(true));

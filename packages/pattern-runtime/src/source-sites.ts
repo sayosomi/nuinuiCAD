@@ -11,15 +11,18 @@ export type ArgumentSite = Readonly<{
   role: string; type: string; value: Span; key?: Span; shorthand?: true
   kind: 'literal' | 'reference' | 'expression' | 'missing'
   definition?: Definition
+  referenceKind?: 'point'|'path'
 }>
 export type CallSite = Readonly<{
   id: string; file: string; fileHash: string; call: Span; operation: string
   calleeEnd: number; argsStart: number; definition?:Definition
   arguments: readonly ArgumentSite[]
 }>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;arrayMap?:{receiverEnd:number;argsStart:number}}>
 export type SourceSites = Readonly<{
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
-  helpers: readonly {file:string;name:string}[]
+  helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string}[]
+  bindings?: readonly BindingSite[]
 }>
 const AUTHOR = '/author/'
 const SDK = '/sdk/'
@@ -147,6 +150,7 @@ function runtimeDeclaration(declaration:ts.Declaration):boolean{
 }
 
 function definitionOf(checker: ts.TypeChecker, expression: ts.Expression, shorthand?: ts.ShorthandPropertyAssignment): Definition | undefined {
+  if(ts.isNonNullExpression(expression))return definitionOf(checker,expression.expression)
   const member=ts.isPropertyAccessExpression(expression)||ts.isElementAccessExpression(expression)
   const base=member?definitionOf(checker,expression.expression):undefined
   // Every link in a reference must have a current, non-ambient binding.
@@ -181,7 +185,7 @@ function literal(expression: ts.Expression) {
 }
 
 function reference(expression: ts.Expression): boolean {
-  return ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression)
+  return ts.isIdentifier(expression) || ts.isNonNullExpression(expression)&&reference(expression.expression) || ts.isPropertyAccessExpression(expression)
     && !expression.questionDotToken && reference(expression.expression)
     || ts.isElementAccessExpression(expression) && !expression.questionDotToken
       && ts.isNumericLiteral(expression.argumentExpression) && reference(expression.expression)
@@ -191,12 +195,36 @@ function propertyKey(name: ts.PropertyName) {
   return ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
 }
 
+// Identify the SDK type by its real declaration, not its printed alias or
+// the editor's inlay text. Point is branded, while path variants share Path.
+function referenceType(checker:ts.TypeChecker,type:ts.Type):ArgumentSite['referenceKind']{
+  const sdkMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY)
+  if(type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return undefined
+  if(checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)
+    &&d.name.expression.getText()==='pointKind'&&d.getSourceFile().fileName===SDK_GEOMETRY)))return 'point'
+  if(sdkMember('start')&&sdkMember('end')&&sdkMember('length')&&sdkMember('kind'))return 'path'
+  return undefined
+}
+function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean{
+  if(depth>8||type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return false
+  if(referenceType(checker,type))return true
+  const part=checker.getPropertiesOfType(type).some(p=>p.declarations?.some(d=>ts.isPropertySignature(d)&&ts.isComputedPropertyName(d.name)
+    &&d.name.expression.getText()==='partKind'&&d.getSourceFile().fileName===SDK_GEOMETRY))
+  if(part)return true
+  if(checker.isArrayType(type)||checker.isTupleType(type)){
+    const element=checker.getIndexTypeOfType(type,ts.IndexKind.Number)
+    return !!element&&(element.isUnion()?element.types.some(t=>referenceContainer(checker,t,depth+1)):referenceContainer(checker,element,depth+1))
+  }
+  return false
+}
 function argument(checker: ts.TypeChecker, role: string, expected: ts.Type, expression: ts.Expression,
   key?: ts.PropertyName, shorthand?: ts.ShorthandPropertyAssignment): ArgumentSite {
   const def = reference(expression) ? definitionOf(checker, expression, shorthand) : undefined
   const actual=checker.getTypeAtLocation(expression)
   const kind = containsComment(expression.getText()) || actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ? 'expression' : literal(expression) ? 'literal' : def ? 'reference' : 'expression'
+  const referenceKind=referenceType(checker,expected)
   return { role, type: checker.typeToString(expected), value: range(expression), kind,
+    ...(referenceKind?{referenceKind}:{}),
     ...(key ? { key: range(key) } : {}), ...(shorthand ? { shorthand: true } : {}),
     ...(def ? { definition: def } : {}) }
 }
@@ -256,12 +284,13 @@ export function analyzeCanvasSourceSites(identity:ExecutionIdentity,sources:Read
   if(identity.sourceFingerprint!==sourceFingerprint(sources))throw new Error('Source identity is stale')
   const program=createProgram(sources,sdk,identity.entry.file)
   if(!canvasEntriesFromProgram(program,identity.entry.file).includes(identity.entry.exportName))throw new Error('Selected export is not an explicit Canvas preview')
-  return analyzeProgramSites(identity,program)
+  return analyzeProgramSites(identity,program,true)
 }
-function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program):SourceSites {
+function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindingsEnabled=false):SourceSites {
   const checker = program.getTypeChecker()
   const calls: CallSite[] = []
-  const helpers:{file:string;name:string}[]=[]
+  const bindings:BindingSite[]=[]
+  const helpers:{file:string;name:string;bindingName?:string;mapName?:string}[]=[]
   const entryFile=program.getSourceFile(AUTHOR+identity.entry.file)
   const entryModule=entryFile&&checker.getSymbolAtLocation(entryFile)
   let entrySymbol=entryModule&&checker.getExportsOfModule(entryModule).find(symbol=>symbol.name===identity.entry.exportName)
@@ -274,10 +303,23 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program):Sour
     if (!path) continue
     const fileHash = hash(file.text)
     const identifiers=new Set<string>()
-    const initialCount=calls.length
+    const initialCount=calls.length,initialBindings=bindings.length
     const diagnostics = [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)]
     const visit = (node: ts.Node) => {
       if(ts.isIdentifier(node))identifiers.add(node.text)
+      if(bindingsEnabled&&ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer
+        &&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&!ambientDeclaration(node)){
+        const type=checker.getTypeAtLocation(node.name)
+        if(referenceContainer(checker,type)){
+          const init=node.initializer
+          const arrayMap=ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&!init.questionDotToken
+            &&!init.expression.questionDotToken&&init.expression.name.text==='map'&&ts.isArrayLiteralExpression(init.expression.expression)
+            &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
+            ?{receiverEnd:init.expression.expression.end,argsStart:init.arguments.pos}:undefined
+          bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
+            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(arrayMap?{arrayMap}:{})})
+        }
+      }
       if (ts.isCallExpression(node) && !node.questionDotToken) {
         const sig = checker.getResolvedSignature(node)
         const decl = valueDeclaration(checker,node.expression)
@@ -299,15 +341,20 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program):Sour
       ts.forEachChild(node, visit)
     }
     visit(file)
-    if(calls.length!==initialCount){
+    if(calls.length!==initialCount||bindings.length!==initialBindings){
       let name='__nuiTraceSourceCall'
       // TypeScript normalizes escaped identifier spelling. Text searching
       // would miss a different spelling of the same lexical binding.
       while(identifiers.has(name))name+='_'
-      helpers.push({file:path,name})
+      let bindingName='__nuiTraceSourceBinding'
+      while(identifiers.has(bindingName))bindingName+='_'
+      let mapName='__nuiTraceBoundArrayMap'
+      while(identifiers.has(mapName))mapName+='_'
+      helpers.push({file:path,name,...(bindings.length!==initialBindings?{bindingName}:{}),
+        ...(bindings.slice(initialBindings).some(b=>b.arrayMap)?{mapName}:{})})
     }
   }
-  return { identity, calls, helpers, ...(entryDefinition?{entryDefinition}:{}) }
+  return { identity, calls, helpers, ...(bindingsEnabled?{bindings}:{}), ...(entryDefinition?{entryDefinition}:{}) }
 }
 
 // The cursor is allowed only in an actual omitted positional slot, not
@@ -327,7 +374,9 @@ function viableSignatures(checker:ts.TypeChecker,node:ts.CallExpression,index:nu
     })
     if(!acceptable)return []
     const p=params[index]!
-    return [{operation,role:p.name,type:checker.typeToString(checker.getTypeOfSymbolAtLocation(p,node)),arity:params.length}]
+    const expected=checker.getTypeOfSymbolAtLocation(p,node)
+    const referenceKind=referenceType(checker,expected)
+    return [{operation,role:p.name,type:checker.typeToString(expected),arity:params.length,referenceKind}]
   })
 }
 function uniqueRole(viable:ReturnType<typeof viableSignatures>){
@@ -392,7 +441,7 @@ function findDraftArgument(sources: ReadonlyMap<string, string>, sdk: ReadonlyMa
         const index=node.arguments.length
         const role=uniqueRole(viableSignatures(checker,node,index))
         if(role&&verifyDraftCompletion(sources,sdk,path,entry,node,index,role,program))found.push({operation:role.operation,index,callStart:node.getStart(file),
-          argument:{role:role.role,type:role.type,kind:'missing',value:{start:cursor,end:cursor}}})
+          argument:{role:role.role,type:role.type,kind:'missing',value:{start:cursor,end:cursor},...(role.referenceKind?{referenceKind:role.referenceKind}:{})}})
       }
     }
     ts.forEachChild(node,visit)
@@ -427,7 +476,7 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
   // resolution of the candidate below also verifies the resulting role.
   if(!replacementExpression(replacement))return undefined
   const oldText=source.slice(arg.value.start,arg.value.end)
-  const newText=arg.shorthand ? oldText+': '+replacement : replacement
+  const newText=oldText===replacement?oldText:arg.shorthand ? oldText+': '+replacement : replacement
   const candidate=new Map(sources)
   candidate.set(call.file,source.slice(0,arg.value.start)+newText+source.slice(arg.value.end))
   // The actual compiler must still resolve the same geometry operation and
@@ -443,15 +492,26 @@ export function planArgumentEdit(table: SourceSites, current: ExecutionIdentity,
 // twice. The original source table never uses transformed offsets.
 export function instrumentSourceSites(table: SourceSites, path: string, text: string): string {
   const sites=table.calls.filter(c=>c.file===path)
-  if(!sites.length)return text
-  const helper=table.helpers.find(h=>h.file===path)?.name
+  const bindings=table.bindings?.filter(b=>b.file===path)??[]
+  if(!sites.length&&!bindings.length)return text
+  const names=table.helpers.find(h=>h.file===path)
+  const helper=names?.name
   const currentHash=hash(text)
-  if(!helper||sites.some(site=>site.fileHash!==currentHash))throw new Error('Source trace table is stale')
+  if(!helper||sites.some(site=>site.fileHash!==currentHash)||bindings.some(site=>site.fileHash!==currentHash)||bindings.length&&!names?.bindingName)throw new Error('Source trace table is stale')
   const edits=sites.flatMap(site=>[
     {start:site.call.start,end:site.call.start,text:helper+'('+JSON.stringify(site.id)+','},
     {start:site.calleeEnd,end:site.argsStart,text:', ['},
     {start:site.call.end-1,end:site.call.end-1,text:']'},
   ])
+  for(const binding of bindings){
+    if(binding.arrayMap){
+      if(!names?.mapName)throw Error('Missing bound array map helper')
+      edits.push({start:binding.initializer.start,end:binding.initializer.start,text:names.mapName+'('+JSON.stringify(binding.id)+','},
+        {start:binding.arrayMap.receiverEnd,end:binding.arrayMap.argsStart,text:',()=>['},
+        {start:binding.initializer.end-1,end:binding.initializer.end-1,text:']'})
+    }else edits.push({start:binding.initializer.start,end:binding.initializer.start,text:names!.bindingName+'('+JSON.stringify(binding.id)+','+String(binding.arrayLiteral)+','},
+      {start:binding.initializer.end,end:binding.initializer.end,text:')'})
+  }
   // At a shared offset, insert closing inner wrapper before opening the
   // following wrapper. Nested calls never overlap callee replacement spans.
   let transformed=text
@@ -461,7 +521,7 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
   // ESM imports are linked before module evaluation regardless of textual
   // position. Append the trusted import on its own statement rather than
   // moving a legal leading hashbang, directive prologue or BOM.
-  return transformed+'\n;import {traceSourceCall as '+helper+'} from "nui:source-trace";\n'
+  return transformed+'\n;import {traceSourceCall as '+helper+(names?.bindingName?', traceSourceBinding as '+names.bindingName:'')+(names?.mapName?', traceSourceArrayMap as '+names.mapName:'')+'} from "nui:source-trace";\n'
 }
 
 export function selectedArgument(table:SourceSites,current:ExecutionIdentity,file:string,selection:Span) {
@@ -470,6 +530,137 @@ export function selectedArgument(table:SourceSites,current:ExecutionIdentity,fil
     .filter(arg=>arg.kind!=='expression'&&arg.value.start===selection.start&&arg.value.end===selection.end)
     .map(argument=>({call,argument})))
   return matches.length===1?matches[0]:undefined
+}
+
+// A reference pick targets the *value* of an actual SDK geometry argument,
+// not its name, UI hint or enclosing call. Tab-selected spans must be
+// exact; a caret may be anywhere in the value, including its end.
+export function referencePickArgument(table:SourceSites,current:ExecutionIdentity,file:string,selection:Span) {
+  if(!authorized({...current,trusted:true},table.identity)
+    ||!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
+    ||selection.start<0||selection.end<selection.start)return undefined
+  const candidates=table.calls.filter(call=>call.file===file).flatMap(call=>call.arguments
+    .filter(argument=>argument.kind==='reference'&&argument.referenceKind!==undefined)
+    .map(argument=>({call,argument})))
+  if(selection.start!==selection.end){
+    const exact=candidates.filter(({argument})=>argument.value.start===selection.start&&argument.value.end===selection.end)
+    return exact.length===1?exact[0]:undefined
+  }
+  const inside=candidates.filter(({argument})=>argument.value.start<=selection.start&&selection.start<argument.value.end)
+  const matches=inside.length?inside:candidates.filter(({argument})=>argument.value.end===selection.start)
+  return matches.length===1?matches[0]:undefined
+}
+
+export type ReferenceBinding = Readonly<{binding:string;members:readonly string[]}>
+export type ReferenceExpression = Readonly<{binding:string;members:readonly string[];expression:string;sequentialInitialization:boolean}>
+
+// Translate actual runtime declaration receipts into ordinary accessible
+// expressions at the current author location. Never use a displayed path
+// component as a guessed variable name. Imported aliases and namespaces
+// are resolved using the same TypeScript Program as source sites.
+export function scopedReferenceExpressions(table:SourceSites,current:ExecutionIdentity,sources:ReadonlyMap<string,string>,
+  sdk:ReadonlyMap<string,string>,file:string,offset:number,receipts:readonly ReferenceBinding[]):readonly ReferenceExpression[]{
+  if(!authorized({...current,trusted:true},table.identity)||current.sourceFingerprint!==sourceFingerprint(sources)
+    ||!Number.isSafeInteger(offset)||offset<0||!receipts.length)return []
+  const program=createProgram(sources,sdk,current.entry.file),checker=program.getTypeChecker()
+  const source=program.getSourceFile(AUTHOR+file)
+  if(!source||offset>source.end)return []
+  let location:ts.Node=source
+  const visit=(node:ts.Node)=>{
+    // A caret at the end of a child is already outside that child.
+    // In particular, the closing brace belongs to the block but the
+    // insertion position immediately after it does not. The source file
+    // itself remains the lexical location at EOF.
+    if(node===source||(node.getStart(source)<=offset&&offset<node.end)){
+      location=node;ts.forEachChild(node,visit)
+    }
+  }
+  visit(source)
+  const bindingIds=new Map((table.bindings??[]).map(b=>[b.id,b]))
+  const typeOnly=(symbol:ts.Symbol)=>symbol.declarations?.some(d=>{
+    if(ts.isImportClause(d))return d.isTypeOnly
+    if(ts.isImportSpecifier(d))return d.isTypeOnly||d.parent.parent.isTypeOnly
+    if(ts.isNamespaceImport(d))return d.parent.isTypeOnly
+    if(ts.isExportSpecifier(d))return d.isTypeOnly||d.parent.parent.isTypeOnly
+    return false
+  })
+  const declared=(symbol:ts.Symbol):string|undefined=>{
+    if(typeOnly(symbol))return undefined
+    const resolved=symbol.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(symbol):symbol
+    const decl=resolved.valueDeclaration
+    if(!decl||!ts.isVariableDeclaration(decl)||!ts.isIdentifier(decl.name))return undefined
+    const path=authorPath(decl.getSourceFile().fileName)
+    return path&&path+':binding:'+decl.name.getStart()
+  }
+  const identifier=(name:string)=>/^[$_\p{ID_Start}][$_‌‍\p{ID_Continue}]*$/u.test(name)
+  function suffix(base:ts.Type,members:readonly string[]){
+    let result='',type=base
+    for(const member of members){
+      if(type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown)||checker.getNonNullableType(type)!==type)return undefined
+      const property=checker.getPropertyOfType(type,member)
+      if(property?.declarations?.some(d=>!!(ts.getCombinedModifierFlags(d)&(ts.ModifierFlags.Private|ts.ModifierFlags.Protected))))return undefined
+      const numeric=/^(0|[1-9][0-9]*)$/u.test(member)
+      if(identifier(member)&&property){
+        result+='.'+member;type=checker.getTypeOfSymbolAtLocation(property,location)
+      }else if(numeric){
+        if(property){
+          result+='['+member+']';type=checker.getTypeOfSymbolAtLocation(property,location)
+        }else{
+          const element=checker.getIndexTypeOfType(type,ts.IndexKind.Number)
+          if(!element)return undefined
+          // noUncheckedIndexedAccess is active. The exact selected array
+          // member and proposal runtime proof justify a non-null assertion.
+          result+='['+member+']!';type=element
+        }
+      }else return undefined
+    }
+    return referenceType(checker,type)?result:undefined
+  }
+  // A const textually before a use in another function need not have
+  // initialized when that function actually runs. Prove only sequential
+  // statements in one lexical execution (including nested ordinary blocks),
+  // not ordering across callbacks, switch cases, modules or class code.
+  const sequentialInitialization=(symbol:ts.Symbol):boolean=>{
+    const resolved=symbol.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(symbol):symbol
+    const decl=resolved.valueDeclaration
+    if(!decl||!ts.isVariableDeclaration(decl)||!decl.initializer||decl.getSourceFile()!==source
+      ||!ts.isVariableDeclarationList(decl.parent)||!(decl.parent.flags&ts.NodeFlags.Const)
+      ||!ts.isVariableStatement(decl.parent.parent)||decl.initializer.end>offset)return false
+    const block=decl.parent.parent.parent
+    if(!ts.isBlock(block)&&!ts.isSourceFile(block))return false
+    let node:ts.Node|undefined=location
+    while(node&&node!==block){
+      if(ts.isFunctionLike(node)||ts.isClassLike(node)||ts.isClassStaticBlockDeclaration(node)||ts.isModuleBlock(node))return false
+      node=node.parent
+    }
+    return node===block
+  }
+  const byBinding=new Map<string,{expression:string;type:ts.Type;sequentialInitialization:boolean}[]>()
+  const add=(id:string|undefined,expression:string,symbol:ts.Symbol)=>{
+    if(!id||!bindingIds.has(id))return
+    const list=byBinding.get(id)??[]
+    list.push({expression,type:checker.getTypeOfSymbolAtLocation(symbol,location),sequentialInitialization:sequentialInitialization(symbol)});byBinding.set(id,list)
+  }
+  for(const symbol of checker.getSymbolsInScope(location,ts.SymbolFlags.Value|ts.SymbolFlags.Alias)){
+    if(!identifier(symbol.name))continue
+    add(declared(symbol),symbol.name,symbol)
+    if(!typeOnly(symbol)&&symbol.declarations?.length===1&&ts.isNamespaceImport(symbol.declarations[0]!)){
+      const ns=checker.getAliasedSymbol(symbol)
+      for(const member of checker.getExportsOfModule(ns))if(identifier(member.name))add(declared(member),symbol.name+'.'+member.name,member)
+    }
+  }
+  const result:ReferenceExpression[]=[]
+  const seen=new Set<string>()
+  for(const receipt of receipts){
+    for(const base of byBinding.get(receipt.binding)??[]){
+      const members=suffix(base.type,receipt.members)
+      if(members===undefined)continue
+      const expression=base.expression+members
+      const key=JSON.stringify([receipt.binding,receipt.members,expression])
+      if(!seen.has(key)){seen.add(key);result.push({binding:receipt.binding,members:receipt.members,expression,sequentialInitialization:base.sequentialInitialization})}
+    }
+  }
+  return result
 }
 
 // A partially typed positional call may still need later required arguments.

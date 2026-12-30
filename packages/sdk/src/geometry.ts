@@ -1,5 +1,5 @@
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry } from './part-reuse.ts'
+import { allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -91,11 +91,19 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-function tuple(p: unknown): [number, number] {
+type ConsumedInput={role:string;value:object}
+const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
+function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()?[]:undefined}
+function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
+  if(inputs?.length)consumedInputs.set(result,inputs)
+  return result
+}
+function tuple(p: unknown,inputs?:ConsumedInput[],role?:string): [number, number] {
   if (typeof p !== 'object' || p === null || !points.has(p)) {
     throw new TypeError('Expected a constructed Point')
   }
   const point = p as Point
+  if(inputs&&role)inputs.push({role,value:point})
   return [point.x, point.y]
 }
 function pointFromPair(value: unknown): Point {
@@ -156,7 +164,8 @@ export function offset(from: Point, dx: number, dy: number): Point
 export function offset(input: OffsetInput): Point
 export function offset(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'dx', 'dy'])
-  return pointResult(construct('offset', { from: tuple(o.from), dx: finite(o.dx, 'dx'), dy: finite(o.dy, 'dy') }))
+  const inputs=captureInputs()
+  return retainInputs(pointResult(construct('offset', { from: tuple(o.from,inputs,'from'), dx: finite(o.dx, 'dx'), dy: finite(o.dy, 'dy') })),inputs)
 }
 /** Construct a point from an angle and signed distance.
  * @param from Reference point to move from.
@@ -170,7 +179,8 @@ export function polar(from: Point, angle: number, distance: number): Point
 export function polar(input: PolarInput): Point
 export function polar(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'angle', 'distance'])
-  return pointResult(construct('polar', { from: tuple(o.from), angle: finite(o.angle, 'angle'), distance: finite(o.distance, 'distance') }))
+  const inputs=captureInputs()
+  return retainInputs(pointResult(construct('polar', { from: tuple(o.from,inputs,'from'), angle: finite(o.angle, 'angle'), distance: finite(o.distance, 'distance') })),inputs)
 }
 const pathFields = ['start', 'end', 'length', 'startAngle', 'endAngle', 'startTangentAngle', 'endTangentAngle'] as const
 /** Construct a straight segment from start to end, measured in mm.
@@ -184,7 +194,8 @@ export function segment(start: Point, end: Point): Segment
 export function segment(input: SegmentInput): Segment
 export function segment(input: unknown, ...rest: unknown[]): Segment {
   const o = namedOrPositional(input, rest, ['start', 'end'])
-  return pathResult('segment', objectRecord(construct('segment', { start: tuple(o.start), end: tuple(o.end) }), pathFields))
+  const inputs=captureInputs()
+  return retainInputs(pathResult('segment', objectRecord(construct('segment', { start: tuple(o.start,inputs,'start'), end: tuple(o.end,inputs,'end') }), pathFields)),inputs)
 }
 
 type Cubic = Readonly<{ start: Point; control1: Point; control2: Point; end: Point }>
@@ -214,14 +225,15 @@ export function bezier(input: unknown, ...rest: unknown[]): Bezier {
     : objectRecord(rest[1], handleKeys, ['intermediates'])
   const knots = Object.hasOwn(o, 'intermediates') ? o.intermediates : []
   if (!Array.isArray(knots)) throw new TypeError('Expected an array of intermediate knots')
-  const intermediates = Array.from(knots, (k: unknown) => {
+  const inputs=captureInputs()
+  const intermediates = Array.from(knots, (k: unknown,index) => {
     const knot = objectRecord(k, ['point', 'angle', 'incoming', 'outgoing'])
-    return { point: tuple(knot.point), angle: finite(knot.angle, 'angle'),
+    return { point: tuple(knot.point,inputs,'intermediates['+index+'].point'), angle: finite(knot.angle, 'angle'),
       incoming: finite(knot.incoming, 'incoming'), outgoing: finite(knot.outgoing, 'outgoing') }
   })
   const result = objectRecord(construct('bezier', {
-    start: tuple(named ? o.start : input), startAngle: finite(o.startAngle, 'startAngle'), startLength: finite(o.startLength, 'startLength'),
-    intermediates, end: tuple(named ? o.end : rest[0]), endAngle: finite(o.endAngle, 'endAngle'), endLength: finite(o.endLength, 'endLength'),
+    start: tuple(named ? o.start : input,inputs,'start'), startAngle: finite(o.startAngle, 'startAngle'), startLength: finite(o.startLength, 'startLength'),
+    intermediates, end: tuple(named ? o.end : rest[0],inputs,'end'), endAngle: finite(o.endAngle, 'endAngle'), endLength: finite(o.endLength, 'endLength'),
   }), [...pathFields, 'joins', 'segments'])
   if (!Array.isArray(result.joins) || !Array.isArray(result.segments)) throw new Error('Invalid WASM Bezier result')
   const joins = Object.freeze(result.joins.map(pointFromPair))
@@ -235,7 +247,7 @@ export function bezier(input: unknown, ...rest: unknown[]): Bezier {
   }
   const curve = pathResult('bezier', result)
   bezierEvidence.set(curve, Object.freeze({ joins, segments }))
-  return curve
+  return retainInputs(curve,inputs)
 }
 
 // Only the development entry re-exports test evidence, not drafting code.
@@ -317,5 +329,67 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end])
   }
+  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier)&&typeof value==='object'&&value!==null){
+    const inputs=consumedInputs.get(value)
+    if(inputs){recordSourceUses(value,inputs);consumedInputs.delete(value)}
+  }
   return value
+}
+
+// Capture only the actual values of compiler-marked const declarations.
+// Array literals are known ordinary arrays; other arrays and arbitrary
+// author objects (including proxies/accessors) are never traversed.
+const bindingArrays=new WeakSet<object>()
+const bindingKeys=Object.keys
+const bindingDescriptor=Object.getOwnPropertyDescriptor
+export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T):T{
+  if(typeof value==='object'&&value!==null){
+    if(literalArray)bindingArrays.add(value)
+    if(points.has(value)||paths.has(value)||partResults.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
+  }
+  return value
+}
+export function sourceBindingLeaves(value:object,visit:(object:object,members:readonly string[])=>void):void{
+  let count=0
+  const seen=new Set<object>()
+  function walk(object:object,members:readonly string[]){
+    if(++count>1024||members.length>16||seen.has(object))return
+    if(points.has(object)){visit(object,members);return}
+    if(paths.has(object)){
+      const path=object as Path
+      visit(path,members);visit(path.start,[...members,'start']);visit(path.end,[...members,'end']);return
+    }
+    const array=bindingArrays.has(object)
+    if(!array&&!partResults.has(object))return
+    seen.add(object)
+    // A literal array may have been extended or made sparse. Do not
+    // enumerate an unbounded array merely to collect optional edit evidence.
+    const keys=array?undefined:bindingKeys(object)
+    const length=Math.min(array?(object as readonly unknown[]).length:keys!.length,1024)
+    for(let i=0;i<length;i++){
+      const key=array?String(i):keys![i]!
+      const descriptor=bindingDescriptor(object,key)
+      if(descriptor&&'value' in descriptor&&typeof descriptor.value==='object'&&descriptor.value!==null)walk(descriptor.value,[...members,key])
+      if(count>1024)break
+    }
+    seen.delete(object)
+  }
+  walk(value,[])
+}
+
+// The receiver of this compiler-marked call is an actual array literal.
+// Preserve ordinary member lookup and argument evaluation order, and record
+// the result as a traversable array only when the real intrinsic map and
+// original constructor/species are still in use. No arbitrary proxy or
+// custom returned array receives member authority.
+const originalArray=Array
+const originalMap=Array.prototype.map
+const originalSpecies=Object.getOwnPropertyDescriptor(Array,Symbol.species)?.get
+export function traceSourceArrayMap(binding:string,receiver:unknown[],args:()=>[unknown]):unknown{
+  const fn=receiver.map
+  const values=args()
+  const ordinary=fn===originalMap&&bindingDescriptor(originalArray.prototype,'constructor')?.value===originalArray
+    &&bindingDescriptor(originalArray,Symbol.species)?.get===originalSpecies
+  const result=applySourceFunction(fn,receiver,values)
+  return traceSourceBinding(binding,ordinary,result)
 }

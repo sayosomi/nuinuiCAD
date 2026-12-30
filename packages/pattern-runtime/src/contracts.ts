@@ -1,5 +1,5 @@
 import type { SourceSites } from './source-sites.ts'
-import type { PartTrace, SourceOutput, CanvasGeometry } from '@nuinuicad/sdk/development'
+import type { PartTrace, SourceOutput, SourceUse, CanvasGeometry } from '@nuinuicad/sdk/development'
 // The host owns these snapshots and receipts. The author runs in a separate
 // isolated execution environment and cannot provide its own authority.
 export type Entry = Readonly<{ file: string; exportName: string }>
@@ -13,7 +13,7 @@ export type ExecutionIdentity = Readonly<{
 }>
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
 export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true }>
-export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean; sourceOutputs?: readonly SourceOutput[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
+export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
 export type ExecutionResult = Readonly<WorkerReply | { status: 'cancelled' }>
 export interface ExecutionTransport {
   run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent?: boolean): Promise<WorkerReply>

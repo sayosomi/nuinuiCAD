@@ -4,8 +4,11 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
-import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit } from './source-sites.ts'
-import type { SourceSites } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions } from './source-sites.ts'
+import type { SourceSites, Span } from './source-sites.ts'
+import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import { applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence } from './reference-pick.ts'
+export {verifyReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts } from './reuse-proof.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
@@ -25,7 +28,7 @@ const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -56,10 +59,10 @@ self.addEventListener('message', async (event) => {
         if(geometry.length>=10000||geometryChars>maxResultChars)throw new Error('Canvas geometry exceeds result limit');
         geometry.push(item);
       } : undefined;
-      const serialized = recording || canvasPreview ? serializeSourceResult(value,stringify,collect) : {json:stringify(value)};
+      const serialized = recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,canvasGeometry:canvasPreview?geometry:undefined});
+      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,canvasGeometry:canvasPreview?geometry:undefined});
       if (!persistent) close();
     } catch(error) {
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
@@ -69,7 +72,7 @@ self.addEventListener('message', async (event) => {
   try {
     if (self.origin !== 'null') throw new Error('Isolated Worker requires an opaque origin');
     initializeGeometryWasm(await WebAssembly.compile(wasm));
-    if(recording||canvasPreview)beginSourceEvaluation();
+    if(recording||canvasPreview)beginSourceEvaluation(canvasPreview);
     const author = await import('nui:entry');
     entry = author[exportName];
     if (!canvasPreview && typeof entry !== 'function') throw new Error('Selected export is not a callable entry');
@@ -296,4 +299,58 @@ export function planDraftEdit(prior:ExecutionIdentity,snapshot:PatternSnapshot,e
   const sources=fileMap(snapshot.files),current=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,current))return undefined
   return planIncompleteEdit(prior,current,sources,readSdk(),file,cursor,replacement)
+}
+
+export function inspectReferencePick(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,file:string,selection:Span){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return undefined
+  return referencePickArgument(table,identity,file,selection)
+}
+export function referencePickExpressions(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  site:string,role:string,selected:SourceOutput,uses:readonly SourceUse[]){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length>0||!authorized(authority,identity))return []
+  const target=table.calls.find(c=>c.id===site),arg=target?.arguments.find(a=>a.role===role)
+  if(!target||!arg)return []
+  const bindings=applicableReferenceBindings(table,target,role,selected,uses)
+  return [...scopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start,bindings)]
+    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
+}
+
+// Copy is a read-only reference query in the last source context. When no
+// unique actual argument occurrence is known, only a binding with one
+// execution across all frames is unambiguous.
+export function referenceCopyExpressions(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  file:string,offset:number,selected:SourceOutput,uses:readonly SourceUse[]){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return []
+  const target=referencePickArgument(table,identity,file,{start:offset,end:offset})
+  const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
+  const bindings=(selected.bindings??[]).filter(b=>b.totalCount===1||applicable.includes(b))
+  const declarations=new Map(table.bindings?.map(b=>[b.id,b])??[])
+  const slots=target?uses.filter(u=>u.target.site===target.call.id&&u.role===target.argument.role):[]
+  const alreadyConsumed=slots.length>0&&slots.every(u=>u.input&&sameReferenceOccurrence(u.input,selected))
+  const currentReference=target&&sources.get(file)?.slice(target.argument.value.start,target.argument.value.end)
+  return [...scopedReferenceExpressions(table,identity,sources,readSdk(),file,offset,bindings)]
+    .filter(candidate=>{
+      const declaration=declarations.get(candidate.binding)
+      if(!declaration)return false
+      // An earlier actual consuming occurrence can prove an indexed value
+      // even when the array later changes. Never infer earlier array
+      // membership from a final serialized snapshot or TypeScript readonly.
+      if(alreadyConsumed&&candidate.expression===currentReference)return true
+      if(candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member)))return false
+      if(!candidate.sequentialInitialization)return false
+      if(target&&!planArgumentEdit(table,identity,sources,readSdk(),target.call.id,target.argument.role,candidate.expression))return false
+      return true
+    })
+    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
+}
+
+export function inspectReferenceDraftHole(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,
+  authority:ExecutionAuthority,file:string,cursor:number){
+  const old=fileMap(prior.files),fresh=fileMap(current.files),previous=identityFor(prior,entry,old),identity=identityFor(current,entry,fresh)
+  if(prior.dependencies.length||current.dependencies.length||previous.projectId!==identity.projectId
+    ||!authorized(authority,identity)||!authorized({...previous,trusted:true},table.identity))return undefined
+  return referenceDraftHole(table,old,fresh,file,cursor)
 }

@@ -54,6 +54,15 @@ const Mixed=definePart((_:object)=>{
 })
 export const mixed=canvas({draw:()=>Mixed({})})
 `);
+writeFileSync(join(workspace,'pick.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const start=point(0,0), end=point(10,0), target=point(20,15), other=point(-10,10), draftTarget=point(5,18)
+  const positional=segment(start, /* keep */ end)
+  const named=segment({start, /* keep shorthand */ end})
+  return {start,end,target,other,draftTarget,positional,named}
+})
+export const pick=canvas({draw:()=>Drawing({})})
+`);
 writeFileSync(join(workspace,'param.ts'),'export const tipX=6\n');writeFileSync(join(workspace,'plain.ts'),'export const plain=3\n');writeFileSync(join(workspace,'legacy.nui'),'point P = coordinate(x: 1, y: 2)\n');
 let networkRequests=0;
 const sentinel=createServer((_request,response)=>{networkRequests++;response.end('test-local');});

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, planSourceEdit, verifyReferenceProposal } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -133,7 +133,12 @@ export const view=definePart(({n}:{n:number})=>({p:point(n,0)}))`
 import {canvas,definePart,point,bezier,segment} from '@nuinuicad/sdk'
 const Piece=definePart((_:object)=>{
   const a=point(0,0),b=point(10,0)
-  return {a,b,curve:bezier(a,b,{startAngle:0,startLength:2,endAngle:0,endLength:3}),line:segment(a,b),fake:{x:99,y:99}}
+  const c=point(10,0) // coincident with b, but a separate SDK value
+  const items=[a,b,c],alias=a
+  const generated=[30,40].map(x=>point(x,2))
+  const line=segment(a,b)
+  const curve=bezier(a,b,{startAngle:0,startLength:2,endAngle:0,endLength:3})
+  return {a,b,c,items,generated,alias,curve,line,fake:{x:99,y:99}}
 })
 export const view=canvas({draw:()=>Piece({})})
 export const other=canvas({draw:()=>{throw Error('unselected preview executed')}})
@@ -156,7 +161,193 @@ export const none=()=>Piece({})
     assert.deepEqual(cubic.control1,{x:2,y:0});assert.equal(cubic.control2.x,7)
     assert.ok(Math.abs(cubic.control2.y)<1e-12) // actual sin(pi) floating rounding
     assert.equal((await occurrence(['curve']))?.site.operation,'bezier')
+    const text=preview.files[0]!.text
+    const bindingName=(id:string)=>{const b=candidate.sourceSites?.bindings?.find(b=>b.id===id);return b&&text.slice(b.name.start,b.name.end)}
+    const pointReceipt=await occurrence(['a'])
+    assert.ok(pointReceipt)
+    const aBindings=pointReceipt.occurrence.bindings?.map(b=>[bindingName(b.binding),b.members] as const)
+    assert.ok(aBindings?.some(([name,members])=>name==='a'&&members.length===0))
+    assert.ok(aBindings?.some(([name,members])=>name==='items'&&JSON.stringify(members)==='["0"]'))
+    assert.ok(aBindings?.some(([name,members])=>name==='alias'&&members.length===0))
+    const endpoints=(await occurrence(['line','start']))?.occurrence.bindings
+    assert.ok(endpoints?.some(b=>bindingName(b.binding)==='line'&&JSON.stringify(b.members)==='["start"]'))
+    assert.ok(!endpoints?.some(b=>bindingName(b.binding)==='a'))
+    assert.deepEqual((await occurrence(['items','0']))?.occurrence.bindings,pointReceipt.occurrence.bindings)
+    const lineUse=drawn.sourceUses?.find(u=>u.target.site===(candidate.sourceSites?.calls.find(c=>c.operation==='segment')?.id)&&u.role==='start')
+    assert.ok(lineUse?.input)
+    assert.equal(lineUse.input.site,pointReceipt.occurrence.site)
+    assert.equal(lineUse.input.instance,pointReceipt.occurrence.instance)
+    assert.equal(lineUse.input.ordinal,pointReceipt.occurrence.ordinal)
+    assert.equal(lineUse.input.projection,'result')
+    const curveUse=drawn.sourceUses?.filter(u=>u.target.site===candidate.sourceSites?.calls.find(c=>c.operation==='bezier')?.id)
+    assert.deepEqual(curveUse?.map(u=>u.role).sort(),['end','start'])
+    // The actual selected object differs from its coordinate-identical
+    // sibling. Proposal verification uses the consumed SDK object receipt.
+    const lineSite=candidate.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const end=lineSite.arguments.find(a=>a.role==='end')!
+    const selectedC=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["c"]')
+    assert.ok(selectedC)
+    assert.equal(inspectReferencePick(candidate.sourceSites!,preview,entry,auth(preview),'entry.ts',{start:end.value.end,end:end.value.end})?.argument.role,'end')
+    const choices=referencePickExpressions(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end',selectedC,drawn.sourceUses!)
+    assert.ok(choices.some(choice=>choice.expression==='c'))
+    assert.ok(choices.some(choice=>choice.expression==='items[2]!'))
+    assert.ok(!choices.some(choice=>choice.expression==='b'))
+    const generatedPoint=drawn.sourceOutputs?.find(o=>JSON.stringify(o.path)==='["generated","1"]')
+    assert.ok(generatedPoint)
+    assert.ok(referencePickExpressions(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end',generatedPoint,drawn.sourceUses!)
+      .some(choice=>choice.expression==='generated[1]!'))
+    const edit=planSourceEdit(candidate.sourceSites!,preview,entry,auth(preview),lineSite.id,'end','c')!
+    assert.ok(edit)
+    const proposed:PatternSnapshot={...preview,revision:'proposal',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+    const proposal=await preparePattern(proposed,entry,auth(proposed),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(proposed))
+    const proposedResult=await run(proposal,{})
+    assert.equal(proposedResult.status,'success')
+    if(proposedResult.status!=='success')throw Error('Proposed preview failed')
+    assert.equal(verifyReferenceProposal(candidate.sourceSites!,proposal.sourceSites!,edit,lineSite,'end',selectedC,drawn.sourceUses!,proposedResult.sourceOutputs!,proposedResult.sourceUses!),true)
+    // Old unchanged evaluation (same coordinates) consumes b, not c.
+    assert.equal(verifyReferenceProposal(candidate.sourceSites!,candidate.sourceSites!,edit,lineSite,'end',selectedC,drawn.sourceUses!,drawn.sourceOutputs!,drawn.sourceUses!),false)
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const copyText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0), b=point(10,0)
+  const items=[a]
+  const l=segment(a,a)
+  items[0]=b
+  const later=point(5,3)
+  return { l,b,items,later }
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const copySnapshot={...preview,revision:'copy',files:[{path:'entry.ts',text:copyText}]}
+    const copyPattern=await preparePattern(copySnapshot,entry,auth(copySnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(copySnapshot))
+    const copyRun=await run(copyPattern,{})
+    assert.equal(copyRun.status,'success')
+    if(copyRun.status!=='success')throw Error('copy run failed')
+    const copyTarget=copyPattern.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const copyEnd=copyTarget.arguments.find(a=>a.role==='end')!
+    const later=copyRun.sourceOutputs!.find(o=>o.path.join('.')==='later')!
+    const b=copyRun.sourceOutputs!.find(o=>o.path.join('.')==='b')!
+    const copyLater=referenceCopyExpressions(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',copyEnd.value.start,later,copyRun.sourceUses!)
+    const copyB=referenceCopyExpressions(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),'entry.ts',copyEnd.value.start,b,copyRun.sourceUses!)
+    assert.equal(planSourceEdit(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),copyTarget.id,'end','later'),undefined)
+    const invalidCopy=planSourceEdit(copyPattern.sourceSites!,copySnapshot,entry,auth(copySnapshot),copyTarget.id,'end','items[0]!')!
+    const mutated={...copySnapshot,revision:'copy-proposed',files:[{path:'entry.ts',text:copyText.slice(0,invalidCopy.range.start)+invalidCopy.newText+copyText.slice(invalidCopy.range.end)}]}
+    const mutatedPattern=await preparePattern(mutated,entry,auth(mutated),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(mutated))
+    const mutatedRun=await run(mutatedPattern,{})
+    assert.equal(mutatedRun.status,'success')
+    if(mutatedRun.status!=='success')throw Error('mutated run failed')
+    assert.equal(verifyReferenceProposal(copyPattern.sourceSites!,mutatedPattern.sourceSites!,invalidCopy,copyTarget,'end',b,copyRun.sourceUses!,mutatedRun.sourceOutputs!,mutatedRun.sourceUses!),false)
+    const repeatText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+  const a=point(0,0),b=point(10,0)
+  const hidden=point.call(undefined,{x:20,y:0})
+  const list=[b]
+  const lines=[]
+  for(let i=0;i<2;i++){
+    if(i===1)list[0]=hidden
+    const old=i===0?a:hidden
+    lines.push(segment(a,old))
+  }
+  list[0]=b
+  return {lines,b,list}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const repeatSnapshot={...preview,revision:'repeat',files:[{path:'entry.ts',text:repeatText}]}
+    const repeatPattern=await preparePattern(repeatSnapshot,entry,auth(repeatSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeatSnapshot))
+    const repeatRun=await run(repeatPattern,{})
+    assert.equal(repeatRun.status,'success')
+    if(repeatRun.status!=='success')throw Error('repeat run failed')
+    const repeatTarget=repeatPattern.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const repeatSelected=repeatRun.sourceOutputs!.find(o=>o.path.join('.')==='b')!
+    const repeatChoices=referencePickExpressions(repeatPattern.sourceSites!,repeatSnapshot,entry,auth(repeatSnapshot),repeatTarget.id,'end',repeatSelected,repeatRun.sourceUses!)
+    assert.deepEqual(repeatChoices,[])
+    const oldRoster=repeatRun.sourceUses!.filter(u=>u.target.site===repeatTarget.id&&u.role==='end')
+    assert.equal(oldRoster.length,2)
+    assert.deepEqual(oldRoster.map(u=>[u.target.ordinal,!!u.input]),[[0,true],[1,false]])
+    const repeatEdit=planSourceEdit(repeatPattern.sourceSites!,repeatSnapshot,entry,auth(repeatSnapshot),repeatTarget.id,'end','list[0]!')!
+    const repeatProposal={...repeatSnapshot,revision:'repeat-proposed',files:[{path:'entry.ts',text:repeatText.slice(0,repeatEdit.range.start)+repeatEdit.newText+repeatText.slice(repeatEdit.range.end)}]}
+    const repeatNew=await preparePattern(repeatProposal,entry,auth(repeatProposal),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeatProposal))
+    const repeatNewRun=await run(repeatNew,{})
+    assert.equal(repeatNewRun.status,'success')
+    if(repeatNewRun.status!=='success')throw Error('repeat proposal failed')
+    const repeatVerified=verifyReferenceProposal(repeatPattern.sourceSites!,repeatNew.sourceSites!,repeatEdit,repeatTarget,'end',repeatSelected,repeatRun.sourceUses!,repeatNewRun.sourceOutputs!,repeatNewRun.sourceUses!)
+    const newRoster=repeatNewRun.sourceUses!.filter(u=>u.target.site===repeatTarget.id&&u.role==='end')
+    assert.equal(newRoster.length,2)
+    assert.deepEqual(newRoster.map(u=>[u.target.ordinal,!!u.input]),[[0,true],[1,false]])
+    assert.equal(repeatVerified,false,'second target consumes untraceable hidden SDK point, must refuse entire edit')
+    assert.deepEqual(copyLater,[])
+    assert.deepEqual(copyB.map(x=>x.expression),['b'])
+    const orderText=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart((_:object)=>{
+const a=point(0,0)
+const early=run()
+const later=point(5,3)
+function run(){return segment(a,a)}
+return {early,later,a}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const orderSnapshot={...preview,revision:'copy-order',files:[{path:'entry.ts',text:orderText}]}
+    const orderPattern=await preparePattern(orderSnapshot,entry,auth(orderSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(orderSnapshot))
+    const orderRun=await run(orderPattern,{})
+    assert.equal(orderRun.status,'success',JSON.stringify(orderRun))
+    if(orderRun.status!=='success')throw Error('order run failed')
+    const orderTarget=orderPattern.sourceSites!.calls.find(c=>c.operation==='segment')!
+    const orderEnd=orderTarget.arguments.find(a=>a.role==='end')!
+    const orderSelected=orderRun.sourceOutputs!.find(o=>o.path.join('.')==='later')!
+    assert.ok(orderSelected)
+    const orderChoices=referenceCopyExpressions(orderPattern.sourceSites!,orderSnapshot,entry,auth(orderSnapshot),'entry.ts',orderEnd.value.start,orderSelected,orderRun.sourceUses!)
+    const orderEdit=planSourceEdit(orderPattern.sourceSites!,orderSnapshot,entry,auth(orderSnapshot),orderTarget.id,'end','later')!
+    assert.ok(orderEdit)
+    const orderProposal={...orderSnapshot,revision:'copy-order-proposed',files:[{path:'entry.ts',text:orderText.slice(0,orderEdit.range.start)+orderEdit.newText+orderText.slice(orderEdit.range.end)}]}
+    const orderNew=await preparePattern(orderProposal,entry,auth(orderProposal),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(orderProposal))
+    const orderNewRun=await run(orderNew,{})
+    assert.equal(orderNewRun.status,'error')
+    assert.deepEqual(orderChoices,[],'Copy must not offer const initialized only after actual call')
+    const consumedA=orderRun.sourceOutputs!.find(o=>o.path.join('.')==='a')!
+    const consumedChoices=referenceCopyExpressions(orderPattern.sourceSites!,orderSnapshot,entry,auth(orderSnapshot),'entry.ts',orderEnd.value.start,consumedA,orderRun.sourceUses!)
+    assert.deepEqual(consumedChoices.map(c=>c.expression),['a'],'the actual consumed outer binding remains copyable')
+
+    // Independent generic Copy scope boundary witness: caret after a closed ordinary block.
+    const boundaryText=`import {canvas,definePart,point,type Point} from '@nuinuicad/sdk'
+const rootPoint=point(7,4)
+const Piece=definePart((_:object)=>{
+let output:Point
+{
+const inner=point(5,3)
+output=inner
+} // after this brace, inner is out of lexical scope
+return {output,rootPoint}
+})
+export const view=canvas({draw:()=>Piece({})})
+`
+    const boundarySnapshot={...preview,revision:'copy-boundary',files:[{path:'entry.ts',text:boundaryText}]}
+    const boundaryPattern=await preparePattern(boundarySnapshot,entry,auth(boundarySnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(boundarySnapshot))
+    const boundaryRun=await run(boundaryPattern,{})
+    assert.equal(boundaryRun.status,'success',JSON.stringify(boundaryRun))
+    if(boundaryRun.status!=='success')throw Error('boundary run failed')
+    const boundarySelected=boundaryRun.sourceOutputs!.find(o=>o.path.join('.')==='output')!
+    const closeBrace=boundaryText.indexOf('} // after')
+    const insideChoices=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',closeBrace,boundarySelected,boundaryRun.sourceUses!)
+    assert.deepEqual(insideChoices.map(c=>c.expression),['inner'],'Copy immediately before closing brace retains lexical binding')
+    const cursor=closeBrace+1
+    const boundaryChoices=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',cursor,boundarySelected,boundaryRun.sourceUses!)
+    assert.deepEqual(boundaryChoices,[],'Copy after closing brace must not offer now-out-of-scope inner')
+    const rootSelected=boundaryRun.sourceOutputs!.find(o=>o.path.join('.')==='rootPoint')!
+    const eofChoices=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',boundaryText.length,rootSelected,boundaryRun.sourceUses!)
+    assert.deepEqual(eofChoices.map(c=>c.expression),['rootPoint'],'source EOF retains module scope')
+    const eofInner=referenceCopyExpressions(boundaryPattern.sourceSites!,boundarySnapshot,entry,auth(boundarySnapshot),'entry.ts',boundaryText.length,boundarySelected,boundaryRun.sourceUses!)
+    assert.deepEqual(eofInner,[],'source EOF excludes nested locals')
+
     const otherEntry={file:'entry.ts',exportName:'other'}
     const otherAuthority={...inspectPatternIdentity(preview,otherEntry),trusted:true}
     const next=await preparePattern(preview,otherEntry,otherAuthority,{canvasPreview:true})

@@ -825,7 +825,8 @@ export const activate = (
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasInput", typeScriptCanvas.testInput),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDiscovery", typeScriptCanvas.discovery),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHistory", typeScriptCanvas.history),
-      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHold", typeScriptCanvas.setHoldCandidate));
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHold", typeScriptCanvas.setHoldCandidate),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldPick", typeScriptCanvas.setHoldPickVerification));
   }
   const openDocumentAnalysis = sharedOpenDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
   // The Host registry owns interpretation for the entire session, including
@@ -6605,6 +6606,7 @@ export const activate = (
 
   const referencePickFeature = registerVscodeReferencePickFeature({
     languageAnalysisSessionFor,
+    typeScriptPick: editor => { if(!isTypeScriptCanvasSource(editor.document))return false;typeScriptCanvas.pick(editor);return true; },
     rustTransport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
     nativeProcess:()=>rustProcessOwner.get(),
     ensureCanvas: async (document): Promise<VscodeReferencePickCanvasEndpoint | null> => {
@@ -7757,6 +7759,7 @@ export const activate = (
     return true;
   };
   const copyCanvasReferenceCommand = vscode.commands.registerCommand("nuinuiCAD.copyCanvasReference", (context?: unknown) => {
+    if(typeScriptCanvas.copy())return;
     const session = canvasSessionForCommand();
     if (!session?.referenceCopy || benchmarkConfig) return;
     const shortcut = typeof context === "object" && context !== null &&
