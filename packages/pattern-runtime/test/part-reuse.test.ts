@@ -9,7 +9,9 @@ import test from 'node:test'
 import { inspectInstalledDependency, inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
+import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
 import type { PartTrace } from '@nuinuicad/sdk/development'
+import { definePart } from '@nuinuicad/sdk'
 import { proveReusableParts } from '../src/reuse-proof.ts'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -81,6 +83,20 @@ test('conservative proof accepts direct pure parts and rejects mutable, ambient 
     "import {definePart} from '@nuinuicad/sdk';const P=definePart(({x}:{x:number})=>{ if(x>0){const local=x} return {x:local} }); export function view(){return P({x:1})}",
     "import {definePart} from '@nuinuicad/sdk';const P=definePart(({x}:{x:number})=>{ return {x} }); export function view(){return P({x:1},'forged-site')}",
   ])assert.equal(proveReusableParts(new Map([['entry.ts',unsafe]]),entry),undefined)
+})
+
+test('borrowed slots require exact identity, not equal values or set membership',()=>{
+  initializeGeometryWasm(new WebAssembly.Module(Uint8Array.from(wasm)))
+  const Pick=definePart(({first}:{first:{x:number};second:{x:number}})=>({nested:first}))
+  const x={x:1},y={x:1}
+  const first=runReusableEvaluation(()=>Pick({first:x,second:y}))
+  assert.equal(first.value.nested,x)
+  const swapped=runReusableEvaluation(()=>Pick({first:y,second:x}))
+  assert.equal(swapped.value.nested,y)
+  assert.deepEqual(counts(swapped.trace),{evaluated:1,reused:0})
+  const repeated=runReusableEvaluation(()=>Pick({first:y,second:x}))
+  assert.equal(repeated.value.nested,y)
+  assert.deepEqual(counts(repeated.trace),{evaluated:0,reused:1})
 })
 
 test('real same-revision Worker reuses independent instances, tracks branch and dependency receipts, retires on failure or authority change',async()=>{
@@ -303,6 +319,27 @@ export function view({n,m}:{n:number;m:number}){const a=Source({n});const alias=
     const throughChanged=result(await run(throughPrepared,{n:1,m:2}))
     assert.deepEqual(throughChanged.counts,{evaluated:1,reused:2})
     assert.deepEqual(throughChanged.trace[2]!.inputs,[origin])
+    // Parent constructs a local object, Child returns the borrowed alias,
+    // and the two paths are fed to separate consumers. On parent recompute,
+    // no stale borrowed object or its previous producer receipt may survive.
+    const parentAlias=snapshot('12',`import {definePart} from '@nuinuicad/sdk'
+const Child=definePart(({nested}:{nested:{x:number}})=>({nested}))
+const Parent=definePart(({n}:{n:number})=>{const nested={x:1};const child=Child({nested});return {n,child,nested}})
+const Consumer=definePart(({nested}:{nested:{x:number}})=>({x:nested.x}))
+export function view({n}:{n:number}){const parent=Parent({n});return {parent,a:Consumer({nested:parent.child.nested}),b:Consumer({nested:parent.nested})}}`)
+    const parentPrepared=await prepared(parentAlias)
+    await page.evaluate(a=>window.patternTest.notifyAuthority(a),auth(parentAlias))
+    const aliasFirst=result(await run(parentPrepared,{n:1}))
+    assert.deepEqual(aliasFirst.counts,{evaluated:4,reused:0})
+    const aliasChanged=result(await run(parentPrepared,{n:2}))
+    assert.deepEqual(aliasChanged.counts,{evaluated:4,reused:0})
+    const parentReceipt=aliasChanged.trace.find(t=>t.children.length===1)!
+    const recipients=aliasChanged.trace.filter(t=>t.inputs.includes(parentReceipt.instance))
+    assert.equal(recipients.length,2)
+    assert.ok(recipients.every(t=>t.status==='evaluated'))
+    const parentOrdinary=await preparePattern(parentAlias,entry,auth(parentAlias),{forceFresh:true})
+    assert.deepEqual(await fresh(parentOrdinary,{n:2}),{status:'success',value:aliasChanged.value})
+    assert.deepEqual(result(await run(parentPrepared,{n:2})).counts,{evaluated:0,reused:4})
     assert.equal(values.length,7)
   }finally{
     await browser?.close()

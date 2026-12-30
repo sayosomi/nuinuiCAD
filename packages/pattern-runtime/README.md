@@ -79,7 +79,7 @@ Worker can accept another input. The selected entry runs ordinary JS again;
 the SDK records each part instance using its parent, static call site and
 occurrence, all actual named input values, provenance of constructed objects
 and results (including newly produced nested record/array objects, without relabeling borrowed inputs or child producers), and actual child calls. Scalars from JS arithmetic are compared
-by value. Only exactly matching, successful data results are reused. A changed
+by value. Only exactly matching, successful data results are reused. A cached result that borrows an input object also requires the same live object at each retained input occurrence; equal data alone cannot substitute an old alias. A changed
 branch replaces obsolete children; an exception clears tentative cache and
 ends that session. Unsupported data/size proof falls back to ordinary execution
 without retention. The complete entry result must also be plain proof data; both entry paths retain ordinary JS await/thenable semantics. The host requalifies current authorization and request

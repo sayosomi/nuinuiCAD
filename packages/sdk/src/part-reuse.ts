@@ -4,7 +4,7 @@
 type Status = 'evaluated' | 'reused'
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
-type CacheEntry = { definition: number; key: string; value: object; weight: number; children: readonly string[]; inputs: readonly string[] }
+type CacheEntry = { definition: number; key: string; value: object; weight: number; borrowedSlots: readonly {index:number;value:object}[]; children: readonly string[]; inputs: readonly string[] }
 type Frame = { instance: string; definition: number; key: string; version: number; children: string[]; inputs: string[]; ordinal: number }
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
@@ -27,7 +27,7 @@ function symbolKey(symbol: symbol) {
 
 // Key all data, including producer receipts (not merely equal coordinates)
 // and SDK brands. No identity-observing author expressions are certified.
-function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(), budget = {nodes: 0, chars: 0}, inputObjects = new WeakSet<object>()): unknown {
+function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(), budget = {nodes: 0, chars: 0}, inputObjects = new WeakSet<object>(), inputOrder: object[] = []): unknown {
   if (++budget.nodes > 10000 || visiting.size > 128) throw new ReuseUnavailable('Part input proof exceeds development limit')
   if (value === null) return ['null']
   if (value === undefined) return ['undefined']
@@ -40,6 +40,7 @@ function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(
   if (typeof value !== 'object') throw new ReuseUnavailable('Unproven non-data part input')
   if (visiting.has(value)) throw new ReuseUnavailable('Cyclic data in part input')
   inputObjects.add(value)
+  inputOrder.push(value)
   visiting.add(value)
   try {
     const prototype = Object.getPrototypeOf(value)
@@ -50,7 +51,7 @@ function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(
       if(typeof key==='string'){budget.chars+=key.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part input proof exceeds development limit')}
       const descriptor=Object.getOwnPropertyDescriptor(value,key)
       if(!descriptor || !('value' in descriptor))throw new ReuseUnavailable('Unproven part input accessor')
-      return [typeof key==='symbol'?['symbol',symbolKey(key)]:['field',key],keyFor(descriptor.value,inputs,visiting,budget,inputObjects)]
+      return [typeof key==='symbol'?['symbol',symbolKey(key)]:['field',key],keyFor(descriptor.value,inputs,visiting,budget,inputObjects,inputOrder)]
     })
     return [Array.isArray(value)?'array':'record',receipt?[receipt.instance,receipt.version,receipt.ordinal]:null,fields]
   } finally { visiting.delete(value) }
@@ -130,11 +131,17 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   parent?.children.push(instance)
   const inputs=new Set<string>()
   const inputObjects=new WeakSet<object>()
-  const key=JSON.stringify(keyFor(input,inputs,new Set(),{nodes:0,chars:0},inputObjects))
+  const inputOrder:object[]=[]
+  const key=JSON.stringify(keyFor(input,inputs,new Set(),{nodes:0,chars:0},inputObjects,inputOrder))
   if(key.length>MAX_KEY)throw new ReuseUnavailable('Part input exceeds reuse proof limit')
   if(pending.stack.some(frame=>frame.definition===definition&&frame.key===key))throw new Error('Part dependency cycle')
   const cached=saved.get(instance)
-  if(cached?.definition===definition&&cached.key===key){
+  // A structurally equal input does not make an old borrowed output alias
+  // the current object. Reuse only when every retained borrowed input slot
+  // still denotes that exact object; otherwise draw again with current data.
+  // Matching the set of objects is insufficient when equal-valued slots swap.
+  if(cached?.definition===definition&&cached.key===key
+    &&cached.borrowedSlots.every(slot=>inputOrder[slot.index]===slot.value)){
     copySubtree(instance,pending)
     return cached.value as O
   }
@@ -143,13 +150,16 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   try{
     const value=draw()
     const budget={nodes:0,chars:0}
+    const borrowed=new WeakSet<object>()
     freezeData(value,new Set(),budget,object=>{
       // New nested data produced by this part carries its receipt too.
       // Do not label borrowed input objects or overwrite child producers.
-      if(!inputObjects.has(object))markPartValue(object)
+      if(inputObjects.has(object))borrowed.add(object)
+      else markPartValue(object)
     })
-    const weight=key.length*2+budget.chars*2+budget.nodes*32+instance.length*2
-    remember(instance,{definition,key,value,weight,children:frame.children,inputs:frame.inputs},pending)
+    const borrowedSlots=inputOrder.flatMap((object,index)=>borrowed.has(object)?[{index,value:object}]:[])
+    const weight=key.length*2+budget.chars*2+budget.nodes*32+instance.length*2+borrowedSlots.length*32
+    remember(instance,{definition,key,value,weight,borrowedSlots,children:frame.children,inputs:frame.inputs},pending)
     pending.trace.push({instance,definition,status:'evaluated',children:frame.children,inputs:frame.inputs})
     return value
   }finally{pending.stack.pop()}
