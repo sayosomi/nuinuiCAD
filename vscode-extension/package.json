@@ -865,7 +865,7 @@
         "title": "%command.goToSourceDefinition.title%",
         "shortTitle": "%command.goToSourceDefinition.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && !nuinuiCAD.webviewEditableFocus && !terminalFocus)"
       },
       {
         "command": "nuinuiCAD.revealInCanvas",
