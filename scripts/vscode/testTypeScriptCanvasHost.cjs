@@ -214,8 +214,80 @@ const testNumericDrag=async()=>{
   await overlapDoc.save();await cmd('workbench.action.closeAllEditors');
 };
 
+const testNumericStep=async()=>{
+  const doc=await open('drag-named.ts');await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  const source=doc.getText(),version=doc.version
+  // In this fixture the first -18 is an unrelated constant. Select the
+  // exact literal in the named offset, not the constant or field name.
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const start=source.indexOf('dx: -18')+4
+  editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+3))
+  await until(()=>vscode.window.activeTextEditor===editor&&editor.document.getText(editor.selection)==='-18'&&doc.offsetAt(editor.selection.start)===start,'native exact literal selection')
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  await until(()=>doc.getText()===source.replace('dx: -18','dx: -17'),'keyboard Step exact single axis write')
+  assert.equal(doc.version,version+1)
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-17,y:2})
+  const later=doc.getText()
+  const backAt=later.indexOf('dx: -17')+4
+  const focused=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  focused.selection=new vscode.Selection(doc.positionAt(backAt),doc.positionAt(backAt+3))
+  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await until(()=>doc.getText()===source,'keyboard backward shares native atomic route')
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-18,y:2})
+  const events=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragVerified'&&o.outputs)
+  assert.equal(events.length,2)
+  // A real verified but held proposal must be retired when its source
+  // selection changes. Do not rely on a timeout or on text inequality alone.
+  const holdEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const heldAt=source.indexOf('dy: /* dy */ 2')+'dy: /* dy */ '.length
+  holdEditor.selection=new vscode.Selection(doc.positionAt(heldAt),doc.positionAt(heldAt+1))
+  await until(()=>vscode.window.activeTextEditor===holdEditor&&doc.offsetAt(holdEditor.selection.start)===heldAt,'dy literal source selection')
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  const held=await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.outputs?o:undefined},'actual keyboard proposal verified but held')
+  const beforeCancel=doc.version
+  holdEditor.selection=new vscode.Selection(doc.positionAt(0),doc.positionAt(0))
+  await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'&&o.generation===held.generation)},'keyboard source selection retired')
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  assert.equal(doc.getText(),source);assert.equal(doc.version,beforeCancel)
+  write({step:'native source Step forward/backward shares certified actual Worker and one source write; held proof retired after selection change',view})
+  const readonlyEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const readonlyAt=source.indexOf('dx: -18')+4
+  readonlyEditor.selection=new vscode.Selection(doc.positionAt(readonlyAt),doc.positionAt(readonlyAt+3))
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
+  await cmd('type',{text:'X'})
+  assert.equal(doc.getText(),source,'stock native readonly blocks typing')
+  const readonlyVersion=doc.version,historyStart=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  await until(async()=>doc.version!==readonlyVersion||(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(historyStart)
+    .some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'actual native read-only Step refusal or mutation')
+  assert.equal(doc.getText(),source,'direct command must respect native read-only editor')
+  assert.equal(doc.version,readonlyVersion)
+  write({step:'native read-only command refusal'})
+  await cmd('workbench.action.closeAllEditors')
+
+  const expr=await open('drag-expression.ts');await cmd('nuinuiCAD.openCanvas')
+  const expressionView=await renderedAfter(0);assert.ok(!expressionView.diagnostic)
+  const expressionText=expr.getText(),exprVersion=expr.version,exprEditor=await vscode.window.showTextDocument(expr,{viewColumn:vscode.ViewColumn.One})
+  const expressionAt=expressionText.indexOf(' dx, dy:')+1
+  assert.equal(expressionText.slice(expressionAt,expressionAt+2),'dx')
+  exprEditor.selection=new vscode.Selection(expr.positionAt(expressionAt),expr.positionAt(expressionAt+2))
+  await until(()=>vscode.window.activeTextEditor===exprEditor&&expr.offsetAt(exprEditor.selection.start)===expressionAt,'actual shorthand reference selected')
+  await cmd('nuinuiCAD.stepSourceValueForward')
+  const def=expressionText.indexOf('const dx=')+'const '.length
+  await until(()=>vscode.window.activeTextEditor?.document===expr&&expr.offsetAt(vscode.window.activeTextEditor.selection.start)===def,
+    'exact source Step reference guides to definition')
+  assert.equal(expr.getText(),expressionText);assert.equal(expr.version,exprVersion)
+  write({step:'native Step reference definition guidance, no source mutation'})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}
   const source=await open('hand.ts');await cmd('nuinuiCAD.openCanvas');
   const first=await renderedAfter(0);write({step:'actual Worker and shared Canvas',first});assert.ok(!first.diagnostic,first.diagnostic);

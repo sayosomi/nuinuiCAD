@@ -57,7 +57,7 @@ function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel):
 
 export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   let runtime:Promise<{compiler:Compiler;wasm:number[]}>|undefined
-  type PreviewSession={dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void}
+  type PreviewSession={dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void;step:(editor:vscode.TextEditor,direction:1|-1)=>void}
   const sessions=new Map<string,PreviewSession>()
   let editorListener:vscode.Disposable|undefined
   const matching=(doc:vscode.TextDocument)=>[...sessions.values()].filter(session=>session.canReveal(doc))
@@ -75,6 +75,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
     const candidates=matching(editor.document)
     if(candidates.length!==1){void vscode.window.showInformationMessage('Select one current Canvas preview before Pick.');return}
     candidates[0]!.pick(editor)
+  }
+  const step=(editor:vscode.TextEditor,direction:1|-1)=>{
+    const candidates=matching(editor.document)
+    if(candidates.length!==1){void vscode.window.showInformationMessage('Open one current Canvas preview before stepping a value.');return}
+    candidates[0]!.step(editor,direction)
   }
   const definition=()=>{
     const current=[...sessions.values()].filter(session=>session.active())
@@ -173,15 +178,17 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         state:'choosing'|'planning'|'verifying'|'claimed';
         proposal?:{before:SourceSites;after:SourceSites;fingerprint:string;target:CallSite;role:string;edit:ArgumentEdit;selected:SourceOutput;uses:readonly SourceUse[];expression:string}}
       let pendingCopy:CopyRequest|undefined
+      type StepRequest={id:number;generation:number;editor:vscode.TextEditor;version:number;anchor:number;active:number;site:string;file:string;role:'dx'|'dy';direction:1|-1}
+      let pendingStep:StepRequest|undefined
       type DragRequest={id:number;generation:number;snapshot:PatternSnapshot;sites:SourceSites;selected:SourceOutput;
-        target?:CertifiedDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
+        step?:StepRequest;target?:CertifiedDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
         proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
       let retainedDragDisplay:{request:number;fingerprint:string}|undefined
       let expectedDragCommit:{request:number;document:vscode.TextDocument;version:number;edits:readonly ArgumentEdit[];fingerprint:string}|undefined
 
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
-      const invalidate=(retainNumericDrag?:number)=>{if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;pendingDrag=undefined;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number)=>{if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
       // One compiler-issued proof for the current revision and selected slot.
       // This is display-only custody; ordinary navigation still needs published.
       const inspectDraft=(editor:vscode.TextEditor,fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>,file:string,start:number,end:number):DraftProof=>{
@@ -293,7 +300,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           &&editor.document.offsetAt(editor.selection.end)===request.selectionEnd
       }
       const requestReveal=(editor:vscode.TextEditor)=>{
-        if(expectedDragCommit||pendingDrag||!current()){void vscode.window.showInformationMessage('Canvas source changed. Wait for the current preview.');return}
+        if(expectedDragCommit||pendingDrag||pendingStep||!current()){void vscode.window.showInformationMessage('Canvas source changed. Wait for the current preview.');return}
         const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
         const offset=editor.document.offsetAt(editor.selection.active)
         const selectionStart=editor.document.offsetAt(editor.selection.start),selectionEnd=editor.document.offsetAt(editor.selection.end)
@@ -389,32 +396,86 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(!verified){finishCopy(request,'The proposed reference could not be verified against the selected geometry.');return}
         await completeCopy(request,proposal.expression)
       }
-      const dragCurrent=(request:DragRequest)=>pendingDrag===request&&request.generation===generation&&panel.active&&current()
+      const stepObservation=(request:number,state:string)=>{if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericStepStatus',generation,request,state})}
+      const stepCurrent=(request:StepRequest)=>request.generation===generation&&panel.visible&&current()
+        &&vscode.window.activeTextEditor===request.editor&&!request.editor.document.isClosed
+        &&request.editor.document.version===request.version&&request.editor.selections.length===1
+        &&request.editor.document.offsetAt(request.editor.selection.anchor)===request.anchor
+        &&request.editor.document.offsetAt(request.editor.selection.active)===request.active
+      const requestStep=(editor:vscode.TextEditor,direction:1|-1)=>{
+        if(expectedDragCommit||pendingDrag||pendingStep||pendingPick||pendingCopy||!current()
+          ||lastAccepted?.generation!==generation||vscode.window.activeTextEditor!==editor||editor.selections.length!==1
+          ||vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)===false)return
+        const file=relative(root,canonicalPath(editor.document.uri)).split(sep).join('/')
+        const selection={start:editor.document.offsetAt(editor.selection.start),end:editor.document.offsetAt(editor.selection.end)}
+        const target=compiler.selectedNumericDragLiteral(published!.sites!,file,editor.document.getText(),selection)
+        if(!target){
+          const selected=compiler.selectedNumericDragArgument(published!.sites!,file,editor.document.getText(),selection)
+          if(selected&&(selected.argument.kind==='reference'||selected.argument.kind==='expression')){
+            const definition=selected.argument.definition??{file:selected.call.file,range:selected.argument.value}
+            const prior=published!,sourceGeneration=generation,version=editor.document.version
+            const anchor=editor.document.offsetAt(editor.selection.anchor),active=editor.document.offsetAt(editor.selection.active)
+            const stillCurrent=()=>generation===sourceGeneration&&published===prior&&current()
+              &&vscode.window.activeTextEditor===editor&&!editor.document.isClosed&&editor.document.version===version
+              &&editor.selections.length===1&&editor.document.offsetAt(editor.selection.anchor)===anchor
+              &&editor.document.offsetAt(editor.selection.active)===active
+            void (async()=>{
+              try{
+                const path=regular(resolve(root,...definition.file.split('/')),root)
+                const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+                if(!stillCurrent()||doc.getText()!==prior.snapshot.files.find(source=>source.path===definition.file)?.text
+                  ||definition.range.start<0||definition.range.end>doc.getText().length)return
+                await vscode.window.showTextDocument(doc,{selection:new vscode.Range(doc.positionAt(definition.range.start),doc.positionAt(definition.range.end))})
+                void vscode.window.showInformationMessage('This value is calculated or shared. Edit its definition instead.')
+              }catch{/* Missing or changed source; never edit it. */}
+            })()
+          }else void vscode.window.showInformationMessage('Select a direct offset dx or dy numeric literal.')
+          return
+        }
+        const request:StepRequest={id:++sequence,generation,editor,version:editor.document.version,
+          anchor:editor.document.offsetAt(editor.selection.anchor),active:editor.document.offsetAt(editor.selection.active),
+          site:target.site,file,role:target.literal.role,direction}
+        pendingNavigation=undefined;pendingStep=request;stepObservation(request.id,'requested')
+        post({type:'startNumericStep',generation,request:request.id,site:request.site,role:request.role,direction})
+      }
+      const dragCurrent=(request:DragRequest)=>pendingDrag===request&&request.generation===generation
+        &&(request.step?stepCurrent(request.step):panel.active&&current())
         &&(!request.document||!request.document.isClosed&&request.document.version===request.version)
       const finishDrag=(request:DragRequest,diagnostic?:string,committed=false)=>{
         if(pendingDrag!==request)return
         pendingDrag=undefined
+        if(request.step)stepObservation(request.step.id,committed?'committed':'finished without write')
         post({type:'finishNumericDrag',generation,request:request.id,...(diagnostic?{diagnostic}:{}),...(committed?{committed:true}:{})})
         if(diagnostic)void vscode.window.showInformationMessage(diagnostic)
       }
       const requestDrag=async(raw:Extract<PreviewViewMessage,{type:'numericDragStart'}>)=>{
         if(raw.generation!==generation||!Number.isSafeInteger(raw.request))return
-        if(expectedDragCommit||pendingPick||pendingDrag||!panel.active||!current()){post({type:'finishNumericDrag',generation,request:raw.request});return}
+        const step=raw.stepRequest!==undefined&&pendingStep?.id===raw.stepRequest?pendingStep:undefined
+        if(step)pendingStep=undefined
+        if(raw.stepRequest!==undefined)stepObservation(raw.stepRequest,step?'matched':'unmatched')
+        if(expectedDragCommit||pendingPick||pendingDrag||pendingStep
+          ||(raw.stepRequest!==undefined?(!step||!stepCurrent(step)||raw.selected.site!==step.site):!panel.active||!current())){
+          if(raw.stepRequest!==undefined)stepObservation(raw.stepRequest,'rejected at dispatch')
+          post({type:'finishNumericDrag',generation,request:raw.request});return
+        }
         if(pendingCopy)finishCopy(pendingCopy)
         pendingNavigation=undefined
-        const prior=published!,request:DragRequest={id:raw.request,generation,snapshot:prior.snapshot,sites:prior.sites!,selected:raw.selected,state:'preparing'}
+        const prior=published!,request:DragRequest={id:raw.request,generation,snapshot:prior.snapshot,sites:prior.sites!,selected:raw.selected,...(step?{step}:{}),state:'preparing'}
         pendingDrag=request
         try{
           const identity=compiler.inspectPatternIdentity(request.snapshot,entry),authority={...identity,trusted:true}
           const pattern=await compiler.preparePattern(request.snapshot,entry,authority,{numericDrag:{sites:request.sites,selected:request.selected}})
-          if(!dragCurrent(request)||!pattern.dragTarget){finishDrag(request);return}
-          const target=pattern.dragTarget,filename=regular(resolve(root,...target.file.split('/')),root)
+          if(!dragCurrent(request)||!pattern.dragTarget){if(step)stepObservation(step.id,'stale after prepare');finishDrag(request);return}
+          const target=pattern.dragTarget
+          if(request.step&&(target.file!==request.step.file||target.site!==request.step.site)){stepObservation(request.step.id,'target mismatch');finishDrag(request);return}
+          const filename=regular(resolve(root,...target.file.split('/')),root)
           const document=await vscode.workspace.openTextDocument(vscode.Uri.file(filename))
-          if(!dragCurrent(request)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){finishDrag(request);return}
+          if(!dragCurrent(request)||(step&&step.editor.document!==document)||document.getText()!==request.snapshot.files.find(file=>file.path===target.file)?.text){if(step)stepObservation(step.id,'stale after document');finishDrag(request);return}
           request.target=target;request.document=document;request.version=document.version;request.state='moving'
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({type:'numericDragPrepared',generation,request:request.id})
           post({type:'prepareNumericDrag',generation,request:request.id,pattern,authority,wasm})
         }catch(error){
+          if(step)stepObservation(step.id,'prepare failed: '+message(error))
           if(!dragCurrent(request)){finishDrag(request);return}
           const call=request.sites.calls.find(site=>site.id===request.selected.site)
           const unsupported=call?.arguments.find(arg=>['dx','dy'].includes(arg.role)&&arg.kind!=='literal')
@@ -433,6 +494,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         if(!request||!target||!doc||request.state!=='moving'||request.id!==raw.request||raw.generation!==generation||!dragCurrent(request))return
         request.state='verifying'
         try{
+          if(request.step){
+            const {role,direction}=request.step
+            const expected={...target.original,[role]:target.original[role]+direction}
+            if(!Object.is(expected.dx,raw.values.dx)||!Object.is(expected.dy,raw.values.dy)){finishDrag(request);return}
+          }
           const old=doc.getText(),edits=compiler.planNumericDragEdits(target,old,raw.values)
           if(!edits){finishDrag(request,'Numeric drag literals changed.');return}
           if(!edits.length){finishDrag(request);return}
@@ -460,11 +526,17 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         // Preserve the already verified final geometry only for this exact
         // native editor transaction; other changes invalidate it normally.
         expectedDragCommit={request:request.id,document:doc,version:doc.version+1,edits:proposal.edits,fingerprint:proposal.fingerprint}
-        if(!await vscode.workspace.applyEdit(change)){expectedDragCommit=undefined;finishDrag(request,'Numeric drag could not be written.');return}
+        // Source keyboard operations use the active native editor's own
+        // edit API, not a file WorkspaceEdit which bypasses editor read-only
+        // state. Pointer edits may target a separate, non-focused document.
+        const applied=request.step?await request.step.editor.edit(builder=>{
+          for(const edit of proposal.edits)builder.replace(new vscode.Range(doc.positionAt(edit.range.start),doc.positionAt(edit.range.end)),edit.newText)
+        },{undoStopBefore:true,undoStopAfter:true}):await vscode.workspace.applyEdit(change)
+        if(!applied||(request.step&&doc.version===request.version&&doc.getText()!==proposal.text)){expectedDragCommit=undefined;finishDrag(request,'Numeric drag could not be written.');return}
         if(pendingDrag===request)finishDrag(request,undefined,true)
       }
       const requestPick=(editor:vscode.TextEditor)=>{
-        if(expectedDragCommit||pendingDrag)return
+        if(expectedDragCommit||pendingDrag||pendingStep)return
         if(pendingCopy)finishCopy(pendingCopy)
         if(pendingPick)finishPick(pendingPick)
         try{
@@ -637,7 +709,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }catch(error){if(requestCurrent(request))void vscode.window.showErrorMessage('Canvas definition: '+message(error))}
       }
       const sessionDispose=()=>{if(disposed)return;disposed=true;generation++;clearTimeout(timer);if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshContext()}
-      sessions.set(key,{dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,definition:requestDefinition,pick:requestPick,copy:requestCopy})
+      sessions.set(key,{dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
       editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
       refreshContext()
       const admitCandidate=(raw:Extract<PreviewViewMessage,{type:'candidate'}>)=>{
@@ -649,7 +721,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           published=admitted;admitted=undefined;post({type:'accept',generation});refreshContext()
         }catch(error){invalidate();post({type:'invalidate',generation,diagnostic:message(error)})}
       }
-      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{refreshContext();if(pendingCopy&&!panel.active)finishCopy(pendingCopy);if(pendingDrag&&!panel.active)finishDrag(pendingDrag)}),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
+      subscriptions.push(panel.onDidDispose(sessionDispose),panel.onDidChangeViewState(()=>{refreshContext();if(pendingCopy&&!panel.active)finishCopy(pendingCopy);if(pendingDrag&&(pendingDrag.step?!stepCurrent(pendingDrag.step):!panel.active))finishDrag(pendingDrag)}),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
         if(!disposed&&raw?.type==='ready'&&!ready){ready=true;schedule()}
         else if(!disposed&&raw?.type==='candidate'){
           if(context.extensionMode===vscode.ExtensionMode.Test&&holdCandidate){
@@ -660,6 +732,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }else if(!disposed&&raw?.type==='navigation'){
           if(context.extensionMode===vscode.ExtensionMode.Test)latestObservation=raw
           void receiveNavigation(raw)
+        }
+        else if(!disposed&&raw?.type==='numericStepUnavailable'){
+          if(pendingStep?.id===raw.request&&raw.generation===generation){pendingStep=undefined;void vscode.window.showInformationMessage('No unique current geometry for this numeric literal.')}
         }
         else if(!disposed&&raw?.type==='numericDragStart'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
@@ -713,9 +788,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       const relevant=(uri:vscode.Uri)=>uri.scheme==='file'&&tracked.has(canonicalPath(uri))
       subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor=>{
         if(editor&&relevant(editor.document.uri))sourceEditor=editor
+        if(pendingStep&&editor!==pendingStep.editor){stepObservation(pendingStep.id,'source editor changed');pendingStep=undefined}
+        if(pendingDrag?.step&&editor!==pendingDrag.step.editor)finishDrag(pendingDrag)
         if(pendingCopy&&editor&&editor!==pendingCopy.editor)finishCopy(pendingCopy)
         if(pendingPick&&editor&&editor!==pendingPick.editor)finishPick(pendingPick)
       }),vscode.window.onDidChangeTextEditorSelection(event=>{
+        if(pendingStep&&event.textEditor===pendingStep.editor&&!stepCurrent(pendingStep)){stepObservation(pendingStep.id,'source selection changed');pendingStep=undefined}
+        if(pendingDrag?.step&&pendingDrag.state!=='claimed'&&event.textEditor===pendingDrag.step.editor&&!stepCurrent(pendingDrag.step))finishDrag(pendingDrag)
         if(pendingCopy&&event.textEditor===pendingCopy.editor&&!copyCurrent(pendingCopy))finishCopy(pendingCopy)
         const request=pendingPick
         if(request&&event.textEditor===request.editor&&!pickCurrent(request))finishPick(request)
@@ -767,7 +846,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {open,dispose,reveal,definition,pick,copy,observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {open,dispose,reveal,definition,pick,copy,step,observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}}}
 }

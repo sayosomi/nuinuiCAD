@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&scenario[0]!=='--numeric-drag'))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag]')
-const testScenario=scenario.length?'numericDrag':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step]')
+const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';

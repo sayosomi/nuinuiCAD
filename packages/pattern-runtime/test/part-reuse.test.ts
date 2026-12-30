@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectInstalledDependency, inspectPatternIdentity, preparePattern, planNumericDragEdits, verifyNumericDragProposal } from '../src/compiler.ts'
+import { inspectInstalledDependency, inspectPatternIdentity, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedNumericDragLiteral } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
@@ -517,6 +517,13 @@ export const view=canvas({draw:()=>Root({})})
     assert.deepEqual(drag.dragTarget.original,{dx:-18,dy:2})
     assert.equal(text.slice(drag.dragTarget.dx.range.start,drag.dragTarget.dx.range.end),'-18')
     assert.equal(drag.dragTarget.path.length,3)
+    const dx=drag.dragTarget.dx.range,dy=drag.dragTarget.dy.range
+    assert.equal(selectedNumericDragLiteral(normal.sourceSites,'entry.ts',text,dx)?.literal.role,'dx')
+    assert.equal(selectedNumericDragLiteral(normal.sourceSites,'entry.ts',text,{start:dy.start,end:dy.start})?.literal.role,'dy')
+    assert.equal(selectedNumericDragLiteral(normal.sourceSites,'entry.ts',text,{start:dx.end,end:dx.end})?.site,selected.site)
+    assert.equal(selectedNumericDragLiteral(normal.sourceSites,'entry.ts',text,{start:dx.start-3,end:dx.end}),undefined)
+    assert.equal(selectedNumericDragLiteral(normal.sourceSites,'entry.ts',text+' ',dx),undefined)
+    assert.equal(selectedNumericDragLiteral(normal.sourceSites,'other.ts',text,dx),undefined)
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
     const baseline=await onPage(page,drag,{dx:-18,dy:2})
     assert.equal(baseline.status,'success',JSON.stringify(baseline))

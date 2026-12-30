@@ -7069,6 +7069,7 @@ export const activate = (
   });
   const sourceValueStepFeature = registerVscodeSourceValueStepFeature({
     languageAnalysisSessionFor,
+    typeScriptStep: (editor,direction) => { if(!isTypeScriptCanvasSource(editor.document))return false;typeScriptCanvas.step(editor,direction);return true; },
     graphAuthorityFor: async (document) => {
       const host = activeVscodeMultiDocumentHost();
       if (!host) return null;

@@ -30,6 +30,30 @@ function numericLiteral(text:string,arg:ArgumentSite):DragLiteral|undefined{
   return {role:arg.role as DragLiteral['role'],range:arg.value,text:raw,value}
 }
 
+// Resolve the exact compiler-owned offset argument under the caret or
+// full selection; references and expressions are available for guidance
+// only, never for writable numeric literal authority.
+export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span){
+  if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
+    ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
+  const hash=createHash('sha256').update(text).digest('hex')
+  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&call.operation==='offset').flatMap(call=>
+    call.arguments.filter(argument=>['dx','dy'].includes(argument.role)&&argument.type==='number'
+      &&argument.value.start<argument.value.end&&argument.value.start>=0&&argument.value.end<=text.length)
+      .map(argument=>({call,argument})))
+  const inside=candidates.filter(({argument:{value:range}})=>selection.start===selection.end
+    ?range.start<=selection.start&&selection.start<range.end
+    :range.start===selection.start&&range.end===selection.end)
+  const matches=inside.length||selection.start!==selection.end?inside:candidates.filter(({argument})=>argument.value.end===selection.start)
+  return matches.length===1?matches[0]:undefined
+}
+export function selectedNumericDragLiteral(table:SourceSites,file:string,text:string,selection:Span):
+  Readonly<{site:string;literal:DragLiteral}>|undefined{
+  const selected=selectedNumericDragArgument(table,file,text,selection)
+  const literal=selected&&numericLiteral(text,selected.argument)
+  return literal&&selected?{site:selected.call.id,literal}:undefined
+}
+
 // Intersect the real compiler identity/roles with the stricter certified
 // static invocation graph. Neither authority is invented by Canvas labels.
 export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof):readonly StaticDragTarget[]{
