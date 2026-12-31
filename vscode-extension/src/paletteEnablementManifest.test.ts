@@ -17,8 +17,10 @@ type PaletteContribution = {
 type ExtensionManifest = {
   contributes?: {
     commands?: CommandContribution[];
+    keybindings?: PaletteContribution[];
     menus?: {
       commandPalette?: PaletteContribution[];
+      "nuinuiCAD.sourceContext"?: PaletteContribution[];
     };
   };
 };
@@ -148,6 +150,29 @@ describe("VS Code contextual Command Palette enablement", () => {
     expect(runInNewContext(command!.enablement!, {...context("nuinuiCAD.tsCanvas",false,false),terminalFocus:true})).toBe(false);
     expect(runInNewContext(palette!.when, context("nuinuiCAD.tsCanvas", true, false))).toBe(true);
   });
+
+  it("uses the existing Open/Reveal chord for explicit TS Canvas entries without claiming ordinary TS",async()=>{
+    const manifest=await readManifest()
+    const ids=["nuinuiCAD.openCanvas","nuinuiCAD.revealInCanvas"]
+    const bindings=manifest.contributes?.keybindings?.filter(k=>ids.includes(k.command))??[]
+    const menus=manifest.contributes?.menus?.["nuinuiCAD.sourceContext"]?.filter(k=>k.command&&ids.includes(k.command))??[]
+    const match=(when:string,entry:boolean,reveal:boolean,focus=true,resourceExtname=".ts")=>runInNewContext(when.replace(/== (\.(?:nui|mts|ts))/g,'== "$1"'),{
+      editorLangId:"typescript",typescript:"typescript",nui:"nui",resourceScheme:"file",file:"file",resourceExtname,
+      editorTextFocus:focus,activeWebviewPanelId:undefined,inputFocus:!focus,terminalFocus:!focus,
+      nuinuiCAD:{revealInCanvasSourceTarget:false,tsCanvasEntryAvailable:entry,tsCanvasRevealAvailable:reveal,webviewEditableFocus:false}
+    })
+    for(const ext of [".ts",".mts"]){
+      assertRoutes(true,false,"nuinuiCAD.openCanvas",ext)
+      assertRoutes(true,true,"nuinuiCAD.revealInCanvas",ext)
+      assertRoutes(false,true,"nuinuiCAD.revealInCanvas",ext)
+      assertRoutes(false,false,undefined,ext)
+      assertRoutes(true,false,undefined,ext,false)
+    }
+    function assertRoutes(entry:boolean,reveal:boolean,expected:string|undefined,ext:string,focus=true){
+      expect(bindings.filter(k=>match(k.when,entry,reveal,focus,ext)).map(k=>k.command)).toEqual(expected?[expected]:[])
+      if(focus)expect(menus.filter(m=>match(m.when,entry,reveal,true,ext)).map(m=>m.command)).toEqual(expected?[expected]:[])
+    }
+  })
 
   it("admits TS Reveal only for a current selected preview source", async () => {
     const manifest = await readManifest();

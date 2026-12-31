@@ -223,7 +223,8 @@ const returnGeometryPaletteWhen="editorLangId == typescript && resourceScheme ==
 const returnGeometryContextWhen=returnGeometryPaletteWhen+" && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable";
 const sourceRevealPaletteWhen = `(${sourcePaletteWhen}) || ${tsRevealContextWhen}`;
 const canvasDefinitionPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
-const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInCanvasSourceTarget`;
+const tsCanvasEntryContextWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasEntryAvailable)";
+const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInCanvasSourceTarget || (${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasRevealAvailable)`;
 const outputPreviewRevealContextWhen = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const outputPreviewOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const referencePickContextWhen = sourcePaletteWhen;
@@ -251,7 +252,7 @@ const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && ((nuinuiCAD.c
 const canvasClearWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)";
 const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
-const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
+const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen}) || (editorTextFocus && ${tsCanvasEntryContextWhen} && !nuinuiCAD.tsCanvasRevealAvailable)`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
 const canvasBusySaveWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus";
@@ -948,7 +949,7 @@ describe("VS Code extension manifest command contributions", () => {
     const manifest = await readManifest();
     const menus = manifest.contributes?.menus;
     expect(menus?.["editor/context"]).toEqual([
-      { submenu: sourceContextMenuId, when: sourceRevealPaletteWhen+` || (${returnGeometryContextWhen})`, group: "2_nuinuiCAD@1" }
+      { submenu: sourceContextMenuId, when: sourceRevealPaletteWhen+` || (${returnGeometryContextWhen}) || ${tsCanvasEntryContextWhen}`, group: "2_nuinuiCAD@1" }
     ]);
     expect(menus?.[sourceContextMenuId]).toEqual([
       { command: "nuinuiCAD.addReturnGeometry", when: returnGeometryContextWhen, group: "2_reference@2" },

@@ -47,6 +47,31 @@ async function loadRuntime(context:vscode.ExtensionContext):Promise<{compiler:Co
   return {compiler,wasm}
 }
 
+// The explicit Open command and its coarse source availability use the same
+// confined source graph. Availability never authorizes a Worker execution.
+function canvasSourceReader(document:vscode.TextDocument,compiler:Compiler) {
+  const folderPath=vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath??dirname(document.uri.fsPath)
+  const root=realpathSync(folderPath)
+  const canonicalPath=(uri:vscode.Uri)=>resolve(root,relative(folderPath,uri.fsPath))
+  const filename=regular(canonicalPath(document.uri),root)
+  const entryFile=relative(root,filename).split(sep).join('/')
+  let tracked=new Set<string>()
+  const snapshot=(revision:string):PatternSnapshot=>{
+    tracked=new Set<string>()
+    const files=compiler.collectCanvasSources(entryFile,file=>{
+      const path=resolve(root,...file.split('/'));tracked.add(path)
+      if(!inside(root,path))throw Error('Canvas module escapes the selected project')
+      const actual=regular(path,root)
+      const buffer=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file'&&canonicalPath(doc.uri)===path)
+      if(buffer)return buffer.getText()
+      if(statSync(actual).size>4*1024*1024)throw Error('Canvas module exceeds source size limit')
+      return readFileSync(actual,'utf8')
+    })
+    return {projectId:root,revision,files,dependencies:[]}
+  }
+  return {root,canonicalPath,entryFile,snapshot,get tracked(){return tracked}}
+}
+
 function previewHtml(context:vscode.ExtensionContext,panel:vscode.WebviewPanel):string {
   const root=vscode.Uri.joinPath(context.extensionUri,'dist','pattern-webview')
   const js=panel.webview.asWebviewUri(vscode.Uri.joinPath(root,'webview.js'))
@@ -65,7 +90,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   const matching=(doc:vscode.TextDocument)=>[...sessions.values()].filter(session=>session.canReveal(doc))
   const refreshContext=()=>{
     const editor=vscode.window.activeTextEditor
-    const available=!!editor&&isTypeScriptCanvasSource(editor.document)&&matching(editor.document).length===1
+    const available=!!editor&&vscode.workspace.isTrusted&&isTypeScriptCanvasSource(editor.document)&&matching(editor.document).length===1
     void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasRevealAvailable',available)
   }
   const reveal=(editor:vscode.TextEditor)=>{
@@ -106,6 +131,52 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
     !!editor&&isTypeScriptCanvasSource(editor.document)&&editor.selections.length===1
     &&vscode.workspace.isTrusted&&vscode.workspace.fs.isWritableFileSystem(editor.document.uri.scheme)!==false
   const getRuntime=()=>runtime??=loadRuntime(context).catch(error=>{runtime=undefined;throw error})
+  let entryContextGeneration=0,entryContextTimer:ReturnType<typeof setTimeout>|undefined
+  let entryContextPaths=new Set<string>()
+  const activeEntryEditor=():vscode.TextEditor|undefined=>{
+    const editor=vscode.window.activeTextEditor
+    if(!editor||!isTypeScriptCanvasSource(editor.document)||!vscode.workspace.isTrusted)return undefined
+    const tab=vscode.window.tabGroups.activeTabGroup.activeTab?.input
+    return tab instanceof vscode.TabInputText&&tab.uri.toString()===editor.document.uri.toString()?editor:undefined
+  }
+  const refreshEntryContext=()=>{
+    const request=++entryContextGeneration,editor=activeEntryEditor()
+    clearTimeout(entryContextTimer)
+    // An outdated candidate must not consume the old Open shortcut while
+    // the new file or a changed dependency is still being inspected.
+    void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)
+    if(!editor){entryContextPaths=new Set();return}
+    const doc=editor.document,version=doc.version
+    const isCurrent=()=>request===entryContextGeneration&&activeEntryEditor()===editor&&doc.version===version
+    entryContextTimer=setTimeout(()=>{
+      void (async()=>{
+        if(!isCurrent())return
+        try{
+          const {compiler}=await getRuntime()
+          if(!isCurrent())return
+          const reader=canvasSourceReader(doc,compiler)
+          const source=reader.snapshot('availability')
+          const entries=compiler.inspectCanvasEntries(source,reader.entryFile)
+          if(!isCurrent())return
+          entryContextPaths=reader.tracked
+          void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',entries.length>0)
+        }catch{
+          if(isCurrent()){entryContextPaths=new Set();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)}
+        }
+      })()
+    },120)
+  }
+  const entryRelevant=(doc:vscode.TextDocument)=>doc===vscode.window.activeTextEditor?.document||
+    doc.uri.scheme==='file'&&entryContextPaths.has(resolve(doc.uri.fsPath))
+  const entryListeners=[
+    vscode.window.onDidChangeActiveTextEditor(refreshEntryContext),
+    vscode.workspace.onDidChangeTextDocument(event=>{if(event.contentChanges.length&&entryRelevant(event.document))refreshEntryContext()}),
+    vscode.workspace.onDidSaveTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
+    vscode.workspace.onDidCloseTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
+  ]
+  if(typeof vscode.window.tabGroups?.onDidChangeTabs==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabs(refreshEntryContext))
+  if(typeof vscode.workspace.onDidGrantWorkspaceTrust==='function')entryListeners.push(vscode.workspace.onDidGrantWorkspaceTrust(refreshEntryContext))
+  refreshEntryContext()
   const refreshReturnContext=async()=>{
     const request=++returnContextGeneration,editor=vscode.window.activeTextEditor
     if(!returnEditorAvailable(editor)){
@@ -186,7 +257,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   const renderedHistory:PreviewViewMessage[]=[]
   const pickHistory:PreviewViewMessage[]=[]
   let discovered:readonly string[]=[]
-  const dispose=()=>{opening++;returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
+  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
     const token=++opening
     if(!isTypeScriptCanvasSource(document)||!vscode.workspace.isTrusted){void vscode.window.showErrorMessage('Canvas preview requires a trusted TypeScript source.');return}
@@ -196,29 +267,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
       const existing=sessions.get(key)
       // Selecting again with the explicit source command replaces the selected
       // preview; no execution is triggered by an ordinary tab or trust event.
-      const folder=vscode.workspace.getWorkspaceFolder(document.uri)
-      const folderPath=folder?.uri.fsPath??dirname(document.uri.fsPath)
-      const root=realpathSync(folderPath)
-      const canonicalPath=(uri:vscode.Uri)=>resolve(root,relative(folderPath,uri.fsPath))
-      const filename=regular(canonicalPath(document.uri),root)
-      const entryFile=relative(root,filename).split(sep).join('/')
       const {compiler,wasm}=await getRuntime()
       if(token!==opening||!vscode.workspace.isTrusted)return
-      let tracked=new Set<string>()
+      const reader=canvasSourceReader(document,compiler)
+      const {root,canonicalPath,entryFile,snapshot}=reader
       let generation=0
-      const snapshot=(revision:string):PatternSnapshot=>{
-        tracked=new Set<string>()
-        const files=compiler.collectCanvasSources(entryFile,file=>{
-          const path=resolve(root,...file.split('/'));tracked.add(path)
-          if(!inside(root,path))throw Error('Canvas module escapes the selected project')
-          const actual=regular(path,root)
-          const buffer=vscode.workspace.textDocuments.find(doc=>doc.uri.scheme==='file'&&canonicalPath(doc.uri)===path)
-          if(buffer)return buffer.getText()
-          if(statSync(actual).size>4*1024*1024)throw Error('Canvas module exceeds source size limit')
-          return readFileSync(actual,'utf8')
-        })
-        return {projectId:root,revision,files,dependencies:[]}
-      }
       const initial=snapshot('discovery')
       const entries=compiler.inspectCanvasEntries(initial,entryFile)
       if(context.extensionMode===vscode.ExtensionMode.Test)discovered=entries
@@ -956,7 +1009,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }catch(error){if(requestCurrent(request))void vscode.window.showErrorMessage('Canvas definition: '+message(error))}
       }
       const sessionDispose=()=>{if(disposed)return;disposed=true;generation++;clearTimeout(timer);clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);retireStepContinuation();if(sessions.get(key)?.dispose===sessionDispose)sessions.delete(key);for(const item of subscriptions)item.dispose();panel.dispose();refreshContext()}
-      sessions.set(key,{dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,inspect:requestInspection,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
+      sessions.set(key,{dispose:sessionDispose,active:()=>!disposed&&panel.active,canReveal:doc=>!disposed&&panel.visible&&doc.uri.scheme==='file'&&reader.tracked.has(canonicalPath(doc.uri)),reveal:requestReveal,inspect:requestInspection,definition:requestDefinition,pick:requestPick,copy:requestCopy,step:requestStep})
       editorListener??=vscode.window.onDidChangeActiveTextEditor(refreshContext)
       refreshContext()
       const admitCandidate=(raw:Extract<PreviewViewMessage,{type:'candidate'}>)=>{
@@ -1046,7 +1099,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           if(raw.type==='rendered'||raw.type==='referenceDraftDisplay'){renderedHistory.push(raw);if(renderedHistory.length>100)renderedHistory.shift()}
         }
       }))
-      const relevant=(uri:vscode.Uri)=>uri.scheme==='file'&&tracked.has(canonicalPath(uri))
+      const relevant=(uri:vscode.Uri)=>uri.scheme==='file'&&reader.tracked.has(canonicalPath(uri))
       subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor=>{
         if(editor&&relevant(editor.document.uri))sourceEditor=editor
         if(pendingInspection&&editor!==pendingInspection.editor)pendingInspection=undefined

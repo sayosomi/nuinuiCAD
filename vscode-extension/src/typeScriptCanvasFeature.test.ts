@@ -3,7 +3,7 @@ import * as vscode from 'vscode'
 import { createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature'
 const mock=vi.hoisted(()=>({error:vi.fn(),create:vi.fn(),trusted:false,context:vi.fn(),dispose:vi.fn(),read:vi.fn()}))
 vi.mock('vscode',()=>({
-  workspace:{get isTrusted(){return mock.trusted},fs:{isWritableFileSystem:mock.read}},
+  workspace:{get isTrusted(){return mock.trusted},fs:{isWritableFileSystem:mock.read},onDidChangeTextDocument:()=>({dispose:mock.dispose}),onDidSaveTextDocument:()=>({dispose:mock.dispose}),onDidCloseTextDocument:()=>({dispose:mock.dispose})},
   window:{showErrorMessage:mock.error,createWebviewPanel:mock.create,
     onDidChangeActiveTextEditor:()=>({dispose:mock.dispose}),onDidChangeTextEditorSelection:()=>({dispose:mock.dispose})},
   commands:{executeCommand:mock.context}
@@ -25,6 +25,7 @@ describe('explicit TypeScript Canvas host admission',()=>{
     expect(mock.read).not.toHaveBeenCalled()
     expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsReturnGeometryAvailable',false)
     feature.dispose()
-    expect(mock.dispose).toHaveBeenCalledTimes(2)
+    expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)
+    expect(mock.dispose).toHaveBeenCalledTimes(6)
   })
 })
