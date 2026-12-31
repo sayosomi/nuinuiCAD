@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,7 +20,7 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -193,6 +193,22 @@ const Drawing=definePart(()=>{
   return {a,destination,otherDestination,sourcePoint,axisX,axisY,line,alternative,movedPoint,movedLine,reflected}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
+`);
+writeFileSync(join(workspace,'cartesian.ts'),`import {canvas,definePart,point,offset} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const origin=point(0,0),anchor=point(100,80)
+  const free=point(10,20)
+  const fixedX=point({x:2 * 15 + 3,y:30})
+  const fixedY=offset({from:origin,dx:70,dy:2 * 5 + 3})
+  const locked=point(2 * 25,2 * 25)
+  return {origin,anchor,free,fixedX,fixedY,locked}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`);
+writeFileSync(join(workspace,'legacy-cartesian.nui'),`nui 1
+point base = coordinate(x: 0, y: 0)
+point free = coordinate(x: 10, y: 20)
+point anchor = coordinate(x: 40, y: 40)
 `);
 writeFileSync(join(workspace,'copy-identity.ts'),`import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
 const Piece=definePart(()=>{
@@ -449,7 +465,7 @@ const Pattern=definePart((_:object)=>{
 })
 export const navigation=canvas({draw:()=>Pattern({})})
 `);
-for(const [name,offsetCall] of [['drag-positional','offset(base, -18, /* dy */ 2)'],['drag-named','offset({ from: base, dx: -18, dy: /* dy */ 2 })'],['drag-expression','offset({ from: base, dx, dy: /* dy */ 2 })']]){
+for(const [name,offsetCall] of [['drag-positional','offset(base, -18, /* dy */ 2)'],['drag-named','offset({ from: base, dx: -18, dy: /* dy */ 2 })'],['drag-expression','offset({ from: base, dx, dy: /* dy */ 1+1 })']]){
   writeFileSync(join(workspace,name+'.ts'),`import {canvas,definePart,point,offset,segment} from '@nuinuicad/sdk'
 import type {Point} from '@nuinuicad/sdk'
 const dx=-18
@@ -467,7 +483,8 @@ const Drawing=definePart((_:object)=>{
   const base=point(0,0)
   const first=offset(base,-18,2),second=offset(base,-18,2),third=offset(base,-18,2)
   const ordinary=point(-18,2)
-  return {first,second,third,ordinary}
+  const fixed=point(-20+2,1+1)
+  return {first,second,third,ordinary,fixed}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -591,6 +608,134 @@ try{
     }),{screenBox,candidates:blankCandidates})
     assert.ok(blank,'Fixture has no uncovered blank Canvas position')
     return blank
+  }
+  if(testScenario==='legacyCartesian'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas')
+    const label=frame.locator('text[data-element-identity]').filter({hasText:/^free$/})
+    await waitCommandStep('legacy Cartesian ready')
+    await label.waitFor({state:'visible'})
+    const center=async()=>label.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    const gesture=async(dx,dy,initialShift)=>{
+      const p=await center(),box=await canvas.boundingBox();assert.ok(box)
+      await window.mouse.move(box.x+p.x,box.y+p.y)
+      if(initialShift)await window.keyboard.down('Shift')
+      try{
+        await window.mouse.down()
+        if(!initialShift)await window.keyboard.down('Shift')
+        await window.mouse.move(box.x+p.x+dx,box.y+p.y+dy,{steps:8})
+        await window.mouse.up()
+      }finally{await window.keyboard.up('Shift')}
+    }
+    // The legacy host may refit after source edits. Compare the actual
+    // free point against two unchanged world anchors, not old pixels.
+    const anchorCenter=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    const checkLegacyWorld=async step=>{
+      const expected=readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).find(row=>row.step===step).coords
+      const deadline=Date.now()+8000;let world
+      do{
+        const p=await center(),base=await anchorCenter('base'),anchor=await anchorCenter('anchor')
+        world={x:(p.x-base.x)*40/(anchor.x-base.x),y:(p.y-base.y)*40/(anchor.y-base.y)}
+        if(Math.abs(world.x-expected.x)<.11&&Math.abs(world.y-expected.y)<.11)return
+        await new Promise(r=>setTimeout(r,30))
+      }while(Date.now()<deadline)
+      assert.fail('Legacy viewport projection '+JSON.stringify({world,expected}))
+    }
+    await gesture(28,6,false)
+    writeFileSync(join(workspace,'legacy-cartesian-x-moved'),'ok')
+    await waitCommandStep('legacy Cartesian horizontal')
+    await checkLegacyWorld('legacy Cartesian horizontal')
+    await gesture(5,-30,true)
+    writeFileSync(join(workspace,'legacy-cartesian-y-moved'),'ok')
+    await waitCommandStep('legacy Cartesian vertical')
+    await checkLegacyWorld('legacy Cartesian vertical')
+    writeFileSync(join(workspace,'legacy-cartesian-visual-verified'),'ok')
+    // The same registered real Host now exercises TS Cartesian input.
+    await waitCommandStep('TS Cartesian ready')
+    const rings=frame.locator('[data-draggable-point]')
+    const expectedRings=['anchor','fixedX','fixedY','free','origin'].map(name=>JSON.stringify([name])).sort()
+    const ringDeadline=Date.now()+15000
+    let paths=[]
+    do{
+      paths=(await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')))).sort()
+      if(JSON.stringify(paths)===JSON.stringify(expectedRings))break
+      await new Promise(r=>setTimeout(r,30))
+    }while(Date.now()<ringDeadline)
+    assert.deepEqual(paths,expectedRings,'partial Cartesian points have native draggable rings; both-fixed point does not')
+    writeFileSync(join(workspace,'ts-cartesian-rings'),'ok')
+    await waitCommandStep('TS Cartesian rings hidden')
+    await rings.first().waitFor({state:'detached'})
+    const feedback=frame.locator('[data-point-drag-axis-lock-feedback]')
+    await canvas.evaluate(el=>{
+      const win=el.ownerDocument.defaultView
+      win.__cartesianEvents=[]
+      for(const name of ['pointerdown','pointerup','pointercancel','gotpointercapture','lostpointercapture','focusin','focusout','blur','keydown','keyup'])win.addEventListener(name,e=>{
+        if((name==='keydown'||name==='keyup')&&e.key!=='Shift')return
+        win.__cartesianEvents.push({name,target:e.target?.tagName??'window',related:e.relatedTarget?.tagName,active:el.ownerDocument.activeElement?.tagName,shift:e.shiftKey,buttons:e.buttons,pointer:e.pointerId,at:Date.now()})
+      },true)
+    })
+    const pointCenter=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    const tsGesture=async(name,dx,dy,modifier)=>{
+      // Source commits may finish with focus on the workbench editor.
+      // Establish the actual Canvas keyboard target before holding Shift,
+      // just as a user starting a new Canvas gesture does.
+      await window.bringToFront()
+      await canvas.focus()
+      assert.ok(await canvas.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el),'Cartesian Canvas has actual window and DOM focus before modifier')
+      const p=await pointCenter(name),box=await canvas.boundingBox();assert.ok(box)
+      await window.mouse.move(box.x+p.x,box.y+p.y)
+      if(modifier==='initial')await window.keyboard.down('Shift')
+      try{
+        await window.mouse.down()
+        if(modifier==='release')await window.keyboard.down('Shift')
+        await window.mouse.move(box.x+p.x+dx,box.y+p.y+dy,{steps:8})
+        await feedback.waitFor({state:'visible',timeout:5000})
+        if(modifier==='during'){
+          await feedback.locator('[data-point-drag-axis-guide]').waitFor({state:'detached'})
+          await waitCommandStep('TS Cartesian fixed stall preview')
+          await window.keyboard.down('Shift')
+        }
+        if(modifier){
+          const guide=feedback.locator('[data-point-drag-axis-guide="'+(Math.abs(dx)>=Math.abs(dy)?'x':'y')+'"]')
+          // An SVG horizontal/vertical line has a zero-dimensional bounding
+          // axis. Prove its actual visible stroke, not a nonzero CSS box.
+          await guide.waitFor({state:'attached',timeout:5000})
+          const ink=await guide.evaluate(el=>({stroke:getComputedStyle(el).stroke,opacity:Number(getComputedStyle(el).opacity),width:Number.parseFloat(getComputedStyle(el).strokeWidth)}))
+          assert.notEqual(ink.stroke,'none');assert.ok(ink.opacity>0&&ink.width>0)
+          if(modifier==='release'){
+            await window.keyboard.up('Shift')
+            await feedback.locator('[data-point-drag-axis-guide]').waitFor({state:'detached'})
+            assert.ok(await canvas.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el&&el.hasPointerCapture(1)),'Shift release preserves Canvas focus and pointer capture')
+          }
+        }
+        await window.mouse.up()
+      }finally{if(modifier&&modifier!=='release')await window.keyboard.up('Shift')}
+      await feedback.waitFor({state:'detached'})
+      console.log('Cartesian pointer events '+name,JSON.stringify(await canvas.evaluate(el=>el.ownerDocument.defaultView.__cartesianEvents.splice(0))))
+    }
+    for(const [marker,name,dx,dy,modifier] of [
+      ['horizontal','free',28,6,'initial'],['release','free',6,-28,'release'],
+      ['fixed stall','fixedX',28,6,'during'],['fixed vertical','fixedX',5,-30,'initial'],
+      ['grid fixed Y','fixedY',32,-12,undefined]
+    ]){
+      await waitCommandStep('TS Cartesian '+marker)
+      await tsGesture(name,dx,dy,modifier)
+      writeFileSync(join(workspace,'ts-cartesian-'+marker.replaceAll(' ','-')),'ok')
+    }
+    for(const action of ['cancel','blur']){
+      await waitCommandStep('TS Cartesian '+action)
+      const p=await pointCenter('fixedX'),box=await canvas.boundingBox();assert.ok(box)
+      await window.mouse.move(box.x+p.x,box.y+p.y)
+      await window.mouse.down()
+      try{
+        await window.mouse.move(box.x+p.x+3,box.y+p.y-42,{steps:8})
+        await waitCommandStep('TS Cartesian '+action+' frame')
+        if(action==='cancel')await window.keyboard.press('Escape')
+        await feedback.waitFor({state:'detached'})
+      }finally{await window.mouse.up()}
+      writeFileSync(join(workspace,'ts-cartesian-'+action),'ok')
+    }
+
   }
   if(testScenario==='copyIdentity'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
@@ -1152,7 +1297,7 @@ try{
         assert.equal(await markers.count(),0)
         await choose(viewport,'Display','Show Draggable Targets');await pressed('toggleCanvasDraggableTargets','true')
         await markers.first().waitFor({state:'visible',timeout:5000})
-        assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point'))),[JSON.stringify(['tip'])])
+        assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner','tip'].map(name=>JSON.stringify([name])).sort())
         assert.equal(await markers.first().getAttribute('r'),'10.5')
         assert.equal(await markers.first().evaluate(el=>getComputedStyle(el).strokeWidth),'2.25px')
         await choose(viewport,'Display','Hide Draggable Targets');await pressed('toggleCanvasDraggableTargets','false')
@@ -1239,29 +1384,29 @@ try{
     }
     await paletteToggle()
     await markers.first().waitFor({state:'visible'})
-    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point'))),[JSON.stringify(['tip'])])
+    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner','tip'].map(name=>JSON.stringify([name])).sort())
     writeFileSync(join(workspace,'ts-draggable-palette-on'),'ok')
     await waitCommandStep('TS draggable formula accepted')
     const formulaGeneration=readFileSync(join(workspace,'ts-draggable-formula-generation'),'utf8')
     await frame.locator(`svg[data-draggable-roster-generation="${formulaGeneration}"]`).waitFor({state:'attached'})
-    assert.equal(await markers.count(),0,'formula roster committed by actual renderer, no stale marker')
+    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner'].map(name=>JSON.stringify([name])).sort(),'both-fixed formula removes only its stale marker')
     writeFileSync(join(workspace,'ts-draggable-formula-hidden'),'ok')
     await waitCommandStep('TS draggable literal accepted')
     await markers.first().waitFor({state:'visible'})
-    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point'))),[JSON.stringify(['tip'])])
+    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner','tip'].map(name=>JSON.stringify([name])).sort())
     writeFileSync(join(workspace,'ts-draggable-literal-visible'),'ok')
     await waitCommandStep('TS draggable hidden generation revealed')
     await markers.first().waitFor({state:'visible'})
-    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point'))),[JSON.stringify(['tip'])])
+    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner','tip'].map(name=>JSON.stringify([name])).sort())
     writeFileSync(join(workspace,'ts-draggable-hidden-recovered'),'ok')
     await waitCommandStep('TS draggable overlap accepted')
     const overlapGeneration=readFileSync(join(workspace,'ts-draggable-overlap-generation'),'utf8')
     await frame.locator(`svg[data-draggable-roster-generation="${overlapGeneration}"]`).waitFor({state:'attached'})
-    assert.equal(await markers.count(),0,'current overlap roster committed by actual renderer, fixed point suppresses ring')
+    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner'].map(name=>JSON.stringify([name])).sort(),'fixed overlapping point suppresses only tip ring')
     writeFileSync(join(workspace,'ts-draggable-overlap-hidden'),'ok')
     await waitCommandStep('TS draggable nonoverlap restored')
     await markers.first().waitFor({state:'visible'})
-    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point'))),[JSON.stringify(['tip'])])
+    assert.deepEqual(await markers.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort()),['base','loner','tip'].map(name=>JSON.stringify([name])).sort())
     writeFileSync(join(workspace,'ts-draggable-restored-visible'),'ok')
     await waitCommandStep('TS draggable stale roster held')
     await paletteToggle()

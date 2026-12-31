@@ -239,7 +239,7 @@ const testBlankMenu=async()=>{
   write({step:'TS element menu hidden verified'});await barrier('ts-blank-menu-done')
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   write({step:'TS draggable source refresh'});await barrier('ts-draggable-palette-on')
-  await replace(doc,original.replace('tip=offset(base,40,0)','tip=offset(base,20+20,0)'))
+  await replace(doc,original.replace('tip=offset(base,40,0)','tip=offset(base,20+20,1-1)'))
   const formula=await renderedAfter(initial.generation);assert.deepEqual(formula.geometry,initial.geometry)
   fs.writeFileSync(path.join(root,'ts-draggable-formula-generation'),String(formula.generation));write({step:'TS draggable formula accepted'});await barrier('ts-draggable-formula-hidden')
   await replace(doc,original)
@@ -262,7 +262,7 @@ const testBlankMenu=async()=>{
   await until(canvasActive,'same Canvas tab revealed')
   await until(async()=>{const rows=await cmd('nuinuiCAD.testTsCanvasHistory');return rows.some(row=>row.type==='draggableRosterObserved'&&row.generation===hiddenCandidate.generation&&row.paths.some(p=>p.join('.')==='tip'))},'deferred exact roster delivered without source edit or second toggle')
   write({step:'TS draggable hidden generation revealed'});await barrier('ts-draggable-hidden-recovered')
-  const overlapText=original.replace('return {base,tip,loner,','const fixed=point(40,0)\n  return {base,tip,loner,fixed,')
+  const overlapText=original.replace('return {base,tip,loner,','const fixed=point(20+20,0+0)\n  return {base,tip,loner,fixed,')
   await replace(doc,overlapText)
   const overlap=await renderedAfter(hiddenCandidate.generation)
   assert.ok(overlap.geometry.some(g=>g.path.join('.')==='fixed'))
@@ -286,7 +286,8 @@ const testBlankMenu=async()=>{
   const requests=history.filter(row=>row.type==='draggableRosterRequest')
   const rosters=history.filter(row=>row.type==='draggableRosterObserved')
   assert.equal(requests.length,9,'only explicit enabling (including element menu once) and accepted source changes request the proof, never ordinary render/viewport toggles')
-  assert.deepEqual(rosters.map(row=>row.paths),[[['tip']],[['tip']],[['tip']],[['tip']],[],[['tip']],[['tip']],[['tip']],[['tip']]])
+  const all=['base','loner','tip'],fixed=['base','loner']
+  assert.deepEqual(rosters.map(row=>row.paths.map(p=>p.join('.')).sort()),[all,all,all,all,fixed,all,all,all,all])
   await cmd('workbench.action.closeAllEditors')
   const navDoc=await open('navigation.ts'),navText=navDoc.getText(),navVersion=navDoc.version
   await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'navigation Canvas rendered')
@@ -740,11 +741,12 @@ const testNumericDrag=async()=>{
     const editor=await vscode.window.showTextDocument(overlapDoc,{viewColumn:vscode.ViewColumn.One,preview:false});
     const offset=overlapDoc.getText().indexOf(name+'=')+name.length+2;
     editor.selection=new vscode.Selection(overlapDoc.positionAt(offset),overlapDoc.positionAt(offset));
+    await until(async()=>vscode.window.activeTextEditor===editor&&overlapDoc.offsetAt(editor.selection.active)===offset&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal===true,'exact overlap source caret/reveal context settled');
     await cmd('nuinuiCAD.revealInCanvas');await until(canvasActive,'actual overlap Reveal active');
     return until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length===1&&o.paths[0].join('.')===name?o:undefined},'exact overlapping source point selected');
   };
-  await revealPoint('ordinary');
-  const ordinaryStarts=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length;
+  await revealPoint('fixed');
+  const fixedHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length;
   // Reveal may Fit to the point; read actual viewport from a test interaction.
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
   const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'actual overlap viewport');
@@ -752,15 +754,19 @@ const testNumericDrag=async()=>{
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...atOverlap()});
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...atOverlap(4,0)});
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...atOverlap(4,0)});
-  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'?o:undefined},'ordinary selected overlapping point gesture processed');
-  assert.equal(overlapDoc.getText(),overlapText);assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length,ordinaryStarts);
+  await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'?o:undefined},'both-formula selected overlapping point gesture processed');
+  await until(()=>vscode.window.activeTextEditor?.document===overlapDoc&&overlapDoc.getText(vscode.window.activeTextEditor.selection)==='-20+2','selected both-formula overlap guides to its own expression');
+  const fixedEvents=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(fixedHistory);
+  assert.deepEqual(fixedEvents.filter(o=>o.type==='numericDragStart').map(o=>o.selected.path),[['fixed']]);
+  assert.ok(!fixedEvents.some(o=>['numericDragPrepared','numericDragFrame','numericDragCommit','numericDragVerified'].includes(o.type)));
+  assert.equal(overlapDoc.getText(),overlapText);
   await revealPoint('third');await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
   const beforeRevealFit=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'before explicit selection change viewport');
   overlap.viewport=beforeRevealFit.viewport;
   const beforeRevealStarts=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragStart').length;
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...atOverlap()});
   await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragStart'?o:undefined},'prethreshold third selected pointer');
-  await revealPoint('ordinary');
+  await revealPoint('fixed');
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...atOverlap(4,0)});
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...atOverlap(4,0)});
   await until(async()=>{const o=await observation();return o?.type==='numericDragInputProcessed'&&o.action==='dragEnd'?o:undefined},'stale selection pointer discarded');
@@ -777,6 +783,18 @@ const testNumericDrag=async()=>{
   await until(()=>overlapDoc.getText()===overlapText.replace('third=offset(base,-18,2)','third=offset(base,'+thirdFrame.values.dx+',2)'),'only exact third source occurrence edited');
   const thirdResult=await renderedAfter(overlap.generation);assert.deepEqual(thirdResult.geometry,thirdFrame.geometry);
   assert.deepEqual(thirdResult.geometry.find(g=>g.path.join('.')==='ordinary').point,{x:-18,y:2});
+  assert.deepEqual(thirdResult.geometry.find(g=>g.path.join('.')==='fixed').point,{x:-18,y:2});
+  const thirdText=overlapDoc.getText();
+  await revealPoint('ordinary');await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0});
+  const ordinaryFit=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'ordinary Cartesian overlap viewport');
+  overlap.viewport=ordinaryFit.viewport;
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragStart',...atOverlap()});
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragMove',...atOverlap(0,4)});
+  const ordinaryFrame=await until(async()=>{const o=await observation();return o?.type==='numericDragFrame'&&o.values.dy!==2?o:undefined},'selected ordinary Cartesian overlap moves');
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'dragEnd',...atOverlap(0,4)});
+  await until(()=>overlapDoc.getText()===thirdText.replace('ordinary=point(-18,2)','ordinary=point(-18,'+ordinaryFrame.values.dy+')'),'only exact ordinary overlapping point edited');
+  const ordinaryResult=await renderedAfter(thirdResult.generation);assert.deepEqual(ordinaryResult.geometry,ordinaryFrame.geometry);
+  assert.deepEqual(ordinaryResult.geometry.find(g=>g.path.join('.')==='fixed').point,{x:-18,y:2});
   write({step:'actual pending pointer revision retirement and full overlap selection',thirdResult});
   await overlapDoc.save();await cmd('workbench.action.closeAllEditors');
 };
@@ -1741,6 +1759,109 @@ const testTransform=async()=>{
   write({step:'native transform named Point and positional Path Pick; mirror axis Pick; actual Point and Path Copy/F12/Reveal',passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testLegacyCartesian=async()=>{
+  const doc=await open('legacy-cartesian.nui'),original=doc.getText()
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
+  const coords=text=>{const m=text.match(/point free = coordinate\(\s*x:\s*([0-9.]+),\s*y:\s*([0-9.]+),?\s*\)/);assert.ok(m,text);return {x:Number(m[1]),y:Number(m[2])}}
+  await cmd('nuinuiCAD.openCanvas');write({step:'legacy Cartesian ready'})
+  await barrier('legacy-cartesian-x-moved')
+  await until(()=>doc.getText()!==original,'legacy horizontal edit')
+  const horizontal=doc.getText(),first=coords(horizontal)
+  assert.ok(first.x>10&&first.y===20,horizontal)
+  write({step:'legacy Cartesian horizontal',coords:first})
+  await barrier('legacy-cartesian-y-moved')
+  await until(()=>doc.getText()!==horizontal,'legacy vertical edit')
+  const vertical=doc.getText(),second=coords(vertical)
+  assert.ok(second.x===first.x&&second.y>first.y,vertical)
+  write({step:'legacy Cartesian vertical',coords:second})
+  await barrier('legacy-cartesian-visual-verified')
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===horizontal)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===original)
+  write({step:'legacy Shift dominant-axis movement and one undo per gesture PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+const testCartesian=async()=>{
+  const doc=await open('cartesian.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'Cartesian Canvas active')
+  const point=(name)=>view.geometry.find(g=>g.path.join('.')===name).point
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'ts-cartesian-'+name.replaceAll(' ','-'))),name)
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<.11,JSON.stringify({actual,expected}))
+  const edit=async(marker,name,expected,call)=>{
+    const prior=text,version=doc.version
+    await until(canvasActive,'actual Cartesian Canvas before '+marker)
+    await cmd('workbench.action.focusActiveEditorGroup')
+    await until(canvasActive,'actual Cartesian Canvas group focused before '+marker)
+    write({step:'TS Cartesian '+marker})
+    await barrier(marker)
+    await until(()=>doc.getText()!==prior,'one Cartesian source edit '+marker)
+    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+    const actual=point(name);close(actual.x,expected.x);close(actual.y,expected.y)
+    text=doc.getText();assert.equal(doc.version,version+1,marker)
+    assert.equal(text,call(prior,actual),marker+' exact literal-only source edit')
+  }
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+  write({step:'TS Cartesian ready'})
+  await barrier('rings')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+  write({step:'TS Cartesian rings hidden'})
+  let before=point('free'),zoom=view.viewport.zoom
+  await edit('horizontal','free',{x:before.x+28/zoom,y:before.y},(s,p)=>s.replace('free=point(10,20)',`free=point(${p.x},20)`))
+  before=point('free');zoom=view.viewport.zoom
+  await edit('release','free',{x:before.x+6/zoom,y:before.y+28/zoom},(s,p)=>s.replace(`free=point(${before.x},${before.y})`,`free=point(${p.x},${p.y})`))
+  const idleVersion=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  before=point('fixedX');write({step:'TS Cartesian fixed stall'})
+  await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.some(o=>o.type==='numericDragFrame'&&o.geometry?.some(g=>g.path.join('.')==='fixedX'&&Math.abs(g.point.y-before.y)>.11))},'unlocked actual partial preview before mid-gesture Shift')
+  assert.equal(doc.getText(),text);assert.equal(doc.version,idleVersion)
+  write({step:'TS Cartesian fixed stall preview'});await barrier('fixed stall')
+  await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.some(o=>o.type==='numericDragCommit')},'fixed-axis drag settled with unchanged values')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection===true,'fixed axis preserves current selection')
+  assert.equal(doc.getText(),text);assert.equal(doc.version,idleVersion)
+  zoom=view.viewport.zoom
+  await edit('fixed vertical','fixedX',{x:before.x,y:before.y+30/zoom},(s,p)=>s.replace('fixedX=point({x:2 * 15 + 3,y:30})',`fixedX=point({x:2 * 15 + 3,y:${p.y}})`))
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  const snapped=await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'native grid snap enabled')
+  before=point('fixedY');zoom=snapped.viewport.zoom
+  await edit('grid fixed Y','fixedY',{x:Math.round((before.x+32/zoom)/10)*10,y:before.y},(s,p)=>s.replace('fixedY=offset({from:origin,dx:70,dy:2 * 5 + 3})',`fixedY=offset({from:origin,dx:${p.x},dy:2 * 5 + 3})`))
+  for(const action of ['cancel','blur']){
+    const beforeVersion=doc.version,prior=text,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    write({step:'TS Cartesian '+action})
+    await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.some(o=>o.type==='numericDragFrame')},'actual partial Point preview before '+action)
+    if(action==='blur'){
+      await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+      await cmd('workbench.action.focusActiveEditorGroup')
+    }
+    write({step:'TS Cartesian '+action+' frame'})
+    await barrier(action)
+    await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history);return h.some(o=>o.type==='numericDragCancelled')},'actual partial Point '+action+' cancellation')
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,beforeVersion)
+  }
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const y=/fixedX=point\(\{x:2 \* 15 \+ 3,y:([-0-9.]+)\}\)/.exec(text);assert.ok(y,text)
+  const at=y.index+y[0].indexOf('y:')+2
+  source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+y[1].length))
+  const stepVersion=doc.version,stepText=text
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  const expectedStep=stepText.replace(y[0],y[0].replace('y:'+y[1],'y:'+String(Number(y[1])+3)))
+  await until(()=>doc.getText()===expectedStep,'partial Y step burst')
+  assert.equal(doc.version,stepVersion+1)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepText)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===expectedStep)
+  const stepEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const stepped=/fixedX=point\(\{x:2 \* 15 \+ 3,y:([-0-9.]+)\}\)/.exec(expectedStep);assert.ok(stepped)
+  const steppedAt=stepped.index+stepped[0].indexOf('y:')+2
+  stepEditor.selection=new vscode.Selection(doc.positionAt(steppedAt),doc.positionAt(steppedAt+stepped[1].length))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'Cartesian Step Canvas reopened')
+  await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const active= vscode.window.activeTextEditor;active.selection=new vscode.Selection(doc.positionAt(steppedAt),doc.positionAt(steppedAt+stepped[1].length))
+  const backward=expectedStep.replace(stepped[0],stepped[0].replace('y:'+stepped[1],'y:'+String(Number(stepped[1])-1)))
+  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  await until(()=>doc.getText()===backward,'partial Y backward Step')
+  write({step:'TS Cartesian Shift initial/release, fixed-axis no-edit, independent literal axes, absolute grid snap, cancel/blur and Step burst Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testCopyIdentity=async()=>{
   const doc=await open('copy-identity.ts'),original=doc.getText()
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
@@ -2342,6 +2463,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}
