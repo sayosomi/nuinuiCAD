@@ -554,6 +554,9 @@ const testReverse=async()=>{
   await cmd('nuinuiCAD.revealInCanvas')
   const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='flipped')?o:undefined},'exact reverse Reveal')
   await until(canvasActive,'reversed offset Canvas activation')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
+  const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'actual restored fit viewport')
+  first.viewport=fitted.viewport
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(10,47)})
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='flippedAllowance'?o:undefined},'reversed offset hit')
   await cmd('nuinuiCAD.copyCanvasReference')
