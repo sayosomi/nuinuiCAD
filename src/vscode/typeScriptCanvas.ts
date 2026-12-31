@@ -17,6 +17,7 @@ import { renderCanvasGeometry } from '../components/canvasRenderer'
 import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, VIEWPORT_ZOOM_STEP, normalizeCanvasZoom, worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport, type ViewportSize } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
+import { logicalRangeChoiceLabels } from './typeScriptCanvasBelonging'
 import { createCanvasRanges, drawingBounds } from './typeScriptCanvasRange'
 import { containerScreenFrame } from '../components/moduleInstanceSelectionFrame'
 import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
@@ -892,7 +893,7 @@ function selectBelongingRange(){
   if(choices.length===1){commitRange(choices[0]);return}
   pendingRange={request:++rangeRequest,choices}
   send({type:'chooseRange',generation,request:rangeRequest,
-    labels:choices.map(({range,path})=>(range.group===undefined?'Part':'Group')+' · '+path.join('.'))})
+    labels:logicalRangeChoiceLabels(choices)})
 }
 function commitRange(next:RangeChoices[number]|undefined){
   if(!next||!ranges)return

@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest'
 import {createCanvasRanges} from './typeScriptCanvasRange'
 import {canvasSelection} from './typeScriptCanvasSelection'
-import {createPartRangeResolver} from './typeScriptCanvasBelonging'
+import {createPartRangeResolver,logicalRangeChoiceLabels} from './typeScriptCanvasBelonging'
 import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
 import type {CanvasGeometry} from '@nuinuicad/sdk/development'
 const key=(path:readonly string[])=>JSON.stringify(path)
@@ -57,6 +57,14 @@ describe('returned structural Part selection',()=>{
 })
 
 describe('accepted Canvas range projection',()=>{
+  it('qualifies only colliding candidate kinds by their actual structural paths',()=>{
+    const scoped={...tree,groups:{aliases:[{path:['piece.outline'],id:0},{path:['piece','outline'],id:1}],members:[[0],[0]]}}
+    const ranges=createCanvasRanges(scoped,geometry,()=>false)
+    const choices=ranges.next(canvasSelection([path[0]!]),true)!
+    expect(choices.map(c=>c.range.group)).toEqual([undefined,0,1])
+    expect(logicalRangeChoiceLabels(choices)).toEqual(['Part · outer.only.leaf','Group · ["piece.outline"]','Group · ["piece","outline"]'])
+  })
+
   it('uses complete sibling occurrences and hidden bodies for strict Group expansion',()=>{
     const scoped={...tree,groups:{
       aliases:[{path:['forward'],id:0},{path:['outer','only','outline'],id:0},

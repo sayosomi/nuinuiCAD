@@ -252,7 +252,8 @@ const Unique=definePart(()=>({marker:point(70,0),other:point(70,10)}))
 const Drawing=definePart(()=>{
   const first=Parent({x:10}),second=Parent({x:10}),far=Parent({x:45}),root=point(-20,0),unique=Unique({})
   ${testScenario==='belongingRange'?`const outline=group([far.leaf.stroke,far.leaf.mark,far.leaf.stroke])
-  return {forward:outline,first,second,far,root,unique,outline,empty:group([])}`:'return {first,second,far,root,unique}'}
+  const clash=point(100,0),g1=group([clash]),g2=group([clash])
+  return {forward:outline,first,second,far,root,unique,outline,empty:group([]),clash,'collision.outline':g1,collision:{outline:g2}}`:'return {first,second,far,root,unique}'}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
@@ -635,6 +636,17 @@ try{
     await canvas.click({position:await center('root')})
     await outline.waitFor({state:'detached'})
     writeFileSync(join(workspace,'range-root'),'ok')
+    await waitCommandStep('range collision ready')
+    await canvas.click({position:await center('clash')})
+    await waitCommandStep('range collision selected')
+    await canvas.focus()
+    await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
+    await palette.getByText('Group · ["collision.outline"]',{exact:true}).waitFor()
+    await palette.getByText('Group · ["collision","outline"]',{exact:true}).waitFor()
+    assert.equal(await palette.locator('.monaco-list-row').count(),2)
+    await palette.getByText('Group · ["collision","outline"]',{exact:true}).click()
+    await waitCommandStep('range collision distinct chosen')
+    await outline.waitFor({state:'visible'})
   }
   if(testScenario==='selectInstance'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')

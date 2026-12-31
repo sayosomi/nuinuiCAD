@@ -7,6 +7,17 @@ export type LogicalRange=Readonly<{tree:ReturnedParts}&({part:number;group?:neve
 export type PartRangeSelection=Readonly<{paths:readonly Path[];range?:LogicalRange;instanceSite?:string}>
 type RangeResult=Readonly<{range:LogicalRange;path:Path;paths:readonly Path[]}>
 
+/** Preserve ordinary captions; qualify concrete paths only when needed. */
+export function logicalRangeChoiceLabels(choices:readonly Pick<RangeResult,'range'|'path'>[]){
+  const kind=(choice:Pick<RangeResult,'range'|'path'>)=>choice.range.group===undefined?'Part':'Group'
+  const captions=choices.map(choice=>kind(choice)+' · '+choice.path.join('.'))
+  const counts=new Map<string,number>()
+  for(const caption of captions)counts.set(caption,(counts.get(caption)??0)+1)
+  const qualify=new Set(choices.flatMap((choice,i)=>(counts.get(captions[i]!)??0)>1?[kind(choice)]:[]))
+  return choices.map((choice,i)=>qualify.has(kind(choice))?kind(choice)+' · '+JSON.stringify(choice.path):captions[i]!)
+}
+
+
 // One immutable current publication owns the structural body index. It is
 // never derived from a label, geometry coordinates or construction ancestry.
 export function createPartRangeResolver(tree:ReturnedParts,geometry:readonly CanvasGeometry[]){
