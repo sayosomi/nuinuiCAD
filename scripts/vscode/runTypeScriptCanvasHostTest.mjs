@@ -332,13 +332,17 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
-writeFileSync(join(workspace,'scalar-measure.ts'),`import {canvas,definePart,point,segment,polyline,offset,pathDistance,distance} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'scalar-measure.ts'),`import {canvas,definePart,point,segment,polyline,offset,pathDistance,distance,spreadAngle,polar,arc} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const a=point(0,0), b=point(10,0), c=point(0,10)
   const line=segment(a,b)
   const other=polyline([a,c,b])
   const measured=offset(a,pathDistance(line,a,b),distance(a,b))
-  return {a,b,c,line,other,measured}
+  const radius=50,chordLength=50
+  const central=spreadAngle({length:radius,spread:chordLength})
+  const sector=arc(a,radius,0,central)
+  const chord=segment(point(radius,0),polar(a,central,radius))
+  return {a,b,c,line,other,measured,sector,chord}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
@@ -1550,6 +1554,12 @@ try{
     const row=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
     await row.getByText('= result',{exact:true}).waitFor({state:'visible',timeout:15000})
     await row.click()
+    await window.getByText('No unique reference argument with a current Canvas or verified draft slot.',{exact:true}).first().waitFor({state:'visible',timeout:15000})
+    for(const [label,role] of [['60.00000000000001°','result'],['50 mm','length'],['50 mm','spread']]){
+      const item=picker.locator('.monaco-list-row').filter({has:window.getByText('= '+role,{exact:true})})
+      await item.getByText(label,{exact:true}).waitFor({state:'visible',timeout:15000})
+      await item.click()
+    }
   }
   if(testScenario==='join'){
     const waitJoined=async(name)=>{

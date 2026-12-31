@@ -10,7 +10,8 @@ export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {p
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'|'joinedPath'|'offsetLine'
 export type CornerArguments=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end';radius:number;intersectionIndex:number}>
-export type SourceUse = Readonly<{target:SourceInvocation;cornerArguments?:CornerArguments;role:string;invocationCount?:number;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
+type NumericUse={role:string;numeric:Readonly<{operand:number;result:number}>;value?:never;pathKinds?:never;cornerArguments?:never}
+export type SourceUse = Readonly<{target:SourceInvocation;numeric?:NumericUse['numeric'];cornerArguments?:CornerArguments;role:string;invocationCount?:number;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
@@ -418,24 +419,25 @@ type CapturedUse={role:string;value:object;pathKinds?:SourceUse['pathKinds'];cor
 export function recordSourceUses(result:object,inputs:readonly CapturedUse[]):void{
   appendSourceUses(transaction?.source?.receipts.get(result),inputs)
 }
-function appendSourceUses(target:SourceInvocation|undefined,inputs:readonly CapturedUse[]):void{
+function appendSourceUses(target:SourceInvocation|undefined,inputs:readonly (CapturedUse|NumericUse)[]):void{
   const source=transaction?.source
   if(!source||source.usesOverflow)return
   // A traced construction whose parent occurrence was not identifiable
   // must not silently disappear from the proof's execution census.
   if(!target){source.usesOverflow=true;source.uses=[];return}
-  for(const {role,value,pathKinds,cornerArguments} of inputs){
-    const input=source.receipts.get(value)
+  for(const item of inputs){
+    const {role,value,pathKinds,cornerArguments}=item
+    const input=value?source.receipts.get(value):undefined
     const size=(o:SourceInvocation)=>o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-    source.usesChars+=role.length+(cornerArguments?128:0)+(input?size(input):0)+size(target)+(pathKinds?pathKinds.input.length+pathKinds.result.length:0)
+    source.usesChars+=role.length+(value?0:64)+(cornerArguments?128:0)+(input?size(input):0)+size(target)+(pathKinds?pathKinds.input.length+pathKinds.result.length:0)
     if(source.uses.length>=10000||source.usesChars>2*1024*1024){source.usesOverflow=true;source.uses=[];return}
-    source.uses.push({target,role,...(cornerArguments?{cornerArguments}:{}),...(input?{input}:{}),...(pathKinds?{pathKinds}:{})})
+    source.uses.push({target,role,...('numeric' in item?{numeric:item.numeric}:{}),...(cornerArguments?{cornerArguments}:{}),...(input?{input}:{}),...(pathKinds?{pathKinds}:{})})
   }
 }
 // Scalar calls have a genuine invocation coordinate, but never a geometry
 // receipt or an entry keyed by the returned number. Both ledgers use the
 // same allocated coordinate and actual consumed operand identities.
-export function recordScalarInvocation(site:string,inputs:readonly {role:string;value:object}[],values:readonly {role:string;value:InspectionValue}[]):void{
+export function recordScalarInvocation(site:string,inputs:readonly ({role:string;value:object}|NumericUse)[],values:readonly {role:string;value:InspectionValue}[]):void{
   const coordinate=allocateSourceCoordinate(site)
   const target=coordinate?{...coordinate,projection:'scalar' as const}:undefined
   if(sourceCaptureActive())appendSourceUses(target,inputs)

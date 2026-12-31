@@ -459,10 +459,12 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   }
   if(bindingCandidates.length===1){
     const binding=bindingCandidates[0]!
-    const directInitializer=calls.some(call=>call.call.start===binding.initializer.start&&call.call.end===binding.initializer.end)
+    const directInitializer=calls.find(call=>call.call.start===binding.initializer.start&&call.call.end===binding.initializer.end)
     // The existing direct constructor-name route remains available if
     // the independent binding ledger overflows or is unavailable.
-    if(!directInitializer||binding.inspection==='number'&&authored(binding.name))return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
+    // A directly bound spreadAngle uses the checked invocation (including
+    // its degree unit), never an independent unitless binding fallback.
+    if(!directInitializer||binding.inspection==='number'&&authored(binding.name)&&directInitializer.operation!=='spreadAngle')return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
   }else if(bindingCandidates.length>1)return {status:'outside'}
   const bound=direct.length?[]:calls.filter(call=>named.some(binding=>binding.initializer.start===call.call.start&&binding.initializer.end===call.call.end))
   const terminal=direct.length||bound.length?[]:calls.filter(call=>offset===call.call.end)
@@ -503,5 +505,5 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   if(matches.length!==1)return {status:'ambiguous'}
   const match=matches[0]!,output=inspectionOutput(outputs,match.target,selected)
   const rows=rowsFor(role,match.value)
-  return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'||call.operation==='lineAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
+  return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'||call.operation==='lineAngle'||call.operation==='spreadAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
 }

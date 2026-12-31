@@ -696,7 +696,7 @@ export const view=canvas({draw:()=>Drawing({})})
     }
     // Plain native measurements are inspectable through the real numeric
     // binding lane; separate equal-valued part frames are not conflated.
-    const measureText=`import {canvas,definePart,point,segment,polar,arc,onLine,distance,angle,pathDistance,tangentAngle} from '@nuinuicad/sdk'
+    const measureText=`import {canvas,definePart,point,segment,polar,arc,onLine,distance,angle,pathDistance,tangentAngle,spreadAngle} from '@nuinuicad/sdk'
 const Piece=definePart(({width}:{width:number})=>{
   const a=point(0,0)
   const b=point(width,0)
@@ -709,7 +709,12 @@ const Piece=definePart(({width}:{width:number})=>{
   const tangent=tangentAngle(path,probe)
   const calculated=polar(a,theta,d+routed)
   const inline=polar(a,tangentAngle(path,probe),1)
-  return {edge,path,calculated,inline}
+  const radius=50,chordLength=width*2.5
+  const central=spreadAngle({length:radius,spread:chordLength})
+  const sector=arc(a,radius,0,central)
+  const chord=segment(point(radius,0),polar(a,central,radius))
+  for(let i=0;i<2;i++)spreadAngle(radius,chordLength)
+  return {edge,path,calculated,inline,sector,chord}
 })
 const Drawing=definePart(()=>({first:Piece({width:10}),second:Piece({width:20})}))
 export const view=canvas({draw:()=>Drawing({})})
@@ -769,6 +774,33 @@ export const view=canvas({draw:()=>Drawing({})})
       if(result.status!=='success')throw Error('scalar replay rejected geometry')
       return result
     }
+    const [namedAngle,loopAngle]=measSites.calls.filter(c=>c.operation==='spreadAngle')
+    assert.ok(namedAngle&&loopAngle)
+    const angleUses=scalarUses.filter(u=>u.target.site===namedAngle.id)
+    assert.deepEqual(angleUses.map(u=>[u.role,u.numeric?.operand,u.input]),[['length',50,undefined],['spread',25,undefined],['length',50,undefined],['spread',50,undefined]])
+    assert.deepEqual(scalarUses.filter(u=>u.target.site===loopAngle.id&&u.role==='length').map(u=>u.target.ordinal),[0,1,0,1])
+    const selectedSector=measOutputs.find(o=>o.path.join('.')==='second.sector')!
+    const inspectAngle=(span:{start:number;end:number})=>inspectSourceEvaluation(measSites,measured.sourceInspections!,{file:'entry.ts',offset:span.start,...span},measOutputs,selectedSector,measured.bindingInspections)
+    assert.equal(inspectAngle(loopAngle.call).status,'ambiguous')
+    for(const span of [namedAngle.call,measSites.bindings!.find(b=>b.inspectionName==='central')!.name]){
+      assert.deepEqual(inspectAngle(span),{status:'ok',rows:[{role:'result',value:'60.00000000000001',copy:'60.00000000000001',unit:'deg'}]})
+    }
+    for(const arg of namedAngle.arguments){
+      assert.equal(inspectReferencePick(measSites,measureSnapshot,entry,auth(measureSnapshot),'entry.ts',arg.value),undefined)
+      assert.deepEqual(inspectAngle(arg.value),{status:'ok',rows:[{role:arg.role,value:'50',copy:'50',unit:'mm'}]})
+    }
+    const firstAngle=angleUses[0]!
+    for(const replacement of [{...firstAngle,input:selectedSector},{...firstAngle,numeric:{operand:49,result:60}},{...firstAngle,target:{...firstAngle.target,frames:selectedSector.frames}}]){
+      const forged=await replayScalar({...measured,sourceUses:measured.sourceUses!.map(u=>u===firstAngle?replacement:u)})
+      assert.ok(!forged.sourceInspections?.some(r=>r.target.site===namedAngle.id))
+    }
+    const checkSector=(geometry:readonly CanvasGeometry[],angle:number,x:number,y:number)=>{
+      const sector=geometry.find(g=>g.path.join('.')==='second.sector'),chord=geometry.find(g=>g.path.join('.')==='second.chord')
+      assert.ok(sector?.kind==='arc'&&chord?.kind==='segment')
+      assert.ok(Math.abs(sector.length-50*angle*Math.PI/180)<1e-9)
+      for(const end of [sector.end,chord.end])assert.ok(Math.abs(end.x-x)<1e-9&&Math.abs(end.y-y)<1e-9)
+    }
+    checkSector(measured.canvasGeometry!,60,25,25*Math.sqrt(3))
     const scalarInvocation=scalarUses[0]!.target
     const missingInvocation=measured.sourceUses!.filter(u=>!(u.target.site===scalarInvocation.site&&u.target.instance===scalarInvocation.instance&&u.target.ordinal===scalarInvocation.ordinal))
     const incomplete=await replayScalar({...measured,sourceUses:missingInvocation})
@@ -804,6 +836,7 @@ export const view=canvas({draw:()=>Drawing({})})
     const measuredAfter=await run(changedMeasurePattern,{})
     assert.equal(measuredAfter.status,'success')
     if(measuredAfter.status!=='success')throw Error('measurement edit failed')
+    checkSector(measuredAfter.canvasGeometry!,97.18075578145829,-6.25,49.607837082461074)
     const afterPoint=measuredAfter.canvasGeometry!.find(g=>g.path.join('.')==='second.calculated')
     assert.equal(afterPoint?.kind,'point')
     if(afterPoint?.kind==='point')assert.ok(Math.abs(afterPoint.point.y-(30+7.5*Math.PI))<1e-9)
@@ -2422,4 +2455,35 @@ self.addEventListener('message',async event=>{
     assert.deepEqual(records[3],{stats:{entries:0,bytes:0,primitives:0},invalidated:true})
     assert.ok(!JSON.stringify(observed).includes('nativeRef'))
   }finally{await browser?.close();await new Promise<void>(r=>server.close(()=>r()))}
+})
+
+test('spreadAngle captures only successful outer operands once, including signed zero',async()=>{
+  const {beginSourceEvaluation,endSourceEvaluation,traceSourceCall,initializeGeometryWasm,serializeSourceResult}=await import('../../sdk/src/development.ts')
+  const {spreadAngle}=await import('../../sdk/src/index.ts')
+  initializeGeometryWasm(new WebAssembly.Module(new Uint8Array(wasm)))
+  beginSourceEvaluation(true)
+  try{
+    const reads:string[]=[]
+    const invoke=(...args:unknown[])=>traceSourceCall('site',spreadAngle,args as never[])
+    assert.throws(()=>invoke(50,101))
+    const angle=invoke({
+      get length(){reads.push('length');return 50},
+      get spread(){reads.push('spread');spreadAngle(3,3);return -0},
+    })
+    assert.deepEqual(reads,['length','spread'])
+    assert.equal(angle,-0)
+    const data=serializeSourceResult({angle},JSON.stringify)
+    assert.deepEqual(data.outputs,[])
+    assert.deepEqual(data.uses.map(u=>[u.target.ordinal,u.role,u.numeric]),[[0,'length',{operand:50,result:-0}],[0,'spread',{operand:-0,result:-0}]])
+    assert.ok(matchingScalarLedgers(data.uses,data.inspections))
+    assert.equal(matchingScalarLedgers(data.uses,data.inspections!.map(r=>r.role==='spread'?{...r,value:{kind:'number',value:0}}:r)),false)
+    // Each call consumes three inspection slots and two use slots. The
+    // independent 10,000-item inspection budget runs out first.
+    for(let i=1;i<=3333;i++)invoke(50,50)
+    invoke(50,100)
+    const captureOnly=serializeSourceResult({},JSON.stringify)
+    assert.equal(captureOnly.inspections,undefined)
+    assert.deepEqual(captureOnly.uses.slice(-2).map(u=>[u.target.ordinal,u.role,u.numeric]),[[3334,'length',{operand:50,result:180}],[3334,'spread',{operand:100,result:180}]])
+    assert.equal(matchingScalarLedgers(captureOnly.uses,captureOnly.inspections),false)
+  }finally{endSourceEvaluation()}
 })

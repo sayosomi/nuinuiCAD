@@ -674,3 +674,43 @@ const x=lineAngle(line,'start',curve,'end'),y=lineAngle({line1:curve,endpoint1:'
     assert.deepEqual(c.arguments.map(a=>a.role),['line1','endpoint1','line2','endpoint2'])
   }
 })
+
+test('spreadAngle numeric slots inspect by invocation, never by geometry or numeric equality',async()=>{
+  const {inspectSourceEvaluation,validInspectionSites}=await import('../src/source-inspection.ts')
+  const {matchingScalarLedgers,completeScalarRosters,validScalarUse}=await import('../src/scalar-invocation.ts')
+  const {referencePickArgument}=await import('../src/source-sites.ts')
+  const sites=inspect(`import {spreadAngle} from '@nuinuicad/sdk'
+const radius=50
+const a=spreadAngle(radius,25)
+const b=spreadAngle({spread:25,length:radius})`)
+  assert.equal(sites.calls.length,2)
+  for(const call of sites.calls){
+    assert.deepEqual(call.arguments.map(a=>a.role).sort(),['length','spread'])
+    const target={site:call.id,instance:'entry',ordinal:0,frames:[],projection:'scalar' as const}
+    const result=28.95502437185985
+    const uses=['length','spread'].map(role=>({target,role,numeric:{operand:role==='length'?50:25,result}}))
+    const receipts=[...uses.map(u=>({target,role:u.role,value:{kind:'number' as const,value:u.numeric.operand}})),{target,role:'result',value:{kind:'number' as const,value:result}}]
+    assert.ok(completeScalarRosters(sites,uses,false)&&validInspectionSites(sites,receipts)&&matchingScalarLedgers(uses,receipts))
+    for(const arg of call.arguments){
+      assert.equal(arg.type,'number')
+      assert.equal(referencePickArgument(sites,sites.identity,call.file,arg.value),undefined)
+      const copy=arg.role==='length'?'50':'25'
+      assert.deepEqual(inspectSourceEvaluation(sites,receipts,{file:call.file,offset:arg.value.start,...arg.value},[]),
+        {status:'ok',rows:[{role:arg.role,unit:'mm',value:copy,copy}]})
+    }
+    const first=uses[0]!,second=uses[1]!
+    assert.ok(validScalarUse(first,call.operation,undefined))
+    assert.equal(validScalarUse({...first,input:{...target,projection:'result'}},call.operation,'point'),false)
+    assert.equal(validScalarUse({...first,pathKinds:{input:'segment',result:'segment'}},call.operation,undefined),false)
+    assert.equal(validScalarUse({target,role:first.role},call.operation,undefined),false)
+    assert.equal(completeScalarRosters(sites,[first],false),false)
+    assert.equal(completeScalarRosters(sites,[...uses,first],false),false)
+    assert.equal(completeScalarRosters(sites,[first,{...second,numeric:{operand:101,result}}],false),false)
+    assert.equal(matchingScalarLedgers([first],receipts),false)
+    assert.equal(matchingScalarLedgers(uses.map(u=>({...u,role:u.role==='length'?'spread':'length'})),receipts),false)
+    assert.equal(matchingScalarLedgers(uses.map(u=>({...u,target:{...target,ordinal:1}})),receipts),false)
+    for(const [role,value] of [['length',0],['spread',-1],['spread',101],['result',181],['result',NaN]] as const)
+      assert.equal(validInspectionSites(sites,receipts.map(r=>r.role===role?{...r,value:{kind:'number',value}}:r)),false)
+    assert.equal(matchingScalarLedgers(uses,receipts.map(r=>r.role==='result'?{...r,value:{kind:'number',value:30}}:r)),false)
+  }
+})

@@ -1244,7 +1244,7 @@ function consumePath(value:unknown,inputs:ConsumedInput[]|undefined,role:string)
 function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):object {
   return nativePathCarrier(consumePath(value,inputs,role))
 }
-type MeasurementOperation='distance'|'angle'|'lineDistance'|'lineAngle'|'pathDistance'|'tangentAngle'
+type MeasurementOperation='spreadAngle'|'distance'|'angle'|'lineDistance'|'lineAngle'|'pathDistance'|'tangentAngle'
 type MeasurementTrace={operation:MeasurementOperation;inputs?:readonly ConsumedInput[]}
 let measurementTrace:MeasurementTrace|undefined
 function measure(operation:MeasurementOperation,input:unknown,rest:readonly unknown[],roles:readonly string[]):number{
@@ -1379,7 +1379,11 @@ export function spreadAngle(length:number,spread:number):number
 export function spreadAngle(input:SpreadAngleInput):number
 export function spreadAngle(input:unknown,...rest:unknown[]):number{
   const o=namedOrPositional(input,rest,['length','spread'])
-  return scalarResult(construct('spreadAngle',{length:finite(o.length,'length'),spread:finite(o.spread,'spread')}))
+  const capture=measurementTrace?.operation==='spreadAngle'?measurementTrace:undefined
+  const length=finite(o.length,'length'),spread=finite(o.spread,'spread')
+  const result=scalarResult(construct('spreadAngle',{length,spread}))
+  if(capture)capture.inputs=[{role:'length',value:length},{role:'spread',value:spread}]
+  return result
 }
 /** Distance in mm along the path between two uniquely located points (shorter route on a closed path). */
 /** Perpendicular distance in mm to an infinite strict line (Segment), not its finite extent. */
@@ -1558,14 +1562,19 @@ export function runCanvas(view: unknown): Part<object> {
 // against the actual SDK functions before recording a geometry occurrence.
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
-  const operation=fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===lineAngle?'lineAngle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
+  const operation=fn===spreadAngle?'spreadAngle':fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===lineAngle?'lineAngle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
   if(operation&&(sourceCaptureActive()||sourceInspectionActive())){
     const previous=measurementTrace,trace:MeasurementTrace={operation}
     measurementTrace=trace
     try{
       const value=applySourceFunction(fn,undefined,args) as number
       if(!trace.inputs)throw Error('Missing native measurement operands')
-      const references=trace.inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
+      const references=operation==='spreadAngle'
+        ?trace.inputs.map(input=>{
+          if(typeof input.value!=='number')throw Error('Missing numeric operand')
+          return {role:input.role,numeric:{operand:input.value,result:value}}
+        })
+        :trace.inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
       recordScalarInvocation(site,references,sourceInspectionActive()?[...trace.inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value)}]:[])
       return value
     }finally{measurementTrace=previous}

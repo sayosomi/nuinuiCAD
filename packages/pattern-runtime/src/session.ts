@@ -365,6 +365,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
   for(const use of uses){
     if(!use||typeof use.role!=='string'||!verify(use.target,true)||use.input!==undefined&&!verify(use.input))return false
     const operation=calls.get(use.target.site)?.operation
+    if(operation!=='spreadAngle'&&Object.hasOwn(use,'numeric'))return false
     if(operation&&sourceProducesScalar(operation)){
       if(!validScalarUse(use,operation,use.input?calls.get(use.input.site)?.operation:undefined))return false
     }else if(operation==='offsetLine'){
