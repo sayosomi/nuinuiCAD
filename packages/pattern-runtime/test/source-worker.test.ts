@@ -417,7 +417,7 @@ const Piece=definePart(({x}:{x:number})=>{
   const closureBoundary=polyline([point(0,0),point(3,4),point(9.998955814026944e-10,1.4450823207274258e-11)],true)
   return {a,b,c,named,positional,mixed,dynamic,closureBoundary}
 })
-const Drawing=definePart(()=>({common,allowance,flippedAllowance,first:Piece({x:0}),second:Piece({x:30})}))
+const Drawing=definePart(()=>({common,first:Piece({x:0}),second:Piece({x:30})}))
 export const view=canvas({draw:()=>Drawing({})})
 `}]}
     const polyPattern=await preparePattern(polySnapshot,entry,auth(polySnapshot),{canvasPreview:true})
@@ -483,7 +483,7 @@ const Piece=definePart(({x}:{x:number})=>{
   const named=reverse({path:reversed})
   return {line,reversed,named}
 })
-const Drawing=definePart(()=>({common,first:Piece({x:0}),second:Piece({x:30})}))
+const Drawing=definePart(()=>({common,allowance,flippedAllowance,first:Piece({x:0}),second:Piece({x:30})}))
 export const view=canvas({draw:()=>Drawing({})})
 `}]}
     const reversePattern=await preparePattern(reverseSnapshot,entry,auth(reverseSnapshot),{canvasPreview:true})
