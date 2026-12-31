@@ -718,21 +718,29 @@ and the legacy .nui route remain separate. No source mutation is involved.
 For the #3545 numeric-drag development runtime, a separate compiler-certified
 transient Canvas artifact intersects the normal typed argument table with a
 static, unique original part call-site chain. The cold traversal must consume
-each writable point or offset coordinate literal exactly once. It must emit
-the actual returned SDK Point object at the selected output path. Equal
-coordinates cannot establish identity.
+each writable point, offset coordinate, or polar angle/distance literal exactly
+once. It must emit the actual returned SDK Point object at the selected output
+path. Equal coordinates cannot establish identity. Direct polar targets also
+require the actual consumed origin and signed angle/distance of the selected
+ordinary construction. The transient run checks those values at the same SDK
+invocation; the fresh proposal checks origin and fixed operands again. A
+non-writable operand is not replaced or independently evaluated. Zero fixed
+radius admits a literal Step but no angular drag. The VS Code message bridge
+preserves the sign of zero for these specific polar receipts and numeric values.
 Subsequent runs use the same
 isolated Worker and skip cache hits along the target's ancestor chain, then
 use ordinary producer/input keys for dependent parts. Source-recording
 receipts are never cached, replayed, or emitted by the transient artifact.
-Only bounded actual geometry and part traces cross the transient channel;
+Only bounded actual geometry, part traces and the polar consumed-value receipt cross the transient channel;
 unknown topology, duplicate/missing literal visits, a failed reuse proof,
 or revoked authority retire it rather than falling back to full evaluation.
 The authoritative ordinary Canvas remains fresh. The Host admits a pointer
 gesture only from the current normal preview, verifies a cold baseline
 against its actual visible geometry and retains one transient Worker. The
 motion scheduler keeps at most one in-flight run and the newest queued
-coordinates, with no source edits or author recompilation during motion.
+values, with no source edits or author recompilation during motion. Cartesian
+and free polar motions share the existing Shift/grid projection; mixed polar
+constraints use the shared signed-ray or circle projection and visual guide.
 Release prepares one ordinary proposal from the certified finite literal
 spans. The normal proposal must emit identical geometry and the edit-mapped
 selected occurrence; only then does the Host perform a single native

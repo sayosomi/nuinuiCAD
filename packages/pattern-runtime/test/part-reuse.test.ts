@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedNumericDragLiteral } from '../src/compiler.ts'
+import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedPolarDragLiteral, selectedNumericDragLiteral } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
-import type { Entry, ExecutionAuthority, WorkerReply, PreparedPattern } from '../src/contracts.ts'
+import type { Entry, ExecutionAuthority, WorkerReply, ExecutionResult, PreparedPattern } from '../src/contracts.ts'
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
 import type { PartTrace } from '@nuinuicad/sdk/development'
 import { definePart } from '@nuinuicad/sdk'
@@ -144,6 +144,7 @@ export const view=canvas({draw:()=>Panel({})})`
   assert.deepEqual(targets.map(t=>[text.slice(t.call.start,t.call.end),t.writable]),[
     ['point({x,y:-4})',['dy']],['offset(tip,x,5)',['dy']],
   ])
+  assert.ok(targets[0]?.operation==='point')
   const literal=selectedNumericDragLiteral(normal.sourceSites,'entry.ts',text,targets[0]!.dy!.range)
   assert.equal(literal?.literal.sourceRole,'y')
   assert.equal(literal?.literal.role,'dy')
@@ -537,7 +538,7 @@ export function view({width}:{width:number}){
   }
 })
 
-test('actual certified Canvas transient evaluation proves baseline, revisits target ancestry and reuses independent siblings',async()=>{
+async function withCertifiedDragWorker(run:(args:{text:string;snapshot:PatternSnapshot;page:import('playwright').Page;oracle:import('playwright').Page;onPage:(p:import('playwright').Page,pattern:PreparedPattern,input:unknown)=>Promise<ExecutionResult>})=>Promise<void>){
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
   if(!executable)throw Error('Sandbox-enabled Chromium required')
   const code=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
@@ -567,9 +568,17 @@ export const view=canvas({draw:()=>Root({})})
     browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
     const page=await browser.newPage(),oracle=await browser.newPage()
     for(const p of [page,oracle]){await p.goto('http://127.0.0.1:'+addr.port);await p.addScriptTag({content:code})}
+    const onPage=(p:typeof page,pattern:PreparedPattern,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
+    await run({text,snapshot,page,oracle,onPage})
+  }finally{
+    await browser?.close()
+    await new Promise<void>(r=>server.close(()=>r()))
+  }
+}
+
+test('actual certified Canvas transient evaluation proves baseline, revisits target ancestry and reuses independent siblings',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
     const normal=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
-    const onPage=(p:typeof page,pattern:typeof normal,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
     const original=await onPage(page,normal,{})
     assert.equal(original.status,'success')
     if(original.status!=='success')throw Error('ordinary Canvas failed')
@@ -699,11 +708,105 @@ export const view=canvas({draw:()=>Root({})})
         .some(path=>path.join('.')==='parent.leaf.tip'))
       await assert.rejects(preparePattern(invalid,entry,auth(invalid),{numericDrag:{sites:invalidNormal.sourceSites,selected:output}}))
     }
-  }finally{
-    await browser?.close()
-    await new Promise<void>(r=>server.close(()=>r()))
-  }
-})
+}))
+
+test('actual certified Canvas polar drag preserves consumed signed values and exact source occurrence',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
+    const polarTemplate=text.replace('point,offset','point,polar,offset').replace('point(0,0)','point(10,-5)')
+    for(const {call,edited,initial,motion,roles} of [
+      {call:'polar(base,+30,-12)',edited:'polar(base,+90,6)',initial:{angle:30,distance:-12},motion:{angle:90,distance:6},roles:['angle','distance']},
+      {call:'polar({distance:-12,\r\n from:base, angle:15 /* fold */ * 2})',edited:'polar({distance:-18,\r\n from:base, angle:15 /* fold */ * 2})',
+        initial:{angle:30,distance:-12},motion:{angle:30,distance:-18},roles:['distance']},
+      {call:'polar(base,-30,-6 * 2)',edited:'polar(base,90,-6 * 2)',initial:{angle:-30,distance:-12},motion:{angle:90,distance:-12},roles:['angle']},
+      {call:'polar({from:base,angle:30+0,distance:0})',edited:'polar({from:base,angle:30+0,distance:7})',
+        initial:{angle:30,distance:0},motion:{angle:30,distance:7},roles:['distance']},
+    ]){
+      const source=polarTemplate.replace('offset({from:base,dx:-18,dy:2})',call)
+      const current={...snapshot,files:[{path:'entry.ts',text:source}]}
+      const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
+      const before=await onPage(page,ordinary,{})
+      if(before.status!=='success')assert.fail(JSON.stringify(before))
+      const output=before.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
+      const sites=ordinary.sourceSites,inspections=before.sourceInspections
+      assert.ok(output&&sites&&inspections)
+      assert.ok(inspectNumericDragRoster(sites,current,entry,auth(current),before.sourceOutputs!,inspections).some(path=>path.join('.')==='parent.leaf.tip'))
+      if(roles.length===2){
+        await assert.rejects(preparePattern(current,entry,auth(current),{numericDrag:{sites,selected:{...output,instance:'wrong'},inspections}}))
+        await assert.rejects(preparePattern(current,entry,auth(current),{numericDrag:{sites,selected:output,inspections:[]}}))
+      }
+      const prepared=await preparePattern(current,entry,auth(current),{numericDrag:{sites,selected:output,inspections}})
+      const target=prepared.polarDragTarget
+      assert.ok(target&&prepared.reusable)
+      assert.deepEqual(target.writable,roles)
+      assert.deepEqual(target.original,initial)
+      const from={x:10,y:-5}
+      for(const role of target.writable)assert.equal(selectedPolarDragLiteral(sites,'entry.ts',source,target[role]!.range)?.literal.role,role)
+      const cold=await onPage(page,prepared,initial)
+      if(cold.status!=='success'||!cold.trace)assert.fail(JSON.stringify(cold))
+      assert.deepEqual(cold.canvasGeometry,before.canvasGeometry)
+      assert.deepEqual(cold.value,before.value)
+      assert.deepEqual(cold.polarEvidence,{from,...initial})
+      assert.deepEqual(counts(cold.trace),{evaluated:6,reused:0})
+      const moved=await onPage(page,prepared,motion)
+      if(moved.status!=='success'||!moved.trace)assert.fail(JSON.stringify(moved))
+      assert.deepEqual(moved.polarEvidence,{from,...motion})
+      assert.equal(moved.sourceOutputs,undefined)
+      assert.equal(moved.sourceInspections,undefined)
+      assert.deepEqual(counts(moved.trace),{evaluated:4,reused:2})
+      const edits=planNumericDragEdits(target,source,motion)
+      assert.ok(edits)
+      assert.equal(planNumericDragEdits(target,source+' ',motion),undefined)
+      const next=source.replace(call,edited)
+      assert.equal([...edits].reverse().reduce((s,e)=>s.slice(0,e.range.start)+e.newText+s.slice(e.range.end),source),next)
+      const proposal={...current,revision:'polar-next',files:[{path:'entry.ts',text:next}]}
+      const fresh=await preparePattern(proposal,entry,auth(proposal),{canvasPreview:true})
+      await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(proposal))
+      const after=await onPage(oracle,fresh,{})
+      if(after.status!=='success')assert.fail(JSON.stringify(after))
+      assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+      assert.deepEqual(moved.value,after.value)
+      assert.ok(fresh.sourceSites&&after.sourceOutputs&&after.sourceInspections)
+      const verify=(rows:typeof after.sourceInspections)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,output,edits,next,motion,after.sourceOutputs!,rows)
+      assert.ok(verify(after.sourceInspections))
+      assert.ok(!verify(after.sourceInspections.filter(row=>row.role!=='from')))
+      assert.ok(!verify(after.sourceInspections.map(row=>row.role==='distance'?{...row,value:{kind:'number',value:999}}:row)))
+      assert.equal(planNumericDragEdits(target,source,{...motion,angle:Infinity}),undefined)
+      assert.equal(planNumericDragEdits(target,source,{dx:1,dy:2}),undefined)
+      const invalid=!target.angle?{...motion,angle:31}:!target.distance?{...motion,distance:12}:{angle:0,dy:4}
+      assert.equal((await onPage(page,prepared,invalid)).status,'error')
+      if(roles.length===2){
+        assert.equal((await onPage(page,prepared,{...initial,distance:Infinity})).status,'error')
+        const stale=inspections.map(row=>row.target.site===output.site&&row.role==='from'
+          ?{...row,value:{kind:'point' as const,point:{x:11,y:-5}}}:row)
+        const wrong=await preparePattern(current,entry,auth(current),{numericDrag:{sites,selected:output,inspections:stale}})
+        assert.equal((await onPage(page,wrong,initial)).status,'error')
+      }
+    }
+    for(const variant of ['fixed','alias','coincident','zero-fixed-radius'] as const){
+      const source=polarTemplate.replace('offset({from:base,dx:-18,dy:2})',variant==='fixed'?'polar(base,30+0,6*2)':variant==='zero-fixed-radius'?'polar(base,30,0*2)':'polar(base,0,12)')
+        .replace('return {tip,line:',variant==='alias'?'return {tip,other:tip,line:':'return {tip,other:point(22,-5),line:')
+      const current={...snapshot,files:[{path:'entry.ts',text:source}]}
+      const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
+      const before=await onPage(page,ordinary,{})
+      if(before.status!=='success')assert.fail(JSON.stringify(before))
+      const output=before.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
+      const sites=ordinary.sourceSites,inspections=before.sourceInspections
+      assert.ok(output&&sites&&inspections)
+      const selected=variant==='coincident'?{...output,path:['parent','leaf','other']}:output
+      const attempt=preparePattern(current,entry,auth(current),{numericDrag:{sites,selected,inspections}})
+      if(variant==='fixed')await assert.rejects(attempt)
+      else if(variant==='zero-fixed-radius'){
+        assert.ok(!inspectNumericDragRoster(sites,current,entry,auth(current),before.sourceOutputs!,inspections).some(path=>path.join('.')==='parent.leaf.tip'),'a fixed zero radius cannot advertise an angular drag')
+        const prepared=await attempt
+        const cold=await onPage(page,prepared,{angle:30,distance:0})
+        assert.equal(cold.status,'success')
+        const moved=await onPage(page,prepared,{angle:31,distance:0})
+        assert.equal(moved.status,'success')
+        if(moved.status==='success')assert.deepEqual(moved.canvasGeometry,before.canvasGeometry,'literal Step remains available without inventing motion')
+      }else assert.equal((await onPage(page,await attempt,{angle:0,distance:12})).status,'error',variant)
+    }
+}))
 
 test('actual ordinary Worker reuses unchanged Panels containing explicit Groups',async()=>{
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
@@ -823,7 +926,7 @@ export const view=canvas({draw:()=>Root({})})
         const authFresh=auth(proposed)
         const expectedPattern=values===motion?await preparePattern(proposed,entry,authFresh,{canvasPreview:true}):normal
         if(values===motion)await oracle.evaluate(a=>window.patternTest.reset(a,5000),authFresh)
-        const expected=values===motion?await run(oracle,expectedPattern,{}):original
+        const expected:import('../src/contracts.ts').ExecutionResult=values===motion?await run(oracle,expectedPattern,{}):original
         if(expected.status!=='success')assert.fail(JSON.stringify(expected))
         assert.deepEqual(changed.value,expected.value)
         assert.deepEqual(changed.canvasGeometry,expected.canvasGeometry)

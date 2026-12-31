@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { beginCollectionSource, sourceRecordingActive, groups, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { beginCollectionSource, sourceRecordingActive, groups, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -148,6 +148,7 @@ function makePoint(x: unknown, y: unknown): Point {
   return markPartValue(p)
 }
 type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide|CurveSide}
+const polarInputs=new WeakMap<object,import('./part-reuse.ts').PolarEvidence>()
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
@@ -257,7 +258,10 @@ export function polar(input: PolarInput): Point
 export function polar(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'angle', 'distance'])
   const inputs=captureInputs()
-  return retainInputs(pointResult(construct('polar', { from: tuple(o.from,inputs,'from'), angle: measuredNumber(o.angle,'angle',inputs), distance: measuredNumber(o.distance,'distance',inputs) })),inputs)
+  const from=tuple(o.from,inputs,'from'),angle=measuredNumber(o.angle,'angle',inputs),distance=measuredNumber(o.distance,'distance',inputs)
+  const result=pointResult(construct('polar',{from,angle,distance}))
+  if(polarDragActive())polarInputs.set(result,{from:{x:from[0],y:from[1]},angle,distance})
+  return retainInputs(result,inputs)
 }
 /** Construct a point by signed distance or ratio from start towards end. */
 export function between<O extends object & BetweenOptions>(start:Point,end:Point,options:CheckedAngularOptions<O,BetweenOptions>):Point
@@ -2152,7 +2156,7 @@ function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],trans
 // selected serialized path; equal coordinates are not identity proof.
 export function captureNumericDragPoint(site:string,result:Point):Point{
   if(!points.has(result))throw Error('Numeric drag result is not an SDK Point')
-  recordNumericDragPoint(site,result)
+  recordNumericDragPoint(site,result,polarInputs.get(result))
   return result
 }
 
