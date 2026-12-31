@@ -7909,7 +7909,7 @@ export const activate = (
     if (commandId === "zoomInCanvas" || commandId === "zoomOutCanvas" ||
         commandId === "resetCanvasView" || commandId === "fitDrawing" ||
         commandId === "toggleCanvasPoints" || commandId === "toggleCanvasPointNames" ||
-        commandId === "toggleCanvasGeometryNames" || commandId === "toggleCanvasDirectionArrows" || commandId === "toggleCanvasDraggableTargets" || commandId === "clearCanvasSelection" || commandId === "selectInstance") {
+        commandId === "toggleCanvasGeometryNames" || commandId === "toggleCanvasDirectionArrows" || commandId === "toggleCanvasDraggableTargets" || commandId === "clearCanvasSelection" || commandId === "selectInstance" || commandId === "selectParentGroup") {
       const preview = typeScriptCanvas.activeCanvas();
       if (preview) return preview.command(commandId);
     }

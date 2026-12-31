@@ -53,6 +53,40 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testBelongingRange=async()=>{
+  const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas')
+  const accepted=await renderedAfter(0)
+  await until(canvasActive,'range Canvas active')
+  const context=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  const ordinary=async(name,enabled)=>{
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},name)
+    await until(async()=>(await context()).selectParentGroup===enabled,'range eligibility '+name)
+  }
+  const range=async(name,paths,larger)=>{
+    const result=await until(async()=>{const o=await observation();return o?.type==='rangeSelection'&&o.part.join('.')===name?o:undefined},name)
+    assert.equal(result.generation,accepted.generation)
+    assert.deepEqual(result.paths.map(p=>p.join('.')),paths)
+    await until(async()=>{const c=await context();return c.selectParentGroup===larger&&c.selectInstance===false},'logical range '+name)
+  }
+  write({step:'range ready'})
+  await ordinary('second.leaf.mark',true)
+  write({step:'range key ready'})
+  const leaf=['second.leaf.mark','second.leaf.stroke']
+  await range('second.leaf',leaf,true)
+  write({step:'range leaf'})
+  await range('second',[...leaf,'second.extra'],false)
+  write({step:'range parent'})
+  await ordinary('far.leaf.mark',true)
+  write({step:'range palette ready'})
+  await range('far.leaf',['far.leaf.mark','far.leaf.stroke'],true)
+  write({step:'range palette'})
+  await until(()=>fs.existsSync(path.join(root,'range-root')),'root picked')
+  await ordinary('root',false)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,1)
+  write({step:'actual range shortcut, context ascent, palette and root exclusion PASS'})
+}
 const testSelectInstance=async()=>{
   const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
   const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
@@ -2043,6 +2077,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='belongingRange'){await testBelongingRange();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='blankMenu'){await testBlankMenu();write({pass:true});return}

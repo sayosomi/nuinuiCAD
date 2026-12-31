@@ -17,7 +17,8 @@ import { renderCanvasGeometry } from '../components/canvasRenderer'
 import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, VIEWPORT_ZOOM_STEP, normalizeCanvasZoom, worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport, type ViewportSize } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
-import { canvasPathSegmentsDrawingBounds } from '../geometry/canvasDrawingBounds'
+import { createCanvasRanges, drawingBounds } from './typeScriptCanvasRange'
+import { containerScreenFrame } from '../components/moduleInstanceSelectionFrame'
 import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
 import type { ComputedPoint, ComputedArcLine, ComputedPolyline, ComputedJoinedPath, ComputedOffsetLine } from '../types/geometry'
 import { pointDragDeltaForScreenDisplacement } from '../components/canvasViewport'
@@ -46,7 +47,7 @@ export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel'|'conf
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
 export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
-export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'|'selectInstance'
+export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'|'selectInstance'|'selectParentGroup'
 export type PreviewHostMessage =
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
@@ -59,7 +60,8 @@ export type PreviewHostMessage =
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage = {type:'inspectionResult';generation:number;request:number;sourceFingerprint:string;query:InspectionQuery} | {type:'inspectionCopied';generation:number;request:number;copy:string} | {type:'returnGeometryStatus';generation:number;state:string} | {type:'numericStepStatus';generation:number;request:number;state:string} | {type:'numericStepUnavailable';generation:number;request:number} | {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput;stepRequest?:number}
-  | {type:'selectionAvailability';generation:number;available:boolean;instanceAvailable:boolean}
+  | {type:'selectionAvailability';generation:number;available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}
+  | {type:'rangeSelection';generation:number;part:readonly string[];paths:CanvasNavigationSelection['paths']}
   | {type:'instanceSelection';generation:number;paths:readonly (readonly string[])[]}
   | {type:'draggableRosterRequest';generation:number;request:number;outputs:readonly SourceOutput[]}
   | {type:'draggableRosterCancel';generation:number;request:number}
@@ -96,6 +98,13 @@ if(!context)throw Error('Canvas context unavailable')
 let authority:ExecutionAuthority|undefined
 const session=new PatternSession(()=>authority??{projectId:'',revision:'',sourceFingerprint:'',entry:{file:'',exportName:''},dependencies:[],trusted:false},()=>new BrowserWorkerTransport(document,nonce),5000)
 let selection=canvasSelection()
+let ranges:ReturnType<typeof createCanvasRanges>|undefined
+function retireRange(){
+  if(!selection.range)return
+  selection=canvasSelection()
+  pendingReveal=undefined
+  status.textContent=initialEntry?.split(':').at(-1)??''
+}
 let generation=0,geometry:readonly CanvasGeometry[]=[],viewport:Viewport=DEFAULT_CANVAS_VIEWPORT,fitPending=false
 let grid=DEFAULT_CANVAS_GRID_SETTINGS
 const initialDisplay=decodeCanvasDisplayDefaults(document.documentElement.getAttribute(canvasDisplayDefaultsDataAttribute))
@@ -285,26 +294,10 @@ const data=()=>{
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
 const fitDrawing=(ids?:ReadonlySet<string>)=>{
-  const positions=geometry.filter(item=>ids?ids.has(JSON.stringify(item.path)):display.showCanvasPoints||item.kind!=='point').flatMap(item=>{
-    if(item.kind==='point')return [item.point]
-    if(item.kind==='segment')return [item.start,item.end]
-    if(item.kind==='polyline')return item.segments.flatMap(s=>[s.start,s.end])
-    if(item.kind==='bezier'){
-      const bounds=canvasPathSegmentsDrawingBounds(item.segments.map(segment=>({...segment,kind:'bezier' as const})))
-      return bounds?[{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[]
-    }
-    if(item.kind==='joinedPath'||item.kind==='offsetLine'){
-      const bounds=canvasPathSegmentsDrawingBounds(item.segments)
-      return bounds?[item.start,item.end,{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[item.start,item.end]
-    }
-    const bounds=canvasPathSegmentsDrawingBounds([{kind:'arc',center:item.center,radius:item.radius,startAngleDeg:item.presentationStartAngleDeg,sweepAngleDeg:item.sweepAngleDeg}])
-    return bounds?[item.start,item.end,{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[item.start,item.end]
-  })
-  if(!positions.length)return
-  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity
-  for(const p of positions){minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y)}
+  const bounds=drawingBounds(geometry,{showPoints:display.showCanvasPoints,ids})
+  if(!bounds)return
   // Reveal caps magnification. Full Fit uses the shared padding without a cap.
-  const next=fitCanvasViewportToBounds({bounds:{minX,minY,maxX,maxY},size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
+  const next=fitCanvasViewportToBounds({bounds,size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
   if(next)viewport=next
 }
 function visibleClickMembers(mode:ReturnType<typeof rectangleUpdateMode>){
@@ -336,7 +329,7 @@ let displayFrame:ReturnType<typeof createDisplayFrame>|undefined
 function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme){
   const themeKey=JSON.stringify(theme),preview=previewSelection(),selected=preview?preview.primary:selection.primary
   const draggable=showDraggableTargets&&display.showCanvasPoints&&navigationData&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay?draggableRoster:undefined
-  if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===selected&&displayFrame.themeKey===themeKey){
+  if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===selected&&displayFrame.previewing===!!overlap.preview&&displayFrame.themeKey===themeKey){
     displayFrame.labels(new Set())
     return
   }
@@ -363,7 +356,10 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
     // coincident fixed/other point and selected alias. No new drag model.
     return candidate&&JSON.stringify(candidate.output.path)===p.elementId?[{id:p.elementId,name:p.name,screen}]:[]
   }):[]
-  const props={size:s,theme,display,paths,points,selected,draggablePoints,testRosterGeneration:observe&&draggable!==undefined?generation:undefined}
+  const range=overlap.preview?undefined:selection.range
+  const path=range?.tree.parts[range.part]?.path
+  const rangeFrame=range&&path?{id:JSON.stringify(path),frame:{name:path.join('.'),...containerScreenFrame(range.bounds,s,viewport)}}:undefined
+  const props={size:s,theme,display,paths,points,selected,rangeFrame,draggablePoints,testRosterGeneration:observe&&draggable!==undefined?generation:undefined}
   let byId:Map<string,TypeScriptDisplayPath|TypeScriptDisplayPoint>|undefined
   function transient(id:string){
     if(!byId){
@@ -382,7 +378,7 @@ function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:Canva
     displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,{...props,hovered,transient:id&&id!==selected?transient(id):undefined}))
   }
   displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,props))
-  return {current:()=>isCommitted(frame,s),selected,draggable,themeKey,labels,paths:d.paths,
+  return {current:()=>isCommitted(frame,s),selected,previewing:!!overlap.preview,draggable,themeKey,labels,paths:d.paths,
     hits:(pointer:CanvasPosition)=>hitTestAt(d,pointer,ordinary()).all()}
 }
 const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
@@ -393,13 +389,14 @@ function toggleDisplay(command:PreviewDisplayCommand){
   if(activeDrag)return
   clearPendingPointer()
   const key=displayCommandSetting[command]
+  if(key==='showCanvasPoints')retireRange()
   display={...display,[key]:!display[key]}
   paint()
   reportInteraction()
 }
 let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
-let lastSelectionAvailability:{generation:number;available:boolean;instanceAvailable:boolean}|undefined
+let lastSelectionAvailability:{generation:number;available:boolean;instanceAvailable:boolean;rangeAvailable:boolean}|undefined
 function paint(){
   hover.clear(true)
   overlap.invalidate()
@@ -426,7 +423,7 @@ const observer=new ResizeObserver(()=>{
   paint()
 });observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;ranges=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selection=canvasSelection();navigation=undefined;navigationData=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -446,7 +443,10 @@ window.addEventListener('message',async event=>{
     ribbonPositions=normalizeVscodeCanvasRibbonPositions(message.positions)
     hover.clear()
     ribbonPresentation=message.presentation
-    if(!displayInitialized&&message.display){display={...message.display};displayInitialized=true;paint()}
+    if(!displayInitialized&&message.display){
+      if(display.showCanvasPoints!==message.display.showCanvasPoints)retireRange()
+      display={...message.display};displayInitialized=true;paint()
+    }
     else paintRibbon(size())
     return
   }
@@ -470,6 +470,7 @@ window.addEventListener('message',async event=>{
       if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
       else if(command==='clearCanvasSelection')clearSelection()
+      else if(command==='selectParentGroup')selectBelongingRange()
       else if(command==='selectInstance')selectInstance()
       else runViewportCommand(command)
     }
@@ -588,6 +589,7 @@ window.addEventListener('message',async event=>{
     const data=provisional?retained?.data:navigationData
     if(!data)return
     if(retained){geometry=retained.geometry;if(!provisionalDisplay)viewport=retained.viewport;provisionalDisplay=true;selection=canvasSelection()}
+    retireRange()
     activePick={request:message.request!,kind:message.kind,site:message.site,role:message.role,claimed:false,provisional,data}
     status.textContent=(provisional?'Draft · previous Canvas · ':'')+(message.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel')
     canvas.focus();paint();send({type:'referencePickStatus',generation,request:message.request!,status:'ready',viewport,size:size()});return
@@ -656,6 +658,8 @@ window.addEventListener('message',async event=>{
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
     commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    const tree=session.returnedParts(current.result),sites=current.sites
+    ranges=tree?createCanvasRanges(tree,geometry,site=>sites?.calls.some(call=>call.id===site&&call.operation==='part')??false):undefined
     status.textContent=current.name;diagnostic.textContent=current.result.offsetWarnings?.join('\n')??'';paint()
     if(navigationData){
       lastDisplay={generation,geometry,data:navigationData,viewport}
@@ -866,6 +870,23 @@ function canSelectCurrentInstance(){
   instanceAvailabilityCache={data,selected:selection.single,target,available}
   return available
 }
+function nextRange(){
+  if(!canClearSelection()||!ranges||ranges.geometry!==geometry)return
+  return ranges.next(selection,display.showCanvasPoints)
+}
+function selectBelongingRange(){
+  const next=nextRange()
+  if(!next||!ranges)return
+  const selected=ranges.select(next)
+  if(!selected)return
+  selection=selected
+  pendingReveal=undefined
+  clearContextLane=undefined
+  const part=next.range.tree.parts[next.range.part]!.path
+  status.textContent=part.join('.')
+  paint()
+  send({type:'rangeSelection',generation,part,paths:selection.paths})
+}
 function selectInstance(){
   const instance=canSelectCurrentInstance()&&selection.single?currentNavigation()?.owningInstance(selection.paths[0]!):undefined
   if(!instance)return false
@@ -883,21 +904,21 @@ function clearSelection(){
   return true
 }
 function publishCurrentContext(){
-  const available=canClearSelection(),instanceAvailable=canSelectCurrentInstance()
-  if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable){
-    lastSelectionAvailability={generation,available,instanceAvailable};send({type:'selectionAvailability',generation,available,instanceAvailable})
+  const available=canClearSelection(),instanceAvailable=canSelectCurrentInstance(),rangeAvailable=!!nextRange()
+  if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable||lastSelectionAvailability.rangeAvailable!==rangeAvailable){
+    lastSelectionAvailability={generation,available,instanceAvailable,rangeAvailable};send({type:'selectionAvailability',generation,available,instanceAvailable,rangeAvailable})
   }
   if(!available)clearContextLane=undefined
   if(overlap.preview||activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
   if(clearContextLane){
-    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane,'nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
+    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane,'nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable,'nuinuiCAD.tsCanvasCanSelectBelongingRange':rangeAvailable})
   }else if(blankContextEligible){
     canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
       showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
       showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasDraggableTargets:showDraggableTargets,
       canvasGridEnabled:grid.enabled,canvasGridSnapEnabled:grid.snapEnabled
     })
-  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:!overlap.preview&&selection.single&&!activePick&&!activeDrag?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
+  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:!overlap.preview&&selection.single&&!activePick&&!activeDrag?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable,'nuinuiCAD.tsCanvasCanSelectBelongingRange':rangeAvailable})
 }
 function publishBlankContext(event:MouseEvent){
   // Existing blank viewport menus stay separate from the selected-context
@@ -905,7 +926,7 @@ function publishBlankContext(event:MouseEvent){
   const ordinary=!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!commitDisplay&&!provisionalDisplay
   const hit=ordinary?hitTestAt(data(),screen(event)).first():undefined
   blankContextEligible=ordinary&&!hasContextSelection()&&!hit
-  clearContextLane=canClearSelection()?(hit?selection.paths.length>1?'selection-element':undefined:'selection-blank'):undefined
+  clearContextLane=!canClearSelection()?undefined:!hit?'selection-blank':selection.single?undefined:'selection-element'
   publishCurrentContext()
 }
 canvas.addEventListener('contextmenu',event=>{hover.clear();publishBlankContext(event)},{capture:true})

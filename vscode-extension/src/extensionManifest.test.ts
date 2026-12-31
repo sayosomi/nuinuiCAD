@@ -926,7 +926,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.stepSourceValueForward", when: sourceRevealPaletteWhen },
       { command: "nuinuiCAD.stepSourceValueBackward", when: sourceRevealPaletteWhen },
       { command: "nuinuiCAD.clearCanvasSelection", when: viewportPaletteWhen },
-      { command: "nuinuiCAD.selectParentGroup", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.selectParentGroup", when: viewportPaletteWhen },
       { command: "nuinuiCAD.selectInstance", when: viewportPaletteWhen },
       { command: "nuinuiCAD.resetCanvasView", when: viewportPaletteWhen },
       { command: "nuinuiCAD.fitDrawing", when: viewportPaletteWhen },
@@ -987,7 +987,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.clearCanvasSelection", when: "(webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)))) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'selection-blank' || webviewSection == 'selection-element'))", group: "4_selection@1" },
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
       { command: "nuinuiCAD.convertGeometryToConst", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1", group: "1_modification@6" },
-      { command: "nuinuiCAD.selectParentGroup", when: "webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange", group: "1_modification@2" },
+      { command: "nuinuiCAD.selectParentGroup", when: "(webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasCanSelectBelongingRange)", group: "1_modification@2" },
       { command: "nuinuiCAD.selectInstance", when: "(webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasCanSelectInstance)", group: "1_modification@3" },
       { command: "nuinuiCAD.copyCanvasReference", when: "(webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)) || (webviewId == 'nuinuiCAD.tsCanvas' && webviewSection == 'element')", group: "1_modification@5" },
       { command: "nuinuiCAD.goToSourceDefinition", when: `webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && ${canvasDefinitionWhen}`, group: "1_modification@4" },
@@ -1250,7 +1250,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.selectParentGroup",
         key: "ctrl+shift+alt+u",
         mac: "ctrl+shift+u",
-        when: `${canvasKeybindingWhen} && nuinuiCAD.canvasCanSelectBelongingRange && ${webviewEditableFocusGuard}`
+        when: `(${canvasKeybindingWhen} && nuinuiCAD.canvasCanSelectBelongingRange || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectBelongingRange && !terminalFocus && !inQuickOpen)) && ${webviewEditableFocusGuard}`
       },
       {
         command: "nuinuiCAD.clearCanvasSelection",
