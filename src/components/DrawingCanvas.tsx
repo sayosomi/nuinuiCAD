@@ -1,3 +1,4 @@
+import { CanvasSpaceInput, isCanvasSpaceKey } from "./canvasSpaceInput";
 import type { LockedBezierDrawing } from "../vscode/lockedBezierStartLengthClient";
 import {
   canvasOverlapCandidateAt, canvasOverlapOptionDomId, canvasOverlapRowIdentity, canvasOverlapRowsAreUnambiguous,
@@ -632,8 +633,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 }, ref) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const panDragRef = useRef<{ pointerId: number; lastX: number; lastY: number; mode: CanvasPanMode } | null>(null);
-  const spaceHeldRef = useRef(false);
-  const pendingSpacePickApplyRef = useRef<PickModeSession | null>(null);
+  const spaceInput = useRef(new CanvasSpaceInput<PickModeSession>());
   const applyPendingSpacePickRef = useRef<() => void>(() => undefined);
   const pointDragRef = useRef<PointDragState | null>(null);
   const bezierHandleDragRef = useRef<BezierHandleDragState | null>(null);
@@ -843,7 +843,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       : sharedPickCandidates;
   const pickCandidateAuthority = hostOwnsPickCandidateAuthority ? keyboardPickCandidates : undefined;
   const clearPendingSpacePickApply = useCallback(() => {
-    pendingSpacePickApplyRef.current = null;
+    spaceInput.current.cancelTap();
   }, []);
   const dispatchSelectedPickCandidate = useCallback(() => {
     if (hostAdapter.dispatchCanvasPickCommand) {
@@ -871,8 +871,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     return dispatchCommand("applySelectedPickCandidate");
   }, [activePickCursor, hostAdapter, isPointPickActive, pickCandidateAuthority, pointPickCandidates]);
   const applyPendingSpacePick = useCallback(() => {
-    const pendingSession = pendingSpacePickApplyRef.current;
-    pendingSpacePickApplyRef.current = null;
+    const pendingSession = spaceInput.current.takePending();
     if (!pendingSession || canvasFocusRef.current !== document.activeElement) return;
     if (panDragRef.current?.mode === "space-primary" || pickModeSession !== pendingSession) return;
     dispatchSelectedPickCandidate();
@@ -3568,7 +3567,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     pendingPointerStateRef.current = transition.state;
     cancelRectangleSelection();
     cancelOverlapSessionRef.current();
-    spaceHeldRef.current = false;
+    spaceInput.current.release();
     clearPendingSpacePickApply();
     panDragRef.current = null;
   }, [cancelRectangleSelection, clearPendingSpacePickApply, captureLedger, retireClickSelectionGesture]);
@@ -3613,26 +3612,25 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         !destination.closest(".canvas-overlap-candidate-menu--ordinary")) {
       cancelOverlapSessionRef.current();
     }
-    spaceHeldRef.current = false;
+    spaceInput.current.release();
     clearPendingSpacePickApply();
     if (panDragRef.current?.mode === "space-primary") stopPanningSession();
   }, [cancelReadonlyOverlapClick, clearPendingSpacePickApply, stopPanningSession, updateConversionPointMenu]);
 
   useEffect(() => {
     if (!hostAdapter.spacePrimaryPanEnabled) {
-      spaceHeldRef.current = false;
+      spaceInput.current.release();
       clearPendingSpacePickApply();
       return;
     }
-    const isSpaceKey = (event: KeyboardEvent): boolean => event.key === " " || event.code === "Space";
     const clearSpace = () => {
-      spaceHeldRef.current = false;
+      spaceInput.current.release();
       clearPendingSpacePickApply();
       if (panDragRef.current?.mode === "space-primary") stopPanningSession();
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (!isSpaceKey(event)) return;
-      spaceHeldRef.current = false;
+      if (!isCanvasSpaceKey(event)) return;
+      spaceInput.current.release();
       if (panDragRef.current?.mode === "space-primary") stopPanningSession();
       applyPendingSpacePickRef.current();
     };
@@ -3774,7 +3772,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     cancelReadonlyOverlapClick();
     if (event.button === 0) retireClickSelectionGesture();
     if (event.button === 0 && renderDragProjection) cancelGeometryDrag();
-    const spacePanActive = hostAdapter.spacePrimaryPanEnabled && spaceHeldRef.current;
+    const spacePanActive = hostAdapter.spacePrimaryPanEnabled && spaceInput.current.held;
     const confirmedOverlap = confirmedDragOverlapRef.current;
     if (confirmedOverlap && (event.button !== 0 || spacePanActive || canvasModalMode || selectStaleReference ||
         (confirmedOverlap.hiddenExplicitPoint && pendingPointerStateRef.current.kind === "waiting"))) {
@@ -3806,7 +3804,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (onNativeReleasePointerObservation) observeResolvedPointerDrag(event.pointerId);
       return;
     }
-    if (event.button === 0 && hostAdapter.spacePrimaryPanEnabled && spaceHeldRef.current) return;
+    if (event.button === 0 && hostAdapter.spacePrimaryPanEnabled && spaceInput.current.held) return;
     if (event.button === 0 && selectStaleReference) {
       staleReferenceClick.current = null;
       if (!canvasReferenceCopyReady || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
@@ -3958,12 +3956,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     ) {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) {
-        pendingSpacePickApplyRef.current = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && isPickModeActive
-          ? pickModeSession
-          : null;
-      }
-      spaceHeldRef.current = true;
+      spaceInput.current.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,
+        isPickModeActive?pickModeSession:null);
       return;
     }
     if (
