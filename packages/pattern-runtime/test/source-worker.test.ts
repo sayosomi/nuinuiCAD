@@ -1205,11 +1205,11 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.deepEqual(shiftedSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='source'),splitRun.canvasGeometry!.find(g=>g.path.join('.')==='source'))
     // Native offset split must preserve the existing paired source identity
     // and the native-derived cumulative length rather than raw fitter sum.
-    {
-    const offsetSplitText=`import {canvas,definePart,point,bezier,offsetLine,onLine,split,reverse,pathDistance} from '@nuinuicad/sdk'
+    for(const kind of ['offsetLine','joinedPath'] as const){
+    const offsetSplitText=`import {canvas,definePart,point,bezier,offsetLine,join,onLine,split,reverse,pathDistance} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const curve=bezier(point(0,0),point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})
-  const source=offsetLine([curve],3)
+  const source=${kind==='joinedPath'?'join([offsetLine([curve],3)])':'offsetLine([curve],3)'}
   const cut=onLine(source,{ratio:.3})
   const alternative=onLine(source,{ratio:.45})
   const halves=split(source,cut)
@@ -1221,30 +1221,41 @@ const Drawing=definePart(()=>{
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
-    const offsetSplitSnapshot={...preview,revision:'offset-split-source',files:[{path:'entry.ts',text:offsetSplitText}]}
+    const offsetSplitSnapshot={...preview,revision:'offset-split-source-'+kind,files:[{path:'entry.ts',text:offsetSplitText}]}
     const offsetSplitPattern=await preparePattern(offsetSplitSnapshot,entry,auth(offsetSplitSnapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(offsetSplitSnapshot))
     const offsetSplitRun=await run(offsetSplitPattern,{})
     assert.equal(offsetSplitRun.status,'success',JSON.stringify(offsetSplitRun))
     if(offsetSplitRun.status!=='success')throw Error('offset split Worker failed')
     const offsetFar=offsetSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='halves.far'),offsetNear=offsetSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='halves.near')
-    assert.ok(offsetFar?.kind==='offsetLine'&&offsetFar.measurement&&offsetNear?.kind==='offsetLine'&&offsetNear.measurement)
+    assert.ok(offsetFar?.kind===kind&&offsetFar.measurement&&offsetNear?.kind===kind&&offsetNear.measurement)
+    if(kind==='joinedPath'){
+      assert.ok(offsetNear.kind==='joinedPath'&&offsetNear.offsetDerived&&offsetFar.kind==='joinedPath'&&offsetFar.offsetDerived)
+      const flipped=offsetSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='flipped')
+      assert.ok(flipped?.kind==='joinedPath'&&flipped.offsetDerived)
+      assert.equal(flipped.length,offsetFar.length)
+      assert.deepEqual(flipped.measurement,{reverseSum:true,contributions:[...offsetFar.measurement.contributions].reverse()})
+    }
+    assert.ok(!JSON.stringify(offsetSplitRun).includes('nativeRef'))
     assert.notEqual(offsetFar.length,offsetFar.segments.reduce((a,p)=>a+p.length,0))
     assert.deepEqual(offsetNear.end,offsetFar.start)
     const offsetSites=offsetSplitPattern.sourceSites!,offsetCall=offsetSites.calls.find(c=>c.operation==='split')!
     const offsetOutputs=offsetSplitRun.sourceOutputs!,offsetUses=offsetSplitRun.sourceUses!,offsetInspections=offsetSplitRun.sourceInspections!
     const offsetNearOutput=offsetOutputs.find(o=>o.path.join('.')==='halves.near')!,offsetFarOutput=offsetOutputs.find(o=>o.path.join('.')==='halves.far')!
-    assert.equal(offsetNearOutput.pathKind,'offsetLine');assert.equal(offsetFarOutput.pathKind,'offsetLine')
+    assert.equal(offsetNearOutput.pathKind,kind);assert.equal(offsetFarOutput.pathKind,kind)
+    const reverseSite=offsetSites.calls.find(c=>c.operation==='reverse')!
+    assert.equal(offsetUses.find(u=>u.target.site===reverseSite.id&&u.role==='path')?.input?.splitId,offsetFarOutput.splitId)
     assert.notEqual(offsetNearOutput.splitId,offsetFarOutput.splitId)
     const offsetNearEnd=offsetOutputs.find(o=>o.path.join('.')==='halves.near.end')!,offsetFarStart=offsetOutputs.find(o=>o.path.join('.')==='halves.far.start')!
     assert.notEqual(offsetNearEnd.splitId,offsetFarStart.splitId)
     for(const [output,name] of [[offsetNearOutput,'halves.near'],[offsetFarOutput,'halves.far']] as const){
+      assert.ok(referencePickExpressions(offsetSites,offsetSplitSnapshot,entry,auth(offsetSplitSnapshot),reverseSite.id,'path',output,offsetUses).some(c=>c.expression===name))
       assert.ok(referenceCopyExpressions(offsetSites,offsetSplitSnapshot,entry,auth(offsetSplitSnapshot),'entry.ts',offsetSplitText.indexOf('return {'),output,offsetUses).some(c=>c.expression===name))
     }
     const alternateOffset=offsetOutputs.find(o=>o.path.join('.')==='alternative')!
     assert.ok(referencePickExpressions(offsetSites,offsetSplitSnapshot,entry,auth(offsetSplitSnapshot),offsetCall.id,'at',alternateOffset,offsetUses).some(c=>c.expression==='alternative'))
     const offsetEdit=planSourceEdit(offsetSites,offsetSplitSnapshot,entry,auth(offsetSplitSnapshot),offsetCall.id,'at','alternative')!
-    const offsetChanged={...offsetSplitSnapshot,revision:'offset-split-pick',files:[{path:'entry.ts',text:offsetSplitText.slice(0,offsetEdit.range.start)+offsetEdit.newText+offsetSplitText.slice(offsetEdit.range.end)}]}
+    const offsetChanged={...offsetSplitSnapshot,revision:'offset-split-pick-'+kind,files:[{path:'entry.ts',text:offsetSplitText.slice(0,offsetEdit.range.start)+offsetEdit.newText+offsetSplitText.slice(offsetEdit.range.end)}]}
     const changedOffsetPattern=await preparePattern(offsetChanged,entry,auth(offsetChanged),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(offsetChanged))
     const changedOffset=await run(changedOffsetPattern,{})
@@ -1252,11 +1263,12 @@ export const view=canvas({draw:()=>Drawing({})})
     if(changedOffset.status!=='success')throw Error('offset split Pick failed')
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPattern.sourceSites!,offsetEdit,offsetCall,'at',alternateOffset,offsetUses,changedOffset.sourceOutputs!,changedOffset.sourceUses!),true)
     const forgedOffsetOutput=offsetOutputs.map(o=>o===offsetNearEnd?{...o,projection:'far.start' as const}:o)
+    const wrongPeer=offsetOutputs.map(o=>o===offsetNearOutput?{...o,splitId:offsetFarOutput.splitId!}:o)
     const replayOffset=async(reply:typeof offsetSplitRun)=>{
       const session=new PatternSession(()=>auth(offsetSplitSnapshot),()=>({run:async()=>reply,dispose:()=>{}}),5000)
       return session.run(offsetSplitPattern,new Uint8Array(wasm),{})
     }
-    for(const reply of [{...offsetSplitRun,sourceOutputs:forgedOffsetOutput},{...offsetSplitRun,sourceInspections:offsetInspections.filter(r=>r.target.site!==offsetCall.id||r.target.projection!=='far')}]){
+    for(const reply of [{...offsetSplitRun,sourceOutputs:wrongPeer},{...offsetSplitRun,sourceOutputs:forgedOffsetOutput},{...offsetSplitRun,sourceInspections:offsetInspections.filter(r=>r.target.site!==offsetCall.id||r.target.projection!=='far')}]){
       const replay=await replayOffset(reply);assert.equal(replay.status,'success')
       if(replay.status==='success')assert.equal(replay.sourceOutputs,undefined)
     }

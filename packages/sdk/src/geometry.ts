@@ -518,11 +518,14 @@ function ownNativeReference(value:unknown):unknown {
 function discardResultReference(value:unknown):void {
   try{discardUnownedNativePath(ownNativeReference(value))}catch{/* validation failure remains authoritative; never revoke a live owner */}
 }
-function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:'ordinary'|'derived'|'pair'|{closed:boolean;reverseOf?:JoinedPath}='ordinary'):JoinedPath|OffsetPath{
+function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:'ordinary'|'derived'|'pair'|{closed:boolean;reverseOf?:JoinedPath;pair?:true}='ordinary'):JoinedPath|OffsetPath{
+  const offsetDerived=typeof mode==='object'
+  const pair=mode==='pair'||(offsetDerived&&mode.pair===true)
+  const priorMeasurement=offsetDerived&&mode.reverseOf?joinedEvidence.get(mode.reverseOf)?.measurement:undefined
+  const measured=pair||mode==='derived'||priorMeasurement!==undefined
   try{
-    const offsetDerived=typeof mode==='object'
     const result=kind==='offsetLine'?objectRecord(value,['path','warnings'],['reference','measurement']):
-      objectRecord(value,offsetDerived?['path','offsetDerived','reference']:['path'])
+      objectRecord(value,offsetDerived?['path','offsetDerived','reference',...(measured?['measurement']:[])]:['path'])
     if(offsetDerived&&(kind!=='joinedPath'||result.offsetDerived!==true||result.reference===undefined))throw Error('Invalid native offset join receipt')
     const warnings:readonly string[]|undefined=kind==='offsetLine'?
       (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
@@ -551,10 +554,10 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     }))
     let measurement:NativeMeasurement|undefined
     if(result.measurement!==undefined){
-      if(mode==='ordinary'||kind!=='offsetLine'||result.reference===undefined||raw.closed)throw Error('Invalid native derived offset measurement')
+      if(!measured||result.reference===undefined||raw.closed)throw Error('Invalid native derived offset measurement')
       const m=objectRecord(result.measurement,['contributions','reverseSum'])
       if(typeof m.reverseSum!=='boolean'||!Array.isArray(m.contributions)||m.contributions.length!==segments.length)throw Error('Invalid native derived offset contribution roster')
-      if(mode==='pair'&&m.reverseSum!==false)throw Error('Invalid native split contribution order')
+      if(pair&&m.reverseSum!==false)throw Error('Invalid native split contribution order')
       const contributions=Object.freeze(Array.from(m.contributions,(value:unknown,i)=>{
         const n=finite(value,'native contribution'),segment=segments[i]!
         if(n<0||segment.kind!=='bezier'&&!nativeLengthAgrees(segment.length,n)||segment.kind==='bezier'&&((segment.length===0)!==(n===0)))
@@ -562,10 +565,12 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
         return n
       }))
       if((m.reverseSum?contributions.reduceRight((sum,n)=>sum+n,0):contributions.reduce((sum,n)=>sum+n,0))!==length)throw Error('Invalid native derived offset total')
+      if(priorMeasurement&&(m.reverseSum===priorMeasurement.reverseSum||contributions.length!==priorMeasurement.contributions.length||
+        contributions.some((n,i)=>n!==priorMeasurement.contributions[contributions.length-1-i])))throw Error('Invalid native joined contribution reversal')
       measurement=Object.freeze({contributions,reverseSum:m.reverseSum})
     }
-    if((mode==='derived'||mode==='pair')&&!measurement)throw Error('Missing native derived offset measurement')
-    const sum=segments.reduce((total,s)=>total+s.length,0),reverseSum=measurement?.reverseSum??sum!==length
+    if(measured&&!measurement)throw Error('Missing native derived offset measurement')
+    const reverseSum=measurement?.reverseSum??(segments.reduce((total,s)=>total+s.length,0)!==length)
     if(length<0||!measurement&&reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
     if(offsetDerived){
       const first=segments[0]!.start,last=segments.at(-1)!.end
@@ -575,7 +580,7 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
       // Retained native geometry is the authority, including the exact
       // primitive order, all measurements and deliberate internal gaps.
       // This is a local WASM evidence comparison, not a second evaluator.
-      objectRecord(construct('nativePathVerifyOffsetJoined',{reference:result.reference,path:raw}),[])
+      objectRecord(construct('nativePathVerifyOffsetJoined',{reference:result.reference,path:raw,...(measurement?{measurement}:{})}),[])
       if(mode.reverseOf){
         const old=joinedEvidence.get(mode.reverseOf)!.segments
         if(old.length!==segments.length||!segments.every((s,i)=>{
@@ -590,9 +595,9 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     const base={closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)}
     const joined:JoinedPath|OffsetPath=Object.freeze(kind==='offsetLine'?{...base,kind,warnings:warnings!}:{...base,kind,...(stations?{extractionStations:stations}:{})})
     paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum,...(offsetDerived?{offsetDerived:true as const}:{}),...(measurement?{measurement}:{})})
-    if(mode!=='pair'&&result.reference!==undefined)bindNativePath(joined,result.reference)
+    if(!pair&&result.reference!==undefined)bindNativePath(joined,result.reference)
     return markPartValue(joined)
-  }catch(error){if(mode!=='pair')discardResultReference(value);throw error}
+  }catch(error){if(!pair)discardResultReference(value);throw error}
 }
 /** Offset ordered paths by signed millimeters in their directed side. */
 export function offsetLine(input:OffsetLineInput):OffsetPath
@@ -681,15 +686,19 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
   const source=o.source,inputs=captureInputs()
   const carrier=nativePathInput(source,inputs,'source'),at=tuple(o.at,inputs,'at')
   const path=source as Path
-  const result=construct('split',{source:carrier,at,...(path.kind==='offsetLine'?nativeRequiredRetention():{})})
-  if(path.kind==='offsetLine'){
+  const retained=path.kind==='offsetLine'||isOffsetJoin(path)
+  const result=construct('split',{source:carrier,at,...(retained?nativeRequiredRetention():{})})
+  if(retained){
     // Full roster validation is inside the cleanup boundary. Even an invalid
     // outer envelope can still have two actual allocated, unpublished peers.
     const ownPeer=(name:'near'|'far')=>result!==null&&typeof result==='object'&&Object.hasOwn(result,name)?(result as Record<string,unknown>)[name]:undefined
     try{
       const raw=objectRecord(result,['near','far'])
-      const near=segmentedPathResult(raw.near,'offsetLine',undefined,'pair') as OffsetPath
-      const far=segmentedPathResult(raw.far,'offsetLine',undefined,'pair') as OffsetPath
+      const half=(value:unknown)=>path.kind==='offsetLine'?segmentedPathResult(value,'offsetLine',undefined,'pair'):
+        segmentedPathResult(value,'joinedPath',undefined,{closed:false,pair:true})
+      const near=half(raw.near),far=half(raw.far)
+      if(path.kind==='joinedPath'&&(!exactPoint(near.start,path.start)||!exactPoint(near.end,far.start)||!exactPoint(far.end,path.end)))
+        throw Error('Inconsistent native joined split endpoints')
       bindNativePaths([{owner:near,value:ownNativeReference(raw.near)},{owner:far,value:ownNativeReference(raw.far)}])
       const pair=Object.freeze({near,far});splitPairs.add(pair)
       return retainInputs(pair,inputs)
@@ -980,7 +989,7 @@ export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
   {kind:'bezier';segments:readonly CanvasCubic[]} |
   {kind:'polyline';start:CanvasPosition;end:CanvasPosition;segments:readonly Readonly<{start:CanvasPosition;end:CanvasPosition;length:number}>[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
-  {kind:'joinedPath';offsetDerived?:true;start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
+  {kind:'joinedPath';offsetDerived?:true;measurement?:NativeMeasurement;start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'offsetLine';start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;reverseSum:boolean;measurement?:NativeMeasurement;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
@@ -1002,7 +1011,7 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
         :s.kind==='bezier'?{...base,kind:'bezier',control1:position(s.control1),control2:position(s.control2)}:{...base,kind:'line'}
     })
     return {kind:item.kind,path,start:position(joined.start),end:position(joined.end),closed:joined.closed,length:joined.length,
-      startTangentAngleDeg:joined.startAngleDeg??null,endTangentAngleDeg:joined.endAngleDeg??null,segments,reverseSum:e.reverseSum,...(e.offsetDerived?{offsetDerived:true as const}:{}),...(item.kind==='offsetLine'&&e.measurement?{measurement:e.measurement}:{})}
+      startTangentAngleDeg:joined.startAngleDeg??null,endTangentAngleDeg:joined.endAngleDeg??null,segments,reverseSum:e.reverseSum,...(e.offsetDerived?{offsetDerived:true as const}:{}),...(e.measurement?{measurement:e.measurement}:{})}
   }
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
     start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)

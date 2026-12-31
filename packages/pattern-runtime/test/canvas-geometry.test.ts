@@ -108,9 +108,17 @@ test('native derived offset measurement is a bounded distinct transport lane',()
     segments:[{kind:'line',start:a,end:b,length:3},{kind:'bezier',start:b,end:c,control1:d,control2:e,length:4.2}],measurement:{contributions:[3,4.25],reverseSum:false}}
   const value={far:{kind:'offsetLine',start:a,end:c,closed:false,length:shape.length,startAngleDeg:0,endAngleDeg:0,warnings:[]}}
   assert.equal(validCanvasGeometry(value,[shape]),true)
+  const joined={...shape,kind:'joinedPath',offsetDerived:true}
+  const selected={far:{...value.far,kind:'joinedPath'}}
+  assert.equal(validCanvasGeometry(selected,[joined]),true)
+  assert.equal(validCanvasGeometry(selected,[{...joined,reference:{}}]),false)
+  const closed={...joined,closed:true,end:a,segments:[shape.segments[0],{...shape.segments[1],end:a}]}
+  assert.equal(validCanvasGeometry({far:{...selected.far,closed:true,end:a}},[closed]),false)
   for(const measurement of [undefined,{contributions:[3,4.24],reverseSum:false},{contributions:[2,5.25],reverseSum:false},
     {contributions:[3,4.25],reverseSum:true},{contributions:[7.25],reverseSum:false},{contributions:[3,Infinity],reverseSum:false},
-    {contributions:[3,4.25],reverseSum:false,nativeRef:'not a transport field'}])
+    {contributions:[3,4.25],reverseSum:false,nativeRef:'not a transport field'}]){
     assert.equal(validCanvasGeometry(value,[{...shape,measurement}]),false)
+    assert.equal(validCanvasGeometry(selected,[{...joined,measurement}]),false)
+  }
   assert.equal(validCanvasGeometry({far:{...value.far,kind:'joinedPath'}},[{...shape,kind:'joinedPath'}]),false)
 })
