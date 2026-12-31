@@ -1218,13 +1218,17 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(cleanOffsetRun.offsetWarnings,undefined,'warnings retire with old run')
     {
     const offsetPickText=`import {canvas,definePart,point,segment,offsetLine} from '@nuinuicad/sdk'
+import type {Path} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const start=point(0,0), middle=point(10,0), end=point(20,0)
   const first=segment(start,middle), second=segment(middle,end)
   const alternative=segment(middle,point(15,10))
   const equal=segment(start,middle), opaque=offsetLine([first,second].map(p=>p),3)
   const outline=offsetLine([first,second],2,{side:'right',closed:false,suppressTrimWarnings:true})
-  return {first,second,alternative,equal,opaque,outline,tip:outline.end}
+  const build=(p:Path)=>offsetLine([p,second],2)
+  const repeated=build(first)
+  build(equal)
+  return {first,second,alternative,equal,opaque,outline,tip:outline.end,repeated}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1269,6 +1273,13 @@ export const view=canvas({draw:()=>Drawing({})})
     const opaqueReplay=new PatternSession(()=>auth(offsetPickSnapshot),()=>({run:async()=>({...offsetPickRun,sourceUses:offsetUses.filter(omitOpaqueTail),sourceInspections:offsetPickRun.sourceInspections!.filter(omitOpaqueTail)}),dispose:()=>{}}),5000)
     const rejectedOpaque=await opaqueReplay.run(offsetPickPattern,new Uint8Array(wasm),{})
     if(rejectedOpaque.status==='success')assert.equal(rejectedOpaque.sourceOutputs,undefined,'opaque source-list trailing operand cannot disappear from both ledgers')
+    const repeatSite=offsetOutputs.find(o=>o.path.join('.')==='repeated')!.site
+    assert.deepEqual(offsetPickRun.offsetInvocations!.filter(o=>o.site===repeatSite).map(o=>o.ordinal),[0,1])
+    const removeHidden=(r:{target:{site:string;ordinal:number}})=>r.target.site!==repeatSite||r.target.ordinal!==1
+    const hiddenReplay=new PatternSession(()=>auth(offsetPickSnapshot),()=>({run:async()=>({...offsetPickRun,sourceUses:offsetUses.filter(removeHidden),sourceInspections:offsetPickRun.sourceInspections!.filter(removeHidden)}),dispose:()=>{}}),5000)
+    const rejectedHidden=await hiddenReplay.run(offsetPickPattern,new Uint8Array(wasm),{})
+    assert.equal(rejectedHidden.status,'success')
+    if(rejectedHidden.status==='success')assert.equal(rejectedHidden.sourceOutputs,undefined,'hidden whole offset invocation suffix cannot disappear')
     }
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'

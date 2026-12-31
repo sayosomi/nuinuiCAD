@@ -59,15 +59,18 @@ export function validOffsetInspection(item:SourceInspection):boolean{
 
 // Exact current invocation with ordered, consumed native source operands.
 // Equal coordinates are not an authority for choosing a different producer.
-export function matchingOffsetLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
+export function matchingOffsetLedgers(sites:SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined,invocations:readonly SourceOccurrence[]|undefined):boolean{
   const ids=new Set(sites.calls.filter(c=>c.operation==='offsetLine').map(c=>c.id))
-  if(!ids.size)return true
+  if(!ids.size)return !invocations?.length
+  if(!invocations)return false
   const offsetUses=(uses??[]).filter(u=>ids.has(u.target.site))
   const rows=(inspections??[]).filter(r=>ids.has(r.target.site))
   const slots=new Map(rows.filter(r=>offsetSourceIndex(r.role)!==undefined).map(r=>[JSON.stringify([resultReceiptKey(r.target),r.role]),r.value]))
   if(offsetUses.length!==slots.size)return false
   const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r]))
   const offsets=rows.filter(r=>r.role==='result')
+  const declared=new Map(invocations.map(o=>[resultReceiptKey(o),o]))
+  if(declared.size!==invocations.length||declared.size!==offsets.length||offsets.some(r=>!sameSummary(r.target,declared.get(resultReceiptKey(r.target)))))return false
   const census=new Map(offsets.map(r=>[resultReceiptKey(r.target),r.offsetSources]))
   if(offsets.some(r=>!r.offsetSources)||offsets.reduce((n,r)=>n+r.offsetSources!.length,0)!==offsetUses.length)return false
   for(const use of offsetUses){

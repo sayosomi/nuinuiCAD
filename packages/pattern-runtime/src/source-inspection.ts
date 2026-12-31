@@ -35,6 +35,19 @@ function validTarget(value:unknown,scalarAllowed=false):value is SourceInvocatio
   return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind','splitId'])&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center'||isSplitProjection(value.projection)||scalarAllowed&&value.projection==='scalar'&&value.pathKind===undefined)&&validFrames(value.frames)&&(isSplitProjection(value.projection)?ordinal(value.splitId):value.splitId===undefined)
 }
+export function validOffsetInvocationCensus(values:unknown):values is readonly SourceOccurrence[]{
+  if(!Array.isArray(values)||values.length>10000)return false
+  let chars=0
+  const keys=new Set<string>()
+  return Array.from(values).every(o=>{
+    if(!validTarget(o)||o.projection!=='result'||o.pathKind!==undefined)return false
+    chars+=o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)+128
+    const key=JSON.stringify([o.site,o.instance,o.ordinal,o.frames,o.projection])
+    if(keys.has(key))return false
+    keys.add(key)
+    return chars<=2*1024*1024
+  })
+}
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
@@ -82,6 +95,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     const key=JSON.stringify([target.instance,target.site,target.ordinal,target.projection,item.role])
     if(seen.has(key))return false
     seen.add(key)
+    if(call.operation!=='offsetLine'&&item.offsetSources!==undefined)return false
     const scalar=scalarMeasurementOperands(call.operation)
     if(scalar){
       if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
@@ -93,7 +107,6 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       if(item.offsetSources?.some(origin=>origin!==null&&(!calls.has(origin.site)||!sourceProducesPath(calls.get(origin.site)!.operation))))return false
       continue
     }
-    if(item.offsetSources!==undefined)return false
     if(call.operation==='split'){
       if(!sourceMatchesPathKind('split',target.pathKind))return false
       const role=item.role==='result'?target.projection:item.role
