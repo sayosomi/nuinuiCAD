@@ -1556,8 +1556,10 @@ try{
     await row.click()
     await window.getByText('No unique reference argument with a current Canvas or verified draft slot.',{exact:true}).first().waitFor({state:'visible',timeout:15000})
     for(const [label,role] of [['60.00000000000001°','result'],['50 mm','length'],['50 mm','spread']]){
-      const item=picker.locator('.monaco-list-row').filter({has:window.getByText('= '+role,{exact:true})})
-      await item.getByText(label,{exact:true}).waitFor({state:'visible',timeout:15000})
+      const value=picker.getByText(label,{exact:true})
+      await value.waitFor({state:'visible',timeout:15000})
+      const item=value.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+      await item.getByText('= '+role,{exact:true}).waitFor({state:'visible',timeout:15000})
       await item.click()
     }
   }
