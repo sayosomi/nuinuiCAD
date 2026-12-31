@@ -138,7 +138,9 @@ impl Store {
                 .len();
             let primitives = geometry["segments"].as_array().ok_or_else(invalid)?.len();
             let bytes = if let Some(measurement) = measurement {
-                if !measurement.valid_for(geometry) {
+                if (!offset_joined && geometry["kind"] != "offsetLine")
+                    || !measurement.valid_for(geometry)
+                {
                     return Err(invalid());
                 }
                 bytes
@@ -284,14 +286,19 @@ pub(super) fn read_record(
 ) -> Result<(Value, Option<NativePathMeasurement>), String> {
     STORE.with(|s| s.borrow().read_record(instance, slot, generation))
 }
-pub(super) fn retain_derived(
-    items: &[(&Value, Option<&NativePathMeasurement>)],
+pub(super) fn retain_derived<const N: usize>(
+    items: [(&Value, &NativePathMeasurement); N],
+    offset_joined: bool,
 ) -> Result<Vec<Value>, String> {
+    let items = items.map(|(geometry, measurement)| (geometry, Some(measurement)));
     STORE
-        .with(|s| s.borrow_mut().try_insert_many(items))?
+        .with(|s| {
+            s.borrow_mut()
+                .try_insert_many_with_origin(&items, offset_joined)
+        })?
         .ok_or_else(|| "Native path retention capacity exceeded".into())
 }
-// The origin bit is set exclusively by the native offset-derived join/reverse
+// The origin bit is set exclusively by the native offset-derived join/split/reverse
 // construction route, never by a wire field or arbitrary joined shape.
 pub(super) fn retain_offset_joined(geometry: &Value) -> Result<Value, String> {
     STORE
@@ -399,6 +406,66 @@ mod tests {
         assert_eq!(slot, slot2);
         assert!(!store.offset_joined(instance2, slot2, generation2).unwrap());
         assert!(store.offset_joined(instance, slot, generation).is_err());
+    }
+
+    #[test]
+    fn offset_joined_split_admits_both_measurements_and_origins_or_neither() {
+        let mut store = Store::default();
+        store.initialize(A.to_owned()).unwrap();
+        let joined =
+            json!({"kind":"joinedPath","length":3,"segments":[{"kind":"bezier","length":2}]});
+        let measurement = NativePathMeasurement {
+            contributions: vec![3.],
+            reverse_sum: false,
+        };
+        let invalid = NativePathMeasurement {
+            contributions: vec![2.],
+            reverse_sum: false,
+        };
+        let item = (&joined, Some(&measurement));
+        let pair = [item, item];
+        assert!(store.try_insert_many(&pair).is_err());
+        assert!(store
+            .try_insert_many_with_origin(&[item, (&joined, Some(&invalid))], true)
+            .is_err());
+        store.next_generation = u64::MAX - 1;
+        assert!(store.try_insert_many_with_origin(&pair, true).is_err());
+        store.next_generation = 0;
+        store.primitives = MAX_PRIMITIVES - 1;
+        assert!(store
+            .try_insert_many_with_origin(&pair, true)
+            .unwrap()
+            .is_none());
+        assert_eq!(store.primitives, MAX_PRIMITIVES - 1);
+        store.primitives = 0;
+        let size = serde_json::to_vec(&joined).unwrap().len()
+            + serde_json::to_vec(&measurement).unwrap().len()
+            + 1;
+        store.bytes = MAX_BYTES - 2 * size + 1;
+        assert!(store
+            .try_insert_many_with_origin(&pair, true)
+            .unwrap()
+            .is_none());
+        assert_eq!(store.bytes, MAX_BYTES - 2 * size + 1);
+        assert!(store.slots.is_empty());
+        assert_eq!(store.next_generation, 0);
+        store.bytes = 0;
+        let tokens = store
+            .try_insert_many_with_origin(&pair, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.bytes, 2 * size);
+        assert_ne!(tokens[0], tokens[1]);
+        for token in &tokens {
+            let (id, slot, generation) = fields(token);
+            assert!(store.offset_joined(id, slot, generation).unwrap());
+            let (path, stored) = store.read_record(id, slot, generation).unwrap();
+            assert_eq!(path, joined);
+            assert_eq!(stored.unwrap().contributions, measurement.contributions);
+            store.release(id, slot, generation).unwrap();
+            assert!(store.read_record(id, slot, generation).is_err());
+        }
+        assert_eq!(store.bytes, 0);
     }
 
     #[test]

@@ -229,6 +229,27 @@ fn native_join_and_auto_reverse_do_not_normalize_offset_segments() {
     assert_eq!(far["kind"], "joinedPath");
     close(length(far), 76.99503420414575);
     close(stored_sum(far), 76.99246455062493);
+    let near = geometry(&chopped, "joined");
+    close(length(near), 36.22995542087885);
+    assert_eq!(near["end"], far["start"]);
+    assert_eq!(&segments(far)[1..], &segments(original)[1..]);
+
+    use super::split_line_evaluator::{split_identity_free_geometry, SplitOrigin};
+    let at = cubic_midpoint(&segments(original)[0]);
+    let (left, right) =
+        split_identity_free_geometry(joined_path, SplitOrigin::OffsetJoined, at).unwrap();
+    for (actual, legacy) in [(&left, near), (&right, far)] {
+        assert_eq!(actual["kind"], "joinedPath");
+        assert_eq!(actual["closed"], false);
+        for field in ["start", "end", "length", "segments"] {
+            assert_eq!(actual[field], legacy[field], "{field}");
+        }
+    }
+    let (_, ordinary) =
+        split_identity_free_geometry(joined_path, SplitOrigin::Ordinary, at).unwrap();
+    assert_eq!(length(&ordinary), stored_sum(far));
+    assert_ne!(length(&ordinary), length(far));
+    assert!(split_identity_free_geometry(original, SplitOrigin::OffsetJoined, at).is_err());
     let legacy_rev = reverse_line_like_geometry(original).unwrap();
     close(length(&legacy_rev), length(original));
     assert!(stored_sum(&legacy_rev) - length(&legacy_rev) > 0.001);

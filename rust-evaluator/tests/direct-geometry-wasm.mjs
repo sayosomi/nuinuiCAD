@@ -740,6 +740,55 @@ test('native retained offset split preserves actual public measurement separatel
   // A further native construction can consume either actual retained half.
   const again=result({op:'split',source:far.reference,at:stations[2],retention:'required'})
   assert.equal(again.far.path.kind,'offsetLine');assert.equal(again.near.path.kind,'offsetLine')
+
+  const joined=result({op:'join',paths:[root.reference],closed:false,retention:'required'})
+  const divide={...request,source:joined.reference}
+  const stats=()=>result({op:'nativePathStats',instance})
+  const before=stats()
+  for(const retention of [undefined,'ifCapacity'])assert.equal(exact({...divide,retention}).ok,false)
+  for(const at of [xy(joined.path.start),xy(joined.path.end),[1000,1000]])assert.equal(exact({...divide,at}).ok,false)
+  for(const source of [joined.path,{...joined.path,offsetDerived:true},{...joined.reference,offsetDerived:true}]){
+    assert.equal(exact({...divide,source}).ok,false)
+  }
+  assert.deepEqual(stats(),before)
+  const halves=result(divide)
+  assert.equal(stats().entries,before.entries+2)
+  assert.notDeepEqual(halves.near.reference,halves.far.reference)
+  for(const key of ['near','far']){
+    const half=halves[key]
+    assert.equal(half.offsetDerived,true)
+    assert.equal(half.reference.kind,'nativeRef')
+    assert.deepEqual(half.path,{...pair[key].path,kind:'joinedPath'})
+    assert.deepEqual(half.measurement,pair[key].measurement)
+  }
+  const tail=halves.far
+  const read={op:'onLine',from:'start',placement:{kind:'ratio',value:.5}}
+  for(const path of [tail.path,{...tail.path,measurement:tail.measurement,offsetDerived:true}]){
+    assert.equal(exact({...read,path}).ok,false)
+  }
+  result({op:'nativePathRelease',reference:joined.reference})
+  result({op:'nativePathRelease',reference:halves.near.reference})
+  assert.deepEqual(result({...read,path:tail.reference}).point,stations[2])
+  const back=result({op:'reverse',path:tail.reference})
+  assert.equal(back.reference.slot,halves.near.reference.slot)
+  assert.notEqual(back.reference.generation,halves.near.reference.generation)
+  assert.equal(exact({...divide,source:halves.near.reference}).ok,false)
+  assert.equal(exact({op:'reverse',path:halves.near.reference}).ok,false)
+  assert.equal(back.offsetDerived,true)
+  assert.deepEqual(back.path,{...reversed.path,kind:'joinedPath'})
+  assert.deepEqual(back.measurement,reversed.measurement)
+  const forward=result({op:'reverse',path:back.reference})
+  assert.deepEqual(forward.path,tail.path)
+  assert.deepEqual(forward.measurement,tail.measurement)
+  const second=result({...divide,source:back.reference,at:stations[2]})
+  for(const part of [second.near,second.far]){
+    assert.equal(part.path.kind,'joinedPath')
+    assert.equal(part.offsetDerived,true)
+    assert.equal(part.measurement.reverseSum,false)
+    assert.equal(part.measurement.contributions.reduce((a,b)=>a+b,0),part.path.length)
+  }
+  assert.deepEqual(second.near.path.end,second.far.path.start)
+  result({op:'nativePathDispose',instance})
 })
 
 test('native retained offset split preserves closed/gapped/mixed source geometry and pair allocation is atomic',async()=>{
@@ -773,6 +822,30 @@ test('native retained offset split preserves closed/gapped/mixed source geometry
   close(Math.hypot(mixedPair.near.path.segments[0].end.x,mixedPair.near.path.segments[0].end.y),13-0.004784357092608715)
   const mixedReverse=result({op:'reverse',path:mixedPair.near.reference})
   assert.deepEqual(result({op:'reverse',path:mixedReverse.reference}).path,mixedPair.near.path)
+  for(const [source,at,expected] of [
+    [closed,midpoint(closed.path.segments[0]),opened],
+    [trimmed,midpoint(trimmed.path.segments[0]),trimmedPair],
+    [mixed,midpoint(mixed.path.segments[1]),mixedPair]
+  ]){
+    const joined=result({op:'join',paths:[source.reference],closed:source.path.closed,retention:'required'})
+    const halves=splitAt(joined.reference,at)
+    for(const key of ['near','far']){
+      const half=halves[key]
+      assert.equal(half.offsetDerived,true)
+      assert.deepEqual(half.path,{...expected[key].path,kind:'joinedPath',closed:false})
+      assert.deepEqual(half.measurement,expected[key].measurement)
+    }
+    if(source===trimmed){
+      const a=source.path.segments[gapAt-1].end,b=source.path.segments[gapAt].start
+      assert.equal(exact({op:'split',source:joined.reference,at:midpoint({start:a,end:b}),retention:'required'}).ok,false)
+      const boundary=splitAt(joined.reference,xy(a))
+      const direct=splitAt(source.reference,xy(a))
+      for(const key of ['near','far']){
+        assert.deepEqual(boundary[key].path,{...direct[key].path,kind:'joinedPath'})
+        assert.deepEqual(boundary[key].measurement,direct[key].measurement)
+      }
+    }
+  }
   result({op:'nativePathDispose',instance})
   const a=await host(),wire=g=>a.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
   const ok=g=>{const r=wire(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
@@ -868,13 +941,25 @@ test('native offset-origin join preserves gaps, chain lineage, exact stored prim
   const ordinary={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
   assert.equal(exact({op:'join',paths:[ordinary],closed:false,retention:'required'}).ok,false)
   const normal=result({op:'join',paths:[ordinary],closed:false});assert.equal(normal.offsetDerived,undefined);assert.equal(normal.reference,undefined)
+  const rawSplit={op:'split',source:normal.path,at:[4,0]}
+  assert.equal(result(rawSplit).near.path.length,4)
+  assert.equal(exact({...rawSplit,retention:'required'}).ok,false)
+  assert.equal(exact({...rawSplit,source:{...normal.path,offsetDerived:true}}).ok,false)
+  const first=joinedClosed.path.segments[0]
+  const at=['x','y'].map(axis=>(first.start[axis]+first.end[axis])/2)
+  const closedSplit={op:'split',source:joinedClosed.reference,at,retention:'required'}
+  const measured=result(closedSplit).far.reference
   const count=result({op:'nativePathStats',instance}).entries
   let last
   for(let i=count;i<4096;i++)last=result({op:'offsetLine',sources:[ordinary],distance:2,side:'right',closed:false,suppressTrimWarnings:false,retention:'required'}).reference
   const full=result({op:'nativePathStats',instance});assert.equal(full.entries,4096)
   assert.match(exact({op:'join',paths:[closed.reference],closed:true,retention:'required'}).error,/capacity/)
+  assert.match(exact({op:'reverse',path:measured}).error,/capacity/)
   assert.deepEqual(result({op:'nativePathStats',instance}),full)
   result({op:'nativePathRelease',reference:last})
+  const oneFree=result({op:'nativePathStats',instance})
+  assert.match(exact(closedSplit).error,/capacity/)
+  assert.deepEqual(result({op:'nativePathStats',instance}),oneFree)
   const retained=join([closed.reference],true)
   assert.equal(result({op:'nativePathStats',instance}).entries,4096)
   assert.equal(retained.offsetDerived,true)
