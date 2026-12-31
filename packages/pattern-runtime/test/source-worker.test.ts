@@ -668,7 +668,8 @@ export const view=canvas({draw:()=>Drawing({})})
       assert.ok(Math.abs(chain.length-94.91516722399469)<1e-9)
       assert.ok(!JSON.stringify(result).includes('nativeRef'))
       const single=output('single'),twin=output('twin'),target=output('chain')
-      assert.equal(target.pathKind,'joinedPath');assert.notEqual(single.site,twin.site)
+      // A fixed join call identifies its concrete kind through the operation; only dynamic reverse records pathKind.
+      assert.equal(target.pathKind,undefined);assert.equal(output('flipped').pathKind,'joinedPath');assert.notEqual(single.site,twin.site)
       const call=sites.calls.find(c=>c.id===target.site)!
       assert.equal(call.operation,'join')
       assert.equal(call.arguments.find(a=>a.role==='paths[0]')?.referenceKind,'path')
