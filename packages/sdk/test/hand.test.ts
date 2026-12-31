@@ -762,6 +762,20 @@ test('native whole-path offset preserves directed sign, concrete kind, warnings 
   xy(outer.start,{x:13,y:0});xy(outer.end,{x:0,y:13});near(outer.length,13*Math.PI/2)
   const back=offsetLine([reverse(quarter)],3,{side:'left'})
   xy(back.start,outer.end);xy(back.end,outer.start);near(back.length,outer.length)
+  const continuation=bezier(quarter.end,point(50,60),{startAngle:30,startLength:20,endAngle:60,endLength:20})
+  for(const d of [0.01,1,3,5,8,-3]){
+    const mixed=offsetLine([quarter,continuation],d)
+    const actual=canvasGeometry(mixed,['miter'])
+    assert.ok(actual?.kind==='offsetLine')
+    assert.equal(actual.segments[0]!.kind,'arc')
+    if(d===3){
+      near(mixed.length,79.26070908420937)
+      const endpoint=actual.segments[0]!.end
+      near(Math.hypot(endpoint.x,endpoint.y),13-0.004784357092608715)
+      xy(endpoint,actual.segments[1]!.start)
+      const at=onLine(mixed,{ratio:.5});assert.ok(Number.isFinite(at.x)&&Number.isFinite(at.y))
+    }
+  }
   const corner=offsetLine([line,segment(point(50,0),point(50,30))],3)
   xy(corner.start,{x:0,y:-3});xy(corner.end,{x:53,y:30});near(corner.length,86)
   const rectangle=polyline([point(0,0),point(50,0),point(50,30),point(0,30)],true)

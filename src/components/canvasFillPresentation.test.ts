@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import type { ComputedPolyline } from "../types/geometry";
+import type { ComputedOffsetLine, ComputedPolyline } from "../types/geometry";
 import { canvasFillInteriorHitTest, projectCanvasFills, sameCanvasFillPath, traceCanvasSegments } from "./canvasFillPresentation";
 import { renderCanvasGeometryFixture as renderCanvasGeometry } from "../../test/canvasRendererFixture";
 import { hitTestCanvasGeometryAll, hitTestCanvasGeometryReceipts } from "./DrawingCanvasHitTest";
@@ -186,4 +186,22 @@ it("starts a new native offset subpath instead of bridging a trimmed gap",()=>{
   ],true);
   expect(path.moveTo.mock.calls).toEqual([[100,50],[180,50]]);
   expect(path.lineTo.mock.calls).toEqual([[120,50],[200,50]]);
+});
+
+it("uses the same disconnected native offset subpaths for fill hit testing",()=>{
+  const point=(x:number)=>({kind:"point" as const,elementId:String(x),name:String(x),x,y:0});
+  const geometry:ComputedOffsetLine={kind:"offsetLine",elementId:"gap",name:"gap",baseLineIds:[],start:point(0),end:point(100),closed:true,length:40,startTangentAngleDeg:0,endTangentAngleDeg:180,segments:[
+    {kind:"line",start:point(0),end:point(20),length:20},{kind:"line",start:point(80),end:point(100),length:20}
+  ]};
+  class TracePath {moveTo=vi.fn();lineTo=vi.fn();}
+  vi.stubGlobal("Path2D",TracePath);
+  try{
+    const context={save:vi.fn(),restore:vi.fn(),setTransform:vi.fn(),isPointInPath:vi.fn((path:TracePath)=>{
+      expect(path.moveTo.mock.calls).toEqual([[100,50],[180,50]]);
+      return false;
+    })};
+    const hit=canvasFillInteriorHitTest(new Map([["gap",{geometry,paint:{color:"#123456",opacity:1}}]]),{width:200,height:100},{panX:0,panY:0,zoom:1},()=>context as unknown as CanvasRenderingContext2D);
+    expect(hit("gap",{x:150,y:50})).toBe(false);
+    expect(context.isPointInPath).toHaveBeenCalledOnce();
+  }finally{vi.unstubAllGlobals();}
 });

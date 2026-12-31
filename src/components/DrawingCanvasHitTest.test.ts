@@ -374,4 +374,8 @@ it("does not hit a native offset gap as a fabricated connecting stroke",()=>{
   expect(runs).toHaveLength(2);
   expect(hitTestCanvasGeometry({screen:{x:50,y:0},lines:[],points:[],offsetLines:[{line,points:runs.flat(),runs}]})).toBeNull();
   expect(hitTestCanvasGeometry({screen:{x:10,y:0},lines:[],points:[],offsetLines:[{line,points:runs.flat(),runs}]})).toBe("offset-gap");
+  expect(hitTestLineCandidates({screen:{x:50,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([]);
+  expect(hitTestLineMeasurementCandidates({screen:{x:50,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([]);
+  expect(hitTestLineCandidates({screen:{x:10,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([line]);
+  expect(hitTestLineMeasurementCandidates({screen:{x:90,y:0},lines:[{line,points:runs.flat(),runs}]})).toEqual([{line,property:"length"}]);
 });

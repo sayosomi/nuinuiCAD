@@ -128,7 +128,7 @@ export const canvasFillInteriorHitTest = (
     let path = paths.get(elementId);
     if (!path) {
       path = new Path2D();
-      traceCanvasSegments(path, size, viewport, fill.geometry.segments);
+      traceCanvasSegments(path, size, viewport, fill.geometry.segments,fill.geometry.kind==="offsetLine");
       paths.set(elementId, path);
     }
     ctx.save();

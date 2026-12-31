@@ -502,12 +502,14 @@ type LineHitInput = {
   start?: ScreenPoint;
   end?: ScreenPoint;
   points?: ScreenPoint[];
+  runs?: readonly ScreenPoint[][];
 };
 
 const lineStrokeDistance = (screen: ScreenPoint, item: LineHitInput): number =>
   item.line.kind === "line"
     ? item.start && item.end ? distanceToLineSegment(screen, item.start, item.end) : Number.POSITIVE_INFINITY
-    : item.points ? distanceToPolyline(screen, item.points) : Number.POSITIVE_INFINITY;
+    : item.runs ? item.runs.reduce((minimum,run)=>Math.min(minimum,distanceToPolyline(screen,run)),Number.POSITIVE_INFINITY)
+      : item.points ? distanceToPolyline(screen, item.points) : Number.POSITIVE_INFINITY;
 
 export const hitTestLineCandidates = ({
   screen,

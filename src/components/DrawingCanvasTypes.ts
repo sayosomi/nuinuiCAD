@@ -111,6 +111,7 @@ export type CanvasNumericReferenceCandidate = {
   start?: ScreenPoint;
   end?: ScreenPoint;
   points?: ScreenPoint[];
+  runs?: readonly ScreenPoint[][];
 };
 
 export type MeasurementCandidateMenu = {

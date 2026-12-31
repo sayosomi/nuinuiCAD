@@ -12,6 +12,14 @@ const POINTED_JOIN_MITER_FACTOR: f64 = 4.0;
 const POINTED_JOIN_MAX_LENGTH: f64 = 200.0;
 const BEZIER_JOIN_INTERSECTION_STEPS: usize = 96;
 const ARC_JOIN_INTERSECTION_STEPS: f64 = 96.0;
+
+// Sampled arc/Bezier joins lie on one of the native finite arc chords,
+// not necessarily on the ideal circle. This is the maximum inward
+// sagitta of any such chord, solely for validating identity-free carriers.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn arc_join_max_inward_error(radius: f64) -> f64 {
+    radius * (1.0 - (std::f64::consts::PI / ARC_JOIN_INTERSECTION_STEPS).cos())
+}
 const BEZIER_TRIM_STEPS: usize = 96;
 const BEZIER_TRIM_TOLERANCE_MM: f64 = 0.5;
 

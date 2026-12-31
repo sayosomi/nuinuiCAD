@@ -477,6 +477,20 @@ test('real WASM whole-path offset directed side, exact native warning and strict
   const arcOffset=result(construct([arc],3)).path
   close(arcOffset.segments[0].radius,13);close(arcOffset.length,13*Math.PI/2)
   assert.equal(exact(construct([arc],10,'left')).ok,false)
+  const mixedCurve=result({op:'bezier',start:xy(arc.end),startAngle:30,startLength:20,intermediates:[],end:[50,60],endAngle:60,endLength:20})
+  const mixedSource={kind:'bezierCurve',segments:mixedCurve.segments,length:mixedCurve.length}
+  for(const d of [.01,1,3,5,8,-3]){
+    const mixed=result(construct([arc,mixedSource],d)).path
+    assert.equal(mixed.kind,'offsetLine')
+    if(d===3){
+      const end=mixed.segments[0].end
+      close(Math.hypot(end.x,end.y),13-0.004784357092608715)
+      close(xy(end),xy(mixed.segments[1].start))
+      close(mixed.length,79.26070908420937)
+      const forged=structuredClone(mixed);forged.segments[0].end.x*=.9;forged.segments[0].end.y*=.9
+      assert.equal(exact({op:'onLine',path:forged,from:'start',placement:{kind:'ratio',value:.5}}).ok,false)
+    }
+  }
   const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65})
   const source={kind:'bezierCurve',segments:curve.segments,length:curve.length}
   const trimmed=result(construct([source],30,'left'))
