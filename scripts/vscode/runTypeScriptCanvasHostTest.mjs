@@ -446,7 +446,7 @@ try{
     const picker=window.locator('.quick-input-widget:visible')
     const deadline=Date.now()+15000
     while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"line angle quickpick ready"')))await new Promise(r=>setTimeout(r,50))
-    const text=picker.getByText('90 deg',{exact:true})
+    const text=picker.getByText('90°',{exact:true})
     await text.waitFor({state:'visible',timeout:15000})
     const row=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
     await row.getByText('= result',{exact:true}).waitFor({state:'visible',timeout:15000})
