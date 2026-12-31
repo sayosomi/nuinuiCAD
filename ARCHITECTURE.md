@@ -608,7 +608,7 @@ host; author calls are then synchronous and pass numeric inputs to Rust.
 The package owns immutable JS value representations and request/response
 marshalling, not geometry arithmetic, source execution, scheduling or output.
 SDK `transform` and `mirrorMove` use the Rust line transform owner for
-Points and certified ordinary Segments, Arcs, Beziers and Polylines. Path results carry fresh
+Points and certified ordinary Segments, Arcs, Beziers, Polylines and JoinedPaths. Path results carry fresh
 ordinary certificates. Rust preserves the signed sweep of an Arc and
 negates it for orientation-reversing transforms. Beziers retain traversal
 order and use the transformed cubic controls and native 32-step length per
@@ -616,7 +616,9 @@ cubic. Their certificates preserve the native endpoint handles for later edits.
 Polylines retain segment order, duplicate vertices and closed state; native
 transformation remeasures forward traversal and retains valid zero segments.
 A certified scaled implicit closed seam preserves the actual native segment
-roster without widening the raw constructor admission boundary.
+roster without widening the raw constructor admission boundary. Ordinary joined
+transforms preserve actual mixed primitive order and seams and use the legacy
+forward remeasurement; retained offset-derived joins remain a separate lane.
 The native construction boundary can retain actual constructed offset paths
 in a bounded, immutable instance-local store. Its private reference carrier is
 disjoint from the strictly validated raw geometry carrier; it cannot assert

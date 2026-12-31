@@ -198,8 +198,70 @@ near(transform(scaledClosed,{from:zero,scale:2}).length,80)
 near(reverse(scaledClosed).length,40)
 assert.deepEqual(polyEvidence(samplePoly),oldPoly)
 
+// Materialized nested line, two cubics and quarter arc.
+const bend=bezier(point(10,0),point(20,10),{startAngle:90,startLength:4,endAngle:-160,endLength:2,
+  intermediates:[{point:point(13,7),angle:-80,incoming:2,outgoing:5}]})
+const mixed=join([join([segment(zero,bend.start),bend]),arc(point(20,20),10,270,0,'counterclockwise')])
+const joinedView=(v:typeof mixed)=>{
+  const g=canvasGeometry(v,[])
+  if(g?.kind!=='joinedPath')throw Error('Expected joined geometry')
+  return g
+}
+const beforeJoin=structuredClone(joinedView(mixed))
+near(mixed.length,44.70608063775012)
+const scaledJoin=transform({source:mixed,...opts})
+const reflectedJoin=mirrorMove(mixed,from,a)
+near(scaledJoin.length,67.05912095662516);near(reflectedJoin.length,44.70608063775011)
+near(scaledJoin.startAngleDeg!,270);near(scaledJoin.endAngleDeg!,0)
+near(reflectedJoin.startAngleDeg!,106.26020470831196);near(reflectedJoin.endAngleDeg!,196.26020470831196)
+for(const child of [scaledJoin,reflectedJoin]){
+  const view=joinedView(child)
+  assert.deepEqual(view.segments.map(s=>s.kind),['line','bezier','bezier','arc'])
+  assert.equal(view.reverseSum,false)
+  const last=view.segments[3]!
+  assert.ok(last.kind==='arc');near(last.sweepAngleDeg,-90)
+  const roundTrip=joinedView(reverse(reverse(child)))
+  assert.deepEqual(roundTrip.segments.slice(0,3),view.segments.slice(0,3))
+  near(roundTrip.length,view.length);assert.deepEqual(roundTrip.end,view.end)
+  near(transform(reverse(child),{from:zero}).length,child.length)
+}
+const controls=joinedView(scaledJoin).segments
+const c1=controls[1]!,c2=controls[2]!
+assert.ok(c1.kind==='bezier'&&c2.kind==='bezier')
+xy(c1.control1,8.5,-17);xy(c1.control2,1.0455767409633747,-20.97905546699921)
+xy(c2.control1,11.386058147591559,-22.80236133250198);xy(c2.control2,-1.5260604299770062,-34.81907786235773)
+assert.deepEqual(joinedView(transform(mixed,opts)),joinedView(scaledJoin))
+assert.deepEqual(joinedView(mirrorMove({source:mixed,axisPoint1:from,axisPoint2:a})),joinedView(reflectedJoin))
+const seamJoin=join([segment(zero,cut),segment(cut,point(0,8e-10))],true)
+const scaledSeam=transform(seamJoin,{from:zero,scale:2})
+assert.equal(scaledSeam.closed,true);near(scaledSeam.length,40)
+assert.equal(joinedView(scaledSeam).segments.length,2)
+xy(scaledSeam.end,0,1.6e-9);xy(reverse(scaledSeam).start,0,1.6e-9)
+xy(transform(scaledSeam,{from:zero,scale:2}).end,0,3.2e-9)
+const straightJoin=transform(join([segment(zero,cut)]),{from:zero,scale:2})
+near(pathDistance(straightJoin,zero,cut),10)
+xy(onLine(straightJoin,{ratio:.25}),5,0)
+const pieces=split(straightJoin,cut)
+for(const piece of [pieces.near,pieces.far])near(transform(piece,{from:zero,scale:2}).length,20)
+const section=extract(straightJoin,'start',cut)
+assert.ok(Object.hasOwn(section,'extractionStations'))
+const freshJoin=transform(section,{from:zero})
+assert.ok(!Object.hasOwn(freshJoin,'extractionStations'));near(freshJoin.length,10)
+const vertical=segment(point(20,0),point(20,10))
+const trimmed=corner(straightJoin,'end',vertical,'start',2).first
+assert.equal(trimmed.kind,'offsetLine');near(trimmed.length,18)
+near(edge(straightJoin,'end',segment(point(24,2),point(24,4)),'start').first.length,24)
+assert.throws(()=>transform(mixed,{from:zero,scale:1e-15}))
+// The canonical segmented owner can reject collapse before the boundary guard.
+assert.throws(()=>transform(mixed,{from:point(1e20,0)}),/precision|Cannot transform ordinary join/)
+assert.throws(()=>transform(join([large]),{from:zero,scale:1.25}),/precision/)
+assert.deepEqual(joinedView(mixed),beforeJoin)
+const offsetJoin=join([offsetLine([line],1)])
+assert.throws(()=>transform(offsetJoin,opts),/offset-derived JoinedPath/)
+assert.throws(()=>mirrorMove(offsetJoin,from,a),/offset-derived JoinedPath/)
+
 const unchecked=transform as (...args:unknown[])=>unknown
-for(const invalid of [{...a},{...line},{...original},{...samplePoly},join([line]),offsetLine([line],1),
+for(const invalid of [{...a},{...line},{...original},{...samplePoly},{...mixed},offsetLine([line],1),
   {...curve}]){
   assert.throws(()=>unchecked(invalid,{from}))
   assert.throws(()=>Reflect.apply(mirrorMove,null,[invalid,from,a]))

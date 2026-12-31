@@ -1412,23 +1412,24 @@ export function tangentAngle(input:TangentAngleInput):number
 export function tangentAngle(input:unknown,...rest:unknown[]):number {
   return measure('tangentAngle',input,rest,['path','point'])
 }
-type TransformSource = Point | Segment | Arc | Bezier | Polyline
-type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : Segment
+type TransformSource = Point | Segment | Arc | Bezier | Polyline | JoinedPath
+type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : S extends JoinedPath ? JoinedPath : Segment
 export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
 export type TransformInput<S extends TransformSource=TransformSource> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 function applyTransform(source:unknown,transform:object):TransformSource{
-  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier or Polyline')
+  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline or ordinary JoinedPath')
   if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
   const path=source as Path
-  if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'&&path.kind!=='bezier'&&path.kind!=='polyline'))throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier or Polyline')
+  if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'&&path.kind!=='bezier'&&path.kind!=='polyline'&&path.kind!=='joinedPath'))throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline or ordinary JoinedPath')
+  if(isOffsetJoin(path))throw new TypeError('Cannot transform an offset-derived JoinedPath')
   const {operation,process,verify}=ordinaryOperation(path,'transform',{transform})
   const raw=construct(process,{operation})
   try{
     const receipt=objectRecord(raw,['path','certificate'])
     objectRecord(construct(verify,{operation,...receipt}),[])
-    const result=decodeOrdinaryDerived(receipt,path) as Segment|Arc|Bezier|Polyline
+    const result=decodeOrdinaryDerived(receipt,path) as Segment|Arc|Bezier|Polyline|JoinedPath
     bindOrdinaryPathCertificate(result,receipt.certificate)
     return result
   }catch(error){discardPacket(raw);throw error}
