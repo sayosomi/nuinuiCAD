@@ -1,4 +1,4 @@
-import type { Group, Path, Point } from './geometry.ts'
+import type { CanvasGeometry, Group, Path, Point } from './geometry.ts'
 
 export const groups = new WeakMap<object, Readonly<{
   members: readonly (Point | Path | Group)[]
@@ -28,13 +28,13 @@ export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{emptyOrdinals?:readonly number[];target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number;center?:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
+export type SourceInspection = Readonly<{onLinePath?:StationGeometry;onLineSource?:SourceOccurrence;emptyOrdinals?:readonly number[];target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number;center?:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
 type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
-type SourceRecording = { emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { stationPaths:WeakSet<StationGeometry>; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -51,8 +51,25 @@ export type BezierDragTarget = Target<BezierDragValues> & {
   operands:Readonly<Record<string,number|InspectionPoint>>
 }
 export function bezierDragActive(){return transaction?.drag?.target.operation==='bezier'}
-type DragTarget = NumericDragTarget | PolarDragTarget | BezierDragTarget
-type Role = keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
+export type StationGeometry=Exclude<CanvasGeometry,{kind:'point'}>
+export type StationDragValues=Readonly<{station:number}>
+export type StationDragTarget=Target<StationDragValues> & {
+  operation:'between'|'onLine';mode:'distance'|'ratio';from:'start'|'end';length:number
+  geometry:StationGeometry;origins:readonly SourceOccurrence[]
+}
+export function stationDragActive(){return transaction?.drag?.target.operation==='between'||transaction?.drag?.target.operation==='onLine'}
+// A fixed producer may be retained in an independent, reused Part.
+const stationProducers=new WeakMap<object,string>()
+export function captureStationProducer<T extends object>(site:string,value:T):T{
+  stationProducers.set(value,site)
+  return value
+}
+export function stationGeometryKey(value:StationGeometry){
+  return JSON.stringify(value,(_,v)=>Object.is(v,-0)?'-0':v)
+}
+type StationTransactionTarget=Omit<StationDragTarget,'geometry'|'origins'> & {geometryKey:string;producerSites:readonly string[]}
+type DragTarget = StationTransactionTarget | NumericDragTarget | PolarDragTarget | BezierDragTarget
+type Role = keyof StationDragValues | keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
 export function polarDragActive(){return transaction?.drag?.target.operation==='polar'}
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
@@ -292,9 +309,19 @@ export function readNumericDragLiteral(site:string,role:Role,original:number):nu
   drag.hits.add(role)
   return drag.values[role]!
 }
-export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence,inputs?:readonly {role:string;value:unknown}[]):void{
+export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence,inputs?:readonly {role:string;value:unknown}[],geometry?:StationGeometry):void{
   const drag=transaction?.drag
   if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==drag.target.writable.length)throw Error('Numeric drag result could not be proved')
+  if('mode' in drag.target){
+    const target=drag.target
+    const get=(role:string)=>inputs?.find(input=>input.role===role)?.value
+    const refs=target.operation==='onLine'?[get('path')]:[get('start'),get('end')]
+    if(!geometry||inputs?.length!==3||!Object.is(get(target.mode),drag.values.station)
+      ||(target.operation==='onLine'?get('from')!==target.from:(get('from')!==undefined||target.from!=='start'))
+      ||refs.some((v,i)=>!v||typeof v!=='object'||stationProducers.get(v)!==target.producerSites[i])
+      ||target.operation==='onLine'&&!Object.is((refs[0] as Path).length,target.length)
+      ||stationGeometryKey(geometry)!==target.geometryKey)throw Error('Station construction changed')
+  }
   if(drag.target.operation==='polar'){
     if(!polar||!Object.is(polar.from.x,drag.target.from.x)||!Object.is(polar.from.y,drag.target.from.y)
       ||!Object.is(polar.angle,drag.values.angle)||!Object.is(polar.distance,drag.values.distance))throw Error('Polar construction changed')
@@ -315,8 +342,8 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
 }
 export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw:()=>T){
   const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
-  const roles:readonly Role[]=target.operation==='bezier'?['angle','length']:target.operation==='polar'?['angle','distance']:['dx','dy']
-  if(!value||Object.keys(value).length!==2||!target.path.length||target.path.length>128
+  const roles:readonly Role[]='mode' in target?['station']:target.operation==='bezier'?['angle','length']:target.operation==='polar'?['angle','distance']:['dx','dy']
+  if(!value||Object.keys(value).length!==roles.length||!target.path.length||target.path.length>128
     ||!target.writable.length||target.writable.length>2||new Set<Role>(target.writable).size!==target.writable.length
     ||target.writable.some(role=>!roles.includes(role)))throw Error('Invalid numeric drag input')
   const values:Partial<Record<Role,number>>={}
@@ -324,11 +351,11 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
     const next=value[role],original=(target.original as Partial<Record<Role,number>>)[role]
     if(!Object.hasOwn(value,role)||typeof next!=='number'||!Number.isFinite(next)||original===undefined||!Number.isFinite(original)
       ||!target.writable.some(key=>key===role)&&(original!==next||(target.operation==='point'||target.operation==='offset')&&original!==0))throw Error('Invalid numeric drag input')
-    if(target.operation==='bezier'&&(!saved.size||!target.writable.some(key=>key===role))&&!Object.is(original,next))
-      throw Error('Bezier baseline or fixed operand changed')
+    if((target.operation==='bezier'||'mode' in target)&&(!saved.size||!target.writable.some(key=>key===role))&&!Object.is(original,next))
+      throw Error('Drag baseline or fixed operand changed')
     if(!saved.size&&next!==original)throw Error('Numeric drag baseline must be evaluated first')
     // Restore signed zero after JSON transport.
-    values[role]=target.operation!=='bezier'&&next===original?original:next
+    values[role]=target.operation!=='bezier'&&!('mode' in target)&&next===original?original:next
   }
   beginPartEvaluation()
   const drag:DragTransaction={target,values,hits:new Set()}
@@ -349,7 +376,7 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={stationPaths:new WeakSet(),emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -507,17 +534,28 @@ export function recordOperandSourceInspections(result:object,values:readonly {ro
   const origins=inputs.map(input=>source.receipts.get(input.value)??null)
   appendSourceInspections(source.receipts.get(result),values.map(row=>row.role==='result'?{...row,[kind]:origins}:row))
 }
+export function recordOnLineInspections(result:object,values:readonly {role:string;value:InspectionValue}[],path:Path,geometry:StationGeometry){
+  const source=transaction?.source
+  if(!source)return
+  const origin=source.receipts.get(path)
+  if(origin&&!source.stationPaths.has(geometry)){
+    source.stationPaths.add(geometry)
+    source.inspectionChars+=stationGeometryKey(geometry).length
+  }
+  if(origin)source.inspectionChars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((sum,f)=>sum+f.site.length+f.instance.length,0)
+  appendSourceInspections(source.receipts.get(result),values.map(row=>origin&&row.role==='result'?{...row,onLineSource:origin,onLinePath:geometry}:row))
+}
 function appendSourceInspections(target:SourceInvocation|undefined,values:readonly Omit<SourceInspection,'target'>[]):void{
   const source=transaction?.source
   if(!source||!sourceInspectionActive())return
   if(!target){source.inspectionsOverflow=true;source.inspections=[];return}
   const targetChars=target.site.length+target.instance.length+target.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-  for(const {role,value,splitEndpoints,offsetSources,betweenSources,endpointSources,polarLineSources} of values){
+  for(const {role,value,onLinePath,onLineSource,splitEndpoints,offsetSources,betweenSources,endpointSources,polarLineSources} of values){
     // The trusted caller constructs bounded, primitive geometry summaries.
     // Keep the independent inspection ledger all-or-nothing.
     source.inspectionChars+=targetChars+role.length+128+((offsetSources??betweenSources??endpointSources??polarLineSources)?.reduce((n,o)=>n+(o?o.site.length+o.instance.length+o.frames.reduce((m,f)=>m+f.site.length+f.instance.length,0)+128:4),0)??0)
     if(source.inspections.length>=10000||source.inspectionChars>2*1024*1024){source.inspectionsOverflow=true;source.inspections=[];return}
-    source.inspections.push({target,role,value,...(splitEndpoints?{splitEndpoints}:{}),...(offsetSources?{offsetSources}:{}),...(betweenSources?{betweenSources}:{}),...(endpointSources?{endpointSources}:{}),...(polarLineSources?{polarLineSources}:{})})
+    source.inspections.push({target,role,value,...(onLinePath&&onLineSource?{onLinePath,onLineSource}:{}),...(splitEndpoints?{splitEndpoints}:{}),...(offsetSources?{offsetSources}:{}),...(betweenSources?{betweenSources}:{}),...(endpointSources?{endpointSources}:{}),...(polarLineSources?{polarLineSources}:{})})
   }
 }
 export function bindingInspectionActive():boolean{

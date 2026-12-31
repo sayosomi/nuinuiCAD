@@ -23,6 +23,7 @@ export type ReusableCanvasProof = Readonly<{
   uniqueGeometryPaths: ReadonlyMap<string, readonly string[]>
 }>
 const GEOMETRY = new Set(['point', 'offset', 'polar', 'segment', 'bezier'])
+const STATION_GEOMETRY=new Set(['between','onLine','arc','polyline','join','offsetLine','reverse','polarLine','extract'])
 const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor', 'toJSON', 'valueOf', 'toString'])
 const binary = new Set([
   ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken,
@@ -119,7 +120,7 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if (specifier === '@nuinuicad/sdk') {
             supported(imported === 'definePart' || GEOMETRY.has(imported) || imported === 'group'
               || (!canvasMode && (imported === 'transform' || imported === 'mirrorMove'))
-              || (canvasMode && imported === 'canvas'))
+              || (canvasMode && (imported === 'canvas'||STATION_GEOMETRY.has(imported))))
             bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':'geometry')
           } else {
             supported(target!==undefined)
@@ -297,7 +298,7 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
         for(const edge of outgoing.get(owner)??[])visit(edge.to,[...path,edge.site],new Set([...ancestors,owner]))
       }
       visit(root,[],new Set())
-      for(const [site,owner] of geometry){const path=paths.get(owner);if(path?.length)uniqueGeometryPaths.set(site,path)}
+      for(const [site,owner] of geometry){const path=paths.get(owner);if(path)uniqueGeometryPaths.set(site,path)}
     }
     return {edits,uniqueGeometryPaths}
   } catch { return undefined }

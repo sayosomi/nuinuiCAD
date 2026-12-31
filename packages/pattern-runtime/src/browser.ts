@@ -171,9 +171,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     if (typeof inputJson !== 'string' || inputJson.length > MAX_INPUT_CHARS) {
       return Promise.resolve({ status: 'error', diagnostic: 'Input is not bounded JSON data' })
     }
-    // JSON drops the sign of zero. Preserve it for exact handle operands
+    // JSON drops the sign of zero. Preserve it for exact handle and station operands
     // across both the cold and retained structured-clone messages.
     const payload=JSON.parse(inputJson)
+    if(transientCanvas&&input&&typeof input==='object'&&'station' in input&&payload?.station===0&&Object.is(input.station,-0))payload.station=-0
     if(transientCanvas&&input&&typeof input==='object'&&'angle' in input&&'length' in input&&payload){
       if(payload.angle===0&&Object.is(input.angle,-0))payload.angle=-0
       if(payload.length===0&&Object.is(input.length,-0))payload.length=-0

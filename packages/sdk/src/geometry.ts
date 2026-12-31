@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, stationDragActive, recordOnLineInspections, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -157,7 +157,7 @@ function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefine
 }
 function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=role):number{
   const number=finite(value,label)
-  if(inputs&&(sourceInspectionActive()||bezierDragActive()))inputs.push({role,value:number})
+  if(inputs&&(sourceInspectionActive()||bezierDragActive()||stationDragActive()))inputs.push({role,value:number})
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
@@ -272,7 +272,7 @@ export function between(input:unknown,...rest:unknown[]):Point {
   const o=named?objectRecord(input,['start','end'],['distance','ratio']):objectRecord(rest[1],[],['distance','ratio'])
   const distance=Object.hasOwn(o,'distance'),ratio=Object.hasOwn(o,'ratio')
   if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
-  const inputs=captureInputs(),kind=distance?'distance':'ratio'
+  const inputs=stationDragActive()?[]:captureInputs(),kind=distance?'distance':'ratio'
   const start=tuple(named?o.start:input,inputs,'start'),end=tuple(named?o.end:rest[0],inputs,'end')
   const value=measuredNumber(o[kind],kind,inputs)
   return retainInputs(pointResult(construct('between',{start,end,placement:{kind,value}})),inputs)
@@ -1229,9 +1229,9 @@ export function onLine(input:unknown,...rest:unknown[]):Point{
   if(from!=='start'&&from!=='end')throw new TypeError('from must be start or end')
   const distance=Object.hasOwn(raw,'distance'),ratio=Object.hasOwn(raw,'ratio')
   if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
-  const inputs=captureInputs()
+  const inputs=stationDragActive()?[]:captureInputs()
   inputs?.push({role:'path',value:path})
-  if(inputs&&sourceInspectionActive())inputs.push({role:'from',value:from})
+  if(inputs&&(sourceInspectionActive()||stationDragActive()))inputs.push({role:'from',value:from})
   const kind=distance?'distance':'ratio'
   const amount=measuredNumber(raw[kind],kind,inputs)
   return retainInputs(pointResult(construct('onLine',{...measurementPath(path),from,placement:{kind,value:amount}})),inputs)
@@ -1746,6 +1746,9 @@ const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
 // Exact geometry from genuine SDK identities, not shape matching or a second
 // evaluation. Paths are from the serialization that the Worker actually emits.
 export function canvasGeometry(value:object,path:readonly string[]):CanvasGeometry|undefined {
+  return geometryEvidence(value,path,false)
+}
+function geometryEvidence(value:object,path:readonly string[],canonical:boolean):CanvasGeometry|undefined {
   if(points.has(value))return {kind:'point',path,point:position(value as Point)}
   if(!paths.has(value))return undefined
   const item=value as Path
@@ -1760,7 +1763,7 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
         // Legacy reverse intervals may cross the seam by one turn. Keep
         // custody and physical endpoints exact; rotate only the display angle.
         let startAngleDeg=s.startAngleDeg
-        if(e.offsetDerived&&Object.hasOwn(joined,'extractionStations')){
+        if(!canonical&&e.offsetDerived&&Object.hasOwn(joined,'extractionStations')){
           if(startAngleDeg<0)startAngleDeg+=360
           else if(startAngleDeg>360)startAngleDeg-=360
         }
@@ -2145,10 +2148,24 @@ function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],trans
   }))
   if(sourceInspectionActive()){
     const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-    if(operation===offsetLine||operation===between||operation===polarLine)recordOperandSourceInspections(value,rows,references,operation===offsetLine?'offsetSources':operation===between?'betweenSources':'polarLineSources')
+    if(operation===onLine){
+      const path=references[0]!.value as Path
+      recordOnLineInspections(value,rows,path,stationPath(path))
+    }else if(operation===offsetLine||operation===between||operation===polarLine)recordOperandSourceInspections(value,rows,references,operation===offsetLine?'offsetSources':operation===between?'betweenSources':'polarLineSources')
     else if(operation===extendTrim)recordOperandSourceInspections(value,rows,references,'endpointSources')
     else recordSourceInspections(value,rows)
   }
+}
+
+// Share exact ordered evidence for repeated uses of the same immutable SDK path.
+const stationPaths=new WeakMap<Path,StationGeometry>()
+function stationPath(path:Path):StationGeometry{
+  const saved=stationPaths.get(path)
+  if(saved)return saved
+  const geometry=geometryEvidence(path,[],true)
+  if(!geometry||geometry.kind==='point')throw Error('Expected a path')
+  stationPaths.set(path,geometry)
+  return geometry
 }
 
 // The certified transient variant records the actual branded SDK point
@@ -2162,7 +2179,15 @@ export function captureNumericDragPoint<T extends Point|Bezier>(site:string,resu
     return result
   }
   if(!points.has(result))throw Error('Numeric drag result is not an SDK Point')
-  recordNumericDragPoint(site,result,polarInputs.get(result))
+  if(stationDragActive()){
+    const inputs=consumedInputs.get(result)
+    if(!inputs||inputs.length!==3)throw Error('Missing station operands')
+    const first=inputs[0]!.value as Path|Point
+    const geometry:StationGeometry=paths.has(first)?stationPath(first as Path):
+      {kind:'segment',path:[],start:position(first as Point),end:position(inputs[1]!.value as Point)}
+    recordNumericDragPoint(site,result,undefined,inputs,geometry)
+    consumedInputs.delete(result)
+  }else recordNumericDragPoint(site,result,polarInputs.get(result))
   return result
 }
 

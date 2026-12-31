@@ -1,3 +1,5 @@
+import { consumedStation } from './station-drag.ts'
+import { stationGeometryKey, type StationDragTarget, type StationDragValues } from '@nuinuicad/sdk/development'
 import { consumedBezier, sameBezierFrame, type BezierSelection, type BezierTopology } from './bezier-drag.ts'
 import type { BezierDragValues, CanvasGeometry } from '@nuinuicad/sdk/development'
 import ts from 'typescript'
@@ -19,15 +21,21 @@ type BezierLiteral = Readonly<Omit<Literal<keyof BezierDragValues>,'sourceRole'>
 export type CertifiedBezierDragTarget = Readonly<BezierTopology & {
   file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;angle?:BezierLiteral;length?:BezierLiteral
 }>
-type Target = CertifiedDragTarget | CertifiedPolarDragTarget | CertifiedBezierDragTarget
-type Values = NumericDragValues | PolarDragValues | BezierDragValues
+type StationLiteral=Readonly<{role:'station';sourceRole:'distance'|'ratio';range:Span;text:string;value:number}>
+type StaticStationTarget=Readonly<Omit<StationDragTarget,'outputPath'> & {
+  file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;station:StationLiteral
+  producers:readonly {file:string;call:Span;id:string}[]
+}>
+export type CertifiedStationDragTarget=StaticStationTarget & Pick<StationDragTarget,'outputPath'>
+type Target = CertifiedStationDragTarget | CertifiedDragTarget | CertifiedPolarDragTarget | CertifiedBezierDragTarget
+type Values = StationDragValues | NumericDragValues | PolarDragValues | BezierDragValues
 type StaticDragTarget = Readonly<Omit<NumericDragTarget,'outputPath'> & {file:string;call:Span;operation:'point'|'offset';dx?:DragLiteral;dy?:DragLiteral}>
 export type CertifiedDragTarget = Readonly<StaticDragTarget & Pick<NumericDragTarget,'outputPath'>>
 
 // Use the TypeScript literal syntax, including an explicit sign, and reject
 // formulas, comments, non-finite numbers and assumed argument positions.
-function numericLiteral(text:string,arg:ArgumentSite,bezierRole?:keyof BezierDragValues):DragLiteral|PolarLiteral|BezierLiteral|undefined{
-  if(arg.kind!=='literal'||arg.type!=='number'||arg.shorthand||!bezierRole&&!['x','y','dx','dy','angle','distance'].includes(arg.role)
+function numericLiteral(text:string,arg:ArgumentSite,overrideRole?:keyof BezierDragValues|'station'):StationLiteral|DragLiteral|PolarLiteral|BezierLiteral|undefined{
+  if(arg.kind!=='literal'||arg.type!=='number'||arg.shorthand||!overrideRole&&!['x','y','dx','dy','angle','distance'].includes(arg.role)
     ||arg.value.start<0||arg.value.end<=arg.value.start||arg.value.end>text.length)return undefined
   const raw=text.slice(arg.value.start,arg.value.end)
   const file=ts.createSourceFile('literal.ts','('+raw+')',ts.ScriptTarget.Latest,true)
@@ -40,9 +48,10 @@ function numericLiteral(text:string,arg:ArgumentSite,bezierRole?:keyof BezierDra
   if(!ts.isNumericLiteral(node))return undefined
   const value=sign*Number(node.text)
   if(!Number.isFinite(value))return undefined
-  if(bezierRole){
+  if(overrideRole){
     if(/\/\/|\/\*/u.test(raw))return
-    return {role:bezierRole,sourceRole:arg.role,range:arg.value,text:raw,value}
+    if(overrideRole==='station')return arg.role==='ratio'||arg.role==='distance'?{role:overrideRole,sourceRole:arg.role,range:arg.value,text:raw,value}:undefined
+    return {role:overrideRole,sourceRole:arg.role,range:arg.value,text:raw,value}
   }
   if(arg.role==='angle'||arg.role==='distance')return {role:arg.role,sourceRole:arg.role,range:arg.value,text:raw,value}
   return {role:arg.role==='x'||arg.role==='dx'?'dx':'dy',sourceRole:arg.role as DragLiteral['sourceRole'],range:arg.value,text:raw,value}
@@ -110,17 +119,38 @@ function consumedPolar(rows:readonly SourceInspection[],site:string,output?:Sour
 
 // Intersect the real compiler identity/roles with the stricter certified
 // static invocation graph. Neither authority is invented by Canvas labels.
-export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[]):readonly (StaticDragTarget|StaticPolarTarget)[]{
+export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,inspections?:readonly SourceInspection[]):readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget)[]{
   if(table.identity.sourceFingerprint!==sourceFingerprint(sources))return []
   const bySite=new Map<string,SourceInspection[]>()
   for(const row of inspections??[]){
     const rows=bySite.get(row.target.site)??[]
     rows.push(row);bySite.set(row.target.site,rows)
   }
-  return table.calls.flatMap<StaticDragTarget|StaticPolarTarget>(call=>{
+  const calls=new Map(table.calls.map(c=>[c.id,c]))
+  const hashes=new Map<string,string>()
+  const checkedPaths=new WeakSet<object>()
+  return table.calls.flatMap<StaticDragTarget|StaticPolarTarget|StaticStationTarget>(call=>{
     const path=proof.uniqueGeometryPaths.get(call.id),text=sources.get(call.file)
     const operation=call.operation
-    if((operation!=='offset'&&operation!=='point'&&operation!=='polar')||!path?.length||!text||call.fileHash!==createHash('sha256').update(text).digest('hex'))return []
+    if((operation!=='offset'&&operation!=='point'&&operation!=='polar'&&operation!=='between'&&operation!=='onLine')||!path?.length||!text)return []
+    if(!hashes.has(call.file))hashes.set(call.file,createHash('sha256').update(text).digest('hex'))
+    if(call.fileHash!==hashes.get(call.file))return []
+    if(operation==='onLine'||operation==='between'){
+      const args=call.arguments.filter(a=>a.role==='distance'||a.role==='ratio')
+      const station=args.length===1&&numericLiteral(text,args[0]!,'station')
+      if(!station||station.role!=='station')return []
+      const actual=consumedStation(bySite.get(call.id)??[],operation,station.sourceRole,checkedPaths)
+      if(!actual||!Object.is(station.value,actual.original.station))return []
+      const producers=[]
+      for(const origin of actual.origins){
+        const producer=calls.get(origin.site),chain=proof.uniqueGeometryPaths.get(origin.site)
+        if(!bySite.get(origin.site)?.some(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
+          ||!producer||!chain||origin.projection!=='result'||origin.ordinal!==0||origin.frames.length!==chain.length
+          ||origin.frames.some((f,i)=>f.site!==chain[i]||f.ordinal!==0))return []
+        producers.push({file:producer.file,id:producer.id,call:producer.call})
+      }
+      return [{...actual,site:call.id,path,operation,writable:['station'],station,producers,file:call.file,fileHash:call.fileHash,call:call.call}]
+    }
     if(operation==='polar'){
       const inputs=consumedPolar(bySite.get(call.id)??[],call.id)
       const a=call.arguments.find(arg=>arg.role==='angle'),d=call.arguments.find(arg=>arg.role==='distance')
@@ -145,9 +175,9 @@ export function certifiedDragTargets(table:SourceSites,sources:ReadonlyMap<strin
       file:call.file,call:call.call,...(dx?{dx}:{}),...(dy?{dy}:{})}]
   })
 }
-export function selectedDragTarget(targets:readonly (StaticDragTarget|StaticPolarTarget)[],output:SourceOutput):Target|undefined{
+export function selectedDragTarget(targets:readonly (StaticDragTarget|StaticPolarTarget|StaticStationTarget)[],output:SourceOutput):Target|undefined{
   if(output.projection!=='result'||output.ordinal!==0||!output.frames.length||!output.path.length||output.path.length>1024||output.path.some(key=>typeof key!=='string'))return undefined
-  const matches=targets.filter(target=>target.site===output.site&&(target.operation!=='polar'||sameReferenceOccurrence(target.occurrence,output))
+  const matches=targets.filter(target=>target.site===output.site&&(!('occurrence' in target)||sameReferenceOccurrence(target.occurrence,output))
     &&target.path.length===output.frames.length
     &&target.path.every((site,i)=>site===output.frames[i]?.site&&output.frames[i]?.ordinal===0))
   return matches.length===1?{...matches[0]!,outputPath:[...output.path]}:undefined
@@ -204,16 +234,31 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
   additions.push({at:text.length,text:'\n;import {readNumericDragLiteral as '+helper+',captureNumericDragPoint as '+capture+'} from "nui:source-trace";\n'})
   const edits=new Map(proof.edits)
   edits.set(target.file,[...(edits.get(target.file)??[]),...additions])
+  if('producers' in target){
+    for(const producer of target.producers){
+      const source=sources.get(producer.file)!
+      let name='__nuiStationProducer'+producer.call.start
+      while(source.includes(name))name+='_'
+      edits.set(producer.file,[...(edits.get(producer.file)??[]),
+        {at:producer.call.start,text:name+'('+JSON.stringify(producer.id)+','},
+        {at:producer.call.end,text:')'},
+        {at:source.length,text:'\n;import {captureStationProducer as '+name+'} from "nui:source-trace";\n'}])
+    }
+  }
   return edits
 }
 
 export type DragValues=NumericDragValues
 function literals(target:Target){
+  if('station' in target)return [target.station]
   if(target.operation==='bezier')return target.writable.map(role=>target[role]!)
   return target.operation==='polar'?target.writable.map(role=>target[role]!):target.writable.map(role=>target[role]!)
 }
 function validValues(target:Target,values:Values){
-  if(!values||typeof values!=='object'||Object.keys(values).length!==2)return false
+  if(!values||typeof values!=='object')return false
+  if('station' in target)return Object.keys(values).length===1&&'station' in values&&Object.hasOwn(values,'station')&&Number.isFinite(values.station)
+    &&target.writable.length===1&&target.writable[0]==='station'&&target.station.sourceRole===target.mode
+  if(Object.keys(values).length!==2)return false
   const roles=target.operation==='bezier'?['angle','length']:target.operation==='polar'?['angle','distance']:['dx','dy']
   if(roles.some(role=>!Object.hasOwn(values,role))||!target.writable.length||target.writable.length>2
     ||new Set<string>(target.writable).size!==target.writable.length||target.writable.some(role=>!roles.includes(role)))return false
@@ -225,8 +270,8 @@ function validValues(target:Target,values:Values){
     &&(!!target.angle||Object.is(values.angle,target.original.angle))&&(!!target.distance||Object.is(values.distance,target.original.distance))
   return 'dx' in values&&Number.isFinite(values.dx)&&Number.isFinite(values.dy)&&(!!target.dx||values.dx===0)&&(!!target.dy||values.dy===0)
 }
-function read(values:Values,literal:DragLiteral|PolarLiteral|BezierLiteral){
-  return (values as Partial<NumericDragValues & PolarDragValues & BezierDragValues>)[literal.role]!
+function read(values:Values,literal:StationLiteral|DragLiteral|PolarLiteral|BezierLiteral){
+  return (values as Partial<StationDragValues & NumericDragValues & PolarDragValues & BezierDragValues>)[literal.role]!
 }
 
 // The host supplies the certified target, never a renderer-authored patch.
@@ -262,7 +307,7 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
   if(!validValues(target,values))return false
   for(const literal of literals(target)){
     const argument=call.arguments.find(a=>a.role===literal.sourceRole)
-    const actual=argument&&numericLiteral(newText,argument,target.operation==='bezier'?literal.role as keyof BezierDragValues:undefined)
+    const actual=argument&&numericLiteral(newText,argument,'station' in target?'station':target.operation==='bezier'?literal.role as keyof BezierDragValues:undefined)
     if(!actual||!Object.is(actual.value,read(values,literal)))return false
   }
   const matches=outputs.filter(output=>output.path.length===target.outputPath.length&&output.path.every((key,i)=>key===target.outputPath[i]))
@@ -270,7 +315,14 @@ export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,t
   if(matches.length!==1||!output||!correspondsEdits(before,after,edits,selected,output))return false
   if(!('occurrence' in target))return true
   if(!sameReferenceOccurrence(selected,target.occurrence)||call.fileHash!==createHash('sha256').update(newText).digest('hex'))return false
-  if(target.operation==='bezier'){
+  if('station' in target){
+    const actual=consumedStation((inspections??[]).filter(r=>r.target.site===call.id),target.operation,target.mode)
+    if(!actual||!('station' in values)||!sameReferenceOccurrence(actual.occurrence,output)||outputs.some(o=>o!==output&&o.site===output.site)
+      ||!Object.is(actual.original.station,values.station)||actual.from!==target.from||actual.length!==target.length
+      ||stationGeometryKey(actual.geometry)!==stationGeometryKey(target.geometry)
+      ||actual.origins.some((origin,i)=>!inspections?.some(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
+        ||!correspondsEdits(before,after,edits,target.origins[i]!,origin)))return false
+  }else if(target.operation==='bezier'){
     if(!frames?.motion||!frames.geometry||!('length' in values)||!sameBezierFrame(target,values,frames.geometry,frames.motion))return false
     const actual=consumedBezier(inspections??[],output,{outputs,geometry:frames.geometry})?.find(data=>data.handle===target.handle)
     if(!actual||actual.angleRole!==target.angleRole||!Object.is(actual.original.angle,values.angle)||!Object.is(actual.original.length,values.length))return false
