@@ -1,5 +1,5 @@
 import { CanvasSelectionRectangle } from "./CanvasSelectionRectangle";
-import { CanvasIdentityNameLabel, CanvasDirectionArrowMarker, CanvasDraggableTargetRing } from "./CanvasDisplayMarkers";
+import { CanvasIdentityNameLabel, CanvasDirectionArrowMarker, CanvasDraggableTargetRing, CanvasBezierHandleMarker } from "./CanvasDisplayMarkers";
 import { CanvasContainerFrame } from "./CanvasContainerFrame";
 import { canvasIdentityLabelPosition } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
@@ -336,34 +336,8 @@ export const CanvasOverlay = ({
     {selectedBezierHandles.map((handle) => {
       const draggable = draggableHandleIds?.has(handle.id);
       const highlighted = (highlightedDragIdentity?.bezierHandle?.id ?? highlightedDragIdentity?.handleId) === handle.id;
-      return (
-        <g key={handle.id} className="overlay-bezier-handle"
-          data-draggable-handle={draggable ? handle.id : undefined}
-          data-drag-target-highlighted={highlighted ? "true" : undefined}>
-          <line
-            x1={handle.anchor.x}
-            y1={handle.anchor.y}
-            x2={handle.control.x}
-            y2={handle.control.y}
-            className="overlay-bezier-handle-line"
-          />
-          <circle
-            cx={handle.control.x}
-            cy={handle.control.y}
-            r={highlighted ? 7 : 5}
-            className="overlay-bezier-handle-point"
-          />
-          {draggable ? (
-            <circle
-              cx={handle.control.x}
-              cy={handle.control.y}
-              r={highlighted ? 13 : 10.5}
-              className="overlay-draggable-target-ring"
-              data-drag-target-highlighted={highlighted ? "true" : undefined}
-            />
-          ) : null}
-        </g>
-      );
+      return <CanvasBezierHandleMarker key={handle.id} id={handle.id} anchor={handle.anchor} control={handle.control}
+        draggable={draggable} highlighted={highlighted}/>;
     })}
     {selectedLabels.length > 0 ? (
       <g aria-hidden="true" pointerEvents="none">
