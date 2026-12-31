@@ -1625,7 +1625,12 @@ fn path_presentation(shape: &Value, certified: bool) -> Result<Value, String> {
             )
         }
         "polyline" => {
-            validate_path(&canonical)?;
+            // A verified ordinary receipt preserves the native producer's
+            // topology, including a scaled implicit closed seam. Raw paths
+            // still require the original constructor-domain validation.
+            if !certified {
+                validate_path(&canonical)?;
+            }
             Ok(json!({"path":canonical}))
         }
         "joinedPath" if certified => Ok(json!({"path":canonical})),

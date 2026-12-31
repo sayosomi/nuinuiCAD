@@ -234,9 +234,56 @@ impl Spec {
                 return Err("Transform polyline segment loses precision".into());
             }
         }
+        // Constructor admission permits an implicit closed seam within its
+        // native epsilon. A genuine legacy transform retains that segment
+        // roster and scales its actual seam displacement. Raw constructor
+        // validation must not be widened or reapplied to this certified
+        // descendant (its coherent scaled seam can exceed that epsilon).
         let canonical =
             identity_free_geometry_value(&result).ok_or("Invalid transformed polyline")?;
-        validate_path(&canonical)?;
+        let segments = canonical["segments"]
+            .as_array()
+            .ok_or("Missing canonical segments")?;
+        if segments
+            .windows(2)
+            .any(|pair| pair[0]["end"] != pair[1]["start"])
+            || canonical["start"] != segments[0]["start"]
+            || if canonical["closed"] == true {
+                canonical["end"] != canonical["start"]
+            } else {
+                canonical["end"] != segments.last().unwrap()["end"]
+            }
+        {
+            return Err("Invalid transformed polyline endpoints".into());
+        }
+        let gap = |shape: &Value, last: &Value| -> Result<f64, String> {
+            let a = endpoint(shape, "start")?;
+            let b = endpoint(last, "end")?;
+            Ok((b.x - a.x).hypot(b.y - a.y))
+        };
+        if canonical["closed"] == true
+            && !consistent(
+                gap(source, before.last().unwrap())? * scale,
+                gap(&canonical, segments.last().unwrap())?,
+            )
+        {
+            return Err("Transform polyline closure loses precision".into());
+        }
+        let lengths = segments
+            .iter()
+            .map(|segment| native_number(segment, "length"))
+            .collect::<Result<Vec<_>, _>>()?;
+        if lengths.iter().sum::<f64>() != native_number(&canonical, "length")? {
+            return Err("Invalid transformed polyline length".into());
+        }
+        let has_direction = lengths.iter().any(|length| *length > EPSILON);
+        for key in ["startTangentAngleDeg", "endTangentAngleDeg"] {
+            if has_direction {
+                native_number(&canonical, key)?;
+            } else if !canonical[key].is_null() {
+                return Err("Invalid transformed polyline direction".into());
+            }
+        }
         Ok(result)
     }
 
@@ -291,6 +338,39 @@ mod tests {
 
     fn call(request: Value) -> Result<Value, String> {
         construct(serde_json::from_value(request).unwrap())
+    }
+
+    #[test]
+    fn certified_polyline_retains_scaled_implicit_closed_seam() {
+        native_path_reference::initialize("d".repeat(32)).unwrap();
+        let source=call(json!({"op":"certifiedPrimitive","construction":{"op":"polyline","points":[[0,0],[10,0],[0,8e-10]],"closed":true}})).unwrap();
+        let spec =
+            json!({"kind":"move","from":[0,0],"to":[0,0],"angle":0,"mirrorX":false,"scale":2});
+        let refpoint = |id: &str| json!({"mode":"reference","pointId":id});
+        let doc = json!({"elements":[
+            {"id":"a","name":"a","activity":"visible","type":"freePoint","x":0,"y":0},
+            {"id":"b","name":"b","activity":"visible","type":"freePoint","x":10,"y":0},
+            {"id":"c","name":"c","activity":"visible","type":"freePoint","x":0,"y":8e-10},
+            {"id":"poly","name":"poly","type":"polyline","activity":"visible","points":[refpoint("a"),refpoint("b"),refpoint("c")],"closed":true},
+            {"id":"op","name":"op","activity":"visible","type":"move","startPoint":refpoint("a"),"baseLineIds":["poly"],"angleDeg":0,"scale":2}
+        ]});
+        let old = evaluate_document_input(serde_json::from_value::<EvaluationInput>(doc).unwrap());
+        assert!(old.errors.is_empty(), "{:?}", old.errors);
+        let actual = old
+            .computed_geometry
+            .iter()
+            .find(|v| v["elementId"] == "poly")
+            .unwrap();
+        let transformed=call(json!({"op":"ordinaryDerive","operation":{"kind":"transform","source":source,"transform":spec}})).unwrap();
+        assert_eq!(
+            transformed["path"],
+            identity_free_geometry_value(actual).unwrap()
+        );
+        assert_eq!(transformed["path"]["segments"].as_array().unwrap().len(), 2);
+        // Raw validation retains its existing constructor epsilon. The
+        // certified result comes from the actual legacy transform instead.
+        assert!(validate_path(&transformed["path"]).is_err());
+        assert!(call(json!({"op":"ordinaryPresentation","path":transformed["path"],"certificate":transformed["certificate"]})).is_ok());
     }
 
     #[test]

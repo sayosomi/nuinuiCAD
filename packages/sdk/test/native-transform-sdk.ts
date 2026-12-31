@@ -186,6 +186,16 @@ assert.equal(zeroPoly.closed,true);near(zeroPoly.length,0);assert.equal(zeroPoly
 assert.ok(polyEvidence(zeroPoly).segments.every(s=>s.length===0))
 assert.throws(()=>transform(openPoly,{from:point(1e20,0)}),/precision/)
 assert.throws(()=>transform(openPoly,{from:zero,to:point(1e20,0)}),/precision/)
+// A closed legacy polyline may omit a tiny authored closing segment. The
+// native transform keeps that roster when scaling the seam past constructor
+// epsilon; this is not a new raw closed-path admission.
+const nearClosed=polyline([zero,point(10,0),point(0,8e-10)],true)
+const scaledClosed=transform(nearClosed,{from:zero,scale:2})
+assert.equal(scaledClosed.closed,true);near(scaledClosed.length,40)
+assert.equal(polyEvidence(scaledClosed).segments.length,2)
+xy(polyEvidence(scaledClosed).segments[1]!.end,0,1.6e-9)
+near(transform(scaledClosed,{from:zero,scale:2}).length,80)
+near(reverse(scaledClosed).length,40)
 assert.deepEqual(polyEvidence(samplePoly),oldPoly)
 
 const unchecked=transform as (...args:unknown[])=>unknown

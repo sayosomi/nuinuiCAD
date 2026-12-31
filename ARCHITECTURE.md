@@ -615,6 +615,8 @@ order and use the transformed cubic controls and native 32-step length per
 cubic. Their certificates preserve the native endpoint handles for later edits.
 Polylines retain segment order, duplicate vertices and closed state; native
 transformation remeasures forward traversal and retains valid zero segments.
+A certified scaled implicit closed seam preserves the actual native segment
+roster without widening the raw constructor admission boundary.
 The native construction boundary can retain actual constructed offset paths
 in a bounded, immutable instance-local store. Its private reference carrier is
 disjoint from the strictly validated raw geometry carrier; it cannot assert
