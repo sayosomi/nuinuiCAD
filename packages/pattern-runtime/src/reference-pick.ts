@@ -9,7 +9,7 @@ const sameFrame=(a:SourceOccurrence['frames'][number],b:SourceOccurrence['frames
 export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSite['referenceKind']{
   const operation=table.calls.find(c=>c.id===output.site)?.operation
   if(!operation||operation==='part'||!validSourceProjection(operation,output.projection))return undefined
-  if(output.projection!=='result'||['point','offset','polar'].includes(operation))return 'point'
+  if(output.projection!=='result'||['point','offset','polar','onLine'].includes(operation))return 'point'
   return sourceProducesPath(operation)?'path':undefined
 }
 

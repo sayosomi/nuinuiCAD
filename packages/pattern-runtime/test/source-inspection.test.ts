@@ -124,3 +124,18 @@ test('arc and through produce the same path kind but only direct arc owns direct
   assert.deepEqual(inspectSourceEvaluation({...table,calls:[arcCall]},[arcReceipt,directionReceipt],{file:'part.ts',offset:22,start:22,end:22},[]),
     {status:'ok',rows:[{role:'direction',value:'counterclockwise',copy:'counterclockwise',unit:'none'}]})
 })
+
+test('onLine endpoint choices are role-specific and ratios are unitless',()=>{
+  const c={...call,operation:'onLine',arguments:[
+    {role:'from',type:'PathEndpoint',kind:'literal',value:{start:20,end:26}},
+    {role:'ratio',type:'number',kind:'literal',value:{start:30,end:33}}
+  ]} as const
+  const table={...sites,calls:[c]}
+  const from:SourceInspection={target,role:'from',value:{kind:'choice',value:'end'}}
+  const ratio:SourceInspection={target,role:'ratio',value:{kind:'number',value:.5}}
+  assert.equal(validInspectionSites(table,[from,ratio,result]),true)
+  assert.equal(validInspectionSites(table,[{...from,value:{kind:'choice',value:'clockwise'}}]),false)
+  assert.equal(validInspectionSites({...sites,calls:[{...c,operation:'arc'}]},[from]),false)
+  assert.deepEqual(inspectSourceEvaluation(table,[from,ratio,result],{file:'part.ts',offset:20,start:20,end:20},outputs,outputs[0]),{status:'ok',rows:[{role:'from',value:'end',copy:'end',unit:'none'}],path:['a']})
+  assert.deepEqual(inspectSourceEvaluation(table,[from,ratio,result],{file:'part.ts',offset:30,start:30,end:30},outputs,outputs[0]),{status:'ok',rows:[{role:'ratio',value:'0.5',copy:'0.5',unit:'none'}],path:['a']})
+})

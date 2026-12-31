@@ -17,6 +17,7 @@ commands.
 | Three-point circle arc | `through(point1, point2, point3, { startAngle, endAngle })` | `through({ point1, point2, point3, startAngle, endAngle })` |
 | Polyline | `polyline([a, b, c], true)` or `polyline([a, b, c], { closed: true })` | `polyline({ points: [a, b, c], closed: true })` |
 | Join paths | `join([a, b], true)` or `join([a, b], { closed: true })` | `join({ paths: [a, b], closed: true })` |
+| Point on path | `onLine(path, 12)` or `onLine(path, { ratio: 0.5, from: 'end' })` | `onLine({ path, distance: 12, from: 'start' })` |
 | Reverse path | `reverse(path)` | `reverse({ path })` |
 
 Named keys need not follow declaration order; TypeScript shorthand and aliases
@@ -33,7 +34,8 @@ returns to its start; the native geometry tolerance avoids a redundant
 closing edge for coincident endpoints. Reverse changes the traversal direction
 without rebuilding the path, preserving its native length and concrete type.
 Join preserves the authored path order, reversing members when needed to connect their actual endpoints. It never inserts closing edges; a requested closed join must already connect within the native tolerance. Join returns a distinct, measurable composite Path, including exact line, Bezier and arc primitives.
-It exchanges the endpoints of open paths and reverses the edge order of closed
+`onLine` places a point by signed distance (mm) or ratio of path length from the chosen endpoint (default start). Outside the interval it uses the existing native endpoint extension; unusable paths fail rather than fabricating a point.
+Reverse exchanges the endpoints of open paths and reverses the edge order of closed
 paths. Arc direction is reversed, including zero-sweep arcs. Bézier directions
 follow the native inward tangent rule, including degenerate endpoint handles. See the original `examples/hand.ts`, `examples/measure.ts` and the
 comparison `examples/argumentForms.ts`.

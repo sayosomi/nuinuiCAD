@@ -1,2 +1,2 @@
-export { point, offset, polar, segment, bezier, arc, through, polyline, join, reverse, definePart, canvas } from './geometry.ts'
-export type { Point, Path, Segment, Bezier, Arc, Polyline, PolylineInput, PolylineOptions, JoinedPath, JoinInput, JoinOptions, ReverseInput, ArcDirection, ArcInput, ArcOptions, ThroughInput, ThroughOptions, PointInput, OffsetInput, PolarInput, SegmentInput, Knot, BezierInput, BezierOptions, Part, CanvasView } from './geometry.ts'
+export { point, offset, polar, segment, bezier, arc, through, polyline, join, reverse, onLine, definePart, canvas } from './geometry.ts'
+export type { Point, Path, Segment, Bezier, Arc, Polyline, PolylineInput, PolylineOptions, JoinedPath, JoinInput, JoinOptions, OnLineInput, OnLineOptions, PathEndpoint, ReverseInput, ArcDirection, ArcInput, ArcOptions, ThroughInput, ThroughOptions, PointInput, OffsetInput, PolarInput, SegmentInput, Knot, BezierInput, BezierOptions, Part, CanvasView } from './geometry.ts'

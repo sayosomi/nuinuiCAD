@@ -24,6 +24,9 @@ export type PolylineInput = Readonly<{points:readonly Point[]}> & PolylineOption
 export type JoinedPath = Path & Readonly<{kind:'joinedPath';closed:boolean}>
 export type JoinOptions = Readonly<{closed?:boolean}>
 export type JoinInput = Readonly<{paths:readonly Path[]}> & JoinOptions
+export type PathEndpoint = 'start' | 'end'
+export type OnLineOptions = Readonly<{from?:PathEndpoint} & ({distance:number;ratio?:never}|{ratio:number;distance?:never})>
+export type OnLineInput = Readonly<{path:Path}> & OnLineOptions
 export type ArcDirection = 'counterclockwise' | 'clockwise'
 export type Arc = Path & Readonly<{
   kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
@@ -109,7 +112,7 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-type ConsumedInput={role:string;value:Point|Path|number|ArcDirection}
+type ConsumedInput={role:string;value:Point|Path|number|ArcDirection|PathEndpoint}
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
@@ -122,7 +125,7 @@ function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
-function inspectionValue(value:Point|Path|number|ArcDirection):InspectionValue{
+function inspectionValue(value:Point|Path|number|ArcDirection|PathEndpoint):InspectionValue{
   if(typeof value==='string')return {kind:'choice',value}
   if(typeof value==='number')return {kind:'number',value}
   if(points.has(value))return {kind:'point',point:inspectionPoint(value as Point)}
@@ -512,6 +515,36 @@ function canonicalPath(path:Path):object{
   }
   throw new TypeError('Expected a constructed Path')
 }
+/** Place a point a signed distance in mm along a measured path. */
+export function onLine(path:Path,distance:number,from?:PathEndpoint):Point
+/** Place a point by signed distance or length ratio from a chosen endpoint. */
+export function onLine<O extends object & OnLineOptions>(path:Path,options:CheckedAngularOptions<O,OnLineOptions>):Point
+export function onLine(input:OnLineInput):Point
+export function onLine(input:unknown,...rest:unknown[]):Point{
+  const positional=rest.length>0
+  let raw:Record<string,unknown>
+  if(!positional)raw=objectRecord(input,['path'],['distance','ratio','from'])
+  else if(typeof rest[0]==='number'){
+    if(rest.length>2)throw new TypeError('Too many onLine arguments')
+    raw={path:input,distance:rest[0],from:rest[1]}
+  }else{
+    if(rest.length!==1)throw new TypeError('Expected a path and onLine options')
+    const options=objectRecord(rest[0],[],['distance','ratio','from'])
+    raw={path:input,...(Object.hasOwn(options,'distance')?{distance:options.distance}:{}),...(Object.hasOwn(options,'ratio')?{ratio:options.ratio}:{}),...(Object.hasOwn(options,'from')?{from:options.from}:{})}
+  }
+  const value=raw.path
+  if(!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a constructed Path')
+  const path=value as Path,endpoint=Object.hasOwn(raw,'from')?raw.from:undefined,from=endpoint===undefined?'start':endpoint
+  if(from!=='start'&&from!=='end')throw new TypeError('from must be start or end')
+  const distance=Object.hasOwn(raw,'distance'),ratio=Object.hasOwn(raw,'ratio')
+  if(distance===ratio)throw new TypeError('Specify exactly one of distance or ratio')
+  const inputs=captureInputs()
+  inputs?.push({role:'path',value:path})
+  if(inputs&&sourceInspectionActive())inputs.push({role:'from',value:from})
+  const kind=distance?'distance':'ratio'
+  const amount=measuredNumber(raw[kind],kind,inputs)
+  return retainInputs(pointResult(construct('onLine',{path:canonicalPath(path),from,placement:{kind,value:amount}})),inputs)
+}
 export type ReverseInput = Readonly<{path:Path}>
 /** Reverse traversal direction without recreating the original geometry. */
 export function reverse(path:Segment):Segment
@@ -629,12 +662,12 @@ export function runCanvas(view: unknown): Part<object> {
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
   const value=applySourceFunction(fn,undefined,args)
-  if(fn===point||fn===offset||fn===polar)recordSourceGeometry(site,value as Point)
+  if(fn===point||fn===offset||fn===polar||fn===onLine)recordSourceGeometry(site,value as Point)
   else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')

@@ -619,6 +619,59 @@ export const view=canvas({draw:()=>Drawing({})})
     const joinedAfter=nextJoinResult.canvasGeometry!.find(g=>g.path.join('.')==='piece.joined')
     assert.equal(joinedAfter?.kind,'joinedPath')
     if(joinedAfter?.kind==='joinedPath')assert.equal(joinedAfter.length,32)
+    const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
+const line=segment(point(0,0),point(10,0))
+const alternative=segment(point(0,10),point(20,10))
+const Drawing=definePart(()=>{
+  const station=onLine({path:line,ratio:.5,from:'end'})
+  const pos=onLine(line,3)
+  const mixed=onLine(line,{distance:4})
+  const derived=segment(station,pos)
+  return {line,alternative,station,pos,mixed,derived}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`}]}
+    const stationPattern=await preparePattern(stationSnapshot,entry,auth(stationSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(stationSnapshot))
+    const stationResult=await run(stationPattern,{})
+    assert.equal(stationResult.status,'success',JSON.stringify(stationResult))
+    if(stationResult.status!=='success')throw Error('OnLine Worker failed')
+    const stationSites=stationPattern.sourceSites!,stationOutputs=stationResult.sourceOutputs!,stationUses=stationResult.sourceUses!
+    assert.equal(validInspectionSites(stationSites,stationResult.sourceInspections!),true)
+    const stationOutput=stationOutputs.find(o=>o.path.join('.')==='station')!
+    const stationCall=stationSites.calls.find(c=>c.id===stationOutput.site)!
+    assert.equal(stationCall.operation,'onLine')
+    assert.equal(stationCall.arguments.find(a=>a.role==='path')?.referenceKind,'path')
+    const fromArg=stationCall.arguments.find(a=>a.role==='from')!
+    const choiceQuery=inspectSourceEvaluation(stationSites,stationResult.sourceInspections!,{file:'entry.ts',offset:fromArg.value.start,start:fromArg.value.start,end:fromArg.value.end},stationOutputs,stationOutput,stationResult.bindingInspections)
+    assert.equal(choiceQuery.status,'ok')
+    if(choiceQuery.status==='ok')assert.ok(choiceQuery.rows.some(row=>row.role==='from'&&row.copy==='end'))
+    const ratioArg=stationCall.arguments.find(a=>a.role==='ratio')!
+    const ratioQuery=inspectSourceEvaluation(stationSites,stationResult.sourceInspections!,{file:'entry.ts',offset:ratioArg.value.start,start:ratioArg.value.start,end:ratioArg.value.end},stationOutputs,stationOutput,stationResult.bindingInspections)
+    assert.equal(ratioQuery.status,'ok')
+    if(ratioQuery.status==='ok')assert.deepEqual(ratioQuery.rows,[{role:'ratio',value:'0.5',copy:'0.5',unit:'none'}])
+    assert.ok(stationUses.some(u=>u.target.site===stationCall.id&&u.role==='path'&&u.input?.site===stationOutputs.find(o=>o.path.join('.')==='line')?.site))
+    const placed=stationResult.canvasGeometry!.find(g=>g.path.join('.')==='station')
+    assert.equal(placed?.kind,'point')
+    if(placed?.kind==='point')assert.deepEqual(placed.point,{x:5,y:0})
+    const chosenPath=stationOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(stationSites,stationSnapshot,entry,auth(stationSnapshot),stationCall.id,'path',chosenPath,stationUses).some(c=>c.expression==='alternative'))
+    const stationEdit=planSourceEdit(stationSites,stationSnapshot,entry,auth(stationSnapshot),stationCall.id,'path','alternative')!
+    assert.ok(stationEdit)
+    const stationText=stationSnapshot.files[0]!.text
+    const stationProposed:PatternSnapshot={...stationSnapshot,revision:'on-line-pick',files:[{path:'entry.ts',text:stationText.slice(0,stationEdit.range.start)+stationEdit.newText+stationText.slice(stationEdit.range.end)}]}
+    const nextStation=await preparePattern(stationProposed,entry,auth(stationProposed),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(stationProposed))
+    const nextStationResult=await run(nextStation,{})
+    assert.equal(nextStationResult.status,'success',JSON.stringify(nextStationResult))
+    if(nextStationResult.status!=='success')throw Error('OnLine pick proposal failed')
+    assert.equal(verifyReferenceProposal(stationSites,nextStation.sourceSites!,stationEdit,stationCall,'path',chosenPath,stationUses,nextStationResult.sourceOutputs!,nextStationResult.sourceUses!),true)
+    const movedStation=nextStationResult.canvasGeometry!.find(g=>g.path.join('.')==='station')
+    if(movedStation?.kind==='point')assert.deepEqual(movedStation.point,{x:10,y:10})
+    const derivedLine=nextStationResult.canvasGeometry!.find(g=>g.path.join('.')==='derived')
+    assert.equal(derivedLine?.kind,'segment')
+    if(derivedLine?.kind==='segment')assert.deepEqual(derivedLine.start,{x:10,y:10})
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
     assert.equal((await run(candidate,{})).status,'success')

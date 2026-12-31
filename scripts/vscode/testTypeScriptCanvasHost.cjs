@@ -580,8 +580,34 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testOnLine=async()=>{
+  const doc=await open('on-line.ts'),original=doc.getText(),editor=vscode.window.activeTextEditor
+  const returnAt=original.indexOf('return {')+8
+  editor.selection=new vscode.Selection(doc.positionAt(returnAt),doc.positionAt(returnAt))
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  const station=first.geometry.find(g=>g.path.join('.')==='station')
+  assert.equal(station.kind,'point')
+  assert.ok(Math.abs(station.point.x-5*Math.SQRT2)<1e-9&&Math.abs(station.point.y-(10-5*Math.SQRT2))<1e-9)
+  assert.deepEqual(first.geometry.find(g=>g.path.join('.')==='extended').point,{x:-16,y:0})
+  const toScreen=(p)=>({x:first.size.width/2+first.viewport.panX+p.x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-p.y*first.viewport.zoom})
+  await until(canvasActive,'onLine Canvas activation')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(station.point)})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='station'?o:undefined},'actual station point hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult')},'actual station reference copy')
+  assert.equal(copied.expression,'station')
+  await until(canvasActive,'station F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='onLine(path,{distance:12+2.5*Math.PI})','station F12 actual definition')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='station')?o:undefined},'exact station Reveal')
+  assert.equal(doc.getText(),original)
+  write({step:'real native station point and extension, hit, Copy, Reveal/F12',copied,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='reverse'){await testReverse();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polyline'){await testPolyline();write({pass:true});return}
