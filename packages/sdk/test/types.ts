@@ -1,4 +1,4 @@
-import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -248,6 +248,13 @@ export function bezierFeatureTypes(source:ReturnType<typeof bezier>){
 }
 
 export function extractTypes(source:ReturnType<typeof bezier>,cut:Point){
+  const root=offsetLine([source],3)
+  const direct:ExtractedPath=extract(root,'start',cut)
+  const interval:ExtractedPath=extract({source:join([root]),left:cut,right:'start'})
+  const back:JoinedPath=reverse(interval)
+  const station:number=direct.extractionStations.left.segmentIndex
+  const length:number=pathDistance(back,back.start,back.end)
+  void station;void length
   const good=extract(source,'start',cut)
   extract({source,left:cut,right:'end'})
   extract(source,cut,cut)

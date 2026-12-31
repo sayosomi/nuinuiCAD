@@ -518,15 +518,26 @@ function ownNativeReference(value:unknown):unknown {
 function discardResultReference(value:unknown):void {
   try{discardUnownedNativePath(ownNativeReference(value))}catch{/* validation failure remains authoritative; never revoke a live owner */}
 }
-function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:'ordinary'|'derived'|'pair'|{closed:boolean;reverseOf?:JoinedPath;pair?:true}='ordinary'):JoinedPath|OffsetPath{
+type SegmentedMode='ordinary'|'derived'|'pair'
+  | {operation:'join';closed:boolean}
+  | {operation:'split';closed:false}
+  | {operation:'reverse';closed:boolean;reverseOf:JoinedPath}
+  | {operation:'extract';closed:false;reference:object;segmentCount:number}
+function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:SegmentedMode='ordinary'):JoinedPath|OffsetPath{
   const offsetDerived=typeof mode==='object'
-  const pair=mode==='pair'||(offsetDerived&&mode.pair===true)
-  const priorMeasurement=offsetDerived&&mode.reverseOf?joinedEvidence.get(mode.reverseOf)?.measurement:undefined
-  const measured=pair||mode==='derived'||priorMeasurement!==undefined
+  const pair=mode==='pair'||(offsetDerived&&mode.operation==='split')
+  const reverseOf=offsetDerived&&mode.operation==='reverse'?mode.reverseOf:undefined
+  const priorMeasurement=reverseOf?joinedEvidence.get(reverseOf)?.measurement:undefined
+  const extractSource=offsetDerived&&mode.operation==='extract'?mode:undefined
+  const measured=!!extractSource||pair||mode==='derived'||priorMeasurement!==undefined
   try{
     const result=kind==='offsetLine'?objectRecord(value,['path','warnings'],['reference','measurement']):
-      objectRecord(value,offsetDerived?['path','offsetDerived','reference',...(measured?['measurement']:[])]:['path'])
+      objectRecord(value,offsetDerived?['path','offsetDerived','reference',...(measured?['measurement']:[]),...(extractSource?['extractionStations']:[])]:['path'])
     if(offsetDerived&&(kind!=='joinedPath'||result.offsetDerived!==true||result.reference===undefined))throw Error('Invalid native offset join receipt')
+    if(extractSource){
+      const bounds=objectRecord(result.extractionStations,['left','right'])
+      stations=Object.freeze({left:extractStation(bounds.left,extractSource.segmentCount),right:extractStation(bounds.right,extractSource.segmentCount)})
+    }
     const warnings:readonly string[]|undefined=kind==='offsetLine'?
       (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
     const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
@@ -546,7 +557,7 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
       if(kind==='arc'){
         const radius=finite(raw.radius,'radius'),sweepAngleDeg=finite(raw.sweepAngleDeg,'sweep angle')
         const startAngleDeg=finite(raw.startAngleDeg,'start angle')
-        if(radius<=0||Math.abs(sweepAngleDeg)>360||startAngleDeg<0||startAngleDeg>360)throw Error('Invalid WASM joined arc')
+        if(radius<=0||Math.abs(sweepAngleDeg)>360||startAngleDeg<(extractSource?-360:0)||startAngleDeg>(extractSource?720:360))throw Error('Invalid WASM joined arc')
         if(offsetDerived&&!nativeLengthAgrees(n,radius*Math.abs(sweepAngleDeg*(Math.PI/180))))throw Error('Inconsistent native joined arc length')
         return Object.freeze({kind,start:a,end:b,length:n,center:objectPoint(raw.center),radius,sweepAngleDeg,startAngleDeg})
       }
@@ -576,13 +587,14 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
       const first=segments[0]!.start,last=segments.at(-1)!.end
       if(raw.closed!==mode.closed||!exactPoint(start,first)||!exactPoint(end,last)||
         raw.closed&&Math.hypot(start.x-end.x,start.y-end.y)>1e-9*(1+8*Number.EPSILON)||
-        (mode.reverseOf?length!==mode.reverseOf.length:reverseSum))throw Error('Inconsistent native offset join result')
+        (reverseOf?length!==reverseOf.length:!extractSource&&reverseSum))throw Error('Inconsistent native offset join result')
       // Retained native geometry is the authority, including the exact
       // primitive order, all measurements and deliberate internal gaps.
       // This is a local WASM evidence comparison, not a second evaluator.
-      objectRecord(construct('nativePathVerifyOffsetJoined',{reference:result.reference,path:raw,...(measurement?{measurement}:{})}),[])
-      if(mode.reverseOf){
-        const old=joinedEvidence.get(mode.reverseOf)!.segments
+      objectRecord(construct('nativePathVerifyOffsetJoined',{reference:result.reference,path:raw,...(measurement?{measurement}:{}),
+        ...(extractSource?{source:extractSource.reference,extractionStations:stations}:{})}),[])
+      if(reverseOf){
+        const old=joinedEvidence.get(reverseOf)!.segments
         if(old.length!==segments.length||!segments.every((s,i)=>{
           const prior=old[old.length-i-1]!
           if(s.kind!==prior.kind||s.length!==prior.length||!exactPoint(s.start,prior.end)||!exactPoint(s.end,prior.start))return false
@@ -644,7 +656,7 @@ export function join(input:unknown,...rest:unknown[]):JoinedPath{
     return nativePathCarrier(path)
   })
   const raw=construct('join',{paths:values,closed:closed??false,...(offsetDerived?nativeRequiredRetention():{})})
-  return retainInputs(segmentedPathResult(raw,'joinedPath',undefined,offsetDerived?{closed:closed??false}:'ordinary') as JoinedPath,inputs)
+  return retainInputs(segmentedPathResult(raw,'joinedPath',undefined,offsetDerived?{operation:'join',closed:closed??false}:'ordinary') as JoinedPath,inputs)
 }
 // Reuse the actual Rust-produced coordinates/control points and lengths.
 // The carrier never contains legacy document identities or recalculated
@@ -695,7 +707,7 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
     try{
       const raw=objectRecord(result,['near','far'])
       const half=(value:unknown)=>path.kind==='offsetLine'?segmentedPathResult(value,'offsetLine',undefined,'pair'):
-        segmentedPathResult(value,'joinedPath',undefined,{closed:false,pair:true})
+        segmentedPathResult(value,'joinedPath',undefined,{operation:'split',closed:false})
       const near=half(raw.near),far=half(raw.far)
       if(path.kind==='joinedPath'&&(!exactPoint(near.start,path.start)||!exactPoint(near.end,far.start)||!exactPoint(far.end,path.end)))
         throw Error('Inconsistent native joined split endpoints')
@@ -731,9 +743,9 @@ function nativeExtractBoundary(value:unknown,inputs:ConsumedInput[]|undefined,ro
   }
   return {kind:'point',value:tuple(value,inputs,role)}
 }
-function extractStation(value:unknown):ExtractStation{
+function extractStation(value:unknown,segmentCount=Infinity):ExtractStation{
   const raw=objectRecord(value,['segmentIndex','t']),segmentIndex=finite(raw.segmentIndex,'segmentIndex'),t=finite(raw.t,'station')
-  if(!Number.isSafeInteger(segmentIndex)||segmentIndex<0||t<0||t>1)throw Error('Invalid WASM extraction station')
+  if(!Number.isSafeInteger(segmentIndex)||segmentIndex<0||segmentIndex>=segmentCount||t<0||t>1)throw Error('Invalid WASM extraction station')
   return Object.freeze({segmentIndex,t})
 }
 /** Non-destructively retain the directed interval between two unique source stations. */
@@ -742,7 +754,16 @@ export function extract<L extends ExtractBoundary,R extends ExtractBoundary>(inp
 export function extract(input:unknown,...rest:unknown[]):ExtractedPath{
   const o=namedOrPositional(input,rest,['source','left','right'])
   const inputs=captureInputs()
-  const source=nativePathInput(o.source,inputs,'source'),left=nativeExtractBoundary(o.left,inputs,'left'),right=nativeExtractBoundary(o.right,inputs,'right')
+  const path=consumePath(o.source,inputs,'source')
+  const retained=path.kind==='offsetLine'||isOffsetJoin(path)
+  const source=retained?nativePathReference(path):nativePathCarrier(path)
+  if(!source)throw Error('Native offset extraction reference unavailable')
+  const left=nativeExtractBoundary(o.left,inputs,'left'),right=nativeExtractBoundary(o.right,inputs,'right')
+  if(retained){
+    const segmentCount=joinedEvidence.get(path as JoinedPath|OffsetPath)!.segments.length
+    const receipt=construct('extract',{source,left,right,...nativeRequiredRetention()})
+    return retainInputs(segmentedPathResult(receipt,'joinedPath',undefined,{operation:'extract',closed:false,reference:source,segmentCount}) as ExtractedPath,inputs)
+  }
   const result=objectRecord(construct('extract',{source,left,right}),['path','extractionStations'])
   const stations=objectRecord(result.extractionStations,['left','right'])
   return retainInputs(joinedPathResult({path:result.path},Object.freeze({left:extractStation(stations.left),right:extractStation(stations.right)})),inputs)
@@ -786,10 +807,13 @@ export type TangentAngleInput = Readonly<{path:Path;point:Point}>
 function scalarResult(value:unknown):number {
   return finite(objectRecord(value,['value']).value,'measurement')
 }
-function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):object {
+function consumePath(value:unknown,inputs:ConsumedInput[]|undefined,role:string):Path {
   if(!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a constructed Path')
   if(inputs)inputs.push({role,value:value as Path})
-  return nativePathCarrier(value as Path)
+  return value as Path
+}
+function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):object {
+  return nativePathCarrier(consumePath(value,inputs,role))
 }
 type MeasurementOperation='distance'|'angle'|'lineDistance'|'lineAngle'|'pathDistance'|'tangentAngle'
 type MeasurementTrace={operation:MeasurementOperation;inputs?:readonly ConsumedInput[]}
@@ -973,7 +997,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
     case 'polyline': result=polylineResult(raw,!polylineReverseSum.get(path as Polyline));break
     case 'joinedPath':{
       const joined=path as JoinedPath
-      result=segmentedPathResult(raw,'joinedPath',undefined,isOffsetJoin(joined)?{closed:joined.closed,reverseOf:joined}:'ordinary')
+      result=segmentedPathResult(raw,'joinedPath',undefined,isOffsetJoin(joined)?{operation:'reverse',closed:joined.closed,reverseOf:joined}:'ordinary')
       break
     }
     case 'offsetLine':result=segmentedPathResult(raw,'offsetLine',undefined,joinedEvidence.get(path as OffsetPath)?.measurement?'derived':'ordinary');break
@@ -1007,8 +1031,17 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
     const joined=item as JoinedPath|OffsetPath,e=joinedEvidence.get(joined)!
     const segments=e.segments.map((s):CanvasJoinedPrimitive=>{
       const base={start:position(s.start),end:position(s.end),length:s.length}
-      return s.kind==='arc'?{...base,kind:'arc',center:position(s.center),radius:s.radius,startAngleDeg:s.startAngleDeg,sweepAngleDeg:s.sweepAngleDeg}
-        :s.kind==='bezier'?{...base,kind:'bezier',control1:position(s.control1),control2:position(s.control2)}:{...base,kind:'line'}
+      if(s.kind==='arc'){
+        // Legacy reverse intervals may cross the seam by one turn. Keep
+        // custody and physical endpoints exact; rotate only the display angle.
+        let startAngleDeg=s.startAngleDeg
+        if(e.offsetDerived&&Object.hasOwn(joined,'extractionStations')){
+          if(startAngleDeg<0)startAngleDeg+=360
+          else if(startAngleDeg>360)startAngleDeg-=360
+        }
+        return {...base,kind:'arc',center:position(s.center),radius:s.radius,startAngleDeg,sweepAngleDeg:s.sweepAngleDeg}
+      }
+      return s.kind==='bezier'?{...base,kind:'bezier',control1:position(s.control1),control2:position(s.control2)}:{...base,kind:'line'}
     })
     return {kind:item.kind,path,start:position(joined.start),end:position(joined.end),closed:joined.closed,length:joined.length,
       startTangentAngleDeg:joined.startAngleDeg??null,endTangentAngleDeg:joined.endAngleDeg??null,segments,reverseSum:e.reverseSum,...(e.offsetDerived?{offsetDerived:true as const}:{}),...(e.measurement?{measurement:e.measurement}:{})}

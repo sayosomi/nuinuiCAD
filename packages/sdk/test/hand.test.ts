@@ -813,9 +813,9 @@ test('native whole-path offset preserves directed sign, concrete kind, warnings 
   }
   assert.deepEqual(canvasGeometry(reverse(reversed),['trimmed']),geometry)
   assert.deepEqual(canvasGeometry(reverse(reverse(allowance)),['closed']),canvasGeometry(allowance,['closed']))
-  // Other offset mutations remain held until their length provenance is established.
+  // A trimmed gap cannot be traversed as a continuous interval.
   assert.throws(()=>split(trimmed,trimmed.start))
-  assert.throws(()=>extract(trimmed,'start','end'));assert.deepEqual(canvasGeometry(joinPaths([trimmed]),['trimmed']),{...geometry,kind:'joinedPath',offsetDerived:true})
+  assert.throws(()=>extract(trimmed,'start','end'),/invalid-source/);assert.deepEqual(canvasGeometry(joinPaths([trimmed]),['trimmed']),{...geometry,kind:'joinedPath',offsetDerived:true})
   xy(offsetLine([line],0).start,line.start)
 })
 
@@ -899,7 +899,7 @@ test('native offset split retains independent concrete halves and exact public m
   const joinedSuffix=joinPaths([suffix])
   assert.equal(joinedSuffix.length,farGeometry.segments.reduce((n,s)=>n+s.length,0))
   assert.notEqual(joinedSuffix.length,suffix.length)
-  assert.throws(()=>extract(suffix,'start','end'))
+  near(extract(suffix,'start','end').length,suffix.length)
   const at=onLine(joinedSuffix,{ratio:.5})
   assert.throws(()=>split({...joinedSuffix},at),/constructed Path/)
   assert.equal(split(joinedSuffix,at).far.kind,'joinedPath')
@@ -928,7 +928,7 @@ test('native offset split retains independent concrete halves and exact public m
     assert.deepEqual(wire.segments.map(s=>[s.end,s.start,s.length]),direct.segments.map(s=>[s.start,s.end,s.length]).reverse())
     assert.deepEqual(canvasGeometry(reverse(back),[key]),row)
     assert.throws(()=>split({...half},half.start),/constructed Path/)
-    assert.throws(()=>extract(half,'start','end'))
+    near(extract(half,'start','end').length,half.length)
   }
   const repeated=split(halves.far,midpoint)
   assert.deepEqual(repeated.near.end,again.near.end);assert.deepEqual(repeated.far.start,again.far.start)
@@ -967,7 +967,8 @@ test('native offset joins preserve stored primitives and distinguish automatic o
     assert.throws(()=>joinPaths([{...chain}]))
     assert.throws(()=>reverse({...chain}))
     assert.equal(canvasGeometry({...chain,offsetDerived:true},[]),undefined)
-    assert.throws(()=>extract(chain,'start','end'))
+    if(side==='left')assert.throws(()=>extract(chain,'start','end'),/invalid-source/)
+    else assert.equal(extract(chain,'start','end').kind,'joinedPath')
     const interior=onLine(chain,{ratio:.25})
     assert.throws(()=>split({...chain},interior),/constructed Path/)
     const halves=split(chain,interior)
@@ -1010,6 +1011,87 @@ test('native SDK offset split preserves closed, discontinuous and sampled mixed 
   near(Math.hypot(mixedNear.segments[0]!.end.x,mixedNear.segments[0]!.end.y),13-0.004784357092608715)
   assert.deepEqual(geometry(reverse(reverse(mixedPair.near))),mixedNear)
   xy(mixedPair.near.end,mixedPair.far.start)
+})
+
+test('retained extract preserves the sampled arc alone and native reverse interval measurements',()=>{
+  const quarter=arc(point(0,0),10)
+  const root=offsetLine([quarter,bezier(quarter.end,point(50,60),{startAngle:30,startLength:20,endAngle:60,endLength:20})],3)
+  const original=canvasGeometry(root,[])
+  assert.ok(original?.kind==='offsetLine')
+  const sampled=original.segments[0]!
+  assert.ok(sampled.kind==='arc')
+  const junction=point(sampled.end.x,sampled.end.y)
+  near(Math.hypot(junction.x,junction.y),13-0.004784357092608715)
+  for(const source of [root,joinPaths([root])]){
+    const only=extract({source,left:'start',right:junction}),row=canvasGeometry(only,[])
+    assert.ok(row?.kind==='joinedPath'&&row.offsetDerived&&row.measurement)
+    assert.deepEqual(row.segments,[sampled])
+    assert.deepEqual(only.extractionStations.right,{segmentIndex:1,t:0})
+    assert.deepEqual(reverse(only).start,junction)
+    assert.deepEqual(canvasGeometry(extract(only,'start','end'),[]),row)
+    assert.throws(()=>extract(only,'start',junction),/off-source/)
+    assert.throws(()=>tangentAngle(only,junction))
+    assert.throws(()=>extract({...source},'start','end'),/constructed Path/)
+    const whole=extract(source,'start','end'),back=extract(source,'end','start'),explicit=reverse(back)
+    assert.ok(whole.length>root.length)
+    assert.equal(back.closed,false)
+    assert.equal(back.length,whole.length)
+    assert.equal(explicit.length,whole.length)
+    assert.ok(!Object.hasOwn(explicit,'extractionStations'))
+    assert.deepEqual(back.extractionStations,{left:{segmentIndex:1,t:1},right:{segmentIndex:0,t:0}})
+    assert.ok(Object.isFrozen(back.extractionStations)&&Object.isFrozen(back.extractionStations.left))
+    const a=canvasGeometry(whole,[]),b=canvasGeometry(back,[]),c=canvasGeometry(explicit,[])
+    assert.ok(a?.kind==='joinedPath'&&b?.kind==='joinedPath'&&c?.kind==='joinedPath')
+    const contributions=a.segments.map(s=>s.length)
+    assert.deepEqual(a.measurement,{contributions,reverseSum:false})
+    assert.deepEqual(b.measurement,{contributions:[...contributions].reverse(),reverseSum:true})
+    assert.deepEqual(c.measurement,a.measurement)
+    assert.deepEqual(c.segments.map(s=>s.length),b.segments.map(s=>s.length).reverse())
+    assert.equal(joinPaths([back]).length,b.segments.reduce((total,s)=>total+s.length,0))
+    for(const field of ['reference','measurement','offsetDerived','source'])assert.ok(!Object.hasOwn(back,field))
+    for(const field of ['reference','source','extractionStations'])assert.ok(!Object.hasOwn(b,field))
+  }
+})
+
+test('retained reverse arc intervals rotate only their presentation start angle',()=>{
+  for(const [start,end,direction,display] of [[350,400,'counterclockwise',40],[10,-40,'clockwise',320]] as const){
+    const source=offsetLine([arc(point(0,0),10,start,end,direction)],3)
+    const back=extract(source,'end','start'),row=canvasGeometry(back,[])
+    assert.ok(row?.kind==='joinedPath'&&row.measurement?.reverseSum)
+    const arcRow=row.segments[0]!
+    assert.ok(arcRow.kind==='arc')
+    assert.equal(arcRow.startAngleDeg,display)
+    assert.equal(arcRow.sweepAngleDeg,start-end)
+    assert.deepEqual(back.start,source.end);assert.deepEqual(back.end,source.start)
+    assert.deepEqual(arcRow.start,row.start);assert.deepEqual(arcRow.end,row.end)
+    xy(onLine(back,{ratio:.5}),onLine(source,{ratio:.5}))
+  }
+})
+
+test('offset intervals follow closed seams and reject invalid boundaries',()=>{
+  const root=offsetLine([polyline([point(0,0),point(50,0),point(50,30),point(0,30)],true)],3,{closed:true})
+  const row=canvasGeometry(root,[])
+  assert.ok(row?.kind==='offsetLine')
+  const mid=(i:number)=>{const s=row.segments.at(i)!;return point((s.start.x+s.end.x)/2,(s.start.y+s.end.y)/2)}
+  for(const source of [root,joinPaths([root],true)]){
+    const wrap=extract(source,mid(-1),mid(0)),wire=canvasGeometry(wrap,[])
+    assert.deepEqual(wrap.extractionStations,{left:{segmentIndex:row.segments.length-1,t:.5},right:{segmentIndex:0,t:.5}})
+    assert.ok(wire?.kind==='joinedPath'&&!wire.closed&&wire.measurement?.reverseSum===false)
+    assert.equal(wire.segments.length,2)
+    assert.deepEqual(wire.segments[0]!.end,row.end);assert.deepEqual(wire.segments[1]!.start,row.start)
+    assert.throws(()=>extract(source,'start','end'),/zero-interval/)
+  }
+  const base=offsetLine([segment(point(0,0),point(10,0))],2)
+  const crossing=joinPaths([base,polyline([point(10,-2),point(5,3),point(5,-7)])])
+  assert.throws(()=>extract(crossing,point(5,-2),'end'),/ambiguous-station/)
+  assert.throws(()=>extract(base,'start',point(999,999)),/off-source/)
+  for(const source of [base,joinPaths([base])]){
+    const back=extract(source,'end',point(4,-2))
+    assert.equal(pathDistance(back,back.start,back.end),6)
+    const cut=onLine(back,{ratio:.5})
+    assert.deepEqual(cut,point(7,-2))
+    assert.equal(split(back,cut).near.length,3)
+  }
 })
 
 test('private native reference ownership follows actual live SDK values and abandoned cache graphs',()=>{

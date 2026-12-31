@@ -134,5 +134,9 @@ the native measurements of each half. Joining offsets preserves internal gaps
 and sums stored primitive lengths in output order. Automatic orientation can
 remeasure reversed cubics, so an explicit `reverse` before joining can produce
 a different length. Offset-derived joins can be joined again or reversed.
-Splitting those joins, extracting from offsets or their joins, and trimming
-offset endpoints remain unsupported.
+Splits and interval extracts on offsets and their joins require native retention.
+Extraction rejects gapped sources and preserves sampled endpoints. Its length
+uses the native interval measurement, which can differ from the sum of stored
+primitive lengths after reversal. An explicit `reverse` preserves that length
+and returns a joined path without source stations. Offset endpoint trimming
+remains unsupported.

@@ -370,6 +370,18 @@ fn native_gap_join_and_extract_disagree_on_connectivity_and_closed_split_is_expl
         "extracted",
     );
     assert_eq!(extract.unwrap_err().code, "invalid-source");
+    for gapped in [source, path] {
+        assert_eq!(
+            super::extract_path_interval::extract_retained_interval(
+                gapped,
+                &ExtractBoundary::Start,
+                &ExtractBoundary::End
+            )
+            .unwrap_err()
+            .code,
+            "invalid-source"
+        );
+    }
     let closed = vec![
         json!({"id":"rect","name":"rect","type":"polyline","activity":"visible","points":[coordinate(0.,0.),coordinate(50.,0.),coordinate(50.,30.),coordinate(0.,30.)],"closed":true}),
         json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["rect"],"offset":3,"side":"right","closed":true}),
@@ -447,5 +459,109 @@ fn native_join_offset_lineage_preserves_internal_gaps_and_remeasures_only_auto_o
             .computed_geometry
             .iter()
             .all(|g| g["elementId"] != "bad" && g["elementId"] != "bad_closed"));
+    }
+}
+
+#[test]
+fn native_extract_reverse_preserves_forward_total_and_remeasures_reversed_controls() {
+    let scene = native(&curve_elements("right", 3.));
+    assert!(scene.errors.is_empty());
+    let source = geometry(&scene, "ofs");
+    let start = ExtractBoundary::Start;
+    let end = ExtractBoundary::End;
+    let forward = extract_path_interval(source, &start, &end, "id", "name").unwrap();
+    let reverse = extract_path_interval(source, &end, &start, "id", "name").unwrap();
+    assert_eq!(
+        reverse.geometry,
+        reverse_line_like_geometry(&forward.geometry).unwrap()
+    );
+    assert_eq!(length(&reverse.geometry), stored_sum(&forward.geometry));
+    let (actual, contributions, reverse_sum) =
+        super::extract_path_interval::extract_retained_interval(source, &end, &start).unwrap();
+    assert!(reverse_sum);
+    assert_eq!(
+        contributions,
+        segments(&forward.geometry)
+            .iter()
+            .rev()
+            .map(length)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(segments(&actual.geometry), segments(&reverse.geometry));
+    assert_eq!(actual.left, (2, 1.));
+    assert_eq!(actual.right, (0, 0.));
+    for segment in segments(&actual.geometry) {
+        assert_eq!(
+            length(segment),
+            approximate_segment_length(segment, 32).unwrap()
+        );
+    }
+}
+
+#[test]
+fn native_extract_closed_wrap_and_crossing_keep_source_stations() {
+    let scene = native(&[
+        json!({"id":"rect","name":"rect","type":"polyline","activity":"visible","points":[coordinate(0.,0.),coordinate(50.,0.),coordinate(50.,30.),coordinate(0.,30.)],"closed":true}),
+        json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["rect"],"offset":3,"side":"right","closed":true}),
+    ]);
+    assert!(scene.errors.is_empty());
+    let source = geometry(&scene, "ofs");
+    let midpoint = |s: &Value| {
+        let a = point(&s["start"]);
+        let b = point(&s["end"]);
+        ExtractBoundary::Point(Point {
+            x: (a.x + b.x) / 2.,
+            y: (a.y + b.y) / 2.,
+        })
+    };
+    let edges = segments(source);
+    let left = midpoint(edges.last().unwrap());
+    let right = midpoint(&edges[0]);
+    let old = extract_path_interval(source, &left, &right, "", "").unwrap();
+    let (wrap, _, reverse_sum) =
+        super::extract_path_interval::extract_retained_interval(source, &left, &right).unwrap();
+    assert_eq!(wrap.geometry, old.geometry);
+    assert!(!reverse_sum);
+    assert_eq!(wrap.left, (edges.len() - 1, 0.5));
+    assert_eq!(wrap.right, (0, 0.5));
+    assert_eq!(segments(&wrap.geometry).len(), 2);
+    assert_eq!(wrap.geometry["closed"], false);
+    assert_eq!(
+        extract_path_interval(
+            source,
+            &ExtractBoundary::Start,
+            &ExtractBoundary::End,
+            "",
+            ""
+        )
+        .unwrap_err()
+        .code,
+        "zero-interval"
+    );
+
+    let crossing = join(
+        &[
+            json!({"id":"line","name":"line","type":"line","activity":"visible","startPoint":coordinate(0.,0.),"endPoint":coordinate(10.,0.)}),
+            json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["line"],"offset":2,"side":"right","closed":false}),
+            json!({"id":"tail","name":"tail","type":"polyline","activity":"visible","points":[coordinate(10.,-2.),coordinate(5.,3.),coordinate(5.,-7.)],"closed":false}),
+        ],
+        &["ofs", "tail"],
+    );
+    assert!(crossing.errors.is_empty(), "{:?}", crossing.errors);
+    for (x, code) in [(5., "ambiguous-station"), (99., "off-source")] {
+        let at = ExtractBoundary::Point(Point { x, y: -2. });
+        let joined = geometry(&crossing, "joined");
+        let old = extract_path_interval(joined, &at, &ExtractBoundary::End, "", "").unwrap_err();
+        assert_eq!(old.code, code);
+        assert_eq!(old.boundary, Some("left"));
+        assert_eq!(
+            super::extract_path_interval::extract_retained_interval(
+                joined,
+                &at,
+                &ExtractBoundary::End
+            )
+            .unwrap_err(),
+            old
+        );
     }
 }

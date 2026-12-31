@@ -7,7 +7,8 @@ use super::bezier_math::{distance, Point};
 use super::bezier_path::approximate_segment_length;
 use super::division_placement::DivisionPlacementKind;
 use super::extract_path_interval::{
-    extract_identity_free_interval, path_distance, tangent_angle, ExtractBoundary,
+    extract_identity_free_interval, extract_retained_interval, path_distance, tangent_angle,
+    ExtractBoundary,
 };
 use super::geometry_value_kernels::{
     common_tangent_geometry_kernel, coordinate_geometry_kernel, direct_arc_geometry_kernel,
@@ -130,6 +131,9 @@ enum Geometry {
         reference: Object<WirePath>,
         path: Object<WirePath>,
         measurement: Option<Object<WireNativeMeasurement>>,
+        source: Option<Box<Object<WirePath>>>,
+        #[serde(rename = "extractionStations")]
+        extraction_stations: Option<Object<WireExtractionStations>>,
     },
     NativePathStats {
         instance: String,
@@ -206,6 +210,7 @@ enum Geometry {
         source: Object<WirePath>,
         left: Object<WireExtractBoundary>,
         right: Object<WireExtractBoundary>,
+        retention: Option<NativeRetention>,
     },
     CommonTangent {
         first: Object<WirePath>,
@@ -302,6 +307,7 @@ impl WireNativeMeasurement {
                 .map(|value| value.0)
                 .collect(),
             reverse_sum: self.reverse_sum,
+            extraction: None,
         }
     }
 }
@@ -418,6 +424,31 @@ enum WirePath {
         start_tangent_angle_deg: Option<WireNumber>,
         end_tangent_angle_deg: Option<WireNumber>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireStation {
+    segment_index: WireNumber,
+    t: WireNumber,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireExtractionStations {
+    left: Object<WireStation>,
+    right: Object<WireStation>,
+}
+impl WireExtractionStations {
+    fn receipt(self) -> Result<Value, String> {
+        let station = |Object(s): Object<WireStation>| {
+            let index = s.segment_index.0;
+            if index.fract() != 0.0 || index < 0.0 || index > usize::MAX as f64 {
+                return Err("Invalid source segment index".to_owned());
+            }
+            Ok(json!({"segmentIndex":index as usize,"t":s.t}))
+        };
+        Ok(json!({"left":station(self.left)?,"right":station(self.right)?}))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1334,6 +1365,7 @@ fn actual_offset_split_path(
         native_path_reference::NativePathMeasurement {
             contributions,
             reverse_sum: false,
+            extraction: None,
         },
     ))
 }
@@ -1387,24 +1419,52 @@ fn extract_result(
     source: WirePath,
     left: WireExtractBoundary,
     right: WireExtractBoundary,
+    retention: Option<NativeRetention>,
 ) -> Result<Value, String> {
     let offset_joined = offset_joined_origin(&source)?;
+    let token = matches!(&source, WirePath::NativeRef { .. }).then(|| json!(source));
     let source = traversal_path(source)?;
-    if offset_joined || source["kind"] == "offsetLine" {
-        return Err("Extracting offset paths is not yet supported".into());
+    let derived = offset_joined || source["kind"] == "offsetLine";
+    let (left, right) = (left.native()?, right.native()?);
+    let (result, measured) = if derived {
+        if token.is_none() || !matches!(retention, Some(NativeRetention::Required)) {
+            return Err("Extract interval failed: invalid-source".into());
+        }
+        extract_retained_interval(&source, &left, &right)
+            .map(|(result, lengths, reverse_sum)| (result, Some((lengths, reverse_sum))))
+    } else {
+        if retention.is_some() {
+            return Err("Native extract retention requires an offset path".into());
+        }
+        extract_identity_free_interval(&source, &left, &right).map(|result| (result, None))
     }
-    let result = extract_identity_free_interval(&source, &left.native()?, &right.native()?)
-        .map_err(|e| {
-            format!(
-                "Extract interval failed: {}{}",
-                e.code,
-                e.boundary
-                    .map(|boundary| format!(" ({boundary})"))
-                    .unwrap_or_default()
-            )
-        })?;
+    .map_err(|e| {
+        format!(
+            "Extract interval failed: {}{}",
+            e.code,
+            e.boundary
+                .map(|boundary| format!(" ({boundary})"))
+                .unwrap_or_default()
+        )
+    })?;
+    let stations = json!({"left":{"segmentIndex":result.left.0,"t":result.left.1},"right":{"segmentIndex":result.right.0,"t":result.right.1}});
+    if let Some((contributions, reverse_sum)) = measured {
+        // Only the native interval assembler decides which sampled endpoints
+        // survive. Strip identities without projecting or re-angling an arc.
+        let path =
+            identity_free_geometry_value(&result.geometry).ok_or("Invalid native extract")?;
+        let measurement = native_path_reference::NativePathMeasurement {
+            contributions,
+            reverse_sum,
+            extraction: Some(json!({"source":token,"stations":stations})),
+        };
+        let references = native_path_reference::retain_derived([(&path, &measurement)], true)?;
+        return Ok(
+            json!({"path":path,"offsetDerived":true,"measurement":measurement,"reference":references[0],"extractionStations":stations}),
+        );
+    }
     let mut joined = joined_result(&result.geometry, true)?;
-    joined["extractionStations"] = json!({"left":{"segmentIndex":result.left.0,"t":result.left.1},"right":{"segmentIndex":result.right.0,"t":result.right.1}});
+    joined["extractionStations"] = stations;
     Ok(joined)
 }
 fn bezier_feature_result(
@@ -1642,7 +1702,19 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 }),
             path: Object(path @ WirePath::JoinedPath { .. }),
             measurement,
+            source,
+            extraction_stations,
         } => {
+            let mut measurement = measurement.map(|Object(value)| value.native());
+            match (source.as_deref(), extraction_stations, &mut measurement) {
+                (None, None, _) => (),
+                (Some(Object(source @ WirePath::NativeRef { .. })), Some(stations), Some(m)) => {
+                    // Validate the source generation without cloning its geometry.
+                    offset_joined_origin(source)?;
+                    m.extraction = Some(json!({"source":source,"stations":stations.0.receipt()?}));
+                }
+                _ => return Err("Incomplete native extraction receipt".into()),
+            }
             // Evidence only: this does not admit raw geometry, allocate a
             // token, remeasure or perform any construction. Compare the exact
             // decoded receipt against the live native-owned record.
@@ -1652,7 +1724,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 &slot,
                 &generation,
                 &receipt,
-                measurement.map(|Object(value)| value.native()).as_ref(),
+                measurement.as_ref(),
             )
         }
         Geometry::NativePathVerifyOffsetJoined { .. } => {
@@ -1751,7 +1823,8 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             source,
             left,
             right,
-        } => extract_result(source.0, left.0, right.0),
+            retention,
+        } => extract_result(source.0, left.0, right.0, retention),
         Geometry::CommonTangent {
             first,
             second,
@@ -2568,6 +2641,107 @@ mod native_controls {
             sweep
         ));
         assert!(validate_offset(&wrong).is_err());
+        check_retained_extract(expected, &sources);
+    }
+
+    fn check_retained_extract(original: &Value, sources: &[Value]) {
+        use super::super::extract_path_interval::extract_path_interval;
+        let call = |geometry: Value| {
+            let reply =
+                execute(&serde_json::to_vec(&json!({"version":1,"geometry":geometry})).unwrap());
+            assert_eq!(reply["ok"], true, "{reply}");
+            reply["geometry"].clone()
+        };
+        call(json!({"op":"nativePathInit","instance":"36910000000000000000000000000000"}));
+        let root = call(
+            json!({"op":"offsetLine","sources":sources,"distance":3,"side":"right","closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        );
+        let joined = call(
+            json!({"op":"join","paths":[root["reference"]],"closed":false,"retention":"required"}),
+        );
+        let arc = &original["segments"][0];
+        let end = super::super::bezier_math::value_point(&arc["end"]).unwrap();
+        let angle = (arc["startAngleDeg"].as_f64().unwrap()
+            + arc["sweepAngleDeg"].as_f64().unwrap() / 2.)
+            .to_radians();
+        let mid = Point {
+            x: 13. * angle.cos(),
+            y: 13. * angle.sin(),
+        };
+        let start = ExtractBoundary::Start;
+        let finish = ExtractBoundary::End;
+        let junction = ExtractBoundary::Point(end);
+        let cut = ExtractBoundary::Point(mid);
+        let wire = |b: &ExtractBoundary| match b {
+            ExtractBoundary::Start => json!({"kind":"start"}),
+            ExtractBoundary::End => json!({"kind":"end"}),
+            ExtractBoundary::Point(p) => exact_wire(&json!({"kind":"point","value":[p.x,p.y]})),
+        };
+        for (left, right, reverse) in [
+            (&start, &finish, false),
+            (&finish, &start, true),
+            (&start, &junction, false),
+            (&junction, &start, true),
+            (&start, &cut, false),
+            (&cut, &junction, false),
+        ] {
+            let old = extract_path_interval(original, left, right, "id", "name").unwrap();
+            let forward = if reverse {
+                extract_path_interval(original, right, left, "id", "name")
+                    .unwrap()
+                    .geometry
+            } else {
+                old.geometry.clone()
+            };
+            let mut lengths: Vec<_> = forward["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["length"].clone())
+                .collect();
+            if reverse {
+                lengths.reverse();
+            }
+            for source in [&root["reference"], &joined["reference"]] {
+                let result = call(
+                    json!({"op":"extract","source":source,"left":wire(left),"right":wire(right),"retention":"required"}),
+                );
+                assert_eq!(
+                    result["path"],
+                    identity_free_geometry_value(&old.geometry).unwrap()
+                );
+                assert_eq!(result["path"]["length"], forward["length"]);
+                assert_eq!(
+                    result["measurement"],
+                    json!({"contributions":lengths,"reverseSum":reverse})
+                );
+                assert_eq!(
+                    result["extractionStations"],
+                    json!({"left":{"segmentIndex":old.left.0,"t":old.left.1},"right":{"segmentIndex":old.right.0,"t":old.right.1}})
+                );
+                let token = &result["reference"];
+                let (stored, sidecar) = native_path_reference::read_record(
+                    token["instance"].as_str().unwrap(),
+                    token["slot"].as_str().unwrap(),
+                    token["generation"].as_str().unwrap(),
+                )
+                .unwrap();
+                assert_eq!(stored, result["path"]);
+                assert_eq!(json!(sidecar.unwrap()), result["measurement"]);
+                let explicit = call(json!({"op":"reverse","path":token}));
+                assert_eq!(explicit["offsetDerived"], true);
+                assert_eq!(explicit["path"]["length"], stored["length"]);
+                assert_eq!(explicit["path"]["start"], stored["end"]);
+                assert_eq!(explicit["measurement"]["reverseSum"], !reverse);
+                assert_eq!(
+                    explicit["measurement"]["contributions"],
+                    json!(lengths.iter().rev().collect::<Vec<_>>())
+                );
+                call(exact_wire(
+                    &json!({"op":"nativePathVerifyOffsetJoined","source":source,"reference":result["reference"],"path":result["path"],"measurement":result["measurement"],"extractionStations":result["extractionStations"]}),
+                ));
+            }
+        }
     }
 
     #[test]

@@ -61,7 +61,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
       const transportTolerance=nativeClosureEpsilon*(1+8*Number.EPSILON)
       if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>transportTolerance):!samePoint(previous,row.end))return false
     }else if(row.kind==='joinedPath'||row.kind==='offsetLine'){
-      if('reference' in row)return false
+      if('reference' in row||'source' in row||'extractionStations' in row)return false
       const offset=row.kind==='offsetLine'
       const preserveGaps=offset||row.offsetDerived===true
       const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)
@@ -86,8 +86,8 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
       }
       if(!samePoint(previous,row.end)||!offset&&row.closed&&!near(row.start,row.end))return false
       if(row.measurement!==undefined){
-        // Native split/reverse can preserve fitter primitive lengths while the
-        // original split contract measures the public path at 32 samples.
+        // Native split, extract and reverse can preserve primitive lengths
+        // separately from the 32-sample public measurement.
         // This is a data-plane consistency check only: no reference token or
         // source authority crosses the Canvas transport.
         const m=row.measurement

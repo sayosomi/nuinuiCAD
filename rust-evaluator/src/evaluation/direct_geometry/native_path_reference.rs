@@ -33,6 +33,9 @@ struct Entry {
 pub(super) struct NativePathMeasurement {
     pub contributions: Vec<f64>,
     pub reverse_sum: bool,
+    // Receipt only. Explicit reverse is a new operation with no extract stations.
+    #[serde(skip)]
+    pub extraction: Option<Value>,
 }
 impl NativePathMeasurement {
     fn valid_for(&self, geometry: &Value) -> bool {
@@ -59,6 +62,7 @@ impl NativePathMeasurement {
         Self {
             contributions: self.contributions.iter().rev().copied().collect(),
             reverse_sum: !self.reverse_sum,
+            extraction: None,
         }
     }
 }
@@ -143,7 +147,16 @@ impl Store {
                 {
                     return Err(invalid());
                 }
+                let proof_bytes = measurement
+                    .extraction
+                    .as_ref()
+                    .map(serde_json::to_vec)
+                    .transpose()
+                    .map_err(|e| e.to_string())?
+                    .map_or(0, |bytes| bytes.len());
                 bytes
+                    .checked_add(proof_bytes)
+                    .ok_or_else(invalid)?
                     .checked_add(
                         serde_json::to_vec(measurement)
                             .map_err(|e| e.to_string())?
@@ -302,7 +315,7 @@ pub(super) fn retain_derived<const N: usize>(
         })?
         .ok_or_else(|| "Native path retention capacity exceeded".into())
 }
-// The origin bit is set exclusively by the native offset-derived join/split/reverse
+// The origin bit is set exclusively by the native offset-derived join/split/extract/reverse
 // construction route, never by a wire field or arbitrary joined shape.
 pub(super) fn retain_offset_joined(geometry: &Value) -> Result<Value, String> {
     STORE
@@ -422,10 +435,12 @@ mod tests {
         let measurement = NativePathMeasurement {
             contributions: vec![3.],
             reverse_sum: false,
+            extraction: None,
         };
         let invalid = NativePathMeasurement {
             contributions: vec![2.],
             reverse_sum: false,
+            extraction: None,
         };
         let item = (&joined, Some(&measurement));
         let pair = [item, item];
@@ -490,10 +505,12 @@ mod tests {
         let correct = NativePathMeasurement {
             contributions: vec![2.],
             reverse_sum: false,
+            extraction: None,
         };
         let invalid = NativePathMeasurement {
             contributions: vec![1.],
             reverse_sum: false,
+            extraction: None,
         };
         assert!(store
             .try_insert_many(&[(&geometry, Some(&correct)), (&geometry, Some(&invalid))])

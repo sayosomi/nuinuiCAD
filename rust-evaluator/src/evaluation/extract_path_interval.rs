@@ -1070,13 +1070,42 @@ pub(crate) fn extract_identity_free_interval(
     )
 }
 
+// Capture the selected lengths before materialized reversal remeasures
+// cubics. A closed wrap never calls the reversal callback.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn extract_retained_interval(
+    source: &Value,
+    left: &ExtractBoundary,
+    right: &ExtractBoundary,
+) -> Result<(ExtractInterval, Vec<f64>, bool), ExtractError> {
+    let lengths = |path: &Value| {
+        path["segments"]
+            .as_array()?
+            .iter()
+            .map(|s| field(s, "length"))
+            .collect::<Option<Vec<_>>>()
+    };
+    let mut reversed = None;
+    let result = extract_path_interval_with_reverse(source, left, right, "", "", |forward| {
+        let mut contributions = lengths(forward)?;
+        contributions.reverse();
+        reversed = Some(contributions);
+        reverse_line_like_geometry(forward)
+    })?;
+    let reverse_sum = reversed.is_some();
+    let contributions = reversed
+        .or_else(|| lengths(&result.geometry))
+        .ok_or_else(|| error("invalid-source"))?;
+    Ok((result, contributions, reverse_sum))
+}
+
 fn extract_path_interval_with_reverse(
     source: &Value,
     left: &ExtractBoundary,
     right: &ExtractBoundary,
     element_id: &str,
     name: &str,
-    reverse: fn(&Value) -> Option<Value>,
+    reverse: impl FnOnce(&Value) -> Option<Value>,
 ) -> Result<ExtractInterval, ExtractError> {
     let invalid = || error("invalid-source");
     let segments = validated_segments(source)?;
