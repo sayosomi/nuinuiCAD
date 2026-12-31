@@ -1,0 +1,211 @@
+//! Explicit ordinary lineage. Raw traversal never issues a certificate.
+use super::*;
+use native_path_reference::{certify_batch, digest, OrdinaryOrigin};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Operand {
+    path: Object<WirePath>,
+    certificate: Option<Object<OrdinaryToken>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(super) enum Operation {
+    Join {
+        paths: Vec<Object<Operand>>,
+        closed: bool,
+    },
+    Reverse {
+        source: Object<Operand>,
+    },
+    Split {
+        source: Object<Operand>,
+        at: [WireNumber; 2],
+    },
+    Extract {
+        source: Object<Operand>,
+        left: Object<WireExtractBoundary>,
+        right: Object<WireExtractBoundary>,
+    },
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Side {
+    Near,
+    Far,
+}
+
+impl Operand {
+    fn resolve(&self, allow_primitive: bool) -> Result<Value, String> {
+        let path = json!(self.path);
+        match (&self.path.0, &self.certificate) {
+            (WirePath::JoinedPath { .. }, Some(token)) => token.0.verify(&path, None)?,
+            (
+                WirePath::Line { .. }
+                | WirePath::ArcLine { .. }
+                | WirePath::BezierCurve { .. }
+                | WirePath::Polyline { .. },
+                None,
+            ) if allow_primitive => validate_path(&path)?,
+            _ => return Err("Expected certified ordinary joined path".into()),
+        }
+        Ok(path)
+    }
+}
+
+fn origin(
+    operation: [u8; 32],
+    side: Option<Side>,
+    stations: Option<&Value>,
+) -> Result<OrdinaryOrigin, String> {
+    Ok(OrdinaryOrigin::Derived {
+        operation,
+        output: digest(&json!({"side":side,"stations":stations}))?,
+    })
+}
+
+// Preserve the numeric owner's stored lengths and unwrapped angles. Check
+// representability in the exact wire type without raw geometric revalidation.
+fn projected(shape: &Value) -> Result<Value, String> {
+    let path = identity_free_geometry_value(shape).ok_or("Invalid ordinary result")?;
+    let wire = serde_json::from_value::<WirePath>(path.clone()).map_err(|e| e.to_string())?;
+    if digest(&ordinary_receipt(wire)?)? != digest(&path)? {
+        return Err("Invalid ordinary result projection".into());
+    }
+    Ok(json!({"path":path}))
+}
+
+impl Operation {
+    fn inputs(&self) -> Result<Vec<Value>, String> {
+        match self {
+            Self::Join { paths, .. } => {
+                if !paths.iter().any(|p| p.0.certificate.is_some()) {
+                    return Err("Nested join requires a certified operand".into());
+                }
+                paths.iter().map(|p| p.0.resolve(true)).collect()
+            }
+            // A primitive extract constructs an ordinary joined result itself.
+            // An uncertified raw joined source remains categorically ineligible.
+            Self::Extract { source, .. } => Ok(vec![source.0.resolve(true)?]),
+            Self::Reverse { source } | Self::Split { source, .. } => {
+                Ok(vec![source.0.resolve(false)?])
+            }
+        }
+    }
+
+    pub(super) fn verify(
+        self,
+        token: OrdinaryToken,
+        path: WirePath,
+        side: Option<Side>,
+        stations: Option<Object<WireExtractionStations>>,
+    ) -> Result<Value, String> {
+        self.inputs()?;
+        let stations = stations.map(|s| s.0.receipt()).transpose()?;
+        token.verify(
+            &ordinary_receipt(path)?,
+            Some(origin(digest(&json!(self))?, side, stations.as_ref())?),
+        )?;
+        Ok(json!({}))
+    }
+
+    pub(super) fn derive(self) -> Result<Value, String> {
+        let inputs = self.inputs()?;
+        let operation = digest(&json!(self))?;
+        let mut result = match self {
+            Self::Join { closed, .. } => projected(&join_identity_free_paths(
+                &inputs,
+                closed,
+                &vec![false; inputs.len()],
+            )?)?,
+            Self::Reverse { .. } => projected(
+                &reverse_identity_free_path(&inputs[0]).ok_or("Cannot reverse ordinary path")?,
+            )?,
+            Self::Split { at, .. } => {
+                let (near, far) = split_identity_free_geometry(
+                    &inputs[0],
+                    SplitOrigin::Ordinary,
+                    measurement_point(at)?,
+                )
+                .map_err(|e| format!("Split failed: {e}"))?;
+                let (mut near, mut far) = (projected(&near)?, projected(&far)?);
+                certify_batch(
+                    [
+                        (&mut near, origin(operation, Some(Side::Near), None)?),
+                        (&mut far, origin(operation, Some(Side::Far), None)?),
+                    ],
+                    true,
+                )?;
+                return Ok(json!({"near":near,"far":far}));
+            }
+            Self::Extract { left, right, .. } => {
+                let interval = extract_identity_free_interval(
+                    &inputs[0],
+                    &left.0.native()?,
+                    &right.0.native()?,
+                )
+                .map_err(extraction_error)?;
+                let mut result = projected(&interval.geometry)?;
+                result["extractionStations"] = extraction_stations(&interval);
+                result
+            }
+        };
+        let receipt = origin(operation, None, result.get("extractionStations"))?;
+        certify_batch([(&mut result, receipt)], true)?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn call(request: Value) -> Result<Value, String> {
+        construct(serde_json::from_value(request).unwrap())
+    }
+    fn root() -> Value {
+        json!({"op":"join","certificate":"ordinary","closed":false,"paths":[
+            {"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10,"startAngleDeg":0,"endAngleDeg":0}
+        ]})
+    }
+
+    #[test]
+    fn certified_chain_requires_actual_live_sources_and_parameters() {
+        native_path_reference::initialize("a".repeat(32)).unwrap();
+        let a = call(root()).unwrap();
+        let b = call(root()).unwrap();
+        let derive = |op: Value| call(json!({"op":"ordinaryDerive","operation":op}));
+        let nested = json!({"kind":"join","paths":[a],"closed":false});
+        let joined = derive(nested.clone()).unwrap();
+        assert_eq!(joined["path"], a["path"]);
+        let mut verify = json!({"op":"ordinaryVerifyDerived","operation":nested,"path":joined["path"],"certificate":joined["certificate"]});
+        call(verify.clone()).unwrap();
+        verify["operation"]["paths"][0] = b.clone();
+        assert!(call(verify).is_err());
+        let reverse = derive(json!({"kind":"reverse","source":joined})).unwrap();
+        let split = json!({"kind":"split","source":reverse,"at":[4,0]});
+        let pair = derive(split.clone()).unwrap();
+        let mut verify = json!({"op":"ordinaryVerifyDerived","operation":split,"side":"near","path":pair["near"]["path"],"certificate":pair["near"]["certificate"]});
+        call(verify.clone()).unwrap();
+        verify["operation"]["at"] = json!([5, 0]);
+        assert!(call(verify).is_err());
+        let extract = json!({"kind":"extract","source":pair["near"],"left":{"kind":"start"},"right":{"kind":"end"}});
+        let interval = derive(extract).unwrap();
+        let trim = |source: &Value, end: &str, x: i32| {
+            call(json!({"op":"ordinaryExtendTrim","path":source["path"],"certificate":source["certificate"],"endpoint":end,"target":[x,0]})).unwrap()
+        };
+        let first = trim(&interval, "start", 9);
+        assert_eq!(trim(&first, "end", 6)["path"]["length"], 3.);
+        assert_eq!(first["path"]["length"], 5.);
+        for source in [a.clone(), reverse, pair["near"].clone(), interval] {
+            assert!(derive(json!({"kind":"reverse","source":{"path":source["path"]}})).is_err());
+        }
+        call(json!({"op":"ordinaryRelease","certificate":a["certificate"]})).unwrap();
+        let fresh = call(root()).unwrap();
+        assert_eq!(
+            fresh["certificate"]["ordinarySlot"],
+            a["certificate"]["ordinarySlot"]
+        );
+        assert!(derive(nested).is_err());
+    }
+}

@@ -24,13 +24,17 @@ pub(super) enum OrdinaryOrigin {
     Join {
         inputs: [u8; 32],
     },
+    Derived {
+        operation: [u8; 32],
+        output: [u8; 32],
+    },
     Endpoint {
         source_generation: u64,
         start: bool,
         target: [u64; 2],
     },
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct OrdinaryToken {
     instance: String,
@@ -40,7 +44,7 @@ pub(super) struct OrdinaryToken {
 // Hash the entire decoded Value, including signed zeros. Both the native
 // projection and the strict wire decoder produce sorted object keys and
 // binary64 numbers. Do not validate by remeasuring or normalizing angles.
-fn digest(path: &Value) -> Result<[u8; 32], String> {
+pub(super) fn digest(path: &Value) -> Result<[u8; 32], String> {
     let bytes = serde_json::to_vec(path).map_err(|e| e.to_string())?;
     Ok(Sha256::digest(bytes).into())
 }
@@ -57,34 +61,56 @@ pub(super) fn ordinary_stats(instance: &str) -> Result<Value, String> {
     })
 }
 pub(super) fn certify(result: &mut Value, origin: OrdinaryOrigin) -> Result<(), String> {
+    certify_batch([(result, origin)], false)
+}
+
+// All fallible work precedes slot allocation, including generation overflow.
+pub(super) fn certify_batch<const N: usize>(
+    results: [(&mut Value, OrdinaryOrigin); N],
+    required: bool,
+) -> Result<(), String> {
     STORE.with(|cell| {
         let mut store = cell.borrow_mut();
         let store = &mut *store;
         let nonce = store.nonce.as_deref().ok_or_else(invalid)?;
         store.require(nonce)?;
         let pool = &mut store.ordinary;
-        if pool.slots.len() - pool.free.len() >= MAX_CERTIFICATES {
-            return Ok(());
+        if pool.slots.len() - pool.free.len() + N > MAX_CERTIFICATES {
+            return if required {
+                Err("Ordinary descendant certificate capacity exceeded".into())
+            } else {
+                Ok(())
+            };
         }
-        let generation = store.next_generation.checked_add(1).ok_or_else(invalid)?;
-        let entry = Certificate {
-            generation,
-            digest: digest(&result["path"])?,
-            origin,
-        };
-        let slot = if let Some(slot) = pool.free.pop() {
-            pool.slots[slot] = Some(entry);
-            slot
-        } else {
-            pool.slots.push(Some(entry));
-            pool.slots.len() - 1
-        };
-        store.next_generation = generation;
-        result["certificate"] = json!({
-            "instance":nonce,
-            "ordinarySlot":slot.to_string(),
-            "generation":generation.to_string()
-        });
+        store
+            .next_generation
+            .checked_add(N as u64)
+            .ok_or_else(invalid)?;
+        let mut digests = [[0; 32]; N];
+        for ((result, _), slot) in results.iter().zip(&mut digests) {
+            *slot = digest(&result["path"])?;
+        }
+        for ((result, origin), digest) in results.into_iter().zip(digests) {
+            store.next_generation += 1;
+            let generation = store.next_generation;
+            let entry = Certificate {
+                generation,
+                digest,
+                origin,
+            };
+            let slot = if let Some(slot) = pool.free.pop() {
+                pool.slots[slot] = Some(entry);
+                slot
+            } else {
+                pool.slots.push(Some(entry));
+                pool.slots.len() - 1
+            };
+            result["certificate"] = json!({
+                "instance":nonce,
+                "ordinarySlot":slot.to_string(),
+                "generation":generation.to_string()
+            });
+        }
         Ok(())
     })
 }
@@ -765,5 +791,28 @@ mod tests {
         verify["source"] = a["certificate"].clone();
         verify["path"]["segments"][0]["length"] = json!(8.000000000000002);
         assert!(call(verify).is_err());
+    }
+
+    #[test]
+    fn ordinary_split_reserves_both_slots_before_consuming_a_generation() {
+        use super::super::construct;
+        let call = |request: Value| construct(serde_json::from_value(request).unwrap());
+        initialize(A.into()).unwrap();
+        let join = json!({"op":"join","certificate":"ordinary","closed":false,"paths":[
+            {"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10,"startAngleDeg":0,"endAngleDeg":0}
+        ]});
+        let source = call(join.clone()).unwrap();
+        let split =
+            json!({"op":"ordinaryDerive","operation":{"kind":"split","source":source,"at":[4,0]}});
+        for _ in 1..MAX_CERTIFICATES - 1 {
+            assert!(call(join.clone()).unwrap()["certificate"].is_object());
+        }
+        let generation = STORE.with(|cell| cell.borrow().next_generation);
+        assert!(call(split).unwrap_err().contains("capacity"));
+        assert_eq!(ordinary_stats(A).unwrap()["entries"], MAX_CERTIFICATES - 1);
+        assert_eq!(
+            call(join).unwrap()["certificate"]["generation"],
+            (generation + 1).to_string()
+        );
     }
 }

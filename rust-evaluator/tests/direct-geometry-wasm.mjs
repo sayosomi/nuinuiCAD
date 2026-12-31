@@ -1254,7 +1254,11 @@ test('ordinary join certificates bind immutable native endpoint receipts and ind
   const ordinaryStats=()=>result({op:'ordinaryStats',instance})
   assert.equal(ordinaryStats().entries,5)
   // b, first, second, fresh and the last successful move remain live.
-  for(let i=5;i<4096;i++)assert.ok(result(join).certificate)
+  for(let i=5;i<4095;i++)assert.ok(result(join).certificate)
+  assert.match(exact({op:'ordinaryDerive',operation:{kind:'split',source:b,at:[4,0]}}).error,/capacity/)
+  assert.equal(ordinaryStats().entries,4095)
+  assert.ok(result(join).certificate)
+  assert.match(exact({op:'ordinaryDerive',operation:{kind:'reverse',source:b}}).error,/capacity/)
   const unproven=result(join)
   assert.deepEqual(unproven,result(raw))
   assert.equal(exact({op:'ordinaryExtendTrim',...unproven,endpoint:'start',target:[2,0]}).ok,false)
@@ -1285,3 +1289,128 @@ test('ordinary mixed join binds primitive order, controls and exact arc sweep',a
     assert.equal(exact({...check,path}).ok,false)
   }
 })
+
+test('ordinary descendants bind live operands, split side and extraction stations',async()=>{
+  const h=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  result({op:'nativePathInit',instance:'d'.repeat(32)})
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const root={op:'join',paths:[line],closed:false,certificate:'ordinary'}
+  const a=result(root), b=result(root)
+  const derive=operation=>result({op:'ordinaryDerive',operation})
+  const verify=(operation,output)=>({op:'ordinaryVerifyDerived',operation,...output})
+  const reject=request=>assert.equal(exact(request).ok,false,JSON.stringify(request))
+  const next={path:{...line,start:line.end,end:{x:20,y:0}}}
+  const join={kind:'join',paths:[a,next],closed:false}
+  const nested=derive(join)
+  assert.equal(nested.path.length,20)
+  result(verify(join,nested))
+  reject(verify({...join,paths:[b,next]},nested))
+  reject(verify({...join,paths:[next,a]},nested))
+  reject(verify({...join,closed:true},nested))
+  const reverse={kind:'reverse',source:nested}
+  const reversed=derive(reverse)
+  result(verify(reverse,reversed))
+  assert.equal(reversed.path.start.x,20)
+  const split={kind:'split',source:reversed,at:[12,0]}
+  const {near,far}=derive(split)
+  for(const [side,out] of Object.entries({near,far})){
+    result(verify(split,{...out,side}))
+    reject(verify(split,{...out,side:side==='near'?'far':'near'}))
+    reject(verify({...split,at:[13,0]},{...out,side}))
+  }
+  const extract={kind:'extract',source:far,left:{kind:'point',value:[9,0]},right:{kind:'end'}}
+  const interval=derive(extract)
+  result(verify(extract,interval))
+  reject(verify({...extract,left:{kind:'start'}},interval))
+  reject(verify(extract,{...interval,extractionStations:undefined}))
+  const move=(source,endpoint,x)=>result({op:'ordinaryExtendTrim',path:source.path,certificate:source.certificate,endpoint,target:[x,0]})
+  const first=move(interval,'start',8), second=move(first,'end',2)
+  assert.equal(second.path.length,6)
+  assert.equal(first.path.length,8)
+  assert.equal(move(near,'start',18).path.length,6)
+  for(const path of [a.path,result({op:'reverse',path:a.path}).path,
+    result({op:'split',source:a.path,at:[4,0]}).near.path,
+    result({op:'extract',source:a.path,left:{kind:'start'},right:{kind:'end'}}).path]){
+    for(const operation of [{...join,paths:[a,{path}]},...[reverse,split,extract].map(op=>({...op,source:{path}}))])
+      reject({op:'ordinaryDerive',operation})
+  }
+  const changed=structuredClone(nested)
+  changed.path.segments[0].length+=1e-14
+  reject({op:'ordinaryDerive',operation:{kind:'reverse',source:changed}})
+  reject(verify(join,changed))
+  const foreign={...a,certificate:{...a.certificate,instance:'f'.repeat(32)}}
+  reject({op:'ordinaryDerive',operation:{...join,paths:[foreign,next]}})
+  const offset=result({op:'offsetLine',sources:[line],distance:2,side:'right',closed:false,suppressTrimWarnings:false,retention:'required'})
+  for(const path of [offset.path,offset.reference]){
+    reject({op:'ordinaryDerive',operation:{...join,paths:[a,{path}]}})
+  }
+  const forged={...a,certificate:{...a.certificate,generation:b.certificate.generation}}
+  reject({op:'ordinaryDerive',operation:{...reverse,source:forged}})
+  result({op:'ordinaryRelease',certificate:a.certificate})
+  const fresh=result(root)
+  assert.equal(fresh.certificate.ordinarySlot,a.certificate.ordinarySlot)
+  reject(verify(join,nested))
+  reject(verify({...join,paths:[fresh,next]},nested))
+  reject({op:'ordinaryDerive',operation:join})
+  result(verify(reverse,reversed))
+})
+
+test('ordinary descendants keep unwrapped arc angles and the native reversal total',async()=>{
+  const h=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  result({op:'nativePathInit',instance:'e'.repeat(32)})
+  const join=path=>result({op:'join',paths:[path],closed:false,certificate:'ordinary'})
+  const derive=operation=>{
+    const out=result({op:'ordinaryDerive',operation})
+    result({op:'ordinaryVerifyDerived',operation,...out})
+    return out
+  }
+  const arc=join(result({op:'arc',center:[0,0],radius:10,startAngle:350,endAngle:400,direction:'counterclockwise'}).path)
+  for(const operation of [{kind:'reverse',source:arc},{kind:'extract',source:arc,left:{kind:'end'},right:{kind:'start'}}]){
+    const reversed=derive(operation)
+    assert.equal(reversed.path.segments[0].startAngleDeg,400)
+    assert.deepEqual(reversed.path.start,arc.path.end)
+    const nested=derive({kind:'join',paths:[{path:reversed.path,certificate:reversed.certificate}],closed:false})
+    assert.deepEqual(nested.path.segments,reversed.path.segments)
+    const moved=result({op:'ordinaryExtendTrim',...nested,endpoint:'end',target:[10,0]})
+    assert.deepEqual(moved.path.start,reversed.path.start)
+    assert.deepEqual(derive({kind:'reverse',source:moved}).path.end,moved.path.start)
+  }
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65})
+  const cubic=join({kind:'bezierCurve',segments:curve.segments,length:curve.length})
+  const [s]=cubic.path.segments
+  const target=['x','y'].map(k=>(s.start[k]+3*s.control1[k]+3*s.control2[k]+s.end[k])/8)
+  const trim=result({op:'ordinaryExtendTrim',...cubic,endpoint:'start',target})
+  const back=derive({kind:'reverse',source:trim})
+  assert.deepEqual(back.path.end,trim.path.start)
+  assert.equal(back.path.segments[0].length,trim.path.segments[0].length)
+  assert.deepEqual(derive({kind:'join',paths:[back],closed:false}).path.segments,back.path.segments)
+  const source=join(result({op:'polyline',points:[[0,0],[1,1],[3,2],[33,2]],closed:false}).path)
+  const operation={kind:'reverse',source}
+  const reversed=derive(operation)
+  const resummed=reversed.path.segments.reduce((n,s)=>n+s.length,0)
+  assert.equal(reversed.path.length,source.path.length)
+  assert.notEqual(resummed,source.path.length)
+  assert.equal(exact({op:'ordinaryVerifyDerived',operation,...reversed,path:{...reversed.path,length:resummed}}).ok,false)
+})
+
+test('ordinary certificate can originate at real primitive extraction, not a raw joined descendant',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}');
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry};
+  result({op:'nativePathInit',instance:'d'.repeat(32)});
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:180};
+  const operation={kind:'extract',source:{path:line},left:{kind:'point',value:[2,0]},right:{kind:'point',value:[8,0]}};
+  const extracted=result({op:'ordinaryDerive',operation});
+  assert.equal(extracted.path.length,6);
+  assert.deepEqual(extracted.path.start,{x:2,y:0});
+  const receipt={op:'ordinaryVerifyDerived',operation,...extracted};
+  assert.equal(exact(receipt).ok,true);
+  assert.equal(exact({...receipt,operation:{...operation,left:{kind:'point',value:[3,0]}}}).ok,false);
+  const moved=result({op:'ordinaryExtendTrim',certificate:extracted.certificate,path:extracted.path,endpoint:'start',target:[4,0]});
+  assert.equal(moved.path.length,4);
+  const raw=result({op:'join',paths:[line],closed:false}).path;
+  assert.equal(exact({op:'ordinaryDerive',operation:{...operation,source:{path:raw}}}).ok,false);
+});

@@ -45,6 +45,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 mod native_path_reference;
+mod ordinary_descendant;
 use native_path_reference::OrdinaryToken;
 
 // Derived struct deserialization also accepts positional sequences. At this
@@ -143,6 +144,17 @@ enum Geometry {
         source: Box<Object<WirePath>>,
         endpoint: PathEndpoint,
         target: [WireNumber; 2],
+    },
+    OrdinaryDerive {
+        operation: Object<ordinary_descendant::Operation>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OrdinaryVerifyDerived {
+        operation: Object<ordinary_descendant::Operation>,
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        side: Option<ordinary_descendant::Side>,
+        extraction_stations: Option<Object<WireExtractionStations>>,
     },
     OrdinaryRelease {
         certificate: Object<OrdinaryToken>,
@@ -491,7 +503,7 @@ impl WireExtractionStations {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum WireExtractBoundary {
     Start {},
@@ -1556,6 +1568,23 @@ fn split_result(
     Ok(json!({"near":split_path_result(&near)?,"far":split_path_result(&far)?}))
 }
 
+fn extraction_error(e: super::extract_path_interval::ExtractError) -> String {
+    format!(
+        "Extract interval failed: {}{}",
+        e.code,
+        e.boundary
+            .map(|boundary| format!(" ({boundary})"))
+            .unwrap_or_default()
+    )
+}
+
+fn extraction_stations(result: &super::extract_path_interval::ExtractInterval) -> Value {
+    json!({
+        "left":{"segmentIndex":result.left.0,"t":result.left.1},
+        "right":{"segmentIndex":result.right.0,"t":result.right.1}
+    })
+}
+
 fn extract_result(
     source: WirePath,
     left: WireExtractBoundary,
@@ -1579,16 +1608,8 @@ fn extract_result(
         }
         extract_identity_free_interval(&source, &left, &right).map(|result| (result, None))
     }
-    .map_err(|e| {
-        format!(
-            "Extract interval failed: {}{}",
-            e.code,
-            e.boundary
-                .map(|boundary| format!(" ({boundary})"))
-                .unwrap_or_default()
-        )
-    })?;
-    let stations = json!({"left":{"segmentIndex":result.left.0,"t":result.left.1},"right":{"segmentIndex":result.right.0,"t":result.right.1}});
+    .map_err(extraction_error)?;
+    let stations = extraction_stations(&result);
     if let Some((contributions, reverse_sum)) = measured {
         // Only the native interval assembler decides which sampled endpoints
         // survive. Strip identities without projecting or re-angling an arc.
@@ -1824,6 +1845,16 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
 
 fn construct(geometry: Geometry) -> Result<Value, String> {
     match geometry {
+        Geometry::OrdinaryDerive { operation } => operation.0.derive(),
+        Geometry::OrdinaryVerifyDerived {
+            operation,
+            certificate,
+            path,
+            side,
+            extraction_stations,
+        } => operation
+            .0
+            .verify(certificate.0, path.0, side, extraction_stations),
         Geometry::OrdinaryRelease { certificate } => certificate.0.release(),
         Geometry::OrdinaryStats { instance } => native_path_reference::ordinary_stats(&instance),
         Geometry::OrdinaryVerifyJoin {
