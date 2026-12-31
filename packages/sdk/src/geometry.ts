@@ -1412,6 +1412,51 @@ export function tangentAngle(input:TangentAngleInput):number
 export function tangentAngle(input:unknown,...rest:unknown[]):number {
   return measure('tangentAngle',input,rest,['path','point'])
 }
+type TransformSource = Point | Segment
+type TransformResult<S extends TransformSource> = S extends Point ? Point : Segment
+export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
+export type TransformInput<S extends TransformSource=TransformSource> = Readonly<{source:S}> & TransformOptions
+export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
+
+function applyTransform(source:unknown,transform:object):TransformSource{
+  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point or Segment')
+  if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
+  if(!paths.has(source)||(source as Path).kind!=='segment')throw new TypeError('Expected a constructed Point or Segment')
+  const operation={kind:'transform',source:ordinaryOperand(source as Segment),transform}
+  const raw=construct('ordinaryDerive',{operation})
+  try{
+    const receipt=objectRecord(raw,['path','certificate'])
+    objectRecord(construct('ordinaryVerifyDerived',{operation,...receipt}),[])
+    const result=decodeOrdinaryEndpoint(receipt,'segment') as Segment
+    bindOrdinaryPathCertificate(result,receipt.certificate)
+    return result
+  }catch(error){discardPacket(raw);throw error}
+}
+
+/** Translate, optionally mirror X, scale and rotate in Y-up degrees around the destination. */
+export function transform<S extends TransformSource>(source:S,options:TransformOptions):TransformResult<S>
+export function transform<S extends TransformSource>(input:TransformInput<S>):TransformResult<S>
+export function transform(input:unknown,...rest:unknown[]):TransformSource{
+  if(rest.length>1)throw new TypeError('Too many transform arguments')
+  const options=objectRecord(rest.length?rest[0]:input,rest.length?['from']:['source','from'],['to','angle','scale','mirrorX'])
+  const from=tuple(options.from)
+  const to=Object.hasOwn(options,'to')?tuple(options.to):from
+  const angle=Object.hasOwn(options,'angle')?finite(options.angle,'angle'):0
+  const scale=Object.hasOwn(options,'scale')?finite(options.scale,'scale'):1
+  const mirrorX=Object.hasOwn(options,'mirrorX')?options.mirrorX:false
+  if(scale<=0)throw new RangeError('Transform scale must be positive')
+  if(typeof mirrorX!=='boolean')throw new TypeError('Expected boolean mirrorX')
+  return applyTransform(rest.length?input:options.source,{kind:'move',from,to,angle,scale,mirrorX})
+}
+
+/** Reflect across the infinite line through two distinct points. */
+export function mirrorMove<S extends TransformSource>(source:S,axisPoint1:Point,axisPoint2:Point):TransformResult<S>
+export function mirrorMove<S extends TransformSource>(input:MirrorMoveInput<S>):TransformResult<S>
+export function mirrorMove(input:unknown,...rest:unknown[]):TransformSource{
+  const args=namedOrPositional(input,rest,['source','axisPoint1','axisPoint2'])
+  return applyTransform(args.source,{kind:'reflect',axisPoint1:tuple(args.axisPoint1),axisPoint2:tuple(args.axisPoint2)})
+}
+
 export type ReverseInput = Readonly<{path:Path}>
 /** Reverse traversal direction without recreating the original geometry. */
 export function reverse(path:Segment):Segment

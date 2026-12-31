@@ -50,6 +50,7 @@ mod native_path_reference;
 mod ordinary_descendant;
 mod retained_corner;
 mod retained_edge;
+mod transform;
 use native_path_reference::OrdinaryToken;
 
 // Derived struct deserialization also accepts positional sequences. At this
@@ -228,6 +229,10 @@ enum Geometry {
     },
     NativePathDispose {
         instance: String,
+    },
+    TransformPoint {
+        source: [WireNumber; 2],
+        transform: Object<transform::Spec>,
     },
     Point {
         x: WireNumber,
@@ -2316,6 +2321,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
         Geometry::NativePathVerifyEndpoint { .. } => {
             Err("Expected a retained endpoint receipt".into())
         }
+        Geometry::TransformPoint { source, transform } => transform.0.point(source),
         Geometry::Point { x, y } => Ok(json!({"point":pair(wire_point([x,y])?)?})),
         Geometry::Offset { from, dx, dy } => {
             let (dx, dy) = (dx.0, dy.0);

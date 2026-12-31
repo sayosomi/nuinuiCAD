@@ -27,6 +27,10 @@ pub(super) enum Operation {
         endpoint: PathEndpoint,
         target: [WireNumber; 2],
     },
+    Transform {
+        source: Object<Operand>,
+        transform: Object<transform::Spec>,
+    },
     Reverse {
         source: Object<Operand>,
     },
@@ -126,6 +130,12 @@ impl Operation {
             // A primitive extract constructs an ordinary joined result itself.
             // An uncertified raw joined source remains categorically ineligible.
             Self::Extract { source, .. } => Ok(vec![source.0.resolve(true)?]),
+            Self::Transform { source, .. } => {
+                if !matches!(source.0.path.0, WirePath::Line { .. }) {
+                    return Err("Transform requires a certified segment".into());
+                }
+                Ok(vec![source.0.resolve(false)?])
+            }
             Self::ExtendTrim { source, .. }
             | Self::Reverse { source }
             | Self::Split { source, .. } => Ok(vec![source.0.resolve(false)?]),
@@ -232,6 +242,7 @@ impl Operation {
                 let path = simple_endpoint_path(&inputs[0], end, wire_point(target)?)?;
                 json!({"path":path})
             }
+            Self::Transform { transform, .. } => projected(&transform.0.line(&inputs[0])?)?,
             Self::Reverse { .. } => projected(
                 &reverse_identity_free_path(&inputs[0]).ok_or("Cannot reverse ordinary path")?,
             )?,

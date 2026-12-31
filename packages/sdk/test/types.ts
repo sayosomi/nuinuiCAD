@@ -1,4 +1,4 @@
-import { corner,polyline,edge as connect,extendTrim,type Segment,type Arc } from '../src/index.ts'
+import { transform,mirrorMove,corner,polyline,edge as connect,extendTrim,type Segment,type Arc } from '../src/index.ts'
 import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
@@ -13,6 +13,28 @@ export function checkTypes() {
   const b = point({ x: 12, y: 0 })
   const edge = segment({ start: a, end: b })
   const poly=polyline([a,b])
+  const moved=transform(edge,{from:a,to:b,angle:90,scale:2,mirrorX:true})
+  const reflected=mirrorMove({source:edge,axisPoint1:a,axisPoint2:b})
+  const copied=transform({source:a,from:b})
+  const reflectedPoint=mirrorMove(a,a,b)
+  const refined=transform(edge as Segment & {extra:true},{from:a})
+  const refinedPoint=mirrorMove(a as Point & {extra:true},a,b)
+  type Results=Assert<Equal<[typeof moved,typeof reflected,typeof copied,typeof reflectedPoint,typeof refined,typeof refinedPoint],
+    [Segment,Segment,Point,Point,Segment,Point]>>
+  const results:Results=true
+  void [results,moved,reflected,copied,reflectedPoint,refined,refinedPoint]
+  // @ts-expect-error polyline is outside the first transform stage
+  transform(poly,{from:a})
+  // @ts-expect-error arbitrary axis reflection also excludes other paths
+  mirrorMove({source:arc(a,2),axisPoint1:a,axisPoint2:b})
+  // @ts-expect-error origin is required
+  transform({source:a,angle:90})
+  // @ts-expect-error mirrorX is boolean
+  transform(edge,{from:a,mirrorX:1})
+  // @ts-expect-error axis points must be Points
+  mirrorMove(a,b,edge)
+  // @ts-expect-error explicit undefined is not omission
+  transform(a,{from:b,to:undefined})
   const rounded=corner(edge,'end',poly,'start',2)
   const lineTrim:Segment=rounded.first
   const sampled:OffsetPath=corner({line1:poly,line2:edge,endpoint1:'start',endpoint2:'end',radius:1}).first
