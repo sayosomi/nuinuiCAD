@@ -1061,6 +1061,17 @@ test('retained extract keeps materialized measurements, sampled endpoints and ex
   const cross=result({op:'polyline',points:[[10,-2],[5,3],[5,-7]],closed:false}).path
   const crossing=join([base.reference,cross])
   assert.match(exact(request(crossing.reference,point([5,-2]),end)).error,/ambiguous-station.*left/)
+  // Legacy reverse interval retains the unwrapped arc angle. Presentation
+  // may normalize the angle, but must not reproject either physical endpoint.
+  for(const [startAngle,endAngle,direction,expected] of [[350,400,'counterclockwise',400],[10,-40,'clockwise',-40]]){
+    const seamArc=result({op:'arc',center:[0,0],radius:10,startAngle,endAngle,direction}).path
+    const retained=offset([seamArc],3)
+    const reversed=extract(retained.reference,end,start)
+    assert.equal(reversed.path.segments[0].startAngleDeg,expected)
+    assert.deepEqual(reversed.path.start,retained.path.end)
+    assert.deepEqual(reversed.path.end,retained.path.start)
+    assert.equal(exact({op:'nativePathVerifyOffsetJoined',source:retained.reference,reference:reversed.reference,path:reversed.path,measurement:reversed.measurement,extractionStations:reversed.extractionStations}).ok,true)
+  }
   const saved=extract(root.reference)
   result({op:'nativePathRelease',reference:root.reference})
   assert.equal(exact(request(root.reference)).ok,false)
