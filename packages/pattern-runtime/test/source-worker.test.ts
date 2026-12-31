@@ -3424,3 +3424,41 @@ export const view=canvas({draw:()=>Drawing({})})
   const value=result.value as {joined:{intersection:unknown}}
   assert.deepEqual(value.joined.intersection,{x:26,y:10})
 }))
+
+test('standalone named Point and Path copies retain distinct actual references',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,transform} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const origin=point(0,0),to=point(10,5),far=point(30,5)
+  const mark=point(3,2),edge=segment(point(0,0),point(6,0))
+  const firstPoint=transform(mark,{from:origin,to}),secondPoint=transform(mark,{from:origin,to})
+  const firstPath=transform(edge,{from:origin,to}),secondPath=transform(edge,{from:origin,to})
+  const distant=transform(edge,{from:origin,to:far})
+  const guide=segment(secondPoint,secondPath.end),other=segment(secondPath.end,distant.start)
+  return {mark,edge,firstPoint,secondPoint,firstPath,secondPath,distant,guide,other}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'standalone-copies',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree&&result.sourceOutputs&&result.sourceUses)
+  const at=(name:string)=>result.sourceOutputs!.find(o=>o.path.join('.')===name)!
+  const body=(name:string)=>tree.bodies.find(o=>o.path.join('.')===name)!
+  assert.notEqual(body('firstPoint').object,body('secondPoint').object)
+  assert.notEqual(body('firstPath').object,body('secondPath').object)
+  assert.notEqual(at('firstPoint').site,at('secondPoint').site)
+  assert.notEqual(at('firstPath').site,at('secondPath').site)
+  const guide=at('guide'),sites=pattern.sourceSites!
+  assert.equal(result.sourceUses.find(u=>u.target.site===guide.site&&u.role==='start')!.input!.site,at('secondPoint').site)
+  assert.equal(result.sourceUses.find(u=>u.target.site===guide.site&&u.role==='end')!.input!.site,at('secondPath.end').site)
+  const value=result.value as {mark:unknown;firstPoint:unknown;secondPoint:unknown;edge:{end:unknown};firstPath:{end:unknown};secondPath:{end:unknown};distant:{start:unknown}}
+  assert.deepEqual(value.mark,{x:3,y:2});assert.deepEqual(value.edge.end,{x:6,y:0})
+  assert.deepEqual(value.firstPoint,value.secondPoint);assert.deepEqual(value.secondPoint,{x:13,y:7})
+  assert.deepEqual(value.firstPath.end,value.secondPath.end);assert.deepEqual(value.secondPath.end,{x:16,y:5})
+  assert.deepEqual(value.distant.start,{x:30,y:5})
+  const choices=referencePickExpressions(sites,snapshot,entry,auth(snapshot),guide.site,'end',at('secondPath.end'),result.sourceUses)
+  assert.ok(choices.some(c=>c.expression==='secondPath.end'))
+  assert.ok(!choices.some(c=>c.expression==='firstPath.end'))
+}))
