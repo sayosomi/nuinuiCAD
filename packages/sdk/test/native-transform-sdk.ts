@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier,extract,extendTrim,edge } from '../src/index.ts'
 import { initializeGeometryWasm,inspectBezierEvidence,canvasGeometry,ordinaryPathCertificateStats,nativePathReferenceStats,disposeNativePathReferences } from '../src/development.ts'
-import { construct,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
+import { construct,nativePathReference,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
 
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected actual geometry WASM')
@@ -311,7 +311,47 @@ near(edge(longOffset,'end',segment(point(24,2),point(24,4)),'start').first.lengt
 const retainedSeam=transform(join([flatOffset,segment(cut,point(0,8e-10))],true),{from:zero,scale:2})
 assert.equal(retainedSeam.closed,true)
 xy(reverse(retainedSeam).start,0,1.6e-9)
-assert.throws(()=>transform(reverse(flatOffset),opts),/live native/)
+// Ordinary reversals have no retained owner. Reverse twice to recover the
+// original traversal for direct comparison with the materialized legacy move.
+const rawBackwards=reverse(rawOffset),unowned=reverse(rawBackwards)
+const originalView=structuredClone(canvasGeometry(unowned,[]))
+for(const source of [rawBackwards,unowned])assert.equal(nativePathReference(source),undefined)
+near(unowned.length,113.21845370992855)
+const rawMoved=transform({source:unowned,...opts})
+assert.ok(nativePathReference(rawMoved))
+assert.deepEqual(canvasGeometry(rawMoved,[]),canvasGeometry(measuredOffset,[]))
+near(transform(rawBackwards,opts).length,169.83629336493)
+near(mirrorMove({source:rawBackwards,axisPoint1:from,axisPoint2:a}).length,113.22419557661996)
+assert.deepEqual(canvasGeometry(unowned,[]),originalView)
+for(const source of [rawBackwards,unowned])assert.equal(nativePathReference(source),undefined)
+// A trimmed mixed arc has a legitimately nonradial endpoint. Reversing
+// makes it the new start; legacy move remeasures at that actual start.
+const rawMixed=reverse(mixedOffset),rawMixedView=structuredClone(canvasGeometry(rawMixed,[]))
+assert.equal(nativePathReference(rawMixed),undefined)
+const rawMixedIdentity=transform(rawMixed,{from:zero})
+const rawMixedScaled=transform(rawMixed,opts)
+const rawMixedReflected=mirrorMove(rawMixed,from,a)
+assert.ok(nativePathReference(rawMixedIdentity))
+assert.deepEqual(rawMixedIdentity.start,mixedOffset.end)
+assert.deepEqual(rawMixedIdentity.end,mixedOffset.start)
+near(rawMixedScaled.length,rawMixedIdentity.length*1.5)
+near(rawMixedReflected.length,rawMixedIdentity.length)
+assert.deepEqual(canvasGeometry(rawMixed,[]),rawMixedView)
+assert.equal(nativePathReference(rawMixed),undefined)
+const rawClosed=reverse(rectangle)
+assert.equal(nativePathReference(rawClosed),undefined)
+for(const source of [rawClosed,reverse(rawClosed)]){
+  const moved=transform(source,opts)
+  assert.equal(moved.closed,true)
+  near(reverse(moved).length,276)
+  near(mirrorMove(source,from,a).length,184)
+}
+const rawFlat=reverse(flatOffset)
+const backwardsLong=transform(rawFlat,{from:zero,scale:2})
+xy(onLine(backwardsLong,{ratio:.25}),15,0)
+xy(reverse(backwardsLong).start,0,0)
+near(split(backwardsLong,cut).near.length,10)
+near(extract(backwardsLong,'start',cut).length,10)
 assert.throws(()=>transform(rawOffset,{from:zero,to:point(1e20,0)}))
 for(const field of ['contributions','closed','warnings']){
   const parse=JSON.parse,before=nativePathReferenceStats()
@@ -326,13 +366,13 @@ for(const field of ['contributions','closed','warnings']){
     }
     return response
   }
-  try{assert.throws(()=>transform(rawOffset,opts))}finally{JSON.parse=parse}
+  try{assert.throws(()=>transform(field==='warnings'?unowned:rawOffset,opts))}finally{JSON.parse=parse}
   assert.ok(changed);assert.deepEqual(nativePathReferenceStats(),before)
 }
 assert.deepEqual(canvasGeometry(rawOffset,[]),snapshot)
 
 const unchecked=transform as (...args:unknown[])=>unknown
-for(const invalid of [{...a},{...line},{...original},{...samplePoly},{...mixed},{...rawOffset},
+for(const invalid of [{...a},{...line},{...original},{...samplePoly},{...mixed},{...rawOffset},{...unowned},
   {...curve}]){
   assert.throws(()=>unchecked(invalid,{from}))
   assert.throws(()=>Reflect.apply(mirrorMove,null,[invalid,from,a]))
@@ -479,4 +519,6 @@ assert.deepEqual(transform(line,opts),moved)
 assert.deepEqual(inspectBezierEvidence(transform(curve,opts)),inspectBezierEvidence(scaled))
 disposeNativePathReferences()
 assert.throws(()=>transform(measuredOffset,opts),/disposed/)
+assert.throws(()=>transform(rawOffset,opts),/disposed/)
+assert.throws(()=>transform(rawFlat,opts),/retention unavailable/)
 console.log('PASS native transforms')

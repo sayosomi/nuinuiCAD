@@ -146,10 +146,10 @@ remains unsupported.
 Both forms of `transform` and `mirrorMove` accept ordinary `JoinedPath` values.
 The fresh join preserves traversal and closure, with lengths measured again
 by native geometry. Extraction stations belong to the source only.
-Both forms also accept genuine `OffsetPath` and offset-derived `JoinedPath`
-values with live native references. Each keeps its concrete kind. Native
-remeasurement uses 32 steps per cubic, so even identity can change the length
-of a raw offset. Construction warnings stay on the original offset.
-Transforms throw when custody is unavailable. S3b2 will address raw unmeasured
-offsets created without retention, including raw reversals. That fallback
-will exclude measured and retained results.
+Both forms also accept genuine SDK `OffsetPath` values, including unmeasured
+raw offsets and their reversals. Raw inputs pass the usual native offset
+validation and stay unretained. Measured or exact offsets and offset-derived
+`JoinedPath` values require their live native references. Each result keeps
+its concrete kind and requires fresh native retention. Native remeasurement
+uses 32 steps per cubic, so even identity can change the length of a raw
+offset. Construction warnings stay on the original offset.

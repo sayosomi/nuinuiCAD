@@ -1428,8 +1428,10 @@ function applyTransform(source:unknown,transform:object):TransformSource{
   if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'&&path.kind!=='bezier'&&path.kind!=='polyline'&&path.kind!=='joinedPath'&&path.kind!=='offsetLine'))throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline, JoinedPath or OffsetPath')
   if(path.kind==='offsetLine'||path.kind==='joinedPath'&&isOffsetJoin(path)){
     const reference=nativePathReference(path)
-    if(!reference)throw Error('Transform requires a live native path reference')
-    const request={path:reference,transform}
+    if(!reference&&(path.kind!=='offsetLine'||exactRetainedPaths.has(path)||joinedEvidence.get(path as OffsetPath)?.measurement))
+      throw Error('Transform requires a live native path reference')
+    requireNativePathStore()
+    const request={path:reference??canonicalPath(path),transform}
     return verifiedExactRetained({kind:'transform',...request},construct('nativePathTransform',request),path.kind,(path as JoinedPath|OffsetPath).closed)
   }
   const {operation,process,verify}=ordinaryOperation(path,'transform',{transform})

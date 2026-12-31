@@ -287,7 +287,7 @@ impl Spec {
         Ok(result)
     }
 
-    pub(super) fn joined(self, source: &Value) -> Result<Value, String> {
+    pub(super) fn joined(self, source: &Value, offset_derived: bool) -> Result<Value, String> {
         let result = transform_line_like_geometry(source, &self.native()?)
             .ok_or("Cannot transform segmented path")?;
         // The legacy segmented owner remeasures cubics and sums forward.
@@ -333,7 +333,19 @@ impl Spec {
                 Some("bezier") => &["start", "control1", "control2", "end"],
                 Some("arc") => {
                     let radius = native_number(output, "radius")?;
-                    if !consistent(native_number(input, "radius")? * scale, radius) {
+                    // Offset trimming can leave a legitimate endpoint off the
+                    // original circle. Legacy move measures the new radius at
+                    // the actual start (which can change on reversal). Verify
+                    // that radial span scales, not the stale construction radius.
+                    // Ordinary joins still require the canonical radius.
+                    let input_radius = if offset_derived {
+                        let start = endpoint(input, "start")?;
+                        let center = endpoint(input, "center")?;
+                        (start.x - center.x).hypot(start.y - center.y)
+                    } else {
+                        native_number(input, "radius")?
+                    };
+                    if !consistent(input_radius * scale, radius) {
                         return Err("Transform joined radius loses precision".into());
                     }
                     &["start", "center", "end"]

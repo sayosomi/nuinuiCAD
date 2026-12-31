@@ -254,7 +254,7 @@ impl Operation {
             Self::Transform { transform, .. } => projected(&if inputs[0]["kind"] == "polyline" {
                 transform.0.polyline(&inputs[0])?
             } else if inputs[0]["kind"] == "joinedPath" {
-                transform.0.joined(&inputs[0])?
+                transform.0.joined(&inputs[0], false)?
             } else {
                 transform.0.path(&inputs[0])?
             })?,
