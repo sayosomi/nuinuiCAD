@@ -199,7 +199,7 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
-writeFileSync(join(workspace,'endpoint-processing.ts'),`import {canvas,definePart,point,segment,edge,extendTrim} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'endpoint-processing.ts'),`import {canvas,definePart,point,segment,edge,extendTrim,corner} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const source=segment(point(0,0),point(10,0))
   const guide=segment(point(6,-5),point(6,12))
@@ -209,7 +209,11 @@ const Drawing=definePart(()=>{
   const lowerSource=segment(point(0,-15),point(10,-15))
   const target=point(12,-15),alternative=point(14,-15)
   const moved=extendTrim(lowerSource,'end',target)
-  return {pair,witness,otherGuide,moved,alternative}
+  const hem=segment(point(-18,-10),point(-6,-10))
+  const side=segment(point(-6,-10),point(-6,6))
+  const alternateSide=segment(point(-4,-10),point(-4,6))
+  const rounded=corner(hem,'end',side,'start',4)
+  return {pair,witness,otherGuide,moved,alternative,rounded,alternateSide}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);

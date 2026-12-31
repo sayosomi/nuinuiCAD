@@ -1,4 +1,4 @@
-import type { InspectionValue } from './part-reuse.ts'
+import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
 import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
@@ -1067,10 +1067,13 @@ export function corner(input:unknown,...rest:unknown[]):CornerResult{
     const members=[first,second,{owner:arc,kind:'ordinary' as const,value:receipt.certificate}]
     bindPathCustody(members)
     for(const member of members)if(member.kind==='retained')exactRetainedPaths.add(member.owner)
-    return retainInputs(Object.freeze({first:first.owner,second:second.owner,arc}),inputs)
+    const triple=Object.freeze({first:first.owner,second:second.owner,arc})
+    if(inputs)cornerResults.set(triple,{endpoint1,endpoint2,radius,intersectionIndex})
+    return retainInputs(triple,inputs)
   }catch(error){discardPacket(packet);throw error}
 }
 /** Split at a native interior point, retaining the concrete path kind. Neither input is mutated. */
+const cornerResults=new WeakMap<object,CornerArguments>()
 const edgePairs=new WeakSet<object>()
 const splitPairs=new WeakSet<object>()
 export function split<P extends Path>(source:P,at:Point):SplitResult<P>
@@ -1560,21 +1563,30 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }finally{measurementTrace=previous}
   }
   const value=applySourceFunction(fn,undefined,args)
-  if(fn===edge){
-    const pair=value as EdgeResult
-    recordPairGeometry(site,pair.first,pair.second,pair.intersection)
+  if(fn===edge||fn===corner){
+    const pair=value as EdgeResult|CornerResult
+    const extra=fn===corner?{kind:'corner' as const,arc:(pair as CornerResult).arc}
+      :{kind:'edge' as const,intersection:(pair as EdgeResult).intersection}
+    recordPairGeometry(site,pair.first,pair.second,extra)
     recordGeometryInvocation(pair.first,'endpoint')
     const inputs=consumedInputs.get(pair)
     if(inputs){
       for(const [role,path] of [['line1',pair.first],['line2',pair.second]] as const){
         const operand=inputs.find(i=>i.role===role)!.value as Path
-        recordSourceUses(path,[{role,value:operand,pathKinds:{input:operand.kind,result:path.kind}}])
+        const cornerArguments=role==='line1'?cornerResults.get(pair):undefined
+        recordSourceUses(path,[{role,value:operand,pathKinds:{input:operand.kind,result:path.kind},...(cornerArguments?{cornerArguments}:{})}])
         if(sourceInspectionActive()){
           const rows=inputs.filter(i=>role==='line1'?i.role!=='line2'&&i.role!=='endpoint2':i.role==='line2'||i.role==='endpoint2')
           recordSourceInspections(path,[...rows.map(i=>({role:i.role,value:inspectionValue(i.value)})),{role:'result',value:inspectionValue(path)}],[path.start,path.end],operand)
         }
       }
-      if(sourceInspectionActive())recordSourceInspections(pair.intersection,[{role:'result',value:inspectionValue(pair.intersection)}])
+      if(sourceInspectionActive()){
+        if(extra.kind==='corner'){
+          const {arc}=extra
+          recordSourceInspections(arc,[{role:'result',value:inspectionValue(arc)}],[arc.start,arc.end,arc.center])
+        }
+        else recordSourceInspections(extra.intersection,[{role:'result',value:inspectionValue(extra.intersection)}])
+      }
       consumedInputs.delete(pair)
     }
     return value
@@ -1637,7 +1649,7 @@ const bindingDescriptor=Object.getOwnPropertyDescriptor
 export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path'):T{
   if(inspection!=='number'&&typeof value==='object'&&value!==null){
     if(literalArray)bindingArrays.add(value)
-    if(points.has(value)||paths.has(value)||partResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
+    if(points.has(value)||paths.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
   }
   if(inspection&&bindingInspectionActive()){
     if(inspection==='number'&&typeof value==='number'&&Number.isFinite(value))recordBindingInspection(binding,inspectionValue(value))
@@ -1656,6 +1668,11 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
       const path=object as Path
       visit(path,members);visit(path.start,[...members,'start']);visit(path.end,[...members,'end']);
       if(path.kind==='arc')visit((path as Arc).center,[...members,'center']);return
+    }
+    if(cornerResults.has(object)){
+      const triple=object as CornerResult
+      for(const member of ['first','second','arc'] as const)walk(triple[member],[...members,member])
+      return
     }
     if(splitPairs.has(object)||edgePairs.has(object)){
       const pair=object as SplitResult|EdgeResult

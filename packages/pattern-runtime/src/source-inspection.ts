@@ -55,7 +55,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
   return Array.from(values).every((item:unknown)=>{
     if(!record(item)||!only(item,['target','role','value','splitEndpoints','endpointSources','offsetSources','betweenSources','polarLineSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
     const target=item.target
-    if(item.splitEndpoints!==undefined&&(!record(item.splitEndpoints)||!only(item.splitEndpoints,['start','end'])||!ordinal(item.splitEndpoints.start)||!ordinal(item.splitEndpoints.end)))return false
+    if(item.splitEndpoints!==undefined&&(!record(item.splitEndpoints)||!only(item.splitEndpoints,['start','end','center'])||(target.projection==='arc'?!ordinal(item.splitEndpoints.center):'center' in item.splitEndpoints)||!ordinal(item.splitEndpoints.start)||!ordinal(item.splitEndpoints.end)))return false
     if((item.splitEndpoints!==undefined)!==(isPairProjection(target.projection)&&target.projection!=='intersection'&&item.role==='result'))return false
     if(item.offsetSources!==undefined){
       if(item.role!=='result'||target.projection!=='result'||!Array.isArray(item.offsetSources)||!item.offsetSources.length||item.offsetSources.length>10000)return false
@@ -120,19 +120,27 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     seen.add(key)
     if(call.operation!=='offsetLine'&&item.offsetSources!==undefined||call.operation!=='between'&&item.betweenSources!==undefined||call.operation!=='polarLine'&&item.polarLineSources!==undefined)return false
     if(isEndpointOperation(call.operation)){
-      const edge=call.operation==='edge',result=item.role==='result',point=target.projection==='intersection'
+      const corner=call.operation==='corner',twoPaths=corner||call.operation==='edge',result=item.role==='result',point=target.projection==='intersection'
       const member=result?target.projection:item.role
-      if(!result&&!(edge?['line1','line2','endpoint1','endpoint2','intersectionIndex']:['source','endpoint','target']).includes(item.role))return false
-      if(!result&&edge&&target.projection!==(['line2','endpoint2'].includes(item.role)?'second':'first'))return false
-      if((item.endpointSources!==undefined)!==(result&&!point))return false
+      if(!result&&!(corner&&member==='radius')&&!(twoPaths?['line1','line2','endpoint1','endpoint2','intersectionIndex']:['source','endpoint','target']).includes(item.role))return false
+      if(!result&&twoPaths&&target.projection!==(['line2','endpoint2'].includes(item.role)?'second':'first'))return false
+      if((item.endpointSources!==undefined)!==(result&&!point&&member!=='arc'))return false
       if(point?target.pathKind!==undefined:!sourceMatchesPathKind(call.operation,target.pathKind))return false
       const v=item.value
       if(point||member==='target'){if(v.kind!=='point')return false}
+      else if(corner&&member==='radius'){if(v.kind!=='number'||v.value<=0)return false}
+      else if(corner&&!result&&(member==='line1'||member==='line2')){
+        if(v.kind!=='path'||target.pathKind!==(v.pathKind==='segment'?'segment':'offsetLine'))return false
+      }
       else if(member==='intersectionIndex'){if(v.kind!=='number'||!ordinal(v.value))return false}
       else if(member.startsWith('endpoint')){if(v.kind!=='choice'||v.value!=='start'&&v.value!=='end')return false}
       else if(v.kind!=='path'||v.pathKind!==target.pathKind)return false
-      if(edge&&result){
-        for(const id of [target.splitId,...(point?[]:[item.splitEndpoints?.start,item.splitEndpoints?.end])]){
+      if(corner&&result&&(member==='arc'?target.pathKind!=='arc':target.pathKind!=='segment'&&target.pathKind!=='offsetLine'))return false
+      if(twoPaths&&result){
+        const ids=[target.splitId]
+        if(!point)ids.push(item.splitEndpoints?.start,item.splitEndpoints?.end)
+        if(member==='arc')ids.push(item.splitEndpoints?.center)
+        for(const id of ids){
           if(id===undefined||splitObjectIds.has(id))return false
           splitObjectIds.add(id)
         }
@@ -253,7 +261,16 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')))return false
   }
   for(const group of endpoints.values()){
-    if(group.size!==(group.has('first')?8:4))return false
+    if(calls.get(group.values().next().value!.target.site)?.operation==='corner'){
+      const base=group.get('first')?.target.splitId
+      if(group.size!==9||base===undefined)return false
+      // One synchronous SDK allocation, including the unreturned members.
+      for(const [member,offset] of [['first',0],['second',3],['arc',6]] as const){
+        const row=group.get(member),ids=row?.splitEndpoints
+        if(row?.target.splitId!==base+offset||ids?.start!==base+offset+1||ids.end!==base+offset+2||
+          member==='arc'&&ids.center!==base+9)return false
+      }
+    }else if(group.size!==(group.has('first')?8:4))return false
     for(const {target} of group.values()){
       const result=group.get(target.projection)?.target
       if(!result||target.pathKind!==result.pathKind||target.splitId!==result.splitId)return false
@@ -466,12 +483,12 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   let matches=receipts.filter(receipt=>receipt.target.site===call.id&&receipt.role===role)
   if(!matches.length)return {status:'not-executed'}
   if(selected){
-    if(selected.site===call.id&&call.operation==='edge'){
+    if(selected.site===call.id&&(call.operation==='edge'||call.operation==='corner')){
       const result=receipts.find(r=>r.role==='result'&&sameOccurrence(r.target,selected)&&r.target.projection===resultProjection(selected.projection))
       if(!matchesPairObject(selected,result))return {status:'unavailable'}
     }
     const same=matches.filter(receipt=>sameOccurrence(receipt.target,selected)
-      &&(call.operation!=='edge'||role!=='result'||receipt.target.projection===resultProjection(selected.projection))
+      &&(call.operation!=='edge'&&call.operation!=='corner'||role!=='result'||receipt.target.projection===resultProjection(selected.projection))
       &&(call.operation!=='split'||receipt.target.projection===(role==='result'?resultProjection(selected.projection):operandProjection(selected.projection))))
     if(same.length===1)matches=same
     else if(selected.site===call.id){

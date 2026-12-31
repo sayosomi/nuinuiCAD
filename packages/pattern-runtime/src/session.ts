@@ -1,6 +1,6 @@
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
-import { completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
+import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
 import { authorized, validOffsetWarnings } from './contracts.ts'
@@ -232,15 +232,24 @@ function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullab
   }
   for(const [key,operands] of groups){
     const group=byInvocation.get(key),op=operations.get(operands[0]!.target.site)
-    if(operands.length!==2||!group||group.length!==(op==='edge'?8:4))return false
+    if(operands.length!==2||!group||group.length!==(op==='corner'?9:op==='edge'?8:4))return false
     if(op!=='split'){
-      const primary=operands.find(u=>u.role===(op==='edge'?'line1':'source'))
+      const primary=operands.find(u=>u.role===(op==='edge'||op==='corner'?'line1':'source'))
       if(!primary||!sameSummary(primary.target,declared.get(key)))return false
+      if(op==='corner'){
+        const args=primary.cornerArguments
+        if(!args)return false
+        for(const role of ['endpoint1','endpoint2','radius','intersectionIndex'] as const){
+          const value=group.find(row=>row.role===role)?.value
+          if(!value||!('value' in value)||value.value!==args[role])return false
+        }
+      }
       declared.delete(key)
     }
     for(const use of operands){
       const row=group.find(r=>r.role===use.role),v=row?.value
       if(!row||!v||!sameSummary(row.target,use.target))return false
+      if(op==='corner'&&(v.kind!=='path'||v.pathKind!==use.pathKinds?.input))return false
       if(op!=='split'){
         const origin=exactResults.get(resultReceiptKey(use.target))?.endpointSources?.[use.role==='target'?1:0]
         if(origin===undefined||!sameSummary(origin,use.input??null))return false
@@ -274,10 +283,10 @@ function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullab
     const expected=summary(binding.geometry)
     if(!expected||!groups.has(anchor(binding.geometry))||!exactObject(binding.geometry)||!sameSummary(expected,binding.value))return false
   }
-  return true
+  return ![...operations.values()].includes('corner')||matchingCornerBindings(sites,operations,outputs??[],bindings??[])
 }
 function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean,serializedPairs?:readonly string[],geometry?:readonly CanvasGeometry[]):boolean {
-  if(serializedPairs===undefined&&sites.calls.some(call=>call.operation==='edge'||call.operation==='split'))return false
+  if(serializedPairs===undefined&&sites.calls.some(call=>call.operation==='corner'||call.operation==='edge'||call.operation==='split'))return false
   const pairPaths=serializedPairs??[]
   if(!Array.isArray(pairPaths)||pairPaths.length>10000)return false
   // validCanvasGeometry already proved unique paths against the JSON value.
@@ -330,7 +339,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
     if(hasDynamicPathKind(call.operation)&&output.projection!=='intersection'){
       const kind=output.pathKind
       if(!sourceMatchesPathKind('reverse',kind))return false
-      if(preview&&reverseKinds.get(occurrenceKey({...output,projection:operandProjection(output.projection)}))!==kind)return false
+      if(preview&&(call.operation==='corner'&&operandProjection(output.projection)==='arc'?'arc':reverseKinds.get(occurrenceKey({...output,projection:operandProjection(output.projection)})))!==kind)return false
       if(isResultProjection(output.projection)&&(selected as Record<string,unknown>).kind!==kind)return false
       if(!isResultProjection(output.projection)&&(!Number.isFinite((selected as Record<string,unknown>).x)||!Number.isFinite((selected as Record<string,unknown>).y)))return false
     }else if(output.pathKind!==undefined)return false
@@ -377,12 +386,14 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     seen.add(key)
   }
   if(!completeConstructionUseRosters(sites,uses))return false
+  const inputKind=(input:NonNullable<SourceUse['input']>)=>calls.get(input.site)?.operation==='corner'&&operandProjection(input.projection)==='arc'
+    ?'arc':reverseKinds.get(occurrenceKey({...input,projection:operandProjection(input.projection)}))?.result
   for(const use of uses){
-    if(use.input&&hasDynamicPathKind(calls.get(use.input.site)?.operation??'')&&reverseKinds.get(occurrenceKey({...use.input,projection:operandProjection(use.input.projection)}))?.result!==use.input.pathKind)return false
+    if(use.input&&hasDynamicPathKind(calls.get(use.input.site)?.operation??'')&&inputKind(use.input)!==use.input.pathKind)return false
     if(!use.pathKinds||!use.input)continue
     const producer=calls.get(use.input.site)?.operation
     if(!producer||!sourceMatchesPathKind(producer,use.pathKinds.input))return false
-    if(hasDynamicPathKind(producer)&&(use.input.pathKind!==use.pathKinds.input||reverseKinds.get(occurrenceKey({...use.input,projection:operandProjection(use.input.projection)}))?.result!==use.pathKinds.input))return false
+    if(hasDynamicPathKind(producer)&&(use.input.pathKind!==use.pathKinds.input||inputKind(use.input)!==use.pathKinds.input))return false
   }
   return completeScalarRosters(sites,uses,false)&&completeOffsetRosters(sites,uses,false)&&completeBetweenUses(sites,uses)&&completeFixedConstructionUses(sites,uses,'polarLine')
 }

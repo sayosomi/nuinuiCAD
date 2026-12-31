@@ -1129,6 +1129,13 @@ const testEndpointProcessing=async()=>{
     assert.equal(a.kind,'segment');assert.equal(b.kind,'segment');assert.equal(d.kind,'segment');assert.equal(c.kind,'point')
     assert.deepEqual(a.end,{x,y:0});assert.deepEqual(b.start,{x,y:0});assert.deepEqual(c.point,{x,y:0})
     assert.deepEqual(d.end,{x:lower,y:-15})
+    const arc=pathOf(view,'rounded.arc')
+    assert.equal(arc.kind,'arc')
+    assert.deepEqual(arc.center,{x:-10,y:-6})
+    assert.deepEqual(arc.start,pathOf(view,'rounded.first').end)
+    assert.deepEqual(arc.end,pathOf(view,'rounded.second').start)
+    assert.equal(arc.sweepAngleDeg,90)
+    assert.ok(Math.abs(arc.length-2*Math.PI)<1e-9)
     assert.ok(!JSON.stringify(view.geometry).includes('nativeRef')&&!JSON.stringify(view.geometry).includes('certificate'))
   }
   check(first,6,12)
@@ -1143,22 +1150,27 @@ const testEndpointProcessing=async()=>{
   source.selection=new vscode.Selection(doc.positionAt(original.indexOf('return {')+8),doc.positionAt(original.indexOf('return {')+8))
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'endpoint Canvas active')
   const initial=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='pair.first')?o:undefined},'endpoint Canvas rendered')
-  for(const [member,x,y] of [['first',3,0],['second',6,6]]){
+  for(const [owner,member,x,y] of [
+    ['pair','first',3,0],['pair','second',6,6],['rounded','first',-14,-10],
+    ['rounded','second',-6,1],['rounded','arc',-10+Math.sqrt(8),-6-Math.sqrt(8)]
+  ]){
+    const expression=owner+'.'+member
+    const definition=owner==='pair'?"edge(source,'end',guide,'start')":"corner(hem,'end',side,'start',4)"
     const useEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
     const pos=original.indexOf('return {')+8;useEditor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
     await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'edge use-site Canvas focus')
-    await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='pair.'+member)?o:undefined},'current edge geometry')
+    await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')===expression)?o:undefined},'current edge geometry')
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
     const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'current full endpoint viewport')
     await click({...initial,viewport:fitted.viewport,size:fitted.size},x,y)
-    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='pair.'+member?o:undefined},'actual edge '+member+' hit')
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===expression?o:undefined},'actual '+expression+' hit')
     await cmd('nuinuiCAD.copyCanvasReference')
-    await until(async()=>{const rows=await cmd('nuinuiCAD.testTsCanvasHistory');return rows.some(o=>o.type==='referenceCopyResult'&&o.expression==='pair.'+member)},'actual edge '+member+' copy')
+    await until(async()=>{const rows=await cmd('nuinuiCAD.testTsCanvasHistory');return rows.some(o=>o.type==='referenceCopyResult'&&o.expression===expression)},'actual '+expression+' copy')
     await until(canvasActive,'edge F12 focus')
     await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
-    await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==="edge(source,'end',guide,'start')",'edge F12 exact call')
+    await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===definition,expression+' F12 exact call')
     await cmd('nuinuiCAD.revealInCanvas')
-    await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='pair.'+member)?o:undefined},'edge member Reveal')
+    await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')===expression)?o:undefined},'edge member Reveal')
     await until(canvasActive,'edge Canvas after Reveal')
   }
   const revealEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
@@ -1187,7 +1199,19 @@ const testEndpointProcessing=async()=>{
   const finished=repicked.replace("extendTrim(lowerSource,'end',target)","extendTrim(lowerSource,'end',alternative)")
   await until(()=>doc.getText()===finished,'extendTrim exact target write')
   const final=await renderedAfter(next.generation);check(final,8,14)
-  write({step:'actual endpoint processing geometry, endpoint inspection, pair hit/Copy/F12/Reveal and exact edge/extendTrim source repick',passGeometry:true,passSource:true})
+  const cornerEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const side=finished.indexOf("side,'start',4")+2
+  cornerEditor.selection=new vscode.Selection(doc.positionAt(side),doc.positionAt(side))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'corner second operand Canvas')
+  const ready3=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'corner second path pick ready')
+  await click(ready3,-4,2)
+  const rounded=finished.replace("corner(hem,'end',side,'start',4)","corner(hem,'end',alternateSide,'start',4)")
+  await until(()=>doc.getText()===rounded,'corner exact second operand write')
+  const changed=await renderedAfter(final.generation)
+  assert.deepEqual(pathOf(changed,'rounded.arc').center,{x:-8,y:-6})
+  assert.deepEqual(pathOf(changed,'rounded.arc').start,pathOf(changed,'rounded.first').end)
+  assert.deepEqual(pathOf(changed,'rounded.arc').end,pathOf(changed,'rounded.second').start)
+  write({step:'endpoint inspection, edge and corner hit/Copy/F12/Reveal and exact edge/extendTrim/corner source repick',passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
 const testOffsetSource=async()=>{

@@ -1139,6 +1139,129 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal((await run(noHitPattern,{})).status,'error')
     // One native call owns both concrete outputs, even when their cut
     // coordinates coincide. The actual source and at operands are consumed once.
+    {
+    const text=`import {canvas,definePart,point,segment,polyline,corner,reverse,distance} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
+  const a=segment(point(0,0),point(100,0)),b=segment(point(100,0),point(100,100))
+  const rounds=[0,1].map(()=>corner(a,b,{endpoint1:'end',endpoint2:'start',radius:10,intersectionIndex:0}))
+  return {rounds}
+})
+const Drawing=definePart(()=>{
+  const line=segment(point(0,0),point(100,0)),guide=segment(point(100,0),point(100,100))
+  const sampled=polyline([point(0,0),point(100,0)])
+  const rounded=corner(line,'end',guide,'start',10,0)
+  const named=corner({line1:sampled,endpoint1:'end',line2:guide,endpoint2:'start',radius:10,intersectionIndex:0})
+  const tangent=rounded.first.end
+  const center=rounded.arc.center
+  const alias=rounded.arc
+  const copied={...center}
+  const delta=distance(center,rounded.arc.start)
+  const downstream=reverse(rounded.arc)
+  return {line,guide,sampled,rounded,tangent,center,alias,copied,delta,downstream,trim:named.first,a:Piece({}),b:Piece({})}
+})
+export const view=canvas({draw:()=>Drawing({})})`
+    const snapshot={...preview,revision:'corner-source',files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(snapshot))
+    const result=await run(pattern,{})
+    if(result.status!=='success')throw Error(JSON.stringify(result))
+    const sites=pattern.sourceSites!,outputs=result.sourceOutputs!,uses=result.sourceUses!,rows=result.sourceInspections!
+    const output=(path:string)=>outputs.find(o=>o.path.join('.')===path)!
+    const calls=sites.calls.filter(c=>c.operation==='corner')
+    assert.equal(calls.length,3)
+    for(const c of calls){
+      assert.deepEqual(c.arguments.map(a=>a.role).sort(),['endpoint1','endpoint2','intersectionIndex','line1','line2','radius'])
+      assert.deepEqual(c.arguments.filter(a=>a.referenceKind==='path').map(a=>a.role),['line1','line2'])
+    }
+    assert.equal(result.endpointInvocations!.length,6)
+    assert.equal(output('trim').pathKind,'offsetLine')
+    assert.equal(output('center').splitId,output('rounded.arc.center').splitId)
+    assert.equal(output('alias').splitId,output('rounded.arc').splitId)
+    assert.equal(output('copied'),undefined)
+    assert.equal(uses.find(u=>u.target.site===output('downstream').site)?.input?.splitId,output('alias').splitId)
+    assert.equal((result.value as {delta:number}).delta,10)
+    const call=calls.find(c=>c.id===output('rounded.first').site)!
+    const rendered=result.canvasGeometry!.find(g=>g.path.join('.')==='rounded.arc')
+    assert.ok(rendered?.kind==='arc')
+    assert.deepEqual([rendered.startAngleDeg,rendered.endAngleDeg,rendered.startTangentAngleDeg,rendered.endTangentAngleDeg,rendered.presentationStartAngleDeg],[270,0,0,270,270])
+    assert.ok(Math.abs(rendered.length-5*Math.PI)<1e-9)
+    const arcSummary=rows.find(r=>r.target.site===call.id&&r.target.projection==='arc'&&r.role==='result')!.value
+    assert.ok(arcSummary.kind==='path')
+    assert.deepEqual([arcSummary.startAngleDeg,arcSummary.endAngleDeg,arcSummary.startRadiusAngleDeg],[0,270,270])
+    assert.equal(arcSummary.endRadiusAngleDeg,(result.value as {rounded:{arc:{endRadiusAngleDeg:number}}}).rounded.arc.endRadiusAngleDeg)
+    assert.ok(Math.abs(arcSummary.endRadiusAngleDeg!)<1e-9)
+    assert.equal(arcSummary.direction,'counterclockwise')
+    assert.equal(arcSummary.length,rendered.length)
+    const trim=result.canvasGeometry!.find(g=>g.path.join('.')==='trim')
+    assert.ok(trim?.kind==='offsetLine')
+    assert.equal(trim.length,90)
+    assert.deepEqual(trim.end,rendered.start)
+    assert.equal(rendered.sweepAngleDeg,90)
+    assert.ok(referencePickExpressions(sites,snapshot,entry,auth(snapshot),call.id,'line1',output('sampled'),uses).some(c=>c.expression==='sampled'))
+    assert.deepEqual(referencePickExpressions(sites,snapshot,entry,auth(snapshot),call.id,'line1',output('guide'),uses),[])
+    const navigation=createCanvasNavigation(sites,outputs,result.canvasGeometry!.map(g=>g.path),result.bindingInspections)
+    const revealed=navigation.fromSource('entry.ts',text.indexOf('center='))!.paths
+    assert.deepEqual(revealed.map(p=>p.join('.')).sort(),['alias.center','center','rounded.arc.center'])
+    const selection={file:'entry.ts',offset:call.call.start,...call.call}
+    const members=outputs.filter(o=>o.path[0]==='rounded')
+    assert.equal(new Set(members.map(o=>o.splitId)).size,10)
+    for(const selected of members){
+      const inspected=inspectSourceEvaluation(sites,rows,selection,outputs,selected)
+      assert.equal(inspected.status,'ok',selected.projection)
+      if(inspected.status==='ok')assert.deepEqual(inspected.path,selected.path)
+      assert.ok(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.lastIndexOf('return {'),selected,uses).some(c=>c.expression===selected.path.join('.')),selected.projection)
+    }
+    for(const argument of call.arguments){
+      const inspected=inspectSourceEvaluation(sites,rows,{file:'entry.ts',offset:argument.value.start,...argument.value},outputs,output('alias'))
+      assert.equal(inspected.status,'ok',argument.role)
+    }
+    assert.equal(planSourceEdit(sites,snapshot,entry,auth({...snapshot,revision:'stale'}),call.id,'radius','12'),undefined)
+    const repeated=outputs.filter(o=>o.site===output('a.rounds.0.first').site)
+    assert.equal(new Set(repeated.map(o=>o.splitId)).size,40)
+    assert.equal(new Set(repeated.map(o=>JSON.stringify([o.instance,o.ordinal]))).size,4)
+    const refuse=async(patch:Partial<typeof result>)=>{
+      const session=new PatternSession(()=>auth(snapshot),()=>({run:async()=>({...result,...patch}),dispose(){}}),5000)
+      const replay=await session.run(pattern,Uint8Array.from(wasm),{})
+      assert.equal(replay.status,'success')
+      if(replay.status==='success')assert.equal(replay.sourceOutputs,undefined)
+    }
+    const arc=rows.find(r=>r.target.site===output('trim').site&&r.target.projection==='arc')!
+    const packet=rows.filter(r=>r.target.site===call.id)
+    assert.equal(packet.length,9)
+    for(const row of packet)await refuse({sourceInspections:rows.filter(r=>r!==row)})
+    const stale={...output('rounded.arc'),ordinal:1}
+    assert.notEqual(inspectSourceEvaluation(sites,rows,selection,outputs,stale).status,'ok')
+    await refuse({sourceUses:uses.map(u=>u.target.site===call.id&&u.role==='line1'?{...u,input:uses.find(v=>v.target.site===output('b.rounds.1.arc').site&&v.role==='line1')!.input!}:u)})
+    await refuse({sourceInspections:rows.filter(r=>r!==arc)})
+    await refuse({sourceInspections:[...rows,arc]})
+    await refuse({sourceUses:uses.map(u=>u.target.site===call.id?{...u,role:'line2'}:u)})
+    await refuse({endpointInvocations:result.endpointInvocations!.slice(1)})
+    await refuse({sourceOutputs:outputs.map(o=>o===output('rounded.arc.start')?{...o,splitId:output('rounded.first.end').splitId!}:o)})
+    const left=output('rounded.first.end'),right=output('rounded.arc.start')
+    const tangent=sites.bindings!.find(b=>b.name.start===text.indexOf('tangent='))!.id
+    const receipt=left.bindings!.find(b=>b.binding===tangent)!
+    assert.ok(receipt)
+    await refuse({sourceOutputs:outputs.map(o=>o===left?{...o,bindings:o.bindings!.filter(b=>b!==receipt)}:
+      o===right?{...o,bindings:[...o.bindings!,receipt]}:o)})
+    await refuse({bindingInspections:result.bindingInspections!.filter(b=>b.binding!==tangent)})
+    const swapped=outputs.map(o=>o===left?{...o,path:right.path}:o===right?{...o,path:left.path}:o)
+    await refuse({sourceOutputs:swapped,pairPaths:swapped.filter(o=>o.splitId!==undefined).map(o=>
+      JSON.stringify([o.path,o.splitId,o.site,o.instance,o.ordinal,o.projection]))})
+    for(const [role,value] of [['radius',11],['intersectionIndex',1],['endpoint1','start'],['endpoint2','end']] as const)
+      await refuse({sourceInspections:rows.map(r=>r.target.site===call.id&&r.role===role?
+        {...r,value:typeof value==='number'?{kind:'number',value}:{kind:'choice',value}}:r)})
+    const mixed=output('b.rounds.1.arc')
+    await refuse({sourceInspections:rows.map(r=>r===arc&&r.target.projection==='arc'?{...r,target:{...r.target,splitId:mixed.splitId!}}:r)})
+    const edit=planSourceEdit(sites,snapshot,entry,auth(snapshot),call.id,'line1','sampled')!
+    const edited={...snapshot,revision:'corner-repick',files:[{path:'entry.ts',text:text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end)}]}
+    const next=await preparePattern(edited,entry,auth(edited),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(edited))
+    const changed=await run(next,{})
+    if(changed.status!=='success')throw Error('Corner proposal failed')
+    const verify=(name:string)=>verifyReferenceProposal(sites,next.sourceSites!,edit,call,'line1',output(name),uses,changed.sourceOutputs!,changed.sourceUses!)
+    assert.ok(verify('sampled'))
+    assert.equal(verify('line'),false)
+    }
     // Endpoint construction authority comes from the actual consumed objects.
     {
     const text=`import {canvas,definePart,point,segment,edge,extendTrim,distance,arc,split} from '@nuinuicad/sdk'
