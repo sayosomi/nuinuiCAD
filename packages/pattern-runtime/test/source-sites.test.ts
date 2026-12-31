@@ -489,10 +489,14 @@ const a=onLine(edge,3,'end'), b=onLine({path:edge,ratio:.5}), c=onLine(edge,{dis
 test('scalar occupied roles are genuine SDK slots; incomplete scalar drafts remain deferred', async()=>{
   const {freshReferenceDraft}=await import('../src/source-sites.ts')
   const {referenceDraftHole}=await import('../src/reference-pick.ts')
-  const before=`import {point,segment,pathDistance,distance,angle,tangentAngle} from '@nuinuicad/sdk'
+  const before=`import {canvas,definePart,point,segment,pathDistance,distance,angle,tangentAngle} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{
 const a=point(0,0),b=point(3,0),edge=segment(a,b)
 const m=pathDistance(edge,a,b), n=distance({point1:a,point2:b})
 const t=tangentAngle(edge,a), d=angle(a,b)
+return {edge}
+})
+export const view=canvas({draw:()=>Piece({})})
 `
   const sites=inspect(before)
   for(const [operation,expected] of [['pathDistance',[['path','path'],['point1','point'],['point2','point']]],['distance',[['point1','point'],['point2','point']]],['tangentAngle',[['path','path'],['point','point']]],['angle',[['point1','point'],['point2','point']]]] as const){
@@ -503,9 +507,13 @@ const t=tangentAngle(edge,a), d=angle(a,b)
   const erased=before.replace('pathDistance(edge,a,b)','pathDistance( ,a,b)')
   const slot=erased.indexOf('pathDistance( ')+'pathDistance('.length
   assert.equal(referenceDraftHole(sites,old,new Map([['entry.ts',erased]]),'entry.ts',slot),undefined)
-  const inserted=before+'const extra=distance(a, )\n'
-  const cursor=inserted.lastIndexOf(')')
-  const identity=inspectPatternIdentity({projectId:'scalar-draft',revision:'1',dependencies:[],files:[{path:'entry.ts',text:inserted}]},{file:'entry.ts',exportName:'view'})
-  assert.equal(freshReferenceDraft(old,new Map([['entry.ts',inserted]]),identity,sdk,'entry.ts',{start:cursor,end:cursor}),undefined)
-  assert.equal(incompleteArgument(new Map([['entry.ts',inserted]]),sdk,'entry.ts',cursor),undefined)
+  const insert=(expression:string)=>{
+    const inserted=before.replace('return {edge}', 'const extra='+expression+'\nreturn {edge}')
+    const cursor=inserted.indexOf(expression)+expression.indexOf(')')
+    const identity=inspectPatternIdentity({projectId:'scalar-draft',revision:'1',dependencies:[],files:[{path:'entry.ts',text:inserted}]},{file:'entry.ts',exportName:'view'})
+    return {draft:freshReferenceDraft(old,new Map([['entry.ts',inserted]]),identity,sdk,'entry.ts',{start:cursor,end:cursor}),incomplete:incompleteArgument(new Map([['entry.ts',inserted]]),sdk,'entry.ts',cursor)}
+  }
+  assert.equal(insert('segment(a, )').draft?.selected.role,'end')
+  assert.equal(insert('distance(a, )').draft,undefined)
+  assert.equal(insert('distance(a, )').incomplete,undefined)
 })
