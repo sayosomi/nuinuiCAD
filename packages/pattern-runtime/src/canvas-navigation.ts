@@ -20,6 +20,13 @@ export function canvasSourceLocation(sites: SourceSites, target: CanvasSourceTar
   return target.kind === 'definition' ? call?.definition : call ? {file:call.file,range:call.call} : undefined
 }
 
+/** Cheap capability query for the selected output only; no instance
+ * membership or geometry roster is constructed until the command runs. */
+export function nestedInstanceFrame(output:SourceOutput|undefined,isPartSite:(site:string)=>boolean){
+  const frames=output?.frames,owner=frames&&frames.length>1?frames.at(-1):undefined
+  return owner&&isPartSite(owner.site)?owner:undefined
+}
+
 export function createCanvasNavigation(sites: SourceSites, outputs: readonly SourceOutput[], visible: readonly (readonly string[])[], inspections?: readonly BindingInspection[]) {
   const paths = new Set(visible.map(pathKey))
   const byPath = new Map(outputs.filter(output => paths.has(pathKey(output.path))).map(output => [pathKey(output.path), output]))
@@ -85,6 +92,20 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const all=[...groups.values()]
     const matches=all.length===1?all:all.filter(group=>group.paths.some(path=>prior.has(pathKey(path))))
     return matches.length===1?{paths:matches[0]!.paths,target:{site:matches[0]!.origin.site,kind:'call'}}:undefined
+  }
+
+  // The Canvas root Part is the displayed drawing, not an enclosing
+  // instance. Select only a concrete nested execution frame, using the
+  // full actual parent chain so repeated or coincident Parts stay distinct.
+  const owningInstance=(path:readonly string[]):CanvasNavigationSelection|undefined=>{
+    const output=byPath.get(pathKey(path)),frames=output?.frames
+    const owner=nestedInstanceFrame(output,site=>calls.get(site)?.operation==='part')
+    if(!frames||!owner)return undefined
+    const members=visibleOutputs.filter(candidate=>candidate.frames.length>=frames.length&&frames.every((frame,i)=>{
+      const actual=candidate.frames[i]
+      return actual?.site===frame.site&&actual.instance===frame.instance&&actual.ordinal===frame.ordinal&&actual.definition===frame.definition
+    })).map(candidate=>candidate.path)
+    return members.length?{paths:members,target:{site:owner.site,kind:'call'}}:undefined
   }
 
   const fromSource = (file: string, offset: number, previous?: CanvasNavigationSelection, selectedRange?: {start:number;end:number}): CanvasNavigationSelection | undefined => {
@@ -153,5 +174,5 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const matching=[...groups.values()].filter(group=>group.paths.some(path=>previousPaths.has(pathKey(path))))
     return matching.length===1?matching[0]:undefined
   }
-  return {fromSource,fromCanvas}
+  return {fromSource,fromCanvas,owningInstance}
 }

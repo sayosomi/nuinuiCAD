@@ -53,6 +53,51 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testSelectInstance=async()=>{
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
+  const doc=await open('select-instance.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'instance Canvas active')
+  write({step:'TS instance controls ready'})
+  for(const action of ['key','palette','menu']){
+    await barrier('instance-picked-'+action)
+    const selected=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.length>=3&&o.path[1]==='leaf'?o:undefined},'actual nested output selected')
+    const owner=selected.path.slice(0,2)
+    assert.equal(owner[1],'leaf')
+    if(action==='key')assert.ok(['first','second'].includes(owner[0]),'one actual coincident occurrence')
+    else assert.equal(owner[0],'far')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).selectInstance===true,'actual owning instance enabled')
+    write({step:'TS instance '+action+' ready'})
+    const group=await until(async()=>{const o=await observation();return o?.type==='instanceSelection'?o:undefined},'actual nested instance selected')
+    assert.ok(group.paths.length>=3&&group.paths.every(path=>path[0]===owner[0]&&path[1]===owner[1]),'exact nearest frame only, not distinct same-coordinate sibling or parent.extra')
+    assert.ok(!group.paths.some(path=>path.join('.').includes('extra')))
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).selectInstance===false,'already selected instance is not reinterpreted from a singleton')
+    write({step:'TS instance '+action+' selected'})
+    await barrier('instance-cleared-'+action)
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null?o:undefined},'clear selected instance')
+    write({step:'TS instance '+action+' cleared'})
+  }
+  await barrier('instance-unique-reveal-ready')
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const caret=doc.positionAt(original.indexOf('point(70,0)')+3);editor.selection=new vscode.Selection(caret,caret)
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length===1&&o.paths[0].join('.')==='unique.marker'?o:undefined},'actual single geometry Reveal')
+  await until(canvasActive,'single geometry Canvas active')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).selectInstance===true,'single revealed geometry can select its instance')
+  write({step:'TS single revealed geometry instance ready'})
+  const unique=await until(async()=>{const o=await observation();return o?.type==='instanceSelection'&&o.paths.every(p=>p[0]==='unique')?o:undefined},'actual unique owning Part')
+  assert.deepEqual(unique.paths.map(p=>p.join('.')).sort(),['unique.marker','unique.other'])
+  write({step:'TS single revealed geometry instance selected'})
+  await barrier('instance-unique-cleared')
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null?o:undefined},'unique instance clear')
+  write({step:'TS single revealed geometry instance cleared'})
+  await barrier('instance-picked-root')
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='root'?o:undefined},'actual root selection')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasCommandContext')).selectInstance===false,'root drawing is not a nested instance')
+  write({step:'TS root is not nested instance'});await barrier('instance-root-negative')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'actual nested Select Instance key/palette/menu, coincident frame and root negative PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testClearSelection=async()=>{
   const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
   const legacy=await open('display.nui'),oldText=legacy.getText(),oldVersion=legacy.version
@@ -1922,6 +1967,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='selectInstance'){await testSelectInstance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='clearSelection'){await testClearSelection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='blankMenu'){await testBlankMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='keyboardPick'){await testKeyboardPick();write({pass:true});return}

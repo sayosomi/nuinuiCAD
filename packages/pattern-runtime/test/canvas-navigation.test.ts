@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createCanvasNavigation, canvasSourceLocation } from '../src/canvas-navigation.ts'
+import { createCanvasNavigation, canvasSourceLocation, nestedInstanceFrame } from '../src/canvas-navigation.ts'
 import type { SourceSites, CallSite } from '../src/source-sites.ts'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
 const call=(id:string,file:string,start:number,end:number,operation:string,definition?:CallSite['definition']):CallSite=>({id,file,fileHash:'hash',call:{start,end},operation,calleeEnd:start+1,argsStart:start+2,arguments:[],...(definition?{definition}:{})})
@@ -89,4 +89,28 @@ test('actual direct alias receipt reveals only the exact pair object at a coinci
  assert.equal(createCanvasNavigation(table,partial,paths,ledger).fromSource('main.ts',116),undefined)
  const foreign={...alias,splitId:99}
  assert.equal(createCanvasNavigation(table,[first,withBinding,foreign],visible,[inspection]).fromSource('main.ts',116),undefined)
+})
+
+test('Select Instance uses the nearest actual nested frame and full ancestry',()=>{
+ const rootCall=call('root','main.ts',70,80,'part',a.definition)
+ const table={...sites,calls:[...sites.calls,rootCall]}
+ const rootFrame={site:'root',instance:'root1',definition:1,ordinal:0}
+ const inner={site:'a',instance:'child1',definition:2,ordinal:0}
+ const other={...inner,instance:'child2',ordinal:1}
+ const first={...receipt('a','child1',['first','mark']),frames:[rootFrame,inner]}
+ const sibling={...receipt('a','child1',['first','line']),frames:[rootFrame,inner]}
+ const repeated={...receipt('a','child2',['second','mark']),frames:[rootFrame,other]}
+ const distinctParent={...receipt('a','child1',['third','mark']),frames:[{...rootFrame,instance:'root2'},inner]}
+ const root={...receipt('root','root1',['base']),frames:[rootFrame]}
+ const rows=[first,sibling,repeated,distinctParent,root]
+ const nav=createCanvasNavigation(table,rows,rows.map(o=>o.path))
+ let ownerChecks=0
+ assert.deepEqual(nestedInstanceFrame(first,site=>{ownerChecks++;return site==='a'}),inner)
+ assert.equal(ownerChecks,1,'availability names only the selected concrete frame, not a membership roster')
+ assert.equal(nestedInstanceFrame(root,()=>{throw Error('root cannot require membership')}),undefined)
+ assert.deepEqual(nav.owningInstance(first.path),{paths:[first.path,sibling.path],target:{site:'a',kind:'call'}})
+ assert.deepEqual(nav.owningInstance(repeated.path)?.paths,[repeated.path])
+ assert.deepEqual(nav.owningInstance(distinctParent.path)?.paths,[distinctParent.path])
+ assert.equal(nav.owningInstance(root.path),undefined)
+ assert.equal(nav.owningInstance(['missing']),undefined)
 })

@@ -1,6 +1,6 @@
 import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/browser'
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
-import { createCanvasNavigation, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
+import { createCanvasNavigation, nestedInstanceFrame, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
 import {sameReferenceOccurrence} from '../../packages/pattern-runtime/src/reference-pick'
 import {isEndpointOperation} from '../../packages/pattern-runtime/src/source-operation'
 import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
@@ -39,7 +39,7 @@ export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:num
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
 export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
-export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'
+export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'|'selectInstance'
 export type PreviewHostMessage =
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
@@ -52,7 +52,8 @@ export type PreviewHostMessage =
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage = {type:'inspectionResult';generation:number;request:number;sourceFingerprint:string;query:InspectionQuery} | {type:'inspectionCopied';generation:number;request:number;copy:string} | {type:'returnGeometryStatus';generation:number;state:string} | {type:'numericStepStatus';generation:number;request:number;state:string} | {type:'numericStepUnavailable';generation:number;request:number} | {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput;stepRequest?:number}
-  | {type:'selectionAvailability';generation:number;available:boolean}
+  | {type:'selectionAvailability';generation:number;available:boolean;instanceAvailable:boolean}
+  | {type:'instanceSelection';generation:number;paths:readonly (readonly string[])[]}
   | {type:'draggableRosterRequest';generation:number;request:number;outputs:readonly SourceOutput[]}
   | {type:'draggableRosterCancel';generation:number;request:number}
   | {type:'draggableRosterObserved';generation:number;request:number;paths:readonly (readonly string[])[]}
@@ -346,7 +347,7 @@ function toggleDisplay(command:PreviewDisplayCommand){
 }
 let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
-let lastSelectionAvailability:{generation:number;available:boolean}|undefined
+let lastSelectionAvailability:{generation:number;available:boolean;instanceAvailable:boolean}|undefined
 function paint(){
   publishCurrentContext()
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
@@ -368,7 +369,7 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -411,6 +412,7 @@ window.addEventListener('message',async event=>{
       if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
       else if(command==='clearCanvasSelection')clearSelection()
+      else if(command==='selectInstance')selectInstance()
       else runViewportCommand(command)
     }
     return
@@ -735,6 +737,28 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
 }
 const hasContextSelection=()=>selected!==null||!!selectedNavigation?.paths.length
 const canClearSelection=()=>hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
+let instanceAvailabilityCache:{data:NonNullable<typeof navigationData>;selected:string;target:CanvasNavigationSelection['target']|undefined;available:boolean}|undefined
+function canSelectCurrentInstance(){
+  const data=navigationData,target=selectedNavigation?.target
+  if(!canClearSelection()||!selected||!data)return false
+  // Capability projection needs only the selected actual output and its
+  // owner frame. Cache one answer, never entire rosters for past selections.
+  if(instanceAvailabilityCache?.data===data&&instanceAvailabilityCache.selected===selected&&instanceAvailabilityCache.target===target)return instanceAvailabilityCache.available
+  const isPartSite=(site:string)=>data.sites.calls.some(call=>call.id===site&&call.operation==='part')
+  const output=data.outputs.find(o=>JSON.stringify(o.path)===selected)
+  const available=!(target&&isPartSite(target.site))&&!!nestedInstanceFrame(output,isPartSite)
+  instanceAvailabilityCache={data,selected,target,available}
+  return available
+}
+function selectInstance(){
+  const instance=canSelectCurrentInstance()&&selected?currentNavigation()?.owningInstance(JSON.parse(selected)):undefined
+  if(!instance)return false
+  pendingReveal=undefined;clearContextLane=undefined;selectedNavigation=instance
+  selected=instance.paths.length===1?JSON.stringify(instance.paths[0]):null
+  status.textContent=instance.paths.length===1?instance.paths[0]!.join('.'):instance.paths.length+' selected'
+  paint();send({type:'instanceSelection',generation,paths:instance.paths})
+  return true
+}
 function clearSelection(){
   if(!canClearSelection())return false
   clearPendingPointer();pendingReveal=undefined;selectedNavigation=undefined;selected=null
@@ -744,21 +768,21 @@ function clearSelection(){
   return true
 }
 function publishCurrentContext(){
-  const available=canClearSelection()
-  if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available){
-    lastSelectionAvailability={generation,available};send({type:'selectionAvailability',generation,available})
+  const available=canClearSelection(),instanceAvailable=canSelectCurrentInstance()
+  if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable){
+    lastSelectionAvailability={generation,available,instanceAvailable};send({type:'selectionAvailability',generation,available,instanceAvailable})
   }
   if(!available)clearContextLane=undefined
   if(activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
   if(clearContextLane){
-    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane})
+    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane,'nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
   }else if(blankContextEligible){
     canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
       showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
       showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasDraggableTargets:showDraggableTargets,
       canvasGridEnabled:grid.enabled,canvasGridSnapEnabled:grid.snapEnabled
     })
-  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas'})
+  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable})
 }
 function publishBlankContext(event:MouseEvent){
   // Existing blank viewport menus stay separate from the selected-context
