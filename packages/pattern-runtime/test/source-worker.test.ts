@@ -1162,7 +1162,7 @@ const Drawing=definePart(()=>{
   const again=extendTrim(pair.first,{endpoint:'end',target})
   const halves=split(again,point(3,0))
   const separation=distance(pair.first.end,pair.second.start)
-  return {source,twin,guide,target,moved,pair,other,mixed,cut,again,halves,separation,a:Piece({}),b:Piece({})}
+  return {source,twin,guide,target,moved,alias:pair.first,pair,other,mixed,cut,again,halves,separation,a:Piece({}),b:Piece({})}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1194,13 +1194,19 @@ export const view=canvas({draw:()=>Drawing({})})
     const members=outputs.filter(o=>o.path[0]==='pair'||o.path[0]==='other')
     assert.equal(new Set(members.map(o=>o.splitId)).size,14)
     const selection={file:'entry.ts',offset:pair.call.start,...pair.call}
-    for(const member of ['first','second','intersection','first.end','second.start']){
+    for(const member of ['first','second','intersection','first.start','first.end','second.start']){
       const selected=output('pair.'+member)
       assert.equal(selected.projection,member)
       assert.ok(referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.lastIndexOf('return {'),selected,uses).some(c=>c.expression==='pair.'+member))
       const inspected=inspectSourceEvaluation(sites,rows,selection,outputs,selected)
       assert.equal(inspected.status,'ok')
-      if(inspected.status==='ok')assert.deepEqual(inspected.path,['pair',member.split('.')[0]])
+      if(inspected.status==='ok')assert.deepEqual(inspected.path,selected.path)
+    }
+    for(const path of ['alias','alias.start','alias.end']){
+      const selected=output(path)
+      const inspected=inspectSourceEvaluation(sites,rows,selection,outputs,selected)
+      assert.equal(inspected.status,'ok')
+      if(inspected.status==='ok')assert.deepEqual(inspected.path,path.split('.'))
     }
     for(const argument of pair.arguments){
       const inspection=inspectSourceEvaluation(sites,rows,{file:'entry.ts',offset:argument.value.start,...argument.value},outputs,output('pair.second'))
@@ -1217,6 +1223,16 @@ export const view=canvas({draw:()=>Drawing({})})
       assert.equal(replay.status,'success')
       if(replay.status==='success')assert.equal(replay.sourceOutputs,undefined)
     }
+    for(const [a,b] of [['pair.first.end','pair.intersection'],['alias.end','pair.intersection'],
+      ['halves.near.end','halves.far.start'],['a.pairs.0.first','b.pairs.0.first']] as const){
+      const left=output(a),right=output(b)
+      assert.ok(left&&right)
+      await refuse({sourceOutputs:outputs.map(o=>o===left?{...o,path:right.path}:o===right?{...o,path:left.path}:o)})
+    }
+    await refuse({sourceOutputs:outputs.filter(o=>o!==output('alias.end'))})
+    await refuse({sourceOutputs:[...outputs,output('alias.end')]})
+    await refuse({pairPaths:result.pairPaths!.slice(1)})
+    await refuse({pairPaths:[...result.pairPaths!,result.pairPaths![0]!]})
     await refuse({endpointInvocations:result.endpointInvocations!.slice(1)})
     const missing=instances.at(-1)!
     const keep=(o:{site:string;instance:string;ordinal:number})=>o.site!==missing.site||o.instance!==missing.instance||o.ordinal!==missing.ordinal

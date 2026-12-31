@@ -1656,6 +1656,12 @@ test('edge accepts certified primitives, joins and signed curves across both nat
   reject({op:'verifyCertifiedPrimitive',construction:{op:'polarLine',start:[0,0],angle:0,length:10},...root})
   primitive({op:'polarLine',start:[0,0],angle:0,length:10})
   primitive({op:'through',point1:[10,0],point2:[0,10],point3:[-10,0],startAngle:0,endAngle:90})
+  const tangentConstruction={op:'commonTangent',first:arc,second:primitive({op:'arc',center:[20,0],radius:10,
+    startAngle:0,endAngle:90,direction:'counterclockwise'}),kind:'external',side:'left'}
+  const tangent=primitive(tangentConstruction)
+  assert.deepEqual(pair(request(tangent,vertical)).target,[6,10])
+  reject({op:'verifyCertifiedPrimitive',construction:{op:'segment',start:[0,10],end:[20,10]},...tangent})
+  reject({op:'verifyCertifiedPrimitive',construction:{...tangentConstruction,side:'right'},...tangent})
   const ordinary=pair(request(root,vertical))
   assert.deepEqual(ordinary.target,[6,0])
   assert.deepEqual(ordinary.outputs.map(o=>o.path.length),[6,12])

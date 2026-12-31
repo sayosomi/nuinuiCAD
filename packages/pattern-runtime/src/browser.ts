@@ -184,6 +184,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               let reply: WorkerReply={status:'success',value}
               if('sourceOutputs' in message&&message.sourceOutputs!==undefined){
                 if(!validSourceOutputs(message.sourceOutputs)||this.persistent)throw new Error('Invalid source outputs')
+                if('pairPaths' in message&&message.pairPaths!==undefined){
+                  if(!Array.isArray(message.pairPaths)||message.pairPaths.length>10000||!message.pairPaths.every(item=>typeof item==='string'))throw new Error('Invalid pair paths')
+                  reply={...reply,pairPaths:message.pairPaths}
+                }
                 reply={...reply,sourceOutputs:message.sourceOutputs}
               }
               if('sourceUses' in message&&message.sourceUses!==undefined){

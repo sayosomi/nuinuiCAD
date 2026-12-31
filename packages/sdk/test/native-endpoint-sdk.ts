@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point,segment,polarLine,arc,bezier,join,offsetLine,extendTrim,edge,reverse,split,extract,onLine,distance,pathDistance,tangentAngle,lineDistance,lineAngle,intersection,bezierExtremePoint } from '@nuinuicad/sdk'
-import { initializeGeometryWasm,ordinaryPathCertificateStats,nativePathReferenceStats,canvasGeometry } from '@nuinuicad/sdk/development'
+import { commonTangent,point,segment,polarLine,arc,bezier,join,offsetLine,extendTrim,edge,reverse,split,extract,onLine,distance,pathDistance,tangentAngle,lineDistance,lineAngle,intersection,bezierExtremePoint } from '@nuinuicad/sdk'
+import { beginSourceEvaluation,endSourceEvaluation,traceSourceCall,serializeSourceResult,initializeGeometryWasm,ordinaryPathCertificateStats,nativePathReferenceStats,canvasGeometry } from '@nuinuicad/sdk/development'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected actual WASM')
 initializeGeometryWasm(new WebAssembly.Module(readFileSync(artifact)))
@@ -79,4 +79,33 @@ assert.throws(()=>extendTrim(source,'end',p),/zero/i)
 for(const item of [moved,half,extended,j,shorter,e.first,e.second,a.first]){
   assert.ok(!JSON.stringify(item).includes('ordinarySlot')&&!JSON.stringify(canvasGeometry(item,['test'])).includes('nativeRef'))
 }
+const circleAt=(x:number)=>arc(point(x,0),5,{startAngle:0,endAngle:180,direction:'counterclockwise'})
+const tangent=commonTangent(circleAt(0),circleAt(20),'external','left')
+length(tangent.length,20)
+length(extendTrim(tangent,'end',point(15,5)).length,15)
+const touch=edge(commonTangent(circleAt(0),circleAt(20),'external','left'),'end',segment(point(12,0),point(12,10)),'start')
+length(touch.first.length,12);assert.deepEqual(touch.intersection,point(12,5))
+beginSourceEvaluation(true)
+try{
+  const original=traceSourceCall('original',segment,[p,q] as never[]) as typeof source
+  const replacement=traceSourceCall('replacement',extendTrim,[source,'end',point(18,0)] as never[]) as typeof source
+  let reads=0
+  const authored=[original]
+  Object.defineProperty(authored,0,{get:()=>++reads===1?original:replacement})
+  Object.defineProperty(authored,Symbol.iterator,{value:()=>[replacement].values()})
+  const result=traceSourceCall('joined',join,[authored] as never[]) as typeof joined
+  assert.equal(reads,1);length(result.length,10);assert.deepEqual(result.end,q)
+  const serialized=serializeSourceResult(result,JSON.stringify)
+  const use=serialized.uses.find(u=>u.target.site==='joined'&&u.role==='paths[0]')
+  assert.equal(use?.input?.site,'original')
+  length(extendTrim(result,'start',point(2,0)).length,8)
+  assert.equal(reads,1)
+  let certifiedReads=0
+  const certified=[replacement]
+  Object.defineProperty(certified,0,{get:()=>++certifiedReads===1?replacement:original})
+  const second=traceSourceCall('certifiedJoin',join,[certified] as never[]) as typeof joined
+  assert.equal(certifiedReads,1);length(second.length,18);assert.deepEqual(second.end,point(18,0))
+  const secondUse=serializeSourceResult(second,JSON.stringify).uses.find(u=>u.target.site==='certifiedJoin'&&u.role==='paths[0]')
+  assert.equal(secondUse?.input?.site,'replacement')
+}finally{endSourceEvaluation()}
 console.log('PASS typed SDK endpoint operations through actual native custody')

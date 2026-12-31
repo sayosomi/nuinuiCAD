@@ -380,8 +380,21 @@ function qualifyFrames<T>(sites:SourceSites,matches:readonly T[],selected:Source
   return qualified.filter(item=>item.common===depth).map(item=>item.receipt)
 }
 
+type SelectedOccurrence=SourceOccurrence&{path?:readonly string[]}
+type DisplayOutput=SourceOccurrence&{path:readonly string[]}
+
+function inspectionOutput(outputs:readonly DisplayOutput[],target:SourceInvocation,selected?:SelectedOccurrence){
+  if(selected?.path&&sameOccurrence(selected,target)&&
+    (selected.projection===target.projection||(target.projection==='first'||target.projection==='second')&&resultProjection(selected.projection)===target.projection)){
+    const matches=outputs.filter(item=>sameOccurrence(item,selected)&&item.projection===selected.projection&&item.splitId===selected.splitId
+      &&item.pathKind===selected.pathKind&&item.path.length===selected.path!.length&&item.path.every((key,i)=>key===selected.path![i]))
+    return matches.length===1?matches[0]:undefined
+  }
+  return outputs.find(item=>sameOccurrence(item,target)&&item.projection===target.projection)
+}
+
 function inspectBinding(sites:SourceSites,binding:NonNullable<SourceSites['bindings']>[number],receipts:readonly BindingInspection[]|undefined,
-  outputs:readonly (SourceOccurrence&{path:readonly string[]})[],selected?:SourceOccurrence):InspectionQuery{
+  outputs:readonly DisplayOutput[],selected?:SelectedOccurrence):InspectionQuery{
   if(!receipts||!validBindingInspectionSites(sites,receipts))return {status:'unavailable'}
   let matches=receipts.filter(receipt=>receipt.binding===binding.id)
   if(!matches.length)return {status:'not-executed'}
@@ -402,14 +415,14 @@ function inspectBinding(sites:SourceSites,binding:NonNullable<SourceSites['bindi
   if(matches.length!==1)return {status:'ambiguous'}
   const match=matches[0]!
   if(match.value.kind==='unavailable')return {status:'unavailable'}
-  const output=match.geometry&&outputs.find(item=>sameOccurrence(item,match.geometry!)&&item.projection===match.geometry!.projection)
+  const output=match.geometry&&inspectionOutput(outputs,match.geometry,selected)
   return {status:'ok',rows:rowsFor(match.value.kind==='number'?binding.inspectionName??'value':'result',match.value,true),...(output?{path:output.path}:{})}
 }
 
 // Current receipt lookup only. Static spans identify the authored role;
 // the executed occurrence (not identical numeric coordinates) owns values.
 export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly SourceInspection[]|undefined,selection:InspectionSelection,
-  outputs:readonly (SourceOccurrence&{path:readonly string[]})[],selected?:SourceOccurrence,bindingReceipts?:readonly BindingInspection[]):InspectionQuery{
+  outputs:readonly DisplayOutput[],selected?:SelectedOccurrence,bindingReceipts?:readonly BindingInspection[]):InspectionQuery{
   const {file,offset,start,end}=selection
   if(![offset,start,end].every(Number.isSafeInteger)||start<0||end<start||offset<start||offset>end)return {status:'outside'}
   const exact=(range:{start:number;end:number})=>start!==end&&range.start===start&&range.end===end
@@ -470,7 +483,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
     }
   }
   if(matches.length!==1)return {status:'ambiguous'}
-  const match=matches[0]!,output=outputs.find(output=>sameOccurrence(output,match.target)&&output.projection===match.target.projection)
+  const match=matches[0]!,output=inspectionOutput(outputs,match.target,selected)
   const rows=rowsFor(role,match.value)
   return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'||call.operation==='lineAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
 }

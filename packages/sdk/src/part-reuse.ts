@@ -497,11 +497,12 @@ export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.s
   if(matched!==1)throw Error('Numeric drag output path was not emitted')
   return json
 }
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];polarLineInvocations?:readonly SourceOccurrence[]} {
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];polarLineInvocations?:readonly SourceOccurrence[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
   const indexed=bindingIndex(source,leaves)
   const outputs:SourceOutput[]=[]
+  const pairPaths:string[]=[]
   let chars=0,outputBindingChars=0
   const json=serializeObservedObjects(value,stringify,(current,path)=>{
     if(path.length>1024)source.disabled=true
@@ -516,6 +517,9 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
           // Count copied receipt bytes for each rendered alias independently.
           if(bindings)outputBindingChars+=bindings.reduce((n,b)=>n+b.binding.length+b.instance.length+b.frames.reduce((m,f)=>m+f.instance.length+f.site.length,0)+b.members.reduce((m,k)=>m+k.length,0),0)
           if(outputBindingChars>2*1024*1024)source.bindingOverflow=true
+          // Snapshot the live object's occurrence at the JSON traversal boundary.
+          // Keep aliases distinct and independent of mutable transport output records.
+          if(receipt.splitId!==undefined)pairPaths.push(stringify([path,receipt.splitId,receipt.site,receipt.instance,receipt.ordinal,receipt.projection]))
           outputs.push({...receipt,path,...(bindings&&!source.bindingOverflow?{bindings}:{})})
         }
       }
@@ -528,5 +532,5 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   const totals=new Map<string,number>()
   for(const {site} of source.invocationCensuses.endpoint.values)totals.set(site,(totals.get(site)??0)+1)
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
-  return {json,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
+  return {json,pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }

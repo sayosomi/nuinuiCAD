@@ -603,7 +603,7 @@ enum CurveSide {
     Convex,
     Concave,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum TangentKind {
     External,

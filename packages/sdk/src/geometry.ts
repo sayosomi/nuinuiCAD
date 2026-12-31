@@ -277,7 +277,7 @@ export function between(input:unknown,...rest:unknown[]):Point {
 // on the ordinary drawing path. The first operation needing native custody
 // replays that exact construction and proves its existing canonical output.
 type LazySplitOrigin=Readonly<{source:Path;at:readonly number[];near:WeakRef<Path>;far:WeakRef<Path>}>
-type DirectOrdinaryOrigin = Readonly<{kind:'primitive';construction:object}|{kind:'bezier';operation:object}|{kind:'join';paths:readonly Path[];closed:boolean}|
+type DirectOrdinaryOrigin = Readonly<{kind:'primitive';construction:object;owners?:readonly Path[]}|{kind:'bezier';operation:object}|{kind:'join';paths:readonly Path[];closed:boolean}|
   {kind:'reverse';source:Path}|{kind:'extract';source:Path;left:object;right:object}|{kind:'split';pair:LazySplitOrigin}>
 const directOrdinaryOrigins=new WeakMap<Path,DirectOrdinaryOrigin>()
 function recordDirectOrdinaryOrigin<P extends Path>(path:P,origin:DirectOrdinaryOrigin):P{
@@ -734,19 +734,21 @@ export function join(input:unknown,...rest:unknown[]):JoinedPath{
   const o=named?objectRecord(input,['paths'],['closed']):rest.length&&typeof rest[0]==='object'&&rest[0]!==null?objectRecord(rest[0],[],['closed']):{closed:rest[0]}
   const list=named?o.paths:input,closed=Object.hasOwn(o,'closed')?o.closed:undefined
   if(closed!==undefined&&typeof closed!=='boolean')throw new TypeError('closed must be boolean')
-  if(!Array.isArray(list)||!list.length)throw new TypeError('Expected a non-empty paths array')
+  if(!Array.isArray(list))throw new TypeError('Expected a non-empty paths array')
+  const count=list.length
+  if(!count)throw new TypeError('Expected a non-empty paths array')
   const inputs=captureInputs()
   let offsetDerived=false
-  const values=Array.from({length:list.length},(_,i)=>{
+  const captured=Array.from({length:count},(_,i)=>{
     const value=list[i]
     if(!Object.hasOwn(list,i)||!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a dense array of constructed Paths')
     const path=value as Path
     offsetDerived ||= path.kind==='offsetLine'||isOffsetJoin(path)
     inputs?.push({role:'paths['+i+']',value:path})
-    return nativePathCarrier(path)
+    return path
   })
-  if(!offsetDerived&&(list as Path[]).some(p=>ordinaryPathCertificate(p))){
-    const operation={kind:'join',paths:(list as Path[]).map(p=>p.kind==='joinedPath'||ordinaryPathCertificate(p)?ordinaryOperand(p):{path:canonicalPath(p)}),closed:closed??false}
+  if(!offsetDerived&&captured.some(p=>ordinaryPathCertificate(p))){
+    const operation={kind:'join',paths:captured.map(p=>p.kind==='joinedPath'||ordinaryPathCertificate(p)?ordinaryOperand(p):{path:canonicalPath(p)}),closed:closed??false}
     let raw:unknown
     try{
       raw=construct('ordinaryDerive',{operation})
@@ -757,14 +759,14 @@ export function join(input:unknown,...rest:unknown[]):JoinedPath{
       return retainInputs(joined,inputs)
     }catch(error){try{if(raw&&typeof raw==='object')discardUnownedOrdinaryCertificate((raw as Record<string,unknown>).certificate)}catch{/* keep original failure */}throw error}
   }
-  if(offsetDerived&&(list as Path[]).some(needsExactInput)){
-    const paths=(list as Path[]).map(exactPathCarrier),operation={kind:'join',paths,closed:closed??false}
+  if(offsetDerived&&captured.some(needsExactInput)){
+    const paths=captured.map(exactPathCarrier),operation={kind:'join',paths,closed:closed??false}
     const raw=construct('join',{paths,closed:closed??false,exact:true,...nativeRequiredRetention()})
     return retainInputs(verifiedExactRetained(operation,raw,'joinedPath',closed??false) as JoinedPath,inputs)
   }
-  const raw=construct('join',{paths:values,closed:closed??false,...(offsetDerived?nativeRequiredRetention():{})})
+  const raw=construct('join',{paths:captured.map(nativePathCarrier),closed:closed??false,...(offsetDerived?nativeRequiredRetention():{})})
   const joined=segmentedPathResult(raw,'joinedPath',undefined,offsetDerived?{operation:'join',closed:closed??false}:'ordinary') as JoinedPath
-  if(!offsetDerived)recordDirectOrdinaryOrigin(joined,{kind:'join',paths:Object.freeze([...list]) as readonly Path[],closed:closed??false})
+  if(!offsetDerived)recordDirectOrdinaryOrigin(joined,{kind:'join',paths:Object.freeze(captured),closed:closed??false})
   return retainInputs(joined,inputs)
 }
 // Reuse the actual Rust-produced coordinates/control points and lengths.
@@ -1252,12 +1254,15 @@ export function commonTangent<O extends CommonTangentOptions>(first:Path,second:
 export function commonTangent(input:unknown,...rest:unknown[]):Segment{
   const o=rest.length===2?objectRecord(rest[1],['kind','side']):namedOrPositional(input,rest,['first','second','kind','side'])
   const inputs=captureInputs()
-  const first=nativePathInput(rest.length===2?input:o.first,inputs,'first'),second=nativePathInput(rest.length===2?rest[0]:o.second,inputs,'second')
+  const first=consumePath(rest.length===2?input:o.first,inputs,'first'),second=consumePath(rest.length===2?rest[0]:o.second,inputs,'second')
   const kind=o.kind,side=o.side
   if(kind!=='external'&&kind!=='internal')throw new TypeError('kind must be external or internal')
   if(side!=='left'&&side!=='right')throw new TypeError('side must be left or right')
   if(inputs&&sourceInspectionActive())inputs.push({role:'kind',value:kind},{role:'side',value:side})
-  return retainInputs(pathResult('segment',objectRecord(construct('commonTangent',{first,second,kind,side}),pathFields)),inputs)
+  const args={first:nativePathCarrier(first),second:nativePathCarrier(second),kind,side}
+  const result=pathResult('segment',objectRecord(construct('commonTangent',args),pathFields))
+  // Certified arc carriers borrow their owners' native tokens until lazy issuance.
+  return retainInputs(recordDirectOrdinaryOrigin(result,{kind:'primitive',construction:{op:'commonTangent',...args},owners:[first,second]}),inputs)
 }
 /** Euclidean distance between two points in mm. */
 export function distance(point1:Point,point2:Point):number
