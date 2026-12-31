@@ -120,29 +120,50 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
       // argument from a different loop ordinal or part invocation.
       return {status:'not-executed'}
     }else{
-      // A different geometry can identify an enclosing part frame, but
-      // cannot select an iteration of a repeated same-call site.
-      const sameFrame=(a:SourceOccurrence['frames'],b:SourceOccurrence['frames'])=>
-        a.length<=b.length&&JSON.stringify(a)===JSON.stringify(b.slice(0,a.length))
-      const within=matches.filter(receipt=>sameFrame(receipt.target.frames,selected.frames))
-      if(within.length){
-        const depth=Math.max(...within.map(receipt=>receipt.target.frames.length))
-        matches=within.filter(receipt=>receipt.target.frames.length===depth)
-      }else if(matches.some(receipt=>{
-        const owner=receipt.target.frames.at(-1)
-        if(!owner)return false
-        const definition=sites.calls.find(call=>call.id===owner.site)?.definition
-        return selected.frames.some(frame=>{
-          if(frame.definition===owner.definition)return true
-          const candidate=sites.calls.find(call=>call.id===frame.site)?.definition
-          return !!candidate&&!!definition&&candidate.file===definition.file
-            &&candidate.range.start===definition.range.start&&candidate.range.end===definition.range.end
-        })
-      })){
-        // The source's part definition is shared with the selected part,
-        // but no actual call ran in the selected invocation.
-        return {status:'not-executed'}
+      // Compare actual enclosing invocation paths, not just the leaf
+      // owner. A selected parent can identify its descendant receipt, but
+      // never a child of a different invocation of the same parent.
+      type Frame=SourceOccurrence['frames'][number]
+      const sameFrame=(a:Frame,b:Frame)=>a.instance===b.instance&&a.site===b.site&&a.definition===b.definition&&a.ordinal===b.ordinal
+      const definitions=new Map(sites.calls.filter(call=>call.definition).map(call=>[call.id,call.definition!]))
+      const lexicalKey=(frame:Frame)=>{
+        const definition=definitions.get(frame.site)
+        return definition?JSON.stringify([definition.file,definition.range.start,definition.range.end]):undefined
       }
+      const suffixes=new Map<number,{runtime:Set<number>;lexical:Set<string>}>()
+      const suffix=(common:number)=>{
+        let known=suffixes.get(common)
+        if(!known){
+          const frames=selected.frames.slice(common)
+          known={runtime:new Set(frames.map(frame=>frame.definition)),lexical:new Set(frames.flatMap(frame=>{const key=lexicalKey(frame);return key?[key]:[]}))}
+          suffixes.set(common,known)
+        }
+        return known
+      }
+      let requiredDepth=0
+      const qualified=matches.flatMap(receipt=>{
+        const frames=receipt.target.frames,other=selected.frames
+        let common=0
+        while(common<frames.length&&common<other.length&&sameFrame(frames[common]!,other[common]!))common++
+        // Divergent paths sharing a lexical/runtime definition identify
+        // different invocations of the same authored part. Don't borrow
+        // results from even a singleton execution in that other part.
+        const scope=suffix(common)
+        if(frames.slice(common).some(frame=>{
+          const key=lexicalKey(frame)
+          return scope.runtime.has(frame.definition)||key!==undefined&&scope.lexical.has(key)
+        })){
+          requiredDepth=Math.max(requiredDepth,common+1)
+          return []
+        }
+        return [{receipt,common}]
+      })
+      if(!qualified.length)return {status:'not-executed'}
+      const depth=Math.max(...qualified.map(item=>item.common))
+      // An unrelated root/sibling receipt cannot hide the fact that this
+      // selected part did not execute a matching source call.
+      if(depth<requiredDepth)return {status:'not-executed'}
+      matches=qualified.filter(item=>item.common===depth).map(item=>item.receipt)
     }
   }
   if(matches.length!==1)return {status:'ambiguous'}

@@ -43,3 +43,24 @@ test('malformed, duplicate and oversized inspection ledgers are rejected without
   assert.equal(validSourceInspections([{...measured,target:{...target,frames:new Array(1)}}]),false)
   assert.equal(validSourceInspections(new Array(200).fill({...measured,role:'x'.repeat(16384)})),false)
 })
+
+test('selected parent qualifies its own nested child but cannot borrow other parent or unrelated root receipt',()=>{
+  const parentDefinition={file:'part.ts',range:{start:100,end:200}}
+  const childDefinition={file:'part.ts',range:{start:210,end:250}}
+  const parentSite=(id:string)=>({...call,id,operation:'part',arguments:[],definition:parentDefinition})
+  const childSite={...call,id:'child',operation:'part',arguments:[],definition:childDefinition}
+  const table={...sites,calls:[call,parentSite('first-parent'),parentSite('second-parent'),childSite]}
+  const first={site:'first-parent',instance:'first',definition:2,ordinal:0}
+  const second={site:'second-parent',instance:'second',definition:3,ordinal:0}
+  const child={site:'child',instance:'second/child',definition:4,ordinal:0}
+  const childTarget={...target,instance:child.instance,frames:[second,child]}
+  const childReceipt={...measured,target:childTarget}
+  // Different actual runtime definition IDs still refer to the same
+  // authored parent definition in this synthetic authority table.
+  const selectedFirst={...target,site:'selected-geometry',instance:first.instance,frames:[first]}
+  const selectedSecond={...target,site:'selected-geometry',instance:second.instance,frames:[second]}
+  assert.equal(inspectSourceEvaluation(table,[measured,childReceipt],cursor,[],selectedFirst).status,'not-executed')
+  assert.equal(inspectSourceEvaluation(table,[measured,childReceipt],cursor,[],selectedSecond).status,'ok')
+  assert.equal(inspectSourceEvaluation(table,[childReceipt],cursor,[],selectedFirst).status,'not-executed')
+  assert.equal(inspectSourceEvaluation(table,[childReceipt],cursor,[],selectedSecond).status,'ok')
+})

@@ -190,15 +190,17 @@ import {definePart,point,polar,bezier} from '@nuinuicad/sdk'
 let reads=0
 export const getReads=()=>reads
 const signed=(x:number)=>{reads++;return x-55}
+const Child=definePart(()=>({marker:point(101,103)}))
 export const Piece=definePart(({angle}:{angle:number})=>{
   const a=point(0,0), b=point(12,0), c=point(6,3)
   const hidden=angle>45?point(99,99):undefined
+  const nested=angle>45?Child({}):undefined
   const distance=5
   const p=polar({from:a,angle,distance})
   const positional=polar(a,angle,distance)
   const named=polar({distance,angle,from:a})
   const path=bezier(a,b,{startAngle:signed(angle),startLength:2,endAngle:70,endLength:3,intermediates:[{point:c,angle:20,incoming:1,outgoing:4}]})
-  return {p,positional,named,path, ...(hidden?{hidden}:{})}
+  return {p,positional,named,path, ...(hidden?{hidden}:{}), ...(nested?{nested}:{})}
 })
 `}]}
     const inspectPattern=await preparePattern(inspectionSnapshot,entry,auth(inspectionSnapshot),{canvasPreview:true})
@@ -230,6 +232,9 @@ export const Piece=definePart(({angle}:{angle:number})=>{
     const hidden=sites.calls.find(c=>c.file==='inspection-piece.ts'&&inspectionSnapshot.files[1]!.text.slice(c.call.start,c.call.end)==='point(99,99)')!
     assert.equal(query(hidden.call,firstPath).status,'not-executed')
     assert.equal(query(hidden.call,secondPath).status,'ok')
+    const nested=sites.calls.find(c=>c.file==='inspection-piece.ts'&&inspectionSnapshot.files[1]!.text.slice(c.call.start,c.call.end)==='point(101,103)')!
+    assert.equal(query(nested.call,firstPath).status,'not-executed','wrong repeated parent cannot borrow nested child receipt')
+    assert.equal(query(nested.call,secondPath).status,'ok','selected actual parent qualifies its executed child')
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
