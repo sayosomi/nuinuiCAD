@@ -695,3 +695,62 @@ fn retained_endpoint_rejects_invalid_sources_without_allocating() {
     call(json!({"op":"nativePathRelease","reference":root["reference"]}));
     reject(&root["reference"], 2., "retired");
 }
+
+#[test]
+fn certified_arc_consumers_match_materialized_unwrapped_split_and_offset() {
+    use super::direct_geometry::test_request;
+    use super::geometry_value_runtime::identity_free_geometry_value;
+    let run = |request| {
+        let reply = test_request(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["geometry"].clone()
+    };
+    let compare = |out: &Value, legacy: &Value| {
+        let shape = identity_free_geometry_value(legacy).unwrap();
+        assert_eq!(out["path"].to_string(), shape.to_string());
+    };
+    run(json!({"op":"nativePathInit","instance":"3692".repeat(8)}));
+    for (start, end, direction) in [(350, 400, "counterclockwise"), (10, -40, "clockwise")] {
+        let mut doc = vec![
+            json!({"id":"arc","name":"arc","type":"arcLine","activity":"visible","centerPoint":coordinate(0.,0.),"radius":10,"startAngleDeg":start,"endAngleDeg":end,"direction":direction}),
+            json!({"id":"back","name":"","type":"pathReverse","activity":"visible","targetLineId":"arc"}),
+            json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["arc"],"offset":1,"side":"right","closed":false}),
+        ];
+        let legacy = native(&doc);
+        assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
+        let root = run(
+            json!({"op":"certifiedPrimitive","construction":{"op":"arc","center":[0,0],"radius":10,"startAngle":start,"endAngle":end,"direction":direction}}),
+        );
+        let arc = run(json!({"op":"ordinaryDerive","operation":{"kind":"reverse","source":root}}));
+        compare(&arc, geometry(&legacy, "arc"));
+        let parts = run(
+            json!({"op":"ordinaryDerive","operation":{"kind":"split","source":arc,"at":[10,0]}}),
+        );
+        let cut = split(&doc[..2], "arc", Point { x: 10., y: 0. });
+        assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+        compare(&parts["near"], geometry(&cut, "arc"));
+        compare(&parts["far"], geometry(&cut, "far"));
+        let offset = run(
+            json!({"op":"offsetLine","sources":[arc],"distance":1,"side":"right","closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        );
+        compare(&offset, geometry(&legacy, "ofs"));
+        doc.push(json!({"id":"undo","name":"","type":"pathReverse","activity":"visible","targetLineId":"ofs"}));
+        let reversed = run(json!({"op":"reverse","path":offset["reference"],"exact":true}));
+        let legacy = native(&doc);
+        assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
+        compare(&reversed, geometry(&legacy, "ofs"));
+        let x = if start == 350 { 9. } else { 11. };
+        let cut = split(&doc, "ofs", Point { x, y: 0. });
+        assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+        let parts = run(
+            json!({"op":"split","source":reversed["reference"],"at":[x,0],"retention":"required","exact":true}),
+        );
+        for (side, id) in [("near", "ofs"), ("far", "far")] {
+            compare(&parts[side], geometry(&cut, id));
+            assert_eq!(
+                parts[side]["measurement"]["contributions"][0],
+                geometry(&cut, id)["length"]
+            );
+        }
+    }
+}

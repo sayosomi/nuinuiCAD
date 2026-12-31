@@ -91,23 +91,10 @@ impl Construction {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
-enum Source {
-    Retained(WirePath),
-    Ordinary(Object<Receipt>),
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Receipt {
-    path: Object<WirePath>,
-    certificate: Object<OrdinaryToken>,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Operation {
-    sources: [Object<Source>; 2],
+    sources: [Object<PathInput>; 2],
     endpoints: [PathEndpoint; 2],
     intersection_index: WireNumber,
 }
@@ -143,10 +130,10 @@ struct Resolved<'a> {
     generation: &'a str,
 }
 
-impl Source {
-    fn resolve(&self) -> Result<Resolved<'_>, String> {
+impl PathInput {
+    fn resolve_edge(&self) -> Result<Resolved<'_>, String> {
         match self {
-            Self::Retained(reference) => {
+            Self::Path(reference) => {
                 let (instance, slot, generation) = token(reference)?;
                 let joined = offset_joined_origin(reference)?;
                 let path = store::read(instance, slot, generation)?;
@@ -159,16 +146,9 @@ impl Source {
                     generation,
                 })
             }
-            Self::Ordinary(Object(receipt)) => {
+            Self::Certified(Object(receipt)) => {
                 let cert = &receipt.certificate.0;
-                let mut path = json!(receipt.path);
-                match receipt.path.0 {
-                    WirePath::BezierCurve { .. } => cert.bezier(&path, None)?.apply(&mut path),
-                    WirePath::Line { .. }
-                    | WirePath::ArcLine { .. }
-                    | WirePath::JoinedPath { .. } => cert.verify(&path, None)?,
-                    _ => return Err("Invalid ordinary edge source".into()),
-                }
+                let path = receipt.resolve()?;
                 Ok(Resolved {
                     path,
                     joined: None,
@@ -201,8 +181,11 @@ fn ordinary_move(
 }
 
 impl Operation {
-    fn resolve(&self) -> Result<[Resolved<'_>; 2], String> {
-        let pair = [self.sources[0].0.resolve()?, self.sources[1].0.resolve()?];
+    fn resolve_edge(&self) -> Result<[Resolved<'_>; 2], String> {
+        let pair = [
+            self.sources[0].0.resolve_edge()?,
+            self.sources[1].0.resolve_edge()?,
+        ];
         if pair[0].generation == pair[1].generation {
             return Err("Edge requires distinct native sources".into());
         }
@@ -213,7 +196,7 @@ impl Operation {
         "intersectionIndex":self.intersection_index,"target":[target.x,target.y],"side":side}))
     }
     pub(super) fn execute(self) -> Result<Value, String> {
-        let pair = self.resolve()?;
+        let pair = self.resolve_edge()?;
         let hit = select_edge_intersection(
             &pair[0].path,
             &pair[1].path,
@@ -254,7 +237,7 @@ impl Operation {
         target: Point,
         outputs: [Object<Output>; 2],
     ) -> Result<Value, String> {
-        let pair = self.resolve()?;
+        let pair = self.resolve_edge()?;
         let mut generations = [0u64; 2];
         for (i, Object(output)) in outputs.into_iter().enumerate() {
             let proof = self.proof(target, i)?;

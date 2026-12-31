@@ -168,3 +168,50 @@ fn certified_moves_match_complete_materialized_paths_and_handles() {
         );
     }
 }
+
+#[test]
+fn certified_signed_bezier_reads_match_materialized_features_and_join() {
+    native_path_reference::initialize("e".repeat(32)).unwrap();
+    let mut arch = curve(-90., -10.);
+    arch["endHandleAngleDeg"] = json!(270);
+    arch["endHandleLength"] = json!(10);
+    let doc = [
+        arch,
+        reverse(),
+        json!({"id":"extreme","name":"extreme","activity":"visible","type":"bezierExtremePoint","baseLineId":"curve","segmentIndex":0,"directionDeg":90}),
+        json!({"id":"bulge","name":"bulge","activity":"visible","type":"bezierBulgePoint","baseLineId":"curve","segmentIndex":0}),
+        json!({"id":"join","name":"join","activity":"visible","type":"joinedPath","pathIds":["curve"],"closed":false}),
+    ];
+    let root = process(
+        json!({"kind":"construct","start":[0,0],"startAngle":-90,"startLength":-10,"intermediates":[],"end":[10,0],"endAngle":270,"endLength":10}),
+    );
+    let source = process(json!({"kind":"reverse","source":root}));
+    let run = |request| {
+        let r = test_request(request);
+        assert_eq!(r["ok"], true, "{r}");
+        r["geometry"].clone()
+    };
+    compare(&source, &doc, "curve");
+    for (id, request) in [
+        (
+            "extreme",
+            json!({"op":"bezierExtremePoint","source":source,"segmentIndex":0,"direction":90}),
+        ),
+        (
+            "bulge",
+            json!({"op":"bezierBulgePoint","source":source,"segmentIndex":0}),
+        ),
+    ] {
+        let p = legacy(&doc, id);
+        assert_eq!(run(request)["point"], json!([p["x"], p["y"]]));
+    }
+    let joined = run(
+        json!({"op":"ordinaryDerive","operation":{"kind":"join","paths":[source],"closed":false}}),
+    );
+    assert_eq!(
+        joined["path"].to_string(),
+        identity_free_geometry_value(&legacy(&doc, "join"))
+            .unwrap()
+            .to_string()
+    );
+}

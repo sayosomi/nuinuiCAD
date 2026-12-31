@@ -833,6 +833,7 @@ fn split_offset_line_geometry(
     split_point: &ComputedPoint,
     split_line_id: &str,
     split_line_name: &str,
+    measure: impl FnOnce([&[Value]; 2]) -> [f64; 2],
 ) -> SplitGeometryResult {
     let Some(segments) = line.get("segments").and_then(Value::as_array) else {
         return SplitGeometryResult::NotOnLine;
@@ -895,15 +896,11 @@ fn split_offset_line_geometry(
     let far_segments = std::iter::once(right)
         .chain(segments[refined_hit.segment_index + 1..].iter().cloned())
         .collect::<Vec<_>>();
+    let [near_length, far_length] = measure([&near_segments, &far_segments]);
     let mut near = line.clone();
     near["closed"] = json!(false);
     near["segments"] = json!(near_segments);
-    near["length"] = json!(near["segments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(offset_segment_length)
-        .sum::<f64>());
+    near["length"] = json!(near_length);
     let (near_start, near_end, near_start_tangent, near_end_tangent) =
         offset_line_endpoint_measurements_from_values(&near_segments);
     near["start"] = near_start;
@@ -915,12 +912,7 @@ fn split_offset_line_geometry(
     far["name"] = json!(split_line_name);
     far["closed"] = json!(false);
     far["segments"] = json!(far_segments);
-    far["length"] = json!(far["segments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(offset_segment_length)
-        .sum::<f64>());
+    far["length"] = json!(far_length);
     let (far_start, far_end, far_start_tangent, far_end_tangent) =
         offset_line_endpoint_measurements_from_values(&far_segments);
     far["start"] = far_start;
@@ -955,9 +947,13 @@ fn split_geometry(
             split_line_name,
             split_point_id,
         ),
-        Some("offsetLine" | "joinedPath") => {
-            split_offset_line_geometry(geometry, split_point, split_line_id, split_line_name)
-        }
+        Some("offsetLine" | "joinedPath") => split_offset_line_geometry(
+            geometry,
+            split_point,
+            split_line_id,
+            split_line_name,
+            |halves| halves.map(|segments| segments.iter().map(offset_segment_length).sum()),
+        ),
         Some("polyline") => {
             split_polyline_geometry(geometry, split_point, split_line_id, split_line_name)
         }
@@ -982,6 +978,16 @@ pub(crate) fn split_identity_free_geometry(
     origin: SplitOrigin,
     point: Point,
 ) -> Result<(Value, Value), &'static str> {
+    split_identity_free_measured(geometry, origin, point, &mut [Vec::new(), Vec::new()])
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn split_identity_free_measured(
+    geometry: &Value,
+    origin: SplitOrigin,
+    point: Point,
+    contributions: &mut [Vec<f64>; 2],
+) -> Result<(Value, Value), &'static str> {
     let split_point = ComputedPoint {
         element_id: String::new(),
         name: String::new(),
@@ -996,30 +1002,35 @@ pub(crate) fn split_identity_free_geometry(
         ("bezierCurve", SplitOrigin::Ordinary) => {
             split_bezier_curve_impl(geometry, &split_point, "", "", Value::Null, false)
         }
-        ("line" | "arcLine" | "polyline", SplitOrigin::Ordinary)
-        | ("joinedPath", SplitOrigin::Ordinary | SplitOrigin::OffsetJoined)
-        | ("offsetLine", SplitOrigin::OffsetLine) => {
+        ("line" | "arcLine" | "polyline", SplitOrigin::Ordinary) => {
             split_geometry(geometry, &split_point, "", "", Value::Null)
+        }
+        ("joinedPath", SplitOrigin::Ordinary) => {
+            // Ordinary joins own the stored primitive lengths, even on reversal.
+            split_offset_line_geometry(geometry, &split_point, "", "", |halves| {
+                halves.map(|segments| {
+                    segments
+                        .iter()
+                        .map(|s| s["length"].as_f64().unwrap_or(f64::NAN))
+                        .sum()
+                })
+            })
+        }
+        ("joinedPath", SplitOrigin::OffsetJoined) | ("offsetLine", SplitOrigin::OffsetLine) => {
+            // Capture each materialized contribution at its numerical owner.
+            // A retained cubic's stored length can use a different sample count.
+            split_offset_line_geometry(geometry, &split_point, "", "", |halves| {
+                *contributions =
+                    halves.map(|segments| segments.iter().map(offset_segment_length).collect());
+                contributions.each_ref().map(|lengths| lengths.iter().sum())
+            })
         }
         _ => return Err("invalid-source"),
     };
     match result {
-        SplitGeometryResult::Split(mut pair) => {
-            // Retained joined primitives already carry their exact native
-            // lengths, including prior reverse rounding. Sum the actual
-            // output list rather than recomputing original retained cubics.
-            // Offset descendants keep the materialized split's 32-step
-            // public total even when retained cubics carry 16-step lengths.
-            if kind == "joinedPath" && origin == SplitOrigin::Ordinary {
-                for path in [&mut pair.near, &mut pair.far] {
-                    let length = path["segments"]
-                        .as_array()
-                        .ok_or("invalid-result")?
-                        .iter()
-                        .map(|s| s["length"].as_f64().ok_or("invalid-result"))
-                        .sum::<Result<f64, _>>()?;
-                    path["length"] = json!(length);
-                }
+        SplitGeometryResult::Split(pair) => {
+            if !pair.near["length"].is_number() || !pair.far["length"].is_number() {
+                return Err("invalid-result");
             }
             Ok((pair.near, pair.far))
         }

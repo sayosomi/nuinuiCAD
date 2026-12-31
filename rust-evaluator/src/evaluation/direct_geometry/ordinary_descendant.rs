@@ -1,4 +1,5 @@
 //! Explicit ordinary lineage. Raw traversal never issues a certificate.
+use super::super::split_line_evaluator::split_identity_free_geometry;
 use super::*;
 use native_path_reference::{certify_batch, digest, OrdinaryOrigin};
 
@@ -6,6 +7,11 @@ use native_path_reference::{certify_batch, digest, OrdinaryOrigin};
 #[serde(deny_unknown_fields)]
 pub(super) struct Operand {
     path: Object<WirePath>,
+    #[serde(
+        default,
+        deserialize_with = "read_certificate",
+        skip_serializing_if = "Option::is_none"
+    )]
     certificate: Option<Object<OrdinaryToken>>,
 }
 
@@ -42,22 +48,26 @@ pub(super) enum Side {
 }
 
 impl Operand {
-    fn resolve(&self, allow_primitive: bool) -> Result<Value, String> {
-        let path = json!(self.path);
-        match (&self.path.0, &self.certificate) {
-            (
-                WirePath::JoinedPath { .. } | WirePath::Line { .. } | WirePath::ArcLine { .. },
-                Some(token),
-            ) => token.0.verify(&path, None)?,
-            (
-                WirePath::Line { .. }
-                | WirePath::ArcLine { .. }
-                | WirePath::BezierCurve { .. }
-                | WirePath::Polyline { .. },
-                None,
-            ) if allow_primitive => validate_path(&path)?,
-            _ => return Err("Expected certified ordinary path".into()),
+    fn resolve(&self, allow_raw_primitive: bool) -> Result<Value, String> {
+        if let Some(token) = &self.certificate {
+            if !allow_raw_primitive && matches!(self.path.0, WirePath::BezierCurve { .. }) {
+                return Err("Bezier edits require bezierProcess".into());
+            }
+            return certified_path(&self.path.0, &token.0);
         }
+        if !allow_raw_primitive
+            || !matches!(
+                self.path.0,
+                WirePath::Line { .. }
+                    | WirePath::ArcLine { .. }
+                    | WirePath::BezierCurve { .. }
+                    | WirePath::Polyline { .. }
+            )
+        {
+            return Err("Expected certified ordinary path".into());
+        }
+        let path = json!(self.path);
+        validate_path(&path)?;
         Ok(path)
     }
 }
@@ -68,14 +78,6 @@ pub(super) fn receipt(path: WirePath) -> Result<Value, String> {
             Ok(json!(path))
         }
         _ => Err("Unsupported ordinary receipt".into()),
-    }
-}
-
-fn split_output(shape: &Value) -> Result<Value, String> {
-    match shape["kind"].as_str() {
-        Some("line") => Ok(json!({"path":line_path(split_path_result(shape)?)})),
-        Some("arcLine") => Ok(json!({"path":split_path_result(shape)?["path"]})),
-        _ => projected(shape),
     }
 }
 
@@ -136,7 +138,7 @@ impl Operation {
     }
 
     pub(super) fn derive(self) -> Result<Value, String> {
-        let mut inputs = self.inputs()?;
+        let inputs = self.inputs()?;
         let operation = digest(&json!(self))?;
         let mut result = match self {
             Self::Join { closed, .. } => projected(&join_identity_free_paths(
@@ -159,12 +161,12 @@ impl Operation {
             )?,
             Self::Split { at, .. } => {
                 let (near, far) = split_identity_free_geometry(
-                    &traversal_geometry(inputs.remove(0))?,
+                    &inputs[0],
                     SplitOrigin::Ordinary,
                     measurement_point(at)?,
                 )
                 .map_err(|e| format!("Split failed: {e}"))?;
-                let (mut near, mut far) = (split_output(&near)?, split_output(&far)?);
+                let (mut near, mut far) = (projected(&near)?, projected(&far)?);
                 certify_batch(
                     [
                         (&mut near, origin(operation, Some(Side::Near), None)?),

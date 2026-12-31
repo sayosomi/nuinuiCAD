@@ -1,4 +1,5 @@
 //! Only a native construction or a certified operation can supply handles.
+use super::super::split_line_evaluator::split_identity_free_geometry;
 use super::*;
 use native_path_reference::{certify_batch, digest, OrdinaryOrigin};
 use ordinary_descendant::Side;
@@ -34,17 +35,12 @@ impl Handles {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Source {
-    path: Object<WirePath>,
-    certificate: Object<OrdinaryToken>,
-}
-impl Source {
-    fn resolve(&self) -> Result<Value, String> {
-        let mut path = json!(self.path);
-        self.certificate.0.bezier(&path, None)?.apply(&mut path);
-        Ok(path)
+impl Receipt {
+    fn resolve_bezier(&self) -> Result<Value, String> {
+        if !matches!(self.path.0, WirePath::BezierCurve { .. }) {
+            return Err("Expected a certified Bezier".into());
+        }
+        self.resolve()
     }
 }
 
@@ -62,14 +58,14 @@ pub(super) enum Operation {
         end_length: WireNumber,
     },
     Reverse {
-        source: Object<Source>,
+        source: Object<Receipt>,
     },
     Split {
-        source: Object<Source>,
+        source: Object<Receipt>,
         at: [WireNumber; 2],
     },
     ExtendTrim {
-        source: Object<Source>,
+        source: Object<Receipt>,
         endpoint: PathEndpoint,
         target: [WireNumber; 2],
     },
@@ -106,7 +102,7 @@ impl Operation {
             Self::Reverse { source }
             | Self::Split { source, .. }
             | Self::ExtendTrim { source, .. } => {
-                source.0.resolve()?;
+                source.0.resolve_bezier()?;
             }
         }
         token.bezier(&json!(path), Some(self.receipt(side)?))?;
@@ -114,7 +110,7 @@ impl Operation {
     }
     pub(super) fn process(self) -> Result<Value, String> {
         if let Self::Split { source, at } = &self {
-            let input = source.0.resolve()?;
+            let input = source.0.resolve_bezier()?;
             let inherited = Handles::read(&input)?;
             let (near, far) = split_identity_free_geometry(
                 &input,
@@ -168,7 +164,7 @@ impl Operation {
                 path
             }
             Self::Reverse { source } => {
-                let path = source.0.resolve()?;
+                let path = source.0.resolve_bezier()?;
                 let mut reversed =
                     reverse_identity_free_path(&path).ok_or("Invalid Bezier reverse")?;
                 super::super::path_reverse_geometry::reverse_bezier_handles(&mut reversed)
@@ -180,7 +176,7 @@ impl Operation {
                 endpoint,
                 target,
             } => {
-                let path = source.0.resolve()?;
+                let path = source.0.resolve_bezier()?;
                 let key = match endpoint {
                     PathEndpoint::Start => "start",
                     PathEndpoint::End => "end",
