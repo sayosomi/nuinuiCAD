@@ -65,8 +65,8 @@ const testSpacePan=async()=>{
   write({step:'TS space pan'});await barrier('ts-space-done')
   const moved=await observation()
   assert.equal(moved.type,'interaction')
-  assert.ok(Math.abs(moved.viewport.panX-initial.viewport.panX-30)<1e-8)
-  assert.ok(Math.abs(moved.viewport.panY-initial.viewport.panY-20)<1e-8)
+  assert.ok(Math.abs(moved.viewport.panX-initial.viewport.panX-60)<1e-8)
+  assert.ok(Math.abs(moved.viewport.panY-initial.viewport.panY-40)<1e-8)
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   write({step:'TS capture loss'});await barrier('ts-capture-done')
   const captured=await observation()
@@ -86,7 +86,7 @@ const testSpacePan=async()=>{
   write({step:'TS active Pick space pan'});await barrier('ts-pick-space-done')
   await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='cancelled'||vscode.window.activeTextEditor?.document===doc},'Esc cancels Pick after pan')
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
-  write({step:'legacy and TS Space pan, key release and Pick cancellation without source mutation PASS'})
+  write({step:'legacy and TS Space and middle pan, key release and Pick cancellation without source mutation PASS'})
 }
 
 const testViewportGrid=async()=>{

@@ -566,7 +566,7 @@ canvas.addEventListener('pointerdown',event=>{
   if(activeDrag)return
   clearPendingPointer()
   const mode=event.button===1?'middle':spaceInput.held?'space-primary':'ordinary'
-  if(mode==='space-primary'){spaceInput.cancelTap();event.preventDefault()}
+  if(mode!=='ordinary'){spaceInput.cancelTap();event.preventDefault()}
   const p=screen(event),candidate=mode==='ordinary'&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
   drag={id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,mode,...(candidate?{candidate}:{})}
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')

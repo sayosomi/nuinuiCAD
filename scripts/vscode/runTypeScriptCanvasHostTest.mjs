@@ -510,13 +510,45 @@ try{
       close(after.x-before.x,30,'Space pan X')
       close(after.y-before.y,20,'Space pan Y')
     }
+    const middlePan=async(viewport,mark)=>{
+      await focusViewport(viewport)
+      const before=await position(mark),box=await viewport.boundingBox()
+      const from={x:box.x+before.x,y:box.y+before.y}
+      await viewport.evaluate(el=>el.ownerDocument.addEventListener('pointerdown',e=>{
+        el.dataset.testMiddlePrevented=String(e.button===1&&e.defaultPrevented)
+      },{once:true}))
+      const middle=(type,x,y,pressed)=>control.send('Input.dispatchMouseEvent',{type,x,y,button:type==='mouseMoved'&&!pressed?'none':'middle',buttons:pressed?4:0,clickCount:type==='mouseMoved'?0:1})
+      await window.keyboard.down('Space')
+      await middle('mouseMoved',from.x,from.y,false)
+      await middle('mousePressed',from.x,from.y,true)
+      assert.equal(await viewport.evaluate(el=>el.dataset.testMiddlePrevented),'true','middle default action prevented')
+      await middle('mouseMoved',from.x+12,from.y+8,true)
+      const deadline=Date.now()+5000
+      while(Math.abs((await position(mark)).x-before.x-12)>1){
+        if(Date.now()>deadline)throw Error('Actual middle pan did not move before Space release')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      await window.keyboard.up('Space')
+      await middle('mouseMoved',from.x+30,from.y+20,true)
+      while(Math.abs((await position(mark)).x-before.x-30)>1){
+        if(Date.now()>deadline)throw Error('Actual middle pan stopped on Space release')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      await middle('mouseReleased',from.x+30,from.y+20,false)
+      await middle('mouseMoved',from.x+50,from.y+40,false)
+      const after=await position(mark)
+      close(after.x-before.x,30,'middle pan survives Space release X')
+      close(after.y-before.y,20,'middle pan survives Space release Y')
+    }
     await waitCommandStep('legacy space pan')
     await marker('Tip').waitFor()
     await pan(legacyViewport,marker('Tip'))
+    await middlePan(legacyViewport,marker('Tip'))
     writeFileSync(join(workspace,'legacy-space-done'),'ok')
     await waitCommandStep('TS space pan')
     await marker('tip').waitFor()
-    await pan(tsViewport,marker('tip'))
+    await pan(tsViewport,marker('base'))
+    await middlePan(tsViewport,marker('base'))
     writeFileSync(join(workspace,'ts-space-done'),'ok')
     await waitCommandStep('TS capture loss')
     await focusViewport(tsViewport)
