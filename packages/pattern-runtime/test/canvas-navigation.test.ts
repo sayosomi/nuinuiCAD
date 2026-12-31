@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createCanvasNavigation, canvasSourceLocation } from '../src/canvas-navigation.ts'
+import { createCanvasNavigation, canvasSourceLocation, nestedInstanceFrame } from '../src/canvas-navigation.ts'
 import type { SourceSites, CallSite } from '../src/source-sites.ts'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
 const call=(id:string,file:string,start:number,end:number,operation:string,definition?:CallSite['definition']):CallSite=>({id,file,fileHash:'hash',call:{start,end},operation,calleeEnd:start+1,argsStart:start+2,arguments:[],...(definition?{definition}:{})})
@@ -104,6 +104,10 @@ test('Select Instance uses the nearest actual nested frame and full ancestry',()
  const root={...receipt('root','root1',['base']),frames:[rootFrame]}
  const rows=[first,sibling,repeated,distinctParent,root]
  const nav=createCanvasNavigation(table,rows,rows.map(o=>o.path))
+ let ownerChecks=0
+ assert.deepEqual(nestedInstanceFrame(first,site=>{ownerChecks++;return site==='a'}),inner)
+ assert.equal(ownerChecks,1,'availability names only the selected concrete frame, not a membership roster')
+ assert.equal(nestedInstanceFrame(root,()=>{throw Error('root cannot require membership')}),undefined)
  assert.deepEqual(nav.owningInstance(first.path),{paths:[first.path,sibling.path],target:{site:'a',kind:'call'}})
  assert.deepEqual(nav.owningInstance(repeated.path)?.paths,[repeated.path])
  assert.deepEqual(nav.owningInstance(distinctParent.path)?.paths,[distinctParent.path])

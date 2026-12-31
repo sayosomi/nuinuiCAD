@@ -1,6 +1,6 @@
 import { BrowserWorkerTransport } from '../../packages/pattern-runtime/src/browser'
 import { PatternSession } from '../../packages/pattern-runtime/src/session'
-import { createCanvasNavigation, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
+import { createCanvasNavigation, nestedInstanceFrame, type CanvasNavigationSelection, type CanvasSourceTarget } from '../../packages/pattern-runtime/src/canvas-navigation'
 import {sameReferenceOccurrence} from '../../packages/pattern-runtime/src/reference-pick'
 import {isEndpointOperation} from '../../packages/pattern-runtime/src/source-operation'
 import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
@@ -369,7 +369,7 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;instanceAvailabilityCache=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -737,16 +737,21 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
 }
 const hasContextSelection=()=>selected!==null||!!selectedNavigation?.paths.length
 const canClearSelection=()=>hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
-const currentOwningInstance=()=>{
-  if(!canClearSelection()||!selected)return undefined
-  // Revealing a single ordinary geometry is still a primary selection.
-  // A Reveal of the Part itself (even one emitted member) is already an
-  // instance selection and must not climb to a different owner.
-  if(selectedNavigation&&navigationData?.sites.calls.some(call=>call.id===selectedNavigation!.target.site&&call.operation==='part'))return undefined
-  return currentNavigation()?.owningInstance(JSON.parse(selected))
+let instanceAvailabilityCache:{data:NonNullable<typeof navigationData>;selected:string;target:CanvasNavigationSelection['target']|undefined;available:boolean}|undefined
+function canSelectCurrentInstance(){
+  const data=navigationData,target=selectedNavigation?.target
+  if(!canClearSelection()||!selected||!data)return false
+  // Capability projection needs only the selected actual output and its
+  // owner frame. Cache one answer, never entire rosters for past selections.
+  if(instanceAvailabilityCache?.data===data&&instanceAvailabilityCache.selected===selected&&instanceAvailabilityCache.target===target)return instanceAvailabilityCache.available
+  const isPartSite=(site:string)=>data.sites.calls.some(call=>call.id===site&&call.operation==='part')
+  const output=data.outputs.find(o=>JSON.stringify(o.path)===selected)
+  const available=!(target&&isPartSite(target.site))&&!!nestedInstanceFrame(output,isPartSite)
+  instanceAvailabilityCache={data,selected,target,available}
+  return available
 }
 function selectInstance(){
-  const instance=currentOwningInstance()
+  const instance=canSelectCurrentInstance()&&selected?currentNavigation()?.owningInstance(JSON.parse(selected)):undefined
   if(!instance)return false
   pendingReveal=undefined;clearContextLane=undefined;selectedNavigation=instance
   selected=instance.paths.length===1?JSON.stringify(instance.paths[0]):null
@@ -763,7 +768,7 @@ function clearSelection(){
   return true
 }
 function publishCurrentContext(){
-  const available=canClearSelection(),instanceAvailable=!!currentOwningInstance()
+  const available=canClearSelection(),instanceAvailable=canSelectCurrentInstance()
   if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable){
     lastSelectionAvailability={generation,available,instanceAvailable};send({type:'selectionAvailability',generation,available,instanceAvailable})
   }
