@@ -525,8 +525,37 @@ const testPolyline=async()=>{
   write({step:'real polyline geometry, full bounds, closing edge hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testReverse=async()=>{
+  const doc=await open('reverse.ts'),original=doc.getText(),editor=vscode.window.activeTextEditor
+  const returnAt=original.indexOf('return {')+8
+  editor.selection=new vscode.Selection(doc.positionAt(returnAt),doc.positionAt(returnAt))
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  const byName=name=>first.geometry.find(g=>g.path.join('.')===name)
+  assert.deepEqual(byName('flipped').start,{x:20,y:0})
+  assert.deepEqual(byName('flipped').end,{x:0,y:0})
+  assert.equal(byName('cw').sweepAngleDeg,-90)
+  assert.equal(byName('closed').segments.length,3)
+  const toScreen=(x,y)=>({x:first.size.width/2+first.viewport.panX+x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-y*first.viewport.zoom})
+  await until(canvasActive,'reverse Canvas activation')
+  for(const [name,x,y] of [['closed',-30,-30],['cw',40+Math.SQRT1_2*10,Math.SQRT1_2*10],['flipped',10,0]]){
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(x,y)})
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name?o:undefined},'reversed path hit '+name)
+  }
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult')},'actual reverse path copy')
+  assert.equal(copied.expression,'flipped')
+  await until(canvasActive,'reverse F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='reverse(line)','reverse F12 actual definition')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='flipped')?o:undefined},'exact reverse Reveal')
+  assert.equal(doc.getText(),original)
+  write({step:'real reversed segments, arcs and closed paths, hit, Copy, Reveal/F12',copied,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='reverse'){await testReverse();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polyline'){await testPolyline();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='arc'){await testArcs();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}

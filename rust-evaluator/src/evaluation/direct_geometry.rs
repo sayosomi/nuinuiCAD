@@ -855,6 +855,73 @@ mod native_controls {
     fn anchor(p: &Value) -> Value {
         json!({"mode":"coordinate","x":p[0],"y":p[1]})
     }
+    fn exact_wire(value: &Value) -> Value {
+        match value {
+            Value::Number(number) => json!(number.to_string()),
+            Value::Array(items) => Value::Array(items.iter().map(exact_wire).collect()),
+            Value::Object(items) => Value::Object(
+                items
+                    .iter()
+                    .map(|(key, value)| (key.clone(), exact_wire(value)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    fn reversed_native(value: &Value, direction: Option<&str>) -> (Value, Value) {
+        let canonical = identity_free_geometry_value(value).unwrap();
+        let mut geometry = json!({"op":"reverse","path":exact_wire(&canonical)});
+        if let Some(direction) = direction {
+            geometry["direction"] = json!(direction);
+        }
+        let actual =
+            execute(&serde_json::to_vec(&json!({"version":1,"geometry":geometry})).unwrap());
+        assert_eq!(actual["ok"], true, "{actual}");
+        let expected =
+            super::super::path_reverse_geometry::reverse_line_like_geometry(value).unwrap();
+        (actual["geometry"].clone(), expected)
+    }
+
+    #[test]
+    fn reverse_adapter_matches_legacy_materialized_native_geometry() {
+        let input: EvaluationInput = serde_json::from_value(json!({"elements":[
+            {"id":"line","name":"line","activity":"visible","type":"line",
+             "startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":3,"y":4}},
+            {"id":"curve","name":"curve","activity":"visible","type":"bezierCurve",
+             "startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":10,"y":10},
+             "startHandleAngleDeg":0,"startHandleLength":0,"endHandleAngleDeg":180,"endHandleLength":0,
+             "intermediatePoints":[]},
+            {"id":"arc","name":"arc","activity":"visible","type":"arcLine",
+             "centerPoint":{"mode":"coordinate","x":0,"y":0},"radius":10,"startAngleDeg":0,"endAngleDeg":90,"direction":"clockwise"}
+        ]})).unwrap();
+        let native = evaluate_document_input(input);
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        for value in &native.computed_geometry {
+            let kind = value["kind"].as_str().unwrap();
+            let (actual, expected) =
+                reversed_native(value, (kind == "arcLine").then_some("clockwise"));
+            if kind == "arcLine" {
+                assert_eq!(
+                    actual["path"],
+                    identity_free_geometry_value(&expected).unwrap()
+                );
+                assert_eq!(actual["direction"], "counterclockwise");
+            } else if kind == "line" {
+                assert_eq!(actual["start"], xy(&expected["start"]));
+                assert_eq!(actual["end"], xy(&expected["end"]));
+                assert_eq!(actual["length"], 5.0);
+            } else {
+                assert_eq!(
+                    actual["segments"],
+                    identity_free_geometry_value(&expected).unwrap()["segments"]
+                );
+                assert_eq!(actual["length"], expected["length"]);
+                close(&actual["publicStartAngle"], &json!(225.0));
+                close(&actual["publicEndAngle"], &json!(45.0));
+            }
+        }
+    }
+
     #[test]
     fn compares_independent_controls_and_actual_native_document() {
         let controls: Value =
