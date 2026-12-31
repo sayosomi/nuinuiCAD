@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -190,4 +190,21 @@ export function checkGeometryIntersectionOptions(a: Point,b: Point,c: Point) {
   // @ts-expect-error options cannot duplicate the positional path
   intersection(first,second,{index:0,line1:first})
   return good
+}
+
+export function commonTangentTypes(first:ReturnType<typeof arc>,second:ReturnType<typeof arc>){
+  const valid=commonTangent(first,second,'external','left')
+  commonTangent({first,second,kind:'internal',side:'right'})
+  commonTangent(first,second,{kind:'external',side:'left'})
+  // @ts-expect-error kind and side required
+  commonTangent(first,second)
+  // @ts-expect-error missing side
+  commonTangent({first,second,kind:'external'})
+  // @ts-expect-error invalid kind
+  commonTangent(first,second,'outside','left')
+  // @ts-expect-error invalid side
+  commonTangent(first,second,{kind:'internal',side:'up'})
+  // @ts-expect-error duplicate path
+  commonTangent(first,second,{kind:'internal',side:'right',first})
+  return valid
 }

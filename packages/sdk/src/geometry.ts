@@ -29,6 +29,10 @@ export type OnLineOptions = Readonly<{from?:PathEndpoint} & ({distance:number;ra
 export type OnLineInput = Readonly<{path:Path}> & OnLineOptions
 export type IntersectionOptions = Readonly<{index?:number;extensions?:boolean}>
 export type IntersectionInput = Readonly<{line1:Path;line2:Path}> & IntersectionOptions
+export type TangentKind = 'external' | 'internal'
+export type TangentSide = 'left' | 'right'
+export type CommonTangentOptions = Readonly<{kind:TangentKind;side:TangentSide}>
+export type CommonTangentInput = Readonly<{first:Path;second:Path}> & CommonTangentOptions
 export type ArcDirection = 'counterclockwise' | 'clockwise'
 export type Arc = Path & Readonly<{
   kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
@@ -114,7 +118,7 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|PathEndpoint}
+type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide}
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
@@ -127,7 +131,7 @@ function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
-function inspectionValue(value:Point|Path|number|boolean|ArcDirection|PathEndpoint):InspectionValue{
+function inspectionValue(value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide):InspectionValue{
   if(typeof value==='string')return {kind:'choice',value}
   if(typeof value==='number')return {kind:'number',value}
   if(typeof value==='boolean')return {kind:'boolean',value}
@@ -592,6 +596,20 @@ export function intersection(input:unknown,...rest:unknown[]):Point{
   if(inputs&&sourceInspectionActive())inputs.push({role:'extensions',value:extensions})
   return retainInputs(pointResult(construct('intersection',{line1,line2,index,extensions})),inputs)
 }
+/** Select a common tangent to the underlying circles of two arcs. Both choices are required. */
+export function commonTangent(input:CommonTangentInput):Segment
+export function commonTangent(first:Path,second:Path,kind:TangentKind,side:TangentSide):Segment
+export function commonTangent<O extends CommonTangentOptions>(first:Path,second:Path,options:CheckedAngularOptions<O,CommonTangentOptions>):Segment
+export function commonTangent(input:unknown,...rest:unknown[]):Segment{
+  const o=rest.length===2?objectRecord(rest[1],['kind','side']):namedOrPositional(input,rest,['first','second','kind','side'])
+  const inputs=captureInputs()
+  const first=nativePathInput(rest.length===2?input:o.first,inputs,'first'),second=nativePathInput(rest.length===2?rest[0]:o.second,inputs,'second')
+  const kind=o.kind,side=o.side
+  if(kind!=='external'&&kind!=='internal')throw new TypeError('kind must be external or internal')
+  if(side!=='left'&&side!=='right')throw new TypeError('side must be left or right')
+  if(inputs&&sourceInspectionActive())inputs.push({role:'kind',value:kind},{role:'side',value:side})
+  return retainInputs(pathResult('segment',objectRecord(construct('commonTangent',{first,second,kind,side}),pathFields)),inputs)
+}
 /** Euclidean distance between two points in mm. */
 export function distance(point1:Point,point2:Point):number
 export function distance(input:PointMeasurementInput):number
@@ -746,11 +764,11 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   }
   const value=applySourceFunction(fn,undefined,args)
   if(fn===point||fn===offset||fn===polar||fn===onLine||fn===intersection)recordSourceGeometry(site,value as Point)
-  else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
+  else if(fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===intersection||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===intersection||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
