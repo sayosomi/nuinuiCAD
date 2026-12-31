@@ -200,7 +200,7 @@ it("uses the same disconnected native offset subpaths for fill hit testing",()=>
       expect(path.moveTo.mock.calls).toEqual([[100,50],[180,50]]);
       return false;
     })};
-    const hit=canvasFillInteriorHitTest(new Map([["gap",{geometry,paint:{color:"#123456",opacity:1}}]]),{width:200,height:100},{panX:0,panY:0,zoom:1},()=>context as unknown as CanvasRenderingContext2D);
+    const hit=canvasFillInteriorHitTest(new Map([["gap",{geometry,paint:{color:{kind:"fixed" as const,hex:"#123456"},opacity:1}}]]),{width:200,height:100},{panX:0,panY:0,zoom:1},()=>context as unknown as CanvasRenderingContext2D);
     expect(hit("gap",{x:150,y:50})).toBe(false);
     expect(context.isPointInPath).toHaveBeenCalledOnce();
   }finally{vi.unstubAllGlobals();}
