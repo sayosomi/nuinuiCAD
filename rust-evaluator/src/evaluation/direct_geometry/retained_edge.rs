@@ -132,7 +132,7 @@ pub(super) struct Retained {
     measurement: Object<WireNativeMeasurement>,
 }
 
-fn token(path: &WirePath) -> Result<(&str, &str, &str), String> {
+pub(super) fn token(path: &WirePath) -> Result<(&str, &str, &str), String> {
     match path {
         WirePath::NativeRef {
             instance,
@@ -143,14 +143,14 @@ fn token(path: &WirePath) -> Result<(&str, &str, &str), String> {
     }
 }
 
-struct Resolved<'a> {
-    path: Value,
+pub(super) struct Resolved<'a> {
+    pub(super) path: Value,
     joined: Option<bool>,
-    generation: &'a str,
+    pub(super) generation: &'a str,
 }
 
 impl PathInput {
-    fn resolve_edge(&self) -> Result<Resolved<'_>, String> {
+    pub(super) fn resolve_native(&self) -> Result<Resolved<'_>, String> {
         match self {
             Self::Path(reference) => {
                 let (instance, slot, generation) = token(reference)?;
@@ -166,11 +166,6 @@ impl PathInput {
                 })
             }
             Self::Certified(Object(receipt)) => {
-                // The old endpoint-move owner does not support standalone
-                // polyline. Its constructor receipt is for corner/traversal.
-                if matches!(receipt.path.0, WirePath::Polyline { .. }) {
-                    return Err("Unsupported edge source".into());
-                }
                 let cert = &receipt.certificate.0;
                 let path = receipt.resolve()?;
                 Ok(Resolved {
@@ -207,9 +202,12 @@ fn ordinary_move(
 impl Operation {
     fn resolve_edge(&self) -> Result<[Resolved<'_>; 2], String> {
         let pair = [
-            self.sources[0].0.resolve_edge()?,
-            self.sources[1].0.resolve_edge()?,
+            self.sources[0].0.resolve_native()?,
+            self.sources[1].0.resolve_native()?,
         ];
+        if pair.iter().any(|source| source.path["kind"] == "polyline") {
+            return Err("Unsupported edge source".into());
+        }
         if pair[0].generation == pair[1].generation {
             return Err("Edge requires distinct native sources".into());
         }

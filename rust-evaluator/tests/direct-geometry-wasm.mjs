@@ -2168,3 +2168,175 @@ test('corner prerequisite polyline custody originates in the native constructor 
   for(const output of [closed,reversed,split.near,split.far,extracted,guide])run({op:'ordinaryRelease',certificate:output.certificate})
   assert.equal(stats(),0)
 })
+
+async function cornerHost(instance='3693'.repeat(8)){
+  const h=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=g=>{const r=exact(g);assert.equal(r.ok,true,r.error);return r.geometry}
+  run({op:'nativePathInit',instance})
+  const stats=()=>['ordinaryStats','nativePathStats'].map(op=>run({op,instance}))
+  const reject=g=>{
+    const before=stats()
+    const r=exact(g)
+    assert.equal(r.ok,false,g.op)
+    assert.deepEqual(stats(),before)
+    return r.error
+  }
+  const issue=construction=>run({op:'certifiedPrimitive',construction})
+  const line=(start,end)=>issue({op:'segment',start,end})
+  const poly=points=>issue({op:'polyline',points,closed:false})
+  const release=o=>run(o.certificate?{op:'ordinaryRelease',certificate:o.certificate}:
+    {op:'nativePathRelease',reference:o.reference??o})
+  const request=(a,b,radius=10,endpoints=['end','start'],intersectionIndex=0)=>({
+    op:'retainedCorner',operation:{sources:[a,b],endpoints,radius,intersectionIndex}})
+  const packet=req=>{
+    const {outputs}=run(req)
+    const verify={op:'verifyRetainedCorner',operation:req.operation,outputs}
+    run(verify)
+    return verify
+  }
+  const dispose=()=>run({op:'nativePathDispose',instance})
+  return {run,reject,stats,issue,line,poly,release,request,packet,dispose}
+}
+
+test('atomic corner preserves ordered tangencies, signed sweep and exact source angles',async()=>{
+  const {run,reject,stats,line,release,request,packet,dispose}=await cornerHost()
+  const initial=stats()
+  for(const e1 of ['start','end'])for(const e2 of ['start','end']){
+    const a=e1==='end'?line([0,0],[100,0]):line([100,0],[0,0])
+    const b=e2==='start'?line([100,0],[100,100]):line([100,100],[100,0])
+    for(const swap of [false,true]){
+      const {outputs}=packet(swap?request(b,a,10,[e2,e1]):request(a,b,10,[e1,e2]))
+      const [first,second,arc]=outputs.map(o=>o.path)
+      assert.deepEqual(outputs.map(o=>o.path.kind),['line','line','arcLine'])
+      close(xy(first[swap?e2:e1]),swap?[100,10]:[90,0])
+      close(xy(second[swap?e1:e2]),swap?[90,0]:[100,10])
+      assert.deepEqual(arc.start,first[swap?e2:e1])
+      assert.deepEqual(arc.end,second[swap?e1:e2])
+      close(xy(arc.center),[90,10])
+      close([first.length,second.length,arc.length,arc.sweepAngleDeg],[90,90,5*Math.PI,swap?-90:90])
+      outputs.forEach(release)
+    }
+    release(a);release(b)
+  }
+  assert.deepEqual(stats(),initial)
+  const a=line([0,0],[100,1]),b=line([100,1],[100,100])
+  const oblique=packet(request(a,b))
+  const trim=oblique.outputs[0]
+  const view=run({op:'ordinaryPresentation',...trim})
+  assert.equal(view.startAngle,trim.path.startAngleDeg)
+  assert.equal(view.startTangentAngle,a.path.startTangentAngleDeg)
+  assert.notEqual(view.startAngle,view.startTangentAngle)
+  const changed=structuredClone(oblique)
+  changed.outputs[0].path.startAngleDeg=view.startTangentAngle
+  reject(changed)
+  const alias=line([0,0],[100,1])
+  reject({...oblique,operation:request(alias,b).operation})
+  oblique.outputs.forEach(release)
+  run({op:'ordinaryPresentation',...a})
+  const x=line([0,0],[100,0]),y=line([100,0],[100,100])
+  for(const r of [0,-1,101,NaN,Infinity])reject(request(x,y,r))
+  for(const i of [-1,0.5,1,Infinity])reject(request(x,y,10,['end','start'],i))
+  reject(request(x,structuredClone(x)))
+  reject(request(x.path,y))
+  reject(request(x,line([0,1],[100,1])))
+  reject(request(x,line([50,0],[120,0])))
+  for(const [l,h,r] of [[10,100,10],[100,10,10],[100,60,5e-8]]){
+    const first=line([100-l,0],[100,0]),second=line([100,0],[100,h])
+    assert.match(reject(request(first,second,r)),r===10?/トリム/:/同じ位置/)
+    for(const source of [first,second])run({op:'ordinaryPresentation',...source})
+  }
+  dispose()
+})
+
+test('atomic corner samples all non-line origins and rejects forged or stale packets',async()=>{
+  const {run,reject,stats,issue,line,poly,release,request,packet,dispose}=await cornerHost()
+  const a=line([-100,0],[0,0]),b=line([0,0],[0,80])
+  const p=poly([[-100,5],[-40,0],[0,0]]),q=poly([[0,0],[0,40],[3,80]])
+  const curve=run({op:'bezierProcess',operation:{kind:'construct',start:[-100,0],startAngle:0,startLength:30,
+    intermediates:[],end:[0,0],endAngle:180,endLength:30}})
+  const arc=issue({op:'arc',center:[0,100],radius:100,startAngle:180,endAngle:270,direction:'counterclockwise'})
+  const {path,certificate}=run({op:'join',paths:[a.path],closed:false,certificate:'ordinary'})
+  const off=run({op:'offsetLine',sources:[a.path],distance:2,side:'right',closed:false,
+    suppressTrimWarnings:false,retention:'required'}).reference
+  const join=run({op:'join',paths:[off],closed:false,retention:'required'}).reference
+  const guide=line([0,-2],[0,80])
+  for(const source of [p,curve,arc,{path,certificate},off,join]){
+    const before=stats()
+    const {outputs}=packet(request(source,source.kind?guide:b,1))
+    const [trim,other,generated]=outputs
+    assert.deepEqual([trim.path.kind,other.path.kind,generated.path.kind],['offsetLine','line','arcLine'])
+    assert.equal(trim.path.closed,false)
+    assert.deepEqual(trim.path.end,generated.path.start)
+    assert.deepEqual(trim.measurement,{contributions:trim.path.segments.map(s=>s.length),reverseSum:false})
+    assert.equal(trim.path.length,trim.measurement.contributions.reduce((x,y)=>x+y,0))
+    assert.deepEqual(trim.warnings,[])
+    outputs.forEach(release)
+    assert.deepEqual(stats(),before)
+  }
+  const u=poly([[0,0],[100,0],[100,40],[0,40]]),cross=line([50,-10],[50,50])
+  reject(request(u,cross,1))
+  const indexed=packet(request(u,cross,1,['end','start'],1))
+  close(xy(indexed.outputs[2].path.center),[49,39])
+  indexed.outputs.forEach(release)
+  reject(request(off,structuredClone(off)))
+  reject(request(p.path,b))
+  const req=request(p,q),one=packet(req),two=packet(req)
+  const foreign=await cornerHost('3694'.repeat(8))
+  foreign.reject(req)
+  foreign.reject(one)
+  foreign.dispose()
+  const [first,second,generated]=one.outputs
+  assert.ok(first.reference&&second.reference&&generated.certificate)
+  for(const mutate of [
+    g=>g.outputs.reverse(),g=>g.outputs.splice(0,2,second,first),
+    g=>g.outputs[2]=two.outputs[2],g=>g.outputs[0].reference=two.outputs[0].reference,
+    g=>g.outputs[0].measurement.reverseSum=true,g=>g.outputs[1].measurement.contributions[0]+=1,
+    g=>g.outputs[1].path.segments[0].length+=1,g=>g.outputs[0].warnings.push('bad'),
+    g=>g.outputs[2].path.sweepAngleDeg*=-1,g=>g.outputs[2].path.radius=10.000000000000002,
+    g=>g.operation.radius=10.000000000000002,g=>g.operation.intersectionIndex=1,
+    g=>g.operation.sources.reverse(),g=>g.operation.endpoints.reverse(),
+    g=>g.operation.sources[0].path.length++,g=>g.operation.sources[0].certificate.instance='a'.repeat(32),
+  ]){
+    const forged=structuredClone(one)
+    mutate(forged)
+    reject(forged)
+  }
+  run(one)
+  two.outputs.forEach(release)
+  const replacement=packet(req)
+  assert.notEqual(replacement.outputs[0].reference.generation,two.outputs[0].reference.generation)
+  reject(two)
+  replacement.outputs.forEach(release)
+  run(one)
+  release(p)
+  reject(one);reject(req)
+  const derived=run({op:'reverse',path:first.reference})
+  assert.deepEqual(derived.path.start,first.path.end)
+  run({op:'ordinaryPresentation',...generated})
+  one.outputs.forEach(release)
+  reject({op:'reverse',path:first.reference})
+  dispose()
+})
+
+test('atomic corner reserves both pools and all generations before publishing',async()=>{
+  const {run,reject,stats,line,poly,release,request,packet,dispose}=await cornerHost()
+  const a=line([0,0],[100,0]),b=poly([[100,0],[100,100]]),req=request(a,b)
+  let last
+  for(let i=stats()[0].entries;i<4095;i++)last=line([0,0],[1,0])
+  assert.match(reject(req),/capacity/)
+  release(last)
+  const mixed=packet(req)
+  assert.equal(BigInt(mixed.outputs[1].reference.generation),BigInt(last.certificate.generation)+1n)
+  mixed.outputs.forEach(release)
+  const both=request(poly([[0,0],[100,0]]),b)
+  let spare
+  for(let i=stats()[1].entries;i<4095;i++)spare=run({op:'offsetLine',sources:[a.path],distance:2,
+    side:'right',closed:false,suppressTrimWarnings:false,retention:'required'}).reference
+  assert.match(reject(both),/capacity/)
+  release(spare)
+  const success=packet(both)
+  assert.equal(BigInt(success.outputs[0].reference.generation),BigInt(spare.generation)+1n)
+  success.outputs.forEach(release)
+  dispose()
+})

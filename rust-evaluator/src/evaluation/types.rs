@@ -545,6 +545,7 @@ pub(crate) enum Token {
 
 pub(crate) type GeometryFrameMapSources = HashMap<String, HashMap<String, HashSet<Vec<String>>>>;
 
+#[derive(Default)]
 pub(crate) struct EvaluationState {
     pub(crate) loop_member_frames: super::loop_member_runtime::LoopMemberFrames,
     pub(crate) generated_read_availability:
