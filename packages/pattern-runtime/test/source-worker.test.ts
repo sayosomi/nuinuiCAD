@@ -1217,6 +1217,12 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal((await invalidWarning.run(offsetLinePattern,new Uint8Array(wasm),{})).status,'error')
     assert.deepEqual((offsetLineRun.value as {station:{x:number;y:number};measure:number}).station,{x:25,y:197})
     assert.equal((offsetLineRun.value as {measure:number}).measure,50)
+    // The actual Worker exposes only geometry and source receipts, never
+    // the private retained native carrier. Synchronous native readers above
+    // still use one request/response at the host boundary.
+    const publicOffset=JSON.stringify({value:offsetLineRun.value,canvas:offsetLineRun.canvasGeometry,inspections:offsetLineRun.sourceInspections})
+    assert.ok(!publicOffset.includes('nativeRef')&&!publicOffset.includes('"generation"'))
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
     const gapOutput=offsetLineRun.sourceOutputs!.find(o=>o.path.join('.')==='gap')!
     assert.equal(offsetLinePattern.sourceSites!.calls.find(c=>c.id===gapOutput.site)?.operation,'offsetLine')
     const gapReceipts=offsetLineRun.sourceInspections!.filter(r=>r.target.site===gapOutput.site)
@@ -1877,4 +1883,67 @@ export const view=canvas({draw:()=>Piece({})})
     await browser?.close()
     await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
   }
+})
+
+test('actual isolated Worker retains SDK native path owners across cached part runs without extra host traffic',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Sandbox-enabled Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  // Trusted test-only bootstrap observes retention using the exact SDK
+  // module and the same opaque-origin BrowserWorkerTransport. Ordinary
+  // authored code cannot import the development API or this harness.
+  const probe=(await build({stdin:{contents:`
+import {point,segment,offsetLine,onLine,definePart} from '@nuinuicad/sdk'
+import {initializeGeometryWasm,runReusableEvaluation,nativePathReferenceStats,sweepNativePathReferences,disposeNativePathReferences} from '@nuinuicad/sdk/development'
+self.addEventListener('message',async event=>{
+  const port=event.ports[0],data=event.data
+  if(self.origin!=='null')throw Error('Expected actual opaque-origin Worker')
+  initializeGeometryWasm(await WebAssembly.compile(data.wasm))
+  const make=()=>offsetLine([segment(point(0,0),point(10,0))],2)
+  const root=make()
+  const Part=definePart(({show,source})=>({source,path:show?make():null}))
+  let saved
+  const evaluate=({input,requestId})=>{
+    sweepNativePathReferences()
+    if(input.finish){
+      disposeNativePathReferences()
+      let invalidated=false
+      try{onLine(root,{ratio:.5})}catch{invalidated=true}
+      port.postMessage({status:'success',requestId,json:JSON.stringify({stats:nativePathReferenceStats(),invalidated}),trace:[],reuseFallback:false})
+      port.close();return
+    }
+    const result=runReusableEvaluation(()=>Part({show:input.show,source:root}))
+    if(input.show)saved=result.value.path
+    const observed={stats:nativePathReferenceStats(),trace:result.trace,root:onLine(root,{ratio:.5}),old:onLine(saved,{ratio:.5}),value:result.value}
+    port.postMessage({status:'success',requestId,json:JSON.stringify(observed),trace:result.trace,reuseFallback:result.fallback})
+  }
+  port.onmessage=event=>evaluate(event.data)
+  evaluate(data)
+},{once:true})
+`,resolveDir:root,loader:'ts'},bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage();await page.goto('http://127.0.0.1:'+addr.port);await page.addScriptTag({content:host})
+    const observed=await page.evaluate(({probe,wasm})=>window.patternTest.nativeReferenceProbe(probe,wasm,[{show:true},{show:true},{show:false},{finish:true}]),{probe,wasm})
+    const records=observed.values.map(result=>{
+      assert.equal(result.status,'success',JSON.stringify(result))
+      if(result.status!=='success')throw Error('Native reference Worker probe failed')
+      return result.value as {stats:{entries:number;bytes:number;primitives:number};trace?:readonly {status:string}[];root?:{x:number;y:number};old?:{x:number;y:number};invalidated?:boolean}
+    })
+    assert.deepEqual(observed.traffic,{requests:4,responses:4})
+    for(const record of records.slice(0,3)){
+      assert.equal(record.stats.entries,2)
+      assert.deepEqual(record.root,{x:5,y:-2})
+      assert.deepEqual(record.old,{x:5,y:-2})
+    }
+    assert.equal(records[0]!.trace?.[0]?.status,'evaluated')
+    assert.equal(records[1]!.trace?.[0]?.status,'reused')
+    assert.equal(records[2]!.trace?.[0]?.status,'evaluated')
+    assert.deepEqual(records[3],{stats:{entries:0,bytes:0,primitives:0},invalidated:true})
+    assert.ok(!JSON.stringify(observed).includes('nativeRef'))
+  }finally{await browser?.close();await new Promise<void>(r=>server.close(()=>r()))}
 })
