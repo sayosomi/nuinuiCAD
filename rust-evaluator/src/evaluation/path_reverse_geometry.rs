@@ -54,7 +54,7 @@ fn reverse_arc(arc: &Value) -> Option<Value> {
     Some(next)
 }
 
-fn reverse_bezier_segment_shape(segment: &Value) -> Option<Value> {
+pub(crate) fn reverse_bezier_segment_shape(segment: &Value) -> Option<Value> {
     let mut next = segment.clone();
     swap_fields(&mut next, "start", "end")?;
     swap_fields(&mut next, "control1", "control2")?;
@@ -116,11 +116,15 @@ pub(crate) fn reverse_identity_free_path(geometry: &Value) -> Option<Value> {
         "arcLine" => reverse_arc(geometry),
         "bezierCurve" => reverse_bezier_shape(geometry, reverse_bezier_segment_shape),
         "polyline" => reverse_polyline(geometry),
+        "joinedPath" => reverse_offset(geometry, true),
         _ => None,
     }
 }
 
-fn reverse_offset_segment(segment: &Value) -> Option<(Value, OffsetSegment)> {
+fn reverse_offset_segment(
+    segment: &Value,
+    preserve_length: bool,
+) -> Option<(Value, OffsetSegment)> {
     let kind = segment.get("kind")?.as_str()?;
     let mut next = segment.clone();
     swap_fields(&mut next, "start", "end")?;
@@ -140,7 +144,11 @@ fn reverse_offset_segment(segment: &Value) -> Option<(Value, OffsetSegment)> {
         }
         "bezier" => {
             swap_fields(&mut next, "control1", "control2")?;
-            let length = approximate_segment_length(&next, 32)?;
+            let length = if preserve_length {
+                segment.get("length")?.as_f64()?
+            } else {
+                approximate_segment_length(&next, 32)?
+            };
             let start = value_point(next.get("start")?)?;
             let control1 = value_point(next.get("control1")?)?;
             let control2 = value_point(next.get("control2")?)?;
@@ -187,13 +195,13 @@ fn reverse_offset_segment(segment: &Value) -> Option<(Value, OffsetSegment)> {
     }
 }
 
-fn reverse_offset(line: &Value) -> Option<Value> {
+fn reverse_offset(line: &Value, preserve_length: bool) -> Option<Value> {
     let segments = line
         .get("segments")?
         .as_array()?
         .iter()
         .rev()
-        .map(reverse_offset_segment)
+        .map(|segment| reverse_offset_segment(segment, preserve_length))
         .collect::<Option<Vec<_>>>()?;
     if segments.is_empty() {
         return None;
@@ -275,7 +283,7 @@ pub(crate) fn reverse_line_like_geometry(geometry: &Value) -> Option<Value> {
         "line" => reverse_line(geometry),
         "arcLine" => reverse_arc(geometry),
         "bezierCurve" => reverse_bezier(geometry),
-        "offsetLine" | "joinedPath" => reverse_offset(geometry),
+        "offsetLine" | "joinedPath" => reverse_offset(geometry, false),
         "polyline" => reverse_polyline(geometry),
         _ => None,
     }

@@ -7,12 +7,12 @@ import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pa
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
-import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints } from '../components/DrawingCanvasHitTest'
+import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints } from '../components/DrawingCanvasHitTest'
 import { worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
 import { canvasPathSegmentsDrawingBounds } from '../geometry/canvasDrawingBounds'
 import { resolveVSCodeCanvasTheme } from './vscodeCanvasTheme'
-import type { ComputedPoint, ComputedArcLine, ComputedPolyline } from '../types/geometry'
+import type { ComputedPoint, ComputedArcLine, ComputedPolyline, ComputedJoinedPath } from '../types/geometry'
 import type { CanvasGridSettings } from '../components/canvasGrid'
 import {TypeScriptNumericDrag} from './typeScriptNumericDrag'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
@@ -97,7 +97,7 @@ let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined
 const data=()=>{
-  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[]
+  const points:ComputedPoint[]=[],lines:{elementId:string;name:string;start:CanvasPosition;end:CanvasPosition}[]=[],curves:{elementId:string;name:string;segments:readonly CanvasCubic[]}[]=[],arcs:ComputedArcLine[]=[],polylines:ComputedPolyline[]=[],joinedPaths:ComputedJoinedPath[]=[]
   const ids:string[]=[],paths=new Map<string,readonly string[]>()
   for(const item of geometry){
     const elementId=JSON.stringify(item.path),name=item.path.join('.')
@@ -114,9 +114,18 @@ const data=()=>{
       polylines.push({kind:'polyline',elementId,name,start:point(item.start,'start'),end:point(item.end,'end'),length:item.length,closed:item.closed,
         startTangentAngleDeg:item.startTangentAngleDeg,endTangentAngleDeg:item.endTangentAngleDeg,
         segments:item.segments.map((s,i)=>({kind:'line',start:point(s.start,'segment'+i+'.start'),end:point(s.end,'segment'+i+'.end'),length:s.length}))})
+    }else if(item.kind==='joinedPath'){
+      const point=(p:CanvasPosition,role:string):ComputedPoint=>({kind:'point',elementId:elementId+':'+role,name:name+'.'+role,...p})
+      joinedPaths.push({kind:'joinedPath',elementId,name,pathIds:[],start:point(item.start,'start'),end:point(item.end,'end'),length:item.length,closed:item.closed,
+        startTangentAngleDeg:item.startTangentAngleDeg,endTangentAngleDeg:item.endTangentAngleDeg,
+        segments:item.segments.map((s,i)=>{
+          const base={start:point(s.start,'segment'+i+'.start'),end:point(s.end,'segment'+i+'.end'),length:s.length}
+          return s.kind==='arc'?{...base,kind:'arc',center:point(s.center,'segment'+i+'.center'),radius:s.radius,startAngleDeg:s.startAngleDeg,sweepAngleDeg:s.sweepAngleDeg}
+            :s.kind==='bezier'?{...base,kind:'bezier',control1:s.control1,control2:s.control2}:{...base,kind:'line'}
+        })})
     }else curves.push({elementId,name,segments:item.segments})
   }
-  return {points,lines,curves,arcs,polylines,ids,paths}
+  return {points,lines,curves,arcs,polylines,joinedPaths,ids,paths}
 }
 const size=()=>({width:canvas.clientWidth,height:canvas.clientHeight})
 const fitDrawing=(ids?:ReadonlySet<string>)=>{
@@ -125,6 +134,10 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
     if(item.kind==='segment')return [item.start,item.end]
     if(item.kind==='polyline')return item.segments.flatMap(s=>[s.start,s.end])
     if(item.kind==='bezier')return item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end])
+    if(item.kind==='joinedPath'){
+      const bounds=canvasPathSegmentsDrawingBounds(item.segments)
+      return bounds?[item.start,item.end,{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[item.start,item.end]
+    }
     const bounds=canvasPathSegmentsDrawingBounds([{kind:'arc',center:item.center,radius:item.radius,startAngleDeg:item.presentationStartAngleDeg,sweepAngleDeg:item.sweepAngleDeg}])
     return bounds?[item.start,item.end,{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[item.start,item.end]
   })
@@ -147,7 +160,7 @@ function paint(){
   // document. Use exactly the existing Canvas painter and viewport mapping.
   const rankById=new Map(d.ids.map((id,index)=>[id,index]))
   const grid:CanvasGridSettings={enabled:false,snapEnabled:false,spacingMm:10,majorEvery:5}
-  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,offsetLines:[],drawingOrder:{ids:d.ids,rankById},
+  renderCanvasGeometry({ctx:context!,size:s,viewport,lines:d.lines,curves:d.curves,points:d.points,arcs:d.arcs,polylines:d.polylines,joinedPaths:d.joinedPaths,offsetLines:[],drawingOrder:{ids:d.ids,rankById},
     visibleElementIds:new Set(d.ids),selectedElementIdSet:new Set(selectedNavigation?.paths.map(path=>JSON.stringify(path))??(selected?[selected]:[])),selectedElementId:selected,
     canvasTheme:resolveVSCodeCanvasTheme(getComputedStyle(document.body)),canvasGridSettings:grid,showCanvasPoints:true,isPointPickActive:activePick?.kind==='point',isNumericReferencePickActive:false,isLinePickActive:activePick?.kind==='path'})
 }
@@ -423,11 +436,12 @@ canvas.addEventListener('pointerup',event=>{
   const curves=(activePick?.kind==='point'?[]:d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
   const arcs=(activePick?.kind==='point'?[]:d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
   const polylines=(activePick?.kind==='point'?[]:d.polylines).map(polyline=>({polyline,points:samplePolylineScreenPoints(polyline,toScreen)}))
+  const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>({line,points:sampleOffsetLineScreenPoints(line,toScreen)}))
   const points=(activePick?.kind==='path'?[]:d.points).map(point=>({point,screen:toScreen(point)}))
   const rank=new Map(d.ids.map((id,index)=>[id,index]))
   const hit=(exclude:ReadonlySet<string>=new Set<string>())=>hitTestCanvasGeometry({screen:screen(event),
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
-    points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
+    joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
   resetCopy(true);selected=hit()
   const path=selected?d.paths.get(selected)??null:null
   pendingReveal=undefined;selectedNavigation=undefined

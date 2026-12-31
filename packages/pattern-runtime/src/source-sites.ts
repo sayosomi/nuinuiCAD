@@ -28,7 +28,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'reverse'])
+const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'join', 'reverse'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -236,10 +236,12 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
   if (call.arguments.some(ts.isSpreadElement) || call.arguments.length>parameters.length||parameters.slice(call.arguments.length).some(parameter=>!isOptional(parameter))) return undefined
   const result: ArgumentSite[] = []
   let opaque=false
-  function pointArray(expression:ts.Expression,expected:ts.Type,role:string):boolean{
+  function referenceArray(expression:ts.Expression,expected:ts.Type,role:string):boolean{
+    const kind=role==='points'?'point':role==='paths'?'path':undefined
+    if(!kind)return false
     if(!ts.isArrayLiteralExpression(expression))return false
     const element=checker.getIndexTypeOfType(checker.getNonNullableType(expected),ts.IndexKind.Number)
-    if(!element||referenceType(checker,element)!=='point'||expression.elements.some(e=>ts.isSpreadElement(e)||ts.isOmittedExpression(e)))return false
+    if(!element||referenceType(checker,element)!==kind||expression.elements.some(e=>ts.isSpreadElement(e)||ts.isOmittedExpression(e)))return false
     for(const [i,value] of expression.elements.entries())result.push(argument(checker,role+'['+i+']',element,value))
     return true
   }
@@ -259,8 +261,8 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       if (key === 'intermediates' && ts.isArrayLiteralExpression(value)) {
         const elementType = checker.getIndexTypeOfType(checker.getNonNullableType(expected), ts.IndexKind.Number)
         if (!elementType || !value.elements.every((element, index) => properties(element, elementType, role + '[' + index + ']'))) return false
-      } else if(key==='points'&&!prefix&&pointArray(value,expected,role)){
-        // Only literal, typed point slots have individual author ranges.
+      } else if((key==='points'||key==='paths')&&!prefix&&referenceArray(value,expected,role)){
+        // Only literal, typed geometry slots have individual author ranges.
       } else {
         result.push(argument(checker, role, expected, value, p.name, ts.isShorthandPropertyAssignment(p) ? p : undefined))
       }
@@ -278,7 +280,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
         result.push({...argument(checker,parameter.name,expected,expression),kind:'expression'})
         opaque=true
       }
-    } else if(parameter.name!=='points'||!pointArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression))
+    } else if(!referenceArray(expression,expected,parameter.name))result.push(argument(checker, parameter.name, expected, expression))
   }
   return opaque ? result.map(a=>({...a,kind:'expression'})) : result
 }

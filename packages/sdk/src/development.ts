@@ -4,4 +4,4 @@ export { inspectBezierEvidence, inspectArcEvidence, traceSourceCall, traceSource
 
 export { runReusableEvaluation, runNumericDragEvaluation, readNumericDragLiteral, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult } from './part-reuse.ts'
 export type { PartTrace, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue, SourceOccurrence, NumericDragTarget, NumericDragValues } from './part-reuse.ts'
-export type { CanvasGeometry, CanvasPosition, CanvasCubic } from './geometry.ts'
+export type { CanvasGeometry, CanvasJoinedPrimitive, CanvasPosition, CanvasCubic } from './geometry.ts'

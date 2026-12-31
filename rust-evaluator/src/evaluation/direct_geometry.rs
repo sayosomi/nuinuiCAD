@@ -6,15 +6,16 @@ use super::geometry_value_kernels::{
     polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
     StructuralArcLine, StructuralPoint,
 };
-#[cfg(test)]
 use super::geometry_value_runtime::identity_free_geometry_value;
 use super::geometry_value_runtime::{
     identity_free_arc_value, identity_free_polyline_value, polyline_json,
 };
+use super::joined_path_evaluator::join_identity_free_paths;
 use super::numeric_expression::{
     arc_public_angles, bezier_public_angles, computed_reference_value,
 };
-use super::path_reverse_geometry::reverse_identity_free_path;
+use super::offset_types::offset_line_endpoint_measurements_from_values;
+use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -118,6 +119,10 @@ enum Geometry {
         points: Vec<[WireNumber; 2]>,
         closed: bool,
     },
+    Join {
+        paths: Vec<Object<WirePath>>,
+        closed: bool,
+    },
     Reverse {
         path: Object<WirePath>,
         direction: Option<ArcDirection>,
@@ -173,6 +178,32 @@ struct WireCubic {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum WireJoinedPrimitive {
+    Line {
+        start: Object<WirePosition>,
+        end: Object<WirePosition>,
+        length: WireNumber,
+    },
+    Bezier {
+        start: Object<WirePosition>,
+        control1: Object<WirePosition>,
+        control2: Object<WirePosition>,
+        end: Object<WirePosition>,
+        length: WireNumber,
+    },
+    #[serde(rename_all = "camelCase")]
+    Arc {
+        center: Object<WirePosition>,
+        start: Object<WirePosition>,
+        end: Object<WirePosition>,
+        radius: WireNumber,
+        start_angle_deg: WireNumber,
+        sweep_angle_deg: WireNumber,
+        length: WireNumber,
+    },
+}
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum WirePath {
     #[serde(rename_all = "camelCase")]
     Line {
@@ -200,6 +231,16 @@ enum WirePath {
     BezierCurve {
         segments: Vec<Object<WireCubic>>,
         length: WireNumber,
+    },
+    #[serde(rename_all = "camelCase")]
+    JoinedPath {
+        segments: Vec<Object<WireJoinedPrimitive>>,
+        closed: bool,
+        start: Object<WirePosition>,
+        end: Object<WirePosition>,
+        length: WireNumber,
+        start_tangent_angle_deg: Option<WireNumber>,
+        end_tangent_angle_deg: Option<WireNumber>,
     },
     #[serde(rename_all = "camelCase")]
     Polyline {
@@ -403,6 +444,143 @@ fn native_cubic_length(path: &Value) -> Option<f64> {
     }
     length.is_finite().then_some(length)
 }
+fn near_points(a: StructuralPoint, b: StructuralPoint) -> bool {
+    (a.x - b.x).hypot(a.y - b.y) <= super::offset_types::EPSILON
+}
+fn joined_segment_total(path: &Value, reverse: bool) -> Option<f64> {
+    let segments = path.get("segments")?.as_array()?;
+    let mut total = 0.0;
+    if reverse {
+        for s in segments.iter().rev() {
+            total += s.get("length")?.as_f64()?;
+        }
+    } else {
+        for s in segments {
+            total += s.get("length")?.as_f64()?;
+        }
+    }
+    total.is_finite().then_some(total)
+}
+fn validate_joined(path: &Value) -> Result<(), String> {
+    let bad = || "Invalid canonical joined path geometry".to_owned();
+    let segments = path
+        .get("segments")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if segments.is_empty() {
+        return Err(bad());
+    }
+    let first = native_point(path, "start")?;
+    let end = native_point(path, "end")?;
+    let mut previous = first;
+    for segment in segments {
+        let a = native_point(segment, "start")?;
+        let b = native_point(segment, "end")?;
+        let length = native_number(segment, "length")?;
+        if !near_points(previous, a) || length < 0.0 {
+            return Err(bad());
+        }
+        let expected = match segment.get("kind").and_then(Value::as_str) {
+            Some("line") => segment_geometry_kernel(a, b).length,
+            Some("bezier") => {
+                native_point(segment, "control1")?;
+                native_point(segment, "control2")?;
+                let current =
+                    approximate_segment_length(segment, BEZIER_LENGTH_STEPS).ok_or_else(bad)?;
+                if current == length {
+                    current
+                } else {
+                    approximate_segment_length(
+                        &reverse_bezier_segment_shape(segment).ok_or_else(bad)?,
+                        BEZIER_LENGTH_STEPS,
+                    )
+                    .ok_or_else(bad)?
+                }
+            }
+            Some("arc") => {
+                let center = native_point(segment, "center")?;
+                let radius = native_number(segment, "radius")?;
+                let sweep = native_number(segment, "sweepAngleDeg")?;
+                let angle = native_number(segment, "startAngleDeg")?;
+                let (_, _, actual, _) = arc_public_angles(segment);
+                if !(0.0..=360.0).contains(&angle) || actual.is_some_and(|actual| actual != angle) {
+                    return Err(bad());
+                }
+                if radius <= 0.0
+                    || sweep.abs() > 360.0
+                    || !valid_reverse_arc(segment, center, a, b, radius, sweep)
+                {
+                    return Err(bad());
+                }
+                radius * sweep.to_radians().abs()
+            }
+            _ => return Err(bad()),
+        };
+        if length != expected {
+            return Err(bad());
+        }
+        previous = b;
+    }
+    if !equal_points(first, native_point(&segments[0], "start")?)
+        || !equal_points(previous, end)
+        || path
+            .get("closed")
+            .and_then(Value::as_bool)
+            .ok_or_else(bad)?
+            && !near_points(first, end)
+    {
+        return Err(bad());
+    }
+    let stored = native_number(path, "length")?;
+    if joined_segment_total(path, false) != Some(stored)
+        && joined_segment_total(path, true) != Some(stored)
+    {
+        return Err(bad());
+    }
+    let (_, _, start_tangent, end_tangent) =
+        offset_line_endpoint_measurements_from_values(segments);
+    if path.get("startTangentAngleDeg") != Some(&start_tangent)
+        || path.get("endTangentAngleDeg") != Some(&end_tangent)
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+fn joined_result(path: &Value, fresh: bool) -> Result<Value, String> {
+    // Joined SDK primitives use actual bounded radial angles, rather than
+    // carrying historical authored/reversed angles into later operations.
+    // The legacy materialized lane retains its original metadata.
+    let mut canonical =
+        identity_free_geometry_value(path).ok_or_else(|| "Invalid joined path".to_owned())?;
+    let segments = canonical["segments"]
+        .as_array_mut()
+        .ok_or_else(|| "Missing joined segments".to_owned())?;
+    for s in segments.iter_mut() {
+        if s["kind"] == "arc" {
+            let (_, _, start, _) = arc_public_angles(s);
+            let angle = start.unwrap_or_else(|| {
+                super::math::normalize_degrees(s["startAngleDeg"].as_f64().unwrap_or(f64::NAN))
+            });
+            finite(&[angle])?;
+            s["startAngleDeg"] = json!(angle);
+        }
+    }
+    if fresh {
+        validate_joined(&canonical)?;
+    }
+    Ok(json!({"path":canonical}))
+}
+fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, String> {
+    let sources = paths
+        .into_iter()
+        .map(|p| serde_json::to_value(p.0).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for path in &sources {
+        validate_path(path)?;
+    }
+    let joined = join_identity_free_paths(&sources, closed)?;
+    joined_result(&joined, true)
+}
 // Trusted SDK carriers are strict at the raw boundary too: reject absent,
 // disconnected or non-finite geometry before applying native mutations.
 fn validate_path(path: &Value) -> Result<(), String> {
@@ -411,6 +589,7 @@ fn validate_path(path: &Value) -> Result<(), String> {
         return Err(bad());
     }
     match path.get("kind").and_then(Value::as_str) {
+        Some("joinedPath") => validate_joined(path)?,
         Some("line") => {
             let start = native_point(path, "start")?;
             let end = native_point(path, "end")?;
@@ -525,6 +704,7 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
     let next = reverse_identity_free_path(&canonical)
         .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
     match kind {
+        "joinedPath" => joined_result(&next, false),
         "line" => {
             let start = computed_reference_value(&next, "startAngleDeg");
             let end = computed_reference_value(&next, "endAngleDeg");
@@ -647,6 +827,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .ok_or_else(|| "Polyline requires valid finite geometry and at least two open or three closed points".to_owned())?;
             Ok(json!({"path":value}))
         }
+        Geometry::Join { paths, closed } => join_result(paths, closed),
         Geometry::Reverse {
             path: Object(path),
             direction,
@@ -983,6 +1164,45 @@ mod native_controls {
                 close(&actual["publicEndAngle"], &json!(45.0));
             }
         }
+    }
+
+    #[test]
+    fn join_adapter_matches_exact_materialized_native_geometry() {
+        let input: EvaluationInput = serde_json::from_value(json!({"elements":[
+            {"id":"line","name":"line","activity":"visible","type":"line","startPoint":{"mode":"coordinate","x":-12,"y":0},"endPoint":{"mode":"coordinate","x":0,"y":0}},
+            {"id":"arc","name":"arc","activity":"visible","type":"arcLine","centerPoint":{"mode":"coordinate","x":0,"y":10},"radius":10,"startAngleDeg":0,"endAngleDeg":270,"direction":"clockwise"},
+            {"id":"joined","name":"joined","activity":"visible","type":"joinedPath","pathIds":["line","arc"],"closed":false}
+        ]})).unwrap();
+        let native = evaluate_document_input(input);
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        assert_eq!(native.computed_geometry.len(), 3);
+        let geometry = |id: &str| {
+            native
+                .computed_geometry
+                .iter()
+                .find(|v| v["elementId"] == id)
+                .unwrap()
+        };
+        let paths = ["line", "arc"]
+            .iter()
+            .map(|id| exact_wire(&identity_free_geometry_value(geometry(id)).unwrap()))
+            .collect::<Vec<_>>();
+        let result = execute(
+            &serde_json::to_vec(
+                &json!({"version":1,"geometry":{"op":"join","paths":paths,"closed":false}}),
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        let actual = &result["geometry"]["path"];
+        let mut expected = identity_free_geometry_value(geometry("joined")).unwrap();
+        // Legacy historical -90° and SDK bounded actual radial 270°
+        // represent the same native primitive; all geometry is identical.
+        assert_eq!(expected["segments"][1]["startAngleDeg"], -90.0);
+        expected["segments"][1]["startAngleDeg"] = json!(270.0);
+        assert_eq!(actual, &expected);
+        close(&actual["length"], &json!(12.0 + 5.0 * std::f64::consts::PI));
+        assert_eq!(actual["segments"][1]["sweepAngleDeg"], 90.0);
     }
 
     #[test]
