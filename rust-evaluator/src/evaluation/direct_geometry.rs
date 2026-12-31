@@ -135,6 +135,14 @@ enum Geometry {
         #[serde(rename = "extractionStations")]
         extraction_stations: Option<Object<WireExtractionStations>>,
     },
+    NativePathVerifyEndpoint {
+        reference: Object<WirePath>,
+        path: Object<WirePath>,
+        measurement: Object<WireNativeMeasurement>,
+        source: Box<Object<WirePath>>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
     NativePathStats {
         instance: String,
     },
@@ -312,7 +320,7 @@ impl WireNativeMeasurement {
                 .map(|value| value.0)
                 .collect(),
             reverse_sum: self.reverse_sum,
-            extraction: None,
+            proof: None,
         }
     }
 }
@@ -1370,10 +1378,70 @@ fn actual_offset_split_path(
         native_path_reference::NativePathMeasurement {
             contributions,
             reverse_sum: false,
-            extraction: None,
+            proof: None,
         },
     ))
 }
+fn endpoint_proof(
+    source: &WirePath,
+    endpoint: &str,
+    target: Point,
+) -> native_path_reference::NativePathProof {
+    native_path_reference::NativePathProof::Endpoint(
+        json!({"source":source,"endpoint":endpoint,"target":[target.x,target.y]}),
+    )
+}
+fn retained_endpoint_result(
+    source: WirePath,
+    endpoint: &str,
+    target: Point,
+) -> Result<Value, String> {
+    let WirePath::NativeRef {
+        instance,
+        slot,
+        generation,
+    } = source
+    else {
+        return Err("Retained endpoint source required".into());
+    };
+    let source_ref = WirePath::NativeRef {
+        instance: instance.clone(),
+        slot: slot.clone(),
+        generation: generation.clone(),
+    };
+    let proof = endpoint_proof(&source_ref, endpoint, target);
+    let joined = native_path_reference::offset_joined(&instance, &slot, &generation)?;
+    let source = native_path_reference::read(&instance, &slot, &generation)?;
+    let kind = if joined { "joinedPath" } else { "offsetLine" };
+    if source["kind"] != kind {
+        return Err("Invalid retained endpoint source".into());
+    }
+    let moved = super::endpoint_move::move_retained_endpoint(&source, endpoint, target)?;
+    // Preserve unwrapped primitive angles and the stored sum, including after split.
+    let path = identity_free_geometry_value(&moved).ok_or("Invalid moved path")?;
+    if native_number(&path, "length")? <= 0. {
+        return Err("Zero-length moved path".into());
+    }
+    let measurement = native_path_reference::NativePathMeasurement {
+        contributions: path["segments"]
+            .as_array()
+            .ok_or("Missing moved primitives")?
+            .iter()
+            .map(|s| native_number(s, "length"))
+            .collect::<Result<_, _>>()?,
+        reverse_sum: false,
+        proof: Some(proof),
+    };
+    let references = native_path_reference::retain_derived([(&path, &measurement)], joined)?;
+    let mut result = json!({"path":path,"measurement":measurement,"reference":references[0]});
+    if joined {
+        result["offsetDerived"] = json!(true)
+    } else {
+        result["warnings"] = json!([])
+    }
+    Ok(result)
+}
+
 fn split_result(
     source: WirePath,
     at: [WireNumber; 2],
@@ -1461,7 +1529,9 @@ fn extract_result(
         let measurement = native_path_reference::NativePathMeasurement {
             contributions,
             reverse_sum,
-            extraction: Some(json!({"source":token,"stations":stations})),
+            proof: Some(native_path_reference::NativePathProof::Extraction(
+                json!({"source":token,"stations":stations}),
+            )),
         };
         let references = native_path_reference::retain_derived([(&path, &measurement)], true)?;
         return Ok(
@@ -1716,7 +1786,9 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 (Some(Object(source @ WirePath::NativeRef { .. })), Some(stations), Some(m)) => {
                     // Validate the source generation without cloning its geometry.
                     offset_joined_origin(source)?;
-                    m.extraction = Some(json!({"source":source,"stations":stations.0.receipt()?}));
+                    m.proof = Some(native_path_reference::NativePathProof::Extraction(
+                        json!({"source":source,"stations":stations.0.receipt()?}),
+                    ));
                 }
                 _ => return Err("Incomplete native extraction receipt".into()),
             }
@@ -1734,6 +1806,50 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
         }
         Geometry::NativePathVerifyOffsetJoined { .. } => {
             Err("Expected an offset-joined native path receipt".into())
+        }
+        Geometry::NativePathVerifyEndpoint {
+            reference:
+                Object(WirePath::NativeRef {
+                    instance,
+                    slot,
+                    generation,
+                }),
+            path: Object(path @ (WirePath::OffsetLine { .. } | WirePath::JoinedPath { .. })),
+            measurement: Object(measurement),
+            source,
+            endpoint,
+            target,
+        } => {
+            let Object(source) = *source;
+            if !matches!(source, WirePath::NativeRef { .. }) {
+                return Err("Retained endpoint source required".into());
+            }
+            let joined = offset_joined_origin(&source)?;
+            if joined != matches!(path, WirePath::JoinedPath { .. }) {
+                return Err("Endpoint origin mismatch".into());
+            }
+            let mut measurement = measurement.native();
+            let endpoint = match endpoint {
+                PathEndpoint::Start => "start",
+                PathEndpoint::End => "end",
+            };
+            measurement.proof = Some(endpoint_proof(
+                &source,
+                endpoint,
+                measurement_point(target)?,
+            ));
+            let receipt = serde_json::to_value(path).map_err(|e| e.to_string())?;
+            native_path_reference::verify_endpoint(
+                &instance,
+                &slot,
+                &generation,
+                &receipt,
+                &measurement,
+                joined,
+            )
+        }
+        Geometry::NativePathVerifyEndpoint { .. } => {
+            Err("Expected a retained endpoint receipt".into())
         }
         Geometry::Point { x, y } => Ok(json!({"point":pair(wire_point([x,y])?)?})),
         Geometry::Offset { from, dx, dy } => {
@@ -1836,11 +1952,20 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             target,
         } => {
             use super::endpoint_move::{move_simple_endpoint, SimpleEndpointShape};
-            let source = resolved_path(source.0)?;
             let endpoint = match endpoint {
                 PathEndpoint::Start => "start",
                 PathEndpoint::End => "end",
             };
+            // Raw joined values cannot prove that they are ordinary joins.
+            if matches!(
+                &source.0,
+                WirePath::NativeRef { .. }
+                    | WirePath::OffsetLine { .. }
+                    | WirePath::JoinedPath { .. }
+            ) {
+                return retained_endpoint_result(source.0, endpoint, measurement_point(target)?);
+            }
+            let source = resolved_path(source.0)?;
             match move_simple_endpoint(&source, endpoint, wire_point(target)?)? {
                 SimpleEndpointShape::Line(line) => segment_result(line),
                 SimpleEndpointShape::Arc(arc) => arc_result(
@@ -2132,6 +2257,16 @@ mod wasm {
 }
 
 #[cfg(test)]
+pub(super) fn test_request(geometry: Value) -> Value {
+    execute(
+        &serde_json::to_vec(
+            &json!({"version":1,"geometry":native_controls::exact_wire(&geometry)}),
+        )
+        .unwrap(),
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -2224,7 +2359,7 @@ mod native_controls {
     fn anchor(p: &Value) -> Value {
         json!({"mode":"coordinate","x":p[0],"y":p[1]})
     }
-    fn exact_wire(value: &Value) -> Value {
+    pub(super) fn exact_wire(value: &Value) -> Value {
         match value {
             Value::Number(number) => json!(number.to_string()),
             Value::Array(items) => Value::Array(items.iter().map(exact_wire).collect()),

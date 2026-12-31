@@ -762,41 +762,32 @@ pub(crate) fn split_offset_segment(
     t: f64,
     split_point: Point,
 ) -> Option<(Value, Value)> {
+    split_offset_shape(segment, t, split_point, |key, point| {
+        let endpoint = &segment[key];
+        computed_point(
+            endpoint["elementId"].as_str().unwrap_or_default(),
+            endpoint["name"].as_str().unwrap_or_default(),
+            point.x,
+            point.y,
+        )
+    })
+}
+
+pub(super) fn split_offset_shape(
+    segment: &Value,
+    t: f64,
+    split_point: Point,
+    project: impl Fn(&str, Point) -> Value,
+) -> Option<(Value, Value)> {
     match segment.get("kind").and_then(Value::as_str)? {
         "line" => {
             let start = segment.get("start").and_then(value_point)?;
             let end = segment.get("end").and_then(value_point)?;
             let mut left = segment.clone();
-            left["end"] = computed_point(
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            left["end"] = project("end", split_point);
             left["length"] = json!(distance(start, split_point));
             let mut right = segment.clone();
-            right["start"] = computed_point(
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            right["start"] = project("start", split_point);
             right["length"] = json!(distance(split_point, end));
             Some((left, right))
         }
@@ -805,38 +796,12 @@ pub(crate) fn split_offset_segment(
             let mut left = segment.clone();
             left["control1"] = left_patch["control1"].clone();
             left["control2"] = left_patch["control2"].clone();
-            left["end"] = computed_point(
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                point.x,
-                point.y,
-            );
+            left["end"] = project("end", point);
             left["length"] = json!(bezier_length(&left));
             let mut right = segment.clone();
             right["control1"] = right_patch["control1"].clone();
             right["control2"] = right_patch["control2"].clone();
-            right["start"] = computed_point(
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                point.x,
-                point.y,
-            );
+            right["start"] = project("start", point);
             right["length"] = json!(bezier_length(&right));
             Some((left, right))
         }
@@ -845,36 +810,10 @@ pub(crate) fn split_offset_segment(
             let radius = segment.get("radius")?.as_f64()?;
             let mut left = segment.clone();
             left["sweepAngleDeg"] = json!(sweep);
-            left["end"] = computed_point(
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            left["end"] = project("end", split_point);
             left["length"] = json!(radius.max(0.0) * sweep.to_radians().abs());
             let mut right = segment.clone();
-            right["start"] = computed_point(
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            right["start"] = project("start", split_point);
             right["startAngleDeg"] = json!(segment.get("startAngleDeg")?.as_f64()? + sweep);
             right["sweepAngleDeg"] = json!(segment.get("sweepAngleDeg")?.as_f64()? - sweep);
             right["length"] = json!(

@@ -565,3 +565,133 @@ fn native_extract_closed_wrap_and_crossing_keep_source_stations() {
         );
     }
 }
+
+#[test]
+fn retained_endpoints_match_materialized_trim_and_sequential_edges() {
+    use super::geometry_value_runtime::identity_free_geometry_value;
+    let call = |geometry: Value| {
+        let reply = super::direct_geometry::test_request(geometry);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["geometry"].clone()
+    };
+    call(json!({"op":"nativePathInit","instance":"36920000000000000000000000000000"}));
+    let offset = |source: Value, d: f64| {
+        call(
+            json!({"op":"offsetLine","sources":[source],"distance":d,"side":"right","closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        )
+    };
+    let moved = |source: &Value, key: &str, at: Point| {
+        call(
+            json!({"op":"extendTrim","source":source["reference"],"endpoint":key,"target":[at.x.to_string(),at.y.to_string()]}),
+        )
+    };
+    let elements = curve_elements("right", 3.);
+    let baseline = native(&elements);
+    let root = offset(
+        identity_free_geometry_value(geometry(&baseline, "curve")).unwrap(),
+        3.,
+    );
+    let at = cubic_midpoint(&segments(geometry(&baseline, "ofs"))[0]);
+    let trimmed = trim_start(&elements, "ofs", at);
+    let actual = moved(&root, "start", at);
+    assert_eq!(
+        actual["path"],
+        identity_free_geometry_value(geometry(&trimmed, "ofs")).unwrap()
+    );
+    assert_eq!(length(&actual["path"]), stored_sum(&actual["path"]));
+
+    let line = |id: &str, a, b, c, d| json!({"id":id,"name":id,"type":"line","activity":"visible","startPoint":coordinate(a,b),"endPoint":coordinate(c,d)});
+    let mut elements = vec![
+        line("base", 0., 0., 10., 0.),
+        json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["base"],"offset":2,"side":"right","closed":false}),
+        line("left", 2., -6., 2., 2.),
+        line("right", 9., -6., 7., 2.),
+    ];
+    let original = native(&elements);
+    let root = offset(
+        identity_free_geometry_value(geometry(&original, "base")).unwrap(),
+        2.,
+    );
+    let mut current = root.clone();
+    for (id, key, guide, x, len) in [
+        ("one", "start", "left", 2., 8.),
+        ("two", "end", "right", 7.999999999999999, 5.999999999999999),
+    ] {
+        elements.push(json!({"id":id,"name":id,"type":"edge","activity":"visible",
+            "endpoint1":{"lineId":"ofs","endpointKey":key},"endpoint2":{"lineId":guide,"endpointKey":"start"},"intersectionIndex":0}));
+        let legacy = native(&elements);
+        assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
+        let expected = geometry(&legacy, "ofs");
+        assert_eq!(expected[key]["x"], x);
+        assert_eq!(expected["length"], len);
+        assert_eq!(expected["start"]["x"], 2.);
+        same_point(&expected[key], &geometry(&legacy, guide)["start"]);
+        let next = moved(&current, key, Point { x, y: -2. });
+        assert_eq!(
+            next["path"],
+            identity_free_geometry_value(expected).unwrap()
+        );
+        assert_ne!(next["reference"], current["reference"]);
+        current = next;
+    }
+    assert_eq!(
+        moved(&root, "end", Point { x: 6., y: -2. })["path"]["length"],
+        6.
+    );
+}
+
+#[test]
+fn retained_endpoint_rejects_invalid_sources_without_allocating() {
+    use super::direct_geometry::test_request;
+    let call = |geometry: Value| {
+        let reply = test_request(geometry);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["geometry"].clone()
+    };
+    let instance = "36920000000000000000000000000001";
+    call(json!({"op":"nativePathInit","instance":instance}));
+    let offset = |source: Value, d: f64, side: &str| {
+        call(
+            json!({"op":"offsetLine","sources":[source],"distance":d,"side":side,"closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        )
+    };
+    let root = offset(
+        json!({"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10}),
+        2.,
+        "right",
+    );
+    let tail = call(json!({"op":"polyline","points":[[10,-2],[5,3],[5,-7]],"closed":false}));
+    let crossing = call(
+        json!({"op":"join","paths":[root["reference"],tail["path"]],"closed":false,"retention":"required"}),
+    );
+    let curve = native(&curve_elements("left", 30.));
+    let gap = offset(
+        super::geometry_value_runtime::identity_free_geometry_value(geometry(&curve, "curve"))
+            .unwrap(),
+        30.,
+        "left",
+    );
+    let stats = || call(json!({"op":"nativePathStats","instance":instance}));
+    let reject = |source: &Value, x: f64, message: &str| {
+        let before = stats();
+        let reply = test_request(
+            json!({"op":"extendTrim","source":source,"endpoint":"start","target":[x,-2]}),
+        );
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+        assert_eq!(stats(), before);
+    };
+    reject(&root["path"], 2., "Retained");
+    reject(&crossing["path"], 2., "Retained");
+    reject(&crossing["reference"], 5., "ambiguous-station");
+    reject(&gap["reference"], 5., "invalid-source");
+    reject(&root["reference"], 10., "zero-length");
+    let mut wrong = root["reference"].clone();
+    wrong["generation"] = crossing["reference"]["generation"].clone();
+    reject(&wrong, 2., "retired");
+    call(json!({"op":"nativePathRelease","reference":root["reference"]}));
+    reject(&root["reference"], 2., "retired");
+}

@@ -26,6 +26,12 @@ struct Entry {
     bytes: usize,
     primitives: usize,
 }
+/// Evidence of the originating native operation, never serialized to the SDK.
+#[derive(Clone, Serialize, PartialEq)]
+pub(super) enum NativePathProof {
+    Extraction(Value),
+    Endpoint(Value),
+}
 /// Exact native-origin public sum, independent of stored primitive lengths.
 /// The order bit preserves the original binary64 sum through reversal.
 #[derive(Clone, Serialize, PartialEq)]
@@ -33,9 +39,9 @@ struct Entry {
 pub(super) struct NativePathMeasurement {
     pub contributions: Vec<f64>,
     pub reverse_sum: bool,
-    // Receipt only. Explicit reverse is a new operation with no extract stations.
+    // Receipt only. A new operation must not inherit its predecessor’s proof.
     #[serde(skip)]
-    pub extraction: Option<Value>,
+    pub proof: Option<NativePathProof>,
 }
 impl NativePathMeasurement {
     fn valid_for(&self, geometry: &Value) -> bool {
@@ -62,7 +68,7 @@ impl NativePathMeasurement {
         Self {
             contributions: self.contributions.iter().rev().copied().collect(),
             reverse_sum: !self.reverse_sum,
-            extraction: None,
+            proof: None,
         }
     }
 }
@@ -148,7 +154,7 @@ impl Store {
                     return Err(invalid());
                 }
                 let proof_bytes = measurement
-                    .extraction
+                    .proof
                     .as_ref()
                     .map(serde_json::to_vec)
                     .transpose()
@@ -263,6 +269,25 @@ impl Store {
         }
         Ok(json!({}))
     }
+    fn verify_endpoint(
+        &self,
+        instance: &str,
+        slot: &str,
+        generation: &str,
+        receipt: &Value,
+        measurement: &NativePathMeasurement,
+        offset_joined: bool,
+    ) -> Result<Value, String> {
+        let slot = self.locate(instance, slot, generation)?;
+        let entry = self.slots[slot].as_ref().ok_or_else(invalid)?;
+        if entry.offset_joined != offset_joined
+            || entry.geometry != *receipt
+            || entry.measurement.as_ref() != Some(measurement)
+        {
+            return Err("Native endpoint receipt inconsistent with retained geometry".into());
+        }
+        Ok(json!({}))
+    }
     fn release(&mut self, instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
         let slot = self.locate(instance, slot, generation)?;
         let entry = self.slots[slot].take().ok_or_else(invalid)?;
@@ -339,6 +364,25 @@ pub(super) fn verify_offset_joined(
     STORE.with(|s| {
         s.borrow()
             .verify_offset_joined(instance, slot, generation, receipt, measurement)
+    })
+}
+pub(super) fn verify_endpoint(
+    instance: &str,
+    slot: &str,
+    generation: &str,
+    receipt: &Value,
+    measurement: &NativePathMeasurement,
+    offset_joined: bool,
+) -> Result<Value, String> {
+    STORE.with(|s| {
+        s.borrow().verify_endpoint(
+            instance,
+            slot,
+            generation,
+            receipt,
+            measurement,
+            offset_joined,
+        )
     })
 }
 pub(super) fn release(instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
@@ -435,12 +479,12 @@ mod tests {
         let measurement = NativePathMeasurement {
             contributions: vec![3.],
             reverse_sum: false,
-            extraction: None,
+            proof: None,
         };
         let invalid = NativePathMeasurement {
             contributions: vec![2.],
             reverse_sum: false,
-            extraction: None,
+            proof: None,
         };
         let item = (&joined, Some(&measurement));
         let pair = [item, item];
@@ -505,12 +549,12 @@ mod tests {
         let correct = NativePathMeasurement {
             contributions: vec![2.],
             reverse_sum: false,
-            extraction: None,
+            proof: None,
         };
         let invalid = NativePathMeasurement {
             contributions: vec![1.],
             reverse_sum: false,
-            extraction: None,
+            proof: None,
         };
         assert!(store
             .try_insert_many(&[(&geometry, Some(&correct)), (&geometry, Some(&invalid))])

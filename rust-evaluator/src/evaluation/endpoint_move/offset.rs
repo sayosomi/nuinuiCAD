@@ -4,7 +4,7 @@ use super::super::bezier_math::Point as BmPoint;
 use super::super::offset_types::offset_line_endpoint_measurements_from_values;
 use super::super::point_anchor::computed_point;
 use super::super::split_line_evaluator::{
-    best_sample_hit, refine_offset_sample_hit, split_offset_segment, SampleKind, SampleSegment,
+    best_sample_hit, refine_offset_sample_hit, split_offset_shape, SampleKind, SampleSegment,
 };
 use super::super::types::Point as ComputedPoint;
 use super::primitives::{value_point, Point, EPSILON, TOLERANCE_MM};
@@ -138,30 +138,52 @@ fn endpoint_metadata(segments: &[Value]) -> (Value, Value, Value, Value) {
     (start, end, start_tangent, end_tangent)
 }
 
-fn analytic_geometry(line: &Value, segments: Vec<Value>) -> Option<Value> {
-    if segments.is_empty() {
-        return None;
+struct MovedPath {
+    segments: Vec<Value>,
+    extension: bool,
+}
+
+impl MovedPath {
+    fn geometry(self, kind: &str) -> Value {
+        let segments = self.segments;
+        let (start, end, start_tangent, end_tangent) = endpoint_metadata(&segments);
+        let length = segments.iter().map(segment_length).sum::<f64>();
+        json!({"kind":kind,"start":start,"end":end,"segments":segments,"closed":false,
+            "length":length,"startTangentAngleDeg":start_tangent,"endTangentAngleDeg":end_tangent})
     }
-    let element_id = line.get("elementId")?.as_str()?;
-    let name = line.get("name")?.as_str()?;
-    let kind = line
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("offsetLine");
-    let (start, end, start_tangent_angle_deg, end_tangent_angle_deg) = endpoint_metadata(&segments);
-    let length = segments.iter().map(segment_length).sum::<f64>();
-    let mut geometry = json!({
-        "kind": kind,
-        "elementId": element_id,
-        "name": name,
-        "start": start,
-        "end": end,
-        "segments": segments,
-        "closed": false,
-        "length": length,
-        "startTangentAngleDeg": start_tangent_angle_deg,
-        "endTangentAngleDeg": end_tangent_angle_deg
-    });
+}
+
+fn document_geometry(line: &Value, endpoint: &str, mut moved: MovedPath) -> Option<Value> {
+    let id = line["elementId"].as_str()?;
+    let name = line["name"].as_str()?;
+    let kind = line["kind"].as_str().unwrap_or("offsetLine");
+    let start = endpoint == "start";
+    let label = if start { "始点" } else { "終点" };
+    let terminal = if start {
+        moved.segments.first_mut()?
+    } else {
+        moved.segments.last_mut()?
+    };
+    let point = value_point(&terminal[endpoint])?;
+    terminal[endpoint] = computed_point(
+        format!("{id}:{endpoint}"),
+        format!("{name}.{label}"),
+        point.x,
+        point.y,
+    );
+    if moved.extension {
+        let key = if start { "end" } else { "start" };
+        let anchor = value_point(&terminal[key])?;
+        terminal[key] = computed_point(
+            format!("{id}:extension:{endpoint}"),
+            format!("{name}.延長{label}"),
+            anchor.x,
+            anchor.y,
+        );
+    }
+    let mut geometry = moved.geometry(kind);
+    geometry["elementId"] = json!(id);
+    geometry["name"] = json!(name);
     match kind {
         "joinedPath" => {
             geometry["pathIds"] = line.get("pathIds").cloned().unwrap_or_else(|| json!([]));
@@ -193,145 +215,96 @@ fn analytic_geometry(line: &Value, segments: Vec<Value>) -> Option<Value> {
     Some(geometry)
 }
 
-fn zero_length_error(name: &str) -> EndpointMoveResult {
-    EndpointMoveResult::Error(format!(
-        "{name} の端点移動後の長さが0になるため、変更できません。"
-    ))
+enum MoveError {
+    Closed,
+    Direction,
+    Zero,
+    Split,
+    OffTangent,
 }
 
-// Truncate the offset line at an on-body point, keeping the retained side's
-// other segments -- including analytic bezier/arc sub-segments -- untouched.
-fn truncate_offset_at_body(
+fn moved_path(
     line: &Value,
     endpoint_key: &str,
-    segments: &[Value],
-    segment_index: usize,
-    local_t: f64,
-    hit_point: BmPoint,
-) -> EndpointMoveResult {
-    let name = line.get("name").and_then(Value::as_str).unwrap_or_default();
-    let element_id = line
-        .get("elementId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let Some((mut left, mut right)) =
-        split_offset_segment(&segments[segment_index], local_t, hit_point)
-    else {
-        return EndpointMoveResult::Error(format!("{name} の端点を変更できません。"));
-    };
-
-    if endpoint_key == "end" {
-        left["end"] = computed_point(
-            format!("{element_id}:end"),
-            format!("{name}.終点"),
-            hit_point.x,
-            hit_point.y,
-        );
-        let mut out: Vec<Value> = segments[..segment_index].to_vec();
-        out.push(left);
-        let geometry = analytic_geometry(line, out);
-        return geometry.map_or_else(|| zero_length_error(name), EndpointMoveResult::Geometry);
+    target_point: Point,
+) -> Result<MovedPath, MoveError> {
+    if line["closed"].as_bool() == Some(true) {
+        return Err(MoveError::Closed);
     }
-
-    right["start"] = computed_point(
-        format!("{element_id}:start"),
-        format!("{name}.始点"),
-        hit_point.x,
-        hit_point.y,
-    );
-    let mut out: Vec<Value> = vec![right];
-    out.extend(segments[segment_index + 1..].iter().cloned());
-    let geometry = analytic_geometry(line, out);
-    geometry.map_or_else(|| zero_length_error(name), EndpointMoveResult::Geometry)
-}
-
-// Extend by appending a straight segment along the terminal segment's
-// analytic tangent direction, leaving every existing segment untouched.
-fn extend_offset_along_tangent(
-    line: &Value,
-    endpoint_key: &str,
-    segments: &[Value],
-    target: Point,
-) -> EndpointMoveResult {
-    let name = line.get("name").and_then(Value::as_str).unwrap_or_default();
-    let element_id = line
-        .get("elementId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    if endpoint_key == "start" {
-        let Some(first) = segments.first() else {
-            return EndpointMoveResult::Error(format!(
-                "{name} は端点方向を決められないため、変更できません。"
-            ));
-        };
-        let Some(anchor) = segment_endpoint(first, "start") else {
-            return EndpointMoveResult::Error(format!(
-                "{name} は端点方向を決められないため、変更できません。"
-            ));
-        };
-        if first.get("kind").and_then(Value::as_str) == Some("line") {
-            let mut updated = first.clone();
-            updated["start"] = computed_point(
-                format!("{element_id}:start"),
-                format!("{name}.始点"),
-                target.x,
-                target.y,
-            );
-            let end = segment_endpoint(first, "end").unwrap_or(anchor);
-            updated["length"] = json!((target.x - end.x).hypot(target.y - end.y));
-            let mut out = vec![updated];
-            out.extend(segments[1..].iter().cloned());
-            let geometry = analytic_geometry(line, out);
-            return geometry.map_or_else(|| zero_length_error(name), EndpointMoveResult::Geometry);
+    let segments = line["segments"]
+        .as_array()
+        .filter(|s| !s.is_empty())
+        .ok_or(MoveError::Direction)?;
+    let sample_segments = to_sample_segments(segments).ok_or(MoveError::Direction)?;
+    let target_bm = to_bm_point(target_point);
+    let (hit, _) = best_sample_hit(target_bm, &sample_segments);
+    let start = endpoint_key == "start";
+    if let Some(hit) = hit
+        .and_then(|h| refine_offset_sample_hit(target_bm, segments, &h))
+        .filter(|h| h.distance_from_line <= TOLERANCE_MM)
+    {
+        let i = hit.segment_index;
+        if (start && i + 1 == segments.len() && hit.local_t >= 1. - EPSILON)
+            || (!start && i == 0 && hit.local_t <= EPSILON)
+        {
+            return Err(MoveError::Zero);
         }
-        let extension = json!({
-            "kind": "line",
-            "start": computed_point(format!("{element_id}:start"), format!("{name}.始点"), target.x, target.y),
-            "end": computed_point(format!("{element_id}:extension:start"), format!("{name}.延長始点"), anchor.x, anchor.y),
-            "length": (target.x - anchor.x).hypot(target.y - anchor.y)
+        let (left, right) = split_offset_shape(
+            &segments[i],
+            hit.local_t,
+            hit.point,
+            |_, p| json!({"x":p.x,"y":p.y}),
+        )
+        .ok_or(MoveError::Split)?;
+        let mut out = if start {
+            segments[i..].to_vec()
+        } else {
+            segments[..=i].to_vec()
+        };
+        let index = if start { 0 } else { i };
+        out[index] = if start { right } else { left };
+        // Legacy uses the refined hit even for a recomputed cubic split.
+        out[index][endpoint_key] = json!({"x":hit.point.x,"y":hit.point.y});
+        return Ok(MovedPath {
+            segments: out,
+            extension: false,
         });
-        let mut out = vec![extension];
-        out.extend(segments.iter().cloned());
-        let geometry = analytic_geometry(line, out);
-        return geometry.map_or_else(|| zero_length_error(name), EndpointMoveResult::Geometry);
     }
-
-    let Some(last) = segments.last() else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は端点方向を決められないため、変更できません。"
-        ));
-    };
-    let Some(anchor) = segment_endpoint(last, "end") else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は端点方向を決められないため、変更できません。"
-        ));
-    };
-    if last.get("kind").and_then(Value::as_str) == Some("line") {
-        let mut updated = last.clone();
-        updated["end"] = computed_point(
-            format!("{element_id}:end"),
-            format!("{name}.終点"),
-            target.x,
-            target.y,
-        );
-        let start = segment_endpoint(last, "start").unwrap_or(anchor);
-        updated["length"] = json!((target.x - start.x).hypot(target.y - start.y));
-        let mut out: Vec<Value> = segments[..segments.len() - 1].to_vec();
-        out.push(updated);
-        let geometry = analytic_geometry(line, out);
-        return geometry.map_or_else(|| zero_length_error(name), EndpointMoveResult::Geometry);
+    let index = if start { 0 } else { segments.len() - 1 };
+    let terminal = &segments[index];
+    let forward = if start {
+        segment_start_forward(terminal)
+    } else {
+        segment_end_forward(terminal)
     }
-    let extension = json!({
-        "kind": "line",
-        "start": computed_point(format!("{element_id}:extension:end"), format!("{name}.延長終点"), anchor.x, anchor.y),
-        "end": computed_point(format!("{element_id}:end"), format!("{name}.終点"), target.x, target.y),
-        "length": (target.x - anchor.x).hypot(target.y - anchor.y)
-    });
+    .ok_or(MoveError::Direction)?;
+    let anchor = segment_endpoint(terminal, endpoint_key).ok_or(MoveError::Direction)?;
+    let tangent_distance =
+        ((target_point.x - anchor.x) * forward.y - (target_point.y - anchor.y) * forward.x).abs();
+    if tangent_distance > TOLERANCE_MM {
+        return Err(MoveError::OffTangent);
+    }
+    let other = if start { "end" } else { "start" };
+    let extension = terminal["kind"] != "line";
     let mut out = segments.to_vec();
-    out.push(extension);
-    let geometry = analytic_geometry(line, out);
-    geometry.map_or_else(|| zero_length_error(name), EndpointMoveResult::Geometry)
+    if extension {
+        let mut line = json!({"kind":"line"});
+        line[other] = json!({"x":anchor.x,"y":anchor.y});
+        out.insert(if start { 0 } else { segments.len() }, line);
+    }
+    let updated = if start {
+        out.first_mut()
+    } else {
+        out.last_mut()
+    }
+    .ok_or(MoveError::Direction)?;
+    let opposite = segment_endpoint(updated, other).unwrap_or(anchor);
+    updated[endpoint_key] = json!({"x":target_point.x,"y":target_point.y});
+    updated["length"] = json!((target_point.x - opposite.x).hypot(target_point.y - opposite.y));
+    Ok(MovedPath {
+        segments: out,
+        extension,
+    })
 }
 
 pub(super) fn move_offset_endpoint(
@@ -339,96 +312,62 @@ pub(super) fn move_offset_endpoint(
     endpoint_key: &str,
     target: &ComputedPoint,
 ) -> EndpointMoveResult {
-    let name = line.get("name").and_then(Value::as_str).unwrap_or_default();
-    if line.get("closed").and_then(Value::as_bool).unwrap_or(false) {
-        return EndpointMoveResult::Error(format!(
-            "{name} は閉じた線のため、端点を変更できません。"
-        ));
-    }
-    let Some(segments) = line.get("segments").and_then(Value::as_array) else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は端点方向を決められないため、変更できません。"
-        ));
-    };
-    if segments.is_empty() {
-        return EndpointMoveResult::Error(format!(
-            "{name} は端点方向を決められないため、変更できません。"
-        ));
-    }
-    let Some(sample_segments) = to_sample_segments(segments) else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は端点方向を決められないため、変更できません。"
-        ));
-    };
-
-    let target_point = Point {
-        x: target.x,
-        y: target.y,
-    };
-    let target_bm = to_bm_point(target_point);
-    let (hit, _total_length) = best_sample_hit(target_bm, &sample_segments);
-
-    if let Some(hit) = hit {
-        if let Some(refined_hit) = refine_offset_sample_hit(target_bm, segments, &hit) {
-            if refined_hit.distance_from_line <= TOLERANCE_MM {
-                let interior = if endpoint_key == "end" {
-                    refined_hit.segment_index > 0 || refined_hit.local_t > EPSILON
+    let name = line["name"].as_str().unwrap_or_default();
+    match moved_path(
+        line,
+        endpoint_key,
+        Point {
+            x: target.x,
+            y: target.y,
+        },
+    )
+    .and_then(|m| document_geometry(line, endpoint_key, m).ok_or(MoveError::Zero))
+    {
+        Ok(g) => EndpointMoveResult::Geometry(g),
+        Err(e) => EndpointMoveResult::Error(match e {
+            MoveError::Closed => format!("{name} は閉じた線のため、端点を変更できません。"),
+            MoveError::Direction => {
+                format!("{name} は端点方向を決められないため、変更できません。")
+            }
+            MoveError::Zero => format!("{name} の端点移動後の長さが0になるため、変更できません。"),
+            MoveError::Split => format!("{name} の端点を変更できません。"),
+            MoveError::OffTangent => format!(
+                "{name} の{}は、指定点が線上または端点接線の延長上にないため移動できません。",
+                if endpoint_key == "start" {
+                    "始点"
                 } else {
-                    refined_hit.segment_index + 1 < segments.len()
-                        || refined_hit.local_t < 1.0 - EPSILON
-                };
-                if interior {
-                    return truncate_offset_at_body(
-                        line,
-                        endpoint_key,
-                        segments,
-                        refined_hit.segment_index,
-                        refined_hit.local_t,
-                        refined_hit.point,
-                    );
+                    "終点"
                 }
-                return zero_length_error(name);
-            }
-        }
+            ),
+        }),
     }
+}
 
-    let terminal = if endpoint_key == "start" {
-        segments.first()
-    } else {
-        segments.last()
-    };
-    let Some(terminal) = terminal else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は端点方向を決められないため、変更できません。"
-        ));
-    };
-    let forward = if endpoint_key == "start" {
-        segment_start_forward(terminal)
-    } else {
-        segment_end_forward(terminal)
-    };
-    let anchor = if endpoint_key == "start" {
-        segment_endpoint(terminal, "start")
-    } else {
-        segment_endpoint(terminal, "end")
-    };
-    let (Some(forward), Some(anchor)) = (forward, anchor) else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は端点方向を決められないため、変更できません。"
-        ));
-    };
-    let tangent_distance =
-        ((target_point.x - anchor.x) * forward.y - (target_point.y - anchor.y) * forward.x).abs();
-    if tangent_distance > TOLERANCE_MM {
-        return EndpointMoveResult::Error(format!(
-            "{name} の{}は、指定点が線上または端点接線の延長上にないため移動できません。",
-            if endpoint_key == "start" {
-                "始点"
-            } else {
-                "終点"
-            }
-        ));
-    }
-
-    extend_offset_along_tangent(line, endpoint_key, segments, target_point)
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(in crate::evaluation) fn move_retained_endpoint(
+    line: &Value,
+    endpoint: &str,
+    target: BmPoint,
+) -> Result<Value, String> {
+    let segments = line["segments"]
+        .as_array()
+        .ok_or("Missing retained primitives")?;
+    // Admission only. Never replace the stored lengths or the legacy refined hit.
+    super::super::extract_path_interval::check_endpoint_stations(segments, target)?;
+    let moved = moved_path(
+        line,
+        endpoint,
+        Point {
+            x: target.x,
+            y: target.y,
+        },
+    )
+    .map_err(|e| match e {
+        MoveError::Closed => "Cannot move a closed path endpoint",
+        MoveError::Direction => "Missing endpoint direction",
+        MoveError::Zero => "Endpoint move would produce a zero-length path",
+        MoveError::Split => "Cannot trim path",
+        MoveError::OffTangent => "Target is off path and endpoint tangent",
+    })?;
+    Ok(moved.geometry(line["kind"].as_str().ok_or("Missing retained kind")?))
 }

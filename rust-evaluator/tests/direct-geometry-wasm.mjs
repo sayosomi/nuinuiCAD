@@ -1107,3 +1107,87 @@ test('real wasm: simple endpoint extension retains legacy coordinates and signed
   }
   assert.equal(move(line,'start',[-4,0]).ok,true);
 })
+
+test('retained endpoints preserve native sums, primitive order and immutable source generations',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='36920000000000000000000000000000'
+  result({op:'nativePathInit',instance})
+  const offset=(source,distance,side='right')=>result({op:'offsetLine',sources:[source],distance,side,closed:false,suppressTrimWarnings:false,retention:'required'})
+  const join=paths=>result({op:'join',paths,closed:false,retention:'required'})
+  const request=(source,endpoint,target)=>({op:'extendTrim',source,endpoint,target})
+  const move=(...args)=>result(request(...args))
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const root=offset(line,2),joined=join([root.reference])
+  const extracted=result({op:'extract',source:root.reference,left:{kind:'start'},right:{kind:'end'},retention:'required'})
+  for(const original of [root,joined,extracted]){
+    const first=move(original.reference,'start',[2,-2])
+    const second=move(first.reference,'end',[7.999999999999999,-2])
+    assert.equal(first.path.length,8)
+    assert.equal(second.path.length,5.999999999999999)
+    assert.deepEqual(xy(second.path.start),[2,-2])
+    assert.deepEqual(xy(second.path.end),[7.999999999999999,-2])
+    assert.equal(second.path.kind,original.path.kind)
+    if(original!==root)assert.equal(second.offsetDerived,true)
+    assert.notDeepEqual(first.reference,original.reference)
+    assert.notDeepEqual(second.reference,first.reference)
+    const verification={op:'nativePathVerifyEndpoint',reference:first.reference,path:first.path,measurement:first.measurement,
+      source:original.reference,endpoint:'start',target:[2,-2]}
+    const beforeVerify=result({op:'nativePathStats',instance})
+    assert.equal(exact(verification).ok,true)
+    assert.equal(exact({...verification,target:[2.0001,-2]}).ok,false)
+    assert.equal(exact({...verification,endpoint:'end'}).ok,false)
+    assert.equal(exact({...verification,measurement:{...first.measurement,reverseSum:true}}).ok,false)
+    assert.equal(exact({...verification,path:{...first.path,length:9}}).ok,false)
+    assert.deepEqual(result({op:'nativePathStats',instance}),beforeVerify)
+    const duplicate=original===root?offset(line,2):join([root.reference])
+    assert.equal(exact({...verification,source:duplicate.reference}).ok,false)
+    result({op:'nativePathRelease',reference:duplicate.reference})
+    for(const [value,x] of [[original,5],[first,6]]){
+      assert.deepEqual(result({op:'onLine',path:value.reference,from:'start',placement:{kind:'ratio',value:.5}}).point,[x,-2])
+    }
+    for(const source of [original.path,first.path,{...original.reference,generation:first.reference.generation},{...original.reference,instance:'0'.repeat(32)}]){
+      assert.equal(exact(request(source,'start',[3,-2])).ok,false)
+    }
+    assert.match(exact(request(first.reference,'start',[10,-2])).error,/zero-length/)
+    assert.equal(exact(request(first.reference,'end',[12,-2.002])).ok,false)
+    result({op:'nativePathRelease',reference:first.reference})
+    assert.equal(exact(verification).ok,false)
+    const replacement=move(second.reference,'end',[12,-2])
+    assert.equal(replacement.reference.slot,first.reference.slot)
+    assert.equal(exact(request(first.reference,'start',[3,-2])).ok,false)
+    assert.equal(replacement.path.length,10)
+  }
+  const tail=result({op:'polyline',points:[[10,-2],[5,3],[5,-7]],closed:false}).path
+  const crossing=join([root.reference,tail])
+  assert.match(exact(request(crossing.reference,'start',[5,-2])).error,/ambiguous-station/)
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65})
+  const path={kind:'bezierCurve',segments:curve.segments,length:curve.length}
+  const rect=result({op:'polyline',points:[[0,0],[50,0],[50,30],[0,30]],closed:true}).path
+  const closed=result({op:'offsetLine',sources:[rect],distance:3,side:'right',closed:true,suppressTrimWarnings:false,retention:'required'})
+  assert.match(exact(request(closed.reference,'start',[5,-3])).error,/closed/)
+  const gap=offset(path,30,'left')
+  assert.match(exact(request(gap.reference,'start',xy(gap.path.start))).error,/invalid-source/)
+  const cubic=offset(path,3),[s]=cubic.path.segments
+  const cut=['x','y'].map(k=>(s.start[k]+3*s.control1[k]+3*s.control2[k]+s.end[k])/8)
+  const trim=move(cubic.reference,'start',cut)
+  const split=result({op:'split',source:cubic.reference,at:cut,retention:'required'})
+  assert.deepEqual(trim.path.segments[0],{...split.far.path.segments[0],start:trim.path.start})
+  assert.equal(trim.path.start.y,-9.242452644397858)
+  assert.deepEqual(trim.path.segments.slice(1),cubic.path.segments.slice(1))
+  assert.deepEqual(trim.measurement,{contributions:trim.path.segments.map(s=>s.length),reverseSum:false})
+  assert.equal(trim.path.length,trim.measurement.contributions.reduce((a,b)=>a+b,0))
+  close(trim.path.length,76.99246455062493)
+  assert.ok(split.far.path.length-trim.path.length>.001)
+  const recut=move(split.far.reference,'start',xy(split.far.path.start))
+  assert.equal(recut.path.length,recut.path.segments.reduce((sum,s)=>sum+s.length,0))
+  assert.ok(split.far.path.length-recut.path.length>.001)
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:270,endAngle:90,direction:'counterclockwise'}).path
+  const round=offset(arc,3)
+  const extended=move(round.reference,'start',[-5,-13])
+  assert.deepEqual(extended.path.segments.slice(1),round.path.segments)
+  assert.equal(extended.path.segments[0].kind,'line')
+  const clipped=move(round.reference,'start',[13*Math.SQRT1_2,13*Math.SQRT1_2])
+  close(clipped.path.segments[0].startAngleDeg,405)
+  result({op:'nativePathDispose',instance})
+})

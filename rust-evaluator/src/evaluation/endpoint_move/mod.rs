@@ -6,6 +6,8 @@ mod arc;
 mod bezier;
 mod line;
 mod offset;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) use offset::move_retained_endpoint;
 mod primitives;
 
 pub(crate) enum EndpointMoveResult {
