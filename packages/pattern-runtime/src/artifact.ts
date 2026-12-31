@@ -9,5 +9,7 @@ export function snapshotWasm(bytes:Uint8Array):Uint8Array{
   return owned
 }
 export function sameWasm(a:Uint8Array,b:Uint8Array):boolean{
-  return a.length===b.length&&a.every((value,index)=>value===b[index])
+  if(a.length!==b.length)return false
+  for(let index=0;index<a.length;index++)if(a[index]!==b[index])return false
+  return true
 }

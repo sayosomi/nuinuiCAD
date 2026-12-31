@@ -1565,13 +1565,14 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   }))}
 }
 
+const tracedPart = Symbol()
 const partFunctions = new WeakSet<object>()
 const partResults = new WeakSet<object>()
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
   const definition = allocatePartDefinition()
-  const part = (input: I, site: string | undefined = undefined) => {
+  const part = (input: I, site: string | undefined = undefined, token?:symbol) => {
     requireGeometryWasm()
     if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new TypeError('Expected named part input')
     return evaluateReusablePart(definition, site, input, () => {
@@ -1580,7 +1581,7 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
       const value = Object.freeze({ ...result, [partKind]: true as const })
       partResults.add(value)
       return value
-    })
+    },token===tracedPart)
   }
   partFunctions.add(part)
   return part
@@ -1610,7 +1611,7 @@ export function runCanvas(view: unknown): Part<object> {
 // callee and arguments have already evaluated. Runtime identity is checked
 // against the actual SDK functions before recording a geometry occurrence.
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
-  if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
+  if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never,tracedPart as never)
   const operation=fn===spreadAngle?'spreadAngle':fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===lineAngle?'lineAngle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
   if(operation&&(sourceCaptureActive()||sourceInspectionActive()||operation==='spreadAngle'&&spreadAngleCaptureActive())){
     const previous=measurementTrace,trace:MeasurementTrace={operation}

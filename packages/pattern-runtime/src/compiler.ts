@@ -73,12 +73,13 @@ self.addEventListener('message', async (event) => {
         geometryChars += stringify(item).length;
         if(geometry.length>=10000||geometryChars>maxResultChars)throw new Error('Canvas geometry exceeds result limit');
         geometry.push(item);
+        return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}

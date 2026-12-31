@@ -25,7 +25,8 @@ export type SourceInspection = Readonly<{target:SourceInvocation;role:string;val
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
-type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
+type SourceRecording = { partCount:number; returned:WeakMap<object,ReturnedCall|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -34,7 +35,7 @@ export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
 type Receipt = { instance: string; version: number; ordinal: number }
 type CacheEntry = { definition: number; key: string; value: object; weight: number; borrowedSlots: readonly {index:number;value:object}[]; children: readonly string[]; inputs: readonly string[] }
-type Frame = { dragFrame?:Readonly<{site:string;ordinal:number}>; instance: string; definition: number; key: string; version: number; children: string[]; inputs: string[]; ordinal: number; sourceKnown?:boolean; sourceFrame?:SourceFrame }
+type Frame = { returnedCall?:ReturnedCall; dragFrame?:Readonly<{site:string;ordinal:number}>; instance: string; definition: number; key: string; version: number; children: string[]; inputs: string[]; ordinal: number; sourceKnown?:boolean; sourceFrame?:SourceFrame }
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
@@ -145,7 +146,7 @@ function copySubtree(instance: string, pending: NonNullable<typeof transaction>)
   for(const child of entry.children)copySubtree(child,pending)
 }
 
-export function evaluateReusablePart<O extends object>(definition: number, site: string | undefined, input: object, draw:()=>O): O {
+export function evaluateReusablePart<O extends object>(definition: number, site: string | undefined, input: object, draw:()=>O, trustedSite=false): O {
   const pending=transaction
   if(!pending||pending.source?.disabled)return draw()
   // Certificate guarantees direct calls have a compiler-assigned site;
@@ -164,8 +165,15 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   parent?.children.push(instance)
   if(pending.source){
     const frame:Frame={instance,definition,key:'',version:0,children:[],inputs:[],ordinal:0,sourceKnown:site!==undefined&&parent?.sourceKnown!==false,...(site?{sourceFrame:{instance,site,definition,ordinal}}:{})}
+    const source=pending.source
+    if(source.bindingMode&&trustedSite&&frame.sourceFrame&&(!parent||parent.returnedCall))
+      frame.returnedCall={frame:frame.sourceFrame,caller:parent?.returnedCall}
     pending.stack.push(frame)
-    try{return draw()} finally{pending.stack.pop()}
+    try{
+      const result=draw()
+      if(source.bindingMode&&++source.partCount<=10000)source.returned.set(result,frame.returnedCall??null)
+      return result
+    }finally{pending.stack.pop()}
   }
   const inputs=new Set<string>()
   const inputObjects=new WeakSet<object>()
@@ -276,7 +284,7 @@ export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unkno
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -499,7 +507,7 @@ function bindingIndex(source:SourceRecording,leaves:BindingLeaves|undefined){
 // Observe only values that the normal JSON conversion actually emits.
 // Do not traverse getters or read arbitrary properties separately. The
 // path describes the serialized selection, not an inferred authored slot.
-function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,observe:(value:unknown,path:readonly string[])=>boolean):string|undefined{
+function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,observe:(value:unknown,path:readonly string[],holder:object)=>boolean):string|undefined{
   const paths=new WeakMap<object,readonly string[]>()
   let first=true
   return stringify(value,function(this:object,key:string,current:unknown){
@@ -507,7 +515,7 @@ function serializeObservedObjects(value:unknown,stringify:typeof JSON.stringify,
     const path:string[]|undefined=first||parent?[]:undefined
     if(path&&parent){for(let i=0;i<parent.length;i++)path[i]=parent[i]!;path[parent.length]=key}
     first=false
-    if(path&&observe(current,path)&&current!==null&&typeof current==='object')paths.set(current,path)
+    if(path&&observe(current,path,this)&&current!==null&&typeof current==='object')paths.set(current,path)
     return current
   })
 }
@@ -536,17 +544,67 @@ export function canvasPairOccurrence(value:object,stringify:typeof JSON.stringif
   return stringify([receipt.splitId,receipt.site,receipt.instance,receipt.ordinal,receipt.projection,receipt.pathKind])
 }
 
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
+// The JSON holder is the actual parent occurrence. A later alias visits
+// the same object again only after the previous subtree has finished.
+function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringify,root:unknown,publication:string){
+  const owners:{value:object;owner:number}[]=[]
+  const objects=new WeakMap<object,number>()
+  // The manifest records actual emitted objects and call frames, not the
+  // derived parent labels. The Host independently resolves path ancestry.
+  const rows:unknown[]=[],partCensus:string[]=[],bodyCensus:string[]=[]
+  const prefix='['+stringify(publication)+',['
+  let parts=0,nextObject=0,chars=prefix.length+6,overflow=false
+  function record(current:object,holder:object,path:readonly string[],kind:string|void){
+    if(overflow)return
+    const container=owners[path.length-1]
+    if(path.length&&container?.value!==holder){overflow=true;return}
+    const parent=container?.owner??-1
+    const call=source.returned.get(current)
+    if(call===null||(!path.length&&(current!==root||!call))){overflow=true;return}
+    owners[path.length]={value:current,owner:call?parts++:parent}
+    if(!call&&!kind)return
+    let id=objects.get(current)
+    if(id===undefined){id=nextObject++;objects.set(current,id)}
+    const frames:SourceFrame[]=[]
+    for(let node=call;node;node=node.caller){
+      if(frames.length>=128){overflow=true;return}
+      frames.push(node.frame)
+    }
+    const evidence=kind||frames.reverse()
+    const observation=stringify([path,id,evidence])
+    const row=[path,parent,id,evidence]
+    chars+=observation.length+stringify(row).length+2
+    if(rows.length>=10000||chars>1024*1024){overflow=true;return}
+    if(kind)bodyCensus.push(observation)
+    else partCensus.push(observation)
+    rows.push(row)
+  }
+  return {
+    visit(current:object,holder:object,path:readonly string[],kind:string|void){
+      try{record(current,holder,path,kind)}catch{overflow=true}
+    },
+    finish(){
+      if(overflow||source.partCount>10000)return
+      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']]'}}catch{return}
+    }
+  }
+}
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>string|void,leaves?:BindingLeaves,publication?:string): {returned?:unknown;json:string|undefined;pairPaths:readonly string[];outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[];offsetWarnings?:readonly string[];offsetInvocations?:readonly SourceOccurrence[];betweenInvocations?:readonly SourceOccurrence[];endpointInvocations?:readonly SourceOccurrence[];spreadAngleInvocations?:readonly SpreadAngleInvocation[];polarLineInvocations?:readonly SourceOccurrence[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
+  const traversal=source.bindingMode&&observe&&publication?returnedTraversal(source,stringify,value,publication):undefined
   const indexed=bindingIndex(source,leaves)
   const outputs:SourceOutput[]=[]
   const pairPaths:string[]=[]
   let chars=0,outputBindingChars=0
-  const json=serializeObservedObjects(value,stringify,(current,path)=>{
+  const json=serializeObservedObjects(value,stringify,(current,path,holder)=>{
     if(path.length>1024)source.disabled=true
     if((!source.disabled||observe)&&current!==null&&typeof current==='object'){
-      if(observe){if(path.length>1024)throw new Error('Canvas result exceeds path limit');observe(current,path)}
+      if(observe){
+        if(path.length>1024)throw new Error('Canvas result exceeds path limit')
+        const kind=observe(current,path)
+        traversal?.visit(current,holder,path,kind)
+      }
       const receipt=source.disabled?undefined:source.receipts.get(current)
       if(receipt){
         chars+=receipt.instance.length+receipt.site.length+receipt.frames.reduce((n,frame)=>n+frame.instance.length+frame.site.length,0)+path.reduce((n,k)=>n+k.length,0)
@@ -571,5 +629,5 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   const totals=new Map<string,number>()
   for(const {site} of source.invocationCensuses.endpoint.values)totals.set(site,(totals.get(site)??0)+1)
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
-  return {json,...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
+  return {json,returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }

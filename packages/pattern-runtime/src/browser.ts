@@ -1,6 +1,6 @@
 import { validOffsetWarnings } from './contracts.ts'
 import { isPairProjection } from './source-operation.ts'
-import type { ExecutionTransport, WorkerReply } from './contracts.ts'
+import type { ExecutionTransport, PartPublication, WorkerReply } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import { validSourceInspections, validBindingInspections, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
@@ -37,7 +37,7 @@ addEventListener('message', function receive(event) {
     };
     if (persistent) host.onmessage = message => { currentRequestId=message.data.requestId; channel.port1.postMessage(message.data); };
     worker.onerror = () => finish({ status: 'error', requestId: currentRequestId, diagnostic: 'Isolated Worker failed to start or run' });
-    worker.postMessage({ wasm, exportName, input, maxResultChars, requestId: currentRequestId }, [channel.port2]);
+    worker.postMessage({ publication:event.data.publication, wasm, exportName, input, maxResultChars, requestId: currentRequestId }, [channel.port2]);
   } catch (error) {
     finish({ status: 'error', requestId: currentRequestId, diagnostic: String(error instanceof Error ? error.message : error) });
   }
@@ -112,6 +112,34 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
   })
 }
 
+// The current session registers the admitted request before allowing it to
+// travel to the transport. The actual private Worker response alone can
+// publish membership for that exact request and original reply object.
+const partRequests=new WeakMap<PartPublication,{bundle:string;wasm:Uint8Array;exportName:string;inputJson:string}>()
+const returnedPartReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
+export function preparePartPublication(bundle:string,wasm:Uint8Array,exportName:string,input:unknown):{publication:PartPublication;input:unknown}|undefined{
+  const id=globalThis.crypto?.randomUUID?.()
+  if(!id)return
+  const inputJson=JSON.stringify(input)
+  if(typeof inputJson!=='string'||inputJson.length>MAX_INPUT_CHARS)return
+  const publication=Object.freeze({id})
+  partRequests.set(publication,{bundle,wasm:snapshotWasm(wasm),exportName,inputJson})
+  return {publication,input:JSON.parse(inputJson)}
+}
+function currentPartRequest(publication:PartPublication|undefined,bundle:string,wasm:Uint8Array,exportName:string,inputJson:string):PartPublication|undefined{
+  if(!publication)return
+  const current=partRequests.get(publication)
+  if(!current)return
+  partRequests.delete(publication)
+  return current.bundle===bundle&&current.exportName===exportName&&current.inputJson===inputJson&&sameWasm(current.wasm,wasm)?publication:undefined
+}
+export function readReturnedPartReceipt(reply:WorkerReply,publication:PartPublication,consume=true):unknown{
+  const received=returnedPartReceipts.get(reply)
+  if(!received||received.publication!==publication)return
+  if(consume)returnedPartReceipts.delete(reply)
+  try{return JSON.parse(received.receipt)}catch{return undefined}
+}
+
 export class BrowserWorkerTransport implements ExecutionTransport {
   private frame: HTMLIFrameElement | undefined
   private port: MessagePort | undefined
@@ -131,7 +159,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
 
   constructor(private readonly owner: Document, private readonly parentNonce?:string) {}
 
-  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false): Promise<WorkerReply> {
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent=false,transientCanvas=false,publication?:PartPublication): Promise<WorkerReply> {
     if(transientCanvas&&!persistent)return Promise.resolve({status:'error',diagnostic:'Transient Canvas requires reuse'})
     if (!bundle || bundle.length > MAX_BUNDLE_CHARS) return Promise.resolve({ status: 'error', diagnostic: 'Worker bundle exceeds development limit' })
     let artifact:Uint8Array
@@ -142,6 +170,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     if (typeof inputJson !== 'string' || inputJson.length > MAX_INPUT_CHARS) {
       return Promise.resolve({ status: 'error', diagnostic: 'Input is not bounded JSON data' })
     }
+    publication=currentPartRequest(publication,bundle,artifact,exportName,inputJson)
     if (this.started) {
       const initial=this.initialized
       if (!persistent || !this.persistent || this.transientCanvas!==transientCanvas || !this.frame || !this.port || this.settle || !initial
@@ -229,6 +258,14 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}
+                if(publication&&!this.persistent&&'returnedParts' in message){
+                  // The actual private channel owns this receipt; pin its
+                  // original identity and bytes before exposing the reply.
+                  try{
+                    const receipt=JSON.stringify(message.returnedParts)
+                    if(receipt&&receipt.length<=2*1024*1024)returnedPartReceipts.set(reply,{publication,receipt})
+                  }catch{/* Membership alone is optional. */}
+                }
               }
               if(this.persistent){
                 if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')
@@ -257,7 +294,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         try {
           if (!frame.contentWindow) throw new Error('Sandbox frame did not initialize')
           this.pendingId=++this.requests
-          frame.contentWindow.postMessage({ bundle, wasm:artifact, exportName, input: JSON.parse(inputJson),
+          frame.contentWindow.postMessage({ publication:publication?.id, bundle, wasm:artifact, exportName, input: JSON.parse(inputJson),
             maxResultChars: MAX_RESULT_CHARS, persistent, requestId:this.pendingId }, '*', [channel.port2])
           this.pendingPort = undefined
         } catch (error) {

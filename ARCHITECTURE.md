@@ -647,7 +647,17 @@ cache eligibility. The normal JSON result serialization associates the
 actual emitted SDK object with its output path; it does not rediscover
 geometry from coordinates or read author getters again. The host accepts
 the sidecar only for the admitted current execution and resolves selection
-against the matching source table. Source edits are minimal, type-checked
+against the matching source table. For traced Canvas previews the same
+serialization records actual returned Part objects, their invocation frames
+and emitted containment separately from geometry construction provenance.
+The private Browser Worker channel pins the actual returned-Part/body manifest
+against the exact admitted bundle, WASM, export, input and original reply. Generic transports cannot
+mint membership authority. The session independently verifies nearest structural
+parents, same-object aliases, current source and complete ordered Canvas geometry.
+Canonical body membership excludes synthetic
+path projections and remains independent of Host visibility. The drawing root
+anchors containment without becoming a selectable Part.
+Source edits are minimal, type-checked
 patch plans; ambiguous arguments, stale revisions and unmodeled dependency
 types do not acquire edit authority. Reuse of source receipts across cached
 evaluations is not established in this milestone. Geometry operations

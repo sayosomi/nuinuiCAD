@@ -1,3 +1,5 @@
+import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
+import { preparePartPublication, readReturnedPartReceipt } from './browser.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
@@ -20,7 +22,7 @@ export class PatternSession {
   private active: ExecutionTransport | undefined
   private retained: {transport:ExecutionTransport;identity:ExecutionIdentity;bundle:string;wasm:Uint8Array;transientCanvas:boolean}|undefined
   private runningIdentity: ExecutionIdentity | undefined
-  private latest: { identity: ExecutionIdentity; result: ExecutionResult; sourceSites?: SourceSites } | undefined
+  private latest: { identity: ExecutionIdentity; result: ExecutionResult; membership?:ReturnedParts; sourceSites?: SourceSites } | undefined
 
   constructor(private readonly authority: () => ExecutionAuthority, private readonly factory: TransportFactory,
     private readonly timeoutMs: number) {
@@ -32,6 +34,11 @@ export class PatternSession {
     // Retire an observed stale result, not just an in-flight response.
     this.authorityChanged()
     return this.latest?.result
+  }
+
+  returnedParts(expected:ExecutionResult) {
+    this.authorityChanged()
+    return this.latest?.result===expected?this.latest.membership:undefined
   }
 
   // The selection resolves only against the admitted current evaluation.
@@ -117,8 +124,12 @@ export class PatternSession {
           transport?.dispose()
         }, this.timeoutMs)
       })
-      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable,transientCanvas)])
+      const prepared=preview&&sites?preparePartPublication(bundle,artifact,identity.entry.exportName,input):undefined
+      const publication=prepared?.publication
+      const id=publication?.id
+      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, prepared?prepared.input:input,reusable,transientCanvas,publication)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
+      const receipt=publication&&result.status==='success'?readReturnedPartReceipt(result,publication):undefined
       if(result.status==='success'&&result.offsetWarnings!==undefined&&(!preview||!validOffsetWarnings(result.offsetWarnings))){
         const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
         this.latest={identity,result:failure};return failure
@@ -164,7 +175,9 @@ export class PatternSession {
         if(preview&&!matchingScalarLedgers(result.sourceUses,result.sourceInspections)){
           const safe={...result};if(safe.sourceUses)safe.sourceUses=safe.sourceUses.filter(use=>use.target.projection!=='scalar');if(safe.sourceInspections)safe.sourceInspections=safe.sourceInspections.filter(item=>item.target.projection!=='scalar');result=safe
         }
-        this.latest={identity,result,sourceSites:sites}
+        const membership=id&&result.canvasGeometry
+          ?acceptReturnedParts(receipt,id,sites,result.value,result.canvasGeometry):undefined
+        this.latest={identity,result,sourceSites:sites,...(membership?{membership}:{})}
       }else if(result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
         this.latest={identity,result:ordinary}

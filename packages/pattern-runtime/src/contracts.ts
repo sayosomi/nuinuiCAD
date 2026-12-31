@@ -16,8 +16,11 @@ export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean
 export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true; dragTarget?:CertifiedDragTarget }>
 export type WorkerReply = Readonly<{ status: 'success'; value: unknown; trace?: readonly PartTrace[]; reuseFallback?: boolean; pairPaths?:readonly string[]; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; sourceInspections?: readonly SourceInspection[]; bindingInspections?: readonly BindingInspection[]; offsetWarnings?: readonly string[]; offsetInvocations?: readonly SourceOccurrence[]; betweenInvocations?: readonly SourceOccurrence[]; endpointInvocations?: readonly SourceOccurrence[]; spreadAngleInvocations?: readonly SpreadAngleInvocation[]; polarLineInvocations?: readonly SourceOccurrence[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
 export type ExecutionResult = Readonly<WorkerReply | { status: 'cancelled' }>
+// Only the generation travels to the Worker. Generic transports cannot mint
+// a returned-Part receipt; actual private browser channel owns that custody.
+export type PartPublication=Readonly<{id:string}>
 export interface ExecutionTransport {
-  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent?: boolean,transientCanvas?:boolean): Promise<WorkerReply>
+  run(bundle: string, wasm: Uint8Array, exportName: string, input: unknown, persistent?: boolean,transientCanvas?:boolean,publication?:PartPublication): Promise<WorkerReply>
   dispose(): void
 }
 export type TransportFactory = () => ExecutionTransport
