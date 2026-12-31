@@ -1077,6 +1077,35 @@ try{
         assert.notEqual(await viewport.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'blank','actual geometry must not expose blank view menu')
         await window.keyboard.press('Escape')
       }
+      // The global marker toggle is also part of the actual element context.
+      // Use the isolated point, not an overlapping line endpoint.
+      if(ts)await waitCommandStep('TS element menu ready')
+      const loner=frame.locator('text[data-element-identity]').filter({hasText:/^loner$/})
+      const position=await loner.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+      await viewport.click({position})
+      const selectedLoner=frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^loner$/})
+      await selectedLoner.waitFor({state:'visible'})
+      const markers=frame.locator('[data-draggable-point]')
+      for(const [action,opposite,on] of [['Show Draggable Targets','Hide Draggable Targets',true],['Hide Draggable Targets','Show Draggable Targets',false]]){
+        await viewport.click({button:'right',position})
+        if(ts){
+          const context=await viewport.evaluate(el=>JSON.parse(el.dataset.vscodeContext))
+          assert.equal(context.webviewSection,'element')
+          assert.equal(context['nuinuiCAD.showCanvasDraggableTargets'],!on)
+        }
+        const item=menu.getByText(new RegExp('^(nuinuiCAD: )?'+action+'$')).first()
+        await item.waitFor({state:'visible',timeout:15000})
+        assert.equal(await menu.getByText(new RegExp('^(nuinuiCAD: )?'+opposite+'$')).count(),0)
+        await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({button:'left',delay:150,timeout:15000})
+        await menu.first().waitFor({state:'hidden',timeout:10000})
+        await pressed('toggleCanvasDraggableTargets',String(on))
+        if(on)await markers.first().waitFor({state:'visible'})
+        else await markers.first().waitFor({state:'detached'})
+        await selectedLoner.waitFor({state:'visible'})
+        writeFileSync(join(workspace,menuLane+'-element-'+(on?'shown':'hidden')),'ok')
+        if(ts)await waitCommandStep('TS element menu '+(on?'shown':'hidden')+' verified')
+      }
+      await viewport.focus();await window.keyboard.press('Escape')
     }
     await waitCommandStep('legacy blank menu')
     await exercise(frame.locator('[data-canvas-viewport]'),false)

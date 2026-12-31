@@ -262,6 +262,7 @@ const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiC
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
 const sharedCanvasBlankWhen = "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'";
+const sharedCanvasElementWhen = "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'element'";
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
 const coordinatePointCreationKeybindingWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive && !inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasElementWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection";
@@ -995,9 +996,9 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },
       { command: "nuinuiCAD.webview.duplicateAsSnapshot", when: duplicateSnapshotCanvasContextWhen, group: "1_modification@9" },
       { command: "nuinuiCAD.webview.showCanvasDraggableTargets",
-        when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && !nuinuiCAD.showCanvasDraggableTargets", group: "2_view@4" },
+        when: `${sharedCanvasElementWhen} && !nuinuiCAD.showCanvasDraggableTargets`, group: "2_view@4" },
       { command: "nuinuiCAD.webview.hideCanvasDraggableTargets",
-        when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.showCanvasDraggableTargets", group: "2_view@4" },
+        when: `${sharedCanvasElementWhen} && nuinuiCAD.showCanvasDraggableTargets`, group: "2_view@4" },
       { command: "nuinuiCAD.resetOutputPreviewView", when: "webviewId == 'nuinuiCAD.outputPreview' && webviewSection == 'blank'", group: "2_view@1" },
       { command: "nuinuiCAD.fitOutputPreview", when: "webviewId == 'nuinuiCAD.outputPreview' && webviewSection == 'blank'", group: "2_view@2" },
       { command: "nuinuiCAD.clearOutputPreviewFocus", when: "webviewId == 'nuinuiCAD.outputPreview' && (webviewSection == 'blank' || webviewSection == 'place')", group: "4_selection@1" },

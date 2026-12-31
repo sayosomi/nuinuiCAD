@@ -612,12 +612,12 @@
         },
         {
           "command": "nuinuiCAD.webview.showCanvasDraggableTargets",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && !nuinuiCAD.showCanvasDraggableTargets",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'element' && !nuinuiCAD.showCanvasDraggableTargets",
           "group": "2_view@4"
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasDraggableTargets",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.showCanvasDraggableTargets",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'element' && nuinuiCAD.showCanvasDraggableTargets",
           "group": "2_view@4"
         },
         {

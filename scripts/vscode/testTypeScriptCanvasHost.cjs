@@ -214,7 +214,7 @@ const testBlankMenu=async()=>{
   const menuBarrier=async(lane,count=17)=>{for(let i=1;i<=count;i++)await barrier(lane+'-menu-'+i)}
   const legacy=await open('display.nui'),legacyText=legacy.getText(),legacyVersion=legacy.version
   await cmd('nuinuiCAD.openCanvas')
-  write({step:'legacy blank menu'});await menuBarrier('legacy',19);await barrier('legacy-blank-menu-done')
+  write({step:'legacy blank menu'});await menuBarrier('legacy',19);await barrier('legacy-element-shown');await barrier('legacy-element-hidden');await barrier('legacy-blank-menu-done')
   assert.equal(legacy.getText(),legacyText);assert.equal(legacy.version,legacyVersion)
   await cmd('workbench.action.closeAllEditors')
   const doc=await open('display.ts'),original=doc.getText(),version=doc.version
@@ -228,7 +228,15 @@ const testBlankMenu=async()=>{
     showCanvasPoints:config.get('showPoints'),showCanvasPointNames:config.get('showPointNames'),
     showCanvasGeometryNames:config.get('showGeometryNames'),showCanvasDirectionArrows:config.get('showDirectionArrows'),showCanvasFills:config.get('showFills')
   })
-  write({step:'TS blank menu state recorded'});await barrier('ts-menu-19');await barrier('ts-blank-menu-done')
+  write({step:'TS blank menu state recorded'});await barrier('ts-menu-19')
+  const beforeElement=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(row=>row.type==='draggableRosterRequest').length
+  write({step:'TS element menu ready'});await barrier('ts-element-shown')
+  const elementHistory=await cmd('nuinuiCAD.testTsCanvasHistory')
+  assert.equal(elementHistory.filter(row=>row.type==='draggableRosterRequest').length,beforeElement+1,'explicit element-menu Show is exactly one extra request')
+  write({step:'TS element menu shown verified'});await barrier('ts-element-hidden')
+  const hiddenHistory=await cmd('nuinuiCAD.testTsCanvasHistory')
+  assert.equal(hiddenHistory.filter(row=>row.type==='draggableRosterRequest').length,beforeElement+1,'element-menu Hide adds no request')
+  write({step:'TS element menu hidden verified'});await barrier('ts-blank-menu-done')
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   write({step:'TS draggable source refresh'});await barrier('ts-draggable-palette-on')
   await replace(doc,original.replace('tip=offset(base,40,0)','tip=offset(base,20+20,0)'))
@@ -277,8 +285,8 @@ const testBlankMenu=async()=>{
   const history=await cmd('nuinuiCAD.testTsCanvasHistory')
   const requests=history.filter(row=>row.type==='draggableRosterRequest')
   const rosters=history.filter(row=>row.type==='draggableRosterObserved')
-  assert.equal(requests.length,8,'only enabling and accepted source changes request the proof, never ordinary render/viewport toggles')
-  assert.deepEqual(rosters.map(row=>row.paths),[[['tip']],[['tip']],[['tip']],[],[['tip']],[['tip']],[['tip']],[['tip']]])
+  assert.equal(requests.length,9,'only explicit enabling (including element menu once) and accepted source changes request the proof, never ordinary render/viewport toggles')
+  assert.deepEqual(rosters.map(row=>row.paths),[[['tip']],[['tip']],[['tip']],[['tip']],[],[['tip']],[['tip']],[['tip']],[['tip']]])
   await cmd('workbench.action.closeAllEditors')
   const navDoc=await open('navigation.ts'),navText=navDoc.getText(),navVersion=navDoc.version
   await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'navigation Canvas rendered')
