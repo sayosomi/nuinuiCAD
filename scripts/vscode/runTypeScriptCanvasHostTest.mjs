@@ -598,6 +598,90 @@ try{
     const oldSelected=frame.locator('.overlay-selected-point-glow')
     const ordinaryPopup=frame.locator('.canvas-viewport > .canvas-overlap-candidate-menu--ordinary')
     const popupAppearance=()=>ordinaryPopup.evaluate(el=>{const c=getComputedStyle(el);return {position:c.position,zIndex:c.zIndex,background:c.backgroundColor,foreground:c.color,border:c.borderTopColor,minWidth:c.minWidth,maxWidth:c.maxWidth}})
+    // Same named, isolated display fixtures in both real webviews. Keep
+    // starts clear of the endpoint hit radii, even for the crossing case.
+    const rectangles=async(viewport,isLegacy)=>{
+      const position=name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
+        .evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+      await position('base')
+      await frame.locator('[data-command-id="fitDrawing"]').click()
+      const deadline=Date.now()+3000
+      while((await position('tip')).x-(await position('base')).x<=64){
+        if(Date.now()>deadline)throw Error('Fitted endpoints not visible')
+        await new Promise(resolve=>setTimeout(resolve,30))
+      }
+      const base=await position('base'),tip=await position('tip'),box=await viewport.boundingBox()
+      const mid=(base.x+tip.x)/2
+      assert.ok(tip.x-base.x>64)
+      const styles={}
+      const live=frame.locator('[data-canvas-rectangle-selection]')
+      const gesture=async(name,left,right,modifier,cancel)=>{
+        await viewport.focus()
+        if(modifier)await window.keyboard.down(modifier)
+        await window.mouse.move(box.x+left,box.y+base.y-16)
+        await window.mouse.down()
+        await window.mouse.move(box.x+right,box.y+base.y+16,{steps:4})
+        await live.waitFor({state:'visible',timeout:3000})
+        const mode=left<right?'window':'crossing'
+        assert.equal(await live.getAttribute('data-canvas-rectangle-selection'),mode)
+        assert.equal(await viewport.evaluate(el=>el.ownerDocument.activeElement===el),true)
+        styles[mode]=await live.evaluate(el=>{
+          const c=getComputedStyle(el)
+          return [c.fill,c.fillOpacity,c.stroke,c.strokeWidth,c.strokeDasharray,c.pointerEvents]
+        })
+        assert.equal(styles[mode][1],'0.12')
+        assert.equal(styles[mode][3],'1.5px')
+        assert.equal(styles[mode][4],left<right?'none':'6px, 4px')
+        if(cancel){
+          if(cancel==='escape')await window.keyboard.press('Escape')
+          else await viewport.evaluate(el=>el.blur())
+          await live.waitFor({state:'detached'})
+        }
+        await window.mouse.up()
+        if(modifier)await window.keyboard.up(modifier)
+        await live.waitFor({state:'detached'})
+        assert.deepEqual(await position('base'),base,'rectangle never pans')
+        if(!isLegacy){
+          writeFileSync(join(workspace,'ts-rectangle-'+name),'ok')
+          await waitCommandStep('TS rectangle '+name)
+        }
+      }
+      const checkOld=async(points,line)=>{
+        if(!isLegacy)return
+        await frame.locator('.overlay-selected-line').first().waitFor({state:line?'attached':'detached'})
+        await oldSelected.first().waitFor({state:points.length?'attached':'detached'})
+        const xs=await oldSelected.evaluateAll(nodes=>nodes.map(n=>Number(n.getAttribute('cx'))).sort((a,b)=>a-b))
+        assert.deepEqual(xs,points)
+      }
+      await gesture('full',base.x-16,tip.x+16)
+      await checkOld([base.x,tip.x],true)
+      await gesture('empty',mid-12,mid+12)
+      await checkOld([],false)
+      await gesture('crossing',mid+12,mid-12)
+      await checkOld([],true)
+      await gesture('add',base.x-16,base.x+16,'Shift')
+      await checkOld([base.x],true)
+      if(!isLegacy){
+        await gesture('escape',mid-12,mid+12,undefined,'escape')
+        await gesture('blur',mid-12,mid+12,undefined,'blur')
+      }
+      // On macOS physical Control-click is the native secondary click.
+      // Use the platform primary modifier for the real toggle gestures;
+      // unit tests exercise both Ctrl and Meta DOM modifier bits.
+      const toggleModifier=process.platform==='darwin'?'Meta':'Control'
+      await gesture('togglePoint',base.x-16,base.x+16,toggleModifier)
+      await checkOld([],true)
+      await gesture('toggleLine',mid+12,mid-12,toggleModifier)
+      await checkOld([],false)
+      await gesture('replace',tip.x-16,tip.x+16)
+      await checkOld([tip.x],false)
+      await viewport.focus()
+      await window.keyboard.press('Escape')
+      await frame.locator('.overlay-element-identity-primary-selected').first().waitFor({state:'detached'})
+      await checkOld([],false)
+      return styles
+    }
+    const legacyRectangleStyles=await rectangles(legacy,true)
     let oldAppearance
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear]){
       await clickNamed(legacy,'tip');await ordinaryPopup.waitFor({state:'visible'})
@@ -622,6 +706,7 @@ try{
       await ordinaryPopup.waitFor({state:'detached'})
     }
     const canvas=frame.locator('canvas'),tsSelected=frame.locator('.overlay-element-identity-primary-selected')
+    assert.deepEqual(await rectangles(canvas,false),legacyRectangleStyles,'legacy/TS live rectangle styles')
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear,()=>nativeClear(canvas)]){
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})
