@@ -184,7 +184,7 @@ enum Geometry {
     #[serde(rename_all = "camelCase")]
     OrdinaryVerifyDerived {
         legacy: Option<Object<ordinary_descendant::Legacy>>,
-        operation: Object<ordinary_descendant::Operation>,
+        operation: Box<Object<ordinary_descendant::Operation>>,
         certificate: Object<OrdinaryToken>,
         path: Object<WirePath>,
         side: Option<ordinary_descendant::Side>,

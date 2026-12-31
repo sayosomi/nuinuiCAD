@@ -42,6 +42,7 @@ discardUnownedOrdinaryCertificate(guide.certificate)
 assert.deepEqual(counts(),[2,2],'unowned cleanup never revokes a live owner')
 const weakNear=new WeakRef(near),weakFar=new WeakRef(far)
 near=undefined;far=undefined
+assert.equal(near,undefined);assert.equal(far,undefined)
 for(let i=0;i<30&&(counts()[0]!==1||counts()[1]!==1);i++){
   await nextJob();globalThis.gc();await nextJob();sweepNativePathReferences()
 }

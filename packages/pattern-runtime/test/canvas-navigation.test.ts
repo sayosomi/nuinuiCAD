@@ -76,7 +76,7 @@ test('actual direct alias receipt reveals only the exact pair object at a coinci
  assert.equal(createCanvasNavigation(table,rows,visible,[wrongFrame]).fromSource('main.ts',116),undefined)
  assert.deepEqual(nav.fromSource('main.ts',116)?.paths,[['pair','intersection'],['witness']])
  assert.deepEqual(nav.fromSource('main.ts',102)?.paths,[['pair','intersection'],['witness']])
- assert.equal(createCanvasNavigation({...table,bindings:table.bindings.map(({directReference:_,...b})=>b)},rows,visible,[inspection]).fromSource('main.ts',116),undefined)
+ assert.equal(createCanvasNavigation({...table,bindings:table.bindings.map(({directReference,...b})=>{assert.equal(directReference,true);return b})},rows,visible,[inspection]).fromSource('main.ts',116),undefined)
  const repeated=[0,1].map(ordinal=>({...exact,ordinal,splitId:5+ordinal,path:['pairs',String(ordinal),'intersection'],
    bindings:[{...binding,ordinal,count:2,totalCount:2}]}))
  const ledger=repeated.map(geometry=>({...inspection,ordinal:geometry.ordinal,geometry}))

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { commonTangent,point,segment,polarLine,arc,bezier,join,offsetLine,extendTrim,edge,reverse,split,extract,onLine,distance,pathDistance,tangentAngle,lineDistance,lineAngle,intersection,bezierExtremePoint } from '@nuinuicad/sdk'
+import { commonTangent,point,segment,polarLine,arc,bezier,join,offsetLine,extendTrim,edge,reverse,split,extract,onLine,pathDistance,tangentAngle,lineDistance } from '@nuinuicad/sdk'
 import { beginSourceEvaluation,endSourceEvaluation,traceSourceCall,serializeSourceResult,initializeGeometryWasm,ensureOrdinaryPathCertificate,ordinaryPathCertificateStats,nativePathReferenceStats,canvasGeometry } from '@nuinuicad/sdk/development'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected actual WASM')
