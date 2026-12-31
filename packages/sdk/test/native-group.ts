@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { canvas, definePart, group, point, segment, arc, type Group, type Point, type Path } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, runCanvas, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, canvasGeometry } from '@nuinuicad/sdk/development'
-import { constructionInvocation, expandGroup, returnedGroupOccurrences, type CanvasGeometry } from '../src/geometry.ts'
+import { compactGroupIndex, constructionInvocation, expandGroup, returnedGroupOccurrences, type CanvasGeometry } from '../src/geometry.ts'
 import { canvasBodyKeys } from '../../pattern-runtime/src/canvas-geometry.ts'
 
 const artifact = process.env.NUI_GEOMETRY_WASM
@@ -120,6 +120,10 @@ try {
     if (item) geometry.push(item)
     return item?.kind
   })
+  const compact = compactGroupIndex(observed, canvasBodyKeys(geometry))
+  assert.deepEqual(compact.aliases.map(({ id }) => compact.members(id)), [
+    [1, 0], [1, 0], [0], [3, 2], [2], [1, 0, 3, 2, 4], []
+  ])
   const occurrences = returnedGroupOccurrences(observed, canvasBodyKeys(geometry))
   assert.deepEqual(occurrences.map(row => [row.path, row.members.map(member => member.path)]), [
     [['forwarded'], [['pieces','0','curve'], ['pieces','0','edge'], ['alias']]],
@@ -183,7 +187,41 @@ try {
   ])
   assert.equal(rows[0]!.concreteMembers, rows[3]!.concreteMembers)
   assert.equal(rows[0]!.members, rows[3]!.members)
+  const compact = compactGroupIndex(observed, canvasBodyKeys(geometry))
+  assert.deepEqual(compact.aliases.map(({ path }) => path), rows.map(row => row.path))
+  assert.deepEqual(compact.aliases.map(({ id }) => id), [0, 0, 1, 0, 2, 3, 4, 5, 6])
+  assert.deepEqual(compact.aliases.map(({ id }) => compact.members(id)), [
+    [0, 4], [0, 4], [2], [0, 4], undefined, [2, 0, 4], undefined, undefined, []
+  ])
   expectMembers(scene.nested, a, helper)
+} finally { endSourceEvaluation() }
+
+// A row of stitch marks with repeated references to the same selection.
+beginSourceEvaluation()
+try {
+  const marks = Array.from({ length: 200 }, (_, i) => point(i * 3, 0))
+  const selection = group([...marks].reverse())
+  const references = Array.from({ length: 40 }, () => selection)
+  const observed: { value: object; path: CanvasGeometry['path'] }[] = []
+  const geometry: CanvasGeometry[] = []
+  const StitchRow = definePart(() => ({ marks, references }))
+  serializeSourceResult(runCanvas(canvas({ draw: () => StitchRow({}) })), JSON.stringify, (value, path) => {
+    observed.push({ value, path })
+    const item = canvasGeometry(value, path)
+    if (item) geometry.push(item)
+    return item?.kind
+  })
+  const keys = canvasBodyKeys(geometry)
+  const compact = compactGroupIndex(observed, keys)
+  const lists = compact.aliases.map(({ id }) => compact.members(id))
+  assert.equal(lists.length, 40)
+  assert.equal(new Set(lists).size, 1)
+  const ordinals = lists[0]!
+  assert.ok(Object.isFrozen(ordinals))
+  assert.deepEqual(ordinals, marks.map((_, i) => 199 - i))
+  const roster = geometry.map(item => item.path)
+  const rows = returnedGroupOccurrences(observed, keys)
+  assert.deepEqual(ordinals.map(i => roster[i]), rows[0]!.concreteMembers!.map(body => body.path))
 } finally { endSourceEvaluation() }
 
 // Nested inputs distinguish repeated objects from equal-coordinate vertices.

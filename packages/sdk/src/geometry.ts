@@ -1758,20 +1758,22 @@ function* groupLeaves(handle: Group) {
   }
 }
 
+type GroupBody = Readonly<{ value: Point | Path; path: CanvasGeometry['path'] }>
+type GroupObservation = Readonly<{ value: object; path: CanvasGeometry['path'] }>
+
 // Join one serialization's observations to its canonical canvasBodyKeys.
 // A forwarded handle keeps its construction identity. Every returned alias
 // has its own path, even when several paths name the same drawing object.
-export function returnedGroupOccurrences(
-  observations: readonly Readonly<{ value: object; path: CanvasGeometry['path'] }>[],
+function indexReturnedGroups(
+  observations: readonly GroupObservation[],
   bodyKeys: ReadonlySet<string>,
 ) {
-  type Body = Readonly<{ value: Point | Path; path: CanvasGeometry['path'] }>
-  const bodies = new Map<Point | Path, Body[]>()
+  const bodies = new Map<Point | Path, GroupBody[]>()
   // Serialization visits parents first. Share the enclosing Part chain across
   // bodies, including when one invocation appears at several result paths.
   type Scope = { owner: object; depth: number; parent: Scope | undefined }
   let scope: Scope | undefined
-  const scopes = new Map<Body, Scope | undefined>()
+  const locations = new Map<GroupBody, { scope: Scope | undefined; ordinal: number }>()
   const returned = new Set<object>()
   const occurrences: { group: Group; path: CanvasGeometry['path'] }[] = []
   for (const { value, path } of observations) {
@@ -1786,14 +1788,14 @@ export function returnedGroupOccurrences(
       const target = value as Point | Path
       const aliases = bodies.get(target) ?? []
       const body = { value: target, path }
-      scopes.set(body, scope)
+      locations.set(body, { scope, ordinal: locations.size })
       aliases.push(body)
       bodies.set(target, aliases)
     }
   }
 
   function project(group: Group, scoped: boolean) {
-    const selected = new Set<Body>()
+    const selected = new Set<GroupBody>()
     for (const { target, owner } of groupLeaves(group)) {
       const aliases = bodies.get(target)
       if (!aliases) continue
@@ -1803,26 +1805,59 @@ export function returnedGroupOccurrences(
       if (scoped && !owner && aliases.length > 1) return undefined
       for (const body of aliases) {
         if (scoped && owner) {
-          let current = scopes.get(body)
+          let current = locations.get(body)!.scope
           while (current && current.owner !== owner) current = current.parent
           if (!current) continue
         }
         selected.add(body)
       }
     }
-    return Object.freeze([...selected])
+    return selected
   }
+  return { occurrences, project, ordinal: (body: GroupBody) => locations.get(body)!.ordinal }
+}
 
-  const global = new Map<Group, readonly Body[]>()
-  const concrete = new Map<Group, readonly Body[] | undefined>()
+// Evaluation-local. Ordinals index the filtered drawing roster in observation
+// order. Resolve requested groups once when preparing Canvas relationships.
+export function compactGroupIndex(observations: readonly GroupObservation[], bodyKeys: ReadonlySet<string>) {
+  const { occurrences, project, ordinal } = indexReturnedGroups(observations, bodyKeys)
+  const ids = new Map<Group, number>()
+  const handles: Group[] = []
+  const aliases = occurrences.map(({ group, path }) => {
+    if (!ids.has(group)) {
+      ids.set(group, handles.length)
+      handles.push(group)
+    }
+    return Object.freeze({ path: Object.freeze([...path]), id: ids.get(group)! })
+  })
+  const cache = new Map<number, readonly number[] | undefined>()
+  function members(id: number) {
+    const handle = handles[id]
+    if (!handle) return undefined
+    if (!cache.has(id)) {
+      const selected = project(handle, true)
+      cache.set(id, selected && Object.freeze(Array.from(selected, ordinal)))
+    }
+    return cache.get(id)
+  }
+  return Object.freeze({ aliases: Object.freeze(aliases), members })
+}
+
+export function returnedGroupOccurrences(observations: readonly GroupObservation[], bodyKeys: ReadonlySet<string>) {
+  const { occurrences, project } = indexReturnedGroups(observations, bodyKeys)
+  const global = new Map<Group, readonly GroupBody[]>()
+  const concrete = new Map<Group, readonly GroupBody[] | undefined>()
   return occurrences.map(({ group, path }) => ({
     group, path,
     get members() {
-      if (!global.has(group)) global.set(group, project(group, false)!)
+      if (!global.has(group)) global.set(group, Object.freeze([...project(group, false)!]))
       return global.get(group)!
     },
     get concreteMembers() {
-      if (!concrete.has(group)) concrete.set(group, project(group, true))
+      if (!concrete.has(group)) {
+        const selected = project(group, true)
+        concrete.set(group, selected && Object.freeze([...selected]))
+      }
       return concrete.get(group)
     },
   }))
