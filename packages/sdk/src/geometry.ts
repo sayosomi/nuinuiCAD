@@ -1,5 +1,5 @@
 import type { InspectionValue } from './part-reuse.ts'
-import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
+import { bindNativePath, discardUnownedNativePath, nativeOffsetRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
 import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
@@ -506,7 +506,8 @@ function joinedPathResult(value:unknown,stations?:ExtractionStations):JoinedPath
   return segmentedPathResult(value,'joinedPath',stations) as JoinedPath
 }
 function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations):JoinedPath|OffsetPath{
-  const result=objectRecord(value,kind==='offsetLine'?['path','warnings']:['path'])
+  const result=objectRecord(value,kind==='offsetLine'?['path','warnings']:['path'],['reference'])
+  try{
   const warnings:readonly string[]|undefined=kind==='offsetLine'?
     (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
   const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
@@ -533,7 +534,9 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
   const base={closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)}
   const joined:JoinedPath|OffsetPath=Object.freeze(kind==='offsetLine'?{...base,kind,warnings:warnings!}:{...base,kind,...(stations?{extractionStations:stations}:{})})
   paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum})
+  if(result.reference!==undefined)bindNativePath(joined,result.reference)
   return markPartValue(joined)
+  }catch(error){discardUnownedNativePath(result.reference);throw error}
 }
 /** Offset ordered paths by signed millimeters in their directed side. */
 export function offsetLine(input:OffsetLineInput):OffsetPath
@@ -553,7 +556,7 @@ export function offsetLine(input:unknown,...rest:unknown[]):OffsetPath{
     if(!Object.hasOwn(sources,i))throw new TypeError('Expected a dense sources array')
     return nativePathInput(sources[i],inputs,'sources['+i+']')
   })
-  const result=segmentedPathResult(construct('offsetLine',{sources:values,distance,side,closed,suppressTrimWarnings}),'offsetLine') as OffsetPath
+  const result=segmentedPathResult(construct('offsetLine',{sources:values,distance,side,closed,suppressTrimWarnings,...nativeOffsetRetention()}),'offsetLine') as OffsetPath
   recordOffsetWarnings(result.warnings)
   return retainInputs(result,inputs)
 }
@@ -575,13 +578,16 @@ export function join(input:unknown,...rest:unknown[]):JoinedPath{
     if(!Object.hasOwn(list,i)||!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a dense array of constructed Paths')
     const path=value as Path
     inputs?.push({role:'paths['+i+']',value:path})
-    return canonicalPath(path)
+    return nativePathCarrier(path)
   })
   return retainInputs(joinedPathResult(construct('join',{paths:values,closed:closed??false})),inputs)
 }
 // Reuse the actual Rust-produced coordinates/control points and lengths.
 // The carrier never contains legacy document identities or recalculated
 // author geometry. The exact decimal wire preserves each binary64 value.
+function nativePathCarrier(path:Path):object{
+  return nativePathReference(path)??canonicalPath(path)
+}
 function canonicalPath(path:Path):object{
   const measured={startTangentAngleDeg:path.startAngleDeg??null,endTangentAngleDeg:path.endAngleDeg??null}
   if(path.kind==='segment')return {kind:'line',start:inspectionPoint(path.start),end:inspectionPoint(path.end),length:path.length,
@@ -678,7 +684,7 @@ export function onLine(input:unknown,...rest:unknown[]):Point{
   if(inputs&&sourceInspectionActive())inputs.push({role:'from',value:from})
   const kind=distance?'distance':'ratio'
   const amount=measuredNumber(raw[kind],kind,inputs)
-  return retainInputs(pointResult(construct('onLine',{path:canonicalPath(path),from,placement:{kind,value:amount}})),inputs)
+  return retainInputs(pointResult(construct('onLine',{path:nativePathCarrier(path),from,placement:{kind,value:amount}})),inputs)
 }
 /** Two constructed points in the Y-up drafting plane. */
 export type PointMeasurementInput = Readonly<{point1:Point;point2:Point}>
@@ -692,7 +698,7 @@ function scalarResult(value:unknown):number {
 function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):object {
   if(!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a constructed Path')
   if(inputs)inputs.push({role,value:value as Path})
-  return canonicalPath(value as Path)
+  return nativePathCarrier(value as Path)
 }
 type MeasurementOperation='distance'|'angle'|'lineDistance'|'lineAngle'|'pathDistance'|'tangentAngle'
 type MeasurementTrace={operation:MeasurementOperation;inputs?:readonly ConsumedInput[]}
@@ -867,7 +873,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
   const path=pathValue as Path
   const inputs=captureInputs()
   inputs?.push({role:'path',value:path})
-  const raw=construct('reverse',{path:canonicalPath(path),...(path.kind==='arc'?{direction:(path as Arc).direction}:{})})
+  const raw=construct('reverse',{path:nativePathCarrier(path),...(path.kind==='arc'?{direction:(path as Arc).direction}:{})})
   let result:Path
   switch(path.kind){
     case 'segment': result=pathResult('segment',objectRecord(raw,pathFields));break

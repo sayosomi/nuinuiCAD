@@ -870,3 +870,11 @@ test('lineAngle measures the smaller angle of selected native endpoint tangents'
   near(lineAngle(horizontal,'start',horizontal,'end'),0)
   for(const args of [[horizontal,'center',curve,'end'],[a,'start',curve,'end'],[{...horizontal},'start',curve,'end'],[horizontal,'start',segment(a,a),'end'],[horizontal,'start',curve],[{line1:horizontal,endpoint1:'start',line2:curve,endpoint2:'end',extra:true}]])assert.throws(()=>Reflect.apply(lineAngle,undefined,args))
 })
+
+test('private native reference ownership follows actual live SDK values and abandoned cache graphs',()=>{
+  const result=spawnSync(process.execPath,['--expose-gc','--import','tsx',join(sdk,'test/native-path-lifetime.ts')],{
+    cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
+  })
+  assert.equal(result.status,0,result.stdout+'\n'+result.stderr)
+  assert.match(result.stdout,/PASS native reference ownership/)
+})

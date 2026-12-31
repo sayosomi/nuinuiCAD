@@ -1217,6 +1217,12 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal((await invalidWarning.run(offsetLinePattern,new Uint8Array(wasm),{})).status,'error')
     assert.deepEqual((offsetLineRun.value as {station:{x:number;y:number};measure:number}).station,{x:25,y:197})
     assert.equal((offsetLineRun.value as {measure:number}).measure,50)
+    // The actual Worker exposes only geometry and source receipts, never
+    // the private retained native carrier. Synchronous native readers above
+    // still use one request/response at the host boundary.
+    const publicOffset=JSON.stringify({value:offsetLineRun.value,canvas:offsetLineRun.canvasGeometry,inspections:offsetLineRun.sourceInspections})
+    assert.ok(!publicOffset.includes('nativeRef')&&!publicOffset.includes('"generation"'))
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
     const gapOutput=offsetLineRun.sourceOutputs!.find(o=>o.path.join('.')==='gap')!
     assert.equal(offsetLinePattern.sourceSites!.calls.find(c=>c.id===gapOutput.site)?.operation,'offsetLine')
     const gapReceipts=offsetLineRun.sourceInspections!.filter(r=>r.target.site===gapOutput.site)

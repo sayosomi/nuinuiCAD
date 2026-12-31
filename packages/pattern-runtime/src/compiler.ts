@@ -36,7 +36,7 @@ const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -54,6 +54,7 @@ self.addEventListener('message', async (event) => {
     if (running) return;
     running = true;
     try {
+      sweepNativePathReferences();
       const evaluation = dragTarget ? runNumericDragEvaluation(dragTarget,input,()=>runCanvas(entry)) : persistent ? runReusableEvaluation(() => entry(input))
         : {value:canvasPreview ? runCanvas(entry) : recording ? traceSourceCall('selected-entry',entry,[input]) : entry(input)};
       // Preserve ordinary JS entry completion in both paths, including
@@ -71,9 +72,11 @@ self.addEventListener('message', async (event) => {
       const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined) : {json:stringify(value)};
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
+      if (!persistent || evaluation.fallback) disposeNativePathReferences();
       post({status:'success',requestId,json,trace:evaluation.trace,reuseFallback:evaluation.fallback,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
-      if (!persistent) close();
+      if (!persistent || evaluation.fallback) close();
     } catch(error) {
+      try { disposeNativePathReferences(); } catch {}
       post({status:'error',requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
       close();
     } finally { if(recording||canvasPreview)endSourceEvaluation(); running=false; }
@@ -88,6 +91,7 @@ self.addEventListener('message', async (event) => {
     if (persistent) port.onmessage = message => evaluate(message.data);
     await evaluate(event.data);
   } catch(error) {
+    try { disposeNativePathReferences(); } catch {}
     if(recording||canvasPreview)endSourceEvaluation();
     post({status:'error',requestId:event.data.requestId,diagnostic:String(error instanceof Error?error.message:error).slice(0,4096)});
     close();
