@@ -560,6 +560,7 @@ const nativeLengthAgrees=(a:number,b:number)=>Number.isFinite(b)&&(a===b||a>0&&b
 const exactPoint=(a:Point,b:Point)=>a.x===b.x&&a.y===b.y
 type JoinedEvidence = Readonly<{segments:readonly JoinedPrimitive[];reverseSum:boolean;offsetDerived?:true;measurement?:NativeMeasurement}>
 const joinedEvidence=new WeakMap<JoinedPath|OffsetPath,JoinedEvidence>()
+const exactRetainedPaths=new WeakSet<Path>()
 function isOffsetJoin(path:Path):boolean{
   return path.kind==='joinedPath'&&joinedEvidence.get(path as JoinedPath)?.offsetDerived===true
 }
@@ -574,23 +575,24 @@ function ownNativeReference(value:unknown):unknown {
 function discardResultReference(value:unknown):void {
   try{discardUnownedNativePath(ownNativeReference(value))}catch{/* validation failure remains authoritative; never revoke a live owner */}
 }
-type SegmentedMode='ordinary'|'derived'|'pair'|'certifiedOrdinary'|'verifiedOffsetEndpoint'
+type SegmentedMode='ordinary'|'derived'|'pair'|'certifiedOrdinary'|'verifiedOffsetEndpoint'|'verifiedExactOffset'|'verifiedMeasuredOffset'
   | {operation:'join';closed:boolean}
   | {operation:'split';closed:false}
   | {operation:'reverse';closed:boolean;reverseOf:JoinedPath}
   | {operation:'extract';closed:false;reference:object;segmentCount:number}
   | {operation:'endpoint';closed:false}
+  | {operation:'exact';closed:boolean;measured:boolean}
 function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:SegmentedMode='ordinary',deferCustody=false):JoinedPath|OffsetPath{
   const offsetDerived=typeof mode==='object'
-  const verifiedExact=mode==='certifiedOrdinary'||mode==='verifiedOffsetEndpoint'||offsetDerived&&mode.operation==='endpoint'
+  const verifiedExact=mode==='certifiedOrdinary'||mode==='verifiedOffsetEndpoint'||mode==='verifiedExactOffset'||mode==='verifiedMeasuredOffset'||offsetDerived&&(mode.operation==='endpoint'||mode.operation==='exact')
   const pair=mode==='pair'||(offsetDerived&&mode.operation==='split')
   const reverseOf=offsetDerived&&mode.operation==='reverse'?mode.reverseOf:undefined
   const priorMeasurement=reverseOf?joinedEvidence.get(reverseOf)?.measurement:undefined
   const extractSource=offsetDerived&&mode.operation==='extract'?mode:undefined
-  const measured=!!extractSource||pair||mode==='derived'||mode==='verifiedOffsetEndpoint'||offsetDerived&&mode.operation==='endpoint'||priorMeasurement!==undefined
+  const measured=!!extractSource||pair||mode==='derived'||mode==='verifiedOffsetEndpoint'||mode==='verifiedMeasuredOffset'||offsetDerived&&(mode.operation==='endpoint'||mode.operation==='exact'&&mode.measured)||priorMeasurement!==undefined
   try{
     const result=kind==='offsetLine'?objectRecord(value,['path','warnings'],['reference','measurement']):
-      objectRecord(value,offsetDerived?['path','offsetDerived','reference',...(measured?['measurement']:[]),...(extractSource?['extractionStations']:[])]:['path'])
+      objectRecord(value,offsetDerived?['path','offsetDerived','reference',...(measured?['measurement']:[]),...(extractSource||verifiedExact&&stations?['extractionStations']:[])]:['path'])
     if(offsetDerived&&(kind!=='joinedPath'||result.offsetDerived!==true||result.reference===undefined))throw Error('Invalid native offset join receipt')
     if(extractSource){
       const bounds=objectRecord(result.extractionStations,['left','right'])
@@ -645,7 +647,7 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
       const first=segments[0]!.start,last=segments.at(-1)!.end
       if(raw.closed!==mode.closed||!exactPoint(start,first)||!exactPoint(end,last)||
         raw.closed&&Math.hypot(start.x-end.x,start.y-end.y)>1e-9*(1+8*Number.EPSILON)||
-        (reverseOf?length!==reverseOf.length:!extractSource&&reverseSum))throw Error('Inconsistent native offset join result')
+        (reverseOf?length!==reverseOf.length:!verifiedExact&&!extractSource&&reverseSum))throw Error('Inconsistent native offset join result')
       // Retained native geometry is the authority, including the exact
       // primitive order, all measurements and deliberate internal gaps.
       // This is a local WASM evidence comparison, not a second evaluator.
@@ -669,6 +671,33 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     return markPartValue(joined)
   }catch(error){if(!pair&&!deferCustody)discardResultReference(value);throw error}
 }
+function exactRetainedReceipt(value:unknown):{path:unknown;reference:unknown;measurement?:unknown}{
+  const raw=objectRecord(value,['path','reference'],['warnings','offsetDerived','measurement','extractionStations'])
+  return {path:raw.path,reference:raw.reference,...(raw.measurement===undefined?{}:{measurement:raw.measurement})}
+}
+function decodeExactRetained(value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean,stations?:ExtractionStations):OffsetPath|JoinedPath{
+  const receipt=exactRetainedReceipt(value)
+  const measured=receipt.measurement!==undefined
+  const mode=kind==='offsetLine'?(measured?'verifiedMeasuredOffset':'verifiedExactOffset'):
+    {operation:'exact' as const,closed,measured}
+  const result=segmentedPathResult(value,kind,stations,mode,true)
+  exactRetainedPaths.add(result)
+  return result
+}
+function verifiedExactRetained(operation:object,value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean):OffsetPath|JoinedPath{
+  try{
+    const receipt=exactRetainedReceipt(value)
+    objectRecord(construct('nativePathVerifyExact',{operation,outputs:[receipt]}),[])
+    const result=decodeExactRetained(value,kind,closed)
+    bindNativePath(result,receipt.reference)
+    return result
+  }catch(error){discardResultReference(value);throw error}
+}
+const needsExactInput=(path:Path)=>!!ordinaryPathCertificate(path)||exactRetainedPaths.has(path)
+function exactPathCarrier(path:Path):object{
+  if(path.kind==='joinedPath'&&!isOffsetJoin(path)&&!ordinaryPathCertificate(path))return ordinaryOperand(path)
+  return nativePathCarrier(path)
+}
 /** Offset ordered paths by signed millimeters in their directed side. */
 export function offsetLine(input:OffsetLineInput):OffsetPath
 export function offsetLine(sources:readonly Path[],distance:number):OffsetPath
@@ -683,11 +712,14 @@ export function offsetLine(input:unknown,...rest:unknown[]):OffsetPath{
   if(side!=='right'&&side!=='left'||typeof closed!=='boolean'||typeof suppressTrimWarnings!=='boolean')throw new TypeError('Invalid offsetLine options')
   if(inputs&&sourceInspectionActive())inputs.push({role:'side',value:side},{role:'closed',value:closed},{role:'suppressTrimWarnings',value:suppressTrimWarnings})
   if(!Array.isArray(sources)||!sources.length)throw new TypeError('Expected a nonempty sources array')
-  const values=Array.from({length:sources.length},(_,i)=>{
+  const sourcePaths=Array.from({length:sources.length},(_,i)=>{
     if(!Object.hasOwn(sources,i))throw new TypeError('Expected a dense sources array')
-    return nativePathInput(sources[i],inputs,'sources['+i+']')
+    return consumePath(sources[i],inputs,'sources['+i+']')
   })
-  const result=segmentedPathResult(construct('offsetLine',{sources:values,distance,side,closed,suppressTrimWarnings,...nativeOffsetRetention()}),'offsetLine') as OffsetPath
+  const exact=sourcePaths.some(needsExactInput),values=sourcePaths.map(exact?exactPathCarrier:nativePathCarrier)
+  const optionsArgs={sources:values,distance,side,closed,suppressTrimWarnings}
+  const raw=construct('offsetLine',{...optionsArgs,...(exact?{exact:true,...nativeRequiredRetention()}:nativeOffsetRetention())})
+  const result=(exact?verifiedExactRetained({kind:'offsetLine',...optionsArgs},raw,'offsetLine',closed):segmentedPathResult(raw,'offsetLine')) as OffsetPath
   recordOffsetWarnings(result.warnings)
   return retainInputs(result,inputs)
 }
@@ -724,6 +756,11 @@ export function join(input:unknown,...rest:unknown[]):JoinedPath{
       bindOrdinaryPathCertificate(joined,receipt.certificate)
       return retainInputs(joined,inputs)
     }catch(error){try{if(raw&&typeof raw==='object')discardUnownedOrdinaryCertificate((raw as Record<string,unknown>).certificate)}catch{/* keep original failure */}throw error}
+  }
+  if(offsetDerived&&(list as Path[]).some(needsExactInput)){
+    const paths=(list as Path[]).map(exactPathCarrier),operation={kind:'join',paths,closed:closed??false}
+    const raw=construct('join',{paths,closed:closed??false,exact:true,...nativeRequiredRetention()})
+    return retainInputs(verifiedExactRetained(operation,raw,'joinedPath',closed??false) as JoinedPath,inputs)
   }
   const raw=construct('join',{paths:values,closed:closed??false,...(offsetDerived?nativeRequiredRetention():{})})
   const joined=segmentedPathResult(raw,'joinedPath',undefined,offsetDerived?{operation:'join',closed:closed??false}:'ordinary') as JoinedPath
@@ -878,6 +915,7 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
       objectRecord(construct('nativePathVerifyEndpoint',{source:operand,endpoint,target,...receipt}),[])
       const result=decodeRetainedEndpoint(raw,source)
       bindPathCustody([{owner:result,kind:'retained',value:receipt.reference}])
+      exactRetainedPaths.add(result)
       return retainInputs(result,inputs)
     }
     const operation={kind:'extendTrim',source:operand,endpoint,target}
@@ -928,6 +966,7 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
     bindPathCustody(owners.map((owner,i)=>isRetainedPath(source[i]!)?
       {owner,kind:'retained',value:(receipts[i] as {reference:unknown}).reference}:
       {owner,kind:'ordinary',value:(receipts[i] as {certificate:unknown}).certificate}))
+    for(let i=0;i<owners.length;i++)if(isRetainedPath(source[i]!))exactRetainedPaths.add(owners[i]!)
     return retainInputs(Object.freeze({first:owners[0]!,second:owners[1]!,intersection}),inputs)
   }catch(error){discardEndpointResult(peer(0),line1);discardEndpointResult(peer(1),line2);throw error}
 }
@@ -942,6 +981,22 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
   const path=source as Path
   const retained=path.kind==='offsetLine'||isOffsetJoin(path)
   if(!retained&&ordinaryPathCertificate(path))return retainInputs(certifiedOrdinarySplit(path,at),inputs)
+  if(retained&&exactRetainedPaths.has(path)){
+    const source=nativePathReference(path)
+    if(!source)throw Error('Native exact split reference unavailable')
+    const result=construct('split',{source,at,exact:true,...nativeRequiredRetention()})
+    const peer=(side:'near'|'far')=>result&&typeof result==='object'?(result as Record<string,unknown>)[side]:undefined
+    try{
+      const raw=objectRecord(result,['near','far','station'])
+      const station=extractStation(raw.station),receipts=[exactRetainedReceipt(raw.near),exactRetainedReceipt(raw.far)]
+      objectRecord(construct('nativePathVerifyExact',{operation:{kind:'split',source,at,station},outputs:receipts}),[])
+      const kind=path.kind==='offsetLine'?'offsetLine':'joinedPath'
+      const near=decodeExactRetained(raw.near,kind,false),far=decodeExactRetained(raw.far,kind,false)
+      bindNativePaths([{owner:near,value:receipts[0]!.reference},{owner:far,value:receipts[1]!.reference}])
+      const pair=Object.freeze({near,far});splitPairs.add(pair)
+      return retainInputs(pair,inputs)
+    }catch(error){discardResultReference(peer('near'));discardResultReference(peer('far'));throw error}
+  }
   const result=construct('split',{source:carrier,at,...(retained?nativeRequiredRetention():{})})
   if(retained){
     // Full roster validation is inside the cleanup boundary. Even an invalid
@@ -1023,6 +1078,17 @@ export function extract(input:unknown,...rest:unknown[]):ExtractedPath{
   if(retained){
     const segmentCount=joinedEvidence.get(path as JoinedPath|OffsetPath)!.segments.length
     const receipt=construct('extract',{source,left,right,...nativeRequiredRetention()})
+    if(exactRetainedPaths.has(path)){
+      try{
+        const raw=objectRecord(receipt,['path','reference','measurement','offsetDerived','extractionStations'])
+        const bounds=objectRecord(raw.extractionStations,['left','right'])
+        const stations=Object.freeze({left:extractStation(bounds.left,segmentCount),right:extractStation(bounds.right,segmentCount)})
+        objectRecord(construct('nativePathVerifyOffsetJoined',{reference:raw.reference,path:raw.path,measurement:raw.measurement,source,extractionStations:stations}),[])
+        const extracted=decodeExactRetained(receipt,'joinedPath',false,stations) as ExtractedPath
+        bindNativePath(extracted,raw.reference)
+        return retainInputs(extracted,inputs)
+      }catch(error){discardResultReference(receipt);throw error}
+    }
     return retainInputs(segmentedPathResult(receipt,'joinedPath',undefined,{operation:'extract',closed:false,reference:source,segmentCount}) as ExtractedPath,inputs)
   }
   const result=objectRecord(construct('extract',{source,left,right}),['path','extractionStations'])
@@ -1261,6 +1327,13 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       bindOrdinaryPathCertificate(result,receipt.certificate)
       return retainInputs(result,inputs)
     }catch(error){discardOrdinaryPeer(raw);throw error}
+  }
+  if(isRetainedPath(path)&&exactRetainedPaths.has(path)){
+    const source=nativePathReference(path)
+    if(!source)throw Error('Native exact reverse reference unavailable')
+    const kind=path.kind==='offsetLine'?'offsetLine':'joinedPath'
+    const raw=construct('reverse',{path:source,exact:true})
+    return retainInputs(verifiedExactRetained({kind:'reverse',path:source},raw,kind,(path as JoinedPath|OffsetPath).closed),inputs)
   }
   const raw=construct('reverse',{path:nativePathCarrier(path),...(path.kind==='arc'?{direction:(path as Arc).direction}:{})})
   let result:Path
