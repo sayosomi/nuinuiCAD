@@ -2353,3 +2353,31 @@ test('real wasm: existing native spreadAngle degree/domain and failure recovery'
   assert.equal(h.raw('{"version":1,"geometry":{"op":"spreadAngle","length":1e999,"spread":20}}').ok,false)
   close(h.call({op:'spreadAngle',length:50,spread:50}).geometry.value,60)
 })
+
+test('real wasm: tangent offset reports the same native direction for signed and zero distance',async()=>{
+  const h=await host()
+  const result=g=>{const r=h.call(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const directionOf=(path,base,tangent)=>{
+    for(const distance of [0,3,-3]){
+      const request={op:'tangentOffset',line:path,base,distance,mode:{kind:'angle',angle:90}}
+      const original=result(request)
+      assert.equal(original.tangentAngleDeg,undefined)
+      const receipt=result({...request,mode:{...request.mode,includeTangent:true}})
+      close(receipt.point,original.point)
+      close(Math.cos(receipt.tangentAngleDeg*Math.PI/180),Math.cos(tangent*Math.PI/180))
+      close(Math.sin(receipt.tangentAngleDeg*Math.PI/180),Math.sin(tangent*Math.PI/180))
+    }
+  }
+  directionOf(line,[5,0],0)
+  const reversed=result({op:'reverse',path:line})
+  assert.deepEqual(reversed.start,[10,0]);assert.deepEqual(reversed.end,[0,0])
+  directionOf({kind:'line',start:{x:reversed.start[0],y:reversed.start[1]},end:{x:reversed.end[0],y:reversed.end[1]},length:reversed.length,startAngleDeg:reversed.startAngle??180,endAngleDeg:reversed.endAngle??0},[5,0],180)
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  directionOf(arc,[10,0],90)
+  directionOf(arc,[0,10],180)
+  const curve=result({op:'bezier',start:[0,0],startAngle:90,startLength:10,intermediates:[],end:[10,0],endAngle:270,endLength:10})
+  const path={kind:'bezierCurve',length:curve.length,segments:curve.segments}
+  directionOf(path,[5,7.5],0)
+  assert.equal(h.call({op:'tangentOffset',line:path,base:[5,7.5],distance:1,mode:{kind:'curveSide',side:'convex',includeTangent:true}}).ok,false)
+})
