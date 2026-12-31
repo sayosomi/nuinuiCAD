@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { beginCollectionSource, sourceRecordingActive, groups, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -157,7 +157,7 @@ function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefine
 }
 function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=role):number{
   const number=finite(value,label)
-  if(inputs&&sourceInspectionActive())inputs.push({role,value:number})
+  if(inputs&&(sourceInspectionActive()||bezierDragActive()))inputs.push({role,value:number})
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
@@ -396,7 +396,7 @@ export function bezier(input: unknown, ...rest: unknown[]): Bezier {
     : objectRecord(rest[1], handleKeys, ['intermediates'])
   const knots = Object.hasOwn(o, 'intermediates') ? o.intermediates : []
   if (!Array.isArray(knots)) throw new TypeError('Expected an array of intermediate knots')
-  const inputs=captureInputs()
+  const inputs=bezierDragActive()?[]:captureInputs()
   const intermediates = Array.from(knots, (k: unknown,index) => {
     const knot = objectRecord(k, ['point', 'angle', 'incoming', 'outgoing'])
     return { point: tuple(knot.point,inputs,'intermediates['+index+'].point'), angle: measuredNumber(knot.angle,'intermediates['+index+'].angle',inputs,'angle'),
@@ -2154,7 +2154,13 @@ function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],trans
 // The certified transient variant records the actual branded SDK point
 // returned by its exact offset call. It must later be emitted at the
 // selected serialized path; equal coordinates are not identity proof.
-export function captureNumericDragPoint(site:string,result:Point):Point{
+export function captureNumericDragPoint<T extends Point|Bezier>(site:string,result:T):T{
+  if(bezierDragActive()){
+    if(!bezierEvidence.has(result as Bezier))throw Error('Expected an SDK Bezier')
+    recordNumericDragPoint(site,result,undefined,consumedInputs.get(result))
+    consumedInputs.delete(result)
+    return result
+  }
   if(!points.has(result))throw Error('Numeric drag result is not an SDK Point')
   recordNumericDragPoint(site,result,polarInputs.get(result))
   return result

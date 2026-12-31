@@ -15,10 +15,11 @@ import type { SourceOutput, SourceUse, SourceInspection } from '@nuinuicad/sdk/d
 import { endpointReferenceReady, applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
 export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingReferenceProposal} from './reference-pick.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
-import { certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
-export type { PolarDragValues, PolarEvidence } from '@nuinuicad/sdk/development'
-export type { CertifiedDragTarget, CertifiedPolarDragTarget, DragLiteral, DragValues } from './drag-target.ts'
-export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
+import type { BezierSelection } from './bezier-drag.ts'
+import { certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
+export type { PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
+export type { CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
+export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
 import type { DependencySnapshot, SourceFile } from './dependencies.ts'
@@ -78,7 +79,7 @@ self.addEventListener('message', async (event) => {
         geometry.push(item);
         return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,dragTarget.operation==="polar")} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,(dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
       if (serialized.returned && capture) {
         try {
           const groups = capture.finish(geometry,serialized.returned,stringify);
@@ -88,7 +89,7 @@ self.addEventListener('message', async (event) => {
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();
-      post({status:'success',requestId,json,polarEvidence:evaluation.polar,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
+      post({status:'success',requestId,json,bezierEvidence:evaluation.bezier,polarEvidence:evaluation.polar,returnedParts:serialized.returned,trace:evaluation.trace,reuseFallback:evaluation.fallback,pairPaths:recording?serialized.pairPaths:undefined,sourceOutputs:recording?serialized.outputs:undefined,sourceUses:canvasPreview?serialized.uses:undefined,sourceInspections:canvasPreview?serialized.inspections:undefined,bindingInspections:canvasPreview?serialized.bindingInspections:undefined,offsetWarnings:canvasPreview?serialized.offsetWarnings:undefined,offsetInvocations:canvasPreview?serialized.offsetInvocations:undefined,betweenInvocations:canvasPreview?serialized.betweenInvocations:undefined,endpointInvocations:canvasPreview?serialized.endpointInvocations:undefined,spreadAngleInvocations:canvasPreview?serialized.spreadAngleInvocations:undefined,polarLineInvocations:canvasPreview?serialized.polarLineInvocations:undefined,canvasGeometry:canvasPreview||dragTarget?geometry:undefined});
       if (!persistent || evaluation.fallback) close();
     } catch(error) {
       try { disposeNativePathReferences(); } catch {}
@@ -215,7 +216,7 @@ export function inspectCanvasEntries(snapshot:PatternSnapshot, file:string):read
 }
 
 export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, authority: ExecutionAuthority,
-  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
+  options: Readonly<{ forceFresh?: boolean; sourceIdentity?: boolean; canvasPreview?: boolean; numericDrag?: Readonly<{sites:SourceSites;selected:SourceOutput;bezier?:BezierSelection;inspections?:readonly SourceInspection[]}> }> = {}): Promise<PreparedPattern> {
   const sources = fileMap(snapshot.files)
   const identity = identityFor(snapshot, entry, sources)
   if (!authorized(authority, identity)) throw new Error('Execution not authorized for this project, revision, entry and dependency set')
@@ -239,7 +240,12 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   // Derive both variants from the same compiler-owned source site analysis.
   // The drag variant never exports that table or authorizes source actions.
   const dragSites=dragProof?analyzeCanvasSourceSites(identity,sources,sdk):undefined
-  const dragTarget=dragSites&&dragProof&&options.numericDrag?selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,options.numericDrag.inspections),options.numericDrag.selected):undefined
+  const request=options.numericDrag,bezier=request?.bezier
+  const dragTarget=dragSites&&dragProof&&request
+    ?bezier
+      ?certifiedBezierTargets(dragSites,sources,dragProof,request.selected,request.inspections??[],bezier,bezier.handle).find(t=>t.handle===bezier.handle)
+      :selectedDragTarget(certifiedDragTargets(dragSites,sources,dragProof,request.inspections),request.selected)
+    :undefined
   if(options.numericDrag&&!dragTarget)throw Error('Numeric drag target is not certified')
   const certified=dragTarget&&dragProof?applyReuseEdits(sources,instrumentDragTarget(sources,dragProof,dragTarget))
     :!options.forceFresh&&!options.sourceIdentity&&!options.canvasPreview&&deps.size===0?proveReusableParts(sources,entry):undefined
@@ -248,7 +254,11 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
   const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',operation:'+JSON.stringify(dragTarget.operation)
     +',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)
-    +(dragTarget.operation==='polar'
+    +(dragTarget.operation==='bezier'
+      ?',handle:'+JSON.stringify(dragTarget.handle)+',angleRole:'+JSON.stringify(dragTarget.angleRole)+',anchorRole:'+JSON.stringify(dragTarget.anchorRole)
+        +',operands:{'+Object.entries(dragTarget.operands).map(([role,v])=>JSON.stringify(role)+':'+(typeof v==='number'?numberLiteral(v):'{x:'+numberLiteral(v.x)+',y:'+numberLiteral(v.y)+'}')).join(',')+'}'
+        +',original:{angle:'+numberLiteral(dragTarget.original.angle)+',length:'+numberLiteral(dragTarget.original.length)
+      :dragTarget.operation==='polar'
       ?',from:{x:'+numberLiteral(dragTarget.from.x)+',y:'+numberLiteral(dragTarget.from.y)+'},original:{angle:'+numberLiteral(dragTarget.original.angle)+',distance:'+numberLiteral(dragTarget.original.distance)
       :',original:{dx:'+numberLiteral(dragTarget.original.dx)+',dy:'+numberLiteral(dragTarget.original.dy))+'}})':'undefined'
   const plugin: Plugin = {
@@ -315,7 +325,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot
@@ -370,6 +380,41 @@ export function referencePickExpressionRoster(table:SourceSites,snapshot:Pattern
   const resolve=prepareScopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start)
   if(!resolve)return []
   return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
+}
+
+// Kept separate from the point roster. Angle-only targets are available
+// for literal Step, but do not confer a pointer gesture.
+export function inspectBezierDragRoster(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  selected:SourceOutput,inspections:readonly SourceInspection[],outputs:readonly SourceOutput[],geometry:BezierSelection['geometry']){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length||!authorized(authority,identity)||!authorized({...identity,trusted:true},table.identity))return []
+  const proof=proveReusableCanvasParts(sources,entry)
+  return proof?certifiedBezierTargets(table,sources,proof,selected,inspections,{outputs,geometry}):[]
+}
+
+// Batch proof for the global draggable-target toggle. Index the actual
+// accepted ledgers once so advertising handles does not compile per curve.
+export function inspectBezierDragRosters(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  outputs:readonly SourceOutput[],inspections:readonly SourceInspection[],geometry:BezierSelection['geometry']){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length||!authorized(authority,identity)||!authorized({...identity,trusted:true},table.identity))return []
+  const proof=proveReusableCanvasParts(sources,entry)
+  if(!proof)return []
+  const calls=new Map<string,SourceSites['calls'][number][]>(),bySite=new Map<string,SourceOutput[]>(),byPath=new Map<string,SourceOutput[]>()
+  const rows=new Map<string,SourceInspection[]>(),curves=new Map<string,BezierSelection['geometry'][number][]>(),fileHashes=new Map<string,string>()
+  const add=<T>(map:Map<string,T[]>,key:string,value:T)=>{const lane=map.get(key)??[];lane.push(value);map.set(key,lane)}
+  for(const call of table.calls)if(call.operation==='bezier')add(calls,call.id,call)
+  for(const output of outputs){add(bySite,output.site,output);add(byPath,JSON.stringify(output.path),output)}
+  for(const row of inspections)if(calls.has(row.target.site))add(rows,row.target.site,row)
+  for(const item of geometry)add(curves,JSON.stringify(item.path),item)
+  return outputs.flatMap(selected=>{
+    const localCalls=calls.get(selected.site),key=JSON.stringify(selected.path)
+    if(!localCalls||selected.projection!=='result'||curves.get(key)?.[0]?.kind!=='bezier')return []
+    const relevant=[...new Set([...(bySite.get(selected.site)??[]),...(byPath.get(key)??[])])]
+    const targets=certifiedBezierTargets({...table,calls:localCalls},sources,proof,selected,rows.get(selected.site)??[],
+      {outputs:relevant,geometry:curves.get(key)??[]},undefined,fileHashes)
+    return targets.filter(target=>target.writable.includes('length')).map(target=>({path:target.outputPath,handle:target.handle}))
+  })
 }
 
 /** Read-only roster for the optional draggable-target overlay. The caller

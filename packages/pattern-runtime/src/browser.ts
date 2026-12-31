@@ -171,6 +171,13 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     if (typeof inputJson !== 'string' || inputJson.length > MAX_INPUT_CHARS) {
       return Promise.resolve({ status: 'error', diagnostic: 'Input is not bounded JSON data' })
     }
+    // JSON drops the sign of zero. Preserve it for exact handle operands
+    // across both the cold and retained structured-clone messages.
+    const payload=JSON.parse(inputJson)
+    if(transientCanvas&&input&&typeof input==='object'&&'angle' in input&&'length' in input&&payload){
+      if(payload.angle===0&&Object.is(input.angle,-0))payload.angle=-0
+      if(payload.length===0&&Object.is(input.length,-0))payload.length=-0
+    }
     publication=currentPartRequest(publication,bundle,artifact,exportName,inputJson)
     if (this.started) {
       const initial=this.initialized
@@ -183,7 +190,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         this.settle=resolve
         try {
           this.pendingId=++this.requests
-          this.port!.postMessage({input:JSON.parse(inputJson),maxResultChars:MAX_RESULT_CHARS,requestId:this.pendingId})
+          this.port!.postMessage({input:payload,maxResultChars:MAX_RESULT_CHARS,requestId:this.pendingId})
         } catch(error) {
           this.finish({status:'error',diagnostic:String(error instanceof Error?error.message:error)})
         }
@@ -256,6 +263,12 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                 if(this.persistent||!validOffsetWarnings(message.offsetWarnings))throw new Error('Invalid offset warnings')
                 reply={...reply,offsetWarnings:message.offsetWarnings}
               }
+              if('bezierEvidence' in message&&message.bezierEvidence!==undefined){
+                const evidence=message.bezierEvidence as import('@nuinuicad/sdk/development').BezierEvidence
+                if(!this.transientCanvas||!evidence?.anchor||Object.keys(evidence).length!==3||Object.keys(evidence.anchor).length!==2
+                  ||![evidence.anchor.x,evidence.anchor.y,evidence.angle,evidence.length].every(Number.isFinite))throw Error('Invalid bezier evidence')
+                reply={...reply,bezierEvidence:evidence}
+              }
               if('polarEvidence' in message&&message.polarEvidence!==undefined){
                 const evidence=message.polarEvidence as import('@nuinuicad/sdk/development').PolarEvidence
                 if(!this.transientCanvas||!evidence?.from||Object.keys(evidence).length!==3||Object.keys(evidence.from).length!==2
@@ -301,7 +314,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
         try {
           if (!frame.contentWindow) throw new Error('Sandbox frame did not initialize')
           this.pendingId=++this.requests
-          frame.contentWindow.postMessage({ publication:publication?.id, bundle, wasm:artifact, exportName, input: JSON.parse(inputJson),
+          frame.contentWindow.postMessage({ publication:publication?.id, bundle, wasm:artifact, exportName, input: payload,
             maxResultChars: MAX_RESULT_CHARS, persistent, requestId:this.pendingId }, '*', [channel.port2])
           this.pendingPort = undefined
         } catch (error) {

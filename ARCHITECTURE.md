@@ -718,15 +718,23 @@ and the legacy .nui route remain separate. No source mutation is involved.
 For the #3545 numeric-drag development runtime, a separate compiler-certified
 transient Canvas artifact intersects the normal typed argument table with a
 static, unique original part call-site chain. The cold traversal must consume
-each writable point, offset coordinate, or polar angle/distance literal exactly
-once. It must emit the actual returned SDK Point object at the selected output
-path. Equal coordinates cannot establish identity. Direct polar targets also
+each writable point, offset coordinate, polar angle/distance, or certified
+Bézier handle angle/length literal exactly once. It must emit the actual
+returned SDK Point or Bézier object at the selected output path. Equal
+coordinates cannot establish identity. Direct polar targets also
 require the actual consumed origin and signed angle/distance of the selected
 ordinary construction. The transient run checks those values at the same SDK
 invocation; the fresh proposal checks origin and fixed operands again. A
 non-writable operand is not replaced or independently evaluated. Zero fixed
 radius admits a literal Step but no angular drag. The VS Code message bridge
-preserves the sign of zero for these specific polar receipts and numeric values.
+preserves the sign of zero for these specific polar and Bézier receipts and numeric values.
+Bézier targets identify the exact start, end or indexed incoming/outgoing
+control and the real consumed anchor and signed length. The selected curve
+and its control topology are rechecked in the transient and fresh ordinary
+results, including the other control sharing an intermediate angle. The
+remaining fixed operands and unrelated controls retain their values. Global
+handle discovery indexes the accepted output, inspection and geometry ledgers
+and shares one static proof and per-file hash; it is not a per-pointer check.
 Subsequent runs use the same
 isolated Worker and skip cache hits along the target's ancestor chain, then
 use ordinary producer/input keys for dependent parts. Source-recording
@@ -741,6 +749,10 @@ motion scheduler keeps at most one in-flight run and the newest queued
 values, with no source edits or author recompilation during motion. Cartesian
 and free polar motions share the existing Shift/grid projection; mixed polar
 constraints use the shared signed-ray or circle projection and visual guide.
+Bézier motion uses the shared legacy baseline-relative signed handle projection
+and marker presentation; Shift locks the actual authored angle, including
+negative lengths and a zero-length start. Pointer admission requires a writable
+length; independently writable angle-only operands remain available for Step.
 Release prepares one ordinary proposal from the certified finite literal
 spans. The normal proposal must emit identical geometry and the edit-mapped
 selected occurrence; only then does the Host perform a single native

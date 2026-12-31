@@ -1,6 +1,6 @@
 import type { SourceSites } from './source-sites.ts'
-import type { CertifiedDragTarget, CertifiedPolarDragTarget } from './drag-target.ts'
-import type { PolarEvidence, PartTrace, SpreadAngleInvocation, SourceOutput, SourceUse, SourceInspection, SourceOccurrence, BindingInspection, CanvasGeometry } from '@nuinuicad/sdk/development'
+import type { CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget } from './drag-target.ts'
+import type { PolarEvidence, BezierEvidence, PartTrace, SpreadAngleInvocation, SourceOutput, SourceUse, SourceInspection, SourceOccurrence, BindingInspection, CanvasGeometry } from '@nuinuicad/sdk/development'
 // The host owns these snapshots and receipts. The author runs in a separate
 // isolated execution environment and cannot provide its own authority.
 export type Entry = Readonly<{ file: string; exportName: string }>
@@ -15,8 +15,8 @@ export type ExecutionIdentity = Readonly<{
 export type ExecutionAuthority = Readonly<ExecutionIdentity & { trusted: boolean }>
 // Polar uses the same transient evaluation but requires explicit ordinary
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
-export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true; dragTarget?:CertifiedDragTarget; polarDragTarget?:CertifiedPolarDragTarget }>
-export type WorkerReply = Readonly<{ status: 'success'; value: unknown; polarEvidence?:PolarEvidence; trace?: readonly PartTrace[]; reuseFallback?: boolean; pairPaths?:readonly string[]; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; sourceInspections?: readonly SourceInspection[]; bindingInspections?: readonly BindingInspection[]; offsetWarnings?: readonly string[]; offsetInvocations?: readonly SourceOccurrence[]; betweenInvocations?: readonly SourceOccurrence[]; endpointInvocations?: readonly SourceOccurrence[]; spreadAngleInvocations?: readonly SpreadAngleInvocation[]; polarLineInvocations?: readonly SourceOccurrence[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
+export type PreparedPattern = Readonly<ExecutionIdentity & { bundle: string; reusable?: true; sourceSites?: SourceSites; canvasPreview?: true; dragTarget?:CertifiedDragTarget; polarDragTarget?:CertifiedPolarDragTarget; bezierDragTarget?:CertifiedBezierDragTarget }>
+export type WorkerReply = Readonly<{ status: 'success'; value: unknown; polarEvidence?:PolarEvidence; bezierEvidence?:BezierEvidence; trace?: readonly PartTrace[]; reuseFallback?: boolean; pairPaths?:readonly string[]; sourceOutputs?: readonly SourceOutput[]; sourceUses?: readonly SourceUse[]; sourceInspections?: readonly SourceInspection[]; bindingInspections?: readonly BindingInspection[]; offsetWarnings?: readonly string[]; offsetInvocations?: readonly SourceOccurrence[]; betweenInvocations?: readonly SourceOccurrence[]; endpointInvocations?: readonly SourceOccurrence[]; spreadAngleInvocations?: readonly SpreadAngleInvocation[]; polarLineInvocations?: readonly SourceOccurrence[]; canvasGeometry?: readonly CanvasGeometry[] } | { status: 'error'; diagnostic: string }>
 export type ExecutionResult = Readonly<WorkerReply | { status: 'cancelled' }>
 // Only the generation travels to the Worker. Generic transports cannot mint
 // a returned-Part receipt; actual private browser channel owns that custody.

@@ -1,3 +1,5 @@
+import { consumedBezier, sameBezierFrame, type BezierSelection, type BezierTopology } from './bezier-drag.ts'
+import type { BezierDragValues, CanvasGeometry } from '@nuinuicad/sdk/development'
 import ts from 'typescript'
 import { createHash } from 'node:crypto'
 import { sourceFingerprint } from './dependencies.ts'
@@ -13,15 +15,19 @@ export type DragLiteral = Literal<keyof NumericDragValues>
 type PolarLiteral = Literal<keyof PolarDragValues>
 type StaticPolarTarget = Readonly<Omit<PolarDragTarget,'outputPath'> & {file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;angle?:PolarLiteral;distance?:PolarLiteral}>
 export type CertifiedPolarDragTarget = StaticPolarTarget & Pick<PolarDragTarget,'outputPath'>
-type Target = CertifiedDragTarget | CertifiedPolarDragTarget
-type Values = NumericDragValues | PolarDragValues
+type BezierLiteral = Readonly<Omit<Literal<keyof BezierDragValues>,'sourceRole'> & {sourceRole:string}>
+export type CertifiedBezierDragTarget = Readonly<BezierTopology & {
+  file:string;fileHash:string;occurrence:SourceOccurrence;call:Span;angle?:BezierLiteral;length?:BezierLiteral
+}>
+type Target = CertifiedDragTarget | CertifiedPolarDragTarget | CertifiedBezierDragTarget
+type Values = NumericDragValues | PolarDragValues | BezierDragValues
 type StaticDragTarget = Readonly<Omit<NumericDragTarget,'outputPath'> & {file:string;call:Span;operation:'point'|'offset';dx?:DragLiteral;dy?:DragLiteral}>
 export type CertifiedDragTarget = Readonly<StaticDragTarget & Pick<NumericDragTarget,'outputPath'>>
 
 // Use the TypeScript literal syntax, including an explicit sign, and reject
 // formulas, comments, non-finite numbers and assumed argument positions.
-function numericLiteral(text:string,arg:ArgumentSite):DragLiteral|PolarLiteral|undefined{
-  if(arg.kind!=='literal'||arg.type!=='number'||arg.shorthand||!['x','y','dx','dy','angle','distance'].includes(arg.role)
+function numericLiteral(text:string,arg:ArgumentSite,bezierRole?:keyof BezierDragValues):DragLiteral|PolarLiteral|BezierLiteral|undefined{
+  if(arg.kind!=='literal'||arg.type!=='number'||arg.shorthand||!bezierRole&&!['x','y','dx','dy','angle','distance'].includes(arg.role)
     ||arg.value.start<0||arg.value.end<=arg.value.start||arg.value.end>text.length)return undefined
   const raw=text.slice(arg.value.start,arg.value.end)
   const file=ts.createSourceFile('literal.ts','('+raw+')',ts.ScriptTarget.Latest,true)
@@ -34,6 +40,10 @@ function numericLiteral(text:string,arg:ArgumentSite):DragLiteral|PolarLiteral|u
   if(!ts.isNumericLiteral(node))return undefined
   const value=sign*Number(node.text)
   if(!Number.isFinite(value))return undefined
+  if(bezierRole){
+    if(/\/\/|\/\*/u.test(raw))return
+    return {role:bezierRole,sourceRole:arg.role,range:arg.value,text:raw,value}
+  }
   if(arg.role==='angle'||arg.role==='distance')return {role:arg.role,sourceRole:arg.role,range:arg.value,text:raw,value}
   return {role:arg.role==='x'||arg.role==='dx'?'dx':'dy',sourceRole:arg.role as DragLiteral['sourceRole'],range:arg.value,text:raw,value}
 }
@@ -41,12 +51,23 @@ function numericLiteral(text:string,arg:ArgumentSite):DragLiteral|PolarLiteral|u
 // Resolve the exact compiler-owned numeric argument under the caret or
 // full selection; references and expressions are available for guidance
 // only, never for writable numeric literal authority.
-export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span,polar=false){
+function bezierSourceRole(sourceRole:string):{handle:BezierSelection['handle'];role:keyof BezierDragValues}|undefined{
+  if(sourceRole==='startAngle'||sourceRole==='startLength')return {handle:'startLength',role:sourceRole==='startAngle'?'angle':'length'}
+  if(sourceRole==='endAngle'||sourceRole==='endLength')return {handle:'endLength',role:sourceRole==='endAngle'?'angle':'length'}
+  const match=/^intermediates\[(0|[1-9]\d*)\]\.(angle|incoming|outgoing)$/u.exec(sourceRole)
+  if(!match)return
+  const index=Number(match[1])
+  if(!Number.isSafeInteger(index))return
+  // A shared intermediate angle has a single source argument. Its incoming
+  // handle is the stable Step occurrence; the actual proof checks both controls.
+  return {handle:`intermediates[${index}].${match[2]==='outgoing'?'outgoing':'incoming'}`,role:match[2]==='angle'?'angle':'length'}
+}
+export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span,polar=false,bezier=false){
   if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
     ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
   const hash=createHash('sha256').update(text).digest('hex')
-  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point'||polar&&call.operation==='polar')).flatMap(call=>
-    call.arguments.filter(argument=>(call.operation==='point'?['x','y']:call.operation==='polar'?['angle','distance']:['dx','dy']).includes(argument.role)&&argument.type==='number'
+  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point'||polar&&call.operation==='polar'||bezier&&call.operation==='bezier')).flatMap(call=>
+    call.arguments.filter(argument=>(call.operation==='bezier'?!!bezierSourceRole(argument.role):(call.operation==='point'?['x','y']:call.operation==='polar'?['angle','distance']:['dx','dy']).includes(argument.role))&&argument.type==='number'
       &&argument.value.start<argument.value.end&&argument.value.start>=0&&argument.value.end<=text.length)
       .map(argument=>({call,argument})))
   const inside=candidates.filter(({argument:{value:range}})=>selection.start===selection.end
@@ -65,6 +86,14 @@ export function selectedPolarDragLiteral(table:SourceSites,file:string,text:stri
   const selected=selectedNumericDragArgument(table,file,text,selection,true)
   const literal=selected?.call.operation==='polar'&&numericLiteral(text,selected.argument)
   return literal?{site:selected.call.id,literal:literal as PolarLiteral}:undefined
+}
+
+export function selectedBezierDragLiteral(table:SourceSites,file:string,text:string,selection:Span){
+  const selected=selectedNumericDragArgument(table,file,text,selection,false,true)
+  if(selected?.call.operation!=='bezier')return
+  const descriptor=bezierSourceRole(selected.argument.role)
+  const literal=descriptor&&numericLiteral(text,selected.argument,descriptor.role) as BezierLiteral|undefined
+  return descriptor&&literal?{site:selected.call.id,literal,handle:descriptor.handle}:undefined
 }
 
 function consumedPolar(rows:readonly SourceInspection[],site:string,output?:SourceOutput){
@@ -124,6 +153,33 @@ export function selectedDragTarget(targets:readonly (StaticDragTarget|StaticPola
   return matches.length===1?{...matches[0]!,outputPath:[...output.path]}:undefined
 }
 
+export function certifiedBezierTargets(table:SourceSites,sources:ReadonlyMap<string,string>,proof:ReusableCanvasProof,
+  selected:SourceOutput,rows:readonly SourceInspection[],selection:Omit<BezierSelection,'handle'>,handle?:BezierSelection['handle'],fileHashes?:Map<string,string>):CertifiedBezierDragTarget[]{
+  const calls=table.calls.filter(c=>c.id===selected.site),path=proof.uniqueGeometryPaths.get(selected.site)
+  const call=calls[0]
+  if(calls.length!==1||call?.operation!=='bezier'||!path?.length||!selected.path.length||selected.path.length>1024
+    ||path.length!==selected.frames.length||selected.frames.some((f,i)=>f.ordinal!==0||f.site!==path[i]))return []
+  const text=sources.get(call.file)
+  if(!text)return []
+  let hash=fileHashes?.get(call.file)
+  if(hash===undefined){hash=createHash('sha256').update(text).digest('hex');fileHashes?.set(call.file,hash)}
+  if(call.fileHash!==hash)return []
+  const args=new Map(call.arguments.map(arg=>[arg.role,arg]))
+  if(args.size!==call.arguments.length)return []
+  const targets:CertifiedBezierDragTarget[]=[]
+  for(const data of consumedBezier(rows,selected,selection)??[]){
+    if(handle!==undefined&&handle!==data.handle)continue
+    const a=args.get(data.angleRole),l=args.get(data.handle)
+    if(!a||!l||a.type!=='number'||l.type!=='number'||a.value.start<l.value.end&&l.value.start<a.value.end)continue
+    const angle=numericLiteral(text,a,'angle') as BezierLiteral|undefined,length=numericLiteral(text,l,'length') as BezierLiteral|undefined
+    if(!angle&&!length||angle&&!Object.is(angle.value,data.original.angle)||length&&!Object.is(length.value,data.original.length))continue
+    const writable=(['angle','length'] as const).filter(role=>role==='angle'?angle:length)
+    targets.push({...data,site:call.id,path,operation:'bezier',outputPath:[...selected.path],writable,file:call.file,fileHash:call.fileHash,
+      occurrence:selected,call:call.call,...(angle?{angle}:{}),...(length?{length}:{})})
+  }
+  return targets
+}
+
 // The static part call instrumentation and the exact numeric wrappers are
 // applied together in original coordinates, preserving the normal argument
 // evaluation order. The trusted helper import is inaccessible to authors.
@@ -153,26 +209,31 @@ export function instrumentDragTarget(sources:ReadonlyMap<string,string>,proof:Re
 
 export type DragValues=NumericDragValues
 function literals(target:Target){
+  if(target.operation==='bezier')return target.writable.map(role=>target[role]!)
   return target.operation==='polar'?target.writable.map(role=>target[role]!):target.writable.map(role=>target[role]!)
 }
 function validValues(target:Target,values:Values){
   if(!values||typeof values!=='object'||Object.keys(values).length!==2)return false
-  const roles=target.operation==='polar'?['angle','distance']:['dx','dy']
+  const roles=target.operation==='bezier'?['angle','length']:target.operation==='polar'?['angle','distance']:['dx','dy']
   if(roles.some(role=>!Object.hasOwn(values,role))||!target.writable.length||target.writable.length>2
     ||new Set<string>(target.writable).size!==target.writable.length||target.writable.some(role=>!roles.includes(role)))return false
-  if(target.operation==='polar')return 'angle' in values&&Number.isFinite(values.angle)&&Number.isFinite(values.distance)
+  if(target.operation==='bezier')return 'length' in values&&Number.isFinite(values.angle)&&Number.isFinite(values.length)
+    &&target.writable.every(role=>target[role]?.role===role&&target[role]?.sourceRole===(role==='angle'?target.angleRole:target.handle))
+    &&(target.writable.includes('angle')||Object.is(values.angle,target.original.angle))
+    &&(target.writable.includes('length')||Object.is(values.length,target.original.length))
+  if(target.operation==='polar')return 'distance' in values&&Number.isFinite(values.angle)&&Number.isFinite(values.distance)
     &&(!!target.angle||Object.is(values.angle,target.original.angle))&&(!!target.distance||Object.is(values.distance,target.original.distance))
   return 'dx' in values&&Number.isFinite(values.dx)&&Number.isFinite(values.dy)&&(!!target.dx||values.dx===0)&&(!!target.dy||values.dy===0)
 }
-function read(values:Values,literal:DragLiteral|PolarLiteral){
-  return (values as Partial<NumericDragValues & PolarDragValues>)[literal.role]!
+function read(values:Values,literal:DragLiteral|PolarLiteral|BezierLiteral){
+  return (values as Partial<NumericDragValues & PolarDragValues & BezierDragValues>)[literal.role]!
 }
 
 // The host supplies the certified target, never a renderer-authored patch.
 // An unchanged axis preserves the original bytes, including signed zero,
 // separators and explicit '+'; only a changed numeric literal is replaced.
 export function planNumericDragEdits(target:Target,text:string,values:Values):readonly ArgumentEdit[]|undefined{
-  if(!validValues(target,values)||target.operation==='polar'&&createHash('sha256').update(text).digest('hex')!==target.fileHash)return undefined
+  if(!validValues(target,values)||'fileHash' in target&&createHash('sha256').update(text).digest('hex')!==target.fileHash)return undefined
   const edits:ArgumentEdit[]=[]
   for(const literal of literals(target)){
     const value=read(values,literal)
@@ -193,25 +254,37 @@ export function planNumericDragEdits(target:Target,text:string,values:Values):re
 // the same edit-aware source-site mapping used by reference Pick. Geometry
 // equality alone (coincident points) cannot establish this identity.
 export function verifyNumericDragProposal(before:SourceSites,after:SourceSites,target:Target,
-  selected:SourceOutput,edits:readonly ArgumentEdit[],newText:string,values:Values,outputs:readonly SourceOutput[],inspections?:readonly SourceInspection[]):boolean{
+  selected:SourceOutput,edits:readonly ArgumentEdit[],newText:string,values:Values,outputs:readonly SourceOutput[],inspections?:readonly SourceInspection[],
+  frames?:Readonly<{geometry:readonly CanvasGeometry[];motion:readonly CanvasGeometry[]}>):boolean{
   if(selected.site!==target.site||selected.path.length!==target.outputPath.length||selected.path.some((part,i)=>part!==target.outputPath[i]))return false
   const mapped=siteAfterEdits(before,after,edits,target.site),call=after.calls.find(c=>c.id===mapped)
   if(!call||call.operation!==target.operation||call.file!==target.file)return false
   if(!validValues(target,values))return false
   for(const literal of literals(target)){
     const argument=call.arguments.find(a=>a.role===literal.sourceRole)
-    const actual=argument&&numericLiteral(newText,argument)
+    const actual=argument&&numericLiteral(newText,argument,target.operation==='bezier'?literal.role as keyof BezierDragValues:undefined)
     if(!actual||!Object.is(actual.value,read(values,literal)))return false
   }
   const matches=outputs.filter(output=>output.path.length===target.outputPath.length&&output.path.every((key,i)=>key===target.outputPath[i]))
   const output=matches[0]
   if(matches.length!==1||!output||!correspondsEdits(before,after,edits,selected,output))return false
-  if(target.operation!=='polar')return true
+  if(!('occurrence' in target))return true
   if(!sameReferenceOccurrence(selected,target.occurrence)||call.fileHash!==createHash('sha256').update(newText).digest('hex'))return false
-  const actual=consumedPolar(inspections??[],call.id,output)
-  if(!actual||!('angle' in values)||!Object.is(actual.from.x,target.from.x)||!Object.is(actual.from.y,target.from.y)
-    ||!Object.is(actual.angle,values.angle)||!Object.is(actual.distance,values.distance)
-    ||outputs.some(other=>other!==output&&sameReferenceOccurrence(other,output)))return false
+  if(target.operation==='bezier'){
+    if(!frames?.motion||!frames.geometry||!('length' in values)||!sameBezierFrame(target,values,frames.geometry,frames.motion))return false
+    const actual=consumedBezier(inspections??[],output,{outputs,geometry:frames.geometry})?.find(data=>data.handle===target.handle)
+    if(!actual||actual.angleRole!==target.angleRole||!Object.is(actual.original.angle,values.angle)||!Object.is(actual.original.length,values.length))return false
+    for(const [role,value] of Object.entries(target.operands)){
+      if(role===target.angleRole||role===target.handle)continue
+      const next=actual.operands[role]
+      if(typeof value==='number'?!Object.is(value,next):!next||typeof next==='number'||!Object.is(value.x,next.x)||!Object.is(value.y,next.y))return false
+    }
+  }else{
+    const actual=consumedPolar(inspections??[],call.id,output)
+    if(!actual||!('distance' in values)||!Object.is(actual.from.x,target.from.x)||!Object.is(actual.from.y,target.from.y)
+      ||!Object.is(actual.angle,values.angle)||!Object.is(actual.distance,values.distance)
+      ||outputs.some(other=>other!==output&&sameReferenceOccurrence(other,output)))return false
+  }
   // Undo the sorted edits from left to right. Each restored prefix puts
   // the next span back at its original source offset.
   let original=newText
