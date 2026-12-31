@@ -64,7 +64,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.showEvaluationResult", sourceRevealWhen],
   ["nuinuiCAD.copySourceGeometryReference", `${sourceWhen} && !editorHasMultipleSelections`],
   ["nuinuiCAD.clearCanvasSelection", `(${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)) || (${tsCanvasWhen} && nuinuiCAD.tsCanvasHasSelection)`],
-  ["nuinuiCAD.selectParentGroup", `${canvasWhen} && nuinuiCAD.canvasCanSelectBelongingRange`],
+  ["nuinuiCAD.selectParentGroup", `(${canvasWhen} && nuinuiCAD.canvasCanSelectBelongingRange) || (${tsCanvasWhen} && nuinuiCAD.tsCanvasCanSelectBelongingRange)`],
   ["nuinuiCAD.selectInstance", `(${canvasWhen} && nuinuiCAD.canvasCanSelectInstance) || (${tsCanvasWhen} && nuinuiCAD.tsCanvasCanSelectInstance)`],
   ["nuinuiCAD.exportCurrentOutput", "nuinuiCAD.outputPreviewExportAvailable"],
   ["nuinuiCAD.duplicateAsSnapshot", duplicateSnapshotEnablement],
@@ -95,7 +95,7 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.showEvaluationResult", sourceRevealWhen],
   ["nuinuiCAD.copySourceGeometryReference", sourceWhen],
   ["nuinuiCAD.clearCanvasSelection", canvasDefinitionWhen],
-  ["nuinuiCAD.selectParentGroup", canvasWhen],
+  ["nuinuiCAD.selectParentGroup", canvasDefinitionWhen],
   ["nuinuiCAD.selectInstance", canvasDefinitionWhen],
   ["nuinuiCAD.exportCurrentOutput", outputPreviewWhen],
   ["nuinuiCAD.duplicateAsSnapshot", activeCanvasTabWhen],
@@ -147,9 +147,9 @@ describe("VS Code contextual Command Palette enablement", () => {
     expect(evaluate(key,context("source",true,true))).toBe(false);
   });
 
-  it("scopes Select Instance availability to the actual current Canvas owner", async () => {
+  it.each([["selectInstance","Instance"],["selectParentGroup","BelongingRange"]])("scopes %s availability to the actual current Canvas owner", async (command, capability) => {
     const manifest = await readManifest();
-    const id = "nuinuiCAD.selectInstance";
+    const id = "nuinuiCAD."+command;
     const enablement = manifest.contributes?.commands?.find(c => c.command === id)?.enablement;
     const palette = manifest.contributes?.menus?.commandPalette?.find(c => c.command === id)?.when;
     const key = manifest.contributes?.keybindings?.find(c => c.command === id)?.when;
@@ -158,7 +158,7 @@ describe("VS Code contextual Command Palette enablement", () => {
       activeCustomEditorId:surface==="legacy"?"nuinuiCAD.canvas":undefined,
       activeWebviewPanelId:surface==="ts"?"nuinuiCAD.tsCanvas":undefined,
       inputFocus,terminalFocus,inQuickOpen,
-      nuinuiCAD:{canvasCanSelectInstance:legacyOwner,tsCanvasCanSelectInstance:tsOwner,webviewEditableFocus:editable}
+      nuinuiCAD:{["canvasCanSelect"+capability]:legacyOwner,["tsCanvasCanSelect"+capability]:tsOwner,webviewEditableFocus:editable}
     });
     const evaluate=(when:string|undefined,scope:ReturnType<typeof context>)=>Boolean(runInNewContext(when??"false",scope));
     expect(evaluate(palette,context("ts"))).toBe(true);

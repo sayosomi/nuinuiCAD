@@ -1,3 +1,5 @@
+import type { PartRange } from './typeScriptCanvasBelonging'
+import type { CanvasDrawingBounds } from '../geometry/canvasDrawingBounds'
 import { canvasBodyKeys } from '../../packages/pattern-runtime/src/canvas-geometry'
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
 import type { CanvasNavigationSelection } from '../../packages/pattern-runtime/src/canvas-navigation'
@@ -8,12 +10,12 @@ const key = (path: readonly string[]) => JSON.stringify(path)
 
 // Only a real navigation result carries a Source target. The primary paint
 // identity of a rectangle does not confer single-output command authority.
-export function canvasSelection(value: Paths | CanvasNavigationSelection = [], primary?:string) {
+export function canvasSelection(value: Paths | CanvasNavigationSelection = [], primary?:string, range?:PartRange & {bounds:CanvasDrawingBounds}) {
   const navigation = 'target' in value ? value : undefined
   const paths = 'target' in value ? value.paths : value
   const ids = new Set(paths.map(key))
-  const single = paths.length === 1 ? key(paths[0]!) : null
-  return { paths, ids, single, navigation, primary: primary!==undefined&&ids.has(primary)?primary:navigation?single:ids.values().next().value??null }
+  const single = !range && paths.length === 1 ? key(paths[0]!) : null
+  return { paths, ids, range, single, navigation, primary: primary!==undefined&&ids.has(primary)?primary:navigation?single:ids.values().next().value??null }
 }
 
 export function rectangleSelection(

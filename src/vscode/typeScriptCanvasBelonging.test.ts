@@ -1,4 +1,6 @@
 import {describe,expect,it} from 'vitest'
+import {createCanvasRanges} from './typeScriptCanvasRange'
+import {canvasSelection} from './typeScriptCanvasSelection'
 import {createPartRangeResolver} from './typeScriptCanvasBelonging'
 import type {ReturnedParts} from '../../packages/pattern-runtime/src/returned-parts'
 import type {CanvasGeometry} from '@nuinuicad/sdk/development'
@@ -17,7 +19,7 @@ const tree:ReturnedParts={parts:[
   {path:['outer','other','point'],owner:4,object:5},
   {path:['outside'],owner:0,object:6},
 ]}
-const geometry:CanvasGeometry[]=tree.bodies.flatMap(body=>body.path.at(-1)==='edge'?[{kind:'segment',path:body.path,start:{x:1,y:2},end:{x:3,y:4}},{kind:'point',path:[...body.path,'end'],point:{x:3,y:4}}]:[{kind:'point',path:body.path,point:{x:1,y:2}}])
+const geometry:CanvasGeometry[]=tree.bodies.flatMap<CanvasGeometry>(body=>body.path.at(-1)==='edge'?[{kind:'segment',path:body.path,start:{x:1,y:2},end:{x:3,y:4}},{kind:'point',path:[...body.path,'end'],point:{x:3,y:4}}]:[{kind:'point',path:body.path,point:{x:1,y:2}}])
 const all=new Set(geometry.map(g=>key(g.path)))
 const resolver=createPartRangeResolver(tree,geometry)
 const path=tree.bodies.map(b=>b.path)
@@ -51,5 +53,45 @@ describe('returned structural Part selection',()=>{
     expect(resolver.resolve({paths:[path[0]!,path[2]!],instanceSite:'leaf'},all)).toBeUndefined()
     expect(resolver.resolve({paths:path.slice(0,2),range:{tree:{...tree},part:3}},all)).toBeUndefined()
     expect(resolver.resolve({paths:[path[4]!],range:{tree,part:3}},all)).toBeUndefined()
+  })
+})
+
+describe('accepted Canvas range projection',()=>{
+  it('reuses eligibility, measures only the committed curve and keeps fixed world bounds',()=>{
+    let reads=0
+    const curve:CanvasGeometry={kind:'bezier',path:path[0]!,get segments(){
+      reads++
+      return [{start:{x:0,y:0},control1:{x:0,y:12},control2:{x:8,y:12},end:{x:8,y:0}}]
+    }}
+    const ranges=createCanvasRanges(tree,[curve,...geometry.slice(1)],()=>false)
+    const ordinary=canvasSelection([path[0]!])
+    const next=ranges.next(ordinary,false)!
+    expect(ranges.next(ordinary,false)).toBe(next)
+    expect(reads).toBe(0)
+    const selected=ranges.select(next)!
+    expect(selected.paths).toEqual([path[0]])
+    expect(selected.single).toBeNull()
+    expect(selected.range?.bounds).toEqual({minX:0,minY:0,maxX:8,maxY:9})
+    expect(ranges.next(selected,false)?.range.part).toBe(1)
+    expect(ranges.next(selected,false)?.range.part).toBe(1)
+    expect(reads).toBe(1)
+    expect(ranges.select(next)).toBeUndefined()
+    expect(ranges.next(ordinary,true)?.paths).toEqual(path.slice(0,2))
+  })
+  it('refuses a partial frame when another selected body lacks a curve extent',()=>{
+    const ranges=createCanvasRanges(tree,[{kind:'bezier',path:path[0]!,segments:[]},...geometry.slice(1)],()=>false)
+    const next=ranges.next(canvasSelection([path[1]!]),true)!
+    expect(next.paths).toEqual(path.slice(0,2))
+    expect(ranges.select(next)).toBeUndefined()
+  })
+  it('ascends only a matched instance and rejects foreign logical subjects',()=>{
+    const ranges=createCanvasRanges(tree,geometry,site=>site==='leaf')
+    const instance=canvasSelection({paths:path.slice(0,2),target:{kind:'call',site:'leaf'}})
+    expect(ranges.next(instance,true)?.range.part).toBe(1)
+    expect(ranges.next(canvasSelection(instance.paths),true)?.range.part).toBe(3)
+    const mismatch=canvasSelection({paths:[path[0]!],target:{kind:'call',site:'leaf'}})
+    expect(ranges.next(mismatch,true)).toBeUndefined()
+    const selected=ranges.select(ranges.next(canvasSelection(instance.paths),true)!)!
+    expect(createCanvasRanges({...tree},geometry,()=>false).next(selected,true)).toBeUndefined()
   })
 })

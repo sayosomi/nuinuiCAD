@@ -4,8 +4,8 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PreviewViewMessage } from './typeScriptCanvas'
 
-const {run,paint}=vi.hoisted(()=>({run:vi.fn(),paint:vi.fn()}))
-vi.mock('../../packages/pattern-runtime/src/session',()=>({PatternSession:class {run=run;stop(){}}}))
+const {run,paint,returnedParts}=vi.hoisted(()=>({run:vi.fn(),paint:vi.fn(),returnedParts:vi.fn()}))
+vi.mock('../../packages/pattern-runtime/src/session',()=>({PatternSession:class {run=run;returnedParts=returnedParts;stop(){}}}))
 vi.mock('../components/canvasRenderer',()=>({renderCanvasGeometry:paint}))
 vi.mock('./VSCodeCanvasRibbonOverlay',()=>({VSCodeCanvasRibbonOverlay:()=>null}))
 
@@ -51,6 +51,14 @@ beforeAll(async()=>{
 })
 beforeEach(async()=>{
   generation++
+  returnedParts.mockReturnValue({
+    parts:[
+      {path:[],parent:-1,start:0,end:6,frames:frames.slice(0,1)},
+      {path:['left'],parent:0,start:0,end:1,frames},
+      {path:['right'],parent:0,start:1,end:4,frames}
+    ],
+    bodies:geometry.map(({path},i)=>({path,owner:i===0?1:i<4?2:0}))
+  })
   messages.length=0
   host({type:'invalidate'})
   await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
@@ -522,4 +530,51 @@ it('reuses committed geometry, curve samples and draggable resolution across cha
     frames.restore();sample.mockRestore();arrow.mockRestore();midpoint.mockRestore()
     command('toggleCanvasDraggableTargets');command('toggleCanvasDirectionArrows');command('toggleCanvasGeometryNames')
   }
+})
+
+it('keeps a one-body range logical, refuses source and instance authority and replaces it on click',()=>{
+  const runs=run.mock.calls.length
+  click();key('ArrowDown');key('Enter')
+  expect(selections().at(-1)?.path).toEqual(first)
+  command('selectParentGroup')
+  expect(messages.at(-1)).toMatchObject({type:'rangeSelection',part:['left'],paths:[first]})
+  const frame=document.querySelector('[data-belonging-range-frame]')!
+  expect(frame.getAttribute('data-belonging-range-frame')).toBe(JSON.stringify(['left']))
+  expect(frame.querySelector('rect')).toHaveAttribute('width','16')
+  expect(frame.querySelector('text')).toHaveTextContent('left')
+  expect(messages.filter(m=>m.type==='selectionAvailability').at(-1)).toMatchObject({available:true,instanceAvailable:false,rangeAvailable:false})
+  host({type:'definitionSource',request:70})
+  expect(messages.at(-1)).toMatchObject({type:'navigation',request:70,target:undefined})
+  command('selectParentGroup');command('selectInstance')
+  expect(messages.filter(m=>m.type==='rangeSelection')).toHaveLength(1)
+  click();key('Enter')
+  expect(frame.isConnected).toBe(false)
+  expect(run.mock.calls).toHaveLength(runs)
+})
+it('projects only visible bodies, blocks pending gestures and retires on point visibility, Pick and invalidation',()=>{
+  const frame=()=>document.querySelector('[data-belonging-range-frame]')
+  command('toggleCanvasPoints')
+  try{
+    click()
+    expect(selections().at(-1)?.path).toEqual(line)
+    pointer('pointerdown',20,20)
+    command('selectParentGroup')
+    expect(frame()).toBeNull()
+    pointer('pointercancel',20,20)
+    command('selectParentGroup')
+    expect(frame()).not.toBeNull()
+    expect(highlight()).toEqual(new Set([JSON.stringify(line)]))
+  }finally{command('toggleCanvasPoints')}
+  expect(frame()).toBeNull()
+  click();key('Enter');command('selectParentGroup')
+  expect(frame()).not.toBeNull()
+  host({type:'startReferencePick',request:71,kind:'point',site:'s',role:'r'})
+  expect(frame()).toBeNull()
+  host({type:'finishReferencePick',request:71})
+  click();key('Enter');command('selectParentGroup')
+  expect(frame()).not.toBeNull()
+  host({type:'invalidate'})
+  command('selectParentGroup')
+  expect(frame()).toBeNull()
+  expect(messages.filter(m=>m.type==='selectionAvailability').at(-1)).toMatchObject({rangeAvailable:false})
 })

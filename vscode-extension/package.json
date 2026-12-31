@@ -145,7 +145,7 @@
         "command": "nuinuiCAD.selectParentGroup",
         "key": "ctrl+shift+alt+u",
         "mac": "ctrl+shift+u",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectBelongingRange && !terminalFocus && !inQuickOpen)) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.clearCanvasSelection",
@@ -392,7 +392,7 @@
         },
         {
           "command": "nuinuiCAD.selectParentGroup",
-          "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
+          "when": "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'"
         },
         {
           "command": "nuinuiCAD.selectInstance",
@@ -577,7 +577,7 @@
         },
         {
           "command": "nuinuiCAD.selectParentGroup",
-          "when": "webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange",
+          "when": "(webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || webviewSection == 'selection-element' || webviewSection == 'selection-blank') && nuinuiCAD.tsCanvasCanSelectBelongingRange)",
           "group": "1_modification@2"
         },
         {
@@ -1004,7 +1004,7 @@
         "title": "%command.selectParentGroup.title%",
         "shortTitle": "%command.selectParentGroup.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange"
+        "enablement": "(activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange) || (activeWebviewPanelId == 'nuinuiCAD.tsCanvas' && nuinuiCAD.tsCanvasCanSelectBelongingRange)"
       },
       {
         "command": "nuinuiCAD.selectInstance",
