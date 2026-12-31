@@ -1,3 +1,4 @@
+import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { isEndpointOperation, sourceMatchesPathKind, sourceReferenceKind, endpointProjection, isResultProjection } from './source-operation.ts'
 import type { SourceInvocation, SourceUse, SourceInspection, SourceOutput, BindingInspection, BindingReference } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
@@ -49,7 +50,7 @@ export function completeConstructionUseRosters(sites:SourceSites,uses:readonly S
     if(other){
       if(op==='corner'&&target.splitId!==other.target.splitId!+(role==='line1'?-3:3))return false
       if(twoPaths){
-        if(other.target.splitId===target.splitId||input&&other.input&&input.site===other.input.site&&input.instance===other.input.instance&&input.ordinal===other.input.ordinal&&input.projection===other.input.projection)return false
+        if(other.target.splitId===target.splitId||input&&other.input&&sameReferenceOccurrence(input,other.input))return false
       }else if(other.target.pathKind!==target.pathKind||other.target.splitId!==target.splitId)return false
     }
     group.set(role,use);groups.set(key,group)

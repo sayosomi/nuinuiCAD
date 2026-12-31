@@ -10,7 +10,7 @@ import test from 'node:test'
 import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, matchingSpreadAngles, completeScalarRosters } from '../src/scalar-invocation.ts'
-import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection, SourceUse } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import { createCanvasNavigation } from '../src/canvas-navigation.ts'
 import { PatternSession } from '../src/session.ts'
@@ -3392,4 +3392,35 @@ export function view(input:{width:number;a:number;b:number}){
     }
     assert.deepEqual([value.guide.start,value.guide.end],[{x,y:3},{x:y+width,y:3}])
   }
+}))
+
+test('separate named members of one copy can meet in ordinary endpoint processing',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,transform,edge,corner} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const horizontal=segment(point(0,0),point(10,0))
+  const vertical=segment(point(6,-5),point(6,12))
+  const copied=transform({horizontal,vertical},{from:point(0,0),to:point(20,10)})
+  const joined=edge(copied.horizontal,'end',copied.vertical,'start',0)
+  const rounded=corner(copied.horizontal,'end',copied.vertical,'start',2,0)
+  return {copied,joined,rounded}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'copied-meeting',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(result.sourceOutputs&&result.sourceUses,'actual endpoint-processing source correspondence')
+  const at=(key:string)=>result.sourceOutputs!.find(o=>o.path.join('.')===key)!
+  const first=at('copied.horizontal'),second=at('copied.vertical')
+  assert.equal(first.site,second.site);assert.notEqual(first.member,second.member)
+  for(const name of ['joined','rounded']){
+    const site=at(name+'.first').site
+    const uses:readonly SourceUse[]=result.sourceUses.filter(u=>u.target.site===site)
+    assert.equal(uses.find(u=>u.role==='line1')?.input?.member,first.member)
+    assert.equal(uses.find(u=>u.role==='line2')?.input?.member,second.member)
+  }
+  const value=result.value as {joined:{intersection:unknown}}
+  assert.deepEqual(value.joined.intersection,{x:26,y:10})
 }))
