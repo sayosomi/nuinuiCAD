@@ -580,6 +580,22 @@ const testViewportGrid=async()=>{
     assert.equal(prefs.inspect(key).workspaceValue,value)
     assert.equal(prefs.inspect(key).globalValue,undefined)
   }
+  // Reveal a point hidden by the ordinary point-display setting without
+  // changing the setting or source. The real Canvas must clear it on Escape.
+  const hiddenRevealDoc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'display.ts')))
+  const hiddenRevealText=hiddenRevealDoc.getText()
+  const hiddenRevealEditor=await vscode.window.showTextDocument(hiddenRevealDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const hiddenRevealCaret=hiddenRevealDoc.positionAt(hiddenRevealText.indexOf('loner=offset')+8)
+  hiddenRevealEditor.selection=new vscode.Selection(hiddenRevealCaret,hiddenRevealCaret)
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.length===1&&o.paths[0].join('.')==='loner'?o:undefined},'actual hidden point Reveal')
+  await until(canvasActive,'actual hidden point Reveal Canvas focus')
+  write({step:'hidden point revealed'})
+  await barrier('hidden-point-reveal-cleared')
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null},'hidden Point Reveal cleared')
+  assert.equal(prefs.inspect('showPoints').workspaceValue,false)
+  assert.equal(hiddenRevealDoc.getText(),hiddenRevealText);assert.equal(hiddenRevealDoc.isDirty,false)
+  write({step:'hidden point Reveal cleared without changing display or source'})
   const hidePickDoc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'display.ts')))
   const hidePickOriginal=hidePickDoc.getText(),editor=await vscode.window.showTextDocument(hidePickDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const slot=hidePickOriginal.indexOf('segment(base,tip)')+'segment('.length

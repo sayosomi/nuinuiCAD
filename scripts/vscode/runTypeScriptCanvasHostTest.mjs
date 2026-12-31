@@ -1639,6 +1639,24 @@ try{
     await label('edgeLine').waitFor()
     await arrows.first().waitFor()
     writeFileSync(join(workspace,'display-defaults-verified'),'ok')
+    await waitStep('hidden point revealed')
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    const centerPixels=()=>displayCanvas.evaluate(el=>{
+      const dpr=el.width/el.clientWidth,radius=Math.ceil(7*dpr),ctx=el.getContext('2d')
+      return Array.from(ctx.getImageData(Math.round(el.width/2)-radius,Math.round(el.height/2)-radius,radius*2+1,radius*2+1).data)
+    })
+    const revealedPixels=await centerPixels()
+    await displayCanvas.focus()
+    assert.equal(await displayCanvas.evaluate(el=>document.activeElement===el),true)
+    await window.keyboard.press('Escape')
+    const clearDeadline=Date.now()+10000
+    while(markerContrast(revealedPixels,await centerPixels())<=12){
+      if(Date.now()>clearDeadline)throw Error('Revealed point marker did not disappear on Escape')
+      await new Promise(r=>setTimeout(r,30))
+    }
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    writeFileSync(join(workspace,'hidden-point-reveal-cleared'),'ok')
+
 
 
   }
