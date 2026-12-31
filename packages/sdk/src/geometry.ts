@@ -1412,22 +1412,23 @@ export function tangentAngle(input:TangentAngleInput):number
 export function tangentAngle(input:unknown,...rest:unknown[]):number {
   return measure('tangentAngle',input,rest,['path','point'])
 }
-type TransformSource = Point | Segment
-type TransformResult<S extends TransformSource> = S extends Point ? Point : Segment
+type TransformSource = Point | Segment | Arc
+type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : Segment
 export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
 export type TransformInput<S extends TransformSource=TransformSource> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 function applyTransform(source:unknown,transform:object):TransformSource{
-  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point or Segment')
+  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment or Arc')
   if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
-  if(!paths.has(source)||(source as Path).kind!=='segment')throw new TypeError('Expected a constructed Point or Segment')
-  const operation={kind:'transform',source:ordinaryOperand(source as Segment),transform}
+  const path=source as Path
+  if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'))throw new TypeError('Expected a constructed Point, Segment or Arc')
+  const operation={kind:'transform',source:ordinaryOperand(path),transform}
   const raw=construct('ordinaryDerive',{operation})
   try{
     const receipt=objectRecord(raw,['path','certificate'])
     objectRecord(construct('ordinaryVerifyDerived',{operation,...receipt}),[])
-    const result=decodeOrdinaryEndpoint(receipt,'segment') as Segment
+    const result=decodeOrdinaryEndpoint(receipt,path.kind) as Segment|Arc
     bindOrdinaryPathCertificate(result,receipt.certificate)
     return result
   }catch(error){discardPacket(raw);throw error}

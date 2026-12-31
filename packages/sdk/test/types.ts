@@ -25,8 +25,17 @@ export function checkTypes() {
   void [results,moved,reflected,copied,reflectedPoint,refined,refinedPoint]
   // @ts-expect-error polyline is outside the first transform stage
   transform(poly,{from:a})
-  // @ts-expect-error arbitrary axis reflection also excludes other paths
-  mirrorMove({source:arc(a,2),axisPoint1:a,axisPoint2:b})
+  const circle=arc(a,2)
+  const arcs=[transform(circle,{from:a}),transform({source:circle,from:b}),
+    mirrorMove(circle,a,b),mirrorMove({source:circle,axisPoint1:a,axisPoint2:b})] as const
+  const exactArcs:Assert<Equal<typeof arcs,readonly [Arc,Arc,Arc,Arc]>>=true
+  void [arcs,exactArcs]
+  // @ts-expect-error joined paths are unsupported
+  mirrorMove({source:join([edge]),axisPoint1:a,axisPoint2:b})
+  // @ts-expect-error offsets are unsupported
+  transform(offsetLine([edge],1),{from:a})
+  // @ts-expect-error Beziers are unsupported
+  mirrorMove(bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1}),a,b)
   // @ts-expect-error origin is required
   transform({source:a,angle:90})
   // @ts-expect-error mirrorX is boolean

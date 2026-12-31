@@ -607,6 +607,10 @@ The private workspace package `packages/sdk` provides the development-only
 host; author calls are then synchronous and pass numeric inputs to Rust.
 The package owns immutable JS value representations and request/response
 marshalling, not geometry arithmetic, source execution, scheduling or output.
+SDK `transform` and `mirrorMove` use the Rust line transform owner for
+Points and certified ordinary Segments and Arcs. Path results carry fresh
+ordinary certificates. Rust preserves the signed sweep of an Arc and
+negates it for orientation-reversing transforms.
 The native construction boundary can retain actual constructed offset paths
 in a bounded, immutable instance-local store. Its private reference carrier is
 disjoint from the strictly validated raw geometry carrier; it cannot assert
