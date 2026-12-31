@@ -637,7 +637,7 @@ const testPathPick=async()=>{
   // Actual accessible array member and a same-named line inside another
   // part must insert the correct TypeScript expressions, not display names.
   await select('arrayPick=onLine(li')
-  await pick('arrayPick=onLine(pathList[0],1.5)',20,5)
+  await pick('arrayPick=onLine(pathList[0]!,1.5)',20,5)
   assert.deepEqual(shape('arrayPick').point,{x:20,y:1.5})
   await select('partPick=onLine(li')
   await pick('partPick=onLine(front.line,{distance:2})',25,20)
