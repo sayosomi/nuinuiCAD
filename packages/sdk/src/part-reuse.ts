@@ -12,9 +12,10 @@ export type InspectionValue = Readonly<
   {kind:'path';pathKind:'segment'|'bezier';start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number}
 >
 export type SourceInspection = Readonly<{target:SourceOccurrence;role:string;value:InspectionValue}>
+export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
-type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingMode:boolean }
+type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -265,7 +266,7 @@ export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unkno
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingMode}
+  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -311,6 +312,29 @@ export function recordSourceInspections(result:object,values:readonly {role:stri
     if(source.inspections.length>=10000||source.inspectionChars>2*1024*1024){source.inspectionsOverflow=true;source.inspections=[];return}
     source.inspections.push({target,role,value})
   }
+}
+export function bindingInspectionActive():boolean{
+  const source=transaction?.source
+  return !!source&&source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow
+}
+export function recordBindingInspection(binding:string,value:BindingInspection['value'],geometry?:object):void{
+  const source=transaction?.source
+  if(!source||!bindingInspectionActive())return
+  if(currentFrame()?.sourceKnown===false){source.bindingInspectionsOverflow=true;source.bindingInspections=[];return}
+  const instance=currentFrame()?.instance??'entry'
+  const key=instance.length+':'+instance+binding,ordinal=source.bindingInspectionCalls.get(key)??0
+  source.bindingInspectionCalls.set(key,ordinal+1)
+  const frames:SourceFrame[]=[]
+  for(const frame of transaction!.stack)if(frame.sourceFrame)frames.push(frame.sourceFrame)
+  const origin=geometry?source.receipts.get(geometry):undefined
+  const frameChars=(f:readonly SourceFrame[])=>f.reduce((n,x)=>n+x.site.length+x.instance.length,0)
+  source.bindingInspectionChars+=binding.length+instance.length+frameChars(frames)+128+(origin?origin.site.length+origin.instance.length+frameChars(origin.frames):0)
+  if(source.bindingInspections.length>=10000||source.bindingInspectionChars>2*1024*1024){
+    source.bindingInspectionsOverflow=true;source.bindingInspections=[];source.bindingInspectionCalls.clear();return
+  }
+  // A nonfinite/unbranded execution still owns its actual ordinal. Never
+  // mistake another valid execution for this unavailable declaration.
+  source.bindingInspections.push({binding,instance,ordinal,frames,value,...(origin?{geometry:origin}:{})})
 }
 export function recordSourceUses(result:object,inputs:readonly {role:string;value:object}[]):void{
   const source=transaction?.source,target=source?.receipts.get(result)
@@ -392,7 +416,7 @@ export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.s
   if(matched!==1)throw Error('Numeric drag output path was not emitted')
   return json
 }
-export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[]} {
+export function serializeSourceResult(value:unknown,stringify:typeof JSON.stringify,observe?:(value:object,path:readonly string[])=>void,leaves?:BindingLeaves): {json:string|undefined;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[]} {
   const source=transaction?.source
   if(!source)throw new Error('Source evaluation is not active')
   const indexed=bindingIndex(source,leaves)
@@ -418,5 +442,5 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
     }
     return false
   })
-  return {json,outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:source.uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{})}
+  return {json,outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:source.uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }

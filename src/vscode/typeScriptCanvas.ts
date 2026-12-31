@@ -5,7 +5,7 @@ import {sameReferenceOccurrence} from '../../packages/pattern-runtime/src/refere
 import type { SourceSites } from '../../packages/pattern-runtime/src/source-sites'
 import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pattern-runtime/src/source-inspection'
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
-import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
 import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints } from '../components/DrawingCanvasHitTest'
 import { worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport } from '../geometry/viewport'
@@ -50,7 +50,7 @@ let generation=0,selected:string|null=null,geometry:readonly CanvasGeometry[]=[]
 let initialEntry:string|undefined
 let pending:{result:ExecutionResult;entry:string;name:string;sites?:SourceSites}|undefined
 let navigation:ReturnType<typeof createCanvasNavigation>|undefined
-let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[]}|undefined
+let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:readonly SourceUse[];inspections?:readonly SourceInspection[];bindingInspections?:readonly BindingInspection[]}|undefined
 let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport}|undefined
 let activePick:{request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>}|undefined
@@ -170,7 +170,7 @@ window.addEventListener('message',async event=>{
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||!data)return
     if(typeof message.file!=='string'||typeof message.offset!=='number'||typeof message.selectionStart!=='number'||typeof message.selectionEnd!=='number')return
     const occurrence=selected?data.outputs.find(output=>JSON.stringify(output.path)===selected):undefined
-    const query:InspectionQuery=activeDrag||activePick||activeCopy||provisionalDisplay||commitDisplay?{status:"unavailable"}:inspectSourceEvaluation(data.sites,data.inspections,{file:message.file,offset:message.offset,start:message.selectionStart,end:message.selectionEnd},data.outputs,occurrence)
+    const query:InspectionQuery=activeDrag||activePick||activeCopy||provisionalDisplay||commitDisplay?{status:"unavailable"}:inspectSourceEvaluation(data.sites,data.inspections,{file:message.file,offset:message.offset,start:message.selectionStart,end:message.selectionEnd},data.outputs,occurrence,data.bindingInspections)
     send({type:'inspectionResult',generation,request:message.request!,sourceFingerprint:data.sites.identity.sourceFingerprint,query})
     return
   }
@@ -311,7 +311,7 @@ window.addEventListener('message',async event=>{
     const current=pending;pending=undefined
     if(current.result.status==='cancelled')return
     if(current.result.status==='error'){report(current.result.diagnostic);return}
-    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections})}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
+    commitDisplay=false;commitDisplayRequest=undefined;geometry=current.result.canvasGeometry??[];navigationData=current.sites&&current.result.sourceOutputs?{sites:current.sites,outputs:current.result.sourceOutputs,uses:current.result.sourceUses??[],...(current.result.sourceInspections===undefined?{}:{inspections:current.result.sourceInspections}),...(current.result.bindingInspections===undefined?{}:{bindingInspections:current.result.bindingInspections})}:undefined;fitPending=initialEntry!==current.entry;initialEntry=current.entry
     status.textContent=current.name;diagnostic.textContent='';paint()
     if(navigationData){
       lastDisplay={generation,geometry,data:navigationData,viewport}

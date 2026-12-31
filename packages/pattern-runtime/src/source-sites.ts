@@ -18,7 +18,7 @@ export type CallSite = Readonly<{
   calleeEnd: number; argsStart: number; definition?:Definition
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;arrayMap?:{receiverEnd:number;argsStart:number}}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string}>
 export type SourceSites = Readonly<{
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string}[]
@@ -310,14 +310,22 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
       if(bindingsEnabled&&ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer
         &&ts.isVariableDeclarationList(node.parent)&&node.parent.flags&ts.NodeFlags.Const&&!ambientDeclaration(node)){
         const type=checker.getTypeAtLocation(node.name)
-        if(referenceContainer(checker,type)){
-          const init=node.initializer
+        const clean=!diagnostics.some(d=>d.start!==undefined&&d.start<node.end&&d.start+(d.length??0)>=node.getStart(file))
+        const numberOnly=(t:ts.Type):boolean=>t.isUnion()?t.types.every(numberOnly):!!(t.flags&ts.TypeFlags.NumberLike)
+        const init=node.initializer
+        const directOperation=ts.isCallExpression(init)?sdkOperation(checker.getResolvedSignature(init)?.getDeclaration()):undefined
+        // The constructor itself already owns its receipt. Avoid a second
+        // receipt for the exact same geometry declaration; only actual
+        // scalar consts and non-direct geometry aliases need this lane.
+        const directGeometry=!!directOperation&&ts.isCallExpression(init)&&sdkValue(checker,init.expression,directOperation)
+        const inspection=clean?(numberOnly(type)?'number':directGeometry?undefined:referenceType(checker,type)):undefined
+        if(referenceContainer(checker,type)||inspection==='number'){
           const arrayMap=ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&!init.questionDotToken
             &&!init.expression.questionDotToken&&init.expression.name.text==='map'&&ts.isArrayLiteralExpression(init.expression.expression)
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
             ?{receiverEnd:init.expression.expression.end,argsStart:init.arguments.pos}:undefined
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
-            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(arrayMap?{arrayMap}:{})})
+            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{})})
         }
       }
       if (ts.isCallExpression(node) && !node.questionDotToken) {
@@ -510,7 +518,7 @@ export function instrumentSourceSites(table: SourceSites, path: string, text: st
         {start:binding.arrayMap.receiverEnd,end:binding.arrayMap.argsStart,text:',()=>['},
         {start:binding.initializer.end-1,end:binding.initializer.end-1,text:']'})
     }else edits.push({start:binding.initializer.start,end:binding.initializer.start,text:names!.bindingName+'('+JSON.stringify(binding.id)+','+String(binding.arrayLiteral)+','},
-      {start:binding.initializer.end,end:binding.initializer.end,text:')'})
+      {start:binding.initializer.end,end:binding.initializer.end,text:binding.inspection?','+JSON.stringify(binding.inspection)+')':')'})
   }
   // At a shared offset, insert closing inner wrapper before opening the
   // following wrapper. Nested calls never overlap callee replacement spans.
@@ -576,7 +584,7 @@ export function scopedReferenceExpressions(table:SourceSites,current:ExecutionId
     }
   }
   visit(source)
-  const bindingIds=new Map((table.bindings??[]).map(b=>[b.id,b]))
+  const bindingIds=new Map((table.bindings??[]).filter(b=>b.inspection!=='number').map(b=>[b.id,b]))
   const typeOnly=(symbol:ts.Symbol)=>symbol.declarations?.some(d=>{
     if(ts.isImportClause(d))return d.isTypeOnly
     if(ts.isImportSpecifier(d))return d.isTypeOnly||d.parent.parent.isTypeOnly
@@ -959,7 +967,7 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
   if(!replacementExpression(candidate.expression))return undefined
   const draft=verifiedDraft??freshReferenceDraft(previous,sources,current,sdk,file,selection)
   const original=previous.get(file),text=sources.get(file)
-  const binding=table.bindings?.find(b=>b.id===candidate.binding)
+  const binding=table.bindings?.find(b=>b.id===candidate.binding&&b.inspection!=='number')
   if(!draft||original===undefined||text===undefined||!binding)return undefined
   const write:ArgumentEdit={file,range:selection,oldText:text.slice(selection.start,selection.end),newText:candidate.expression}
   const edits=draft.holes.map(h=>h.role===draft.selected.role

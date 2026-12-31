@@ -1,4 +1,4 @@
-import type { InspectionValue, SourceInspection, SourceOccurrence } from '@nuinuicad/sdk/development'
+import type { InspectionValue, SourceInspection, SourceOccurrence, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 
 const finite=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value)
@@ -16,17 +16,19 @@ export function validInspectionValue(value:unknown):value is InspectionValue{
 
 const boundedText=(value:unknown):value is string=>typeof value==='string'&&value.length<=16384
 const ordinal=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0
+function validFrames(value:unknown):value is SourceOccurrence['frames']{
+  return Array.isArray(value)&&value.length<=128&&Array.from(value).every(frame=>record(frame)&&only(frame,['site','instance','definition','ordinal'])
+    &&boundedText(frame.site)&&boundedText(frame.instance)&&ordinal(frame.definition)&&ordinal(frame.ordinal))
+}
 function validTarget(value:unknown):value is SourceOccurrence{
   return record(value)&&only(value,['site','instance','ordinal','projection','frames'])&&boundedText(value.site)&&boundedText(value.instance)
-    &&ordinal(value.ordinal)&&value.projection==='result'&&Array.isArray(value.frames)&&value.frames.length<=128
-    &&Array.from(value.frames).every(frame=>record(frame)&&only(frame,['site','instance','definition','ordinal'])&&boundedText(frame.site)&&boundedText(frame.instance)
-      &&ordinal(frame.definition)&&ordinal(frame.ordinal))
+    &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end')&&validFrames(value.frames)
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
   return Array.from(values).every((item:unknown)=>{
-    if(!record(item)||!only(item,['target','role','value'])||!boundedText(item.role)||!validTarget(item.target)||!validInspectionValue(item.value))return false
+    if(!record(item)||!only(item,['target','role','value'])||!boundedText(item.role)||!validTarget(item.target)||item.target.projection!=='result'||!validInspectionValue(item.value))return false
     const target=item.target
     chars+=target.site.length+target.instance.length+item.role.length+128+target.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
     return chars<=2*1024*1024
@@ -59,8 +61,47 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
   return true
 }
 
+const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
+const frameChars=(frames:SourceOccurrence['frames'])=>frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
+export function validBindingInspections(values:unknown):values is readonly BindingInspection[]{
+  if(!Array.isArray(values)||values.length>10000)return false
+  let chars=0
+  return Array.from(values).every((item:unknown)=>{
+    if(!record(item)||!only(item,['binding','instance','ordinal','frames','value','geometry'])||!boundedText(item.binding)
+      ||!boundedText(item.instance)||!ordinal(item.ordinal)||!validFrames(item.frames)||(!validInspectionValue(item.value)&&!unavailableValue(item.value)))return false
+    if(item.geometry!==undefined&&(!validTarget(item.geometry)||!record(item.value)||item.value.kind!=='point'&&item.value.kind!=='path'))return false
+    const geometry=item.geometry as SourceOccurrence|undefined
+    chars+=item.binding.length+item.instance.length+frameChars(item.frames)+128+(geometry?geometry.site.length+geometry.instance.length+frameChars(geometry.frames):0)
+    return chars<=2*1024*1024
+  })
+}
+export function validBindingInspectionSites(sites:SourceSites,values:readonly BindingInspection[]):boolean{
+  if(!validBindingInspections(values))return false
+  const declarations=new Map(sites.bindings?.map(binding=>[binding.id,binding])??[])
+  const calls=new Map(sites.calls.map(call=>[call.id,call]))
+  const validScope=(instance:string,frames:SourceOccurrence['frames'])=>instance===(frames.at(-1)?.instance??'entry')
+    &&frames.every(frame=>calls.get(frame.site)?.operation==='part'&&!!calls.get(frame.site)?.definition)
+  const census=new Map<string,Set<number>>()
+  for(const item of values){
+    const expected=declarations.get(item.binding)?.inspection
+    if(!expected||!validScope(item.instance,item.frames)||item.value.kind!=='unavailable'&&item.value.kind!==expected)return false
+    if(item.geometry){
+      const origin=calls.get(item.geometry.site)
+      if(!origin||origin.operation==='part'||!validScope(item.geometry.instance,item.geometry.frames))return false
+      const path=origin.operation==='segment'||origin.operation==='bezier'
+      if(item.value.kind==='path'){
+        if(!path||item.geometry.projection!=='result'||item.value.pathKind!==origin.operation)return false
+      }else if(item.value.kind!=='point'||(path?item.geometry.projection==='result':item.geometry.projection!=='result'))return false
+    }
+    const key=JSON.stringify([item.binding,item.instance]),ordinals=census.get(key)??new Set<number>()
+    if(ordinals.has(item.ordinal))return false
+    ordinals.add(item.ordinal);census.set(key,ordinals)
+  }
+  return [...census.values()].every(ordinals=>Math.max(...ordinals)===ordinals.size-1)
+}
+
 export type InspectionSelection = Readonly<{file:string;offset:number;start:number;end:number}>
-export type InspectionRow = Readonly<{role:string;value:string;unit:'mm'|'deg';copy:string}>
+export type InspectionRow = Readonly<{role:string;value:string;unit:'mm'|'deg'|'none';copy:string}>
 export type InspectionQuery = Readonly<{status:'ok';rows:readonly InspectionRow[];path?:readonly string[]}> |
   Readonly<{status:'outside'|'not-executed'|'ambiguous'|'unavailable'}>
 
@@ -69,24 +110,90 @@ const sameOccurrence=(a:SourceOccurrence,b:SourceOccurrence)=>a.site===b.site&&a
   &&JSON.stringify(a.frames)===JSON.stringify(b.frames)
 const numberText=(value:number)=>Object.is(value,-0)?'-0':String(value)
 const coordinate=(point:{x:number;y:number})=>'('+numberText(point.x)+', '+numberText(point.y)+')'
-function rowsFor(role:string,value:InspectionValue):readonly InspectionRow[]{
+function rowsFor(role:string,value:InspectionValue,binding=false):readonly InspectionRow[]{
   const numeric=(role:string,number:number,unit:InspectionRow['unit']='mm'):InspectionRow=>{
     const copy=numberText(number);return {role,value:copy,unit,copy}
   }
   const pointRow=(role:string,point:{x:number;y:number}):InspectionRow=>{
     const copy=coordinate(point);return {role,value:copy,unit:'mm',copy}
   }
-  if(value.kind==='number')return [numeric(role,value.value,/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role)?'deg':'mm')]
+  if(value.kind==='number')return [numeric(role,value.value,binding?'none':/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role)?'deg':'mm')]
   if(value.kind==='point')return [pointRow(role,value.point),numeric(role+'.x',value.point.x),numeric(role+'.y',value.point.y)]
   return [numeric('length',value.length),pointRow('start',value.start),pointRow('end',value.end),
     ...(value.startAngleDeg===undefined?[]:[numeric('startAngle',value.startAngleDeg,'deg')]),
     ...(value.endAngleDeg===undefined?[]:[numeric('endAngle',value.endAngleDeg,'deg')])]
 }
 
+function qualifyFrames<T>(sites:SourceSites,matches:readonly T[],selected:SourceOccurrence,framesOf:(value:T)=>SourceOccurrence['frames']):T[]{
+  // Compare actual enclosing invocation paths, not just the leaf
+  // owner. A selected parent can identify its descendant receipt, but
+  // never a child of a different invocation of the same parent.
+  type Frame=SourceOccurrence['frames'][number]
+  const sameFrame=(a:Frame,b:Frame)=>a.instance===b.instance&&a.site===b.site&&a.definition===b.definition&&a.ordinal===b.ordinal
+  const definitions=new Map(sites.calls.filter(call=>call.definition).map(call=>[call.id,call.definition!]))
+  const lexicalKey=(frame:Frame)=>{
+    const definition=definitions.get(frame.site)
+    return definition?JSON.stringify([definition.file,definition.range.start,definition.range.end]):undefined
+  }
+  // Use the deepest actual frame for each common runtime or lexical
+  // part definition. Recursion can repeat that definition along an
+  // otherwise identical prefix, so prefix-only matching is insufficient.
+  const lastFrames=(frames:SourceOccurrence['frames'])=>{
+    const map=new Map<string,{frame:Frame;depth:number}>()
+    for(const [index,frame] of frames.entries()){
+      const entry={frame,depth:index+1},key=lexicalKey(frame)
+      map.set('runtime:'+frame.definition,entry)
+      if(key!==undefined)map.set('lexical:'+key,entry)
+    }
+    return map
+  }
+  const selectedFrames=lastFrames(selected.frames)
+  let requiredDepth=0
+  const qualified=matches.flatMap(receipt=>{
+    const frames=framesOf(receipt),other=selected.frames
+    let common=0
+    while(common<frames.length&&common<other.length&&sameFrame(frames[common]!,other[common]!))common++
+    let conflictDepth=0
+    for(const [key,actual] of lastFrames(frames)){
+      const expected=selectedFrames.get(key)
+      if(expected&&!sameFrame(actual.frame,expected.frame))conflictDepth=Math.max(conflictDepth,expected.depth)
+    }
+    if(conflictDepth){
+      requiredDepth=Math.max(requiredDepth,conflictDepth)
+      return []
+    }
+    return [{receipt,common}]
+  })
+  if(!qualified.length)return []
+  const depth=Math.max(...qualified.map(item=>item.common))
+  // An unrelated root/sibling receipt cannot hide the fact that this
+  // selected part did not execute a matching source call.
+  if(depth<requiredDepth)return []
+  return qualified.filter(item=>item.common===depth).map(item=>item.receipt)
+}
+
+function inspectBinding(sites:SourceSites,binding:NonNullable<SourceSites['bindings']>[number],receipts:readonly BindingInspection[]|undefined,
+  outputs:readonly (SourceOccurrence&{path:readonly string[]})[],selected?:SourceOccurrence):InspectionQuery{
+  if(!receipts||!validBindingInspectionSites(sites,receipts))return {status:'unavailable'}
+  let matches=receipts.filter(receipt=>receipt.binding===binding.id)
+  if(!matches.length)return {status:'not-executed'}
+  if(selected){
+    matches=qualifyFrames(sites,matches,selected,receipt=>receipt.frames)
+    if(!matches.length)return {status:'not-executed'}
+    const same=matches.filter(receipt=>receipt.geometry&&sameOccurrence(receipt.geometry,selected)&&receipt.geometry.projection===selected.projection)
+    if(same.length)matches=same
+  }
+  if(matches.length!==1)return {status:'ambiguous'}
+  const match=matches[0]!
+  if(match.value.kind==='unavailable')return {status:'unavailable'}
+  const output=match.geometry&&outputs.find(item=>sameOccurrence(item,match.geometry!)&&item.projection===match.geometry!.projection)
+  return {status:'ok',rows:rowsFor(match.value.kind==='number'?binding.inspectionName??'value':'result',match.value,true),...(output?{path:output.path}:{})}
+}
+
 // Current receipt lookup only. Static spans identify the authored role;
 // the executed occurrence (not identical numeric coordinates) owns values.
 export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly SourceInspection[]|undefined,selection:InspectionSelection,
-  outputs:readonly (SourceOccurrence&{path:readonly string[]})[],selected?:SourceOccurrence):InspectionQuery{
+  outputs:readonly (SourceOccurrence&{path:readonly string[]})[],selected?:SourceOccurrence,bindingReceipts?:readonly BindingInspection[]):InspectionQuery{
   const {file,offset,start,end}=selection
   if(![offset,start,end].every(Number.isSafeInteger)||start<0||end<start||offset<start||offset>end)return {status:'outside'}
   const exact=(range:{start:number;end:number})=>start!==end&&range.start===start&&range.end===end
@@ -94,6 +201,15 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const calls=sites.calls.filter(call=>call.file===file&&call.operation!=='part')
   const direct=calls.filter(call=>exact(call.call)||hit(call.call,offset))
   const named=sites.bindings?.filter(binding=>binding.file===file&&authored(binding.name))??[]
+  const bindingCandidates=(sites.bindings??[]).filter(binding=>binding.file===file&&binding.inspection
+    &&(authored(binding.name)||!direct.length&&authored(binding.initializer)||exact(binding.initializer)&&!direct.some(call=>exact(call.call))))
+  if(bindingCandidates.length===1){
+    const binding=bindingCandidates[0]!
+    const directInitializer=calls.some(call=>call.call.start===binding.initializer.start&&call.call.end===binding.initializer.end)
+    // The existing direct constructor-name route remains available if
+    // the independent binding ledger overflows or is unavailable.
+    if(!directInitializer)return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
+  }else if(bindingCandidates.length>1)return {status:'outside'}
   const bound=direct.length?[]:calls.filter(call=>named.some(binding=>binding.initializer.start===call.call.start&&binding.initializer.end===call.call.end))
   const terminal=direct.length||bound.length?[]:calls.filter(call=>offset===call.call.end)
   const matching=direct.length?direct:bound.length?bound:terminal
@@ -120,51 +236,8 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
       // argument from a different loop ordinal or part invocation.
       return {status:'not-executed'}
     }else{
-      // Compare actual enclosing invocation paths, not just the leaf
-      // owner. A selected parent can identify its descendant receipt, but
-      // never a child of a different invocation of the same parent.
-      type Frame=SourceOccurrence['frames'][number]
-      const sameFrame=(a:Frame,b:Frame)=>a.instance===b.instance&&a.site===b.site&&a.definition===b.definition&&a.ordinal===b.ordinal
-      const definitions=new Map(sites.calls.filter(call=>call.definition).map(call=>[call.id,call.definition!]))
-      const lexicalKey=(frame:Frame)=>{
-        const definition=definitions.get(frame.site)
-        return definition?JSON.stringify([definition.file,definition.range.start,definition.range.end]):undefined
-      }
-      // Use the deepest actual frame for each common runtime or lexical
-      // part definition. Recursion can repeat that definition along an
-      // otherwise identical prefix, so prefix-only matching is insufficient.
-      const lastFrames=(frames:SourceOccurrence['frames'])=>{
-        const map=new Map<string,{frame:Frame;depth:number}>()
-        for(const [index,frame] of frames.entries()){
-          const entry={frame,depth:index+1},key=lexicalKey(frame)
-          map.set('runtime:'+frame.definition,entry)
-          if(key!==undefined)map.set('lexical:'+key,entry)
-        }
-        return map
-      }
-      const selectedFrames=lastFrames(selected.frames)
-      let requiredDepth=0
-      const qualified=matches.flatMap(receipt=>{
-        const frames=receipt.target.frames,other=selected.frames
-        let common=0
-        while(common<frames.length&&common<other.length&&sameFrame(frames[common]!,other[common]!))common++
-        let conflictDepth=0
-        for(const [key,actual] of lastFrames(frames)){
-          const expected=selectedFrames.get(key)
-          if(expected&&!sameFrame(actual.frame,expected.frame))conflictDepth=Math.max(conflictDepth,expected.depth)
-        }
-        if(conflictDepth){
-          requiredDepth=Math.max(requiredDepth,conflictDepth)
-          return []
-        }
-        return [{receipt,common}]
-      })
-      if(!qualified.length)return {status:'not-executed'}
-      const depth=Math.max(...qualified.map(item=>item.common))
-      // An unrelated root/sibling receipt cannot hide the fact that this
-      // selected part did not execute a matching source call.
-      if(depth<requiredDepth)return {status:'not-executed'}
-      matches=qualified.filter(item=>item.common===depth).map(item=>item.receipt)
+      matches=qualifyFrames(sites,matches,selected,receipt=>receipt.target.frames)
+      if(!matches.length)return {status:'not-executed'}
     }
   }
   if(matches.length!==1)return {status:'ambiguous'}
