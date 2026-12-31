@@ -14,7 +14,8 @@ use super::joined_path_evaluator::join_identity_free_paths;
 use super::numeric_expression::{
     arc_public_angles, bezier_public_angles, computed_reference_value,
 };
-use super::path_reverse_geometry::reverse_identity_free_path;
+use super::offset_types::offset_line_endpoint_measurements_from_values;
+use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -446,10 +447,17 @@ fn native_cubic_length(path: &Value) -> Option<f64> {
 fn near_points(a: StructuralPoint, b: StructuralPoint) -> bool {
     (a.x - b.x).hypot(a.y - b.y) <= super::offset_types::EPSILON
 }
-fn joined_segment_total(path: &Value) -> Option<f64> {
+fn joined_segment_total(path: &Value, reverse: bool) -> Option<f64> {
+    let segments = path.get("segments")?.as_array()?;
     let mut total = 0.0;
-    for s in path.get("segments")?.as_array()? {
-        total += s.get("length")?.as_f64()?;
+    if reverse {
+        for s in segments.iter().rev() {
+            total += s.get("length")?.as_f64()?;
+        }
+    } else {
+        for s in segments {
+            total += s.get("length")?.as_f64()?;
+        }
     }
     total.is_finite().then_some(total)
 }
@@ -477,13 +485,27 @@ fn validate_joined(path: &Value) -> Result<(), String> {
             Some("bezier") => {
                 native_point(segment, "control1")?;
                 native_point(segment, "control2")?;
-                approximate_segment_length(segment, BEZIER_LENGTH_STEPS).ok_or_else(bad)?
+                let current =
+                    approximate_segment_length(segment, BEZIER_LENGTH_STEPS).ok_or_else(bad)?;
+                if current == length {
+                    current
+                } else {
+                    approximate_segment_length(
+                        &reverse_bezier_segment_shape(segment).ok_or_else(bad)?,
+                        BEZIER_LENGTH_STEPS,
+                    )
+                    .ok_or_else(bad)?
+                }
             }
             Some("arc") => {
                 let center = native_point(segment, "center")?;
                 let radius = native_number(segment, "radius")?;
                 let sweep = native_number(segment, "sweepAngleDeg")?;
-                native_number(segment, "startAngleDeg")?;
+                let angle = native_number(segment, "startAngleDeg")?;
+                let (_, _, actual, _) = arc_public_angles(segment);
+                if angle < 0.0 || angle > 360.0 || actual.is_some_and(|actual| actual != angle) {
+                    return Err(bad());
+                }
                 if radius <= 0.0
                     || sweep.abs() > 360.0
                     || !valid_reverse_arc(segment, center, a, b, radius, sweep)
@@ -510,52 +532,43 @@ fn validate_joined(path: &Value) -> Result<(), String> {
         return Err(bad());
     }
     let stored = native_number(path, "length")?;
-    if joined_segment_total(path) != Some(stored)
-        && reverse_identity_free_path(path)
-            .as_ref()
-            .and_then(joined_segment_total)
-            != Some(stored)
+    if joined_segment_total(path, false) != Some(stored)
+        && joined_segment_total(path, true) != Some(stored)
+    {
+        return Err(bad());
+    }
+    let (_, _, start_tangent, end_tangent) =
+        offset_line_endpoint_measurements_from_values(segments);
+    if path.get("startTangentAngleDeg") != Some(&start_tangent)
+        || path.get("endTangentAngleDeg") != Some(&end_tangent)
     {
         return Err(bad());
     }
     Ok(())
 }
-fn joined_result(path: &Value, predecessor: Option<&Value>) -> Result<Value, String> {
-    // Preserve native aggregate and primitive measurements. Renderer receives
-    // a bounded presentation angle from the actual radial endpoint.
-    let canonical =
+fn joined_result(path: &Value, fresh: bool) -> Result<Value, String> {
+    // Joined SDK primitives use actual bounded radial angles, rather than
+    // carrying historical authored/reversed angles into later operations.
+    // The legacy materialized lane retains its original metadata.
+    let mut canonical =
         identity_free_geometry_value(path).ok_or_else(|| "Invalid joined path".to_owned())?;
     let segments = canonical["segments"]
-        .as_array()
+        .as_array_mut()
         .ok_or_else(|| "Missing joined segments".to_owned())?;
-    let presentation = segments
-        .iter()
-        .map(|s| {
-            if s["kind"] == "arc" {
-                let (_, _, start, _) = arc_public_angles(s);
-                let angle = start.unwrap_or_else(|| {
-                    super::math::normalize_degrees(s["startAngleDeg"].as_f64().unwrap_or(f64::NAN))
-                });
-                json!(angle)
-            } else {
-                Value::Null
-            }
-        })
-        .collect::<Vec<_>>();
-    let stored = native_number(path, "length")?;
-    let mut result = json!({"path":canonical,"presentationStartAngles":presentation});
-    if joined_segment_total(path) != Some(stored) {
-        let original = predecessor
-            .filter(|p| joined_segment_total(p) == Some(stored))
-            .and_then(|p| p.get("segments"))
-            .and_then(Value::as_array)
-            .ok_or_else(|| "Invalid joined path aggregate".to_owned())?;
-        result["oppositeLengths"] = json!(original
-            .iter()
-            .map(|s| native_number(s, "length"))
-            .collect::<Result<Vec<_>, _>>()?);
+    for s in segments.iter_mut() {
+        if s["kind"] == "arc" {
+            let (_, _, start, _) = arc_public_angles(s);
+            let angle = start.unwrap_or_else(|| {
+                super::math::normalize_degrees(s["startAngleDeg"].as_f64().unwrap_or(f64::NAN))
+            });
+            finite(&[angle])?;
+            s["startAngleDeg"] = json!(angle);
+        }
     }
-    Ok(result)
+    if fresh {
+        validate_joined(&canonical)?;
+    }
+    Ok(json!({"path":canonical}))
 }
 fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, String> {
     let sources = paths
@@ -566,8 +579,7 @@ fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, Stri
         validate_path(path)?;
     }
     let joined = join_identity_free_paths(&sources, closed)?;
-    validate_joined(&joined)?;
-    joined_result(&joined, None)
+    joined_result(&joined, true)
 }
 // Trusted SDK carriers are strict at the raw boundary too: reject absent,
 // disconnected or non-finite geometry before applying native mutations.
@@ -692,7 +704,7 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
     let next = reverse_identity_free_path(&canonical)
         .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
     match kind {
-        "joinedPath" => joined_result(&next, Some(&canonical)),
+        "joinedPath" => joined_result(&next, false),
         "line" => {
             let start = computed_reference_value(&next, "startAngleDeg");
             let end = computed_reference_value(&next, "endAngleDeg");
@@ -1183,7 +1195,11 @@ mod native_controls {
         );
         assert_eq!(result["ok"], true, "{result}");
         let actual = &result["geometry"]["path"];
-        let expected = identity_free_geometry_value(geometry("joined")).unwrap();
+        let mut expected = identity_free_geometry_value(geometry("joined")).unwrap();
+        // Legacy historical -90° and SDK bounded actual radial 270°
+        // represent the same native primitive; all geometry is identical.
+        assert_eq!(expected["segments"][1]["startAngleDeg"], -90.0);
+        expected["segments"][1]["startAngleDeg"] = json!(270.0);
         assert_eq!(actual, &expected);
         close(&actual["length"], &json!(12.0 + 5.0 * std::f64::consts::PI));
         assert_eq!(actual["segments"][1]["sweepAngleDeg"], 90.0);

@@ -240,6 +240,9 @@ test('real wasm: ordered mixed join, exact endpoint continuity, closure and reve
   assert.equal(exact({op:'join',paths:[],closed:false}).ok,false)
   assert.equal(exact({op:'join',paths:[first,line([1,0],[2,0])],closed:false}).ok,false)
   assert.equal(exact({op:'join',paths:[first],closed:true}).ok,false)
+  assert.equal(exact({op:'reverse',path:{...j,startTangentAngleDeg:333}}).ok,false)
+  const forgedAngle={...j,segments:[j.segments[0],{...j.segments[1],startAngleDeg:0}]}
+  assert.equal(exact({op:'join',paths:[forgedAngle],closed:false}).ok,false)
   assert.equal(exact({op:'reverse',path:{...j,length:0}}).ok,false)
   assert.equal(exact({op:'join',paths:[{...arc,end:{x:100,y:0}}],closed:false}).ok,false)
   // Native admitted actual endpoint, not angle-reconstructed 360-degree point.

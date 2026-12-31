@@ -41,10 +41,10 @@ test('polyline canvas evidence preserves ordered edges and native closure',()=>{
   assert.equal(validCanvasGeometry(boundaryValue,[{...closeBoundary,segments:[closeBoundary.segments[0],{...closeBoundary.segments[1],end:{x:2e-9,y:0}}]}]),false)
 })
 
-test('joined geometry validates mixed primitives, physical continuity and opposite aggregate proof',()=>{
+test('joined geometry validates mixed primitives, physical continuity and reverse summation proof',()=>{
   const a={x:-12,y:0},b={x:0,y:0},c={x:10,y:10},center={x:0,y:10}
   const arcLength=5*Math.PI,length=12+arcLength
-  const shape:Extract<CanvasGeometry,{kind:'joinedPath'}>={kind:'joinedPath',path:['shape'],start:a,end:c,closed:false,length,startTangentAngleDeg:0,endTangentAngleDeg:270,
+  const shape:Extract<CanvasGeometry,{kind:'joinedPath'}>={kind:'joinedPath',path:['shape'],start:a,end:c,closed:false,length,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:270,
     segments:[{kind:'line',start:a,end:b,length:12},{kind:'arc',start:b,end:c,center,radius:10,startAngleDeg:270,sweepAngleDeg:90,length:arcLength}]}
   const value={shape:{kind:'joinedPath',start:a,end:c,closed:false,length,startAngleDeg:0,endAngleDeg:270}}
   assert.equal(validCanvasGeometry(value,[shape]),true)
@@ -53,15 +53,20 @@ test('joined geometry validates mixed primitives, physical continuity and opposi
     {...shape,segments:[shape.segments[0],{...shape.segments[1],start:{x:1,y:0}}]},
     {...shape,segments:[shape.segments[0],{...shape.segments[1],end:{x:20,y:10}}]},
     {...shape,segments:[shape.segments[0],{...shape.segments[1],length:0}]},
-    {...shape,oppositeLengths:[0,1]}
+    {...shape,reverseSum:true,segments:[shape.segments[0],{...shape.segments[1],length:0}]}
   ])assert.equal(validCanvasGeometry(value,[bad]),false)
   const altered={...shape,segments:[shape.segments[0]!,{...shape.segments[1]!,length:arcLength-1}]}
   assert.equal(validCanvasGeometry(value,[altered]),false)
+  const twoUnit:Extract<CanvasGeometry,{kind:'joinedPath'}>={kind:'joinedPath',path:['shape'],start:{x:0,y:0},end:{x:2,y:0},closed:false,length:2,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:180,segments:[
+    {kind:'line',start:{x:0,y:0},end:{x:1,y:0},length:1},{kind:'line',start:{x:1,y:0},end:{x:2,y:0},length:1}]}
+  const twoValue={shape:{kind:'joinedPath',start:twoUnit.start,end:twoUnit.end,closed:false,length:2,startAngleDeg:0,endAngleDeg:180}}
+  assert.equal(validCanvasGeometry(twoValue,[twoUnit]),true)
+  assert.equal(validCanvasGeometry(twoValue,[{...twoUnit,reverseSum:true,segments:twoUnit.segments.map((s,i)=>({...s,length:i*2}))}]),false)
   // Actual native reversal of [1e16,1,1] preserves the original sum.
   const p0={x:0,y:0},p1={x:1e16,y:0},p2={x:1e16,y:1},p3={x:1e16,y:2}
   const reverseShape:Extract<CanvasGeometry,{kind:'joinedPath'}>={kind:'joinedPath',path:['shape'],start:p3,end:p0,closed:false,length:1e16,
-    startTangentAngleDeg:270,endTangentAngleDeg:0,segments:[{kind:'line',start:p3,end:p2,length:1},{kind:'line',start:p2,end:p1,length:1},{kind:'line',start:p1,end:p0,length:1e16}],oppositeLengths:[1e16,1,1]}
+    startTangentAngleDeg:270,endTangentAngleDeg:0,segments:[{kind:'line',start:p3,end:p2,length:1},{kind:'line',start:p2,end:p1,length:1},{kind:'line',start:p1,end:p0,length:1e16}],reverseSum:true}
   const reverseValue={shape:{kind:'joinedPath',start:p3,end:p0,closed:false,length:1e16,startAngleDeg:270,endAngleDeg:0}}
   assert.equal(validCanvasGeometry(reverseValue,[reverseShape]),true)
-  assert.equal(validCanvasGeometry(reverseValue,[{...reverseShape,oppositeLengths:undefined}]),false)
+  assert.equal(validCanvasGeometry(reverseValue,[{...reverseShape,reverseSum:false}]),false)
 })

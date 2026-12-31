@@ -436,12 +436,12 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
 type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number}
   | {kind:'bezier';start:Point;end:Point;control1:Point;control2:Point;length:number}
   | {kind:'arc';start:Point;end:Point;center:Point;radius:number;startAngleDeg:number;sweepAngleDeg:number;length:number}>
-type JoinedEvidence = Readonly<{segments:readonly JoinedPrimitive[];presentationStartAngles:readonly (number|null)[];oppositeLengths?:readonly number[]}>
+type JoinedEvidence = Readonly<{segments:readonly JoinedPrimitive[];reverseSum:boolean}>
 const joinedEvidence=new WeakMap<JoinedPath,JoinedEvidence>()
 function joinedPathResult(value:unknown):JoinedPath{
-  const result=objectRecord(value,['path','presentationStartAngles'],['oppositeLengths'])
+  const result=objectRecord(value,['path'])
   const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
-  if(raw.kind!=='joinedPath'||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length||!Array.isArray(result.presentationStartAngles)||result.presentationStartAngles.length!==raw.segments.length)throw Error('Invalid WASM joined path')
+  if(raw.kind!=='joinedPath'||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM joined path')
   const start=objectPoint(raw.start),end=objectPoint(raw.end),length=finite(raw.length,'length')
   const segments=Object.freeze(Array.from(raw.segments,(value:unknown):JoinedPrimitive=>{
     const field=value as Record<string,unknown>
@@ -453,23 +453,16 @@ function joinedPathResult(value:unknown):JoinedPath{
     if(kind==='bezier')return Object.freeze({kind,start:a,end:b,length:n,control1:objectPoint(raw.control1),control2:objectPoint(raw.control2)})
     if(kind==='arc'){
       const radius=finite(raw.radius,'radius'),sweepAngleDeg=finite(raw.sweepAngleDeg,'sweep angle')
-      if(radius<=0||Math.abs(sweepAngleDeg)>360)throw Error('Invalid WASM joined arc')
-      return Object.freeze({kind,start:a,end:b,length:n,center:objectPoint(raw.center),radius,sweepAngleDeg,startAngleDeg:finite(raw.startAngleDeg,'start angle')})
+      const startAngleDeg=finite(raw.startAngleDeg,'start angle')
+      if(radius<=0||Math.abs(sweepAngleDeg)>360||startAngleDeg<0||startAngleDeg>360)throw Error('Invalid WASM joined arc')
+      return Object.freeze({kind,start:a,end:b,length:n,center:objectPoint(raw.center),radius,sweepAngleDeg,startAngleDeg})
     }
     throw Error('Invalid WASM joined primitive')
   }))
-  const presentationStartAngles=Object.freeze(Array.from(result.presentationStartAngles,(v:unknown,i)=>{
-    if(segments[i]!.kind!=='arc'){if(v!==null)throw Error('Unexpected arc presentation angle');return null}
-    const angle=finite(v,'presentation angle')
-    if(angle<0||angle>360)throw Error('Invalid arc presentation angle')
-    return angle
-  }))
-  const oppositeLengths=result.oppositeLengths===undefined?undefined:Array.isArray(result.oppositeLengths)&&result.oppositeLengths.length===segments.length?Object.freeze(Array.from(result.oppositeLengths,v=>finite(v,'opposite length'))):undefined
-  if(result.oppositeLengths!==undefined&&!oppositeLengths)throw Error('Invalid WASM joined length proof')
-  const sum=segments.reduce((total,s)=>total+s.length,0)
-  if(length<0||oppositeLengths?.some(n=>n<0)||sum!==length&&oppositeLengths?.reduce((total,n)=>total+n,0)!==length)throw Error('Invalid WASM joined total length')
+  const sum=segments.reduce((total,s)=>total+s.length,0),reverseSum=sum!==length
+  if(length<0||reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
   const joined:JoinedPath=Object.freeze({kind:'joinedPath',closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)})
-  paths.add(joined);joinedEvidence.set(joined,{segments,presentationStartAngles,...(oppositeLengths?{oppositeLengths}:{})})
+  paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum})
   return markPartValue(joined)
 }
 /** Join existing paths in authored order; reverse individual paths when needed. */
@@ -561,7 +554,7 @@ export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
   {kind:'bezier';segments:readonly CanvasCubic[]} |
   {kind:'polyline';start:CanvasPosition;end:CanvasPosition;segments:readonly Readonly<{start:CanvasPosition;end:CanvasPosition;length:number}>[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
-  {kind:'joinedPath';start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;oppositeLengths?:readonly number[];startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
+  {kind:'joinedPath';start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
 const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
@@ -576,13 +569,13 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   if(item.kind==='polyline'){const polyline=item as Polyline;return {kind:'polyline',path,start:position(item.start),end:position(item.end),closed:polyline.closed,length:item.length,reverseSum:polylineReverseSum.get(polyline)??false,startTangentAngleDeg:item.startAngleDeg??null,endTangentAngleDeg:item.endAngleDeg??null,segments:polylineEvidence.get(polyline)!.map(s=>({start:position(s.start),end:position(s.end),length:s.length}))}}
   if(item.kind==='joinedPath'){
     const joined=item as JoinedPath,e=joinedEvidence.get(joined)!
-    const segments=e.segments.map((s,i):CanvasJoinedPrimitive=>{
+    const segments=e.segments.map((s):CanvasJoinedPrimitive=>{
       const base={start:position(s.start),end:position(s.end),length:s.length}
-      return s.kind==='arc'?{...base,kind:'arc',center:position(s.center),radius:s.radius,startAngleDeg:e.presentationStartAngles[i]!,sweepAngleDeg:s.sweepAngleDeg}
+      return s.kind==='arc'?{...base,kind:'arc',center:position(s.center),radius:s.radius,startAngleDeg:s.startAngleDeg,sweepAngleDeg:s.sweepAngleDeg}
         :s.kind==='bezier'?{...base,kind:'bezier',control1:position(s.control1),control2:position(s.control2)}:{...base,kind:'line'}
     })
     return {kind:'joinedPath',path,start:position(joined.start),end:position(joined.end),closed:joined.closed,length:joined.length,
-      startTangentAngleDeg:joined.startAngleDeg??null,endTangentAngleDeg:joined.endAngleDeg??null,segments,...(e.oppositeLengths?{oppositeLengths:e.oppositeLengths}:{})}
+      startTangentAngleDeg:joined.startAngleDeg??null,endTangentAngleDeg:joined.endAngleDeg??null,segments,reverseSum:e.reverseSum}
   }
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
     start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)

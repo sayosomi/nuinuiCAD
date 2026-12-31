@@ -460,7 +460,7 @@ test('actual SDK joins ordered mixed paths and reverses exact native composite g
   const large=joinPaths([segment(point(0,0),point(1e16,0)),segment(point(1e16,0),point(1e16,1)),segment(point(1e16,1),point(1e16,2))])
   const r=canvasGeometry(reverse(large),['large'])
   assert.equal(r?.kind,'joinedPath')
-  if(r?.kind==='joinedPath')assert.deepEqual(r.oppositeLengths,[1e16,1,1])
+  if(r?.kind==='joinedPath'){assert.equal(r.reverseSum,true);assert.deepEqual(r.segments.map(s=>s.length),[1,1,1e16])}
   assert.throws(()=>joinPaths([]))
   assert.throws(()=>joinPaths([line],true))
   assert.throws(()=>joinPaths([line,segment(point(100,0),point(101,0))]))
