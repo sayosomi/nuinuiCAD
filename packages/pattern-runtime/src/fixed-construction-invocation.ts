@@ -18,7 +18,7 @@ export function completeFixedConstructionUses(sites:SourceSites,uses:readonly So
   for(const use of uses){
     if(calls.get(use.target.site)!==operation)continue
     if(!roles.some(r=>r===use.role)||use.pathKinds!==undefined||use.target.projection!=='result'||use.target.pathKind!==undefined||!Number.isSafeInteger(use.target.ordinal)||use.target.ordinal<0
-      ||use.input&&sourceReferenceKind(calls.get(use.input.site)??'',use.input.projection)!=='point')return false
+      ||use.input&&sourceReferenceKind(calls.get(use.input.site)??'',use.input)!=='point')return false
     const key=resultReceiptKey(use.target),group=groups.get(key)??new Set<string>()
     if(group.has(use.role))return false
     group.add(use.role);groups.set(key,group)

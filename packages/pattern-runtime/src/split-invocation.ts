@@ -40,7 +40,7 @@ export function completeConstructionUseRosters(sites:SourceSites,uses:readonly S
     }
     if(input){
       const producer=calls.get(input.site)??''
-      if(sourceReferenceKind(producer,input.projection)!==(path?'path':'point')||path&&(!sourceMatchesPathKind(producer,pathKinds?.input)||input.pathKind!==undefined&&input.pathKind!==pathKinds?.input))return false
+      if(sourceReferenceKind(producer,input)!==(path?'path':'point')||path&&(!sourceMatchesPathKind(producer,pathKinds?.input)||input.pathKind!==undefined&&input.pathKind!==pathKinds?.input))return false
     }
     const key=JSON.stringify([target.site,target.instance,target.ordinal,target.frames])
     const group=groups.get(key)??new Map<string,SourceUse>()

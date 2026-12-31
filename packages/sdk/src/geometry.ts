@@ -1421,7 +1421,14 @@ export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scal
 export type TransformInput<S extends TransformSource=TransformSource> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
-function applyTransform(source:unknown,transform:object):TransformSource{
+function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformSource{
+  const result=constructTransform(source,transform)
+  // Successful native construction has checked the exact branded source.
+  inputs?.unshift({role:'source',value:source as TransformSource})
+  return retainInputs(result,inputs)
+}
+
+function constructTransform(source:unknown,transform:object):TransformSource{
   if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline, JoinedPath or OffsetPath')
   if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
   const path=source as Path
@@ -1451,14 +1458,15 @@ export function transform<S extends TransformSource>(input:TransformInput<S>):Tr
 export function transform(input:unknown,...rest:unknown[]):TransformSource{
   if(rest.length>1)throw new TypeError('Too many transform arguments')
   const options=objectRecord(rest.length?rest[0]:input,rest.length?['from']:['source','from'],['to','angle','scale','mirrorX'])
-  const from=tuple(options.from)
-  const to=Object.hasOwn(options,'to')?tuple(options.to):from
-  const angle=Object.hasOwn(options,'angle')?finite(options.angle,'angle'):0
-  const scale=Object.hasOwn(options,'scale')?finite(options.scale,'scale'):1
-  const mirrorX=Object.hasOwn(options,'mirrorX')?options.mirrorX:false
+  const inputs=captureInputs(),from=tuple(options.from,inputs,'from')
+  const to=Object.hasOwn(options,'to')?tuple(options.to,inputs,'to'):from
+  const angle=Object.hasOwn(options,'angle')?measuredNumber(options.angle,'angle',inputs):0
+  const scale=Object.hasOwn(options,'scale')?measuredNumber(options.scale,'scale',inputs):1
+  const suppliedMirror=Object.hasOwn(options,'mirrorX'),mirrorX=suppliedMirror?options.mirrorX:false
   if(scale<=0)throw new RangeError('Transform scale must be positive')
   if(typeof mirrorX!=='boolean')throw new TypeError('Expected boolean mirrorX')
-  return applyTransform(rest.length?input:options.source,{kind:'move',from,to,angle,scale,mirrorX})
+  if(suppliedMirror&&sourceInspectionActive())inputs?.push({role:'mirrorX',value:mirrorX})
+  return applyTransform(rest.length?input:options.source,{kind:'move',from,to,angle,scale,mirrorX},inputs)
 }
 
 /** Reflect across the infinite line through two distinct points. */
@@ -1466,7 +1474,8 @@ export function mirrorMove<S extends TransformSource>(source:S,axisPoint1:Point,
 export function mirrorMove<S extends TransformSource>(input:MirrorMoveInput<S>):TransformResult<S>
 export function mirrorMove(input:unknown,...rest:unknown[]):TransformSource{
   const args=namedOrPositional(input,rest,['source','axisPoint1','axisPoint2'])
-  return applyTransform(args.source,{kind:'reflect',axisPoint1:tuple(args.axisPoint1),axisPoint2:tuple(args.axisPoint2)})
+  const inputs=captureInputs()
+  return applyTransform(args.source,{kind:'reflect',axisPoint1:tuple(args.axisPoint1,inputs,'axisPoint1'),axisPoint2:tuple(args.axisPoint2,inputs,'axisPoint2')},inputs)
 }
 
 export type ReverseInput = Readonly<{path:Path}>
@@ -1684,19 +1693,28 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }
     return value
   }
-  if(fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
-  else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse||fn===extendTrim){
+  const transformed=fn===transform||fn===mirrorMove
+  if(transformed&&typeof value==='object'&&value!==null&&points.has(value)){
+    recordSourceGeometry(site,value,undefined,undefined,'point')
+  }else if(fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection){
+    recordSourceGeometry(site,value as Point)
+  }else if(transformed||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse||fn===extendTrim){
     const path=value as Path
-    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse||fn===extendTrim?path.kind:undefined)
+    const center=fn===through||transformed&&path.kind==='arc'?(path as Arc).center:undefined
+    recordSourceGeometry(site,path,[path.start,path.end],center,transformed||fn===reverse||fn===extendTrim?path.kind:undefined)
     if(fn===extendTrim)recordGeometryInvocation(path,'endpoint')
     if(fn===offsetLine||fn===polarLine)recordGeometryInvocation(path,fn===offsetLine?'offset':'polarLine')
-  }
+  }else return value
   if(fn===between)recordGeometryInvocation(value as Point,'between')
-  if((fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===polarLine||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse||fn===extendTrim)&&typeof value==='object'&&value!==null){
+  if(typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
-      if(references.length)recordSourceUses(value,fn===reverse||fn===extendTrim?references.map(r=>r.role==='target'?r:({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
+      if(references.length)recordSourceUses(value,references.map(r=>{
+        if(fn===reverse||fn===extendTrim&&r.role==='source'||transformed&&r.role==='source'&&paths.has(value))
+          return {...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}}
+        return r
+      }))
       if(sourceInspectionActive()){
         const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
         if(fn===offsetLine||fn===between||fn===polarLine)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':fn===between?'betweenSources':'polarLineSources')

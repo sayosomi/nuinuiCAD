@@ -92,6 +92,7 @@ function validOccurrence(value:unknown,scalarAllowed=false):boolean{
   return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.site==='string'&&r.site.length<=16384
     &&Number.isSafeInteger(r.ordinal)&&typeof r.ordinal==='number'&&r.ordinal>=0
     &&(r.projection==='result'||r.projection==='start'||r.projection==='end'||r.projection==='center'||isPairProjection(r.projection)||scalarAllowed&&r.projection==='scalar'&&r.pathKind===undefined)&&validSourceFrames(r.frames)&&(r.pathKind===undefined||validPathKind(r.pathKind))
+    &&(r.resultKind===undefined||r.resultKind==='point'&&r.projection==='result'&&r.pathKind===undefined)
     &&(isPairProjection(r.projection)?typeof r.splitId==='number'&&Number.isSafeInteger(r.splitId)&&r.splitId>=0:r.splitId===undefined)
 }
 function validSourceOutputs(value:unknown):value is readonly SourceOutput[]{
