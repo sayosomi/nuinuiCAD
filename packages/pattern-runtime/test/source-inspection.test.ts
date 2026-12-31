@@ -63,4 +63,16 @@ test('selected parent qualifies its own nested child but cannot borrow other par
   assert.equal(inspectSourceEvaluation(table,[measured,childReceipt],cursor,[],selectedSecond).status,'ok')
   assert.equal(inspectSourceEvaluation(table,[childReceipt],cursor,[],selectedFirst).status,'not-executed')
   assert.equal(inspectSourceEvaluation(table,[childReceipt],cursor,[],selectedSecond).status,'ok')
+  const recursiveFrame={...first,instance:'first/recursive',ordinal:1}
+  const outerTarget={...target,instance:first.instance,frames:[first]}
+  const innerTarget={...target,instance:recursiveFrame.instance,frames:[first,recursiveFrame]}
+  const outerReceipt={...measured,target:outerTarget},innerReceipt:SourceInspection={...measured,target:innerTarget,value:{kind:'number',value:37}}
+  const selectedOuter={...selectedFirst,frames:[first]},selectedInner={...selectedFirst,instance:recursiveFrame.instance,frames:[first,recursiveFrame]}
+  assert.equal(inspectSourceEvaluation(table,[outerReceipt],cursor,[],selectedInner).status,'not-executed')
+  assert.equal(inspectSourceEvaluation(table,[innerReceipt],cursor,[],selectedOuter).status,'not-executed')
+  const outerQuery=inspectSourceEvaluation(table,[outerReceipt,innerReceipt],cursor,[],selectedOuter)
+  const innerQuery=inspectSourceEvaluation(table,[outerReceipt,innerReceipt],cursor,[],selectedInner)
+  assert.equal(outerQuery.status==='ok'&&outerQuery.rows[0]?.copy,'-15')
+  assert.equal(innerQuery.status==='ok'&&innerQuery.rows[0]?.copy,'37')
+
 })

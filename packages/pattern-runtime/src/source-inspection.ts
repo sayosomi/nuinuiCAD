@@ -130,30 +130,31 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
         const definition=definitions.get(frame.site)
         return definition?JSON.stringify([definition.file,definition.range.start,definition.range.end]):undefined
       }
-      const suffixes=new Map<number,{runtime:Set<number>;lexical:Set<string>}>()
-      const suffix=(common:number)=>{
-        let known=suffixes.get(common)
-        if(!known){
-          const frames=selected.frames.slice(common)
-          known={runtime:new Set(frames.map(frame=>frame.definition)),lexical:new Set(frames.flatMap(frame=>{const key=lexicalKey(frame);return key?[key]:[]}))}
-          suffixes.set(common,known)
+      // Use the deepest actual frame for each common runtime or lexical
+      // part definition. Recursion can repeat that definition along an
+      // otherwise identical prefix, so prefix-only matching is insufficient.
+      const lastFrames=(frames:SourceOccurrence['frames'])=>{
+        const map=new Map<string,{frame:Frame;depth:number}>()
+        for(const [index,frame] of frames.entries()){
+          const entry={frame,depth:index+1},key=lexicalKey(frame)
+          map.set('runtime:'+frame.definition,entry)
+          if(key!==undefined)map.set('lexical:'+key,entry)
         }
-        return known
+        return map
       }
+      const selectedFrames=lastFrames(selected.frames)
       let requiredDepth=0
       const qualified=matches.flatMap(receipt=>{
         const frames=receipt.target.frames,other=selected.frames
         let common=0
         while(common<frames.length&&common<other.length&&sameFrame(frames[common]!,other[common]!))common++
-        // Divergent paths sharing a lexical/runtime definition identify
-        // different invocations of the same authored part. Don't borrow
-        // results from even a singleton execution in that other part.
-        const scope=suffix(common)
-        if(frames.slice(common).some(frame=>{
-          const key=lexicalKey(frame)
-          return scope.runtime.has(frame.definition)||key!==undefined&&scope.lexical.has(key)
-        })){
-          requiredDepth=Math.max(requiredDepth,common+1)
+        let conflictDepth=0
+        for(const [key,actual] of lastFrames(frames)){
+          const expected=selectedFrames.get(key)
+          if(expected&&!sameFrame(actual.frame,expected.frame))conflictDepth=Math.max(conflictDepth,expected.depth)
+        }
+        if(conflictDepth){
+          requiredDepth=Math.max(requiredDepth,conflictDepth)
           return []
         }
         return [{receipt,common}]

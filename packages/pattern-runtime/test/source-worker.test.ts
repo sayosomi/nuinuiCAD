@@ -236,6 +236,35 @@ export const Piece=definePart(({angle}:{angle:number})=>{
     assert.equal(query(nested.call,firstPath).status,'not-executed','wrong repeated parent cannot borrow nested child receipt')
     assert.equal(query(nested.call,secondPath).status,'ok','selected actual parent qualifies its executed child')
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const recursiveSnapshot:PatternSnapshot={...preview,revision:'recursive-inspection',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,type Point,type Segment} from '@nuinuicad/sdk'
+const Piece=definePart(({n}:{n:number}):{path:Segment; outer?:Point; inner?:Point; nested?:unknown}=>{
+  const outer=n===2?point(99,99):undefined
+  const inner=n===1?point(77,77):undefined
+  const nested=n===2?Piece({n:1}):undefined
+  const path=segment(point(n,0),point(n,5))
+  return {path,...(outer?{outer}:{}),...(inner?{inner}:{}),...(nested?{nested}:{})}
+})
+export const view=canvas({draw:()=>Piece({n:2})})
+`}]}
+    const recursivePattern=await preparePattern(recursiveSnapshot,entry,auth(recursiveSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(recursiveSnapshot))
+    const recursive=await run(recursivePattern,{})
+    assert.equal(recursive.status,'success',JSON.stringify(recursive))
+    if(recursive.status!=='success')throw Error('recursive Worker failed')
+    const recursiveSites=recursivePattern.sourceSites!,recursiveOutputs=recursive.sourceOutputs!,recursiveReceipts=recursive.sourceInspections!
+    const outer=recursiveOutputs.find(o=>o.path.join('.')==='path')!,inner=recursiveOutputs.find(o=>o.path.join('.')==='nested.path')!
+    const recursiveQuery=(text:string,selected:typeof outer)=>{
+      const call=recursiveSites.calls.find(c=>recursiveSnapshot.files[0]!.text.slice(c.call.start,c.call.end)===text)!
+      return inspectSourceEvaluation(recursiveSites,recursiveReceipts,{file:'entry.ts',offset:call.call.start,start:call.call.start,end:call.call.end},recursiveOutputs,selected)
+    }
+    assert.equal(recursiveQuery('point(99,99)',outer).status,'ok')
+    assert.equal(recursiveQuery('point(99,99)',inner).status,'not-executed','recursive inner cannot borrow its outer instance')
+    assert.equal(recursiveQuery('point(77,77)',outer).status,'not-executed','recursive outer cannot borrow its inner instance')
+    assert.equal(recursiveQuery('point(77,77)',inner).status,'ok')
+    const outerPoint=recursiveQuery('point(n,0)',outer),innerPoint=recursiveQuery('point(n,0)',inner)
+    assert.equal(outerPoint.status==='ok'&&outerPoint.rows.find(row=>row.role==='result.x')?.copy,'2')
+    assert.equal(innerPoint.status==='ok'&&innerPoint.rows.find(row=>row.role==='result.x')?.copy,'1')
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
     assert.equal((await run(candidate,{})).status,'success')
