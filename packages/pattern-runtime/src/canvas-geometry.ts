@@ -24,7 +24,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
     if(totalPathChars>2*1024*1024||seen.has(id))return false
     seen.add(id)
     const selected=atPath(value,path)
-    if(!isRecord(selected))return false
+    if(!isRecord(selected)||row.measurement!==undefined&&row.kind!=='offsetLine')return false
     if(row.kind==='point'){
       if(!point(row.point)||!samePoint(selected,row.point))return false
     }else if(row.kind==='segment'){
@@ -81,8 +81,26 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         previous=segment.end;totalLength+=segment.length
       }
       if(!samePoint(previous,row.end)||!offset&&row.closed&&!near(row.start,row.end))return false
-      if(offset&&row.reverseSum&&totalLength===row.length)return false
-      if((row.reverseSum?row.segments.reduceRight((sum:number,s:{length:number})=>sum+s.length,0):totalLength)!==row.length)return false
+      if(row.measurement!==undefined){
+        // Native split/reverse can preserve fitter primitive lengths while the
+        // original split contract measures the public path at 32 samples.
+        // This is a data-plane consistency check only: no reference token or
+        // source authority crosses the Canvas transport.
+        const m=row.measurement
+        if(!offset||row.closed||!isRecord(m)||Object.keys(m).length!==2||m.reverseSum!==row.reverseSum||
+          !Array.isArray(m.contributions)||m.contributions.length!==row.segments.length)return false
+        const contributions=m.contributions
+        for(let i=0;i<contributions.length;i++){
+          if(!Object.hasOwn(contributions,i))return false
+          const n=contributions[i],segment=row.segments[i]
+          if(!finite(n)||n<0||segment.kind!=='bezier'&&!agrees(segment.length,n)||segment.kind==='bezier'&&((segment.length===0)!==(n===0)))return false
+        }
+        const sum=row.reverseSum?contributions.reduceRight((a,b)=>a+b,0):contributions.reduce((a,b)=>a+b,0)
+        if(sum!==row.length)return false
+      }else{
+        if(offset&&row.reverseSum&&totalLength===row.length)return false
+        if((row.reverseSum?row.segments.reduceRight((sum:number,s:{length:number})=>sum+s.length,0):totalLength)!==row.length)return false
+      }
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false
       totalSegments+=row.segments.length

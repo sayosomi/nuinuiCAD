@@ -871,6 +871,34 @@ test('lineAngle measures the smaller angle of selected native endpoint tangents'
   for(const args of [[horizontal,'center',curve,'end'],[a,'start',curve,'end'],[{...horizontal},'start',curve,'end'],[horizontal,'start',segment(a,a),'end'],[horizontal,'start',curve],[{line1:horizontal,endpoint1:'start',line2:curve,endpoint2:'end',extra:true}]])assert.throws(()=>Reflect.apply(lineAngle,undefined,args))
 })
 
+test('native offset split retains independent concrete halves and exact public measurement',()=>{
+  const curve=bezier(point(0,0),point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})
+  const root=offsetLine([curve],3)
+  const original=canvasGeometry(root,['root']);assert.ok(original?.kind==='offsetLine')
+  const first=original.segments[0]!;assert.ok(first.kind==='bezier')
+  const cut=point((first.start.x+3*first.control1.x+3*first.control2.x+first.end.x)/8,(first.start.y+3*first.control1.y+3*first.control2.y+first.end.y)/8)
+  const pair=split(root,cut),{near:prefix,far:suffix}=pair
+  assert.ok(Object.isFrozen(pair)&&Object.isFrozen(prefix)&&Object.isFrozen(suffix))
+  assert.notEqual(prefix,suffix);assert.notEqual(prefix.end,suffix.start);xy(prefix.end,suffix.start)
+  xy(prefix.start,root.start);xy(suffix.end,root.end);near(prefix.length,36.22995542087885);near(suffix.length,76.99503420414575)
+  const farGeometry=canvasGeometry(suffix,['far']);assert.ok(farGeometry?.kind==='offsetLine'&&farGeometry.measurement)
+  near(farGeometry.segments.reduce((n,p)=>n+p.length,0),76.99246455062493)
+  assert.equal(farGeometry.measurement.contributions.reduce((a,b)=>a+b,0),suffix.length)
+  assert.deepEqual(farGeometry.segments.slice(1),original.segments.slice(1))
+  assert.deepEqual(canvasGeometry(root,['root']),original)
+  near(pathDistance(suffix,suffix.start,suffix.end),suffix.length)
+  const reversed=reverse(suffix);assert.equal(reversed.length,suffix.length)
+  const reversedGeo=canvasGeometry(reversed,['far']);assert.ok(reversedGeo?.kind==='offsetLine'&&reversedGeo.measurement)
+  assert.equal(reversedGeo.measurement.reverseSum,true)
+  assert.deepEqual(reversedGeo.measurement.contributions,[...farGeometry.measurement.contributions].reverse())
+  assert.deepEqual(canvasGeometry(reverse(reversed),['far']),farGeometry)
+  const midpoint=onLine(suffix,{ratio:.5}),again=split(suffix,midpoint)
+  xy(again.near.end,again.far.start);xy(again.near.start,suffix.start);xy(again.far.end,suffix.end)
+  for(const data of [JSON.stringify(pair),JSON.stringify(farGeometry)])assert.ok(!data.includes('nativeRef')&&!data.includes('"generation"')&&!data.includes('"instance"'))
+  assert.throws(()=>split(root,root.start));assert.throws(()=>split(root,root.end));assert.throws(()=>split(root,point(1000,1000)))
+  assert.throws(()=>joinPaths([suffix]));assert.throws(()=>extract(suffix,'start','end'))
+})
+
 test('private native reference ownership follows actual live SDK values and abandoned cache graphs',()=>{
   const result=spawnSync(process.execPath,['--expose-gc','--import','tsx',join(sdk,'test/native-path-lifetime.ts')],{
     cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
