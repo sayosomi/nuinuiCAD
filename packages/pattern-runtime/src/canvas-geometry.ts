@@ -81,6 +81,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         previous=segment.end;totalLength+=segment.length
       }
       if(!samePoint(previous,row.end)||!offset&&row.closed&&!near(row.start,row.end))return false
+      if(offset&&row.reverseSum&&totalLength===row.length)return false
       if((row.reverseSum?row.segments.reduceRight((sum:number,s:{length:number})=>sum+s.length,0):totalLength)!==row.length)return false
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false

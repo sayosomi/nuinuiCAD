@@ -501,6 +501,7 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(allowanceUse.input?.site,allowanceOutput.site)
     const allowanceShape=reverseResult.canvasGeometry!.find(g=>g.path.join('.')==='allowance')!
     const flippedAllowanceShape=reverseResult.canvasGeometry!.find(g=>g.path.join('.')==='flippedAllowance')!
+    assert.equal(allowanceShape.kind,'offsetLine')
     assert.equal(flippedAllowanceShape.kind,'offsetLine')
     assert.equal(flippedAllowanceShape.length,allowanceShape.length)
     assert.deepEqual(flippedAllowanceShape.start,allowanceShape.end)
