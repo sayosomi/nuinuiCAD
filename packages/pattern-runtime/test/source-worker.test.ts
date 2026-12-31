@@ -1296,6 +1296,45 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(rejectedHidden.status,'success')
     if(rejectedHidden.status==='success')assert.equal(rejectedHidden.sourceOutputs,undefined,'hidden whole offset invocation suffix cannot disappear')
     }
+    const lineDistanceText=`import {canvas,definePart,point,segment,polarLine,reverse,arc,lineDistance,offset} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const p=point(10,3), line=segment(point(0,0),point(1,0))
+  const alternative=reverse(polarLine(point(20,0),90,10))
+  const curved=arc(point(0,20),5)
+  const measured=lineDistance(p,line)
+  const result=offset(p,measured,0)
+  return {p,line,alternative,curved,result}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const ldSnapshot:PatternSnapshot={...preview,revision:'line-distance',files:[{path:'entry.ts',text:lineDistanceText}]}
+    const ldPattern=await preparePattern(ldSnapshot,entry,auth(ldSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(ldSnapshot))
+    const ldResult=await run(ldPattern,{})
+    assert.equal(ldResult.status,'success',JSON.stringify(ldResult))
+    if(ldResult.status!=='success')throw Error('Line distance Worker failed')
+    const ldSites=ldPattern.sourceSites!,ldOutputs=ldResult.sourceOutputs!,ldUses=ldResult.sourceUses!,ldInspections=ldResult.sourceInspections!
+    const ldCall=ldSites.calls.find(c=>c.operation==='lineDistance')!
+    const ldReceipt=ldInspections.find(r=>r.target.site===ldCall.id&&r.role==='result')!
+    assert.equal(ldReceipt.target.projection,'scalar');assert.deepEqual(ldReceipt.value,{kind:'number',value:3})
+    assert.equal(validInspectionSites(ldSites,ldInspections),true)
+    const ldQuery=inspectSourceEvaluation(ldSites,ldInspections,{file:'entry.ts',offset:ldCall.call.start,start:ldCall.call.start,end:ldCall.call.end},ldOutputs,undefined,ldResult.bindingInspections)
+    assert.equal(ldQuery.status,'ok')
+    if(ldQuery.status==='ok')assert.deepEqual(ldQuery.rows,[{role:'result',value:'3',copy:'3',unit:'mm'}])
+    assert.deepEqual(ldResult.canvasGeometry!.find(g=>g.path.join('.')==='result'),{kind:'point',path:['result'],point:{x:13,y:3}})
+    const ldAlternative=ldOutputs.find(o=>o.path.join('.')==='alternative')!,ldCurved=ldOutputs.find(o=>o.path.join('.')==='curved')!
+    assert.equal(ldAlternative.pathKind,'segment')
+    assert.ok(referencePickExpressions(ldSites,ldSnapshot,entry,auth(ldSnapshot),ldCall.id,'line',ldAlternative,ldUses).some(c=>c.expression==='alternative'))
+    assert.deepEqual(referencePickExpressions(ldSites,ldSnapshot,entry,auth(ldSnapshot),ldCall.id,'line',ldCurved,ldUses),[])
+    const ldEdit=planSourceEdit(ldSites,ldSnapshot,entry,auth(ldSnapshot),ldCall.id,'line','alternative')!
+    const ldNextSnapshot:PatternSnapshot={...ldSnapshot,revision:'line-distance-repick',files:[{path:'entry.ts',text:lineDistanceText.slice(0,ldEdit.range.start)+ldEdit.newText+lineDistanceText.slice(ldEdit.range.end)}]}
+    const ldNext=await preparePattern(ldNextSnapshot,entry,auth(ldNextSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(ldNextSnapshot))
+    const ldNextResult=await run(ldNext,{})
+    assert.equal(ldNextResult.status,'success')
+    if(ldNextResult.status!=='success')throw Error('Line distance proposal failed')
+    assert.equal(verifyReferenceProposal(ldSites,ldNext.sourceSites!,ldEdit,ldCall,'line',ldAlternative,ldUses,ldNextResult.sourceOutputs!,ldNextResult.sourceUses!),true)
+    assert.deepEqual(ldNextResult.canvasGeometry!.find(g=>g.path.join('.')==='result'),{kind:'point',path:['result'],point:{x:20,y:3}})
     const betweenText=`import {canvas,definePart,point,between,offset,polyline} from '@nuinuicad/sdk'
 import type {Point} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
