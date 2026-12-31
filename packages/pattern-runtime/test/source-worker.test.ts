@@ -447,7 +447,7 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(polyShapes.length,10)
     const boundary=polyShapes.find(g=>g.path.join('.')==='first.closureBoundary')!
     assert.equal(boundary.segments.length,2)
-    assert.ok(Math.hypot(boundary.segments[1]!.end.x,boundary.segments[1]!.end.y)>1e-9)
+    assert.ok(Math.abs(Math.hypot(boundary.segments[1]!.end.x,boundary.segments[1]!.end.y)-1e-9)<=1e-9*8*Number.EPSILON)
     assert.equal(polyShapes.find(g=>g.path.join('.')==='first.mixed')?.length,12)
     assert.equal(polyShapes.find(g=>g.path.join('.')==='second.named')?.start.x,30)
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])

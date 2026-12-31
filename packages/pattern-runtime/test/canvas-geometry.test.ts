@@ -36,7 +36,7 @@ test('polyline canvas evidence preserves ordered edges and native closure',()=>{
   const boundary={x:9.998955814026944e-10,y:1.4450823207274258e-11}
   const closeBoundary={...near,length:9.999999999388502,startTangentAngleDeg:53.13010235415598,endTangentAngleDeg:53.130102363222996,segments:[{start:a,end:c,length:5},{start:c,end:boundary,length:4.999999999388502}]}
   const boundaryValue={shape:{...value.shape,length:closeBoundary.length,startAngleDeg:closeBoundary.startTangentAngleDeg,endAngleDeg:closeBoundary.endTangentAngleDeg}}
-  assert.ok(Math.hypot(boundary.x,boundary.y)>1e-9)
+  assert.ok(Math.abs(Math.hypot(boundary.x,boundary.y)-1e-9)<=1e-9*8*Number.EPSILON)
   assert.equal(validCanvasGeometry(boundaryValue,[closeBoundary]),true)
   assert.equal(validCanvasGeometry(boundaryValue,[{...closeBoundary,segments:[closeBoundary.segments[0],{...closeBoundary.segments[1],end:{x:2e-9,y:0}}]}]),false)
 })
