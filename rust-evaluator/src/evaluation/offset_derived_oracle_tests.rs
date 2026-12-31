@@ -158,17 +158,50 @@ fn native_curve_split_and_trim_have_different_public_lengths_for_retained_contro
         let (x, y) = point_at_distance_from_endpoint(original, direction, measured + 1.).unwrap();
         close(distance(Point { x, y }, endpoint), 1.);
     }
-    let near_joint = length(&segments(original)[0]);
-    for direction in ["start", "end"] {
-        for d in [
-            near_joint - 0.0005,
-            near_joint + 0.0005,
-            original_public + 1.,
+    let mut station_elements = elements.clone();
+    for (direction, edge) in [
+        ("start", &segments(original)[0]),
+        ("end", segments(original).last().unwrap()),
+    ] {
+        let near_joint = approximate_segment_length(edge, 32).unwrap();
+        for (label, kind, value) in [
+            ("ratio", "ratio", 1.),
+            ("near_endpoint", "distance", 0.0005),
+            ("before_joint", "distance", near_joint - 0.0005),
+            ("after_joint", "distance", near_joint + 0.0005),
+            ("beyond", "distance", original_public + 1.),
         ] {
-            let (x, y) = point_at_distance_from_endpoint(original, direction, d).unwrap();
-            assert!(x.is_finite() && y.is_finite());
+            let id = format!("{direction}_{label}");
+            station_elements.push(json!({"id":id,"name":id,"type":"lineDivisionPoint","activity":"visible","endpoint":{"lineId":"ofs","endpointKey":direction},"placement":{"kind":kind,"value":value}}));
         }
     }
+    let placed = native(&station_elements);
+    assert!(placed.errors.is_empty(), "{:?}", placed.errors);
+    // Pin the actual document evaluator's placements. The ratio=1 case is
+    // deliberately not the geometric endpoint. The native traversal uses
+    // 32-step cubic station lengths, unlike the stored offset lengths.
+    // Both sides of the *respective* first traversal junction are checked,
+    // so selecting the wrong primitive or shifting a station is detectable.
+    for (id, x, y) in [
+        ("start_ratio", 102.117260203643, -2.125380394172),
+        ("start_near_endpoint", 0.000499970177, -3.000000000919),
+        ("start_before_joint", 55.762738091753, -19.901277277600),
+        ("start_after_joint", 55.763626660786, -19.901735961802),
+        ("start_beyond", 102.826450019009, -1.420362872345),
+        ("end_ratio", 0.005741526623, -3.000000121194),
+        ("end_near_endpoint", 102.120966791385, -2.121673895057),
+        ("end_before_joint", 75.076183994710, -22.235553041592),
+        ("end_after_joint", 75.075235577143, -22.235869771638),
+        ("end_beyond", -0.994198789575, -2.989137106393),
+    ] {
+        let actual = point(geometry(&placed, id));
+        close(actual.x, x);
+        close(actual.y, y);
+    }
+    close(at_ratio_one.0, point(geometry(&placed, "start_ratio")).x);
+    close(at_ratio_one.1, point(geometry(&placed, "start_ratio")).y);
+    close(from_other.0, point(geometry(&placed, "end_ratio")).x);
+    close(from_other.1, point(geometry(&placed, "end_ratio")).y);
     let endpoint = point(&original["start"]);
     assert!(!split(&elements, "ofs", endpoint).errors.is_empty());
 }
