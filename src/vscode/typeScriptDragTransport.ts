@@ -1,25 +1,65 @@
-import type { BezierDragValues, PolarDragValues, SourceInspection } from '@nuinuicad/sdk/development'
-import type { CertifiedBezierDragTarget, CertifiedPolarDragTarget } from '../../packages/pattern-runtime/src/drag-target'
+import type { BezierDragValues, PolarDragValues, StationDragValues, StationGeometry, SourceInspection } from '@nuinuicad/sdk/development'
+import type { CertifiedBezierDragTarget, CertifiedPolarDragTarget, CertifiedStationDragTarget } from '../../packages/pattern-runtime/src/drag-target'
 
 // VS Code's webview message bridge serializes numerical -0 as 0. Preserve
 // the sign only for the exact polar operands and origin consumed by the
 // existing drag proof. Ordinary numeric geometry is otherwise unchanged.
 type ZeroComponent='value'|'x'|'y'
 type InspectionZero=Readonly<{row:number;component:ZeroComponent}>
-export type PolarInspectionReceipt=Readonly<{rows:readonly SourceInspection[];zeros:readonly InspectionZero[]}>
+type StationPathReceipt=Readonly<{geometry:string;rows:readonly number[]}>
+export type PolarInspectionReceipt=Readonly<{rows:readonly SourceInspection[];zeros:readonly InspectionZero[];stationPaths?:readonly StationPathReceipt[]}>
+// Station path evidence contains only fixed discriminants, numeric geometry
+// and an empty display path. Retain negative zero and share each canonical
+// operand once over the JSON bridge even when many points consume it.
+const encodeStationGeometry=(geometry:StationGeometry):string=>JSON.stringify(geometry,(_,value)=>Object.is(value,-0)?'-0':value)
+function decodeStationGeometry(text:string):StationGeometry|undefined{
+  if(typeof text!=='string'||text.length>2*1024*1024)return
+  try{
+    const value=JSON.parse(text,(_,v)=>v==='-0'?-0:v)
+    if(value&&Array.isArray(value.path)&&value.path.length===0&&['segment','arc','bezier','polyline','joinedPath','offsetLine'].includes(value.kind))return value
+  }catch{/* malformed receipt */}
+}
+export type StationTargetReceipt=Readonly<{geometry:string;negativeZero:boolean}>
+export const stationTargetReceipt=(target:CertifiedStationDragTarget):StationTargetReceipt=>({geometry:encodeStationGeometry(target.geometry),negativeZero:Object.is(target.original.station,-0)})
+export function restoreStationTarget(target:CertifiedStationDragTarget,receipt:StationTargetReceipt|undefined):CertifiedStationDragTarget|undefined{
+  if(!receipt||typeof receipt.negativeZero!=='boolean'||receipt.negativeZero&&target.original.station!==0)return
+  const geometry=decodeStationGeometry(receipt.geometry)
+  if(!geometry||JSON.stringify(geometry)!==JSON.stringify(target.geometry))return
+  return {...target,geometry,original:{station:receipt.negativeZero?-0:target.original.station}}
+}
+export function restoreStationMotion(values:StationDragValues,negativeZero:boolean|undefined):StationDragValues|undefined{
+  if(typeof negativeZero!=='boolean'||negativeZero&&values.station!==0||!Number.isFinite(values.station))return
+  return {station:negativeZero?-0:values.station}
+}
 export type PolarMotionZero='angle'|'distance'
 export type PolarTargetZero=PolarMotionZero|'fromX'|'fromY'
+
+// Exact producer result receipts accompany station operands even when their
+// source geometry is hidden. A site index is only a filter; the compiler
+// still requires the full actual source occurrence.
+export function dragInspectionRows(rows:readonly SourceInspection[]|undefined,sites:ReadonlySet<string>):readonly SourceInspection[]|undefined{
+  if(!rows)return
+  const origins=new Set<string>()
+  for(const row of rows)if(sites.has(row.target.site)){
+    if(row.onLineSource)origins.add(row.onLineSource.site)
+    for(const origin of row.betweenSources??[])if(origin)origins.add(origin.site)
+  }
+  return rows.filter(row=>sites.has(row.target.site)||row.role==='result'&&origins.has(row.target.site))
+}
+
 export function encodePolarInspections(rows:readonly SourceInspection[]):PolarInspectionReceipt{
-  const zeros:InspectionZero[]=[]
+  const zeros:InspectionZero[]=[],paths=new Map<StationGeometry,number[]>()
   for(const [row,inspection] of rows.entries()){
     const value=inspection.value
+    if(inspection.onLinePath){const lane=paths.get(inspection.onLinePath)??[];lane.push(row);paths.set(inspection.onLinePath,lane)}
     if(value.kind==='number'&&Object.is(value.value,-0))zeros.push({row,component:'value'})
     if(value.kind==='point'){
       if(Object.is(value.point.x,-0))zeros.push({row,component:'x'})
       if(Object.is(value.point.y,-0))zeros.push({row,component:'y'})
     }
   }
-  return {rows,zeros}
+  return {rows:paths.size?rows.map(row=>{if(!row.onLinePath)return row;const rest={...row};delete rest.onLinePath;return rest}):rows,zeros,
+    ...(paths.size?{stationPaths:[...paths].map(([geometry,rows])=>({geometry:encodeStationGeometry(geometry),rows}))}:{})}
 }
 export function decodePolarInspections(receipt:PolarInspectionReceipt|undefined):readonly SourceInspection[]|undefined{
   if(!receipt||!Array.isArray(receipt.rows)||!Array.isArray(receipt.zeros)||receipt.zeros.length>receipt.rows.length*2)return
@@ -35,6 +75,24 @@ export function decodePolarInspections(receipt:PolarInspectionReceipt|undefined)
       rows[row]={...entry,value:{...value,point:{...value.point,[component]:-0}}}
     else return
   }
+  if(receipt.stationPaths!==undefined){
+    if(!Array.isArray(receipt.stationPaths)||receipt.stationPaths.length>rows.length)return
+    const assigned=new Set<number>()
+    let chars=0
+    for(const path of receipt.stationPaths){
+      if(!path||typeof path.geometry!=='string'||!Array.isArray(path.rows)||!path.rows.length)return
+      chars+=path.geometry.length;if(chars>2*1024*1024)return
+      const geometry=decodeStationGeometry(path.geometry)
+      if(!geometry)return
+      for(const index of path.rows){
+        if(!Number.isSafeInteger(index)||index<0||index>=rows.length||assigned.has(index))return
+        const row=rows[index]
+        if(!row?.onLineSource||row.onLinePath)return
+        assigned.add(index);rows[index]={...row,onLinePath:geometry}
+      }
+    }
+  }
+  if(rows.some(row=>!!row.onLineSource!==!!row.onLinePath))return
   return rows
 }
 export const motionZeros=(values:PolarDragValues):readonly PolarMotionZero[]=>

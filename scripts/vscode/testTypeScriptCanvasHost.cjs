@@ -1916,6 +1916,62 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testStationDrag=async()=>{
+  const doc=await open('station-drag.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'station Canvas active')
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'ts-station-'+name)),name)
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS station rings'});await barrier('rings')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS station rings hidden'})
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'actual station grid snap enabled')
+  const states=[
+    {name:'distance',original:30,denominator:1,old:'onLine(hidden,/* keep */ 30)',next:v=>'onLine(hidden,/* keep */ '+v+')',x:v=>v,y:0},
+    {name:'ratio',original:0.25,denominator:160,old:"ratio:0.25,from:'end'",next:v=>"ratio:"+v+",from:'end'",x:v=>160*(1-v),y:70},
+    {name:'division',original:0.25,denominator:160,old:'between(e,f,{ratio:0.25})',next:v=>'between(e,f,{ratio:'+v+'})',x:v=>160*v,y:-70}
+  ]
+  for(const state of states){
+    const {name}=state,prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'station focused '+name)
+    const expected=state.original+30/view.viewport.zoom/state.denominator
+    write({step:'TS station '+name})
+    const frame=await until(async()=>{
+      const rows=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+      return rows.findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.station-expected)<1e-7)
+    },'relative full oblique magnitude '+name)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    const actual=frame.geometry.find(g=>g.path.join('.')===name).point
+    assert.ok(Math.abs(actual.x-state.x(expected))<1e-7);assert.equal(actual.y,state.y)
+    write({step:'TS station '+name+' frame'});await barrier(name)
+    const next=prior.replace(state.old,state.next(frame.values.station))
+    await until(()=>doc.getText()===next,'one exact station literal edit '+name)
+    view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,frame.geometry);assert.equal(doc.version,version+1)
+    text=doc.getText()
+  }
+  const beforeFast=text,fastVersion=doc.version,fastHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'station fast release focused')
+  const fastExpected=30-10/view.viewport.zoom
+  write({step:'TS station fast'});await barrier('fast')
+  const committed=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(fastHistory)
+    .find(o=>o.type==='numericDragCommit'&&Math.abs(o.values.station-fastExpected)<1e-7),'fast station release drains exact ordered trace')
+  const fastText=beforeFast.replace('onLine(short,25)','onLine(short,'+committed.values.station+')')
+  await until(()=>doc.getText()===fastText,'fast station one literal edit')
+  view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,committed.geometry);assert.equal(doc.version,fastVersion+1);text=doc.getText()
+  for(const action of ['cancel','blur']){
+    const prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'station focused '+action);write({step:'TS station '+action})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual station preview '+action)
+    write({step:'TS station '+action+' frame'})
+    if(action==='blur'){await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false});await cmd('workbench.action.focusActiveEditorGroup');write({step:'TS station blur source focused'})}
+    await barrier(action)
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragCancelled'),'station cancellation '+action)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+  }
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===beforeFast)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
+  write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation and native Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testPolarDrag=async()=>{
   const doc=await open('polar-drag.ts'),initial=doc.getText();await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0),text=initial
@@ -2679,6 +2735,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='stationDrag'){await testStationDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}

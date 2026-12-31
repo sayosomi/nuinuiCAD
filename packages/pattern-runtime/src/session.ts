@@ -1,3 +1,4 @@
+import { sameReferenceOccurrence } from './source-occurrence.ts'
 import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
 import { preparePartPublication, readReturnedPartReceipt } from './browser.ts'
@@ -94,7 +95,7 @@ export class PatternSession {
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
-    const targets=[pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
+    const targets=[pattern.stationDragTarget,pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
     const preview=pattern.canvasPreview===true,transientCanvas=targets.length>0
     const reusable=pattern.reusable===true&&!preview
     if(transientCanvas&&(!reusable||sites||targets.length!==1)){
@@ -227,9 +228,17 @@ export class PatternSession {
 const occurrenceKey=(o:Pick<SourceUse['target'],'site'|'instance'|'ordinal'|'frames'|'member'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.member,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
 function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUse[],inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
+  const paths=new Map(uses.filter(u=>u.role==='path'&&calls.get(u.target.site)==='onLine').map(u=>[occurrenceKey(u.target),u.input]))
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
   for(const item of inspections??[]){
     const operation=calls.get(item.target.site)
+    if(operation==='onLine'&&item.role==='result'){
+      const key=occurrenceKey(item.target),input=paths.get(key)
+      // Optional exact station geometry has its own bounded receipt lane.
+      // Missing it excludes direct station manipulation, not ordinary
+      // inspection. If present, it must match the actual consumed Path.
+      if(!paths.has(key)||item.onLineSource!==undefined&&(!input||!sameReferenceOccurrence(input,item.onLineSource)))return false
+    }
     if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation)||isTransform(operation))continue
     const recorded=kinds.get(occurrenceKey({...item.target,projection:operandProjection(item.target.projection)}))
     if(!recorded||item.target.pathKind!==recorded.result)return false

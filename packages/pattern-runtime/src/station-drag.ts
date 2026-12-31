@@ -1,0 +1,52 @@
+import type { SourceInspection, SourceOccurrence, StationGeometry } from '@nuinuicad/sdk/development'
+import { validCanvasGeometry } from './canvas-geometry.ts'
+import { sameReferenceOccurrence } from './source-occurrence.ts'
+
+export function validStationPath(raw:unknown):raw is StationGeometry{
+  if(!raw||typeof raw!=='object')return false
+  const g=raw as StationGeometry
+  if(!Array.isArray(g.path)||g.path.length)return false
+  // Hidden paths have no serialized output. Check their primitive data with
+  // the same transport validator, then bind to the consumed summary below.
+  const selected=g.kind==='bezier'&&Array.isArray(g.segments)?{kind:g.kind,start:g.segments[0]?.start,end:g.segments.at(-1)?.end}
+    :g.kind==='arc'?{...g,direction:g.sweepAngleDeg<0?'clockwise':'counterclockwise'}
+    :'startTangentAngleDeg' in g?{...g,startAngleDeg:g.startTangentAngleDeg,endAngleDeg:g.endTangentAngleDeg}:g
+  // Existing retained offset extraction can express an arc across the
+  // angular seam with its raw start one turn outside the display interval.
+  // The Canvas validator owns the normalized presentation contract; keep
+  // the actual unnormalized operand for station math and equality.
+  const presentation=g.kind==='joinedPath'&&g.offsetDerived&&Array.isArray(g.segments)
+    ?{...g,segments:g.segments.map(segment=>segment.kind==='arc'
+      ?{...segment,startAngleDeg:segment.startAngleDeg<0?segment.startAngleDeg+360:segment.startAngleDeg>360?segment.startAngleDeg-360:segment.startAngleDeg}:segment)}
+    :g
+  return validCanvasGeometry(selected,[presentation])
+}
+
+export function consumedStation(rows:readonly SourceInspection[],operation:'onLine'|'between',mode:'distance'|'ratio',checkedPaths=new WeakSet<object>()){
+  const occurrence=rows[0]?.target
+  if(rows.length!==4||!occurrence||occurrence.projection!=='result'||occurrence.ordinal!==0
+    ||rows.some(row=>!sameReferenceOccurrence(row.target,occurrence)))return
+  const get=(role:string)=>rows.find(row=>row.role===role)?.value
+  const amount=get(mode),result=rows.find(row=>row.role==='result')
+  if(amount?.kind!=='number'||!Number.isFinite(amount.value)||result?.value.kind!=='point')return
+  const original={station:amount.value}
+  if(operation==='between'){
+    const a=get('start'),b=get('end'),origins=result.betweenSources
+    if(a?.kind!=='point'||b?.kind!=='point'||origins?.length!==2||!origins[0]||!origins[1])return
+    const start=a.point,end=b.point,length=Math.hypot(end.x-start.x,end.y-start.y)
+    if(!Number.isFinite(length)||length<=0)return
+    return {occurrence,original,mode,from:'start' as const,length,geometry:{kind:'segment' as const,path:[],start,end},origins:[origins[0],origins[1]]}
+  }
+  const path=get('path'),from=get('from'),geometry=result.onLinePath,origin=result.onLineSource
+  if(!origin||!geometry||!checkedPaths.has(geometry)&&!validStationPath(geometry)||path?.kind!=='path'||path.pathKind!==geometry.kind||!Number.isFinite(path.length)||path.length<=0
+    ||from?.kind!=='choice'||from.value!=='start'&&from.value!=='end'||'length' in geometry&&geometry.length!==path.length)return
+  const start=geometry.kind==='bezier'?geometry.segments[0]!.start:geometry.start
+  const end=geometry.kind==='bezier'?geometry.segments.at(-1)!.end:geometry.end
+  if(start.x!==path.start.x||start.y!==path.start.y||end.x!==path.end.x||end.y!==path.end.y)return
+  if(!checkedPaths.has(geometry)&&'segments' in geometry&&geometry.segments.some((s,i)=>{
+    const previous=geometry.segments[i-1]
+    return 'length' in s&&s.length<=0||previous&&Math.hypot(previous.end.x-s.start.x,previous.end.y-s.start.y)>1e-9
+  }))return
+  checkedPaths.add(geometry)
+  return {occurrence,original,mode,from:from.value,length:path.length,geometry,origins:[origin] as SourceOccurrence[]}
+}

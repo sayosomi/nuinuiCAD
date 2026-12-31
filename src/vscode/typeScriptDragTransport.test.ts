@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SourceInspection } from '@nuinuicad/sdk/development'
-import type { CertifiedPolarDragTarget, CertifiedBezierDragTarget } from '../../packages/pattern-runtime/src/drag-target'
-import { decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros } from './typeScriptDragTransport'
+import type { CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget } from '../../packages/pattern-runtime/src/drag-target'
+import { dragInspectionRows, decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros, stationTargetReceipt, restoreStationTarget, restoreStationMotion } from './typeScriptDragTransport'
 const roundTrip=<T>(value:T):T=>JSON.parse(JSON.stringify(value)) as T
 describe('polar authored signed zero through VS Code message bridge',()=>{
   const rows=[
@@ -35,4 +35,31 @@ it('keeps Bezier anchor and shared signed angle/length receipts exact across JSO
   const motion={angle:-0,length:-5}
   expect(restoreBezierMotionZeros(roundTrip(motion),bezierMotionZeros(motion))).toEqual(motion)
   expect(restoreBezierMotionZeros(roundTrip(motion),['length'])).toBeUndefined()
+})
+
+it('shares exact consumed path across rows and restores signed zero over JSON',()=>{
+  const path={kind:'segment' as const,path:[],start:{x:-0,y:0},end:{x:10,y:0}}
+  const rows=[{role:'result',value:{kind:'point',point:{x:2,y:0}},onLinePath:path,onLineSource:{site:'p'}},
+    {role:'result',value:{kind:'point',point:{x:3,y:0}},onLinePath:path,onLineSource:{site:'p'}}] as unknown as SourceInspection[]
+  const receipt=roundTrip(encodePolarInspections(rows))
+  expect(receipt.stationPaths).toHaveLength(1)
+  expect(receipt.rows[0]?.onLinePath).toBeUndefined()
+  const output=decodePolarInspections(receipt)!
+  expect(output).toEqual(rows)
+  expect(output[0]?.onLinePath).toBe(output[1]?.onLinePath)
+  expect(decodePolarInspections({...receipt,stationPaths:[{...receipt.stationPaths![0]!,rows:[0,0]}]})).toBeUndefined()
+  const target={geometry:path,original:{station:-0}} as unknown as CertifiedStationDragTarget
+  expect(restoreStationTarget(roundTrip(target),stationTargetReceipt(target))).toEqual(target)
+  expect(restoreStationTarget({...roundTrip(target),geometry:{...path,end:{x:12,y:0}}},stationTargetReceipt(target))).toBeUndefined()
+  expect(restoreStationMotion({station:0},true)).toEqual({station:-0})
+  expect(restoreStationMotion({station:1},true)).toBeUndefined()
+})
+
+it('ships exact station producers alongside the chosen consumer, not unrelated inputs',()=>{
+  const rows=[{target:{site:'P'},role:'result',onLineSource:{site:'hidden'}},
+    {target:{site:'hidden'},role:'result'},{target:{site:'hidden'},role:'start'},
+    {target:{site:'Q'},role:'result',betweenSources:[{site:'A'},{site:'B'}]},
+    {target:{site:'A'},role:'result'},{target:{site:'B'},role:'result'},{target:{site:'other'},role:'result'}] as unknown as SourceInspection[]
+  expect(dragInspectionRows(rows,new Set(['P']))).toEqual([rows[0],rows[1]])
+  expect(dragInspectionRows(rows,new Set(['P','Q']))).toEqual([rows[0],rows[1],rows[3],rows[4],rows[5]])
 })

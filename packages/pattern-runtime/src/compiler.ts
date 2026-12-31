@@ -1,3 +1,4 @@
+import { stationGeometryKey } from '@nuinuicad/sdk/development'
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directConstructionBindingValidator } from './split-invocation.ts'
@@ -17,8 +18,8 @@ export {verifyReferenceProposal,verifyFreshReferenceProposal,verifyExistingRefer
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from './reuse-proof.ts'
 import type { BezierSelection } from './bezier-drag.ts'
 import { certifiedBezierTargets, certifiedDragTargets, selectedDragTarget, instrumentDragTarget } from './drag-target.ts'
-export type { PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
-export type { CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
+export type { StationDragValues, PolarDragValues, PolarEvidence, BezierDragValues, BezierEvidence, BezierHandle } from '@nuinuicad/sdk/development'
+export type { CertifiedStationDragTarget, CertifiedDragTarget, CertifiedPolarDragTarget, CertifiedBezierDragTarget, DragLiteral, DragValues } from './drag-target.ts'
 export {planNumericDragEdits,verifyNumericDragProposal,selectedNumericDragLiteral,selectedPolarDragLiteral,selectedBezierDragLiteral,selectedNumericDragArgument} from './drag-target.ts'
 import type { Entry, ExecutionAuthority, ExecutionIdentity, PreparedPattern } from './contracts.ts'
 import { dependencyFingerprint, sourcePath, sourceFingerprint } from './dependencies.ts'
@@ -79,7 +80,7 @@ self.addEventListener('message', async (event) => {
         geometry.push(item);
         return item.kind;
       } : undefined;
-      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,(dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
+      const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject,("mode" in dragTarget||dragTarget.operation==="polar"||dragTarget.operation==="bezier"))} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
       if (serialized.returned && capture) {
         try {
           const groups = capture.finish(geometry,serialized.returned,stringify);
@@ -254,7 +255,11 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   const numberLiteral=(n:number)=>Object.is(n,-0)?'-0':String(n)
   const embeddedDrag=dragTarget?'({site:'+JSON.stringify(dragTarget.site)+',operation:'+JSON.stringify(dragTarget.operation)
     +',path:'+JSON.stringify(dragTarget.path)+',outputPath:'+JSON.stringify(dragTarget.outputPath)+',writable:'+JSON.stringify(dragTarget.writable)
-    +(dragTarget.operation==='bezier'
+    +('station' in dragTarget
+      ?',mode:'+JSON.stringify(dragTarget.mode)+',from:'+JSON.stringify(dragTarget.from)+',length:'+numberLiteral(dragTarget.length)
+        +',producerSites:'+JSON.stringify(dragTarget.origins.map(o=>o.site))+',geometryKey:'+JSON.stringify(stationGeometryKey(dragTarget.geometry))
+        +',original:{station:'+numberLiteral(dragTarget.original.station)
+      :dragTarget.operation==='bezier'
       ?',handle:'+JSON.stringify(dragTarget.handle)+',angleRole:'+JSON.stringify(dragTarget.angleRole)+',anchorRole:'+JSON.stringify(dragTarget.anchorRole)
         +',operands:{'+Object.entries(dragTarget.operands).map(([role,v])=>JSON.stringify(role)+':'+(typeof v==='number'?numberLiteral(v):'{x:'+numberLiteral(v.x)+',y:'+numberLiteral(v.y)+'}')).join(',')+'}'
         +',original:{angle:'+numberLiteral(dragTarget.original.angle)+',length:'+numberLiteral(dragTarget.original.length)
@@ -325,7 +330,7 @@ export async function preparePattern(snapshot: PatternSnapshot, entry: Entry, au
   }
   const bundle = result.outputFiles?.[0]?.text
   if (!bundle || Buffer.byteLength(bundle) > MAX_BUNDLE) throw new Error('Worker bundle exceeds development limit')
-  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
+  return Object.freeze({ ...identity, bundle, ...(certified?{reusable:true as const}:{}), ...(sites?{sourceSites:sites}:{}), ...(options.canvasPreview?{canvasPreview:true as const}:{}),...(dragTarget&&'station' in dragTarget?{stationDragTarget:dragTarget}:dragTarget?.operation==='bezier'?{bezierDragTarget:dragTarget}:dragTarget?.operation==='polar'?{polarDragTarget:dragTarget}:dragTarget?{dragTarget}:{}) })
 }
 
 // Host-facing source queries share the same compiler SDK and snapshot
@@ -436,7 +441,7 @@ export function inspectNumericDragRoster(table:SourceSites,snapshot:PatternSnaps
   }
   return outputs.flatMap(output=>{
     const target=targets.get(output.site)
-    return target&&(target.operation!=='polar'||sites.get(output.site)===1&&!(target.writable.length===1&&target.writable[0]==='angle'&&target.original.distance===0))&&counts.get(JSON.stringify(output.path))===1&&selectedDragTarget([target],output)
+    return target&&(!('station' in target)||sites.get(output.site)===1)&&(target.operation!=='polar'||sites.get(output.site)===1&&!(target.writable.length===1&&target.writable[0]==='angle'&&target.original.distance===0))&&counts.get(JSON.stringify(output.path))===1&&selectedDragTarget([target],output)
       ? [[...output.path]] : []
   })
 }

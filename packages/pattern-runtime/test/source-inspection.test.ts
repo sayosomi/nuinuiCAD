@@ -129,17 +129,21 @@ test('arc and through produce the same path kind but only direct arc owns direct
 
 test('onLine endpoint choices are role-specific and ratios are unitless',()=>{
   const c={...call,operation:'onLine',arguments:[
+    {role:'path',type:'Path',kind:'reference',referenceKind:'path',value:{start:14,end:18}},
     {role:'from',type:'PathEndpoint',kind:'literal',value:{start:20,end:26}},
     {role:'ratio',type:'number',kind:'literal',value:{start:30,end:33}}
   ]} as const
   const table={...sites,calls:[c]}
   const from:SourceInspection={target,role:'from',value:{kind:'choice',value:'end'}}
   const ratio:SourceInspection={target,role:'ratio',value:{kind:'number',value:.5}}
-  assert.equal(validInspectionSites(table,[from,ratio,result]),true)
-  assert.equal(validInspectionSites(table,[{...from,value:{kind:'choice',value:'clockwise'}}]),false)
+  const path:SourceInspection={target,role:'path',value:{kind:'path',pathKind:'segment',start:{x:0,y:0},end:{x:10,y:0},length:10}}
+  const rows=[path,from,ratio,result]
+  assert.equal(validInspectionSites(table,rows),true)
+  for(const row of rows)assert.equal(validInspectionSites(table,rows.filter(r=>r!==row)),false)
+  assert.equal(validInspectionSites(table,[path,{...from,value:{kind:'choice',value:'clockwise'}},ratio,result]),false)
   assert.equal(validInspectionSites({...sites,calls:[{...c,operation:'arc'}]},[from]),false)
-  assert.deepEqual(inspectSourceEvaluation(table,[from,ratio,result],{file:'part.ts',offset:20,start:20,end:20},outputs,outputs[0]),{status:'ok',rows:[{role:'from',value:'end',copy:'end',unit:'none'}],path:['a']})
-  assert.deepEqual(inspectSourceEvaluation(table,[from,ratio,result],{file:'part.ts',offset:30,start:30,end:30},outputs,outputs[0]),{status:'ok',rows:[{role:'ratio',value:'0.5',copy:'0.5',unit:'none'}],path:['a']})
+  assert.deepEqual(inspectSourceEvaluation(table,rows,{file:'part.ts',offset:20,start:20,end:20},outputs,outputs[0]),{status:'ok',rows:[{role:'from',value:'end',copy:'end',unit:'none'}],path:['a']})
+  assert.deepEqual(inspectSourceEvaluation(table,rows,{file:'part.ts',offset:30,start:30,end:30},outputs,outputs[0]),{status:'ok',rows:[{role:'ratio',value:'0.5',copy:'0.5',unit:'none'}],path:['a']})
 })
 
 test('scalar measurements own complete invocation receipts and never a drawn occurrence',()=>{
