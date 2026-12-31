@@ -20,6 +20,12 @@ const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
 if(testScenario==='viewportGrid'){
+  // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
+  // keyboard. Dispatch by the supplied logical keyCode in this test-only
+  // profile so the actual VS Code keybinding table receives the intended key.
+  // The product keeps the user's existing keyboard layout and settings.
+  mkdirSync(join(profile,'User'),{recursive:true})
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode'}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
@@ -456,10 +462,41 @@ try{
     await pressed('toggleCanvasGrid',true)
     await pressed('toggleCanvasGridSnap',false)
     await legacy.getByRole('button',{name:/10 mm · ×5/}).waitFor()
-    await viewport.focus()
+    const legacyBox=await viewport.boundingBox()
+    await viewport.click({position:{x:legacyBox.width/2,y:legacyBox.height*0.75}})
+    const focusDeadline=Date.now()+10000
+    while(!await viewport.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el)){
+      if(Date.now()>focusDeadline)throw Error('Legacy Canvas native viewport focus not acquired')
+      await new Promise(r=>setTimeout(r,30))
+    }
+    // Observe the physical route and VS Code's forwarded events separately.
+    // A document listener alone misses events consumed during window capture.
+    const probes=await Promise.all([
+      window.locator('body'),
+      window.frameLocator('iframe.webview').locator('body'),
+      viewport
+    ].map(target=>target.evaluateHandle(el=>{
+      const doc=el.ownerDocument
+      const keys=[]
+      const focus=()=>({focused:doc.hasFocus(),active:doc.activeElement?.tagName,targetFocused:doc.activeElement===el})
+      const before=focus()
+      const record=e=>keys.push({key:e.key,code:e.code,keyCode:e.keyCode,trusted:e.isTrusted,
+        target:e.target?.tagName,shift:e.shiftKey,ctrl:e.ctrlKey,alt:e.altKey,...focus()})
+      doc.defaultView.addEventListener('keydown',record,true)
+      return {read:()=>({before,keys,after:focus()}),stop:()=>doc.defaultView.removeEventListener('keydown',record,true)}
+    })))
     const scale=async(key,percent)=>{
       await window.keyboard.press(key)
-      await legacy.locator('[data-ribbon-id="viewport"]').getByText(percent+'%',{exact:true}).waitFor()
+      const ribbon=legacy.locator('[data-ribbon-id="viewport"]')
+      try{
+        await ribbon.getByText(percent+'%',{exact:true}).waitFor({timeout:5000})
+      }catch(error){
+        const [workbench,webview,canvas]=await Promise.all(probes.map(probe=>
+          probe.evaluate(p=>p.read()).catch(e=>e.message)))
+        console.error('Legacy viewport key',JSON.stringify({key,percent,workbench,webview,canvas,
+          actual:await ribbon.innerText({timeout:500}).catch(e=>e.message)}))
+        throw error
+      }
     }
     await scale(chord+'R',100)
     await scale('=',110)
@@ -468,6 +505,10 @@ try{
     await scale(chord+'R',100)
     const rect=await viewport.boundingBox()
     await scale(chord+'F',Math.round(100*Math.min((rect.width-64)/10,(rect.height-64)/5)))
+    for(const probe of probes){
+      await probe.evaluate(p=>p.stop())
+      await probe.dispose()
+    }
     writeFileSync(join(workspace,'legacy-zoom'),'ok')
     await pressed('toggleCanvasGrid',false)
     await pressed('toggleCanvasGridSnap',true)
@@ -491,7 +532,10 @@ try{
     await input.press('=')
     await input.press('Enter')
     await waitStep('grid terminal')
-    await window.locator('.terminal-wrapper .xterm:focus-within').first().waitFor({state:'attached'})
+    const terminal=window.locator('.xterm:visible').first()
+    await terminal.waitFor({state:'visible'})
+    await terminal.click()
+    await terminal.locator('.xterm-helper-textarea:focus').waitFor({state:'attached'})
     await window.keyboard.press('=')
     await waitStep('grid ordinary')
     await window.locator('.monaco-editor.focused .view-lines').first().waitFor()
