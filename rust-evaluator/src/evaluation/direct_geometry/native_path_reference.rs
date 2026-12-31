@@ -22,6 +22,7 @@ struct Entry {
     generation: u64,
     geometry: Value,
     measurement: Option<NativePathMeasurement>,
+    offset_joined: bool,
     bytes: usize,
     primitives: usize,
 }
@@ -105,6 +106,13 @@ impl Store {
         &mut self,
         items: &[(&Value, Option<&NativePathMeasurement>)],
     ) -> Result<Option<Vec<Value>>, String> {
+        self.try_insert_many_with_origin(items, false)
+    }
+    fn try_insert_many_with_origin(
+        &mut self,
+        items: &[(&Value, Option<&NativePathMeasurement>)],
+        offset_joined: bool,
+    ) -> Result<Option<Vec<Value>>, String> {
         let nonce = self.nonce.as_deref().ok_or_else(invalid)?;
         self.require(nonce)?;
         if items.is_empty() || items.len() > MAX_ENTRIES {
@@ -122,6 +130,9 @@ impl Store {
         let mut next_primitives = self.primitives;
         let mut sizes = Vec::with_capacity(items.len());
         for (geometry, measurement) in items {
+            if offset_joined && geometry["kind"] != "joinedPath" {
+                return Err(invalid());
+            }
             let bytes = serde_json::to_vec(geometry)
                 .map_err(|e| e.to_string())?
                 .len();
@@ -140,6 +151,9 @@ impl Store {
             } else {
                 bytes
             };
+            let bytes = bytes
+                .checked_add(usize::from(offset_joined))
+                .ok_or_else(invalid)?;
             next_bytes = next_bytes.checked_add(bytes).ok_or_else(invalid)?;
             next_primitives = next_primitives
                 .checked_add(primitives)
@@ -159,6 +173,7 @@ impl Store {
                 generation,
                 geometry: (*geometry).clone(),
                 measurement: measurement.map(Clone::clone),
+                offset_joined,
                 bytes,
                 primitives,
             };
@@ -211,6 +226,10 @@ impl Store {
             .geometry
             .clone())
     }
+    fn offset_joined(&self, instance: &str, slot: &str, generation: &str) -> Result<bool, String> {
+        let slot = self.locate(instance, slot, generation)?;
+        Ok(self.slots[slot].as_ref().ok_or_else(invalid)?.offset_joined)
+    }
     fn release(&mut self, instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
         let slot = self.locate(instance, slot, generation)?;
         let entry = self.slots[slot].take().ok_or_else(invalid)?;
@@ -257,6 +276,20 @@ pub(super) fn retain_derived(
     STORE
         .with(|s| s.borrow_mut().try_insert_many(items))?
         .ok_or_else(|| "Native path retention capacity exceeded".into())
+}
+// The origin bit is set exclusively by the native offset-derived join/reverse
+// construction route, never by a wire field or arbitrary joined shape.
+pub(super) fn retain_offset_joined(geometry: &Value) -> Result<Value, String> {
+    STORE
+        .with(|s| {
+            s.borrow_mut()
+                .try_insert_many_with_origin(&[(geometry, None)], true)
+        })?
+        .and_then(|mut tokens| tokens.pop())
+        .ok_or_else(|| "Native path retention capacity exceeded".into())
+}
+pub(super) fn offset_joined(instance: &str, slot: &str, generation: &str) -> Result<bool, String> {
+    STORE.with(|s| s.borrow().offset_joined(instance, slot, generation))
 }
 pub(super) fn release(instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
     STORE.with(|s| s.borrow_mut().release(instance, slot, generation))
@@ -314,6 +347,33 @@ mod tests {
         assert!(a.read(id2, slot2, generation2).is_err());
         assert!(a.initialize(A.to_owned()).is_err());
         assert!(a.insert(&geometry).is_err());
+    }
+
+    #[test]
+    fn offset_join_origin_is_store_owned_and_revalidated_on_slot_reuse() {
+        let mut store = Store::default();
+        store.initialize(A.to_owned()).unwrap();
+        let offset = fixture();
+        assert!(store
+            .try_insert_many_with_origin(&[(&offset, None)], true)
+            .is_err());
+        assert_eq!(store.stats(A).unwrap()["entries"], 0);
+        let mut joined = offset.clone();
+        joined["kind"] = json!("joinedPath");
+        let token = store
+            .try_insert_many_with_origin(&[(&joined, None)], true)
+            .unwrap()
+            .unwrap()
+            .pop()
+            .unwrap();
+        let (instance, slot, generation) = fields(&token);
+        assert!(store.offset_joined(instance, slot, generation).unwrap());
+        store.release(instance, slot, generation).unwrap();
+        let replacement = store.insert(&offset).unwrap();
+        let (instance2, slot2, generation2) = fields(&replacement);
+        assert_eq!(slot, slot2);
+        assert!(!store.offset_joined(instance2, slot2, generation2).unwrap());
+        assert!(store.offset_joined(instance, slot, generation).is_err());
     }
 
     #[test]

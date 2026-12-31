@@ -372,3 +372,59 @@ fn native_gap_join_and_extract_disagree_on_connectivity_and_closed_split_is_expl
     assert_eq!(geometry(&cut, "ofs")["closed"], false);
     assert_eq!(geometry(&cut, "far")["closed"], false);
 }
+
+#[test]
+fn native_join_offset_lineage_preserves_internal_gaps_and_remeasures_only_auto_oriented_source() {
+    for (side, distance, expected_length, expected_auto, expected_gap) in [
+        (
+            "left",
+            30.,
+            94.91516722399469,
+            104.91553724086606,
+            7.474246833676323,
+        ),
+        ("right", 3., 113.21845370992855, 123.22419557661998, 0.),
+    ] {
+        let mut elements = curve_elements(side, distance);
+        let baseline = native(&elements);
+        assert!(baseline.errors.is_empty());
+        let root = geometry(&baseline, "ofs");
+        close(length(root), expected_length);
+        let max_gap = segments(root)
+            .windows(2)
+            .map(|s| super::bezier_math::distance(point(&s[0]["end"]), point(&s[1]["start"])))
+            .fold(0., f64::max);
+        close(max_gap, expected_gap);
+        for (name, source) in [("joined", "ofs"), ("chain", "joined")] {
+            elements.push(json!({"id":name,"name":name,"type":"joinedPath","activity":"visible","pathIds":[source],"closed":false}));
+        }
+        let end = point(&root["end"]);
+        elements.push(json!({"id":"lead","name":"lead","type":"line","activity":"visible","startPoint":coordinate(end.x+10.,end.y),"endPoint":coordinate(end.x,end.y)}));
+        for (name, source) in [("auto", "ofs"), ("auto_chain", "joined")] {
+            elements.push(json!({"id":name,"name":name,"type":"joinedPath","activity":"visible","pathIds":["lead",source],"closed":false}));
+        }
+        let result = native(&elements);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        for name in ["joined", "chain"] {
+            let joined = geometry(&result, name);
+            assert_eq!(segments(joined), segments(root));
+            close(length(joined), expected_length);
+        }
+        let auto = geometry(&result, "auto");
+        let auto_chain = geometry(&result, "auto_chain");
+        assert_eq!(segments(auto), segments(auto_chain));
+        close(length(auto), expected_auto);
+        assert!((length(auto) - (10. + length(root))).abs() > 1e-4);
+        same_point(&auto["end"], &root["start"]);
+        let mut invalid = elements.clone();
+        invalid.push(json!({"id":"disjoint","name":"disjoint","type":"line","activity":"visible","startPoint":coordinate(900.,900.),"endPoint":coordinate(910.,900.)}));
+        invalid.push(json!({"id":"bad","name":"bad","type":"joinedPath","activity":"visible","pathIds":["ofs","disjoint"],"closed":false}));
+        invalid.push(json!({"id":"bad_closed","name":"bad_closed","type":"joinedPath","activity":"visible","pathIds":["ofs"],"closed":true}));
+        let rejected = native(&invalid);
+        assert_eq!(rejected.errors.len(), 2);
+        assert!(rejected
+            .computed_geometry
+            .iter()
+            .all(|g| g["elementId"] != "bad" && g["elementId"] != "bad_closed"));
+    }
+}

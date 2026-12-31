@@ -794,3 +794,75 @@ test('native retained offset split preserves closed/gapped/mixed source geometry
   close(ok({op:'onLine',path:pair.near.reference,from:'start',placement:{kind:'ratio',value:.5}}).point,[2,-2])
   close(ok({op:'onLine',path:pair.far.reference,from:'start',placement:{kind:'ratio',value:.5}}).point,[7,-2])
 })
+
+test('native offset-origin join preserves gaps, chain lineage, exact stored primitives and distinct auto reversal',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='73182818284590452353602874713526'
+  result({op:'nativePathInit',instance})
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65})
+  const curvePath={kind:'bezierCurve',segments:curve.segments,length:curve.length}
+  const join=(paths,closed=false)=>result({op:'join',paths,closed,retention:'required'})
+  for(const [side,offset,length,autoLength,gap] of [
+    ['left',30,94.91516722399469,104.91553724086606,7.474246833676323],
+    ['right',3,113.21845370992855,123.22419557661998,0]
+  ]){
+    const root=result({op:'offsetLine',sources:[curvePath],distance:offset,side,closed:false,suppressTrimWarnings:false,retention:'required'})
+    const single=join([root.reference]),chain=join([single.reference])
+    assert.equal(single.offsetDerived,true);assert.equal(chain.offsetDerived,true)
+    for(const output of [single,chain]){
+      assert.equal(output.path.kind,'joinedPath');assert.equal(output.path.closed,false)
+      close(output.path.length,length)
+      assert.deepEqual(output.path.segments,root.path.segments)
+    }
+    close(Math.max(0,...single.path.segments.slice(1).map((s,i)=>Math.hypot(s.start.x-single.path.segments[i].end.x,s.start.y-single.path.segments[i].end.y))),gap)
+    const end=root.path.end,lead={kind:'line',start:{x:end.x+10,y:end.y},end,length:10,startAngleDeg:180,endAngleDeg:180}
+    const automatic=join([lead,root.reference]),automaticChain=join([lead,chain.reference])
+    close(automatic.path.length,autoLength)
+    assert.deepEqual(automatic.path,automaticChain.path)
+    assert.deepEqual(automatic.path.end,root.path.start)
+    const reversed=result({op:'reverse',path:chain.reference})
+    assert.equal(reversed.offsetDerived,true);assert.equal(reversed.path.length,chain.path.length)
+    assert.deepEqual(result({op:'reverse',path:reversed.reference}).path,chain.path)
+    const explicit=join([lead,reversed.reference])
+    close(explicit.path.length,10+length)
+    assert.notEqual(explicit.path.length,automatic.path.length)
+    const station={op:'onLine',from:'start',placement:{kind:'ratio',value:.25}}
+    assert.deepEqual(result({...station,path:root.reference}),result({...station,path:single.reference}))
+    assert.equal(exact({op:'join',paths:[root.reference],closed:false}).ok,false)
+    assert.equal(exact({op:'join',paths:[single.reference],closed:false}).ok,false)
+    assert.equal(exact({op:'join',paths:[single.path],closed:false,retention:'required'}).ok,false)
+    assert.equal(exact({op:'onLine',path:{...single.path,offsetDerived:true},from:'start',placement:{kind:'ratio',value:.25}}).ok,false)
+    assert.equal(exact({op:'join',paths:[single.reference],closed:true,retention:'required'}).ok,false)
+    assert.equal(exact({op:'join',paths:[single.reference,{kind:'line',start:{x:900,y:900},end:{x:910,y:900},length:10,startAngleDeg:0,endAngleDeg:0}],closed:false,retention:'required'}).ok,false)
+    assert.equal(exact({op:'split',source:single.reference,at:xy(single.path.start),retention:'required'}).ok,false)
+    assert.equal(exact({op:'extract',source:single.reference,left:{kind:'start'},right:{kind:'end'}}).ok,false)
+    result({op:'nativePathRelease',reference:single.reference})
+    assert.equal(exact({op:'reverse',path:single.reference}).ok,false)
+    assert.equal(result({...station,path:chain.reference}).point.length,2)
+  }
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  const next=result({op:'bezier',start:xy(arc.end),startAngle:30,startLength:20,intermediates:[],end:[50,60],endAngle:60,endLength:20})
+  const mixed=result({op:'offsetLine',sources:[arc,{kind:'bezierCurve',segments:next.segments,length:next.length}],distance:3,side:'right',closed:false,suppressTrimWarnings:false,retention:'required'})
+  const mixedJoined=join([mixed.reference]);assert.deepEqual(mixedJoined.path.segments,mixed.path.segments)
+  close(Math.hypot(mixedJoined.path.segments[0].end.x,mixedJoined.path.segments[0].end.y),13-0.004784357092608715)
+  assert.deepEqual(result({op:'reverse',path:result({op:'reverse',path:mixedJoined.reference}).reference}).path,mixedJoined.path)
+  const rect=result({op:'polyline',points:[[0,0],[50,0],[50,30],[0,30]],closed:true}).path
+  const closed=result({op:'offsetLine',sources:[rect],distance:3,side:'right',closed:true,suppressTrimWarnings:false,retention:'required'})
+  const joinedClosed=join([closed.reference],true);assert.equal(joinedClosed.path.closed,true);assert.deepEqual(joinedClosed.path.segments,closed.path.segments)
+  const ordinary={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  assert.equal(exact({op:'join',paths:[ordinary],closed:false,retention:'required'}).ok,false)
+  const normal=result({op:'join',paths:[ordinary],closed:false});assert.equal(normal.offsetDerived,undefined);assert.equal(normal.reference,undefined)
+  const count=result({op:'nativePathStats',instance}).entries
+  let last
+  for(let i=count;i<4096;i++)last=result({op:'offsetLine',sources:[ordinary],distance:2,side:'right',closed:false,suppressTrimWarnings:false,retention:'required'}).reference
+  const full=result({op:'nativePathStats',instance});assert.equal(full.entries,4096)
+  assert.match(exact({op:'join',paths:[closed.reference],closed:true,retention:'required'}).error,/capacity/)
+  assert.deepEqual(result({op:'nativePathStats',instance}),full)
+  result({op:'nativePathRelease',reference:last})
+  const retained=join([closed.reference],true)
+  assert.equal(result({op:'nativePathStats',instance}).entries,4096)
+  assert.equal(retained.offsetDerived,true)
+  assert.equal(exact({op:'reverse',path:last}).ok,false)
+  result({op:'nativePathDispose',instance})
+})

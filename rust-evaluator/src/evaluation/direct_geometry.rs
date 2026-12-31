@@ -246,6 +246,7 @@ enum Geometry {
     Join {
         paths: Vec<Object<WirePath>>,
         closed: bool,
+        retention: Option<NativeRetention>,
     },
     Reverse {
         path: Object<WirePath>,
@@ -931,16 +932,35 @@ fn offset_line_result(
     validate_offset(&canonical)?;
     Ok(json!({"path":canonical, "warnings":result.warnings}))
 }
-fn join_result(paths: Vec<Object<WirePath>>, closed: bool) -> Result<Value, String> {
+fn join_result(
+    paths: Vec<Object<WirePath>>,
+    closed: bool,
+    retention: Option<NativeRetention>,
+) -> Result<Value, String> {
     let mut sources = Vec::with_capacity(paths.len());
+    let mut offset_origins = Vec::with_capacity(paths.len());
     for Object(path) in paths {
+        let joined_origin = offset_joined_origin(&path)?;
         let resolved = resolved_path(path)?;
-        if resolved["kind"] == "offsetLine" {
+        let offset_origin = joined_origin || resolved["kind"] == "offsetLine";
+        // Preserve the previous immediate non-opt-in rejection, including
+        // the diagnostic precedence over any later invalid operand.
+        if offset_origin && !matches!(retention, Some(NativeRetention::Required)) {
             return Err("Joining offset paths is not yet supported".into());
         }
+        offset_origins.push(offset_origin);
         sources.push(resolved);
     }
-    let joined = join_identity_free_paths(&sources, closed)?;
+    let derived = offset_origins.iter().any(|origin| *origin);
+    if !derived && retention.is_some() {
+        return Err("Native join retention requires an offset-origin path".into());
+    }
+    let joined = join_identity_free_paths(&sources, closed, &offset_origins)?;
+    if derived {
+        let canonical = canonical_segmented_path(&joined)?;
+        let reference = native_path_reference::retain_offset_joined(&canonical)?;
+        return Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}));
+    }
     joined_result(&joined, true)
 }
 // Trusted SDK carriers are strict at the raw boundary too: reject absent,
@@ -1058,6 +1078,16 @@ fn validate_path(path: &Value) -> Result<(), String> {
 // consumers. Authored angles may be huge, or carry historical reversal
 // arithmetic; adding the sweep can otherwise disappear in rounding.
 // The stored geometry, native endpoint coordinates and sweep stay intact.
+fn offset_joined_origin(path: &WirePath) -> Result<bool, String> {
+    match path {
+        WirePath::NativeRef {
+            instance,
+            slot,
+            generation,
+        } => native_path_reference::offset_joined(instance, slot, generation),
+        _ => Ok(false),
+    }
+}
 fn resolved_path_record(
     path: WirePath,
 ) -> Result<(Value, Option<native_path_reference::NativePathMeasurement>), String> {
@@ -1288,6 +1318,9 @@ fn split_result(
     at: [WireNumber; 2],
     retention: Option<NativeRetention>,
 ) -> Result<Value, String> {
+    if offset_joined_origin(&source)? {
+        return Err("Splitting joined offset paths is not yet supported".into());
+    }
     let source = traversal_path(source)?;
     let derived = source["kind"] == "offsetLine";
     if derived && !matches!(retention, Some(NativeRetention::Required)) {
@@ -1315,8 +1348,9 @@ fn extract_result(
     left: WireExtractBoundary,
     right: WireExtractBoundary,
 ) -> Result<Value, String> {
+    let offset_joined = offset_joined_origin(&source)?;
     let source = traversal_path(source)?;
-    if source["kind"] == "offsetLine" {
+    if offset_joined || source["kind"] == "offsetLine" {
         return Err("Extracting offset paths is not yet supported".into());
     }
     let result = extract_identity_free_interval(&source, &left.native()?, &right.native()?)
@@ -1432,6 +1466,7 @@ fn scalar_result(value: f64) -> Result<Value, String> {
 }
 
 fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Value, String> {
+    let offset_joined = offset_joined_origin(&path)?;
     let (canonical, measurement) = resolved_path_record(path)?;
     let kind = canonical
         .get("kind")
@@ -1443,6 +1478,11 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
     let next = reverse_identity_free_path(&canonical)
         .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
     match kind {
+        "joinedPath" if offset_joined => {
+            let canonical = canonical_segmented_path(&next)?;
+            let reference = native_path_reference::retain_offset_joined(&canonical)?;
+            Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}))
+        }
         "joinedPath" => joined_result(&next, false),
         "offsetLine" => {
             let canonical = canonical_segmented_path(&next)?;
@@ -1733,7 +1773,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             }
             Ok(result)
         }
-        Geometry::Join { paths, closed } => join_result(paths, closed),
+        Geometry::Join {
+            paths,
+            closed,
+            retention,
+        } => join_result(paths, closed, retention),
         Geometry::Reverse {
             path: Object(path),
             direction,
