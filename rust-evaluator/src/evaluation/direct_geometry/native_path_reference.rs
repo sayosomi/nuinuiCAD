@@ -23,6 +23,7 @@ struct Certificate {
 pub(super) enum OrdinaryOrigin {
     Primitive([u8; 32]),
     Edge([u8; 32]),
+    Corner([u8; 32]),
     Bezier {
         operation: [u8; 32],
         handles: super::bezier_operation::Handles,
@@ -290,6 +291,7 @@ fn exact_value(a: &Value, b: &Value) -> bool {
 impl PartialEq for NativePathProof {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Corner(a), Self::Corner(b)) => a == b,
             (Self::Extraction(a), Self::Extraction(b))
             | (Self::Endpoint(a), Self::Endpoint(b))
             | (Self::Edge(a), Self::Edge(b)) => exact_value(a, b),
@@ -315,6 +317,7 @@ pub(super) enum NativePathProof {
     Extraction(Value),
     Endpoint(Value),
     Edge(Value),
+    Corner([u8; 32]),
 }
 /// Exact native-origin public sum, independent of stored primitive lengths.
 /// The order bit preserves the original binary64 sum through reversal.
@@ -971,6 +974,41 @@ mod tests {
         verify["source"] = a["certificate"].clone();
         verify["path"]["segments"][0]["length"] = json!(8.000000000000002);
         assert!(call(verify).is_err());
+    }
+
+    #[test]
+    fn corner_generation_overflow_leaves_both_pools_unchanged() {
+        use super::super::test_request;
+        let run = |g| {
+            let r = test_request(g);
+            assert_eq!(r["ok"], true, "{r}");
+            r["geometry"].clone()
+        };
+        initialize(A.into()).unwrap();
+        let a = run(
+            json!({"op":"certifiedPrimitive","construction":{"op":"polyline",
+            "points":[[0,0],[100,0]],"closed":false}}),
+        );
+        let b = run(
+            json!({"op":"certifiedPrimitive","construction":{"op":"segment",
+            "start":[100,0],"end":[100,100]}}),
+        );
+        let corner = json!({"op":"retainedCorner","operation":{"sources":[a,b],
+            "endpoints":["end","start"],"radius":10,"intersectionIndex":0}});
+        STORE.with(|cell| cell.borrow_mut().next_generation = u64::MAX - 2);
+        assert_eq!(test_request(corner.clone())["ok"], false);
+        assert_eq!(stats(A).unwrap()["entries"], 0);
+        assert_eq!(ordinary_stats(A).unwrap()["entries"], 2);
+        STORE.with(|cell| {
+            let mut store = cell.borrow_mut();
+            assert_eq!(store.next_generation, u64::MAX - 2);
+            store.next_generation = u64::MAX - 3;
+        });
+        assert_eq!(
+            run(corner)["outputs"][2]["certificate"]["generation"],
+            u64::MAX.to_string()
+        );
+        dispose(A).unwrap();
     }
 
     #[test]

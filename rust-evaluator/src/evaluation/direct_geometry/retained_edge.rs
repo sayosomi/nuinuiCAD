@@ -24,6 +24,10 @@ pub(super) enum Construction {
         kind: TangentKind,
         side: TangentSide,
     },
+    Polyline {
+        points: Vec<[WireNumber; 2]>,
+        closed: bool,
+    },
     PolarLine {
         start: [WireNumber; 2],
         angle: WireNumber,
@@ -58,6 +62,9 @@ impl Construction {
                 kind,
                 side,
             } => line_path(common_tangent_result(first.0, second.0, kind, side)?),
+            Self::Polyline { points, closed } => {
+                construct(Geometry::Polyline { points, closed })?["path"].take()
+            }
             Self::PolarLine {
                 start,
                 angle,
@@ -125,7 +132,7 @@ pub(super) struct Retained {
     measurement: Object<WireNativeMeasurement>,
 }
 
-fn token(path: &WirePath) -> Result<(&str, &str, &str), String> {
+pub(super) fn token(path: &WirePath) -> Result<(&str, &str, &str), String> {
     match path {
         WirePath::NativeRef {
             instance,
@@ -136,14 +143,14 @@ fn token(path: &WirePath) -> Result<(&str, &str, &str), String> {
     }
 }
 
-struct Resolved<'a> {
-    path: Value,
+pub(super) struct Resolved<'a> {
+    pub(super) path: Value,
     joined: Option<bool>,
-    generation: &'a str,
+    pub(super) generation: &'a str,
 }
 
 impl PathInput {
-    fn resolve_edge(&self) -> Result<Resolved<'_>, String> {
+    pub(super) fn resolve_native(&self) -> Result<Resolved<'_>, String> {
         match self {
             Self::Path(reference) => {
                 let (instance, slot, generation) = token(reference)?;
@@ -195,9 +202,12 @@ fn ordinary_move(
 impl Operation {
     fn resolve_edge(&self) -> Result<[Resolved<'_>; 2], String> {
         let pair = [
-            self.sources[0].0.resolve_edge()?,
-            self.sources[1].0.resolve_edge()?,
+            self.sources[0].0.resolve_native()?,
+            self.sources[1].0.resolve_native()?,
         ];
+        if pair.iter().any(|source| source.path["kind"] == "polyline") {
+            return Err("Unsupported edge source".into());
+        }
         if pair[0].generation == pair[1].generation {
             return Err("Edge requires distinct native sources".into());
         }

@@ -48,6 +48,7 @@ mod bezier_tests;
 mod exact_receipt;
 mod native_path_reference;
 mod ordinary_descendant;
+mod retained_corner;
 mod retained_edge;
 use native_path_reference::OrdinaryToken;
 
@@ -142,6 +143,13 @@ enum Geometry {
         construction: Object<retained_edge::Construction>,
         certificate: Object<OrdinaryToken>,
         path: Object<WirePath>,
+    },
+    RetainedCorner {
+        operation: Box<Object<retained_corner::Operation>>,
+    },
+    VerifyRetainedCorner {
+        operation: Box<Object<retained_corner::Operation>>,
+        outputs: Box<[Object<retained_corner::Output>; 3]>,
     },
     RetainedEdge {
         operation: Box<Object<retained_edge::Operation>>,
@@ -1421,9 +1429,10 @@ fn certified_path(wire: &WirePath, token: &OrdinaryToken) -> Result<Value, Strin
     let mut path = json!(wire);
     match wire {
         WirePath::BezierCurve { .. } => token.bezier(&path, None)?.apply(&mut path),
-        WirePath::Line { .. } | WirePath::ArcLine { .. } | WirePath::JoinedPath { .. } => {
-            token.verify(&path, None)?
-        }
+        WirePath::Line { .. }
+        | WirePath::ArcLine { .. }
+        | WirePath::JoinedPath { .. }
+        | WirePath::Polyline { .. } => token.verify(&path, None)?,
         _ => return Err("Unsupported certified path".into()),
     }
     Ok(path)
@@ -2199,6 +2208,8 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .verify(&json!(path), Some(construction.0.origin()?))?;
             Ok(json!({}))
         }
+        Geometry::RetainedCorner { operation } => operation.0.execute(),
+        Geometry::VerifyRetainedCorner { operation, outputs } => operation.0.verify(*outputs),
         Geometry::RetainedEdge { operation } => operation.0.execute(),
         Geometry::VerifyRetainedEdge {
             operation,
