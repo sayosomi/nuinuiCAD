@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier,extract,extendTrim,edge } from '../src/index.ts'
-import { initializeGeometryWasm,inspectBezierEvidence,ordinaryPathCertificateStats,disposeNativePathReferences } from '../src/development.ts'
+import { initializeGeometryWasm,inspectBezierEvidence,canvasGeometry,ordinaryPathCertificateStats,disposeNativePathReferences } from '../src/development.ts'
 import { construct,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
 
 const artifact=process.env.NUI_GEOMETRY_WASM
@@ -155,8 +155,51 @@ assert.throws(()=>transform(large,{from:zero,scale:1.25}),/control distance/)
 assert.deepEqual(structuredClone(inspectBezierEvidence(curve)),pristine)
 assert.deepEqual(inspectBezierEvidence(transform(curve,opts)),inspectBezierEvidence(scaled))
 
+const samplePoly=polyline([a,b,b,point(3,-2)],true)
+const polyEvidence=(v:ReturnType<typeof polyline>)=>{const g=canvasGeometry(v,[])!;assert.equal(g.kind,'polyline');if(g.kind!=='polyline')throw Error();return g}
+const oldPoly=structuredClone(polyEvidence(samplePoly))
+const movedPoly=transform(samplePoly,opts),movedPolyGeometry=polyEvidence(movedPoly)
+assert.equal(movedPoly.closed,true);near(movedPoly.length,samplePoly.length*1.5)
+assert.equal(movedPolyGeometry.segments.length,4)
+near(movedPolyGeometry.segments[1]!.length,0)
+for(let i=0;i<oldPoly.segments.length;i++){
+  const source=oldPoly.segments[i]!,actual=movedPolyGeometry.segments[i]!
+  const expected=transform(point(source.start.x,source.start.y),opts)
+  xy(actual.start,expected.x,expected.y)
+  near(actual.length,source.length*1.5)
+}
+assert.deepEqual(movedPoly,transform({source:samplePoly,...opts}))
+const reflectedPoly=mirrorMove(samplePoly,from,a)
+assert.equal(reflectedPoly.closed,true);near(reflectedPoly.length,samplePoly.length)
+const twicePoly=mirrorMove(reflectedPoly,a,from);near(twicePoly.length,samplePoly.length)
+for(let i=0;i<oldPoly.segments.length;i++){
+  const actual=polyEvidence(twicePoly).segments[i]!,source=oldPoly.segments[i]!
+  xy(actual.start,source.start.x,source.start.y);xy(actual.end,source.end.x,source.end.y)
+}
+assert.equal(polyEvidence(transform(reverse(samplePoly),{from:zero,scale:2})).reverseSum,false)
+const openPoly=polyline([zero,point(2,0),point(4,0)])
+const movedOpen=transform(openPoly,{from:zero,to:point(3,4),angle:90})
+xy(movedOpen.start,3,4);xy(movedOpen.end,3,8);near(movedOpen.length,4)
+const polyHalves=split(movedOpen,point(3,5));near(polyHalves.near.length+polyHalves.far.length,4)
+const zeroPoly=transform(polyline([a,a,a],true),{from:zero,to:point(1,2)})
+assert.equal(zeroPoly.closed,true);near(zeroPoly.length,0);assert.equal(zeroPoly.startAngleDeg,undefined)
+assert.ok(polyEvidence(zeroPoly).segments.every(s=>s.length===0))
+assert.throws(()=>transform(openPoly,{from:point(1e20,0)}),/precision/)
+assert.throws(()=>transform(openPoly,{from:zero,to:point(1e20,0)}),/precision/)
+// A closed legacy polyline may omit a tiny authored closing segment. The
+// native transform keeps that roster when scaling the seam past constructor
+// epsilon; this is not a new raw closed-path admission.
+const nearClosed=polyline([zero,point(10,0),point(0,8e-10)],true)
+const scaledClosed=transform(nearClosed,{from:zero,scale:2})
+assert.equal(scaledClosed.closed,true);near(scaledClosed.length,40)
+assert.equal(polyEvidence(scaledClosed).segments.length,2)
+xy(polyEvidence(scaledClosed).segments[1]!.end,0,1.6e-9)
+near(transform(scaledClosed,{from:zero,scale:2}).length,80)
+near(reverse(scaledClosed).length,40)
+assert.deepEqual(polyEvidence(samplePoly),oldPoly)
+
 const unchecked=transform as (...args:unknown[])=>unknown
-for(const invalid of [{...a},{...line},{...original},polyline([a,b]),join([line]),offsetLine([line],1),
+for(const invalid of [{...a},{...line},{...original},{...samplePoly},join([line]),offsetLine([line],1),
   {...curve}]){
   assert.throws(()=>unchecked(invalid,{from}))
   assert.throws(()=>Reflect.apply(mirrorMove,null,[invalid,from,a]))
@@ -192,7 +235,7 @@ const stable=stats()
 type Receipt={path:object;certificate:{instance:string;ordinarySlot:string;generation:string}}
 const issue=()=>construct('certifiedPrimitive',{construction:{op:'segment',start:[-0,0],end:[3,4]}}) as Receipt
 const source=issue(),other=issue()
-const poly=construct('certifiedPrimitive',{construction:{op:'polyline',points:[[0,0],[3,4]],closed:false}})
+const poly=construct('certifiedPrimitive',{construction:{op:'polyline',points:[[0,0],[3,4]],closed:false}}) as Receipt
 const move={kind:'move',from:[0,0],to:[0,0],angle:0,scale:1,mirrorX:false}
 const issueCurve=()=>construct('bezierProcess',{operation:{kind:'construct',start:[0,0],end:[64,0],
   startAngle:0,startLength:1,endAngle:0,endLength:0,intermediates:[]}}) as Receipt
@@ -237,8 +280,11 @@ const arcReceipt=derive(arcOperation)
 assert.throws(()=>construct('ordinaryVerifyDerived',{operation:arcOperation,...arcReceipt,path:{...arcReceipt.path,radius:8}}))
 construct('ordinaryVerifyDerived',{operation:arcOperation,...arcReceipt})
 discardPacket(arcReceipt);discardPacket(arcSource)
-assert.throws(()=>derive({...operation,source:poly}))
-discardPacket(poly)
+const polyOperation={...operation,source:poly}
+const polyReceipt=derive(polyOperation)
+construct('ordinaryVerifyDerived',{operation:polyOperation,...polyReceipt})
+assert.throws(()=>derive({...operation,source:{path:poly.path}}))
+discardPacket(polyReceipt);discardPacket(poly)
 for(const certificate of [{...source.certificate,instance:'f'.repeat(32)},{...source.certificate,generation:'0'}]){
   assert.throws(()=>derive({...operation,source:{...source,certificate}}))
   assert.throws(()=>construct('ordinaryVerifyDerived',{operation,...receipt,certificate}))
