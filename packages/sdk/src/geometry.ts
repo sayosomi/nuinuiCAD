@@ -1,6 +1,6 @@
 import type { InspectionValue } from './part-reuse.ts'
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordOffsetInvocation, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOffsetSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -510,17 +510,18 @@ export function offsetLine(input:unknown,...rest:unknown[]):OffsetPath{
   if(named&&rest.length||!named&&(rest.length<1||rest.length>2))throw new TypeError('Expected a named offsetLine object or sources, distance and options')
   const options=['side','closed','suppressTrimWarnings']
   const o=named?objectRecord(input,['sources','distance'],options):rest.length===2&&rest[1]!==undefined?objectRecord(rest[1],[],options):{}
-  const sources=named?o.sources:input,distance=finite(named?o.distance:rest[0],'distance')
+  const inputs=captureInputs(),sources=named?o.sources:input,distance=measuredNumber(named?o.distance:rest[0],'distance',inputs)
   const side=o.side===undefined?'right':o.side,closed=o.closed===undefined?false:o.closed,suppressTrimWarnings=o.suppressTrimWarnings===undefined?false:o.suppressTrimWarnings
   if(side!=='right'&&side!=='left'||typeof closed!=='boolean'||typeof suppressTrimWarnings!=='boolean')throw new TypeError('Invalid offsetLine options')
+  if(inputs&&sourceInspectionActive())inputs.push({role:'side',value:side},{role:'closed',value:closed},{role:'suppressTrimWarnings',value:suppressTrimWarnings})
   if(!Array.isArray(sources)||!sources.length)throw new TypeError('Expected a nonempty sources array')
   const values=Array.from({length:sources.length},(_,i)=>{
     if(!Object.hasOwn(sources,i))throw new TypeError('Expected a dense sources array')
-    return nativePathInput(sources[i])
+    return nativePathInput(sources[i],inputs,'sources['+i+']')
   })
   const result=segmentedPathResult(construct('offsetLine',{sources:values,distance,side,closed,suppressTrimWarnings}),'offsetLine') as OffsetPath
   recordOffsetWarnings(result.warnings)
-  return result
+  return retainInputs(result,inputs)
 }
 /** Join existing paths in authored order; reverse individual paths when needed. */
 export function join(input:JoinInput):JoinedPath
@@ -930,17 +931,21 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     return value
   }
   if(fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
-  else if(fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
+  else if(fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
+    if(fn===offsetLine)recordOffsetInvocation(path)
   }
-  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===offsetLine||fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
       if(references.length)recordSourceUses(value,fn===reverse?references.map(r=>({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
-      if(sourceInspectionActive())recordSourceInspections(value,[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),
-        {role:'result',value:inspectionValue(value as Point|Path)}])
+      if(sourceInspectionActive()){
+        const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
+        if(fn===offsetLine)recordOffsetSourceInspections(value,rows,references)
+        else recordSourceInspections(value,rows)
+      }
       consumedInputs.delete(value)
     }
   }

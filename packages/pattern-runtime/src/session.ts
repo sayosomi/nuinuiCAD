@@ -1,9 +1,10 @@
+import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { completeSplitUseRosters, matchesSplitObject, directSplitBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
 import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
-import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
+import { validInspectionSites, validBindingInspectionSites, validOffsetInvocationCensus } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
 import type { SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
@@ -125,7 +126,7 @@ export class PatternSession {
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
       }
-      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.reuseFallback||!result.trace)){
+      if(transientCanvas&&result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.reuseFallback||!result.trace)){
         const failure={status:'error',diagnostic:'Invalid transient Canvas result'} as const;this.latest={identity,result:failure};return failure
       }
       if(result.status==='success'&&result.sourceInspections!==undefined&&(!preview||!sites||!validInspectionSites(sites,result.sourceInspections))){
@@ -135,7 +136,7 @@ export class PatternSession {
         const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
-        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)||preview&&!matchingSplitLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)){
+        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)||preview&&(!matchingSplitLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections)||(result.offsetInvocations!==undefined&&!validOffsetInvocationCensus(result.offsetInvocations))||!matchingOffsetLedgers(sites,result.value,result.sourceOutputs,result.sourceUses,result.sourceInspections,result.bindingInspections,result.offsetInvocations))){
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{}),...(result.offsetWarnings?{offsetWarnings:result.offsetWarnings}:{})} as const
           this.latest={identity,result:ordinary}
@@ -325,6 +326,8 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     const operation=calls.get(use.target.site)?.operation
     if(operation&&sourceProducesScalar(operation)){
       if(!validScalarUse(use,operation,use.input?calls.get(use.input.site)?.operation:undefined))return false
+    }else if(operation==='offsetLine'){
+      if(!validOffsetUse(use,use.input?calls.get(use.input.site)?.operation:undefined))return false
     }else if(operation==='split'){
       if(use.target.projection!=='near'||use.role!=='source'&&use.role!=='at')return false
       const key=occurrenceKey(use.target)
@@ -356,5 +359,5 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     if(!producer||!sourceMatchesPathKind(producer,use.pathKinds.input))return false
     if(hasDynamicPathKind(producer)&&(use.input.pathKind!==use.pathKinds.input||reverseKinds.get(occurrenceKey({...use.input,projection:operandProjection(use.input.projection)}))?.result!==use.pathKinds.input))return false
   }
-  return completeScalarRosters(sites,uses,false)
+  return completeScalarRosters(sites,uses,false)&&completeOffsetRosters(sites,uses,false)
 }

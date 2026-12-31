@@ -1,3 +1,4 @@
+import { completeOffsetRosters, validOffsetInspection } from './offset-invocation.ts'
 import { sourceProducesPath, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands, isSplitProjection, isResultProjection, resultProjection, operandProjection, hasDynamicPathKind } from './source-operation.ts'
 import type { InspectionValue, SourceInspection, SourceOccurrence, SourceInvocation, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
@@ -34,14 +35,35 @@ function validTarget(value:unknown,scalarAllowed=false):value is SourceInvocatio
   return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind','splitId'])&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center'||isSplitProjection(value.projection)||scalarAllowed&&value.projection==='scalar'&&value.pathKind===undefined)&&validFrames(value.frames)&&(isSplitProjection(value.projection)?ordinal(value.splitId):value.splitId===undefined)
 }
+export function validOffsetInvocationCensus(values:unknown):values is readonly SourceOccurrence[]{
+  if(!Array.isArray(values)||values.length>10000)return false
+  let chars=0
+  const keys=new Set<string>()
+  return Array.from(values).every(o=>{
+    if(!validTarget(o)||o.projection!=='result'||o.pathKind!==undefined)return false
+    chars+=o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)+128
+    const key=JSON.stringify([o.site,o.instance,o.ordinal,o.frames,o.projection])
+    if(keys.has(key))return false
+    keys.add(key)
+    return chars<=2*1024*1024
+  })
+}
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
   return Array.from(values).every((item:unknown)=>{
-    if(!record(item)||!only(item,['target','role','value','splitEndpoints'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
+    if(!record(item)||!only(item,['target','role','value','splitEndpoints','offsetSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
     const target=item.target
     if(item.splitEndpoints!==undefined&&(!record(item.splitEndpoints)||!only(item.splitEndpoints,['start','end'])||!ordinal(item.splitEndpoints.start)||!ordinal(item.splitEndpoints.end)))return false
     if((item.splitEndpoints!==undefined)!==(isSplitProjection(target.projection)&&item.role==='result'))return false
+    if(item.offsetSources!==undefined){
+      if(item.role!=='result'||target.projection!=='result'||!Array.isArray(item.offsetSources)||!item.offsetSources.length||item.offsetSources.length>10000)return false
+      for(const origin of item.offsetSources){
+        if(origin===null){chars+=4;continue}
+        if(!validTarget(origin)||!isResultProjection(origin.projection))return false
+        chars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
+      }
+    }
     chars+=target.site.length+target.instance.length+item.role.length+128+target.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
     return chars<=2*1024*1024
   })
@@ -52,7 +74,7 @@ function choiceDomain(operation:string,role:string):readonly string[]|undefined{
   if(operation==='onLine'&&role==='from'||operation==='extract'&&(role==='left'||role==='right'))return ['start','end']
   if(operation==='tangentOffset'&&role==='curveSide')return ['convex','concave']
   if(operation==='commonTangent'&&role==='kind')return ['external','internal']
-  if(operation==='commonTangent'&&role==='side')return ['left','right']
+  if((operation==='commonTangent'||operation==='offsetLine')&&role==='side')return ['left','right']
   return undefined
 }
 export function validInspectionSites(sites:SourceSites,values:readonly SourceInspection[]):boolean{
@@ -73,10 +95,16 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     const key=JSON.stringify([target.instance,target.site,target.ordinal,target.projection,item.role])
     if(seen.has(key))return false
     seen.add(key)
+    if(call.operation!=='offsetLine'&&item.offsetSources!==undefined)return false
     const scalar=scalarMeasurementOperands(call.operation)
     if(scalar){
       if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
       if(item.role==='result'&&item.value.kind==='number'&&(item.value.value<0||(call.operation==='angle'||call.operation==='tangentAngle')&&item.value.value>360))return false
+      continue
+    }
+    if(call.operation==='offsetLine'){
+      if(target.pathKind!==undefined||!validOffsetInspection(item)||(item.offsetSources!==undefined)!==(item.role==='result'))return false
+      if(item.offsetSources?.some(origin=>origin!==null&&(!calls.has(origin.site)||!sourceProducesPath(calls.get(origin.site)!.operation))))return false
       continue
     }
     if(call.operation==='split'){
@@ -157,7 +185,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     // exact authored source slot. Only matching typed slots can be queried.
     if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')))return false
   }
-  return [...splits.values()].every(pair=>pair.roles.size===4&&pair.operandIds.length===2&&pair.operandIds.every(id=>id===pair.near))&&[...extracts.values()].every(roles=>roles.size===4&&['source','left','right','result'].every(role=>roles.has(role)))&&[...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
+  return [...splits.values()].every(pair=>pair.roles.size===4&&pair.operandIds.length===2&&pair.operandIds.every(id=>id===pair.near))&&[...extracts.values()].every(roles=>roles.size===4&&['source','left','right','result'].every(role=>roles.has(role)))&&[...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)&&completeOffsetRosters(sites,values,true)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
@@ -340,7 +368,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const best=pool.filter(call=>call.call.end-call.call.start===smallest)
   if(best.length!==1)return {status:'outside'}
   const call=best[0]!
-  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||choiceDomain(call.operation,argument.role)!==undefined||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index'))
+  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||choiceDomain(call.operation,argument.role)!==undefined||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index')||call.operation==='offsetLine'&&(argument.role==='closed'||argument.role==='suppressTrimWarnings'))
   const roleMatches=exactCall.length||bound.length?[]:eligible.filter(argument=>authored(argument.value)||!!argument.key&&authored(argument.key))
   if(roleMatches.length>1||start!==end&&!exactCall.length&&!bound.length&&!roleMatches.length)return {status:'outside'}
   const role=roleMatches[0]?.role??'result'

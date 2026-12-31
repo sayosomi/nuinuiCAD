@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-line'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-line]')
-const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-line'?'offsetLine':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -91,6 +91,16 @@ const Drawing=definePart(()=>{
   const gap=offsetLine([source],65,{side:'left'})
   const hidden=offsetLine([source],65,{side:'left'})
   return {gap}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`);
+writeFileSync(join(workspace,'offset-source.ts'),`import {canvas,definePart,point,segment,offsetLine} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const start=point(0,0), middle=point(10,0), end=point(20,0)
+  const first=segment(start,middle), second=segment(middle,end)
+  const alternative=segment(middle,point(15,10))
+  const outline=offsetLine([first,second],2,{side:'right',closed:false,suppressTrimWarnings:true})
+  return {first,second,alternative,outline,tip:outline.end}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
@@ -357,6 +367,16 @@ try{
     await waitStep('return cancel quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await picker.locator('.quick-input-box input').first().press('Escape')
     await waitStep('return stale quickpick ready');await picker.waitFor({state:'visible'});writeFileSync(join(workspace,'return-stale-ready'),'ready');await waitStep('return stale source updated');await choose('p');await accept()
     await waitStep('return readonly quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await accept()
+  }
+  if(testScenario==='offsetSource'){
+    const picker=window.locator('.quick-input-widget:visible')
+    const deadline=Date.now()+15000
+    while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"offset side quickpick ready"')))await new Promise(r=>setTimeout(r,50))
+    const text=picker.getByText('right',{exact:true})
+    await text.waitFor({state:'visible',timeout:15000})
+    const row=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+    await row.getByText('= side',{exact:true}).waitFor({state:'visible',timeout:15000})
+    await row.click()
   }
   if(testScenario==='intersection'){
     const picker=window.locator('.quick-input-widget:visible')
