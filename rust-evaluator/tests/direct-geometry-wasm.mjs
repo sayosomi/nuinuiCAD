@@ -445,3 +445,20 @@ test('real WASM extract preserves exact cubic suffix, boundaries and directed tr
   }
   close(result({op:'extract',source,left,right}).path.length,suffix.path.length)
 })
+
+test('real WASM concrete split pair: native threshold, preserved line/arc/cubic kinds',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const source={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const line=result({op:'split',source,at:[4,0]})
+  close(line.near.end,[4,0]);close(line.far.start,[4,0]);close(line.near.length,4);close(line.far.length,6)
+  for(const at of [[0,0],[.0005,0],[10,0],[5,1]])assert.equal(exact({op:'split',source,at}).ok,false)
+  const circle=result({op:'arc',center:[0,0],radius:5,startAngle:0,endAngle:90,direction:'clockwise'}).path
+  const arcs=result({op:'split',source:circle,at:[0,-5]})
+  close(arcs.near.path.sweepAngleDeg,-90);close(arcs.far.path.sweepAngleDeg,-180)
+  const curve=result({op:'bezier',start:[0,0],startAngle:45,startLength:Math.sqrt(32),intermediates:[],end:[12,0],endAngle:315,endLength:Math.sqrt(32)})
+  const cubic=result({op:'split',source:{kind:'bezierCurve',segments:curve.segments,length:curve.length},at:[6,3]})
+  close(xy(cubic.far.segments[0].control1),[8,3]);close(xy(cubic.far.segments[0].control2),[10,2])
+  close(result({op:'split',source,at:[4,0]}).near.end,[4,0])
+})

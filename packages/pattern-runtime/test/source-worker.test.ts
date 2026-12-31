@@ -1030,6 +1030,38 @@ export const view=canvas({draw:()=>Drawing({})})
     const noHitPattern=await preparePattern(noHit,entry,auth(noHit),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(noHit))
     assert.equal((await run(noHitPattern,{})).status,'error')
+    // Split geometry is a genuine pair but this bounded stage deliberately
+    // issues no split-call source receipts before multi-output tracing lands.
+    const splitText=`import {canvas,definePart,point,bezier,split,bezierBulgePoint} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const source=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
+  const halves=split(source,point(6,3))
+  const bulge=bezierBulgePoint(halves.far)
+  return {source,halves,bulge}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const splitSnapshot={...preview,revision:'split-geometry',files:[{path:'entry.ts',text:splitText}]}
+    const splitPattern=await preparePattern(splitSnapshot,entry,auth(splitSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(splitSnapshot))
+    const splitRun=await run(splitPattern,{})
+    assert.equal(splitRun.status,'success',JSON.stringify(splitRun))
+    if(splitRun.status!=='success')throw Error('split geometry Worker failed')
+    const near=splitRun.canvasGeometry!.find(g=>g.path.join('.')==='halves.near'),far=splitRun.canvasGeometry!.find(g=>g.path.join('.')==='halves.far')
+    assert.ok(near?.kind==='bezier'&&far?.kind==='bezier')
+    const splitCubic=far.segments[0]!
+    assert.ok(Math.abs(splitCubic.control1.x-8)<1e-9&&Math.abs(splitCubic.control1.y-3)<1e-9&&Math.abs(splitCubic.control2.x-10)<1e-9&&Math.abs(splitCubic.control2.y-2)<1e-9)
+    assert.equal(splitPattern.sourceSites!.calls.some(c=>c.operation==='split'),false)
+    assert.equal(splitRun.sourceOutputs!.some(o=>o.path.join('.').startsWith('halves.')),false)
+    const shiftedSplit={...splitSnapshot,revision:'split-changed',files:[{path:'entry.ts',text:splitText.replace('point(6,3)','point(8,8/3)')}]}
+    const shiftedSplitPattern=await preparePattern(shiftedSplit,entry,auth(shiftedSplit),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(shiftedSplit))
+    const shiftedSplitRun=await run(shiftedSplitPattern,{})
+    assert.equal(shiftedSplitRun.status,'success',JSON.stringify(shiftedSplitRun))
+    if(shiftedSplitRun.status!=='success')throw Error('changed split failed')
+    const shiftedFar=shiftedSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='halves.far')
+    assert.ok(shiftedFar?.kind==='bezier');assert.ok(Math.abs(shiftedFar.segments[0]!.start.x-8)<1e-9)
+    assert.deepEqual(shiftedSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='source'),splitRun.canvasGeometry!.find(g=>g.path.join('.')==='source'))
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

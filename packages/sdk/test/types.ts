@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -260,4 +260,19 @@ export function extractTypes(source:ReturnType<typeof bezier>,cut:Point){
   // @ts-expect-error source must be a Path
   extract(cut,'start','end')
   return good
+}
+
+export function splitTypes(curve:ReturnType<typeof bezier>,cut:Point){
+  const halves=split(curve,cut)
+  const near:ReturnType<typeof bezier>=halves.near
+  split({source:curve,at:cut})
+  // @ts-expect-error at must be a genuine Point
+  split(curve,{x:0,y:0})
+  // @ts-expect-error cut required
+  split({source:curve})
+  // @ts-expect-error split result is not a Path
+  split(halves,cut)
+  // @ts-expect-error concrete Bezier cannot be assigned to Segment
+  const segmentOnly:ReturnType<typeof segment>=halves.far
+  return {near,segmentOnly}
 }

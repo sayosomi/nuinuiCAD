@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 71)
+  assert.equal(expected.length, 75)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -699,4 +699,42 @@ test('native extract preserves exact directed interval, curve controls and sourc
     assert.throws(()=>Reflect.apply(extract,undefined,args))
   }
   xy(extract(source,cut,'end').start,cut)
+})
+
+test('native split preserves concrete kinds and independently retained near/far shapes',()=>{
+  const a=point(0,0),b=point(10,0),line=segment(a,b)
+  const pair=split(line,point(4,0)),original=canvasGeometry(line,['line'])
+  assert.equal(pair.near.kind,'segment');assert.equal(pair.far.kind,'segment')
+  xy(pair.near.start,a);xy(pair.near.end,{x:4,y:0});xy(pair.far.start,pair.near.end);xy(pair.far.end,b)
+  near(pair.near.length,4);near(pair.far.length,6)
+  assert.notEqual(pair.near,pair.far);assert.notEqual(pair.near.end,pair.far.start)
+  assert.ok(Object.isFrozen(pair))
+  assert.deepEqual(canvasGeometry(line,['line']),original)
+  const quarter=arc(a,10,{startAngle:0,endAngle:90}),mid=point(5*Math.SQRT2,5*Math.SQRT2)
+  const arcs=split({source:quarter,at:mid})
+  assert.equal(arcs.near.kind,'arc');assert.equal(arcs.far.kind,'arc')
+  near(arcs.near.length,2.5*Math.PI);near(arcs.far.length,2.5*Math.PI)
+  xy(arcs.near.end,mid);xy(arcs.far.start,mid)
+  const rev=split(reverse(quarter),mid)
+  near(rev.near.sweepAngleDeg,-45);near(rev.far.sweepAngleDeg,-45)
+  const curve=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
+  const cubic=split(curve,point(6,3)),right=inspectBezierEvidence(cubic.far).segments[0]!
+  assert.equal(cubic.near.kind,'bezier');assert.equal(cubic.far.kind,'bezier')
+  xy(right.start,{x:6,y:3});xy(right.control1,{x:8,y:3});xy(right.control2,{x:10,y:2});xy(right.end,{x:12,y:0})
+  xy(bezierBulgePoint(cubic.far),bezierBulgePoint(reverse(cubic.far)))
+  const poly=polyline([a,b,point(10,10)])
+  const polys=split(poly,point(10,5));assert.equal(polys.near.kind,'polyline');near(polys.near.length,15);near(polys.far.length,5)
+  const closed=polyline([a,b,point(10,10),point(0,10)],true)
+  const closedPair=split(closed,point(10,5))
+  assert.equal(closedPair.near.closed,false);assert.equal(closedPair.far.closed,false);near(closedPair.near.length,15);near(closedPair.far.length,25)
+  const full=split(arc(a,5,{startAngle:0,endAngle:360}),point(-5,0))
+  near(full.near.sweepAngleDeg,180);near(full.far.sweepAngleDeg,180)
+  const joined=joinPaths([segment(point(-8,0),a),curve])
+  const joinedPair=split(joined,point(6,3));assert.equal(joinedPair.near.kind,'joinedPath')
+  const suffix=canvasGeometry(joinedPair.far,['far']);assert.ok(suffix?.kind==='joinedPath'&&suffix.segments.length===1)
+  const seg=suffix.segments[0]!;assert.ok(seg.kind==='bezier');xy(seg.control1,{x:8,y:3});xy(seg.control2,{x:10,y:2})
+  for(const args of [[line,point(.0005,0)],[line,point(5,1)],[line,a],[quarter,point(10,0)],[curve,point(6,9)],[{...line},point(4,0)],[line,{x:4,y:0}]]){
+    assert.throws(()=>Reflect.apply(split,undefined,args))
+  }
+  xy(split(line,point(4,0)).near.end,{x:4,y:0})
 })
