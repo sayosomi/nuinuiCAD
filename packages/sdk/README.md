@@ -195,3 +195,14 @@ Both operations also accept actual Parts and Groups. In `transform({ piece, edge
 Scalar fields inside a Part are snapshots. Scaling by two doubles a segment’s `piece.edge.length` in the result and leaves a separately returned `piece.length` unchanged. Plain selections outside a Part remain geometry-only.
 
 A traced collection transform has one call site and occurrence. Each distinct transformed geometry keeps its own source relationship. Returning the same edge under several names gives it several drawing paths that lead to the same producer. A derived Part retains its original construction frames and the sequence of transforms without running its definition again. Aggregate members support source navigation, inspection and reference Copy/Pick through their actual typed result bindings. Picking a member as an input to a supported downstream operation is distinct from editing the aggregate transform itself: member-specific edits of the aggregate call are not defined.
+
+Separate calls produce independent copies, even with identical destinations. For example:
+
+```ts
+const first = transform(piece, { from: origin, to: destination })
+const second = transform(piece, { from: origin, to: destination })
+const bridge = segment(second.edge.end, first.edge.start)
+return { piece, first, second, bridge }
+```
+
+The original is unchanged; `first` and `second` can be selected and referenced separately, including coincident endpoints. An alias such as `const alias = first` instead refers to the same result. Re-evaluating after changing the original parameter updates dependent copies; changing just one destination leaves other copies' geometry unaffected.
