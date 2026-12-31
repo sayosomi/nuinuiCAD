@@ -508,34 +508,34 @@ function joinedPathResult(value:unknown,stations?:ExtractionStations):JoinedPath
 function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations):JoinedPath|OffsetPath{
   const result=objectRecord(value,kind==='offsetLine'?['path','warnings']:['path'],['reference'])
   try{
-  const warnings:readonly string[]|undefined=kind==='offsetLine'?
-    (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
-  const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
-  if(raw.kind!==kind||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM joined path')
-  const start=objectPoint(raw.start),end=objectPoint(raw.end),length=finite(raw.length,'length')
-  const segments=Object.freeze(Array.from(raw.segments,(value:unknown):JoinedPrimitive=>{
-    const field=value as Record<string,unknown>
-    const kind=field?.kind,base=['kind','start','end','length']
-    const raw=objectRecord(value,kind==='line'?base:kind==='arc'?[...base,'center','radius','startAngleDeg','sweepAngleDeg']:[...base,'control1','control2'])
-    const a=objectPoint(raw.start),b=objectPoint(raw.end),n=finite(raw.length,'segment length')
-    if(n<0)throw Error('Invalid WASM joined segment length')
-    if(kind==='line')return Object.freeze({kind,start:a,end:b,length:n})
-    if(kind==='bezier')return Object.freeze({kind,start:a,end:b,length:n,control1:objectPoint(raw.control1),control2:objectPoint(raw.control2)})
-    if(kind==='arc'){
-      const radius=finite(raw.radius,'radius'),sweepAngleDeg=finite(raw.sweepAngleDeg,'sweep angle')
-      const startAngleDeg=finite(raw.startAngleDeg,'start angle')
-      if(radius<=0||Math.abs(sweepAngleDeg)>360||startAngleDeg<0||startAngleDeg>360)throw Error('Invalid WASM joined arc')
-      return Object.freeze({kind,start:a,end:b,length:n,center:objectPoint(raw.center),radius,sweepAngleDeg,startAngleDeg})
-    }
-    throw Error('Invalid WASM joined primitive')
-  }))
-  const sum=segments.reduce((total,s)=>total+s.length,0),reverseSum=sum!==length
-  if(length<0||reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
-  const base={closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)}
-  const joined:JoinedPath|OffsetPath=Object.freeze(kind==='offsetLine'?{...base,kind,warnings:warnings!}:{...base,kind,...(stations?{extractionStations:stations}:{})})
-  paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum})
-  if(result.reference!==undefined)bindNativePath(joined,result.reference)
-  return markPartValue(joined)
+    const warnings:readonly string[]|undefined=kind==='offsetLine'?
+      (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
+    const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
+    if(raw.kind!==kind||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM joined path')
+    const start=objectPoint(raw.start),end=objectPoint(raw.end),length=finite(raw.length,'length')
+    const segments=Object.freeze(Array.from(raw.segments,(value:unknown):JoinedPrimitive=>{
+      const field=value as Record<string,unknown>
+      const kind=field?.kind,base=['kind','start','end','length']
+      const raw=objectRecord(value,kind==='line'?base:kind==='arc'?[...base,'center','radius','startAngleDeg','sweepAngleDeg']:[...base,'control1','control2'])
+      const a=objectPoint(raw.start),b=objectPoint(raw.end),n=finite(raw.length,'segment length')
+      if(n<0)throw Error('Invalid WASM joined segment length')
+      if(kind==='line')return Object.freeze({kind,start:a,end:b,length:n})
+      if(kind==='bezier')return Object.freeze({kind,start:a,end:b,length:n,control1:objectPoint(raw.control1),control2:objectPoint(raw.control2)})
+      if(kind==='arc'){
+        const radius=finite(raw.radius,'radius'),sweepAngleDeg=finite(raw.sweepAngleDeg,'sweep angle')
+        const startAngleDeg=finite(raw.startAngleDeg,'start angle')
+        if(radius<=0||Math.abs(sweepAngleDeg)>360||startAngleDeg<0||startAngleDeg>360)throw Error('Invalid WASM joined arc')
+        return Object.freeze({kind,start:a,end:b,length:n,center:objectPoint(raw.center),radius,sweepAngleDeg,startAngleDeg})
+      }
+      throw Error('Invalid WASM joined primitive')
+    }))
+    const sum=segments.reduce((total,s)=>total+s.length,0),reverseSum=sum!==length
+    if(length<0||reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
+    const base={closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)}
+    const joined:JoinedPath|OffsetPath=Object.freeze(kind==='offsetLine'?{...base,kind,warnings:warnings!}:{...base,kind,...(stations?{extractionStations:stations}:{})})
+    paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum})
+    if(result.reference!==undefined)bindNativePath(joined,result.reference)
+    return markPartValue(joined)
   }catch(error){discardUnownedNativePath(result.reference);throw error}
 }
 /** Offset ordered paths by signed millimeters in their directed side. */

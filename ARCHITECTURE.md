@@ -607,6 +607,17 @@ The private workspace package `packages/sdk` provides the development-only
 host; author calls are then synchronous and pass numeric inputs to Rust.
 The package owns immutable JS value representations and request/response
 marshalling, not geometry arithmetic, source execution, scheduling or output.
+The native construction boundary can retain actual constructed offset paths
+in a bounded, immutable instance-local store. Its private reference carrier is
+disjoint from the strictly validated raw geometry carrier; it cannot assert
+ancestry for caller-provided geometry. The SDK owns reference lifetime through
+actual live Path objects (including module roots and retained part results),
+reclaims observed unreachable objects, and disposes the store at terminal
+Worker boundaries. An ordinary admitted offset keeps its existing raw
+representation when optional retention is full. Native references never form
+part of authored values, source receipts, Canvas observations or host messages.
+Public length and primitive observations still follow the native result and
+the existing deterministic Canvas geometry validator.
 Its standalone Node test compares synthetic authoring results with the
 existing native document evaluator through a separate test oracle.
 
