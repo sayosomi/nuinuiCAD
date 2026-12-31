@@ -17,7 +17,7 @@ import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geom
 import './typeScriptCanvas.css'
 
 export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:number;y:number} | {action:'dragStart'|'dragMove'|'dragEnd';x:number;y:number}
-export type PreviewHostMessage = {type:'startNumericStep';generation:number;request:number;site:string;role:'dx'|'dy';direction:1|-1} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
+export type PreviewHostMessage = {type:'startNumericStep';generation:number;request:number;site:string;role:'dx'|'dy';delta:number} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishNumericDrag';generation:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
   | {type:'verifyReferencePick'|'verifyReferenceCopy';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
@@ -56,7 +56,7 @@ let activePick:{request:number;kind:'point'|'path';site:string;role:string;claim
 let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
 type ActiveDrag={request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
-  selected:SourceOutput;delta:CanvasPosition;released:boolean;runner?:TypeScriptNumericDrag;original?:NumericDragValues;
+  selected:SourceOutput;delta:CanvasPosition;released:boolean;step?:{request:number;role:'dx'|'dy'};runner?:TypeScriptNumericDrag;original?:NumericDragValues;
   final?:{values:NumericDragValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession}
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 function resetNumericDrag(restore:boolean,notify=false,diagnostic?:string){
@@ -170,14 +170,21 @@ window.addEventListener('message',async event=>{
     const choices=navigationData?.outputs.filter(output=>output.site===message.site&&output.projection==='result'
       &&geometry.some(item=>item.kind==='point'&&JSON.stringify(item.path)===JSON.stringify(output.path)))??[]
     if(choices.length!==1||activeDrag||activePick||provisionalDisplay||commitDisplay
-      ||(message.role!=='dx'&&message.role!=='dy')||(message.direction!==1&&message.direction!==-1)){
+      ||(message.role!=='dx'&&message.role!=='dy')||(typeof message.delta!=='number'||!Number.isSafeInteger(message.delta)||message.delta===0)){
       send({type:'numericStepUnavailable',generation,request});return
     }
     clearPendingPointer()
     const drag=beginNumericDrag(choices[0]!,request)
     if(!drag){send({type:'numericStepUnavailable',generation,request});return}
-    updateNumericDrag(drag,{x:message.role==='dx'?message.direction:0,y:message.role==='dy'?message.direction:0})
-    releaseNumericDrag(drag)
+    drag.step={request,role:message.role}
+    updateNumericDrag(drag,{x:message.role==='dx'?message.delta:0,y:message.role==='dy'?message.delta:0})
+    return
+  }
+  if(message.type==='updateNumericStep'||message.type==='releaseNumericStep'){
+    const drag=activeDrag
+    if(message.generation!==generation||!drag?.step||drag.step.request!==message.request||drag.released||typeof message.delta!=='number'||!Number.isSafeInteger(message.delta))return
+    updateNumericDrag(drag,{x:drag.step.role==='dx'?message.delta:0,y:drag.step.role==='dy'?message.delta:0})
+    if(message.type==='releaseNumericStep')releaseNumericDrag(drag)
     return
   }
   if(message.type==='prepareNumericDrag'){
