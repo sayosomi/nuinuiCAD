@@ -52,7 +52,12 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         previous=segment.end;totalLength+=segment.length
       }
       if(totalLength!==row.length)return false
-      if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>1e-9):!samePoint(previous,row.end))return false
+      // Native decides whether a closing edge exists. This is only a
+      // transport consistency check: Rust f64::hypot and JS Math.hypot
+      // may round the same sub-nanometre gap on opposite sides of epsilon.
+      const nativeClosureEpsilon=1e-9
+      const transportTolerance=nativeClosureEpsilon*(1+8*Number.EPSILON)
+      if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>transportTolerance):!samePoint(previous,row.end))return false
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false
       totalSegments+=row.segments.length

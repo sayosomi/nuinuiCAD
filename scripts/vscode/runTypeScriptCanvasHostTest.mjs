@@ -46,7 +46,8 @@ const Drawing=definePart(()=>{
   const a=point(0,0), b=point(20,0), c=point(20,20)
   const open=polyline([a,b,c])
   const closed=polyline({points:[point(-40,-40),point(-20,-40),point(-20,-20)],closed:true})
-  return {a,b,c,open,closed}
+  const boundary=polyline([point(0,0),point(3,4),point(9.998955814026944e-10,1.4450823207274258e-11)],true)
+  return {a,b,c,open,closed,boundary}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);

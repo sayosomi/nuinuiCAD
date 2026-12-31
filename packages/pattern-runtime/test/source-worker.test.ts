@@ -411,7 +411,8 @@ const Piece=definePart(({x}:{x:number})=>{
   const mixed=polyline([a,b,c],{closed:true})
   const list=[a,b,c]
   const dynamic=polyline(list)
-  return {a,b,c,named,positional,mixed,dynamic}
+  const closureBoundary=polyline([point(0,0),point(3,4),point(9.998955814026944e-10,1.4450823207274258e-11)],true)
+  return {a,b,c,named,positional,mixed,dynamic,closureBoundary}
 })
 const Drawing=definePart(()=>({common,first:Piece({x:0}),second:Piece({x:30})}))
 export const view=canvas({draw:()=>Drawing({})})
@@ -443,7 +444,10 @@ export const view=canvas({draw:()=>Drawing({})})
     const dynamic=polyOutputs.find(o=>o.path.join('.')==='first.dynamic')!
     assert.equal(polySites.calls.find(c=>c.id===dynamic.site)?.arguments.some(a=>a.referenceKind),false)
     const polyShapes=polyResult.canvasGeometry!.filter(g=>g.kind==='polyline')
-    assert.equal(polyShapes.length,8)
+    assert.equal(polyShapes.length,10)
+    const boundary=polyShapes.find(g=>g.path.join('.')==='first.closureBoundary')!
+    assert.equal(boundary.segments.length,2)
+    assert.ok(Math.hypot(boundary.segments[1]!.end.x,boundary.segments[1]!.end.y)>1e-9)
     assert.equal(polyShapes.find(g=>g.path.join('.')==='first.mixed')?.length,12)
     assert.equal(polyShapes.find(g=>g.path.join('.')==='second.named')?.start.x,30)
     assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])

@@ -151,6 +151,7 @@ test('real wasm: polyline uses exact ordered segments, closure and failure recov
   }
   const repeated=h.call({op:'polyline',points:[[0,0],[0,0],[0,0]],closed:true});assert.equal(repeated.ok,true);assert.equal(repeated.geometry.path.length,0);assert.equal(repeated.geometry.path.startTangentAngleDeg,null);
   const nearClosed=h.call({op:'polyline',points:[[0,0],[3,0],[5e-10,0]],closed:true});assert.equal(nearClosed.ok,true);assert.equal(nearClosed.geometry.path.segments.length,2);close(xy(nearClosed.geometry.path.end),[0,0]);
+  const boundary=h.call({op:'polyline',points:[[0,0],[3,4],[9.998955814026944e-10,1.4450823207274258e-11]],closed:true});assert.equal(boundary.ok,true);assert.equal(boundary.geometry.path.segments.length,2);
   for(const invalid of [{points:[[0,0]],closed:false},{points:[[0,0],[3,4]],closed:true},{points:[[-1e308,0],[1e308,0]],closed:false},{points:[[0,0],null],closed:false}])assert.equal(h.call({op:'polyline',...invalid}).ok,false);
   assert.equal(h.call({op:'polyline',points,closed:true}).ok,true);
 });
