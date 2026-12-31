@@ -239,6 +239,90 @@ const testNumericStep=async()=>{
   assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-18,y:2})
   const events=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='numericDragVerified'&&o.outputs)
   assert.equal(events.length,2)
+  const stepKey=direction=>cmd(direction>0?'nuinuiCAD.stepSourceValueForward.keybinding':'nuinuiCAD.stepSourceValueBackward.keybinding')
+  const selectDx=async()=>{
+    const ed=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+    const match=/dx: (-?\d+)/.exec(doc.getText()),at=match.index+4
+    ed.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+match[1].length))
+    await until(()=>vscode.window.activeTextEditor===ed&&doc.offsetAt(ed.selection.start)===at,'same numeric literal selection')
+    return ed
+  }
+  await selectDx()
+  const burstVersion=doc.version,burstHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,burstStart=Date.now()
+  for(let i=0;i<12;i++){await stepKey(1);await new Promise(resolve=>setTimeout(resolve,40))}
+  const issuedMs=Date.now()-burstStart
+  await until(()=>doc.getText()===source.replace('dx: -18','dx: -6'),'all 12 rapid inputs committed')
+  const writeMs=Date.now()-burstStart
+  view=await renderedAfter(view.generation)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-6,y:2})
+  const burstEvents=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(burstHistory)
+  assert.equal(doc.version,burstVersion+1,'rapid burst is one native edit')
+  assert.equal(burstEvents.filter(o=>o.type==='numericDragPrepared').length,1,'one certified transient preparation')
+  assert.equal(burstEvents.filter(o=>o.type==='numericDragVerified'&&o.outputs).length,1,'one final authorization proof')
+  write({step:'rapid 12-key burst measured',issuedMs,writeMs,elapsedMs:Date.now()-burstStart,finalValue:-6,docVersionDelta:doc.version-burstVersion,prepared:1,verified:1})
+  await selectDx();const zeroVersion=doc.version,zeroHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await stepKey(1);await stepKey(-1);await stepKey(-1);await stepKey(1)
+  await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(zeroHistory);return h.some(o=>o.type==='numericStepStatus'&&o.state==='finished without write')},'opposite keys cancel without edit')
+  assert.equal(doc.version,zeroVersion);assert.equal(doc.getText(),source.replace('dx: -18','dx: -6'))
+  await selectDx();await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  const lateHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,lateGeneration=view.generation
+  await stepKey(1)
+  await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(lateHistory);return h.some(o=>o.type==='numericDragVerified'&&o.outputs&&o.generation===lateGeneration)},'first burst proof held')
+  await stepKey(1);await stepKey(1);await stepKey(-1);await stepKey(1)
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  await until(()=>doc.getText()===source.replace('dx: -18','dx: -3'),'keys received while proof held retained across exact own commit')
+  view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.generation>lateGeneration&&o.geometry?.find(item=>item.path.join('.')==='hand.tip')?.point.x===-3?o:undefined},'all late inputs reflected in final normal Canvas')
+  write({step:'late keys held proof and reverse/zero batch',finalValue:-3})
+  await selectDx()
+  await cmd('nuinuiCAD.testTsCanvasHold',true)
+  await stepKey(1)
+  await until(()=>doc.getText()===source.replace('dx: -18','dx: -2'),'committed source while next Canvas publication is held')
+  await stepKey(1);await stepKey(1);await stepKey(-1)
+  await cmd('nuinuiCAD.testTsCanvasHold',false)
+  await until(()=>doc.getText()===source.replace('dx: -18','dx: -1'),'late inputs during accepted display gap retained')
+  view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(item=>item.path.join('.')==='hand.tip')?.point.x===-1?o:undefined},'late display gap final normal Canvas')
+  // Longer autorepeat remains responsive while the retained Worker is
+  // already evaluating. Count total source delta, intermediate frames and
+  // final proof rather than relying on timing sleeps for success.
+  await selectDx()
+  const holdVersion=doc.version,holdHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,holdStart=Date.now()
+  for(let i=0;i<32;i++){await stepKey(1);await new Promise(resolve=>setTimeout(resolve,50))}
+  const holdIssuedMs=Date.now()-holdStart
+  const movingFrames=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(holdHistory).filter(o=>o.type==='numericDragFrame').length
+  assert.ok(movingFrames>0,'actual certified preview frames arrive before hold settles')
+  await until(()=>doc.getText()===source.replace('dx: -18','dx: 31'),'32 repeat inputs including sign change')
+  view=await renderedAfter(view.generation)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:31,y:2})
+  assert.equal(doc.version,holdVersion+1)
+  write({step:'long keyboard repeat measured',count:32,issuedMs:holdIssuedMs,elapsedMs:Date.now()-holdStart,movingFrames,finalValue:31,docVersionDelta:doc.version-holdVersion})
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===source.replace('dx: -18','dx: -1'))
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===source.replace('dx: -18','dx: 31'))
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);assert.ok(!view.diagnostic)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:31,y:2})
+  await replace(doc,source);view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  await selectDx();await cmd('nuinuiCAD.testTsCanvasHold',true)
+  await stepKey(1)
+  const once=source.replace('dx: -18','dx: -17')
+  await until(()=>doc.getText()===once,'first native edit before competing change')
+  await stepKey(1);await stepKey(1)
+  const competing=once+'\n// concurrent source edit\n'
+  await replace(doc,competing)
+  const competingVersion=doc.version
+  await cmd('nuinuiCAD.testTsCanvasHold',false)
+  view=await renderedAfter(view.generation)
+  assert.deepEqual(view.geometry.find(item=>item.path.join('.')==='hand.tip').point,{x:-17,y:2})
+  assert.equal(doc.getText(),competing);assert.equal(doc.version,competingVersion,'late steps must not cross external revision')
+  await replace(doc,source);view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  // Invoking another actual Source command at the identical selection
+  // retires a held keyboard transaction rather than committing it later.
+  await selectDx();await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  const competingCommandVersion=doc.version,competingCommandGeneration=view.generation
+  await stepKey(1);await stepKey(1)
+  await until(async()=>{const o=await observation();return o?.type==='numericDragVerified'&&o.generation===competingCommandGeneration&&o.outputs?o:undefined},'actual keyboard proof held before competing Reveal')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  view=await renderedAfter(competingCommandGeneration)
+  assert.equal(doc.getText(),source);assert.equal(doc.version,competingCommandVersion,'competing Source command retires held keyboard write')
   // A real verified but held proposal must be retired when its source
   // selection changes. Do not rely on a timeout or on text inequality alone.
   const holdEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
@@ -253,6 +337,7 @@ const testNumericStep=async()=>{
   await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'&&o.generation===held.generation)},'keyboard source selection retired')
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   assert.equal(doc.getText(),source);assert.equal(doc.version,beforeCancel)
+  view=await renderedAfter(held.generation)
   write({step:'native source Step forward/backward shares certified actual Worker and one source write; held proof retired after selection change',view})
   const readonlyEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const readonlyAt=source.indexOf('dx: -18')+4
