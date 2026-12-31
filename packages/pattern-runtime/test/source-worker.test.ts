@@ -2900,13 +2900,14 @@ test('explicit Group metadata does not add Canvas drawing bodies',async()=>{
 import {canvas,definePart,point,segment,arc,group} from '@nuinuicad/sdk'
 const Piece=definePart(({base}:{base:ReturnType<typeof point>})=>{
   const edge=segment(base,point(8,1)),curve=arc(base,3),helper=point(99,99)
-  const outline=group([edge,curve,edge,helper])
-  return {edge,curve,outline}
+  const outline=group([curve,edge,base,edge,helper])
+  return {edge,base,curve,outline}
 })
+const Hidden=definePart(({base}:{base:ReturnType<typeof point>})=>({held:group([base])}))
 const Root=definePart(()=>{
-  const left=Piece({base:point(0,0)}),right=Piece({base:point(1,1)})
-  const outlines=group([left.outline,right.outline])
-  return {left,right,outlines}
+  const base=point(0,0),left=Piece({base}),right=Piece({base})
+  const outlines=group([right.outline,left.outline,right.outline])
+  return {forward:right.outline,left,right,outlines,held:Hidden({base}).held,empty:group([])}
 })
 export const view=canvas({draw:()=>Root({})})
 `
@@ -2915,13 +2916,41 @@ export const view=canvas({draw:()=>Root({})})
     const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
     if(result.status!=='success')assert.fail(JSON.stringify(result))
     assert.ok(tree&&result.canvasGeometry)
-    assert.deepEqual(tree.bodies.map(b=>b.path),[['left','edge'],['left','curve'],['right','edge'],['right','curve']])
+    assert.deepEqual(tree.bodies.map(b=>b.path),[['left','edge'],['left','base'],['left','curve'],['right','edge'],['right','base'],['right','curve']])
+    assert.equal(tree.bodies[1]!.object,tree.bodies[4]!.object)
+    assert.notEqual(tree.bodies[0]!.object,tree.bodies[3]!.object)
+    assert.deepEqual(tree.groups,{
+      aliases:[
+        {path:['forward'],id:0},{path:['left','outline'],id:1},{path:['right','outline'],id:0},
+        {path:['outlines'],id:2},{path:['held'],id:3},{path:['empty'],id:4}
+      ],
+      members:[[3,4,5],[0,1,2],[0,1,2,3,4,5],null,[]]
+    })
     assert.deepEqual(result.canvasGeometry.filter(g=>g.kind!=='point').map(g=>g.path),[['left','edge'],['left','curve'],['right','edge'],['right','curve']])
     assert.ok(!result.canvasGeometry.some(g=>g.path.includes('outline')||g.path.includes('outlines')||g.path.includes('helper')))
     const value=result.value as {left:{outline:object};right:{outline:object};outlines:object}
     assert.deepEqual(value.left.outline,{})
     assert.deepEqual(value.right.outline,{})
     assert.deepEqual(value.outlines,{})
+
+    const plain={...snapshot,revision:'2',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,arc} from '@nuinuicad/sdk'
+const Piece=definePart(({base}:{base:ReturnType<typeof point>})=>({
+  edge:segment(base,point(8,1)),base,curve:arc(base,3)
+}))
+const Root=definePart(()=>{
+  const base=point(0,0)
+  return {left:Piece({base}),right:Piece({base})}
+})
+export const view=canvas({draw:()=>Root({})})
+`}]}
+    const ordinary=await preparePattern(plain,entry,auth(plain),{canvasPreview:true})
+    const baseline=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+    assert.equal(baseline.result.status,'success')
+    assert.ok(baseline.tree)
+    assert.equal(baseline.tree.groups,undefined)
+    assert.deepEqual(baseline.tree.bodies,tree.bodies)
+    assert.deepEqual(baseline.result.canvasGeometry,result.canvasGeometry)
   }finally{
     await browser?.close()
     await new Promise<void>(r=>server.close(()=>r()))

@@ -5,7 +5,12 @@ import type { SourceSites } from './source-sites.ts'
 type Path=readonly string[]
 type Part={path:Path;parent:number;object:number;frames:SourceOutput['frames'];start:number;end:number}
 type Body=Readonly<{path:Path;owner:number;object:number}>
-export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[]}>
+type Groups=Readonly<{
+  aliases:readonly Readonly<{path:Path;id:number}>[]
+  // null holds an unresolved invocation. [] is a resolved empty selection.
+  members:readonly (readonly number[]|null)[]
+}>
+export type ReturnedParts=Readonly<{parts:readonly Readonly<Part>[];bodies:readonly Body[];groups?:Groups}>
 
 // Each emitted subtree occupies a contiguous half-open interval. Visibility
 // never changes canonical offsets. Index zero anchors the drawing only.
@@ -51,6 +56,27 @@ function readFrames(raw:unknown,sites:Set<string>){
   return Object.freeze(frames)
 }
 
+function readGroups(raw:unknown,count:number):Groups|undefined{
+  if(!exact(raw,['aliases','members'])||!list(raw.aliases,10000)||!raw.aliases.length
+    ||!list(raw.members,raw.aliases.length))return
+  const aliases=[]
+  let next=0
+  for(const alias of raw.aliases){
+    if(!exact(alias,['path','id'])||!index(alias.id)||alias.id>next
+      ||!list(alias.path,1024)||!alias.path.length||!alias.path.every(k=>typeof k==='string'))return
+    if(alias.id===next)next++
+    aliases.push(Object.freeze({path:Object.freeze(alias.path.slice()),id:alias.id}))
+  }
+  if(next!==raw.members.length)return
+  const members=[]
+  for(const row of raw.members){
+    if(row===null){members.push(null);continue}
+    if(!list(row,count)||!row.every(index)||row.some(i=>i>=count)||new Set(row).size!==row.length)return
+    members.push(Object.freeze([...row].sort((a,b)=>a-b)))
+  }
+  return Object.freeze({aliases:Object.freeze(aliases),members:Object.freeze(members)})
+}
+
 // Bound comparison by the sealed data, including for malformed rows with
 // cycles, sparse arrays or repeated references to a large nested object.
 function matchesSnapshot(actual:unknown,expected:unknown,depth=0):boolean{
@@ -68,7 +94,7 @@ function matchesSnapshot(actual:unknown,expected:unknown,depth=0):boolean{
 // from geometry construction origin. This parser does not grant authority.
 export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceSites,value:unknown,geometry:readonly CanvasGeometry[]):ReturnedParts|undefined{
   try{
-    if(!publication||!exact(raw,['rows','census'])||typeof raw.census!=='string'||raw.census.length>1024*1024
+    if(!publication||!(exact(raw,['rows','census'])||exact(raw,['rows','census','groups']))||typeof raw.census!=='string'||raw.census.length>1024*1024
       ||!list(raw.rows,10000)||!raw.rows.length)return
     const snapshot:unknown=JSON.parse(raw.census)
     if(!list(snapshot,3)||snapshot[0]!==publication||!list(snapshot[1],10000)||!list(snapshot[2],10000))return
@@ -130,6 +156,7 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
     if(partCursor!==partCensus.length||bodyCursor!==bodyCensus.length||cursor!==geometry.length||bodies.length!==canonical.size)return
     for(const id of open)parts[id]!.end=bodies.length
     for(const part of parts)Object.freeze(part)
-    return Object.freeze({parts:Object.freeze(parts),bodies:Object.freeze(bodies)})
+    const groups=readGroups(raw.groups,bodies.length)
+    return Object.freeze({parts:Object.freeze(parts),bodies:Object.freeze(bodies),...(groups?{groups}:{})})
   }catch{return undefined}
 }

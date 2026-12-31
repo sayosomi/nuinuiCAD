@@ -1711,6 +1711,7 @@ export type Group = Readonly<{ [groupKind]: true }>
 type GroupMember = Point | Path | Group
 // Membership lives outside the enumerable drawing result.
 const groupPrototype = Object.freeze(Object.create(null))
+let constructedGroup=false
 
 /** Collect actual SDK values without adding any drawing occurrences. */
 export function group(members: readonly GroupMember[]): Group {
@@ -1725,6 +1726,7 @@ export function group(members: readonly GroupMember[]): Group {
   }
   const handle: Group = Object.freeze(Object.create(groupPrototype))
   groups.set(handle, { members: Object.freeze(snapshot), invocation: activeInvocation })
+  constructedGroup=true
   return markPartValue(handle)
 }
 
@@ -1760,6 +1762,19 @@ function* groupLeaves(handle: Group) {
 
 type GroupBody = Readonly<{ value: Point | Path; path: CanvasGeometry['path'] }>
 type GroupObservation = Readonly<{ value: object; path: CanvasGeometry['path'] }>
+
+/** Exclude only the direct Point projections of an actually emitted path. */
+export function canvasBodyKeys(geometry:readonly CanvasGeometry[]){
+  const key=(path:readonly string[])=>JSON.stringify(path)
+  const drawnPaths = new Set(geometry.filter(item=>item.kind!=='point').map(item=>key(item.path)))
+  const result = new Set(geometry.map(item=>key(item.path)))
+  for(const item of geometry){
+    if(item.kind!=='point'||item.path.length<2)continue
+    const role=item.path.at(-1)
+    if((role==='start'||role==='end'||role==='center')&&drawnPaths.has(key(item.path.slice(0,-1))))result.delete(key(item.path))
+  }
+  return result
+}
 
 // Join one serialization's observations to its canonical canvasBodyKeys.
 // A forwarded handle keeps its construction identity. Every returned alias
@@ -1841,6 +1856,38 @@ export function compactGroupIndex(observations: readonly GroupObservation[], bod
     return cache.get(id)
   }
   return Object.freeze({ aliases: Object.freeze(aliases), members })
+}
+
+// Record only objects relevant to invocation scope and drawing membership.
+// Avoid indexing the roster at all when no Group was returned.
+export function canvasGroupCapture() {
+  // Group-free Canvas evaluations need no extra membership observation list.
+  if(!constructedGroup)return undefined
+  const observations: GroupObservation[] = []
+  let aliases = 0
+  function observe(value: object, path: CanvasGeometry['path']) {
+    if (aliases > 10000) return
+    if (groups.has(value)) aliases++
+    else if (!partResults.has(value) && !points.has(value) && !paths.has(value)) return
+    observations.push({ value, path })
+  }
+  function finish(geometry: readonly CanvasGeometry[], returned: object, stringify: typeof JSON.stringify) {
+    if (!aliases || aliases > 10000) return
+    const index = compactGroupIndex(observations, canvasBodyKeys(geometry))
+    const members: (readonly number[] | null)[] = []
+    const relation = { aliases: index.aliases, members }
+    // Reserve the structural receipt first, then charge each distinct row once.
+    let remaining = 2 * 1024 * 1024 - stringify({ ...returned, groups: relation }).length
+    for (const { id } of index.aliases) {
+      if (remaining < 0) return
+      if (id < members.length) continue
+      const row = index.members(id) ?? null
+      remaining -= stringify(row).length + (id ? 1 : 0)
+      members.push(row)
+    }
+    return remaining >= 0 ? relation : undefined
+  }
+  return { observe, finish }
 }
 
 export function returnedGroupOccurrences(observations: readonly GroupObservation[], bodyKeys: ReadonlySet<string>) {

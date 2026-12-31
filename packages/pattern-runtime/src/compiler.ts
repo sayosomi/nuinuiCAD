@@ -36,7 +36,7 @@ const readSdk=()=>new Map(SDK_FILES.map(file => [file, typeof __NUI_PACKAGED_SDK
 const MAX_INPUT = 4 * 1024 * 1024
 const MAX_BUNDLE = 8 * 1024 * 1024
 const WORKER_BOOTSTRAP = `
-import { initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasPairOccurrence, sourceBindingLeaves } from '@nuinuicad/sdk/development';
+import { initializeGeometryWasm, sweepNativePathReferences, disposeNativePathReferences, runReusableEvaluation, runNumericDragEvaluation, serializeTransientGeometry, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, traceSourceCall, runCanvas, canvasGeometry, canvasGroupCapture, canvasPairOccurrence, sourceBindingLeaves } from '@nuinuicad/sdk/development';
 self.addEventListener('message', async (event) => {
   const port = event.ports[0];
   if (!port) return;
@@ -61,8 +61,10 @@ self.addEventListener('message', async (event) => {
       // promise/thenable assimilation after non-data proof fallback.
       const value = await evaluation.value;
       const geometry = [];
+      const capture = recording && canvasPreview && !dragTarget && event.data.publication ? canvasGroupCapture() : undefined;
       let geometryChars = 0;
       const collect = canvasPreview || dragTarget ? (object,path) => {
+        capture?.observe(object,path);
         const item = canvasGeometry(object,path);
         if(!item)return;
         const occurrence = canvasPreview ? canvasPairOccurrence(object,stringify) : undefined;
@@ -76,6 +78,12 @@ self.addEventListener('message', async (event) => {
         return item.kind;
       } : undefined;
       const serialized = dragTarget ? {json:serializeTransientGeometry(value,stringify,collect,dragTarget.outputPath,evaluation.targetObject)} : recording || canvasPreview ? serializeSourceResult(value,stringify,collect,canvasPreview?sourceBindingLeaves:undefined,recording&&canvasPreview?event.data.publication:undefined) : {json:stringify(value)};
+      if (serialized.returned && capture) {
+        try {
+          const groups = capture.finish(geometry,serialized.returned,stringify);
+          if (groups) serialized.returned.groups = groups;
+        } catch { /* Keep the structural receipt alone. */ }
+      }
       const json = serialized.json;
       if (typeof json !== 'string' || json.length > maxResultChars) throw new Error('Result is not bounded JSON data');
       if (!persistent || evaluation.fallback) disposeNativePathReferences();

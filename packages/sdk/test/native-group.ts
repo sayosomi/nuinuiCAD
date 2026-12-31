@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { canvas, definePart, group, point, segment, arc, type Group, type Point, type Path } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, runCanvas, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, canvasGeometry } from '@nuinuicad/sdk/development'
-import { compactGroupIndex, constructionInvocation, expandGroup, returnedGroupOccurrences, type CanvasGeometry } from '../src/geometry.ts'
+import { canvasGroupCapture, compactGroupIndex, constructionInvocation, expandGroup, returnedGroupOccurrences, type CanvasGeometry } from '../src/geometry.ts'
 import { canvasBodyKeys } from '../../pattern-runtime/src/canvas-geometry.ts'
 
 const artifact = process.env.NUI_GEOMETRY_WASM
@@ -16,6 +16,7 @@ function expectMembers(handle: Group, ...expected: (Point | Path)[]) {
   expected.forEach((member, i) => assert.equal(actual[i], member))
 }
 
+assert.equal(canvasGroupCapture(),undefined)
 const a = point(1, 2), b = point(1, 2)
 const members = [b, a, b]
 const later = group(members)
@@ -204,8 +205,11 @@ try {
   const references = Array.from({ length: 40 }, () => selection)
   const observed: { value: object; path: CanvasGeometry['path'] }[] = []
   const geometry: CanvasGeometry[] = []
+  const capture = canvasGroupCapture()
+  assert.ok(capture)
   const StitchRow = definePart(() => ({ marks, references }))
   serializeSourceResult(runCanvas(canvas({ draw: () => StitchRow({}) })), JSON.stringify, (value, path) => {
+    capture.observe(value, path)
     observed.push({ value, path })
     const item = canvasGeometry(value, path)
     if (item) geometry.push(item)
@@ -219,6 +223,11 @@ try {
   const ordinals = lists[0]!
   assert.ok(Object.isFrozen(ordinals))
   assert.deepEqual(ordinals, marks.map((_, i) => 199 - i))
+  assert.equal(geometry.length, 200)
+  assert.deepEqual(capture.finish(geometry, {}, JSON.stringify), {
+    aliases: references.map((_, i) => ({ path: ['references', String(i)], id: 0 })),
+    members: [ordinals]
+  })
   const roster = geometry.map(item => item.path)
   const rows = returnedGroupOccurrences(observed, keys)
   assert.deepEqual(ordinals.map(i => roster[i]), rows[0]!.concreteMembers!.map(body => body.path))
