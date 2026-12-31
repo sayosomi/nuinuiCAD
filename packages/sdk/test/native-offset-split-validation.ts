@@ -54,10 +54,12 @@ for(const corrupt of reverseCorruptions){
 const reverseNear=reverse(pair.near);assert.equal(reverseNear.length,4)
 const joined=join([source])
 const joinedStats=stats()
-const joinReceipt=(g:any)=>g?.path?.kind==='joinedPath'
+type JoinReceipt=NativePeer & {path:NativePeer['path'] & {closed:boolean;start:{x:number;y:number}};offsetDerived?:unknown}
+const joinReceipt=(g:unknown):g is JoinReceipt=>record(g)&&record(g.path)&&g.path.kind==='joinedPath'
+const joinCorruptions:((g:JoinReceipt)=>void)[]=[g=>{delete g.offsetDerived},g=>{g.offsetDerived=1},
+  g=>{g.path.closed=true},g=>{g.path.start.x=999},g=>{g.extra=true},g=>{g.path.length=999}]
 for(const operation of [()=>join([source]),()=>join([joined]),()=>reverse(joined)]){
-  for(const corrupt of [(g:any)=>{delete g.offsetDerived},(g:any)=>{g.offsetDerived=1},
-    (g:any)=>{g.path.closed=true},(g:any)=>{g.path.start.x=999},(g:any)=>{g.extra=true},(g:any)=>{g.path.length=999}]){
+  for(const corrupt of joinCorruptions){
     assert.throws(()=>badReceipt(operation,joinReceipt,corrupt))
     assert.deepEqual(stats(),joinedStats)
     assert.deepEqual(onLine(joined,{ratio:.5}),point(5,-2))
