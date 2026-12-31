@@ -94,7 +94,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const viewType='nuinuiCAD.tsCanvas'
   type PreviewSession={
     live:()=>boolean
-    viewport:(commandId:PreviewViewportCommand|PreviewDisplayCommand)=>void
+    viewport:(commandId:PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets')=>void
     grid:(settings:CanvasGridSettings)=>void
     ribbon:()=>void
     dispose:()=>void;active:()=>boolean;canReveal:(doc:vscode.TextDocument)=>boolean;reveal:(editor:vscode.TextEditor)=>void;inspect:(editor:vscode.TextEditor)=>void;definition:()=>void;pick:(editor:vscode.TextEditor)=>void;copy:()=>void;step:(editor:vscode.TextEditor,direction:1|-1)=>void}
@@ -319,6 +319,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const heldPickVerifications:Array<()=>void>=[]
   let holdKeyboardRoster=false
   const heldKeyboardRosters:Array<()=>void>=[]
+  let holdDraggableRoster=false
+  const heldDraggableRosters:Array<()=>void>=[]
   const renderedHistory:PreviewViewMessage[]=[]
   const pickHistory:PreviewViewMessage[]=[]
   let discovered:readonly string[]=[]
@@ -399,6 +401,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         step?:StepRequest;target?:CertifiedDragTarget;document?:vscode.TextDocument;version?:number;state:'preparing'|'moving'|'verifying'|'claimed';
         proposal?:{sites:SourceSites;fingerprint:string;edits:readonly ArgumentEdit[];text:string;values:DragValues;geometry:readonly CanvasGeometry[]}}
       let pendingDrag:DragRequest|undefined
+      let pendingDraggableRoster:{raw:Extract<PreviewViewMessage,{type:'draggableRosterRequest'}>;paths?:readonly (readonly string[])[];sending?:boolean;retryOnVisible?:boolean}|undefined
+      let draggableRosterWatermark=0
       type StepContinuation={step:StepRequest;document:vscode.TextDocument;version:number;sites:SourceSites;text:string;fingerprint:string;changed:boolean;timer?:ReturnType<typeof setTimeout>}
       let stepContinuation:StepContinuation|undefined
       const retireStepContinuation=()=>{clearTimeout(stepContinuation?.timer);stepContinuation=undefined}
@@ -409,7 +413,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
       let expectedDragCommit:{request:number;document:vscode.TextDocument;version:number;edits:readonly ArgumentEdit[];fingerprint:string}|undefined
 
       const post=(m:PreviewHostMessage)=>{if(!disposed&&ready)void panel.webview.postMessage(m)}
-      const invalidate=(retainNumericDrag?:number)=>{clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
+      const invalidate=(retainNumericDrag?:number)=>{clearStepTimer(pendingStep);clearStepTimer(pendingDrag?.step);if(retainNumericDrag===undefined||!stepContinuation?.changed||stepContinuation.fingerprint!==retainedDragDisplay?.fingerprint)retireStepContinuation();if(retainNumericDrag!==retainedDragDisplay?.request)retainedDragDisplay=undefined;generation++;cachedDraft=undefined;admitted=undefined;published=undefined;pendingNavigation=undefined;pendingInspection=undefined;pendingPick=undefined;pendingCopy=undefined;pendingStep=undefined;pendingDrag=undefined;pendingDraggableRoster=undefined;draggableRosterWatermark=0;expectedDragCommit=undefined;latestObservation=undefined;post({type:'invalidate',generation,...(retainNumericDrag===undefined?{}:{retainNumericDrag})});clearTimeout(timer);timer=undefined}
       // One compiler-issued proof for the current revision and selected slot.
       // This is display-only custody; ordinary navigation still needs published.
       const inspectDraft=(editor:vscode.TextEditor,fresh:PatternSnapshot,identity:ReturnType<Compiler['inspectPatternIdentity']>,file:string,start:number,end:number):DraftProof=>{
@@ -510,6 +514,35 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(identity.sourceFingerprint!==published.sourceFingerprint){if(reschedule)schedule();return false}
           return true
         }catch{if(reschedule)schedule();return false}
+      }
+      // Hidden retained panels can accept a fresh evaluation before their
+      // view is visible. Keep only the current exact roster request and
+      // defer its one read-only proof until the panel can receive it.
+      const flushDraggableRoster=()=>{
+        const request=pendingDraggableRoster
+        if(!request||!panel.visible)return
+        if(request.sending){request.retryOnVisible=true;return}
+        if(lastAccepted!==published||!published?.sites||!current())return
+        if(request.raw.generation!==generation){pendingDraggableRoster=undefined;return}
+        const prior=published
+        try{
+          if(request.paths===undefined){
+            const identity=compiler.inspectPatternIdentity(prior.snapshot,entry)
+            request.paths=compiler.inspectNumericDragRoster(prior.sites!,prior.snapshot,entry,{...identity,trusted:true},request.raw.outputs)
+          }
+          if(pendingDraggableRoster!==request||published!==prior||!current())return
+          const message={type:'draggableRoster' as const,generation,request:request.raw.request,paths:request.paths}
+          request.sending=true
+          const onFailure=()=>{if(pendingDraggableRoster===request){request.sending=false;if(request.retryOnVisible){request.retryOnVisible=false;flushDraggableRoster()}}}
+          void panel.webview.postMessage(message).then(delivered=>{
+            if(pendingDraggableRoster!==request)return
+            request.sending=false
+            if(delivered){
+              if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push({...message,type:'draggableRosterObserved'})
+              pendingDraggableRoster=undefined
+            }else onFailure()
+          },onFailure)
+        }catch{if(pendingDraggableRoster===request)pendingDraggableRoster=undefined}
       }
       const requestCurrent=(request:NavigationRequest)=>{
         if(pendingNavigation!==request||!current())return false
@@ -1153,6 +1186,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
         else if(stepResyncOnShow){stepResyncOnShow=false;schedule()}
         if(gridPending&&ready&&panel.visible)grid(getGrid())
         ribbon()
+        if(panel.visible)flushDraggableRoster()
         if(pendingCopy&&!panel.active)finishCopy(pendingCopy)
         if(pendingDrag&&(pendingDrag.step?!stepCurrent(pendingDrag.step):!panel.active))finishDrag(pendingDrag)
       }),panel.webview.onDidReceiveMessage((raw:PreviewViewMessage)=>{
@@ -1171,10 +1205,25 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           }else admitCandidate(raw)
         }else if(!disposed&&raw?.type==='acceptedDisplay'){
           if(published?.generation===raw.generation&&published.sourceFingerprint===raw.sourceFingerprint){
-            lastAccepted=published;retainedDragDisplay=undefined
+            lastAccepted=published;retainedDragDisplay=undefined;flushDraggableRoster()
             const continuation=stepContinuation;retireStepContinuation()
             if(continuation?.changed&&continuation.fingerprint===raw.sourceFingerprint&&sameContinuationSelection(continuation,continuation.step.editor)
               &&continuation.step.tail!==0)requestStep(continuation.step.editor,continuation.step.tail)
+          }
+        }else if(!disposed&&raw?.type==='draggableRosterRequest'){
+          const accept=()=>{
+            if(disposed||retired||raw.generation!==generation||!Number.isSafeInteger(raw.request)||!Array.isArray(raw.outputs)||raw.outputs.length>10000||
+              raw.request<=draggableRosterWatermark)return
+            draggableRosterWatermark=raw.request;pendingDraggableRoster={raw}
+            if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
+            flushDraggableRoster()
+          }
+          if(context.extensionMode===vscode.ExtensionMode.Test&&holdDraggableRoster)heldDraggableRosters.push(accept)
+          else accept()
+        }else if(!disposed&&raw?.type==='draggableRosterCancel'){
+          if(raw.generation===generation&&Number.isSafeInteger(raw.request)&&raw.request>draggableRosterWatermark){
+            draggableRosterWatermark=raw.request;pendingDraggableRoster=undefined
+            if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
           }
         }else if(!disposed&&raw?.type==='inspectionResult'){
           if(context.extensionMode===vscode.ExtensionMode.Test)pickHistory.push(raw)
@@ -1306,6 +1355,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}},
+    testDraggableRoster:(action:'hold'|'count'|'release-all')=>{
+      if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
+      if(action==='hold')holdDraggableRoster=true
+      else if(action==='release-all'){holdDraggableRoster=false;for(const accept of heldDraggableRosters.splice(0))accept()}
+      return heldDraggableRosters.length
+    },
     testKeyboardRoster:(action:'hold'|'release-one'|'count'|'release-all')=>{
       if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
       if(action==='hold')holdKeyboardRoster=true

@@ -354,6 +354,29 @@ export function referencePickExpressionRoster(table:SourceSites,snapshot:Pattern
   return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
 }
 
+/** Read-only roster for the optional draggable-target overlay. The caller
+ * supplies the current accepted Worker outputs, never a coordinate match.
+ * Reuse the numeric drag admission proof once for the whole roster. The
+ * actual drag still needs its own fresh baseline and commit verification. */
+export function inspectNumericDragRoster(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  outputs:readonly SourceOutput[]):readonly (readonly string[])[]{
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length>0||!authorized(authority,identity)||!authorized({...identity,trusted:true},table.identity))return []
+  const proof=proveReusableCanvasParts(sources,entry)
+  if(!proof)return []
+  const targets=new Map(certifiedDragTargets(table,sources,proof).map(target=>[target.site,target]))
+  const counts=new Map<string,number>()
+  for(const output of outputs){
+    const key=JSON.stringify(output.path)
+    counts.set(key,(counts.get(key)??0)+1)
+  }
+  return outputs.flatMap(output=>{
+    const target=targets.get(output.site)
+    return target&&counts.get(JSON.stringify(output.path))===1&&selectedDragTarget([target],output)
+      ? [[...output.path]] : []
+  })
+}
+
 // Copy is a read-only reference query. Return stable candidates and, only
 // for an exact actual SDK value slot, candidates that require one complete
 // hypothetical consuming evaluation. Share one lexical query for both.
