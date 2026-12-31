@@ -1,0 +1,293 @@
+//! Shared strict request for point application and certified line derivation.
+use super::super::line_transform::{transform_line_like_geometry, LineTransform};
+use super::*;
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(super) enum Spec {
+    #[serde(rename_all = "camelCase")]
+    Move {
+        from: [WireNumber; 2],
+        to: [WireNumber; 2],
+        angle: WireNumber,
+        scale: WireNumber,
+        mirror_x: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Reflect {
+        axis_point1: [WireNumber; 2],
+        axis_point2: [WireNumber; 2],
+    },
+}
+
+fn position([x, y]: [WireNumber; 2]) -> OffsetPoint {
+    OffsetPoint { x: x.0, y: y.0 }
+}
+
+// Numerical admission checks, not an alternative transformation. The
+// underlying legacy owner is still the only producer of transformed geometry.
+// Use its CAD epsilon with a small relative binary64 rounding allowance.
+fn consistent(a: f64, b: f64) -> bool {
+    a.is_finite()
+        && b.is_finite()
+        && (a - b).abs()
+            <= super::super::offset_types::EPSILON.max(a.abs().max(b.abs()) * f64::EPSILON * 16.0)
+}
+fn local_coordinate(point: OffsetPoint, origin: OffsetPoint) -> Result<OffsetPoint, String> {
+    let local = OffsetPoint {
+        x: point.x - origin.x,
+        y: point.y - origin.y,
+    };
+    if !consistent(point.x, origin.x + local.x) || !consistent(point.y, origin.y + local.y) {
+        return Err("Transform local coordinate loses precision".into());
+    }
+    Ok(local)
+}
+fn endpoint(value: &Value, key: &str) -> Result<OffsetPoint, String> {
+    let point = native_point(value, key)?;
+    Ok(OffsetPoint {
+        x: point.x,
+        y: point.y,
+    })
+}
+
+impl Spec {
+    fn validate_result(self, input: OffsetPoint, output: OffsetPoint) -> Result<(), String> {
+        let (origin, destination, scale) = match self {
+            Self::Move {
+                from, to, scale, ..
+            } => (position(from), position(to), scale.0),
+            Self::Reflect { axis_point1, .. } => {
+                (position(axis_point1), position(axis_point1), 1.0)
+            }
+        };
+        let local = local_coordinate(input, origin)?;
+        let actual = local_coordinate(output, destination)?;
+        if let Self::Move {
+            angle, mirror_x, ..
+        } = self
+        {
+            // Legacy translation precedes a center-relative transform. Check
+            // that translation has not already erased the local displacement.
+            let moved = OffsetPoint {
+                x: input.x + (destination.x - origin.x),
+                y: input.y + (destination.y - origin.y),
+            };
+            let moved_local = local_coordinate(moved, destination)?;
+            if !consistent(local.x, moved_local.x) || !consistent(local.y, moved_local.y) {
+                return Err("Transform translation loses local precision".into());
+            }
+            if angle.0 == 0.0
+                && !mirror_x
+                && scale == 1.0
+                && (!consistent(moved.x, output.x) || !consistent(moved.y, output.y))
+            {
+                return Err("Transform translation result loses precision".into());
+            }
+        }
+        // Rotation and reflection preserve radius around their center, while
+        // positive scaling changes it by exactly scale. Reject incoherent
+        // finite outputs caused by cancellation in the shared legacy math.
+        if !consistent(local.x.hypot(local.y) * scale, actual.x.hypot(actual.y)) {
+            return Err("Transform radius loses precision".into());
+        }
+        Ok(())
+    }
+
+    fn native(self) -> Result<LineTransform, String> {
+        match self {
+            Self::Move {
+                from,
+                to,
+                angle,
+                scale,
+                mirror_x,
+            } => {
+                if scale.0 <= 0. {
+                    return Err("Transform scale must be positive".into());
+                }
+                Ok(LineTransform::move_between(
+                    position(from),
+                    position(to),
+                    angle.0,
+                    mirror_x,
+                    scale.0,
+                ))
+            }
+            Self::Reflect {
+                axis_point1,
+                axis_point2,
+            } => {
+                let a = position(axis_point1);
+                let b = position(axis_point2);
+                // The shared legacy reflection divides by this squared metric.
+                // Overflow can produce an apparently finite but incorrect point.
+                // Reject an unrepresentable metric at the SDK boundary rather
+                // than changing the legacy algorithm or accepting its result.
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                if !(dx * dx + dy * dy).is_finite() {
+                    return Err("Reflection axis metric is non-finite".into());
+                }
+                LineTransform::reflect(a, b).ok_or_else(|| "Reflection axis is too short".into())
+            }
+        }
+    }
+
+    pub(super) fn point(self, source: [WireNumber; 2]) -> Result<Value, String> {
+        let result = self
+            .native()?
+            .apply(position(source))
+            .ok_or("Cannot transform point")?;
+        finite(&[result.x, result.y])?;
+        self.validate_result(position(source), result)?;
+        Ok(json!({"point":[result.x,result.y]}))
+    }
+
+    pub(super) fn line(self, source: &Value) -> Result<Value, String> {
+        let result = transform_line_like_geometry(source, &self.native()?)
+            .ok_or("Cannot transform segment")?;
+        // Overflow becomes JSON null. A transformed line always needs both directions.
+        for field in [
+            "length",
+            "startAngleDeg",
+            "endAngleDeg",
+            "startTangentAngleDeg",
+            "endTangentAngleDeg",
+        ] {
+            native_number(&result, field)?;
+        }
+        for key in ["start", "end"] {
+            self.validate_result(endpoint(source, key)?, endpoint(&result, key)?)?;
+        }
+        let scale = match self {
+            Self::Move { scale, .. } => scale.0,
+            Self::Reflect { .. } => 1.0,
+        };
+        if !consistent(
+            native_number(source, "length")? * scale,
+            native_number(&result, "length")?,
+        ) {
+            return Err("Transform segment length loses precision".into());
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evaluation::{evaluate_document_input, EvaluationInput};
+
+    fn call(request: Value) -> Result<Value, String> {
+        construct(serde_json::from_value(request).unwrap())
+    }
+
+    #[test]
+    fn materialized_move_and_symmetric_move_match_certified_lines() {
+        native_path_reference::initialize("a".repeat(32)).unwrap();
+        let source=call(json!({"op":"certifiedPrimitive","construction":{"op":"segment","start":[5,7],"end":[7,4]}})).unwrap();
+        let reference = |id: &str| json!({"mode":"reference","pointId":id});
+        let point = |id: &str, x: i32, y: i32| json!({"id":id,"name":id,"activity":"visible","type":"freePoint","x":x,"y":y});
+        for case in 0..6 {
+            let mut op = json!({"type":"move","startPoint":reference("from"),"endPoint":reference("to"),"angleDeg":90,"scale":1.5,"mirrorX":true});
+            let mut spec = json!({"kind":"move","from":[2,3],"to":[10,-5],"angle":90,"scale":1.5,"mirrorX":true});
+            match case {
+                1 => {
+                    op.as_object_mut().unwrap().remove("endPoint");
+                    spec["to"] = json!([2, 3]);
+                }
+                2 | 4 => {
+                    op = json!({"type":"symmetricMove","axisPoint1":reference("from"),"axisPoint2":reference(if case==2{"ax2"}else{"from"})});
+                    spec = json!({"kind":"reflect","axisPoint1":[2,3],"axisPoint2":if case==2{[5,7]}else{[2,3]}});
+                }
+                3 | 5 => {
+                    op = json!({"type":"move","startPoint":reference("from"),"endPoint":reference("to"),"angleDeg":0});
+                    if case == 3 {
+                        op["scale"] = json!(0);
+                        spec["scale"] = json!(0);
+                    }
+                }
+                _ => {}
+            }
+            op["baseLineIds"] = json!([if case == 5 { "a" } else { "line" }]);
+            op["id"] = json!("op");
+            op["name"] = json!("op");
+            op["activity"] = json!("visible");
+            let doc = json!({"elements":[point("from",2,3),point("to",10,-5),point("ax2",5,7),point("a",5,7),point("b",7,4),
+                {"id":"line","name":"line","type":"line","activity":"visible","startPoint":reference("a"),"endPoint":reference("b")},op]});
+            let result =
+                evaluate_document_input(serde_json::from_value::<EvaluationInput>(doc).unwrap());
+            assert_eq!(
+                result.errors.len(),
+                usize::from(case >= 3),
+                "{:?}",
+                result.errors
+            );
+            let find = |id: &str| {
+                result
+                    .computed_geometry
+                    .iter()
+                    .find(|v| v["elementId"] == id)
+                    .unwrap()
+            };
+            assert_eq!(find("a")["x"], 5.);
+            assert_eq!(find("a")["y"], 7.);
+            let line = identity_free_geometry_value(find("line")).unwrap();
+            if case >= 3 {
+                assert_eq!(line, source["path"]);
+            }
+            if case == 5 {
+                continue;
+            }
+            let derived = call(
+                json!({"op":"ordinaryDerive","operation":{"kind":"transform","source":source,"transform":spec}}),
+            );
+            if case >= 3 {
+                assert!(derived.is_err());
+                continue;
+            }
+            assert_eq!(derived.unwrap()["path"], line);
+            let expected = [
+                [4., -9.5, 8.5, -12.5],
+                [-4., -1.5, 0.5, -4.5],
+                [5., 7., 1.56, 8.08],
+            ][case];
+            for (value, target) in [
+                &line["start"]["x"],
+                &line["start"]["y"],
+                &line["end"]["x"],
+                &line["end"]["y"],
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                assert!((value.as_f64().unwrap() - target).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn point_matches_legacy_transform_copy() {
+        let number = |value: f64| json!({"kind":"numberLiteral","span":{"start":0,"end":1},"value":value,"type":{"kind":"number"}});
+        let coordinate = |x, y| json!({"kind":"coordinate","x":number(x),"y":number(y)});
+        let entry = |id: &str, index: i32, construction: Value| {
+            json!({"sourceStatementId":id,"sourceStatementIndex":index,
+            "declaredInterfaceType":"point","occurrence":{"sourceStatementId":id,"instancePath":[]},"executionPosition":index,"construction":construction})
+        };
+        let copy = json!({"kind":"transformCopy","startPoint":coordinate(2.,3.),"endPoint":coordinate(10.,-5.),
+            "angleDeg":number(90.),"scale":number(1.5),"mirrorX":{"kind":"booleanLiteral","span":{"start":0,"end":1},"value":true,"type":{"kind":"boolean"}},
+            "source":{"target":{"kind":"geometryValue","statementId":"a","statementIndex":1,"occurrence":{"sourceStatementId":"a","instancePath":[]},"geometryType":"point"}}});
+        let mut input: EvaluationInput = serde_json::from_value(json!({"elements":[]})).unwrap();
+        input.geometry_value_program = Some(json!([
+            entry("a", 1, coordinate(7., 4.)),
+            entry("copy", 2, copy)
+        ]));
+        let result = evaluate_document_input(input);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let legacy = &result.computed_geometry_values[1]["value"];
+        let actual=call(json!({"op":"transformPoint","source":[7,4],"transform":{"kind":"move","from":[2,3],"to":[10,-5],"angle":90,"scale":1.5,"mirrorX":true}})).unwrap();
+        assert_eq!(actual["point"], json!([legacy["x"], legacy["y"]]));
+        assert_eq!(actual["point"], json!([8.5, -12.5]));
+    }
+}
