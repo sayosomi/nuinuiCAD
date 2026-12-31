@@ -11,6 +11,7 @@ import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSi
 import { matchingScalarLedgers, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
+import { createCanvasNavigation } from '../src/canvas-navigation.ts'
 import { PatternSession } from '../src/session.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -1155,6 +1156,8 @@ const Drawing=definePart(()=>{
   const target=point(8,0)
   const moved=extendTrim(source,'end',target)
   const pair=edge(source,'end',guide,'start',0)
+  const witness=pair.intersection
+  const directed=pair.second
   const other=edge({line1:twin,endpoint1:'end',line2:guide,endpoint2:'start'})
   const circ=arc(point(0,0),10,{startAngle:0,endAngle:90,direction:'counterclockwise'})
   const mixed=edge(circ,guide,{endpoint1:'end',endpoint2:'start'})
@@ -1162,7 +1165,7 @@ const Drawing=definePart(()=>{
   const again=extendTrim(pair.first,{endpoint:'end',target})
   const halves=split(again,point(3,0))
   const separation=distance(pair.first.end,pair.second.start)
-  return {source,twin,guide,target,early:moved,moved,alias:pair.first,pair,other,mixed,cut,again,halves,copy:halves.near,deep:[{"odd.key":halves.far}],separation,a:Piece({}),b:Piece({})}
+  return {source,twin,guide,target,early:moved,moved,alias:pair.first,pair,witness,directed,other,mixed,cut,again,halves,copy:halves.near,deep:[{"odd.key":halves.far}],separation,a:Piece({}),b:Piece({})}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1193,6 +1196,28 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(output('halves.far').projection,'far')
     const members=outputs.filter(o=>o.path[0]==='pair'||o.path[0]==='other')
     assert.equal(new Set(members.map(o=>o.splitId)).size,14)
+    const evidence=result.bindingInspections!
+    const visible=result.canvasGeometry!.map(row=>row.path)
+    const reveal=(name:string,sourceOutputs=outputs,inspections=evidence)=>
+      createCanvasNavigation(sites,sourceOutputs,visible,inspections).fromSource('entry.ts',text.indexOf(name+'='))?.paths
+    assert.deepEqual(reveal('witness'),[['pair','intersection'],['witness']])
+    assert.deepEqual(reveal('directed'),[['pair','second'],['directed']])
+    const id=sites.bindings!.find(b=>b.name.start===text.indexOf('witness='))!.id
+    const receipt=output('witness').bindings!.find(b=>b.binding===id)!
+    const inspection=evidence.find(b=>b.binding===id)!
+    assert.equal(inspection.geometry?.projection,'intersection')
+    // Move only the direct binding. All serialized geometry and inspection
+    // receipts still describe the genuine intersection.
+    const relocated=outputs.map(o=>{
+      const bindings=(o.bindings??[]).filter(b=>b.binding!==id)
+      if(o===output('pair.first.end'))bindings.push(receipt)
+      return {...o,bindings}
+    })
+    assert.equal(reveal('witness',relocated),undefined)
+    assert.equal(reveal('witness',outputs,evidence.filter(b=>b!==inspection)),undefined)
+    assert.equal(reveal('witness',outputs,[...evidence,inspection]),undefined)
+    assert.equal(reveal('witness',outputs,evidence.map(b=>b===inspection?
+      {...b,geometry:{...b.geometry!,splitId:output('pair.first.end').splitId!}}:b)),undefined)
     const selection={file:'entry.ts',offset:pair.call.start,...pair.call}
     for(const member of ['first','second','intersection','first.start','first.end','second.start']){
       const selected=output('pair.'+member)

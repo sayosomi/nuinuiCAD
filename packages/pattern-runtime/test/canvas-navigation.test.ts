@@ -66,10 +66,27 @@ test('actual direct alias receipt reveals only the exact pair object at a coinci
  const alias={...withBinding,path:['witness']}
  const table={...sites,calls:[site],bindings:[{id:'witness',file:'main.ts',fileHash:'hash',name:{start:100,end:107},initializer:{start:110,end:127},arrayLiteral:false,inspection:'point' as const,directReference:true as const}]}
  const rows=[first,withBinding,alias]
- const nav=createCanvasNavigation(table,rows,rows.map(o=>o.path))
+ const inspection={...binding,geometry:exact,value:{kind:'point' as const,point:{x:6,y:0}}}
+ const visible=rows.map(o=>o.path)
+ const nav=createCanvasNavigation(table,rows,visible,[inspection])
+ assert.equal(createCanvasNavigation(table,rows,visible).fromSource('main.ts',116),undefined)
+ const duplicate={...alias,bindings:[binding,binding]}
+ assert.equal(createCanvasNavigation(table,[withBinding,duplicate],visible,[inspection]).fromSource('main.ts',116),undefined)
+ const wrongFrame={...inspection,frames:inspection.frames.map(f=>({...f,ordinal:1}))}
+ assert.equal(createCanvasNavigation(table,rows,visible,[wrongFrame]).fromSource('main.ts',116),undefined)
  assert.deepEqual(nav.fromSource('main.ts',116)?.paths,[['pair','intersection'],['witness']])
  assert.deepEqual(nav.fromSource('main.ts',102)?.paths,[['pair','intersection'],['witness']])
- assert.equal(createCanvasNavigation({...table,bindings:table.bindings.map(({directReference:_,...b})=>b)},rows,rows.map(o=>o.path)).fromSource('main.ts',116),undefined)
+ assert.equal(createCanvasNavigation({...table,bindings:table.bindings.map(({directReference:_,...b})=>b)},rows,visible,[inspection]).fromSource('main.ts',116),undefined)
+ const repeated=[0,1].map(ordinal=>({...exact,ordinal,splitId:5+ordinal,path:['pairs',String(ordinal),'intersection'],
+   bindings:[{...binding,ordinal,count:2,totalCount:2}]}))
+ const ledger=repeated.map(geometry=>({...inspection,ordinal:geometry.ordinal,geometry}))
+ const paths=repeated.map(o=>o.path)
+ const both=createCanvasNavigation(table,repeated,paths,ledger)
+ assert.equal(both.fromSource('main.ts',116),undefined)
+ assert.deepEqual(both.fromSource('main.ts',116,both.fromCanvas(paths[1]!))?.paths,[paths[1]])
+ assert.deepEqual(createCanvasNavigation(table,repeated,[paths[0]!],ledger).fromSource('main.ts',116)?.paths,[paths[0]])
+ const partial=[repeated[0]!,{...repeated[1]!,bindings:[]}]
+ assert.equal(createCanvasNavigation(table,partial,paths,ledger).fromSource('main.ts',116),undefined)
  const foreign={...alias,splitId:99}
- assert.equal(createCanvasNavigation(table,[first,withBinding,foreign],rows.map(o=>o.path)).fromSource('main.ts',116),undefined)
+ assert.equal(createCanvasNavigation(table,[first,withBinding,foreign],visible,[inspection]).fromSource('main.ts',116),undefined)
 })

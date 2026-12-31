@@ -238,7 +238,7 @@ function cancelQueuedKeyboardPick(){
   }
 }
 function resetPick(publish=true){const wasActive=!!activePick;if(activePick?.provisional&&!navigationData){geometry=[];selected=null;provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined;if(wasActive&&publish)publishCurrentContext()}
-const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path))):undefined)
+const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path),navigationData.bindingInspections)):undefined)
 let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
 let startedGeneration:number|undefined

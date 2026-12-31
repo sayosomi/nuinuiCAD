@@ -1,6 +1,6 @@
 import { isResultProjection, resultProjection } from './source-operation.ts'
 import { sameReferenceOccurrence } from './reference-pick.ts'
-import type { SourceOutput } from '@nuinuicad/sdk/development'
+import type { BindingInspection, SourceOccurrence, SourceOutput } from '@nuinuicad/sdk/development'
 import type { CallSite, Definition, SourceSites } from './source-sites.ts'
 
 export type CanvasSourceTarget = Readonly<{ site: string; kind: 'call' | 'definition' }>
@@ -20,7 +20,7 @@ export function canvasSourceLocation(sites: SourceSites, target: CanvasSourceTar
   return target.kind === 'definition' ? call?.definition : call ? {file:call.file,range:call.call} : undefined
 }
 
-export function createCanvasNavigation(sites: SourceSites, outputs: readonly SourceOutput[], visible: readonly (readonly string[])[]) {
+export function createCanvasNavigation(sites: SourceSites, outputs: readonly SourceOutput[], visible: readonly (readonly string[])[], inspections?: readonly BindingInspection[]) {
   const paths = new Set(visible.map(pathKey))
   const byPath = new Map(outputs.filter(output => paths.has(pathKey(output.path))).map(output => [pathKey(output.path), output]))
   const calls = new Map(sites.calls.map(c => [c.id,c]))
@@ -46,15 +46,40 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const bindings=active.filter(c=>c.span.end-c.span.start===minimum)
     if(bindings.length!==1)return undefined
     const binding=bindings[0]!.binding
+    // Only the accepted inspection ledger can tie a binding execution to
+    // its geometry. Every visible alias must carry that execution once.
+    const evidence=new Map<string,BindingInspection>()
+    const counts=new Map<string,number>()
+    const expected=new Map<string,number>()
+    const frameKey=(o:Pick<SourceOccurrence,'frames'>)=>o.frames.map(f=>[f.site,f.instance,f.ordinal,f.definition])
+    const geometryKey=(o:SourceOccurrence)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),o.projection,o.splitId,o.pathKind])
+    const bindingKey=(b:Pick<BindingInspection,'instance'|'ordinal'|'frames'>)=>JSON.stringify([b.instance,b.ordinal,frameKey(b)])
+    for(const item of inspections??[]){
+      if(item.binding!==binding.id)continue
+      const key=bindingKey(item)
+      if(evidence.has(key)||!item.geometry||item.value.kind!==binding.inspection)return undefined
+      evidence.set(key,item)
+      counts.set(item.instance,(counts.get(item.instance)??0)+1)
+      const origin=geometryKey(item.geometry)
+      expected.set(origin,(expected.get(origin)??0)+1)
+    }
+    if(!evidence.size)return undefined
     const groups=new Map<string,{origin:SourceOutput;paths:(readonly string[])[]}>()
-    for(const output of visibleOutputs)for(const receipt of output.bindings??[]){
-      if(receipt.binding!==binding.id||receipt.members.length!==0||!calls.has(output.site))continue
-      const key=JSON.stringify([receipt.instance,receipt.ordinal,receipt.frames])
-      const group=groups.get(key)
-      if(group){
-        if(!sameReferenceOccurrence(group.origin,output))return undefined
-        if(!group.paths.some(path=>pathKey(path)===pathKey(output.path)))group.paths.push(output.path)
-      }else groups.set(key,{origin:output,paths:[output.path]})
+    for(const output of visibleOutputs){
+      const seen=new Set<string>()
+      for(const receipt of output.bindings??[]){
+        if(receipt.binding!==binding.id||receipt.members.length!==0)continue
+        const key=bindingKey(receipt)
+        const item=evidence.get(key)
+        if(!item?.geometry||seen.has(key)||!calls.has(output.site)
+          ||receipt.totalCount!==evidence.size||receipt.count!==counts.get(receipt.instance)
+          ||!sameReferenceOccurrence(item.geometry,output))return undefined
+        seen.add(key)
+        const group=groups.get(key)
+        if(group)group.paths.push(output.path)
+        else groups.set(key,{origin:output,paths:[output.path]})
+      }
+      if(seen.size!==(expected.get(geometryKey(output))??0))return undefined
     }
     const prior=new Set(previous?.paths.map(pathKey)??[])
     const all=[...groups.values()]
