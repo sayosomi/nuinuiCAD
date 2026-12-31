@@ -541,7 +541,28 @@ try{
     await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
     await waitCommandStep('range leaf')
     await checkFrame('second.leaf',low,end)
-    await canvas.click({button:'right',position:{x:12,y:12}})
+    // Select a real uncovered blank Canvas location outside all displayed
+    // fixture points, rather than a fixed corner occupied by a ribbon.
+    const blankCandidates=await canvas.evaluate(el=>{
+      const box=el.getBoundingClientRect()
+      const positions=[...el.parentElement.querySelectorAll('text[data-element-identity]')].map(label=>({x:Number(label.getAttribute('x'))-8,y:Number(label.getAttribute('y'))+8}))
+      const xs=positions.map(p=>p.x),ys=positions.map(p=>p.y),candidates=[]
+      for(const y of [box.height-12,box.height-28,box.height/2,28,12])for(const x of [12,28,box.width-28,box.width-12]){
+        const outside=x<Math.min(...xs)-12||x>Math.max(...xs)+12||y<Math.min(...ys)-12||y>Math.max(...ys)+12
+        if(outside&&document.elementFromPoint(box.left+x,box.top+y)===el)candidates.push({x,y})
+      }
+      return candidates
+    })
+    const screenBox=await canvas.boundingBox()
+    assert.ok(screenBox)
+    // The workbench can independently cover its webview with a toast. Pick
+    // an actual hit in the outer document as well, without force-clicking.
+    const blank=await window.evaluate(({screenBox,candidates})=>candidates.find(({x,y})=>{
+      const hit=document.elementFromPoint(screenBox.x+x,screenBox.y+y)
+      return hit?.matches('iframe.webview')
+    }),{screenBox,candidates:blankCandidates})
+    assert.ok(blank,'Fixture has no uncovered blank Canvas position')
+    await canvas.click({button:'right',position:blank})
     assert.equal(await canvas.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'selection-blank')
     await menu.getByText(/^(nuinuiCAD: )?Select Belonging Range$/).first().click()
     await waitCommandStep('range parent')
