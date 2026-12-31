@@ -1,18 +1,18 @@
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
 import type { CanvasNavigationSelection } from '../../packages/pattern-runtime/src/canvas-navigation'
-import { updateOrderedSelectionMembers, type OrderedSelectionUpdateMode } from '../model/documentSelection'
+import { toggleOrderedSelectionMember, updateOrderedSelectionMembers, type OrderedSelectionUpdateMode } from '../model/documentSelection'
 
 type Paths = CanvasNavigationSelection['paths']
 const key = (path: readonly string[]) => JSON.stringify(path)
 
 // Only a real navigation result carries a Source target. The primary paint
 // identity of a rectangle does not confer single-output command authority.
-export function canvasSelection(value: Paths | CanvasNavigationSelection = []) {
+export function canvasSelection(value: Paths | CanvasNavigationSelection = [], primary?:string) {
   const navigation = 'target' in value ? value : undefined
   const paths = 'target' in value ? value.paths : value
   const ids = new Set(paths.map(key))
   const single = paths.length === 1 ? key(paths[0]!) : null
-  return { paths, ids, single, navigation, primary: navigation ? single : ids.values().next().value ?? null }
+  return { paths, ids, single, navigation, primary: primary!==undefined&&ids.has(primary)?primary:navigation?single:ids.values().next().value??null }
 }
 
 export function rectangleSelection(
@@ -27,7 +27,7 @@ export function rectangleSelection(
   const paths = updateOrderedSelectionMembers(previous, requested, mode, key)
   if (mode !== 'replace' && paths.length === prior.paths.length &&
       paths.every((path, index) => path === prior.paths[index])) return prior
-  return canvasSelection(paths)
+  return canvasSelection(paths,mode!=='replace'&&prior.primary?prior.primary:undefined)
 }
 
 // Rectangle selection owns drawn bodies, not the synthetic endpoint/center
@@ -45,12 +45,16 @@ export function rectangleBodyPaths(geometry: readonly CanvasGeometry[], visible:
   return result
 }
 
-/** Old modifier click applies only the exact selected body to the prior set.
- * A modified empty click or a no-op keeps the existing selection subject. */
-export function clickSelection(prior: ReturnType<typeof canvasSelection>, path: readonly string[] | null, mode: OrderedSelectionUpdateMode) {
+/** Apply exact ordinary single-body selection and preserve the last member.
+ * Keep primary paint identity distinct from single-output command authority.
+ * A modified empty click retains the entire previous selection subject. */
+export function clickSelection(prior: ReturnType<typeof canvasSelection>, path: readonly string[] | null, mode: OrderedSelectionUpdateMode, visible?:ReadonlySet<string>) {
   if(mode==='replace')return canvasSelection(path?[path]:[])
   if(!path)return prior
-  const paths=updateOrderedSelectionMembers(prior.paths,[path],mode,key)
-  if(paths.length===prior.paths.length&&paths.every((p,i)=>p===prior.paths[i]))return prior
-  return canvasSelection(paths)
+  const previous=visible?prior.paths.filter(p=>visible.has(key(p))):prior.paths
+  if(mode==='toggle'){
+    const {members,primary}=toggleOrderedSelectionMember(previous,path,key)
+    return canvasSelection(members,primary)
+  }
+  return canvasSelection(updateOrderedSelectionMembers(previous,[path],'add',key),key(path))
 }

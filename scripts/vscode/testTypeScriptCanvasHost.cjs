@@ -121,7 +121,7 @@ const testClearSelection=async()=>{
     assert.equal(doc.getText(),text);assert.equal(doc.version,version)
     write({step:'TS rectangle '+name})
   }
-  for(const [name,expected] of Object.entries({initial:['loner'],add:['loner','tip'],cancel:['loner','tip'],toggle:['loner'],modifiedBlank:['loner'],clear:[]})){
+  for(const [name,expected] of Object.entries({initial:['loner'],soleToggle:['loner'],add:['loner','tip'],cancel:['loner','tip'],toggle:['loner'],modifiedBlank:['loner'],clear:[]})){
     await barrier('ts-modifier-'+name)
     await until(async()=>{
       const o=await observation()

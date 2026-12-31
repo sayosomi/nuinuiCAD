@@ -682,7 +682,8 @@ try{
       return styles
     }
     const modifierClicks=async(viewport,isLegacy)=>{
-      const check=async(name,count)=>{
+      const check=async(name,count,primary)=>{
+        if(primary)await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:new RegExp('^'+primary+'$')}).waitFor({state:'visible'})
         if(isLegacy){
           const deadline=Date.now()+3000
           while(await oldSelected.count()!==count){if(Date.now()>deadline)throw Error('legacy modifier membership '+name);await new Promise(resolve=>setTimeout(resolve,25))}
@@ -700,15 +701,16 @@ try{
         await ordinaryPopup.waitFor({state:'detached'})
       }
       const toggle=process.platform==='darwin'?'Meta':'Control'
-      await clickNamed(viewport,'loner');await check('initial',1)
-      await modified('tip','Shift');await ordinaryPopup.waitFor({state:'visible'});await choose('tip');await check('add',2)
+      await clickNamed(viewport,'loner');await check('initial',1,'loner')
+      await modified('loner',toggle);await check('soleToggle',1,'loner')
+      await modified('tip','Shift');await ordinaryPopup.waitFor({state:'visible'});await choose('tip');await check('add',2,'tip')
       await modified('tip',toggle);await ordinaryPopup.waitFor({state:'visible'})
-      await window.keyboard.press('Escape');await ordinaryPopup.waitFor({state:'detached'});await check('cancel',2)
-      await modified('tip',toggle);await ordinaryPopup.waitFor({state:'visible'});await choose('tip');await check('toggle',1)
+      await window.keyboard.press('Escape');await ordinaryPopup.waitFor({state:'detached'});await check('cancel',2,'tip')
+      await modified('tip',toggle);await ordinaryPopup.waitFor({state:'visible'});await choose('tip');await check('toggle',1,'loner')
       const box=await viewport.boundingBox()
       await window.keyboard.down('Shift')
       try{await viewport.click({position:{x:box.width*.5,y:box.height*.90}})}finally{await window.keyboard.up('Shift')}
-      await check('modifiedBlank',1)
+      await check('modifiedBlank',1,'loner')
       await viewport.focus();await window.keyboard.press('Escape');await check('clear',0)
     }
     const legacyRectangleStyles=await rectangles(legacy,true)

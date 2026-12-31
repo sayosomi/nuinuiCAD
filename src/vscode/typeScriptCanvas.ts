@@ -304,8 +304,12 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
   const next=fitCanvasViewportToBounds({bounds:{minX,minY,maxX,maxY},size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
   if(next)viewport=next
 }
+function visibleClickMembers(mode:ReturnType<typeof rectangleUpdateMode>){
+  if(mode==='replace'||display.showCanvasPoints)return undefined
+  return new Set(geometry.filter(item=>item.kind!=='point').map(item=>JSON.stringify(item.path)))
+}
 function commitSelection(path:readonly string[]|null,mode:ReturnType<typeof rectangleUpdateMode>='replace'){
-  selection=clickSelection(selection,path,mode)
+  selection=clickSelection(selection,path,mode,visibleClickMembers(mode))
   pendingReveal=undefined
   const single=selection.single?selection.paths[0]!:null
   status.textContent=single?single.join('.'):selection.paths.length?selection.paths.length+' selected':initialEntry?.split(':').at(-1)??''
@@ -314,7 +318,7 @@ function commitSelection(path:readonly string[]|null,mode:ReturnType<typeof rect
 const overlap=createTypeScriptCanvasOverlap(canvas,viewportElement,paint,(output,mode)=>commitSelection(output.path,mode))
 const previewSelection=()=>{
   const choice=overlap.previewChoice
-  if(choice)return clickSelection(selection,choice.output.path,choice.mode)
+  if(choice)return clickSelection(selection,choice.output.path,choice.mode,visibleClickMembers(choice.mode))
   const keyboard=activePick?.claimed?undefined:activePick?.keyboard
   const path=keyboard?.items&&keyboard.index>=0?keyboard.items[keyboard.index]?.selected.path:undefined
   return path?canvasSelection([path]):undefined
