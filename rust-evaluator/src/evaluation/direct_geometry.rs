@@ -240,8 +240,7 @@ enum Geometry {
         side: TangentSide,
         closed: bool,
         suppress_trim_warnings: bool,
-        #[serde(default)]
-        retain_reference: bool,
+        retention: Option<NativeRetention>,
     },
     Join {
         paths: Vec<Object<WirePath>>,
@@ -415,6 +414,13 @@ enum PathEndpoint {
     Start,
     End,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum NativeRetention {
+    Required,
+    IfCapacity,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum TangentOffsetMode {
@@ -1632,12 +1638,16 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             side,
             closed,
             suppress_trim_warnings,
-            retain_reference,
+            retention,
         } => {
             let mut result =
                 offset_line_result(sources, distance.0, side, closed, suppress_trim_warnings)?;
-            if retain_reference {
-                result["reference"] = native_path_reference::insert(&result["path"])?;
+            if let Some(retention) = retention {
+                match native_path_reference::try_insert(&result["path"])? {
+                    Some(reference) => result["reference"] = reference,
+                    None if matches!(retention, NativeRetention::IfCapacity) => {}
+                    None => return Err("Native path retention capacity exceeded".into()),
+                }
             }
             Ok(result)
         }

@@ -56,7 +56,7 @@ impl Store {
         }
         Ok(())
     }
-    fn insert(&mut self, geometry: &Value) -> Result<Value, String> {
+    fn try_insert(&mut self, geometry: &Value) -> Result<Option<Value>, String> {
         let nonce = self.nonce.as_deref().ok_or_else(invalid)?;
         self.require(nonce)?;
         // Called exclusively with a native-produced canonical result.
@@ -73,7 +73,7 @@ impl Store {
             || next_bytes > MAX_BYTES
             || next_primitives > MAX_PRIMITIVES
         {
-            return Err("Native path retention capacity exceeded".into());
+            return Ok(None);
         }
         let generation = self.next_generation.checked_add(1).ok_or_else(invalid)?;
         let slot = self.free.pop().unwrap_or(self.slots.len());
@@ -91,9 +91,14 @@ impl Store {
         self.bytes = next_bytes;
         self.primitives = next_primitives;
         self.next_generation = generation;
-        Ok(
+        Ok(Some(
             json!({"kind":"nativeRef","instance":nonce,"slot":slot.to_string(),"generation":generation.to_string()}),
-        )
+        ))
+    }
+    #[cfg(test)]
+    fn insert(&mut self, geometry: &Value) -> Result<Value, String> {
+        self.try_insert(geometry)?
+            .ok_or_else(|| "Native path retention capacity exceeded".into())
     }
     fn locate(&self, instance: &str, slot: &str, generation: &str) -> Result<usize, String> {
         self.require(instance)?;
@@ -144,8 +149,8 @@ impl Store {
 pub(super) fn initialize(nonce: String) -> Result<Value, String> {
     STORE.with(|s| s.borrow_mut().initialize(nonce))
 }
-pub(super) fn insert(geometry: &Value) -> Result<Value, String> {
-    STORE.with(|s| s.borrow_mut().insert(geometry))
+pub(super) fn try_insert(geometry: &Value) -> Result<Option<Value>, String> {
+    STORE.with(|s| s.borrow_mut().try_insert(geometry))
 }
 pub(super) fn read(instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
     STORE.with(|s| s.borrow().read(instance, slot, generation))
@@ -219,6 +224,7 @@ mod tests {
         }
         assert_eq!(store.stats(A).unwrap()["entries"], MAX_ENTRIES);
         assert!(store.insert(&geometry).is_err());
+        assert!(store.try_insert(&geometry).unwrap().is_none());
         let (nonce, slot, generation) = fields(&first);
         assert_eq!(store.read(nonce, slot, generation).unwrap(), geometry);
         store.release(nonce, slot, generation).unwrap();

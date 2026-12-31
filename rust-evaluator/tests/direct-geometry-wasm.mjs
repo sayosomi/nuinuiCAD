@@ -586,7 +586,7 @@ test('native reference lane retains actual immutable offset across buffer reset,
   const wire=(h,g)=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
   const source={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
   const offset={op:'offsetLine',sources:[source],distance:2,side:'right',closed:false,suppressTrimWarnings:false}
-  const retain=h=>wire(h,{...offset,retainReference:true})
+  const retain=h=>wire(h,{...offset,retention:'required'})
   assert.equal(retain(a).ok,false)
   assert.equal(wire(a,{op:'nativePathInit',instance:nonceA}).ok,true)
   assert.equal(wire(b,{op:'nativePathInit',instance:nonceB}).ok,true)
@@ -642,6 +642,13 @@ test('native reference lane retains actual immutable offset across buffer reset,
     assert.equal(wire(a,{op:'nativePathRelease',reference:r}).ok,true)
   }
   assert.deepEqual(stats(),count)
+  // An ordinary admitted offset can keep its strict raw carrier if optional
+  // retention is full. Required retention cannot publish an unowned value.
+  for(let i=1;i<4096;i++)assert.equal(retain(a).ok,true)
+  assert.equal(stats().entries,4096)
+  assert.equal(retain(a).ok,false)
+  assert.deepEqual(wire(a,{...offset,retention:'ifCapacity'}),ordinary)
+  assert.equal(wire(a,{...station,path:successor}).ok,true)
   assert.equal(wire(a,{op:'nativePathDispose',instance:nonceA}).ok,true)
   assert.equal(wire(a,{...station,path:successor}).ok,false)
   assert.equal(wire(a,{op:'nativePathInit',instance:nonceA}).ok,false)
