@@ -33,7 +33,7 @@ import { DEFAULT_CANVAS_GRID_SETTINGS, normalizeCanvasGridSettings, type CanvasG
 import {RelativePathStationGesture} from '../model/relativePathStationGesture'
 import {typeScriptStationTraversal} from './typeScriptStationTraversal'
 import {TypeScriptNumericDrag,TypeScriptPolarDrag,TypeScriptBezierDrag,TypeScriptStationDrag} from './typeScriptNumericDrag'
-import type {CertifiedPolarDragTarget,CertifiedBezierDragTarget} from '../../packages/pattern-runtime/src/drag-target'
+import type {CertifiedPolarDragTarget,CertifiedBezierDragTarget,CertifiedStationDragTarget} from '../../packages/pattern-runtime/src/drag-target'
 import {dragInspectionRows,encodePolarInspections,motionZeros,restoreTargetZeros,bezierMotionZeros,restoreBezierTargetZeros,restoreStationTarget,type StationTargetReceipt,type PolarInspectionReceipt,type PolarMotionZero,type PolarTargetZero,type BezierMotionZero,type BezierTargetZero} from './typeScriptDragTransport'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
@@ -60,7 +60,7 @@ export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
 export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'|'selectInstance'|'selectParentGroup'
 type DragMotionValues=NumericDragValues|PolarDragValues|BezierDragValues|StationDragValues
-type DragRole=keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues
+type DragRole=keyof NumericDragValues|keyof PolarDragValues|keyof BezierDragValues|keyof StationDragValues
 export type PreviewHostMessage =
   | {type:'rangeChoice';generation:number;request:number;index?:number}
   | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
@@ -189,7 +189,7 @@ let keyboardRosterSequence=0
 let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
 type ActiveDrag={request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
-  selected:SourceOutput;start?:CanvasPosition;polarOperation:boolean;stationGesture?:RelativePathStationGesture;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
+  selected:SourceOutput;start?:CanvasPosition;polarOperation:boolean;stationGesture?:RelativePathStationGesture;station?:CertifiedStationDragTarget;mixedGuideShown?:boolean;delta:CanvasPosition;rawDelta:CanvasPosition;feedback?:{origin:CanvasPosition;current:CanvasPosition;shiftKey:boolean};released:boolean;step?:{request:number;role:DragRole};runner?:TypeScriptNumericDrag|TypeScriptPolarDrag|TypeScriptBezierDrag|TypeScriptStationDrag;original?:NumericDragValues;writable?:readonly (keyof NumericDragValues)[];polar?:CertifiedPolarDragTarget;bezier?:CertifiedBezierDragTarget;handle?:BezierHandle;
   final?:{values:DragMotionValues;geometry:readonly CanvasGeometry[]};proof?:PatternSession}
 let activeDrag:ActiveDrag|undefined,dragSequence=0
 function resetNumericDrag(restore:boolean,notify=false,diagnostic?:string){
@@ -223,6 +223,13 @@ function updateNumericDrag(drag:ActiveDrag,delta:CanvasPosition,raw=delta){
   if(activeDrag!==drag)return
   drag.delta=delta;drag.rawDelta=raw
   if(drag.stationGesture){
+    if(drag.step){
+      if(drag.runner instanceof TypeScriptStationDrag&&drag.station&&drag.step.role==='station'){
+        const original=drag.station.original.station
+        drag.runner.update({station:delta.x===0?original:original+delta.x})
+      }
+      return
+    }
     if(!drag.stationGesture.record(raw)){resetNumericDrag(true,true,'Invalid path station sample');return}
     const value=drag.stationGesture.value
     if(drag.runner instanceof TypeScriptStationDrag&&value!==undefined)drag.runner.update({station:value})
@@ -640,7 +647,7 @@ window.addEventListener('message',async event=>{
     const choices=navigationData?.outputs.filter(output=>output.site===message.site&&output.projection==='result'
       &&geometry.some(item=>item.kind===(message.handle?'bezier':'point')&&JSON.stringify(item.path)===JSON.stringify(output.path)))??[]
     if(overlap.preview||choices.length!==1||activeDrag||activePick||provisionalDisplay||commitDisplay
-      ||(message.role===undefined||!['dx','dy','angle','distance','length'].includes(message.role))||(typeof message.delta!=='number'||!Number.isSafeInteger(message.delta)||message.delta===0)){
+      ||(message.role===undefined||!['dx','dy','angle','distance','length','station'].includes(message.role))||(typeof message.delta!=='number'||!Number.isSafeInteger(message.delta)||message.delta===0)){
       send({type:'numericStepUnavailable',generation,request});return
     }
     clearPendingPointer()
@@ -678,9 +685,9 @@ window.addEventListener('message',async event=>{
     if(prepared.stationDragTarget){
       const target=restoreStationTarget(prepared.stationDragTarget,message.stationReceipt)
       if(!target){resetNumericDrag(true,true,'Path station values unavailable');return}
-      prepared={...prepared,stationDragTarget:target}
-      const traversal=typeScriptStationTraversal(target.geometry,target.from,target.length)
-      if(!traversal||!drag.stationGesture?.admit(traversal,target.original.station,target.mode==='ratio'?target.length:1)){
+      prepared={...prepared,stationDragTarget:target};drag.station=target
+      const traversal=drag.step?undefined:typeScriptStationTraversal(target.geometry,target.from,target.length)
+      if(!drag.stationGesture||!drag.step&&(!traversal||!drag.stationGesture.admit(traversal,target.original.station,target.mode==='ratio'?target.length:1))){
         resetNumericDrag(true,true,'Path station traversal unavailable');return
       }
     }

@@ -71,12 +71,12 @@ function bezierSourceRole(sourceRole:string):{handle:BezierSelection['handle'];r
   // handle is the stable Step occurrence; the actual proof checks both controls.
   return {handle:`intermediates[${index}].${match[2]==='outgoing'?'outgoing':'incoming'}`,role:match[2]==='angle'?'angle':'length'}
 }
-export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span,polar=false,bezier=false){
+export function selectedNumericDragArgument(table:SourceSites,file:string,text:string,selection:Span,polar=false,bezier=false,station=false){
   if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
     ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
   const hash=createHash('sha256').update(text).digest('hex')
-  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point'||polar&&call.operation==='polar'||bezier&&call.operation==='bezier')).flatMap(call=>
-    call.arguments.filter(argument=>(call.operation==='bezier'?!!bezierSourceRole(argument.role):(call.operation==='point'?['x','y']:call.operation==='polar'?['angle','distance']:['dx','dy']).includes(argument.role))&&argument.type==='number'
+  const candidates=table.calls.filter(call=>call.file===file&&call.fileHash===hash&&(call.operation==='offset'||call.operation==='point'||polar&&call.operation==='polar'||bezier&&call.operation==='bezier'||station&&(call.operation==='onLine'||call.operation==='between'))).flatMap(call=>
+    call.arguments.filter(argument=>(call.operation==='bezier'?!!bezierSourceRole(argument.role):(call.operation==='point'?['x','y']:call.operation==='polar'?['angle','distance']:call.operation==='onLine'||call.operation==='between'?['distance','ratio']:['dx','dy']).includes(argument.role))&&argument.type==='number'
       &&argument.value.start<argument.value.end&&argument.value.start>=0&&argument.value.end<=text.length)
       .map(argument=>({call,argument})))
   const inside=candidates.filter(({argument:{value:range}})=>selection.start===selection.end
@@ -103,6 +103,13 @@ export function selectedBezierDragLiteral(table:SourceSites,file:string,text:str
   const descriptor=bezierSourceRole(selected.argument.role)
   const literal=descriptor&&numericLiteral(text,selected.argument,descriptor.role) as BezierLiteral|undefined
   return descriptor&&literal?{site:selected.call.id,literal,handle:descriptor.handle}:undefined
+}
+
+export function selectedStationDragLiteral(table:SourceSites,file:string,text:string,selection:Span){
+  const selected=selectedNumericDragArgument(table,file,text,selection,false,false,true)
+  if(selected?.call.operation!=='onLine'&&selected?.call.operation!=='between')return
+  const literal=numericLiteral(text,selected.argument,'station')
+  return literal?.role==='station'?{site:selected.call.id,literal}:undefined
 }
 
 function consumedPolar(rows:readonly SourceInspection[],site:string,output?:SourceOutput){
