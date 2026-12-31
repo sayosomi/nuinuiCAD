@@ -1,7 +1,7 @@
 import { matchesPairObject } from './split-invocation.ts'
 import { completeOffsetRosters, validOffsetInspection } from './offset-invocation.ts'
 import { isEndpointChoice, isEndpointOperation, sourceProducesPath, sourceReferenceKind, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands, scalarInspectionChoices, isPairProjection, isResultProjection, resultProjection, operandProjection, hasDynamicPathKind } from './source-operation.ts'
-import type { InspectionValue, SourceInspection, SourceOccurrence, SourceInvocation, BindingInspection } from '@nuinuicad/sdk/development'
+import type { InspectionValue, SourceInspection, SpreadAngleInvocation, SourceOccurrence, SourceInvocation, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
 
@@ -35,6 +35,30 @@ function validFrames(value:unknown):value is SourceOccurrence['frames']{
 function validTarget(value:unknown,scalarAllowed=false):value is SourceInvocation{
   return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind','splitId'])&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center'||isPairProjection(value.projection)||scalarAllowed&&value.projection==='scalar'&&value.pathKind===undefined)&&validFrames(value.frames)&&(isPairProjection(value.projection)?ordinal(value.splitId):value.splitId===undefined)
+}
+export function validSpreadAngleCensus(values:unknown):values is readonly SpreadAngleInvocation[]{
+  if(!Array.isArray(values)||values.length>10000)return false
+  let chars=0
+  const next=new Map<string,number>()
+  for(const item of values){
+    if(!record(item)||!only(item,['target','length','spread','result']))return false
+    const {target,length,spread,result}=item
+    if(!validTarget(target,true)||target.projection!=='scalar'||Object.keys(target).length!==5
+      ||!finite(length)||length<=0||!finite(spread)||spread<0||spread/length>2||!finite(result)||result<0||result>180)return false
+    chars+=target.site.length+target.instance.length+target.frames.reduce((n,f)=>n+f.site.length+f.instance.length+96,0)+256
+    if(chars>2*1024*1024)return false
+    let parent='entry'
+    for(const frame of target.frames){
+      const component=frame.definition+':'+frame.site
+      if(frame.instance!==parent+'/'+component.length+':'+component+'#'+frame.ordinal)return false
+      parent=frame.instance
+    }
+    if(target.instance!==parent)return false
+    const lane=JSON.stringify([target.site,target.instance])
+    if(target.ordinal!==(next.get(lane)??0))return false
+    next.set(lane,target.ordinal+1)
+  }
+  return true
 }
 export function validOffsetInvocationCensus(values:unknown,endpoint=false):values is readonly SourceOccurrence[]{
   if(!Array.isArray(values)||values.length>10000)return false
@@ -459,10 +483,12 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   }
   if(bindingCandidates.length===1){
     const binding=bindingCandidates[0]!
-    const directInitializer=calls.some(call=>call.call.start===binding.initializer.start&&call.call.end===binding.initializer.end)
+    const directInitializer=calls.find(call=>call.call.start===binding.initializer.start&&call.call.end===binding.initializer.end)
     // The existing direct constructor-name route remains available if
     // the independent binding ledger overflows or is unavailable.
-    if(!directInitializer||binding.inspection==='number'&&authored(binding.name))return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
+    // A directly bound spreadAngle uses the checked invocation (including
+    // its degree unit), never an independent unitless binding fallback.
+    if(!directInitializer||binding.inspection==='number'&&authored(binding.name)&&directInitializer.operation!=='spreadAngle')return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
   }else if(bindingCandidates.length>1)return {status:'outside'}
   const bound=direct.length?[]:calls.filter(call=>named.some(binding=>binding.initializer.start===call.call.start&&binding.initializer.end===call.call.end))
   const terminal=direct.length||bound.length?[]:calls.filter(call=>offset===call.call.end)
@@ -503,5 +529,5 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   if(matches.length!==1)return {status:'ambiguous'}
   const match=matches[0]!,output=inspectionOutput(outputs,match.target,selected)
   const rows=rowsFor(role,match.value)
-  return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'||call.operation==='lineAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
+  return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'||call.operation==='lineAngle'||call.operation==='spreadAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
 }

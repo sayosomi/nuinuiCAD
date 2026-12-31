@@ -332,13 +332,17 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
-writeFileSync(join(workspace,'scalar-measure.ts'),`import {canvas,definePart,point,segment,polyline,offset,pathDistance,distance} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'scalar-measure.ts'),`import {canvas,definePart,point,segment,polyline,offset,pathDistance,distance,spreadAngle,polar,arc} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const a=point(0,0), b=point(10,0), c=point(0,10)
   const line=segment(a,b)
   const other=polyline([a,c,b])
   const measured=offset(a,pathDistance(line,a,b),distance(a,b))
-  return {a,b,c,line,other,measured}
+  const radius=50,chordLength=50
+  const central=spreadAngle({length:radius,spread:chordLength})
+  const sector=arc(a,radius,0,central)
+  const chord=segment(point(radius,0),polar(a,central,radius))
+  return {a,b,c,line,other,measured,sector,chord}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
@@ -1550,6 +1554,23 @@ try{
     const row=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
     await row.getByText('= result',{exact:true}).waitFor({state:'visible',timeout:15000})
     await row.click()
+    for(const [label,role] of [['60.00000000000001°','result'],['50 mm','length'],['50 mm','spread']]){
+      const marker=JSON.stringify({step:'spreadAngle quickpick ready',role})
+      const readyDeadline=Date.now()+15000
+      while(Date.now()<readyDeadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes(marker)))await new Promise(resolve=>setTimeout(resolve,40))
+      assert.ok(existsSync(log)&&readFileSync(log,'utf8').includes(marker),'spreadAngle actual Source selection ready: '+role)
+      const value=picker.getByText(label,{exact:true})
+      try{
+        await value.waitFor({state:'visible',timeout:15000})
+        const item=value.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+        await item.getByText('= '+role,{exact:true}).waitFor({state:'visible',timeout:15000})
+        await item.click()
+      }catch(error){
+        console.error(JSON.stringify({step:'spreadAngle picker diagnostic',role,visiblePicker:await picker.count(),text:await picker.allTextContents(),notifications:await window.locator('.notifications-toasts').allTextContents()}))
+        throw error
+      }
+    }
+    await window.getByText('No unique reference argument with a current Canvas or verified draft slot.',{exact:true}).first().waitFor({state:'visible',timeout:15000})
   }
   if(testScenario==='join'){
     const waitJoined=async(name)=>{

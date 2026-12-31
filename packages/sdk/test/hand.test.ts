@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, between, segment, polarLine, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split, offsetLine } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, between, segment, polarLine, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split, offsetLine } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 101)
+  assert.equal(expected.length, 104)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -1141,4 +1141,23 @@ test('malformed actual native split/reverse receipts fail closed and release sup
   })
   assert.equal(result.status,0,result.stdout+'\n'+result.stderr)
   assert.match(result.stdout,/PASS native split response validation/)
+})
+
+test('spreadAngle uses the existing radius/chord degree contract and drives an actual drafting sector',()=>{
+  for(const [r,chord,expected] of [[50,50,60],[50,0,0],[50,100,180],[100,20,11.4783409545],[Number.MAX_VALUE,Number.MAX_VALUE,60],[Number.MIN_VALUE,Number.MIN_VALUE,60]] as const){
+    near(spreadAngle(r,chord),expected)
+    assert.equal(spreadAngle(r,chord),spreadAngle({length:r,spread:chord}))
+  }
+  const center=point(0,0),a=point(50,0)
+  for(const chord of [20,50,80]){
+    const central=spreadAngle({length:50,spread:chord})
+    const b=polar(center,central,50)
+    const sector=arc(center,50,{startAngle:0,endAngle:central})
+    near(segment(a,b).length,chord);xy(sector.start,a);xy(sector.end,b)
+    near(sector.length,50*central*Math.PI/180)
+  }
+  for(const inputs of [[0,0],[-100,20],[100,-1],[100,201],[Infinity,1],[100,NaN],[100],[100,20,1],[{length:100,spread:20,extra:0}]]){
+    assert.throws(()=>Reflect.apply(spreadAngle,undefined,inputs))
+  }
+  near(spreadAngle(50,50),60)
 })

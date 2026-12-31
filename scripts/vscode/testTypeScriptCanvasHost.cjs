@@ -1975,6 +1975,32 @@ const testScalarMeasure=async()=>{
   const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'actual scalar measurement copy')
   assert.equal(copied.copy,'10')
   assert.equal(doc.getText(),original)
+  // examples/spread-angle.nui, radius and chord 50 mm.
+  const sector=first.geometry.find(g=>g.path.join('.')==='sector')
+  const chord=first.geometry.find(g=>g.path.join('.')==='chord')
+  assert.ok(Math.abs(sector.length-50*Math.PI/3)<1e-9)
+  for(const end of [sector.end,chord.end])assert.ok(Math.abs(end.x-25)<1e-9&&Math.abs(end.y-25*Math.sqrt(3))<1e-9)
+  const angle='spreadAngle({length:radius,spread:chordLength})',at=original.indexOf(angle)
+  assert.ok(at>=0)
+  const selectAngle=async text=>{
+    const from=at+angle.indexOf(text)
+    editor.selection=new vscode.Selection(doc.positionAt(from),doc.positionAt(from+text.length))
+    await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===text,'spreadAngle selection '+text)
+  }
+  let copies=1
+  for(const [text,expected] of [[angle,'60.00000000000001'],['radius','50'],['chordLength','50']]){
+    await selectAngle(text)
+    write({step:'spreadAngle quickpick ready',role:text===angle?'result':text==='radius'?'length':'spread'})
+    await cmd('nuinuiCAD.showEvaluationResult')
+    copies++
+    const result=await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='inspectionCopied');return h.length===copies&&h.at(-1)},'spreadAngle copy '+text)
+    assert.equal(result.copy,expected)
+    assert.equal(doc.getText(),original)
+  }
+  // Assert numeric Pick refusal after the three native picker interactions.
+  // Do not interleave a native toast and another focus-sensitive quick input.
+  await selectAngle('chordLength')
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
   const slot=start+'pathDistance('.length+1
   editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
   await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'scalar operand Pick Canvas focus')

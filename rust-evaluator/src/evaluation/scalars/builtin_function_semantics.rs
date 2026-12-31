@@ -65,6 +65,20 @@ fn finite_number_result(value: f64) -> BuiltinFunctionEvaluation {
     }
 }
 
+/// Canonical degree central angle from radius and chord, shared with the
+/// identity-free WASM SDK. Divide before multiplying to preserve the existing
+/// finite maximum-radius behavior without overflow.
+pub(crate) fn spread_angle(length: f64, spread: f64) -> Option<f64> {
+    if !length.is_finite() || !spread.is_finite() || length <= 0.0 || spread < 0.0 {
+        return None;
+    }
+    let ratio = spread / length;
+    if !ratio.is_finite() || ratio > 2.0 {
+        return None;
+    }
+    Some(2.0 * radians_to_degrees((ratio / 2.0).asin()))
+}
+
 fn has_finite_arguments(args: &[f64], expected_length: usize) -> bool {
     args.len() == expected_length && args.iter().all(|argument| argument.is_finite())
 }
@@ -373,14 +387,13 @@ pub(crate) fn evaluate_builtin_function(
             finite_number_result(atan2_degrees_360(args[0], args[1]))
         }
         BuiltinFunctionName::SpreadAngle => {
-            if !has_finite_arguments(args, 2) || args[0] <= 0.0 || args[1] < 0.0 {
+            if args.len() != 2 {
                 return invalid_argument();
             }
-            let ratio = args[1] / args[0];
-            if !ratio.is_finite() || ratio > 2.0 {
-                return invalid_argument();
+            match spread_angle(args[0], args[1]) {
+                Some(value) => finite_number_result(value),
+                None => invalid_argument(),
             }
-            finite_number_result(2.0 * radians_to_degrees((ratio / 2.0).asin()))
         }
         BuiltinFunctionName::String
         | BuiltinFunctionName::Distance

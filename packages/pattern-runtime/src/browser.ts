@@ -3,7 +3,7 @@ import { isPairProjection } from './source-operation.ts'
 import type { ExecutionTransport, WorkerReply } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import { validSourceInspections, validBindingInspections, validOffsetInvocationCensus } from './source-inspection.ts'
+import { validSourceInspections, validBindingInspections, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
 import type { PartTrace, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 
 const MAX_RESULT_CHARS = 2 * 1024 * 1024
@@ -201,6 +201,10 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('bindingInspections' in message&&message.bindingInspections!==undefined){
                 if(this.persistent)throw new Error('Invalid transient binding inspection receipt')
                 if(validBindingInspections(message.bindingInspections))reply={...reply,bindingInspections:message.bindingInspections}
+              }
+              if('spreadAngleInvocations' in message&&message.spreadAngleInvocations!==undefined){
+                if(this.persistent)throw new Error('Invalid transient spread angle census')
+                if(validSpreadAngleCensus(message.spreadAngleInvocations))reply={...reply,spreadAngleInvocations:message.spreadAngleInvocations}
               }
               if('offsetInvocations' in message&&message.offsetInvocations!==undefined){
                 if(this.persistent)throw new Error('Invalid transient offset invocation census')

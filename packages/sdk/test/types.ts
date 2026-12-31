@@ -1,5 +1,5 @@
 import { corner,polyline,edge as connect,extendTrim,type Segment,type Arc } from '../src/index.ts'
-import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, spreadAngle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -378,4 +378,16 @@ export function lineAngleTypes(a:Point,b:Point){
   // @ts-expect-error no arbitrary string selector
   lineAngle(line,'center',curve,'end')
   return value
+}
+
+export function spreadAngleTypes(){
+  const positional:number=spreadAngle(50,50)
+  const named:number=spreadAngle({length:50,spread:50})
+  // @ts-expect-error radius must be numeric
+  spreadAngle('50',50)
+  // @ts-expect-error missing chord
+  spreadAngle({length:50})
+  // @ts-expect-error extra option
+  spreadAngle({length:50,spread:50,angle:60})
+  return [positional,named]
 }

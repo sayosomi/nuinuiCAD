@@ -53,6 +53,7 @@ export function validSourceProjection(operation:string,projection:string):boolea
 // Scalar calls are invocations, never geometry producers. Fixed native
 // operand roles apply even when an authored options object is opaque.
 const scalarOperands={
+  spreadAngle:{length:'number',spread:'number'},
   distance:{point1:'point',point2:'point'},
   angle:{point1:'point',point2:'point'},
   lineDistance:{point:'point',line:'path'},
@@ -60,7 +61,7 @@ const scalarOperands={
   pathDistance:{path:'path',point1:'point',point2:'point'},
   tangentAngle:{path:'path',point:'point'},
 } as const
-export function scalarMeasurementOperands(operation:string):Readonly<Record<string,'point'|'path'>>|undefined{
+export function scalarMeasurementOperands(operation:string):Readonly<Record<string,'point'|'path'|'number'>>|undefined{
   return Object.hasOwn(scalarOperands,operation)?scalarOperands[operation as keyof typeof scalarOperands]:undefined
 }
 export function scalarInspectionChoices(operation:string):readonly string[]{
