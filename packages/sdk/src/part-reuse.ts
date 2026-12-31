@@ -4,7 +4,8 @@
 type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
 type SourceCoordinate = Readonly<{instance:string;site:string;ordinal:number;frames:readonly SourceFrame[]}>
-export type SourceOccurrence = Readonly<SourceCoordinate & {projection:'result'|'start'|'end'|'center';pathKind?:SourcePathKind}>
+export type SourceProjection='result'|'start'|'end'|'center'|'near'|'far'|'near.start'|'near.end'|'far.start'|'far.end'
+export type SourceOccurrence = Readonly<SourceCoordinate & {projection:SourceProjection;pathKind?:SourcePathKind}>
 export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';pathKind?:never}>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'|'joinedPath'
@@ -299,6 +300,19 @@ export function recordSourceGeometry(site:string, value:object, endpoints?:reado
     source.receipts.set(endpoints[1],{...coordinate,projection:'end',...kindEvidence})
   }
   if(generatedCenter)source.receipts.set(generatedCenter,{...coordinate,projection:'center'})
+}
+
+// A split is one actual invocation, with two distinct path objects and four
+// distinct endpoint objects. The common cut coordinate is not identity.
+export function recordSplitGeometry(site:string,near:{start:object;end:object;kind:SourcePathKind},far:{start:object;end:object;kind:SourcePathKind}):void{
+  const source=transaction?.source,coordinate=allocateSourceCoordinate(site)
+  if(!source||!coordinate)return
+  for(const [projection,path] of [['near',near],['far',far]] as const){
+    const evidence={...coordinate,pathKind:path.kind}
+    source.receipts.set(path,{...evidence,projection})
+    source.receipts.set(path.start,{...evidence,projection:`${projection}.start`})
+    source.receipts.set(path.end,{...evidence,projection:`${projection}.end`})
+  }
 }
 
 export function sourceCaptureActive():boolean {

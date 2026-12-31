@@ -1,3 +1,4 @@
+import { isResultProjection, resultProjection } from './source-operation.ts'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
 import type { CallSite, Definition, SourceSites } from './source-sites.ts'
 
@@ -76,12 +77,12 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
         // merely because another occurrence displays its entire line.
         const occurrences=new Map<string,SourceOutput[]>()
         for(const output of candidates){
-          const key=JSON.stringify([output.instance,output.site,output.ordinal])
+          const key=JSON.stringify([output.instance,output.site,output.ordinal,resultProjection(output.projection)])
           const group=occurrences.get(key)??[]
           group.push(output);occurrences.set(key,group)
         }
         for(const group of occurrences.values()){
-          const direct=group.filter(o=>o.projection==='result')
+          const direct=group.filter(o=>isResultProjection(o.projection))
           const current=group.filter(o=>previousPaths.has(pathKey(o.path)))
           for(const output of current.length?current:direct.length?direct:group){
             groups.set(pathKey(output.path),{paths:[output.path],target:{site:call.id,kind:'call'}})

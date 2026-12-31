@@ -1,6 +1,6 @@
 import type { InspectionValue } from './part-reuse.ts'
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSplitGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -540,12 +540,13 @@ function canonicalPath(path:Path):object{
   throw new TypeError('Expected a constructed Path')
 }
 /** Split at a native interior point, retaining the concrete path kind. Neither input is mutated. */
+const splitPairs=new WeakSet<object>()
 export function split<P extends Path>(source:P,at:Point):SplitResult<P>
 export function split<P extends Path>(input:SplitInput<P>):SplitResult<P>
 export function split(input:unknown,...rest:unknown[]):SplitResult {
   const o=namedOrPositional(input,rest,['source','at'])
-  const source=o.source
-  const raw=objectRecord(construct('split',{source:nativePathInput(source),at:tuple(o.at)}),['near','far'])
+  const source=o.source,inputs=captureInputs()
+  const raw=objectRecord(construct('split',{source:nativePathInput(source,inputs,'source'),at:tuple(o.at,inputs,'at')}),['near','far'])
   const path=source as Path
   const shape=(value:unknown):Path=>{
     switch(path.kind){
@@ -556,7 +557,9 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
       case 'joinedPath':return joinedPathResult(value)
     }
   }
-  return Object.freeze({near:shape(raw.near),far:shape(raw.far)})
+  const pair=Object.freeze({near:shape(raw.near),far:shape(raw.far)})
+  splitPairs.add(pair)
+  return retainInputs(pair,inputs)
 }
 function nativeExtractBoundary(value:unknown,inputs:ConsumedInput[]|undefined,role:string):object{
   if(value==='start'||value==='end'){
@@ -878,6 +881,21 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }finally{measurementTrace=previous}
   }
   const value=applySourceFunction(fn,undefined,args)
+  if(fn===split){
+    const pair=value as SplitResult
+    recordSplitGeometry(site,pair.near,pair.far)
+    const inputs=consumedInputs.get(pair)
+    if(inputs){
+      const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
+      recordSourceUses(pair.near,references.map(r=>r.role==='source'?{...r,pathKinds:{input:(r.value as Path).kind,result:pair.near.kind}}:r))
+      if(sourceInspectionActive()){
+        recordSourceInspections(pair.near,[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(pair.near)}])
+        recordSourceInspections(pair.far,[{role:'result',value:inspectionValue(pair.far)}])
+      }
+      consumedInputs.delete(pair)
+    }
+    return value
+  }
   if(fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
   else if(fn===extract||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
@@ -914,7 +932,7 @@ const bindingDescriptor=Object.getOwnPropertyDescriptor
 export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path'):T{
   if(inspection!=='number'&&typeof value==='object'&&value!==null){
     if(literalArray)bindingArrays.add(value)
-    if(points.has(value)||paths.has(value)||partResults.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
+    if(points.has(value)||paths.has(value)||partResults.has(value)||splitPairs.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
   }
   if(inspection&&bindingInspectionActive()){
     if(inspection==='number'&&typeof value==='number'&&Number.isFinite(value))recordBindingInspection(binding,inspectionValue(value))
@@ -935,7 +953,7 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
       if(path.kind==='arc')visit((path as Arc).center,[...members,'center']);return
     }
     const array=bindingArrays.has(object)
-    if(!array&&!partResults.has(object))return
+    if(!array&&!partResults.has(object)&&!splitPairs.has(object))return
     seen.add(object)
     // A literal array may have been extended or made sparse. Do not
     // enumerate an unbounded array merely to collect optional edit evidence.

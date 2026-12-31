@@ -1030,18 +1030,25 @@ export const view=canvas({draw:()=>Drawing({})})
     const noHitPattern=await preparePattern(noHit,entry,auth(noHit),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(noHit))
     assert.equal((await run(noHitPattern,{})).status,'error')
-    // Split geometry is a genuine pair but this bounded stage deliberately
-    // issues no split-call source receipts before multi-output tracing lands.
-    const splitText=`import {canvas,definePart,point,bezier,split,bezierBulgePoint} from '@nuinuicad/sdk'
+    // One native call owns both concrete outputs, even when their cut
+    // coordinates coincide. The actual source and at operands are consumed once.
+    const splitText=`import {canvas,definePart,point,bezier,split,bezierBulgePoint,reverse,distance,pathDistance} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const source=bezier(point(0,0),point(12,0),{startAngle:45,startLength:Math.sqrt(32),endAngle:315,endLength:Math.sqrt(32)})
-  const halves=split(source,point(6,3))
+  const cut=point(6,3)
+  const alternative=point(8,8/3)
+  const halves=split(source,cut)
   const bulge=bezierBulgePoint(halves.far)
-  return {source,halves,bulge}
+  const flipped=reverse(halves.far)
+  const nearLength=pathDistance(halves.near,halves.near.start,halves.near.end)
+  const farLength=pathDistance(halves.far,halves.far.start,halves.far.end)
+  const separation=distance(halves.near.end,halves.far.start)
+  const alias=halves.far
+  return {source,cut,alternative,halves,bulge,flipped,nearLength,farLength,separation,alias}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
-    const splitSnapshot={...preview,revision:'split-geometry',files:[{path:'entry.ts',text:splitText}]}
+    const splitSnapshot={...preview,revision:'split-source',files:[{path:'entry.ts',text:splitText}]}
     const splitPattern=await preparePattern(splitSnapshot,entry,auth(splitSnapshot),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(splitSnapshot))
     const splitRun=await run(splitPattern,{})
@@ -1051,17 +1058,95 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.ok(near?.kind==='bezier'&&far?.kind==='bezier')
     const splitCubic=far.segments[0]!
     assert.ok(Math.abs(splitCubic.control1.x-8)<1e-9&&Math.abs(splitCubic.control1.y-3)<1e-9&&Math.abs(splitCubic.control2.x-10)<1e-9&&Math.abs(splitCubic.control2.y-2)<1e-9)
-    assert.equal(splitPattern.sourceSites!.calls.some(c=>c.operation==='split'),false)
-    assert.equal(splitRun.sourceOutputs!.some(o=>o.path.join('.').startsWith('halves.')),false)
-    const shiftedSplit={...splitSnapshot,revision:'split-changed',files:[{path:'entry.ts',text:splitText.replace('point(6,3)','point(8,8/3)')}]}
+    const splitSites=splitPattern.sourceSites!,splitCall=splitSites.calls.find(c=>c.operation==='split')!
+    assert.deepEqual(splitCall.arguments.map(a=>[a.role,a.referenceKind]),[['source','path'],['at','point']])
+    const splitOutputs=splitRun.sourceOutputs!,splitUses=splitRun.sourceUses!,splitInspections=splitRun.sourceInspections!
+    const pairOutputs=splitOutputs.filter(o=>o.site===splitCall.id)
+    const nearOutput=pairOutputs.find(o=>o.path.join('.')==='halves.near')!,farOutput=pairOutputs.find(o=>o.path.join('.')==='halves.far')!
+    assert.deepEqual(pairOutputs.filter(o=>o.path[0]==='halves').map(o=>o.projection).sort(),['far','far.end','far.start','near','near.end','near.start'])
+    assert.ok(pairOutputs.every(o=>o.ordinal===nearOutput.ordinal&&o.instance===nearOutput.instance&&o.pathKind==='bezier'))
+    assert.equal(nearOutput.projection,'near');assert.equal(farOutput.projection,'far')
+    const pairRows=splitInspections.filter(r=>r.target.site===splitCall.id)
+    assert.equal(pairRows.length,4);assert.equal(splitUses.filter(u=>u.target.site===splitCall.id).length,2)
+    assert.ok(validInspectionSites(splitSites,splitInspections))
+    assert.ok(matchingScalarLedgers(splitUses,splitInspections))
+    const selection={file:'entry.ts',offset:splitCall.call.start,start:splitCall.call.start,end:splitCall.call.end}
+    assert.equal(inspectSourceEvaluation(splitSites,splitInspections,selection,splitOutputs).status,'ambiguous')
+    assert.deepEqual(inspectSourceEvaluation(splitSites,splitInspections,selection,splitOutputs,nearOutput).status,'ok')
+    const farResult=inspectSourceEvaluation(splitSites,splitInspections,selection,splitOutputs,farOutput)
+    assert.equal(farResult.status,'ok');if(farResult.status==='ok')assert.deepEqual(farResult.path,['halves','far'])
+    for(const r of pairRows){
+      assert.equal(validInspectionSites(splitSites,splitInspections.filter(x=>x!==r)),false)
+      assert.equal(validInspectionSites(splitSites,[...splitInspections,r]),false)
+    }
+    const wrongFar=splitInspections.map(r=>r.target.site===splitCall.id&&r.target.projection==='far'?{...r,target:{...r.target,projection:'near' as const}}:r)
+    assert.equal(validInspectionSites(splitSites,wrongFar),false)
+    const copyOffset=splitText.indexOf('return {')
+    assert.ok(referenceCopyExpressions(splitSites,splitSnapshot,entry,auth(splitSnapshot),'entry.ts',copyOffset,nearOutput,splitUses).some(c=>c.expression==='halves.near'))
+    assert.ok(referenceCopyExpressions(splitSites,splitSnapshot,entry,auth(splitSnapshot),'entry.ts',copyOffset,farOutput,splitUses).some(c=>c.expression==='halves.far'))
+    const replaySplit=async(reply:typeof splitRun)=>{
+      const session=new PatternSession(()=>auth(splitSnapshot),()=>({run:async()=>reply,dispose:()=>{}}),5000)
+      const result=await session.run(splitPattern,new Uint8Array(wasm),{})
+      assert.equal(result.status,'success')
+      if(result.status!=='success')throw Error('split replay rejected geometry')
+      return result
+    }
+    for(const row of pairRows){
+      const missing=await replaySplit({...splitRun,sourceInspections:splitInspections.filter(r=>r!==row)})
+      assert.equal(missing.sourceOutputs,undefined)
+    }
+    for(const slot of splitUses.filter(u=>u.target.site===splitCall.id)){
+      assert.equal((await replaySplit({...splitRun,sourceUses:splitUses.filter(u=>u!==slot)})).sourceOutputs,undefined)
+    }
+    const swapped=splitOutputs.map(o=>o===nearOutput?{...o,projection:'far' as const}:o)
+    assert.equal((await replaySplit({...splitRun,sourceOutputs:swapped})).sourceOutputs,undefined)
+    const scalarPathUse=splitUses.find(u=>u.target.projection==='scalar'&&u.role==='path'&&u.input?.projection==='near')!
+    const wrongScalar=splitUses.map(u=>u===scalarPathUse?{...u,input:farOutput}:u)
+    // Same kind, different result: use an asymmetric cut below for the
+    // numerical mismatch; this checks the separate producer key directly.
+    assert.ok(scalarPathUse)
+    assert.equal(matchingScalarLedgers(wrongScalar,splitInspections),false)
+    const cutReplacement=splitOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(splitSites,splitSnapshot,entry,auth(splitSnapshot),splitCall.id,'at',cutReplacement,splitUses).some(c=>c.expression==='alternative'))
+    const splitEdit=planSourceEdit(splitSites,splitSnapshot,entry,auth(splitSnapshot),splitCall.id,'at','alternative')!
+    const shiftedSplit={...splitSnapshot,revision:'split-changed',files:[{path:'entry.ts',text:splitText.slice(0,splitEdit.range.start)+splitEdit.newText+splitText.slice(splitEdit.range.end)}]}
     const shiftedSplitPattern=await preparePattern(shiftedSplit,entry,auth(shiftedSplit),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(shiftedSplit))
     const shiftedSplitRun=await run(shiftedSplitPattern,{})
     assert.equal(shiftedSplitRun.status,'success',JSON.stringify(shiftedSplitRun))
     if(shiftedSplitRun.status!=='success')throw Error('changed split failed')
+    assert.equal(verifyReferenceProposal(splitSites,shiftedSplitPattern.sourceSites!,splitEdit,splitCall,'at',cutReplacement,splitUses,shiftedSplitRun.sourceOutputs!,shiftedSplitRun.sourceUses!),true)
     const shiftedFar=shiftedSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='halves.far')
     assert.ok(shiftedFar?.kind==='bezier');assert.ok(Math.abs(shiftedFar.segments[0]!.start.x-8)<1e-9)
     assert.deepEqual(shiftedSplitRun.canvasGeometry!.find(g=>g.path.join('.')==='source'),splitRun.canvasGeometry!.find(g=>g.path.join('.')==='source'))
+    const repeatedSplitText=`import {canvas,definePart,point,segment,split,distance} from '@nuinuicad/sdk'
+const Piece=definePart(({y}:{y:number})=>{
+  const source=segment(point(0,y),point(12,y))
+  const items=[3,8].map(x=>split({source,at:point(x,y)}))
+  const only=items[0]!.far
+  const lengths=items.map(v=>distance(v.near.start,v.near.end))
+  const hidden=split(source,point(5,y)).near
+  return {source,only,items,lengths,hidden}
+})
+const Drawing=definePart(()=>({first:Piece({y:0}),second:Piece({y:10})}))
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const repeatedSplitSnapshot={...splitSnapshot,revision:'split-repeated',files:[{path:'entry.ts',text:repeatedSplitText}]}
+    const repeatedSplitPattern=await preparePattern(repeatedSplitSnapshot,entry,auth(repeatedSplitSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(repeatedSplitSnapshot))
+    const repeatedSplit=await run(repeatedSplitPattern,{})
+    assert.equal(repeatedSplit.status,'success')
+    if(repeatedSplit.status!=='success')throw Error('repeated split failed')
+    const repeatedSite=repeatedSplitPattern.sourceSites!.calls.find(c=>c.operation==='split')!
+    const repeatedOutputs=repeatedSplit.sourceOutputs!.filter(o=>o.site===repeatedSite.id&&o.projection==='near')
+    assert.equal(repeatedOutputs.length,4)
+    assert.equal(new Set(repeatedOutputs.map(o=>JSON.stringify([o.instance,o.ordinal]))).size,4)
+    assert.equal(repeatedSplit.sourceInspections!.filter(r=>r.target.site===repeatedSite.id).length,16)
+    assert.equal(repeatedSplit.sourceUses!.filter(r=>r.target.site===repeatedSite.id).length,8)
+    assert.equal(matchingScalarLedgers(repeatedSplit.sourceUses,repeatedSplit.sourceInspections),true)
+    const hiddenSite=repeatedSplitPattern.sourceSites!.calls.filter(c=>c.operation==='split')[1]!
+    assert.equal(repeatedSplit.sourceInspections!.filter(r=>r.target.site===hiddenSite.id&&r.target.projection==='far').length,2)
+    assert.equal(repeatedSplit.sourceOutputs!.filter(o=>o.site===hiddenSite.id&&o.projection==='far').length,0)
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

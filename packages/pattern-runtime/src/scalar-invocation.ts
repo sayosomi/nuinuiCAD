@@ -1,10 +1,10 @@
 import type { SourceInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
-import { scalarMeasurementOperands, sourceReferenceKind } from './source-operation.ts'
+import { scalarMeasurementOperands, sourceReferenceKind, resultProjection, endpointProjection, isResultProjection } from './source-operation.ts'
 
 const frameKey=(o:SourceInvocation)=>JSON.stringify(o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal]))
-const invocationKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o)])
-const slotKey=(o:SourceInvocation,role:string)=>JSON.stringify([invocationKey(o),role])
+export const resultReceiptKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),resultProjection(o.projection)])
+const slotKey=(o:SourceInvocation,role:string)=>JSON.stringify([resultReceiptKey(o),role])
 
 // The trusted SDK publishes fixed operand roles, including untraceable
 // geometry inputs. A partial or duplicate role roster is not an invocation.
@@ -17,7 +17,7 @@ export function completeScalarRosters(sites:SourceSites,items:readonly {target:S
     if(!operands){if(target.projection==='scalar')return false;continue}
     if(target.projection!=='scalar'||target.pathKind!==undefined||!Number.isSafeInteger(target.ordinal)||target.ordinal<0)return false
     const expected=inspection?[...Object.keys(operands),'result']:Object.keys(operands)
-    const key=invocationKey(target)
+    const key=resultReceiptKey(target)
     const group=groups.get(key)??{roles:new Set<string>(),expected}
     if(!expected.includes(role)||group.roles.has(role))return false
     group.roles.add(role);groups.set(key,group)
@@ -40,16 +40,17 @@ export function validScalarUse(use:SourceUse,operation:string,producer:string|un
 // Summaries are independently validated bounded records. Compare them only
 // after the actual producer occurrence is identified; coordinate equality
 // never establishes reference identity.
-function sameSummary(a:unknown,b:unknown):boolean{
-  if(Object.is(a,b))return true
+export function sameSummary(a:unknown,b:unknown,serialized=false):boolean{
+  if(Object.is(a,b)||serialized&&a===0&&b===0)return true
   if(!a||!b||typeof a!=='object'||typeof b!=='object')return false
   const x=a as Record<string,unknown>,y=b as Record<string,unknown>,keys=Object.keys(x)
-  return keys.length===Object.keys(y).length&&keys.every(key=>Object.hasOwn(y,key)&&sameSummary(x[key],y[key]))
+  return keys.length===Object.keys(y).length&&keys.every(key=>Object.hasOwn(y,key)&&sameSummary(x[key],y[key],serialized))
 }
-function projectedSummary(value:InspectionValue|undefined,projection:NonNullable<SourceUse['input']>['projection']):InspectionValue|undefined{
-  if(projection==='result')return value
+export function projectedSummary(value:InspectionValue|undefined,projection:NonNullable<SourceUse['input']>['projection']):InspectionValue|undefined{
+  if(isResultProjection(projection))return value
   if(value?.kind!=='path')return undefined
-  const point=projection==='start'?value.start:projection==='end'?value.end:projection==='center'?value.center:undefined
+  const endpoint=endpointProjection(projection)
+  const point=endpoint==='start'?value.start:endpoint==='end'?value.end:endpoint==='center'?value.center:undefined
   return point?{kind:'point',point}:undefined
 }
 export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined):boolean{
@@ -60,12 +61,12 @@ export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspec
   if(u.length!==i.length)return false
   if(!u.length)return true
   const slots=new Map(i.map(item=>[slotKey(item.target,item.role),item.value]))
-  const producers=new Map((inspections??[]).filter(r=>r.target.projection==='result'&&r.role==='result').map(r=>[invocationKey(r.target),r.value]))
+  const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r.value]))
   return u.every(use=>{
     const value=slots.get(slotKey(use.target,use.role))
     if(!value)return false
     if(!use.input)return true // genuine operand, no accessible reference proof
-    const expected=projectedSummary(producers.get(invocationKey(use.input)),use.input.projection)
+    const expected=projectedSummary(producers.get(resultReceiptKey(use.input)),use.input.projection)
     return expected!==undefined&&sameSummary(expected,value)
   })
 }

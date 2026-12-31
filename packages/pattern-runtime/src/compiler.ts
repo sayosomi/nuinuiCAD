@@ -361,7 +361,8 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
       // freezes its own properties, not arbitrary nested containers.
       const sdkInitializer=table.calls.find(call=>call.file===declaration.file
         &&call.call.start===declaration.initializer.start&&call.call.end===declaration.initializer.end)
-      const stableMember=candidate.members.length===0||candidate.members.length===1
+      const splitMember=sdkInitializer?.operation==='split'&&(candidate.members[0]==='near'||candidate.members[0]==='far')&&(candidate.members.length===1||candidate.members.length===2&&['start','end'].includes(candidate.members[1]!))
+      const stableMember=splitMember||candidate.members.length===0||candidate.members.length===1
         &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation))
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))
       const stable=alreadyConsumed&&candidate.expression===currentReference
