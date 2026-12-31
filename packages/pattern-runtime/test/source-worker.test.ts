@@ -931,6 +931,8 @@ export const view=canvas({draw:()=>Drawing({})})
     const mode=offsetInspections.find(r=>r.target.site===sideCall.id&&r.role==='curveSide')!
     assert.equal(validInspectionSites(offsetSites,offsetInspections.filter(r=>r!==mode)),false)
     assert.equal(validInspectionSites(offsetSites,[...offsetInspections,{...mode,role:'angle',value:{kind:'number',value:0}}]),false)
+    const segmentReceipt=offsetInspections.find(r=>r.target.site===offsetCall.id&&r.role==='line')!
+    assert.equal(validInspectionSites(offsetSites,offsetInspections.map(r=>r.target.site===sideCall.id&&r.role==='line'?{...r,value:segmentReceipt.value}:r)),false)
     const replacementLine=offsetOutputs.find(o=>o.path.join('.')==='alternative')!
     assert.ok(referencePickExpressions(offsetSites,offsetSnapshot,entry,auth(offsetSnapshot),offsetCall.id,'line',replacementLine,offsetUses).some(c=>c.expression==='alternative'))
     const offsetEdit=planSourceEdit(offsetSites,offsetSnapshot,entry,auth(offsetSnapshot),offsetCall.id,'line','alternative')!

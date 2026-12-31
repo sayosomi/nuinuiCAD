@@ -58,7 +58,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
   const seen=new Set<string>()
   const reverseKinds=new Map<string,{input?:string;result?:string}>()
-  const tangentOffsetRoles=new Map<string,Set<string>>()
+  const tangentOffsets=new Map<string,{roles:Set<string>;lineKind?:string}>()
   for(const item of values){
     const target=item.target,call=target&&calls.get(target.site)
     if(!call||call.operation==='part'||!validInvocationProjection(call.operation,target.projection)||typeof target.instance!=='string'||!Number.isSafeInteger(target.ordinal)||target.ordinal<0
@@ -85,8 +85,10 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       const expected:Readonly<Record<string,string>>={line:'path',base:'point',distance:'number',angle:'number',curveSide:'choice',result:'point'}
       if(!Object.hasOwn(expected,item.role)||expected[item.role]!==item.value.kind)return false
       const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
-      const roles=tangentOffsetRoles.get(key)??new Set<string>()
-      roles.add(item.role);tangentOffsetRoles.set(key,roles)
+      const offset=tangentOffsets.get(key)??{roles:new Set<string>()}
+      offset.roles.add(item.role)
+      if(item.role==='line'&&item.value.kind==='path')offset.lineKind=item.value.pathKind
+      tangentOffsets.set(key,offset)
     }
     if(item.role==='result'){
       if(sourceProducesPath(call.operation)){
@@ -105,7 +107,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     // exact authored source slot. Only matching typed slots can be queried.
     if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')))return false
   }
-  return [...tangentOffsetRoles.values()].every(roles=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
+  return [...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
