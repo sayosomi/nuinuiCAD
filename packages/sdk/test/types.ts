@@ -1,4 +1,4 @@
-import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
+import { offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, lineDistance, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -317,4 +317,17 @@ export function polarLineTypes(a:Point){
   // @ts-expect-error signed length is required
   polarLine({start:a,angle:30})
   return line
+}
+
+export function lineDistanceTypes(a:Point,b:Point){
+  const line=segment(a,b)
+  const value:number=lineDistance(a,line)
+  lineDistance({point:a,line})
+  // @ts-expect-error arc is not a strict Segment
+  lineDistance(a,arc(a,10))
+  // @ts-expect-error line input cannot be a point
+  lineDistance(a,b)
+  // @ts-expect-error genuine point is required
+  lineDistance({point:{x:0,y:0},line})
+  return value
 }

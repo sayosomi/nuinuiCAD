@@ -1861,6 +1861,52 @@ mod native_controls {
     }
 
     #[test]
+    fn line_distance_matches_legacy_infinite_line_expression() {
+        for (point, start, end, expected) in [
+            (json!([10, 3]), json!([0, 0]), json!([1, 0]), Some(3.0)),
+            (json!([-3, 5]), json!([2, 0]), json!([2, 10]), Some(5.0)),
+            (
+                json!([2, 0]),
+                json!([0, 0]),
+                json!([2, 2]),
+                Some(2.0_f64.sqrt()),
+            ),
+            (json!([7, 0]), json!([0, 0]), json!([1, 0]), Some(0.0)),
+            (json!([1, 2]), json!([0, 0]), json!([1e-9, 0]), None),
+        ] {
+            let input:EvaluationInput=serde_json::from_value(json!({"elements":[
+                {"id":"p","name":"p","type":"freePoint","activity":"visible","x":point[0],"y":point[1]},
+                {"id":"line","name":"line","type":"line","activity":"visible","startPoint":anchor(&start),"endPoint":anchor(&end)},
+                {"id":"measured","name":"measured","type":"freePoint","activity":"visible","x":{"expression":"lineDistance(@p,@line)"},"y":0}
+            ]})).unwrap();
+            let result = evaluate_document_input(input);
+            let line = result
+                .computed_geometry
+                .iter()
+                .find(|v| v["elementId"] == "line")
+                .unwrap();
+            let path = identity_free_geometry_value(line).unwrap();
+            let actual=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"lineDistance","point":exact_wire(&point),"line":exact_wire(&path)}})).unwrap());
+            if let Some(expected) = expected {
+                assert!(result.errors.is_empty(), "{:?}", result.errors);
+                assert_eq!(actual["ok"], true, "{actual}");
+                close(&actual["geometry"]["value"], &json!(expected));
+                close(
+                    &actual["geometry"]["value"],
+                    &result
+                        .computed_geometry
+                        .iter()
+                        .find(|v| v["elementId"] == "measured")
+                        .unwrap()["x"],
+                );
+            } else {
+                assert!(!result.errors.is_empty());
+                assert_eq!(actual["ok"], false, "{actual}");
+            }
+        }
+    }
+
+    #[test]
     fn polar_line_matches_drawable_native_signed_length_and_direction() {
         for (start, angle, length) in [
             (json!([2, 3]), 0.0, 12.0_f64),
