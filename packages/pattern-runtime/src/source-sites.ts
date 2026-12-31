@@ -1008,3 +1008,283 @@ export function planFreshReferenceEdit(table:SourceSites,previous:ReadonlyMap<st
   return {write,completed:draft.holes.length===1,insertion:{start:draft.insertion.start,end:draft.insertion.end+writeDelta},
     call:{start:draft.call.start,end:draft.call.end+writeDelta},...(changes?{changes}:{})}
 }
+
+// Static return authoring: the actual SDK definePart callback and exact
+// lexical const declarations are the authority. No pattern is evaluated.
+export type ReturnGeometryCandidate=Readonly<{name:string;kind:'point'|'path'|'part'|'array'}>
+type ReturnGeometryTarget={callback:ts.ArrowFunction|ts.FunctionExpression;object:ts.ObjectLiteralExpression;statement?:ts.ReturnStatement}
+function unwrapReturnExpression(expression:ts.Expression):ts.Expression{
+  while(ts.isParenthesizedExpression(expression)||ts.isSatisfiesExpression(expression))expression=expression.expression
+  return expression
+}
+function singleCallbackReturn(callback:ReturnGeometryTarget['callback'],statement:ts.ReturnStatement):boolean{
+  let count=0
+  function visit(node:ts.Node){
+    if(ts.isFunctionLike(node))return
+    if(ts.isReturnStatement(node))count++
+    ts.forEachChild(node,visit)
+  }
+  visit(callback.body)
+  return count===1&&ts.isBlock(callback.body)&&statement.parent===callback.body
+}
+function syntacticPartCallee(source:ts.SourceFile,callback:ReturnGeometryTarget['callback']):boolean{
+  const call=callback.parent
+  if(!ts.isCallExpression(call)||call.arguments[0]!==callback)return false
+  const expression=call.expression
+  const binding=ts.isIdentifier(expression)?expression.text
+    :ts.isPropertyAccessExpression(expression)&&ts.isIdentifier(expression.expression)?expression.expression.text:undefined
+  if(!binding)return false
+  const hasName=(name:ts.BindingName):boolean=>ts.isIdentifier(name)?name.text===binding
+    :name.elements.some(element=>!ts.isOmittedExpression(element)&&hasName(element.name))
+  // A direct import is only a coarse, fast context hint; suppress locally
+  // shadowed spellings without type-checking every cursor movement.
+  for(let owner:ts.Node|undefined=call.parent;owner&&owner!==source;owner=owner.parent){
+    if(ts.isFunctionLike(owner)&&owner.parameters.some(parameter=>hasName(parameter.name)))return false
+    if(ts.isCatchClause(owner)&&owner.variableDeclaration&&hasName(owner.variableDeclaration.name))return false
+    if(ts.isBlock(owner)&&owner.statements.some(statement=>
+      ts.isVariableStatement(statement)?statement.declarationList.declarations.some(declaration=>hasName(declaration.name))
+      :(ts.isFunctionDeclaration(statement)||ts.isClassDeclaration(statement))&&statement.name?.text===binding))return false
+  }
+  return source.statements.some(statement=>{
+    if(!ts.isImportDeclaration(statement)||!ts.isStringLiteral(statement.moduleSpecifier)
+      ||statement.moduleSpecifier.text!=='@nuinuicad/sdk'||statement.importClause?.isTypeOnly)return false
+    const bindings=statement.importClause?.namedBindings
+    if(!bindings)return false
+    if(ts.isNamedImports(bindings)&&ts.isIdentifier(expression))
+      return bindings.elements.some(specifier=>!specifier.isTypeOnly&&(specifier.propertyName??specifier.name).text==='definePart'&&specifier.name.text===expression.text)
+    return ts.isNamespaceImport(bindings)&&ts.isPropertyAccessExpression(expression)&&!expression.questionDotToken
+      &&ts.isIdentifier(expression.expression)&&bindings.name.text===expression.expression.text&&expression.name.text==='definePart'
+  })
+}
+function collectReturnGeometryTargets(source:ts.SourceFile):readonly {target:ReturnGeometryTarget;range:Span}[]{
+  const matches:{target:ReturnGeometryTarget;range:Span}[]=[]
+  function visit(node:ts.Node){
+    if(ts.isReturnStatement(node)&&node.expression&&ts.isBlock(node.parent)){
+      const callback=node.parent.parent,object=unwrapReturnExpression(node.expression)
+      if((ts.isArrowFunction(callback)||ts.isFunctionExpression(callback))&&ts.isObjectLiteralExpression(object)&&singleCallbackReturn(callback,node))
+        matches.push({target:{callback,object,statement:node},range:range(node)})
+    }else if(ts.isArrowFunction(node)&&!ts.isBlock(node.body)){
+      const object=unwrapReturnExpression(node.body)
+      if(ts.isObjectLiteralExpression(object))matches.push({target:{callback:node,object},range:range(node.body)})
+    }
+    ts.forEachChild(node,visit)
+  }
+  visit(source)
+  return matches
+}
+function returnGeometryTarget(source:ts.SourceFile,offset:number):ReturnGeometryTarget|undefined{
+  if(!Number.isSafeInteger(offset)||offset<0||offset>source.end)return undefined
+  const matches=collectReturnGeometryTargets(source).filter(({range})=>range.start<=offset&&offset<=range.end)
+  return matches.length===1?matches[0]?.target:undefined
+}
+export function returnGeometryTargetSpans(text:string):readonly Span[]{
+  return collectReturnGeometryTargets(ts.createSourceFile('return.ts',text,ts.ScriptTarget.Latest,true)).filter(item=>syntacticPartCallee(item.target.callback.getSourceFile(),item.target.callback)).map(item=>item.range)
+}
+export function mayAddReturnGeometry(text:string,offset:number):boolean{
+  return returnGeometryTargetSpans(text).filter(range=>range.start<=offset&&offset<=range.end).length===1
+}
+function geometryCandidateKind(checker:ts.TypeChecker,type:ts.Type,depth=0):ReturnGeometryCandidate['kind']|undefined{
+  if(depth>8||type.flags&(ts.TypeFlags.Any|ts.TypeFlags.Unknown|ts.TypeFlags.Never))return undefined
+  if(type.isUnion()){
+    const kinds=type.types.map(member=>geometryCandidateKind(checker,member,depth+1))
+    return kinds.length&&kinds.every(kind=>kind&&kind===kinds[0])?kinds[0]:undefined
+  }
+  const reference=referenceType(checker,type)
+  if(reference)return reference
+  if(checker.isArrayType(type)||checker.isTupleType(type)){
+    const element=checker.getIndexTypeOfType(type,ts.IndexKind.Number)
+    return element&&geometryCandidateKind(checker,element,depth+1)?'array':undefined
+  }
+  return referenceContainer(checker,type)?'part':undefined
+}
+function returnGeometryAnalysis(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number){
+  if(!sources.has(file))return undefined
+  const program=createProgram(sources,sdk,file),checker=program.getTypeChecker(),source=program.getSourceFile(AUTHOR+file)
+  if(!source||program.getSyntacticDiagnostics(source).length)return undefined
+  const target=returnGeometryTarget(source,offset)
+  if(!target)return undefined
+  const {callback,object,statement}=target
+  const parent=callback.parent
+  if(!ts.isCallExpression(parent)||parent.arguments[0]!==callback||!sdkValue(checker,parent.expression,'definePart'))return undefined
+  if(object.properties.some(property=>!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property)))return undefined
+  const diagnostics=new Map<ts.SourceFile,readonly ts.Diagnostic[]>([[source,program.getSemanticDiagnostics(source)]])
+  const local=new Map<ts.Symbol,ts.VariableDeclaration>()
+  if(statement&&ts.isBlock(callback.body)){
+    for(const item of callback.body.statements){
+      if(item===statement)break
+      if(!ts.isVariableStatement(item)||!(item.declarationList.flags&ts.NodeFlags.Const))continue
+      for(const declaration of item.declarationList.declarations){
+        if(!declaration.initializer||!ts.isIdentifier(declaration.name)||ambientDeclaration(declaration))continue
+        const symbol=checker.getSymbolAtLocation(declaration.name)
+        if(symbol?.valueDeclaration===declaration)local.set(symbol,declaration)
+      }
+    }
+  }
+  // Follow actual immutable bindings, never the type annotation alone. A
+  // direct alias inherits its producer's validity and canonical identity.
+  const hasDiagnostic=(declaration:ts.Declaration)=>{
+    const owner=declaration.getSourceFile()
+    let entries=diagnostics.get(owner)
+    if(!entries){entries=[...program.getSyntacticDiagnostics(owner),...program.getSemanticDiagnostics(owner)];diagnostics.set(owner,entries)}
+    return entries.some(d=>d.start!==undefined&&d.start<declaration.end&&d.start+(d.length??0)>declaration.getStart(owner))
+  }
+  const unsafeAssertion=(node:ts.Node):boolean=>ts.isAsExpression(node)||ts.isTypeAssertionExpression(node)
+    ||ts.isNonNullExpression(node)||ts.forEachChild(node,unsafeAssertion)===true
+  // A candidate inherits diagnostics and initialization evidence through
+  // actual author value declarations, not just the candidate table. SDK and
+  // standard library declarations are sealed by the compiler host.
+  const validity=new Map<ts.Declaration,boolean>()
+  function validDeclaration(declaration:ts.Declaration,seen=new Set<ts.Declaration>()):boolean{
+    if(!authorPath(declaration.getSourceFile().fileName))return true
+    const known=validity.get(declaration)
+    if(known!==undefined)return known
+    if(seen.has(declaration)||hasDiagnostic(declaration))return false
+    if(ts.isBindingElement(declaration)){
+      let owner:ts.Node=declaration
+      while(ts.isBindingElement(owner)||ts.isObjectBindingPattern(owner)||ts.isArrayBindingPattern(owner))owner=owner.parent
+      return ts.isParameter(owner)&&validDeclaration(owner,seen)
+    }
+    if(ts.isParameter(declaration))return !declaration.initializer||!unsafeAssertion(declaration.initializer)
+    const expression=ts.isVariableDeclaration(declaration)
+      ?ts.isVariableDeclarationList(declaration.parent)&&declaration.parent.flags&ts.NodeFlags.Const?declaration.initializer:undefined
+      :ts.isFunctionDeclaration(declaration)?declaration.body:undefined
+    if(!expression)return false
+    if(unsafeAssertion(expression))return false
+    seen.add(declaration)
+    function invalidDependency(node:ts.Node):boolean{
+      if(ts.isTypeNode(node))return false
+      let dependency=ts.isShorthandPropertyAssignment(node)?checker.getShorthandAssignmentValueSymbol(node)
+        :ts.isIdentifier(node)?checker.getSymbolAtLocation(node):undefined
+      if(dependency?.flags&&dependency.flags&ts.SymbolFlags.Alias)dependency=checker.getAliasedSymbol(dependency)
+      const producer=dependency?.valueDeclaration
+      if(producer&&(ts.isVariableDeclaration(producer)||ts.isBindingElement(producer)||ts.isParameter(producer)||ts.isFunctionDeclaration(producer))){
+        const isDeclarationName=producer.name===node
+        if(!isDeclarationName){
+          if(ts.isVariableDeclaration(producer)&&producer.getSourceFile()===node.getSourceFile()&&producer.getStart()>node.getStart())return true
+          if(!validDeclaration(producer,seen))return true
+        }
+      }
+      return ts.forEachChild(node,invalidDependency)===true
+    }
+    const valid=!invalidDependency(expression)
+    seen.delete(declaration);validity.set(declaration,valid);return valid
+  }
+  const validLocal=(symbol:ts.Symbol)=>{const declaration=local.get(symbol);return !!declaration&&validDeclaration(declaration)}
+  const construction=(expression:ts.Expression):boolean=>{
+    const init=unwrapReturnExpression(expression)
+    if(ts.isIdentifier(init)){
+      const symbol=checker.getSymbolAtLocation(init)
+      return !!symbol&&canonical(symbol)!==undefined
+    }
+    if(ts.isArrayLiteralExpression(init))return init.elements.length>0&&init.elements.every(element=>!ts.isSpreadElement(element)&&!ts.isOmittedExpression(element)&&construction(element))
+    if(!ts.isCallExpression(init)||init.questionDotToken)return false
+    const operation=sdkOperation(checker.getResolvedSignature(init)?.getDeclaration())
+    if(operation&&sdkValue(checker,init.expression,operation))return true
+    const decl=valueDeclaration(checker,init.expression)
+    return !!decl&&ts.isVariableDeclaration(decl)&&!!decl.initializer&&ts.isCallExpression(decl.initializer)
+      &&ts.isVariableDeclarationList(decl.parent)&&!!(decl.parent.flags&ts.NodeFlags.Const)&&!!sdkValue(checker,decl.initializer.expression,'definePart')
+  }
+  function canonical(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):ts.Symbol|undefined{
+    if(seen.has(symbol)||!validLocal(symbol))return undefined
+    seen.add(symbol)
+    const declaration=local.get(symbol)
+    if(!declaration?.initializer)return undefined
+    const initializer=unwrapReturnExpression(declaration.initializer)
+    if(!ts.isIdentifier(initializer))return construction(initializer)?symbol:undefined
+    const origin=checker.getSymbolAtLocation(initializer),producer=origin&&local.get(origin)
+    if(!origin||!producer||producer.getStart(source)>=declaration.getStart(source))return undefined
+    return canonical(origin,seen)
+  }
+  // Existing return wrappers don't make another geometry instance. Peel
+  // assertions only for duplicate exclusion, never for candidate authority.
+  function returnedSymbol(expression:ts.Expression):ts.Symbol|undefined{
+    while(ts.isParenthesizedExpression(expression)||ts.isAsExpression(expression)
+      ||ts.isTypeAssertionExpression(expression)||ts.isNonNullExpression(expression)||ts.isSatisfiesExpression(expression))
+      expression=expression.expression
+    return ts.isIdentifier(expression)?checker.getSymbolAtLocation(expression):undefined
+  }
+  function returnedOrigin(symbol:ts.Symbol,seen=new Set<ts.Symbol>()):ts.Symbol{
+    if(seen.has(symbol))return symbol
+    seen.add(symbol)
+    const declaration=local.get(symbol)
+    const origin=declaration?.initializer&&returnedSymbol(declaration.initializer)
+    const producer=origin&&local.get(origin)
+    return origin&&producer&&declaration&&producer.getStart(source)<declaration.getStart(source)
+      ?returnedOrigin(origin,seen):symbol
+  }
+  const existing=new Set<string>(),returned=new Set<ts.Symbol>()
+  for(const property of object.properties){
+    if(!ts.isPropertyAssignment(property)&&!ts.isShorthandPropertyAssignment(property))return undefined
+    const key=propertyKey(property.name)
+    if(key===undefined||existing.has(key))return undefined
+    existing.add(key)
+    if(ts.isShorthandPropertyAssignment(property)&&property.objectAssignmentInitializer)return undefined
+    const symbol=ts.isShorthandPropertyAssignment(property)?checker.getShorthandAssignmentValueSymbol(property):returnedSymbol(property.initializer)
+    if(symbol){returned.add(symbol);returned.add(returnedOrigin(symbol))}
+  }
+  const candidates:ReturnGeometryCandidate[]=[]
+  const listed=new Set<ts.Symbol>()
+  for(const [symbol,declaration] of local){
+    if(!ts.isIdentifier(declaration.name))continue
+    const name=declaration.name.text,origin=canonical(symbol)
+    if(!origin||existing.has(name)||returned.has(symbol)||returned.has(origin)||listed.has(origin)||name==='__proto__')continue
+    if(checker.resolveName(name,object,ts.SymbolFlags.Value,false)!==symbol)continue
+    const kind=geometryCandidateKind(checker,checker.getTypeOfSymbolAtLocation(symbol,object))
+    if(kind){candidates.push({name,kind});listed.add(origin)}
+  }
+  return {source,object,candidates,program}
+}
+export function returnGeometryCandidates(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number):readonly ReturnGeometryCandidate[]|undefined{
+  return returnGeometryAnalysis(sources,sdk,file,offset)?.candidates
+}
+export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sdk:ReadonlyMap<string,string>,file:string,offset:number,selected:readonly string[]):readonly ArgumentEdit[]|undefined{
+  const analysis=returnGeometryAnalysis(sources,sdk,file,offset),text=sources.get(file)
+  if(!analysis||text===undefined||!selected.length||new Set(selected).size!==selected.length)return undefined
+  const names=analysis.candidates.filter(candidate=>selected.includes(candidate.name)).map(candidate=>candidate.name)
+  if(names.length!==selected.length)return undefined
+  const {source,object,program}=analysis,last=object.properties.at(-1),close=object.end-1
+  if(text[close]!=='}')return undefined
+  const edits:ArgumentEdit[]=[]
+  const add=(at:number,value:string)=>{
+    const previous=edits.at(-1)
+    if(previous?.range.start===at){edits[edits.length-1]={...previous,newText:previous.newText+value};return}
+    edits.push({file,range:{start:at,end:at},oldText:'',newText:value})
+  }
+  const lineStart=text.lastIndexOf('\n',close-1)+1,closeIndent=text.slice(lineStart,close)
+  const newline=text.includes('\r\n')?'\r\n':'\n'
+  if(lineStart>object.getStart(source)&&/^[\t ]*$/u.test(closeIndent)){
+    const first=object.properties[0],firstStart=first?.getStart(source)
+    const firstIndent=firstStart===undefined?'':text.slice(text.lastIndexOf('\n',firstStart-1)+1,firstStart)
+    const indent=firstStart!==undefined&&/^[\t ]*$/u.test(firstIndent)?firstIndent:closeIndent+(closeIndent.includes('\t')?'\t':'  ')
+    if(last&&!object.properties.hasTrailingComma)add(last.end,',')
+    add(lineStart,indent+names.join(','+newline+indent)+(object.properties.hasTrailingComma?',':'')+newline)
+  }else if(last){
+    const suffix=text.slice(last.end,close)
+    if(!/^[\s,]*$/u.test(suffix)){
+      // Trailing block comments remain where the author wrote them.
+      // Insert the separator before the trivia, and new properties after it.
+      if(!object.properties.hasTrailingComma)add(last.end,',')
+      add(close,(/\s$/u.test(suffix)?'':' ')+names.join(', ')+(object.properties.hasTrailingComma?',':'')+' ')
+    }else if(object.properties.hasTrailingComma){
+      const comma=last.end+suffix.indexOf(',')
+      if(comma<last.end)return undefined
+      add(comma+1,' '+names.join(', ')+',')
+    }else add(last.end,', '+names.join(', '))
+  }else{
+    const inside=text.slice(object.getStart(source)+1,close)
+    if(!/^\s*$/u.test(inside))return undefined
+    add(close,(inside?'':' ')+names.join(', ')+' ')
+  }
+  // Refuse additions that introduce syntax/type diagnostics (e.g. an
+  // explicit return type that doesn't permit an extra property). Existing
+  // diagnostics are allowed, but we never widen them by this operation.
+  const proposed=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
+  const patched=new Map(sources);patched.set(file,proposed)
+  const after=createProgram(patched,sdk,file),next=after.getSourceFile(AUTHOR+file)
+  if(!next||after.getSyntacticDiagnostics(next).length)return undefined
+  const key=(diagnostic:ts.Diagnostic)=>diagnostic.code+':'+ts.flattenDiagnosticMessageText(diagnostic.messageText,'\n')
+  const before=new Map<string,number>()
+  for(const diagnostic of program.getSemanticDiagnostics(source)){const k=key(diagnostic);before.set(k,(before.get(k)??0)+1)}
+  for(const diagnostic of after.getSemanticDiagnostics(next)){const k=key(diagnostic),count=before.get(k)??0;if(count===0)return undefined;before.set(k,count-1)}
+  return edits
+}

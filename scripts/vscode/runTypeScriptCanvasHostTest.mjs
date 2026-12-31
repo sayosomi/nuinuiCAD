@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step]')
-const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry]')
+const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -26,6 +26,17 @@ const Hand=definePart((_:object)=>{
   return {upper,lower,tip,curve:bezier({start:upper,startAngle:150,startLength:7,intermediates:[{point:tip,angle:-80,incoming:4,outgoing:6}],end:lower,endAngle:-160,endLength:9}),base:segment(lower,upper)}
 })
 export const hand=canvas({draw:()=>Hand({})})
+`);
+writeFileSync(join(workspace,'return-geometry.ts'),`import {definePart,point,segment} from '@nuinuicad/sdk'
+const Piece=definePart(()=>({
+  tip:point(1,1)
+}))
+const Drawing=definePart(()=>{
+  const a=point(0,0), b=point(10,10)
+  const line=segment(a,b)
+  const p=Piece({})
+  return { a }
+})
 `);
 writeFileSync(join(workspace,'multi.ts'),`import {canvas,definePart,point} from '@nuinuicad/sdk'
 let invoked=0
@@ -154,6 +165,31 @@ try{
   const window=await app.firstWindow({timeout:15000});
   const control=await window.context().newCDPSession(window);
   await control.send('Emulation.setFocusEmulationEnabled',{enabled:true});
+  if(testScenario==='returnGeometry'){
+    const picker=window.locator('.quick-input-widget:visible')
+    const waitStep=async(name)=>{
+      const deadline=Date.now()+15000
+      while(Date.now()<deadline){
+        if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return
+        await new Promise(resolvePromise=>setTimeout(resolvePromise,50))
+      }
+      throw Error('Native return test stage did not arrive: '+name)
+    }
+    const choose=async(name)=>{
+      const row=picker.getByText(name,{exact:true}).locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+      await row.waitFor({state:'visible',timeout:15000})
+      const checkbox=row.locator('.monaco-checkbox[role=checkbox]')
+      if(await checkbox.count()!==1)throw Error('Native quickpick option markup: '+(await row.innerHTML()).slice(0,2000))
+      await checkbox.click()
+      if(await checkbox.getAttribute('aria-checked')!=='true')throw Error('Native checkbox did not select '+name)
+    }
+    const accept=async()=>{const input=picker.locator('.quick-input-box input').first();await input.focus();await input.press('Enter')}
+    await waitStep('return quickpick ready');await picker.waitFor({state:'visible'})
+    await choose('b');await choose('line');await accept()
+    await waitStep('return cancel quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await picker.locator('.quick-input-box input').first().press('Escape')
+    await waitStep('return stale quickpick ready');await picker.waitFor({state:'visible'});writeFileSync(join(workspace,'return-stale-ready'),'ready');await waitStep('return stale source updated');await choose('p');await accept()
+    await waitStep('return readonly quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await accept()
+  }
   result=await done;
 }finally{
   if(app){try{await app.close()}catch{/* already exited */}}

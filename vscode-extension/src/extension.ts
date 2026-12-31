@@ -820,6 +820,7 @@ export const activate = (
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
   const typeScriptCanvas = createTypeScriptCanvasFeature(context);
   context.subscriptions.push(typeScriptCanvas);
+  context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry));
   if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
     context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testTsCanvasObservation", typeScriptCanvas.observation),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasInput", typeScriptCanvas.testInput),

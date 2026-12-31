@@ -1,0 +1,141 @@
+// @vitest-environment node
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { inspectReturnGeometry, mayAddReturnGeometry, proposeReturnGeometry } from '../src/compiler.ts'
+import type { PatternSnapshot } from '../src/compiler.ts'
+
+const setup=(text:string)=>({snapshot:{projectId:'return-helper',revision:'1',files:[{path:'part.ts',text}],dependencies:[]} satisfies PatternSnapshot,offset:text.indexOf('return {')+2})
+const apply=(text:string,edits:NonNullable<ReturnType<typeof proposeReturnGeometry>>)=>[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),text)
+test('actual SDK local const candidates exclude returned, aliased, numeric, unresolved and later values',()=>{
+  const text=`import {definePart,point,segment} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{
+  const a=point(0,0), b=point(10,10)
+  const line=segment(a,b)
+  const other=point(4,5)
+  const n=10, invalid=point('bad',0)
+  return {a, alias: other}
+  const later=point(2,4)
+})`
+  const {snapshot,offset}=setup(text)
+  assert.equal(mayAddReturnGeometry(text,offset),true)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'},{name:'line',kind:'path'}])
+  const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['line','b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('return {a, alias: other}','return {a, alias: other, b, line}'))
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['a']),undefined)
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','b']),undefined)
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['later']),undefined)
+})
+test('multiline and CRLF retain existing inline and trailing comments, indentation and existing comma style',()=>{
+  const text=`import {definePart,point} from '@nuinuicad/sdk'
+const demo=definePart(()=>{
+  const a=point(0,0), b=point(1,1)
+  return {
+    a // retained trailing comment
+  }
+})`.replaceAll('\n','\r\n')
+  const {snapshot,offset}=setup(text)
+  const edits=proposeReturnGeometry(snapshot,'part.ts',offset,['b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('a // retained trailing comment\r\n','a, // retained trailing comment\r\n    b\r\n'))
+})
+test('only actual SDK callback and local proven geometry containers, including array and parts',()=>{
+  const text=`import {definePart as part,point,segment} from '@nuinuicad/sdk'
+const Piece=part(()=>({tip:point(0,0)}))
+const Builder=part(()=>{
+  const a=point(0,0), b=point(1,2)
+  const pieces=[Piece({}),Piece({})]
+  const p=Piece({}), mixed=[point(1,5),'not geometry'], fake={x:0,y:0}
+  return {a}
+})
+function fakeReturn(){const a=point(1,1); return {}} `
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'},{name:'pieces',kind:'array'},{name:'p',kind:'part'}])
+  assert.equal(inspectReturnGeometry(snapshot,'part.ts',text.lastIndexOf('return {')+2),undefined)
+})
+test('complex and explicit incompatible return shapes fail without a partial edit',()=>{
+  const spread=`import {definePart,point} from '@nuinuicad/sdk'; const X=definePart(()=>{const a=point(0,0),b=point(1,1); return {...{a}}})`
+  const a=setup(spread)
+  assert.equal(inspectReturnGeometry(a.snapshot,'part.ts',a.offset),undefined)
+  const annotated=`import {definePart,point,type Point} from '@nuinuicad/sdk'; const X=definePart((): {a:Point}=>{const a=point(0,0),b=point(1,1); return {a}})`
+  const b=setup(annotated)
+  assert.deepEqual(inspectReturnGeometry(b.snapshot,'part.ts',b.offset),[{name:'b',kind:'point'}])
+  assert.equal(proposeReturnGeometry(b.snapshot,'part.ts',b.offset,['b']),undefined)
+})
+
+test('inline block comment remains intact when adding a missing field',()=>{
+  const text=`import {definePart,point} from '@nuinuicad/sdk'; const X=definePart(()=>{const a=point(0,0),b=point(1,1); return { a /* note */ }})`
+  const {snapshot,offset}=setup(text),edits=proposeReturnGeometry(snapshot,'part.ts',offset,['b'])
+  assert.ok(edits)
+  assert.equal(apply(text,edits),text.replace('a /* note */ }','a, /* note */ b }'))
+})
+
+test('canonical immutable aliases cannot duplicate already returned geometry or each other',()=>{
+  for(const expression of ['a','alias2','a as Point','a!','(a)']){
+    const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const a=point(0,0),alias=a,alias2=alias,b=point(1,1),same=b; return {chosen:${expression}}})`
+    const {snapshot,offset}=setup(text)
+    assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
+    assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['b','same']),undefined)
+  }
+})
+
+test('aliases do not launder invalid or late producers and assertions are not authority',()=>{
+  const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const invalid=point('bad',0),alias=invalid; const early=later,later=point(1,1),hop=early;
+const fake=undefined as unknown as Point, valid=point(2,2); return {}})`
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'later',kind:'point'},{name:'valid',kind:'point'}])
+  assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,['alias']),undefined)
+})
+
+test('passive context excludes ordinary TypeScript and refuses multiple callback returns',()=>{
+  const ordinary='const f=()=>({value:1})'
+  assert.equal(mayAddReturnGeometry(ordinary,ordinary.indexOf('value')),false)
+  const text=`import {definePart,point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const a=point(0,0),b=point(1,1); return {a}; return {a}})`
+  const {snapshot}=setup(text),offset=text.lastIndexOf('return {')+2
+  assert.equal(mayAddReturnGeometry(text,offset),false)
+  assert.equal(inspectReturnGeometry(snapshot,'part.ts',offset),undefined)
+})
+
+test('returned assertion alias excludes its origin while unsafe alias itself is never offered',()=>{
+  const text=`import {definePart,point,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const a=point(0,0),alias=a as Point,b=point(1,1),same=b satisfies Point; return {alias}})`
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'b',kind:'point'}])
+})
+
+test('invalid origins cannot regain eligibility via arrays or SDK construction operands',()=>{
+  const text=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
+const Demo=definePart(()=>{const invalid=point('bad',0), fake=undefined as unknown as Point;
+const invalidArray=[invalid],fakeArray=[fake],badLine=segment(invalid,point(1,1));
+const early=later,later=point(1,2),badLine2=segment(early,later);
+const a=point(0,0),goodLine=segment(a,later),goodArray=[a,later],same={a}.a,other=(()=>a)();return {a}})`
+  const {snapshot,offset}=setup(text)
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'later',kind:'point'},{name:'goodLine',kind:'path'},{name:'goodArray',kind:'array'}])
+  for(const name of ['invalidArray','fakeArray','badLine','badLine2','same','other'])
+    assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
+})
+
+test('passive imported name shadowed by ordinary function parameter is not a CAD return',()=>{
+  const text=`import {definePart} from '@nuinuicad/sdk'
+function other(definePart:(f:()=>object)=>object){return definePart(()=>{return {}})}`
+  const offset=text.lastIndexOf('return {')+2
+  assert.equal(mayAddReturnGeometry(text,offset),false)
+  assert.equal(inspectReturnGeometry(setup(text).snapshot,'part.ts',offset),undefined)
+})
+
+test('invalid outside-candidate declarations cannot launder typed geometry through a local construction',()=>{
+  const text=`import {definePart,point,segment,type Point} from '@nuinuicad/sdk'
+const invalidGlobal=point('bad',0), validGlobal=point(0,1)
+const Broken=definePart(()=>{const invalid=point('bad',0);return {invalid}})
+const Demo=definePart(({base}:{base:Point})=>{
+  let invalid=point('bad',0);const {bad}={bad:point('bad',0)}
+  const line=segment(invalid,base),line2=segment(bad,base),line3=segment(invalidGlobal,base),p=Broken({})
+  const good=segment(validGlobal,base);return {}
+})`
+  const {snapshot}=setup(text),offset=text.lastIndexOf('return {}')+2
+  assert.deepEqual(inspectReturnGeometry(snapshot,'part.ts',offset),[{name:'good',kind:'path'}])
+  for(const name of ['line','line2','line3','p'])assert.equal(proposeReturnGeometry(snapshot,'part.ts',offset,[name]),undefined)
+})

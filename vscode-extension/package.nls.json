@@ -1,4 +1,5 @@
 {
+  "command.addReturnGeometry.title": "Add Geometry to Return",
   "command.convertGeometryToConst.title": "Convert Geometry to Const",
   "command.convertConstToDrawableGeometry.title": "Convert Const to Drawable Geometry",
   "extension.description": "2D parametric CAD for sewing pattern drafting in VS Code.",

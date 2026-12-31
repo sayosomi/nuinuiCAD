@@ -39,6 +39,7 @@ const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
 const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)`;
 
 const expectedCommandEnablement = new Map<string, string>([
+  ["nuinuiCAD.addReturnGeometry", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable"],
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
   ["nuinuiCAD.moveElementToGroup", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.extractModule", `(${sourceWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.extractModuleCanvasTarget)`],
@@ -69,6 +70,7 @@ const expectedCommandEnablement = new Map<string, string>([
 ]);
 
 const expectedPaletteScope = new Map<string, string>([
+  ["nuinuiCAD.addReturnGeometry", "editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)"],
   ["nuinuiCAD.inlineModuleInstance", sourceOrCanvasWhen],
   ["nuinuiCAD.moveElementToGroup", sourceWhen],
   ["nuinuiCAD.extractModule", sourceOrCanvasWhen],

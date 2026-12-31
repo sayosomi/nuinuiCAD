@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
 import { createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature'
-const mock=vi.hoisted(()=>({error:vi.fn(),create:vi.fn(),trusted:false}))
-vi.mock('vscode',()=>({workspace:{get isTrusted(){return mock.trusted}},window:{showErrorMessage:mock.error,createWebviewPanel:mock.create}}))
+const mock=vi.hoisted(()=>({error:vi.fn(),create:vi.fn(),trusted:false,context:vi.fn(),dispose:vi.fn(),read:vi.fn()}))
+vi.mock('vscode',()=>({
+  workspace:{get isTrusted(){return mock.trusted},fs:{isWritableFileSystem:mock.read}},
+  window:{showErrorMessage:mock.error,createWebviewPanel:mock.create,
+    onDidChangeActiveTextEditor:()=>({dispose:mock.dispose}),onDidChangeTextEditorSelection:()=>({dispose:mock.dispose})},
+  commands:{executeCommand:mock.context}
+}))
 const document=(path:string,scheme='file',languageId='typescript')=>({uri:{scheme,fsPath:path},languageId}) as vscode.TextDocument
 describe('explicit TypeScript Canvas host admission',()=>{
   it('recognizes only real TypeScript source documents, not declaration or virtual documents',()=>{
@@ -17,6 +22,9 @@ describe('explicit TypeScript Canvas host admission',()=>{
     await feature.open(document('/nonexistent/private.ts'))
     expect(mock.error).toHaveBeenCalledWith(expect.stringContaining('trusted'))
     expect(mock.create).not.toHaveBeenCalled()
+    expect(mock.read).not.toHaveBeenCalled()
+    expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsReturnGeometryAvailable',false)
     feature.dispose()
+    expect(mock.dispose).toHaveBeenCalledTimes(2)
   })
 })

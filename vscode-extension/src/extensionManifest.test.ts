@@ -68,6 +68,7 @@ const packageNlsPath = resolve(process.cwd(), "vscode-extension/package.nls.json
 const packageNlsJaPath = resolve(process.cwd(), "vscode-extension/package.nls.ja.json");
 const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const commandIds = [
+  "nuinuiCAD.addReturnGeometry",
   "nuinuiCAD.openCanvas",
   "nuinuiCAD.exportSewingJson",
   "nuinuiCAD.showSeamLengths",
@@ -173,6 +174,7 @@ const staticWebviewCanonicalCommandIds = [
   "nuinuiCAD.extractModule",
 ] as const;
 const sourceContextTitles = [
+  ["nuinuiCAD.addReturnGeometry", "Add Geometry to Return", "return に図形を追加"],
   ["nuinuiCAD.revealInCanvas", "Reveal in Canvas", "Canvasで表示"],
   ["nuinuiCAD.openCanvas", "Open Canvas", "Canvasを開く"],
   ["nuinuiCAD.revealInOutputPreview", "Reveal in Output Preview", "Output Previewで表示"],
@@ -217,6 +219,8 @@ const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], s
 const sourcePaletteWhen = "editorLangId == nui && resourceScheme == file && resourceExtname == .nui";
 const tsRevealContextWhen = "(editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)";
 const canvasRevealContextWhen = `(${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget) || ${tsRevealContextWhen}`;
+const returnGeometryPaletteWhen="editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts)";
+const returnGeometryContextWhen=returnGeometryPaletteWhen+" && !editorReadonly && nuinuiCAD.tsReturnGeometryAvailable";
 const sourceRevealPaletteWhen = `(${sourcePaletteWhen}) || ${tsRevealContextWhen}`;
 const canvasDefinitionPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.tsCanvas'";
 const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInCanvasSourceTarget`;
@@ -505,6 +509,7 @@ describe("VS Code extension manifest command contributions", () => {
     }
 
     const sourcePaletteCommands = [
+      "nuinuiCAD.addReturnGeometry",
       "nuinuiCAD.exportSewingJson",
       "nuinuiCAD.showSeamLengths",
       "nuinuiCAD.openCanvas",
@@ -555,6 +560,7 @@ describe("VS Code extension manifest command contributions", () => {
 
     expect(commands.map(({ command }) => command)).toEqual(commandIds);
     expect(commands.map(({ title }) => resolveNlsToken(title, english))).toEqual([
+      "Add Geometry to Return",
       "Open Canvas",
       "Export Sewing JSON",
       "Show Seam Lengths",
@@ -888,6 +894,7 @@ describe("VS Code extension manifest command contributions", () => {
     );
 
     expect(commandPalette).toEqual([
+      { command: "nuinuiCAD.addReturnGeometry", when: returnGeometryPaletteWhen },
       { command: "nuinuiCAD.openCanvas", when: sourceOrOutputPreviewPaletteWhen },
       { command: "nuinuiCAD.exportSewingJson", when: sourcePaletteWhen },
       { command: "nuinuiCAD.showSeamLengths", when: sourcePaletteWhen },
@@ -941,9 +948,10 @@ describe("VS Code extension manifest command contributions", () => {
     const manifest = await readManifest();
     const menus = manifest.contributes?.menus;
     expect(menus?.["editor/context"]).toEqual([
-      { submenu: sourceContextMenuId, when: sourceRevealPaletteWhen, group: "2_nuinuiCAD@1" }
+      { submenu: sourceContextMenuId, when: sourceRevealPaletteWhen+` || (${returnGeometryContextWhen})`, group: "2_nuinuiCAD@1" }
     ]);
     expect(menus?.[sourceContextMenuId]).toEqual([
+      { command: "nuinuiCAD.addReturnGeometry", when: returnGeometryContextWhen, group: "2_reference@2" },
       { command: "nuinuiCAD.revealInCanvas", when: canvasRevealContextWhen, group: "1_view@1" },
       { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "1_view@1" },
       { command: "nuinuiCAD.revealInOutputPreview", when: outputPreviewRevealContextWhen, group: "1_view@2" },
@@ -1025,6 +1033,7 @@ describe("VS Code extension manifest command contributions", () => {
     const sourceContextCommands = (menus?.[sourceContextMenuId] ?? []).map(({ command, submenu }) => command ?? submenu);
     const editorContextCommands = [sourceContextMenuId, ...sourceContextCommands];
     expect(sourceContextCommands).toEqual([
+      "nuinuiCAD.addReturnGeometry",
       "nuinuiCAD.revealInCanvas",
       "nuinuiCAD.openCanvas",
       "nuinuiCAD.revealInOutputPreview",
