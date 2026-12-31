@@ -61,7 +61,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
     }else if(row.kind==='joinedPath'||row.kind==='offsetLine'){
       const offset=row.kind==='offsetLine'
       const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)
-      if(selected.kind!==row.kind||typeof row.reverseSum!=='boolean'||offset&&row.reverseSum||typeof row.closed!=='boolean'||selected.closed!==row.closed||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)
+      if(selected.kind!==row.kind||typeof row.reverseSum!=='boolean'||typeof row.closed!=='boolean'||selected.closed!==row.closed||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)
         ||!finite(row.length)||row.length<0||selected.length!==row.length||!Array.isArray(row.segments)||!row.segments.length
         ||(row.startTangentAngleDeg!==null&&!finite(row.startTangentAngleDeg))||(row.endTangentAngleDeg!==null&&!finite(row.endTangentAngleDeg))
         ||(selected.startAngleDeg??null)!==row.startTangentAngleDeg||(selected.endAngleDeg??null)!==row.endTangentAngleDeg)return false
@@ -81,6 +81,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         previous=segment.end;totalLength+=segment.length
       }
       if(!samePoint(previous,row.end)||!offset&&row.closed&&!near(row.start,row.end))return false
+      if(offset&&row.reverseSum&&totalLength===row.length)return false
       if((row.reverseSum?row.segments.reduceRight((sum:number,s:{length:number})=>sum+s.length,0):totalLength)!==row.length)return false
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false

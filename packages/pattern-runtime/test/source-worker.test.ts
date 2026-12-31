@@ -472,8 +472,10 @@ export const view=canvas({draw:()=>Drawing({})})
     // A reverse call has a concrete result kind at each execution, not a
     // statically assumed segment. The input receipt proves the exact Path.
     const reverseSnapshot:PatternSnapshot={...preview,revision:'reverse-preview',files:[{path:'entry.ts',text:`
-import {canvas,definePart,point,segment,arc,reverse} from '@nuinuicad/sdk'
+import {canvas,definePart,point,segment,arc,reverse,offsetLine} from '@nuinuicad/sdk'
 const common=arc({center:point(0,10),radius:5,startAngle:0,endAngle:90})
+const allowance=offsetLine([common],2)
+const flippedAllowance=reverse({path:allowance})
 const Piece=definePart(({x}:{x:number})=>{
   const a=point(x,0),b=point(x+3,0)
   const line=segment(a,b)
@@ -481,7 +483,7 @@ const Piece=definePart(({x}:{x:number})=>{
   const named=reverse({path:reversed})
   return {line,reversed,named}
 })
-const Drawing=definePart(()=>({common,first:Piece({x:0}),second:Piece({x:30})}))
+const Drawing=definePart(()=>({common,allowance,flippedAllowance,first:Piece({x:0}),second:Piece({x:30})}))
 export const view=canvas({draw:()=>Drawing({})})
 `}]}
     const reversePattern=await preparePattern(reverseSnapshot,entry,auth(reverseSnapshot),{canvasPreview:true})
@@ -491,6 +493,19 @@ export const view=canvas({draw:()=>Drawing({})})
     if(reverseResult.status!=='success')throw Error('Reverse Worker failed')
     const reverseSites=reversePattern.sourceSites!,reverseOutputs=reverseResult.sourceOutputs!,reverseUses=reverseResult.sourceUses!
     assert.equal(validInspectionSites(reverseSites,reverseResult.sourceInspections!),true)
+    const allowanceOutput=reverseOutputs.find(o=>o.path.join('.')==='allowance')!
+    const flippedAllowanceOutput=reverseOutputs.find(o=>o.path.join('.')==='flippedAllowance')!
+    assert.ok(allowanceOutput&&flippedAllowanceOutput)
+    const allowanceUse=reverseUses.find(u=>u.target.site===flippedAllowanceOutput.site&&u.role==='path')!
+    assert.deepEqual(allowanceUse.pathKinds,{input:'offsetLine',result:'offsetLine'})
+    assert.equal(allowanceUse.input?.site,allowanceOutput.site)
+    const allowanceShape=reverseResult.canvasGeometry!.find(g=>g.path.join('.')==='allowance')!
+    const flippedAllowanceShape=reverseResult.canvasGeometry!.find(g=>g.path.join('.')==='flippedAllowance')!
+    assert.equal(allowanceShape.kind,'offsetLine')
+    assert.equal(flippedAllowanceShape.kind,'offsetLine')
+    assert.equal(flippedAllowanceShape.length,allowanceShape.length)
+    assert.deepEqual(flippedAllowanceShape.start,allowanceShape.end)
+    assert.deepEqual(flippedAllowanceShape.end,allowanceShape.start)
     const firstReverse=reverseOutputs.find(o=>o.path.join('.')==='first.reversed')!
     assert.ok(firstReverse)
     const reverseCall=reverseSites.calls.find(c=>c.id===firstReverse.site)!

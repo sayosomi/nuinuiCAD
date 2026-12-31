@@ -795,9 +795,26 @@ test('native whole-path offset preserves directed sign, concrete kind, warnings 
   assert.throws(()=>offsetLine([],3))
   assert.throws(()=>offsetLine([{} as typeof line],3))
   assert.throws(()=>offsetLine([line],3,{side:null as never}))
-  // Offset mutations are intentionally held until concrete shape and
-  // offset-specific primitive length provenance can be preserved.
-  assert.throws(()=>reverse(trimmed));assert.throws(()=>split(trimmed,trimmed.start))
+  const reversed=reverse(trimmed)
+  assert.equal(reversed.kind,'offsetLine');assert.equal(reversed.length,trimmed.length)
+  xy(reversed.start,trimmed.end);xy(reversed.end,trimmed.start)
+  assert.deepEqual(reversed.warnings,[])
+  const reversedGeometry=canvasGeometry(reversed,['reversed'])
+  assert.ok(reversedGeometry?.kind==='offsetLine')
+  assert.equal(reversedGeometry.segments.length,geometry.segments.length)
+  for(const [i,originalSegment] of geometry.segments.entries()){
+    const reversedSegment:(typeof geometry.segments)[number]=reversedGeometry.segments[geometry.segments.length-i-1]!
+    assert.equal(reversedSegment.kind,originalSegment.kind)
+    assert.equal(reversedSegment.length,originalSegment.length)
+    xy(reversedSegment.start,originalSegment.end);xy(reversedSegment.end,originalSegment.start)
+    if(originalSegment.kind==='bezier'&&reversedSegment.kind==='bezier'){
+      xy(reversedSegment.control1,originalSegment.control2);xy(reversedSegment.control2,originalSegment.control1)
+    }
+  }
+  assert.deepEqual(canvasGeometry(reverse(reversed),['trimmed']),geometry)
+  assert.deepEqual(canvasGeometry(reverse(reverse(allowance)),['closed']),canvasGeometry(allowance,['closed']))
+  // Other offset mutations remain held until their length provenance is established.
+  assert.throws(()=>split(trimmed,trimmed.start))
   assert.throws(()=>extract(trimmed,'start','end'));assert.throws(()=>joinPaths([trimmed]))
   xy(offsetLine([line],0).start,line.start)
 })

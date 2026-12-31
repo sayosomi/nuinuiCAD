@@ -730,13 +730,27 @@ fn validate_segmented_path(path: &Value, offset: bool) -> Result<(), String> {
                 let c2 = native_point(segment, "control2")?;
                 if offset {
                     let point = |p: StructuralPoint| OffsetPoint { x: p.x, y: p.y };
-                    offset_bezier_length(&OffsetSegment::Bezier {
+                    let measured = offset_bezier_length(&OffsetSegment::Bezier {
                         start: point(a),
                         control1: point(c1),
                         control2: point(c2),
                         end: point(b),
                         length: 0.0,
-                    })
+                    });
+                    if measured == length {
+                        measured
+                    } else {
+                        // Reversal is a native permutation, not a refit.
+                        // Its stored 16-step primitive length can have
+                        // been summed in the opposite binary64 order.
+                        offset_bezier_length(&OffsetSegment::Bezier {
+                            start: point(b),
+                            control1: point(c2),
+                            control2: point(c1),
+                            end: point(a),
+                            length: 0.0,
+                        })
+                    }
                 } else {
                     let current =
                         approximate_segment_length(segment, BEZIER_LENGTH_STEPS).ok_or_else(bad)?;
@@ -787,7 +801,7 @@ fn validate_segmented_path(path: &Value, offset: bool) -> Result<(), String> {
     }
     let stored = native_number(path, "length")?;
     if joined_segment_total(path, false) != Some(stored)
-        && (offset || joined_segment_total(path, true) != Some(stored))
+        && joined_segment_total(path, true) != Some(stored)
     {
         return Err(bad());
     }
@@ -1300,6 +1314,11 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
         .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
     match kind {
         "joinedPath" => joined_result(&next, false),
+        "offsetLine" => {
+            let canonical = canonical_segmented_path(&next)?;
+            validate_offset(&canonical)?;
+            Ok(json!({"path":canonical,"warnings":[]}))
+        }
         "line" => {
             let start = computed_reference_value(&next, "startAngleDeg");
             let end = computed_reference_value(&next, "endAngleDeg");
@@ -1869,6 +1888,38 @@ mod native_controls {
             assert_eq!(suppressed["ok"], true, "{suppressed}");
             assert_eq!(suppressed["geometry"]["warnings"], json!([]));
             assert_eq!(suppressed["geometry"]["path"], actual["geometry"]["path"]);
+            let path = &actual["geometry"]["path"];
+            let reverse = |source: &Value| {
+                execute(
+                    &serde_json::to_vec(
+                        &json!({"version":1,"geometry":{"op":"reverse","path":exact_wire(source)}}),
+                    )
+                    .unwrap(),
+                )
+            };
+            let reversed = reverse(path);
+            assert_eq!(reversed["ok"], true, "{reversed}");
+            let back = &reversed["geometry"]["path"];
+            assert_eq!(back["kind"], "offsetLine");
+            assert_eq!(back["start"], path["end"]);
+            assert_eq!(back["end"], path["start"]);
+            assert_eq!(back["length"], path["length"]);
+            assert_eq!(reversed["geometry"]["warnings"], json!([]));
+            for (a, b) in path["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(back["segments"].as_array().unwrap().iter().rev())
+            {
+                assert_eq!(a["start"], b["end"]);
+                assert_eq!(a["end"], b["start"]);
+                assert_eq!(a["length"], b["length"]);
+                if a["kind"] == "bezier" {
+                    assert_eq!(a["control1"], b["control2"]);
+                    assert_eq!(a["control2"], b["control1"]);
+                }
+            }
+            assert_eq!(reverse(back)["geometry"]["path"], *path);
             if distance == 3.0 {
                 close(&xy(&actual["geometry"]["path"]["start"]), &json!([0, -3]));
             }
@@ -1920,6 +1971,21 @@ mod native_controls {
         let end = native_point(&path["segments"][0], "end").unwrap();
         assert!(13.0 - end.x.hypot(end.y) > 1e-5);
         assert!(validate_offset(&path).is_ok());
+        let reverse = |source: &Value| {
+            execute(
+                &serde_json::to_vec(
+                    &json!({"version":1,"geometry":{"op":"reverse","path":exact_wire(source)}}),
+                )
+                .unwrap(),
+            )
+        };
+        let reversed = reverse(&path);
+        assert_eq!(reversed["ok"], true, "{reversed}");
+        let back = &reversed["geometry"]["path"];
+        assert_eq!(back["start"], path["end"]);
+        assert_eq!(back["end"], path["start"]);
+        assert_eq!(back["length"], path["length"]);
+        assert_eq!(reverse(back)["geometry"]["path"], path);
         let arc = &path["segments"][0];
         let center = native_point(arc, "center").unwrap();
         let angle = native_number(arc, "startAngleDeg").unwrap();

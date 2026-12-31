@@ -7,7 +7,7 @@ export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|'polyl
 }
 
 export function sourceProducesPath(operation:string):boolean{return !!sourcePathKind(operation)||operation==='reverse'||operation==='split'}
-export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{return hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath':sourcePathKind(operation)===kind&&kind!==undefined}
+export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{return hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath'||operation==='reverse'&&kind==='offsetLine':sourcePathKind(operation)===kind&&kind!==undefined}
 
 export function hasDynamicPathKind(operation:string):boolean{return operation==='reverse'||operation==='split'}
 export function isSplitProjection(projection:unknown):boolean{

@@ -51,7 +51,7 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
-writeFileSync(join(workspace,'reverse.ts'),`import {canvas,definePart,point,segment,arc,polyline,reverse} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'reverse.ts'),`import {canvas,definePart,point,segment,arc,polyline,reverse,offsetLine} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const line=segment(point(0,0),point(20,0))
   const curve=arc(point(40,0),10,0,90)
@@ -59,7 +59,9 @@ const Drawing=definePart(()=>{
   const flipped=reverse(line)
   const cw=reverse({path:curve})
   const closed=reverse(path)
-  return {flipped,cw,closed}
+  const allowance=offsetLine([segment(point(0,50),point(20,50))],3)
+  const flippedAllowance=reverse(allowance)
+  return {flipped,cw,closed,flippedAllowance}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
