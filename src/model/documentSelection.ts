@@ -70,20 +70,24 @@ export const updateOrderedSelectionMembers = <Member>(
   return [...retained, ...additions.filter(member => !priorIds.has(identityOf(member)))];
 };
 
+/** Ordinary single-body toggle, unlike bulk toggles, retains the last member.
+ * Return the clicked primary if adding/reselecting, or first remaining when removing. */
+export const toggleOrderedSelectionMember = <Member>(
+  previous: readonly Member[], target: Member, identityOf: (member: Member) => ElementId
+) => {
+  const prior = updateOrderedSelectionMembers([], previous, "replace", identityOf);
+  const targetId = identityOf(target);
+  const removing = prior.some(member => identityOf(member) === targetId) && prior.length > 1;
+  const members = updateOrderedSelectionMembers(prior, [target], removing ? "toggle" : "add", identityOf);
+  return { members, primary: removing ? identityOf(members[0]!) : targetId };
+};
+
 export const toggleSelectionIds = (
   elements: CadElement[],
   selectedElementIds: ElementId[],
   elementId: ElementId
 ) => {
   if (!elements.some((element) => element.id === elementId)) return null;
-
-  const previous = [...new Set(selectedElementIds)];
-  const removing = previous.includes(elementId) && previous.length > 1;
-  // A direct authored click keeps its last member selected. Bulk toggles
-  // and generated selections have separate, existing empty-set policies.
-  const next = updateOrderedSelectionMembers(previous, [elementId], removing ? "toggle" : "add", id => id);
-  return {
-    selectedElementIds: next,
-    selectedElementId: removing ? next[0]! : elementId
-  };
+  const { members, primary } = toggleOrderedSelectionMember(selectedElementIds, elementId, id => id);
+  return { selectedElementIds: members, selectedElementId: primary };
 };

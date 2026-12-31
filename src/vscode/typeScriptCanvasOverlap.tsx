@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
+import type { OrderedSelectionUpdateMode } from '../model/documentSelection'
 import { CanvasOverlapCandidateMenu } from '../components/CanvasOverlapCandidateMenu'
 import { candidateWheelDeltaFor } from '../components/canvasCandidateWheel'
 import { CANVAS_ORDINARY_OVERLAP_ROW_PREFIX, canvasOverlapOptionDomId, canvasOverlapRowId, canvasOverlapRowIdentity, canvasOverlapRowsAreUnambiguous } from '../components/canvasOverlapIdentity'
@@ -15,6 +16,7 @@ type Opening = {
   size: ViewportSize
   presentation: CanvasPresentation
   current: () => boolean
+  mode: OrderedSelectionUpdateMode
 }
 
 // The accepted display and its output ledger are immutable for this session.
@@ -38,7 +40,7 @@ function overlapRows({hits,outputs,anchor}:Opening){
 }
 
 export function createTypeScriptCanvasOverlap(canvas:HTMLCanvasElement,viewport:HTMLElement,
-  repaint:()=>void,commit:(output:SourceOutput)=>void){
+  repaint:()=>void,commit:(output:SourceOutput,mode:OrderedSelectionUpdateMode)=>void){
   // Portal preserves the shared direct-child viewport styling and placement.
   const root=createRoot(document.createDocumentFragment())
   type Session=Opening & {rows:ReturnType<typeof overlapRows>;index:number;remainder:number;token:number}
@@ -63,7 +65,7 @@ export function createTypeScriptCanvasOverlap(canvas:HTMLCanvasElement,viewport:
     const row=session.rows[index]
     if(!row||!valid(session))return
     retire()
-    commit(row.output)
+    commit(row.output,session.mode)
   }
   function render(session:Session){
     const {presentation,rows,index,anchor,size}=session
@@ -114,6 +116,7 @@ export function createTypeScriptCanvasOverlap(canvas:HTMLCanvasElement,viewport:
   viewport.addEventListener('wheel',wheel,{capture:true,passive:false})
   return {
     get preview(){return active?.rows[active.index]?.id},
+    get previewChoice(){return active?{output:active.rows[active.index]!.output,mode:active.mode}:undefined},
     open(opening:Opening){
       if(opening.hits.length<2||!opening.current())return false
       const rows=overlapRows(opening)
