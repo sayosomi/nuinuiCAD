@@ -9,7 +9,7 @@ import test from 'node:test'
 import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, completeScalarRosters } from '../src/scalar-invocation.ts'
-import type { SourceInspection } from '@nuinuicad/sdk/development'
+import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import { PatternSession } from '../src/session.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
@@ -1099,15 +1099,15 @@ export const view=canvas({draw:()=>Drawing({})})
       assert.equal(extractUses.find(u=>u.target.site===output.site&&u.role==='source')?.input?.site,extractOutputs.find(o=>o.path.join('.')===parent)!.site)
       assert.ok(referenceCopyExpressions(extractSites,extractSnapshot,entry,auth(extractSnapshot),'entry.ts',extractText.indexOf('return {'),output,extractUses).some(c=>c.expression===name))
       assert.ok(referencePickExpressions(extractSites,extractSnapshot,entry,auth(extractSnapshot),forwardOutput.site,'path',output,extractUses).some(c=>c.expression===name))
-      const row=extractRun.canvasGeometry!.find(g=>g.path.join('.')===name)
+      const row:CanvasGeometry|undefined=extractRun.canvasGeometry!.find(g=>g.path.join('.')===name)
       assert.ok(row?.kind==='joinedPath'&&row.offsetDerived&&!row.closed)
       assert.deepEqual(row.measurement,{contributions:[6],reverseSum:name==='backward'})
       assert.ok(!('source' in row)&&!('extractionStations' in row))
     }
     for(const [name,angle] of [['ccw',40],['cw',320]] as const){
-      const row=extractRun.canvasGeometry!.find(g=>g.path.join('.')===name)
+      const row:CanvasGeometry|undefined=extractRun.canvasGeometry!.find(g=>g.path.join('.')===name)
       assert.ok(row?.kind==='joinedPath'&&row.measurement?.reverseSum)
-      const primitive=row.segments[0]!
+      const primitive:CanvasJoinedPrimitive=row.segments[0]!
       assert.ok(primitive.kind==='arc')
       assert.equal(primitive.startAngleDeg,angle)
     }
