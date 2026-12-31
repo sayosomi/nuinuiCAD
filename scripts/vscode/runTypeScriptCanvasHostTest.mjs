@@ -1414,7 +1414,17 @@ try{
     }
     writeFileSync(join(workspace,'legacy-zoom'),'ok')
     const palette=window.locator('.quick-input-widget:visible')
-    const viewportPaletteCommand=async(title)=>{
+    const focusForPalette=async(frame,lane)=>{
+      const target=lane==='legacy'?frame.locator('[data-canvas-viewport]'):frame.locator('canvas').first()
+      await target.focus()
+      const deadline=Date.now()+10000
+      while(!await target.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el)){
+        if(Date.now()>deadline)throw Error('Canvas focus did not return before opening native palette: '+lane)
+        await new Promise(r=>setTimeout(r,30))
+      }
+    }
+    const viewportPaletteCommand=async(title,frame,lane)=>{
+      await focusForPalette(frame,lane)
       await window.keyboard.press('F1')
       await palette.waitFor({state:'visible'})
       const field=palette.locator('.quick-input-box input').first()
@@ -1429,7 +1439,8 @@ try{
       await label.click()
       await palette.waitFor({state:'hidden',timeout:15000})
     }
-    const paletteGridSettings=async()=>{
+    const paletteGridSettings=async(frame,lane)=>{
+      await focusForPalette(frame,lane)
       await window.keyboard.press('F1')
       const field=palette.locator('.quick-input-box input').first()
       await field.fill('>Configure Canvas Grid')
@@ -1447,16 +1458,16 @@ try{
       const ribbon=frame.locator('[data-ribbon-id="viewport"]')
       const percent=async(value)=>ribbon.getByText(value+'%',{exact:true}).waitFor({state:'visible',timeout:15000})
       const button=(id,state)=>frame.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor({state:'visible',timeout:15000})
-      await viewportPaletteCommand('Reset View');await percent(100);done()
-      await viewportPaletteCommand('Zoom In');await percent(110);done()
-      await viewportPaletteCommand('Zoom Out');await percent(100);done()
-      await viewportPaletteCommand('Fit Drawing');await percent(expectedFit);done()
-      if(leaveCentered){await viewportPaletteCommand('Zoom In');done()}
-      await viewportPaletteCommand('Toggle Grid');await button('toggleCanvasGrid',!gridOn);done()
-      await viewportPaletteCommand('Toggle Grid');await button('toggleCanvasGrid',gridOn);done()
-      await viewportPaletteCommand('Toggle Grid Snap');await button('toggleCanvasGridSnap',!snapOn);done()
-      await viewportPaletteCommand('Toggle Grid Snap');await button('toggleCanvasGridSnap',snapOn);done()
-      await paletteGridSettings();done()
+      await viewportPaletteCommand('Reset View',frame,lane);await percent(100);done()
+      await viewportPaletteCommand('Zoom In',frame,lane);await percent(110);done()
+      await viewportPaletteCommand('Zoom Out',frame,lane);await percent(100);done()
+      await viewportPaletteCommand('Fit Drawing',frame,lane);await percent(expectedFit);done()
+      if(leaveCentered){await viewportPaletteCommand('Zoom In',frame,lane);done()}
+      await viewportPaletteCommand('Toggle Grid',frame,lane);await button('toggleCanvasGrid',!gridOn);done()
+      await viewportPaletteCommand('Toggle Grid',frame,lane);await button('toggleCanvasGrid',gridOn);done()
+      await viewportPaletteCommand('Toggle Grid Snap',frame,lane);await button('toggleCanvasGridSnap',!snapOn);done()
+      await viewportPaletteCommand('Toggle Grid Snap',frame,lane);await button('toggleCanvasGridSnap',snapOn);done()
+      await paletteGridSettings(frame,lane);done()
     }
     await waitStep('legacy viewport palette commands')
     await verifyPalette(legacy,Math.round(100*Math.min((rect.width-64)/10,(rect.height-64)/5)),true,false,false,'legacy')
