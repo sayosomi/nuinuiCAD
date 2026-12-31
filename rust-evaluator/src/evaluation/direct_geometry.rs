@@ -15,6 +15,7 @@ use super::geometry_value_runtime::{
 use super::joined_path_evaluator::join_identity_free_paths;
 use super::line_intersections::find_line_intersections;
 use super::line_path::{geometry_length, point_at_distance_from_endpoint};
+use super::line_tangent_offset_point_evaluator::tangent_offset_point_geometry_kernel;
 use super::numeric_expression::{
     arc_public_angles, bezier_public_angles, computed_reference_value,
 };
@@ -134,6 +135,12 @@ enum Geometry {
         line2: Object<WirePath>,
         index: WireNumber,
         extensions: bool,
+    },
+    TangentOffset {
+        line: Object<WirePath>,
+        base: [WireNumber; 2],
+        distance: WireNumber,
+        mode: Object<TangentOffsetMode>,
     },
     CommonTangent {
         first: Object<WirePath>,
@@ -298,6 +305,18 @@ enum WirePath {
 enum PathEndpoint {
     Start,
     End,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum TangentOffsetMode {
+    Angle { angle: WireNumber },
+    CurveSide { side: CurveSide },
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CurveSide {
+    Convex,
+    Concave,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -846,6 +865,28 @@ fn segment_result(segment: StructuralSegment) -> Result<Value, String> {
     )
 }
 
+fn tangent_offset_result(
+    line: WirePath,
+    base: [WireNumber; 2],
+    distance: f64,
+    mode: TangentOffsetMode,
+) -> Result<Value, String> {
+    let line = traversal_path(line)?;
+    let base = measurement_point(base)?;
+    let (side, angle) = match mode {
+        TangentOffsetMode::Angle { angle } => (None, Some(angle.0)),
+        TangentOffsetMode::CurveSide { side } => (
+            Some(match side {
+                CurveSide::Convex => "convex",
+                CurveSide::Concave => "concave",
+            }),
+            None,
+        ),
+    };
+    let result = tangent_offset_point_geometry_kernel(&line, base, side, angle, distance)
+        .map_err(str::to_owned)?;
+    Ok(json!({"point":pair(point([result.x,result.y])?)?}))
+}
 fn common_tangent_result(
     first: WirePath,
     second: WirePath,
@@ -1019,6 +1060,12 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             index,
             extensions,
         } => intersection_result(line1.0, line2.0, index.0, extensions),
+        Geometry::TangentOffset {
+            line,
+            base,
+            distance,
+            mode,
+        } => tangent_offset_result(line.0, base, distance.0, mode.0),
         Geometry::CommonTangent {
             first,
             second,
@@ -1471,6 +1518,39 @@ mod native_controls {
         let result = find_line_intersections(&circle, &cut, false).unwrap();
         assert_eq!(result.intersections.len(), 2);
         assert_eq!(solve(&circle, &cut, 2.0, false)["ok"], false);
+    }
+
+    #[test]
+    fn tangent_offset_adapter_matches_drawable_native_modes() {
+        let input:EvaluationInput=serde_json::from_value(json!({"elements":[
+            {"id":"curve","name":"curve","activity":"visible","type":"bezierCurve","startPoint":{"mode":"coordinate","x":0,"y":0},"startHandleAngleDeg":90,"startHandleLength":10,"intermediatePoints":[],"endPoint":{"mode":"coordinate","x":10,"y":0},"endHandleAngleDeg":270,"endHandleLength":10},
+            {"id":"base","name":"base","activity":"visible","type":"freePoint","x":5,"y":7.5},
+            {"id":"outer","name":"outer","activity":"visible","type":"lineTangentOffsetPoint","baseLineId":"curve","basePoint":{"mode":"reference","pointId":"base"},"curveSide":"convex","distance":1},
+            {"id":"inner","name":"inner","activity":"visible","type":"lineTangentOffsetPoint","baseLineId":"curve","basePoint":{"mode":"reference","pointId":"base"},"curveSide":"concave","distance":1},
+            {"id":"angle","name":"angle","activity":"visible","type":"lineTangentOffsetPoint","baseLineId":"curve","basePoint":{"mode":"reference","pointId":"base"},"tangentAngleDeg":90,"distance":1}
+        ]})).unwrap();
+        let native = evaluate_document_input(input);
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        let get = |id: &str| {
+            native
+                .computed_geometry
+                .iter()
+                .find(|g| g["elementId"] == id)
+                .unwrap()
+        };
+        let line = exact_wire(&identity_free_geometry_value(get("curve")).unwrap());
+        for (id, mode) in [
+            ("outer", json!({"kind":"curveSide","side":"convex"})),
+            ("inner", json!({"kind":"curveSide","side":"concave"})),
+            ("angle", json!({"kind":"angle","angle":90})),
+        ] {
+            let reply=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"tangentOffset","line":line,"base":[5,7.5],"distance":1,"mode":mode}})).unwrap());
+            assert_eq!(reply["ok"], true, "{reply}");
+            close(
+                &reply["geometry"]["point"],
+                &json!([get(id)["x"], get(id)["y"]]),
+            );
+        }
     }
 
     #[test]

@@ -28,7 +28,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'join', 'reverse', 'onLine', 'intersection', 'commonTangent', 'distance', 'angle', 'pathDistance', 'tangentAngle'])
+const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'join', 'reverse', 'onLine', 'tangentOffset', 'intersection', 'commonTangent', 'distance', 'angle', 'pathDistance', 'tangentAngle'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)

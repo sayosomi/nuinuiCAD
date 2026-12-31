@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 57)
+  assert.equal(expected.length, 62)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -607,4 +607,31 @@ test('native common tangent uses underlying circles and required choices',()=>{
     assert.throws(()=>Reflect.apply(commonTangent,undefined,args))
   }
   xy(commonTangent(a,b,'external','left').start,left.start)
+})
+
+test('native tangentOffset has signed angle displacement and physical cubic curvature sides',()=>{
+  const a=point(0,0),b=point(10,0),mid=point(5,0),line=segment(a,b)
+  xy(tangentOffset(line,mid,3),{x:8,y:0})
+  xy(tangentOffset(line,mid,3,90),{x:5,y:3})
+  xy(tangentOffset({line,base:mid,distance:-3,angle:90}),{x:5,y:-3})
+  xy(tangentOffset(reverse(line),mid,{distance:3,angle:90}),{x:5,y:-3})
+  const curve=bezier(a,b,{startAngle:90,startLength:10,endAngle:270,endLength:10}),base=point(5,7.5)
+  xy(tangentOffset(curve,base,{distance:1,curveSide:'convex'}),{x:5,y:8.5})
+  xy(tangentOffset({line:curve,base,distance:1,curveSide:'concave'}),{x:5,y:6.5})
+  xy(tangentOffset(reverse(curve),base,{distance:1,curveSide:'convex'}),{x:5,y:8.5})
+  xy(tangentOffset(curve,base,{distance:-1,curveSide:'convex'}),{x:5,y:6.5})
+  xy(tangentOffset(curve,base,{distance:0,curveSide:'concave'}),base)
+  const tail=bezier(b,point(20,0),{startAngle:270,startLength:10,endAngle:90,endLength:10})
+  xy(tangentOffset(joinPaths([curve,tail]),base,{distance:1,curveSide:'convex'}),{x:5,y:8.5})
+  for(const args of [[line,mid,{distance:1,curveSide:'convex'}],[curve,point(5,9),{distance:0,curveSide:'convex'}],[line,point(5,1),0],[curve,base,{distance:1,angle:0,curveSide:'convex'}],[curve,base,{distance:1,curveSide:'outside'}],[{...line},mid,1],[line,{...mid},1],[joinPaths([line,tail]),mid,{distance:0,curveSide:'concave'}],[segment(a,b),mid,Infinity]]){
+    assert.throws(()=>Reflect.apply(tangentOffset,undefined,args))
+  }
+  xy(tangentOffset(line,point(5,.0009),2),{x:7,y:.0009})
+  assert.throws(()=>tangentOffset(line,point(5,.0011),0))
+  const quarter=arc(a,5)
+  xy(tangentOffset(quarter,point(5,0),2),{x:5,y:2})
+  xy(tangentOffset(reverse(quarter),point(5,0),2),{x:5,y:-2})
+  const flat=bezier(a,b,{startAngle:0,startLength:3,endAngle:0,endLength:3})
+  assert.throws(()=>tangentOffset(flat,mid,{distance:0,curveSide:'convex'}))
+  xy(tangentOffset(line,mid,2),{x:7,y:0})
 })

@@ -376,3 +376,31 @@ test('real wasm: common tangent uses existing circle geometry and rejects invali
   }
   close(solve('external','left').start,[0,5])
 })
+
+test('real wasm: tangent offset angle and cubic curvature side, failure and recovery',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const solve=(line,base,distance,mode)=>result({op:'tangentOffset',line,base,distance,mode}).point
+  close(solve(line,[5,0],3,{kind:'angle',angle:90}),[5,3])
+  close(solve(line,[5,0],-3,{kind:'angle',angle:90}),[5,-3])
+  const shape=result({op:'bezier',start:[0,0],startAngle:90,startLength:10,intermediates:[],end:[10,0],endAngle:270,endLength:10})
+  const curve={kind:'bezierCurve',length:shape.length,segments:shape.segments}
+  const reversedGeometry=result({op:'reverse',path:curve})
+  const reversed={kind:'bezierCurve',length:reversedGeometry.length,segments:reversedGeometry.segments}
+  for(const path of [curve,reversed]){
+    close(solve(path,[5,7.5],1,{kind:'curveSide',side:'convex'}),[5,8.5])
+    close(solve(path,[5,7.5],1,{kind:'curveSide',side:'concave'}),[5,6.5])
+    close(solve(path,[5,7.5],-1,{kind:'curveSide',side:'convex'}),[5,6.5])
+  }
+  for(const bad of [
+    {line,base:[5,0],distance:0,mode:{kind:'curveSide',side:'convex'}},
+    {line:curve,base:[5,9],distance:0,mode:{kind:'curveSide',side:'convex'}},
+    {line,base:[5,1],distance:0,mode:{kind:'angle',angle:0}},
+    {line,base:[5,0],distance:1,mode:{kind:'angle',angle:0,side:'convex'}},
+    {line,base:[5,0],distance:1,mode:{kind:'curveSide',side:'outside'}},
+    {line:{...line,length:9},base:[5,0],distance:1,mode:{kind:'angle',angle:0}}
+  ])assert.equal(exact({op:'tangentOffset',...bad}).ok,false,JSON.stringify(bad))
+  close(solve(line,[5,0],1,{kind:'angle',angle:0}),[6,0])
+})

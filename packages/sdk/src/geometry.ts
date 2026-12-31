@@ -29,6 +29,9 @@ export type OnLineOptions = Readonly<{from?:PathEndpoint} & ({distance:number;ra
 export type OnLineInput = Readonly<{path:Path}> & OnLineOptions
 export type IntersectionOptions = Readonly<{index?:number;extensions?:boolean}>
 export type IntersectionInput = Readonly<{line1:Path;line2:Path}> & IntersectionOptions
+export type CurveSide = 'convex' | 'concave'
+export type TangentOffsetOptions = Readonly<{distance:number} & ({angle?:number;curveSide?:never}|{curveSide:CurveSide;angle?:never})>
+export type TangentOffsetInput = Readonly<{line:Path;base:Point}> & TangentOffsetOptions
 export type TangentKind = 'external' | 'internal'
 export type TangentSide = 'left' | 'right'
 export type CommonTangentOptions = Readonly<{kind:TangentKind;side:TangentSide}>
@@ -118,7 +121,7 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide}
+type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide|CurveSide}
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
@@ -131,7 +134,7 @@ function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
-function inspectionValue(value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide):InspectionValue{
+function inspectionValue(value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide|CurveSide):InspectionValue{
   if(typeof value==='string')return {kind:'choice',value}
   if(typeof value==='number')return {kind:'number',value}
   if(typeof value==='boolean')return {kind:'boolean',value}
@@ -596,6 +599,29 @@ export function intersection(input:unknown,...rest:unknown[]):Point{
   if(inputs&&sourceInspectionActive())inputs.push({role:'extensions',value:extensions})
   return retainInputs(pointResult(construct('intersection',{line1,line2,index,extensions})),inputs)
 }
+/** Offset from a path at a base point, using relative tangent angle or cubic curvature side. */
+export function tangentOffset(input:TangentOffsetInput):Point
+export function tangentOffset(line:Path,base:Point,distance:number,angle?:number):Point
+export function tangentOffset<O extends TangentOffsetOptions>(line:Path,base:Point,options:CheckedAngularOptions<O,TangentOffsetOptions>):Point
+export function tangentOffset(input:unknown,...rest:unknown[]):Point{
+  const named=rest.length===0
+  if(!named&&(rest.length<2||rest.length>3))throw new TypeError('Expected named inputs or line, base, and distance/options')
+  const o=named?objectRecord(input,['line','base','distance'],['angle','curveSide']):
+    rest.length===2&&typeof rest[1]==='object'&&rest[1]!==null?objectRecord(rest[1],['distance'],['angle','curveSide']):
+      {distance:rest[1],angle:rest[2]}
+  const inputs=captureInputs()
+  const line=nativePathInput(named?o.line:input,inputs,'line'),base=tuple(named?o.base:rest[0],inputs,'base')
+  const distance=measuredNumber(o.distance,'distance',inputs)
+  const angle=Object.hasOwn(o,'angle')?o.angle:undefined,curveSide=Object.hasOwn(o,'curveSide')?o.curveSide:undefined
+  if(curveSide!==undefined&&angle!==undefined)throw new TypeError('Specify either angle or curveSide, not both')
+  let mode:object
+  if(curveSide!==undefined){
+    if(curveSide!=='convex'&&curveSide!=='concave')throw new TypeError('curveSide must be convex or concave')
+    if(inputs&&sourceInspectionActive())inputs.push({role:'curveSide',value:curveSide})
+    mode={kind:'curveSide',side:curveSide}
+  }else mode={kind:'angle',angle:measuredNumber(angle===undefined?0:angle,'angle',inputs)}
+  return retainInputs(pointResult(construct('tangentOffset',{line,base,distance,mode})),inputs)
+}
 /** Select a common tangent to the underlying circles of two arcs. Both choices are required. */
 export function commonTangent(input:CommonTangentInput):Segment
 export function commonTangent(first:Path,second:Path,kind:TangentKind,side:TangentSide):Segment
@@ -763,12 +789,12 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }finally{measurementTrace=previous}
   }
   const value=applySourceFunction(fn,undefined,args)
-  if(fn===point||fn===offset||fn===polar||fn===onLine||fn===intersection)recordSourceGeometry(site,value as Point)
+  if(fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===intersection)recordSourceGeometry(site,value as Point)
   else if(fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===intersection||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===intersection||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
