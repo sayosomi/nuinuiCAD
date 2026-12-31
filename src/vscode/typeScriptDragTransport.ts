@@ -1,12 +1,13 @@
-import type { BezierDragValues, PolarDragValues, StationDragValues, StationGeometry, SourceInspection } from '@nuinuicad/sdk/development'
-import type { CertifiedBezierDragTarget, CertifiedPolarDragTarget, CertifiedStationDragTarget } from '../../packages/pattern-runtime/src/drag-target'
+import type { BezierDragValues, PolarDragValues, StationDragValues, StationGeometry, SourceInspection, SourceOccurrence } from '@nuinuicad/sdk/development'
+import type { CertifiedBezierDragTarget, CertifiedPolarDragTarget, CertifiedStationDragTarget, CertifiedTangentDragTarget } from '../../packages/pattern-runtime/src/drag-target'
 
 // VS Code's webview message bridge serializes numerical -0 as 0. Preserve
 // the sign only for the exact polar operands and origin consumed by the
 // existing drag proof. Ordinary numeric geometry is otherwise unchanged.
 type ZeroComponent='value'|'x'|'y'
 type InspectionZero=Readonly<{row:number;component:ZeroComponent}>
-type StationPathReceipt=Readonly<{geometry:string;rows:readonly number[]}>
+type TangentRowReceipt=Readonly<{row:number;line:SourceOccurrence;base:SourceOccurrence;tangentAngleDeg:number;negativeZero:boolean}>
+type StationPathReceipt=Readonly<{geometry:string;rows:readonly number[];tangentRows?:readonly TangentRowReceipt[]}>
 export type PolarInspectionReceipt=Readonly<{rows:readonly SourceInspection[];zeros:readonly InspectionZero[];stationPaths?:readonly StationPathReceipt[]}>
 // Station path evidence contains only fixed discriminants, numeric geometry
 // and an empty display path. Retain negative zero and share each canonical
@@ -18,6 +19,27 @@ function decodeStationGeometry(text:string):StationGeometry|undefined{
     const value=JSON.parse(text,(_,v)=>v==='-0'?-0:v)
     if(value&&Array.isArray(value.path)&&value.path.length===0&&['segment','arc','bezier','polyline','joinedPath','offsetLine'].includes(value.kind))return value
   }catch{/* malformed receipt */}
+}
+type TangentZero=PolarMotionZero|'baseX'|'baseY'|'tangentAngleDeg'
+export type TangentTargetReceipt=Readonly<{geometry:string;zeros:readonly TangentZero[]}>
+export function tangentTargetReceipt(target:CertifiedTangentDragTarget):TangentTargetReceipt{
+  const zeros:TangentZero[]=[...motionZeros(target.original)]
+  if(Object.is(target.base.x,-0))zeros.push('baseX')
+  if(Object.is(target.base.y,-0))zeros.push('baseY')
+  if(Object.is(target.tangentAngleDeg,-0))zeros.push('tangentAngleDeg')
+  return {geometry:encodeStationGeometry(target.geometry),zeros}
+}
+export function restoreTangentTarget(target:CertifiedTangentDragTarget,receipt:TangentTargetReceipt|undefined):CertifiedTangentDragTarget|undefined{
+  if(!receipt||!Array.isArray(receipt.zeros)||new Set(receipt.zeros).size!==receipt.zeros.length||
+    receipt.zeros.some(key=>!['distance','angle','baseX','baseY','tangentAngleDeg'].includes(key)))return
+  const geometry=decodeStationGeometry(receipt.geometry)
+  if(!geometry||JSON.stringify(geometry)!==JSON.stringify(target.geometry))return
+  if(receipt.zeros.includes('baseX')&&target.base.x!==0||receipt.zeros.includes('baseY')&&target.base.y!==0||
+    receipt.zeros.includes('tangentAngleDeg')&&target.tangentAngleDeg!==0)return
+  const original=restoreMotionZeros(target.original,receipt.zeros.filter((key):key is PolarMotionZero=>key==='angle'||key==='distance'))
+  if(!original)return
+  return {...target,geometry,original,base:{x:receipt.zeros.includes('baseX')?-0:target.base.x,y:receipt.zeros.includes('baseY')?-0:target.base.y},
+    tangentAngleDeg:receipt.zeros.includes('tangentAngleDeg')?-0:target.tangentAngleDeg}
 }
 export type StationTargetReceipt=Readonly<{geometry:string;negativeZero:boolean}>
 export const stationTargetReceipt=(target:CertifiedStationDragTarget):StationTargetReceipt=>({geometry:encodeStationGeometry(target.geometry),negativeZero:Object.is(target.original.station,-0)})
@@ -42,24 +64,30 @@ export function dragInspectionRows(rows:readonly SourceInspection[]|undefined,si
   const origins=new Set<string>()
   for(const row of rows)if(sites.has(row.target.site)){
     if(row.onLineSource)origins.add(row.onLineSource.site)
+    if(row.tangentMotion){origins.add(row.tangentMotion.line.site);origins.add(row.tangentMotion.base.site)}
     for(const origin of row.betweenSources??[])if(origin)origins.add(origin.site)
   }
   return rows.filter(row=>sites.has(row.target.site)||row.role==='result'&&origins.has(row.target.site))
 }
 
 export function encodePolarInspections(rows:readonly SourceInspection[]):PolarInspectionReceipt{
-  const zeros:InspectionZero[]=[],paths=new Map<StationGeometry,number[]>()
+  const zeros:InspectionZero[]=[],paths=new Map<StationGeometry,{rows:number[];tangentRows:TangentRowReceipt[]}>()
   for(const [row,inspection] of rows.entries()){
     const value=inspection.value
-    if(inspection.onLinePath){const lane=paths.get(inspection.onLinePath)??[];lane.push(row);paths.set(inspection.onLinePath,lane)}
+    if(inspection.onLinePath){const lane=paths.get(inspection.onLinePath)??{rows:[],tangentRows:[]};lane.rows.push(row);paths.set(inspection.onLinePath,lane)}
+    if(inspection.tangentMotion){
+      const motion=inspection.tangentMotion,lane=paths.get(motion.geometry)??{rows:[],tangentRows:[]}
+      lane.tangentRows.push({row,line:motion.line,base:motion.base,tangentAngleDeg:motion.tangentAngleDeg,negativeZero:Object.is(motion.tangentAngleDeg,-0)})
+      paths.set(motion.geometry,lane)
+    }
     if(value.kind==='number'&&Object.is(value.value,-0))zeros.push({row,component:'value'})
     if(value.kind==='point'){
       if(Object.is(value.point.x,-0))zeros.push({row,component:'x'})
       if(Object.is(value.point.y,-0))zeros.push({row,component:'y'})
     }
   }
-  return {rows:paths.size?rows.map(row=>{if(!row.onLinePath)return row;const rest={...row};delete rest.onLinePath;return rest}):rows,zeros,
-    ...(paths.size?{stationPaths:[...paths].map(([geometry,rows])=>({geometry:encodeStationGeometry(geometry),rows}))}:{})}
+  return {rows:paths.size?rows.map(row=>{if(!row.onLinePath&&!row.tangentMotion)return row;const rest={...row};delete rest.onLinePath;delete rest.tangentMotion;return rest}):rows,zeros,
+    ...(paths.size?{stationPaths:[...paths].map(([geometry,lane])=>({geometry:encodeStationGeometry(geometry),rows:lane.rows,...(lane.tangentRows.length?{tangentRows:lane.tangentRows}:{})}))}:{})}
 }
 export function decodePolarInspections(receipt:PolarInspectionReceipt|undefined):readonly SourceInspection[]|undefined{
   if(!receipt||!Array.isArray(receipt.rows)||!Array.isArray(receipt.zeros)||receipt.zeros.length>receipt.rows.length*2)return
@@ -78,10 +106,12 @@ export function decodePolarInspections(receipt:PolarInspectionReceipt|undefined)
   if(receipt.stationPaths!==undefined){
     if(!Array.isArray(receipt.stationPaths)||receipt.stationPaths.length>rows.length)return
     const assigned=new Set<number>()
-    let chars=0
+    let stationChars=0,tangentChars=0
     for(const path of receipt.stationPaths){
-      if(!path||typeof path.geometry!=='string'||!Array.isArray(path.rows)||!path.rows.length)return
-      chars+=path.geometry.length;if(chars>2*1024*1024)return
+      if(!path||typeof path.geometry!=='string'||!Array.isArray(path.rows)||path.tangentRows!==undefined&&!Array.isArray(path.tangentRows)||!path.rows.length&&!path.tangentRows?.length)return
+      if(path.rows.length)stationChars+=path.geometry.length
+      if(path.tangentRows?.length)tangentChars+=path.geometry.length
+      if(stationChars>2*1024*1024||tangentChars>2*1024*1024)return
       const geometry=decodeStationGeometry(path.geometry)
       if(!geometry)return
       for(const index of path.rows){
@@ -89,6 +119,14 @@ export function decodePolarInspections(receipt:PolarInspectionReceipt|undefined)
         const row=rows[index]
         if(!row?.onLineSource||row.onLinePath)return
         assigned.add(index);rows[index]={...row,onLinePath:geometry}
+      }
+      for(const tangent of path.tangentRows??[]){
+        const index=tangent?.row
+        if(!Number.isSafeInteger(index)||index<0||index>=rows.length||assigned.has(index)||
+          !tangent.line||!tangent.base||typeof tangent.negativeZero!=='boolean'||!Number.isFinite(tangent.tangentAngleDeg)||tangent.negativeZero&&tangent.tangentAngleDeg!==0)return
+        const row=rows[index]
+        if(!row||row.role!=='result'||row.onLinePath||row.tangentMotion)return
+        assigned.add(index);rows[index]={...row,tangentMotion:{geometry,line:tangent.line,base:tangent.base,tangentAngleDeg:tangent.negativeZero?-0:tangent.tangentAngleDeg}}
       }
     }
   }

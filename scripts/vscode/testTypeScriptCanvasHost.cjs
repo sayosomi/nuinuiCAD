@@ -1916,6 +1916,69 @@ const testBezierDrag=async()=>{
   write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testTangentDrag=async()=>{
+  const doc=await open('tangent-drag.ts'),initial=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'tangent Canvas active')
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'ts-tangent-'+name)),name)
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-7,JSON.stringify({actual,expected}))
+  const norm=a=>(a%360+360)%360
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS tangent rings'});await barrier('rings')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS tangent rings hidden'})
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'tangent grid snap enabled')
+  let zoom=view.viewport.zoom
+  const states=[
+    {name:'free',base:{x:0,y:0},old:'free=tangentOffset(rail,point(0,0),20,0)',next:v=>'free=tangentOffset(rail,point(0,0),'+v.distance+','+v.angle+')',
+      expected:()=>{const x=Math.round(24/zoom/10)*10,y=20;return {angle:norm(Math.atan2(y,x)*180/Math.PI-90),distance:Math.hypot(x,y)}}},
+    {name:'ray',base:{x:0,y:50},old:'distance:-20,angle:90+0',next:v=>'distance:'+v.distance+',angle:90+0',
+      expected:()=>({angle:90,distance:-20-20/zoom})},
+    {name:'circle',base:{x:0,y:90},old:'distance:-20*2,angle:0',next:v=>'distance:-20*2,angle:'+v.angle,
+      expected:()=>({angle:norm(Math.atan2(-40+12/zoom,18/zoom)*180/Math.PI+180-90),distance:-40})},
+    {name:'defaultAngle',base:{x:0,y:120},old:'defaultAngle=tangentOffset(rail,point(0,120),15)',next:v=>'defaultAngle=tangentOffset(rail,point(0,120),'+v.distance+')',
+      expected:()=>({angle:0,distance:15+24/zoom})}
+  ]
+  for(const state of states){
+    const {name}=state,prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'tangent focused '+name)
+    const expected=state.expected()
+    write({step:'TS tangent '+name});await barrier(name+'-guide')
+    const frame=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+      .findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.angle-expected.angle)<1e-7&&Math.abs(o.values.distance-expected.distance)<1e-7),'native tangent preview '+name)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    const actual=frame.geometry.find(g=>g.path.join('.')===name).point
+    const angle=(90+expected.angle)*Math.PI/180
+    close(actual.x,state.base.x+expected.distance*Math.cos(angle));close(actual.y,state.base.y+expected.distance*Math.sin(angle))
+    write({step:'TS tangent '+name+' frame'});await barrier(name)
+    const next=prior.replace(state.old,state.next(frame.values))
+    await until(()=>doc.getText()===next,'literal-only tangent commit '+name)
+    assert.equal(doc.version,version+1);view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,frame.geometry);text=doc.getText();zoom=view.viewport.zoom
+  }
+  for(const action of ['cancel','blur']){
+    const prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'tangent focused '+action)
+    write({step:'TS tangent '+action});await barrier(action+'-guide')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'actual tangent preview before '+action)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    write({step:'TS tangent '+action+' frame'})
+    if(action==='blur'){await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false});await cmd('workbench.action.focusActiveEditorGroup');write({step:'TS tangent blur source focused'})}
+    await barrier(action)
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragCancelled'),'tangent cancellation '+action)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+  }
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const zero=text.indexOf('distance:0*2,angle:-0')+'distance:0*2,angle:'.length
+  editor.selection=new vscode.Selection(doc.positionAt(zero),doc.positionAt(zero+2))
+  const stepVersion=doc.version,stepText=text,stepped=stepText.replace('distance:0*2,angle:-0','distance:0*2,angle:1')
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  await until(()=>doc.getText()===stepped,'source-only tangent angle Step at zero fixed radius')
+  assert.equal(doc.version,stepVersion+1)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepText)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped)
+  write({step:'TS tangent native signed ray/circle, free, omitted angle, focus cancel, zero-distance Step and Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
+
 const testStationDrag=async()=>{
   const doc=await open('station-drag.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -1969,7 +2032,25 @@ const testStationDrag=async()=>{
   }
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===beforeFast)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
-  write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation and native Undo/Redo PASS'})
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'station Canvas reopened after native Undo/Redo')
+  const stepStation=async(pattern,slot,direction,count)=>{
+    const prior=doc.getText(),match=pattern.exec(prior);assert.ok(match,prior)
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=match.index+match[0].indexOf(slot)+slot.length
+    editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+match[1].length))
+    const version=doc.version,nextValue=Number(match[1])+direction*count
+    for(let i=0;i<count;i++)await cmd('nuinuiCAD.stepSourceValue'+(direction>0?'Forward':'Backward')+'.keybinding')
+    const next=prior.slice(0,at)+String(nextValue)+prior.slice(at+match[1].length)
+    await until(()=>doc.getText()===next,'station exact direct literal Step')
+    assert.equal(doc.version,version+1)
+    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+    return {prior,next}
+  }
+  await stepStation(/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
+  const stepped=await stepStation(/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepped.prior)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped.next)
+  write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
 const testPolarDrag=async()=>{
@@ -2735,6 +2816,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentDrag'){await testTangentDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='stationDrag'){await testStationDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
