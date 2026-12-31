@@ -409,6 +409,7 @@ const testViewportGrid=async()=>{
   await barrier('legacy-zoom')
   write({step:'legacy viewport palette commands'})
   for(let step=1;step<=9;step++)await barrier('legacy-palette-step-'+step)
+  for(let step=1;step<=16;step++)await barrier('legacy-hidden-palette-'+step)
   await barrier('legacy-viewport-palette-done')
   write({step:'legacy element alias before'})
   await barrier('legacy-element-alias-before')
@@ -480,6 +481,7 @@ const testViewportGrid=async()=>{
   await barrier('ribbon-config-done')
   write({step:'TS viewport palette commands'})
   for(let step=1;step<=10;step++)await barrier('ts-palette-step-'+step)
+  for(let step=1;step<=16;step++)await barrier('ts-hidden-palette-'+step)
   await barrier('ts-viewport-palette-done')
   const restoredPalette=await interaction(o=>Math.abs(o.viewport.zoom-afterRibbon.viewport.zoom)<1e-8
     &&o.grid.enabled===configured.enabled&&o.grid.snapEnabled===configured.snapEnabled,'TS palette viewport/grid restored')

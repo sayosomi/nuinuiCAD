@@ -1565,8 +1565,36 @@ try{
       await viewportPaletteCommand('Toggle Grid Snap',frame,lane);await button('toggleCanvasGridSnap',snapOn);done()
       await paletteGridSettings(frame,lane);done()
     }
+    const hiddenPaletteTitles=['nuinuiCAD: Toggle Canvas Element Names (Legacy)','Show Point Names','Hide Point Names',
+      'Show Geometry Names','Hide Geometry Names','Show Direction Arrows','Hide Direction Arrows',
+      'Show Draggable Targets','Hide Draggable Targets','Show Points','Hide Points','Show Grid','Hide Grid',
+      'Grid Settings…','Enable Grid Snap','Disable Grid Snap']
+    const auditHiddenPalette=async(frame,lane)=>{
+      await focusForPalette(frame,lane)
+      await window.keyboard.press('F1')
+      await palette.waitFor({state:'visible'})
+      const field=palette.locator('.quick-input-box input').first()
+      const sentinel=palette.locator('a').filter({hasText:/^nuinuiCAD: Reset View$/u})
+      for(const [index,title] of hiddenPaletteTitles.entries()){
+        // Establish that the native palette has processed the previous
+        // known visible command, then require the next filter to replace it.
+        await field.fill('>nuinuiCAD: Reset View')
+        await sentinel.waitFor({state:'visible'})
+        await field.fill('>'+title)
+        await sentinel.waitFor({state:'hidden'})
+        await palette.evaluate(el=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+        assert.equal(await field.inputValue(),'>'+title)
+        const hiddenTitles=[title,...(!title.startsWith('nuinuiCAD: ')?['nuinuiCAD: '+title]:[])]
+        for(const hidden of hiddenTitles)
+          assert.equal(await palette.getByText(hidden,{exact:true}).count(),0,lane+' hidden palette alias '+title)
+        writeFileSync(join(workspace,lane+'-hidden-palette-'+(index+1)),'ok')
+      }
+      await field.press('Escape')
+      await palette.waitFor({state:'hidden'})
+    }
     await waitStep('legacy viewport palette commands')
     await verifyPalette(legacy,Math.round(100*Math.min((rect.width-64)/10,(rect.height-64)/5)),true,false,false,'legacy')
+    await auditHiddenPalette(legacy,'legacy')
     writeFileSync(join(workspace,'legacy-viewport-palette-done'),'ok')
     await waitStep('legacy element alias before')
     const pointNames=legacy.locator('[data-command-id="toggleCanvasPointNames"]')
@@ -1640,6 +1668,7 @@ try{
     await waitStep('TS viewport palette commands')
     const tsRect=await preview.locator('[data-preview-viewport]').boundingBox()
     await verifyPalette(preview,Math.round(100*Math.min((tsRect.width-64)/10,(tsRect.height-64)/5)),true,true,true,'ts')
+    await auditHiddenPalette(preview,'ts')
     writeFileSync(join(workspace,'ts-viewport-palette-done'),'ok')
     await waitStep('grid input')
     await input.press('=')
