@@ -834,6 +834,11 @@ test('native retained offset split preserves closed/gapped/mixed source geometry
       assert.equal(half.offsetDerived,true)
       assert.deepEqual(half.path,{...expected[key].path,kind:'joinedPath',closed:false})
       assert.deepEqual(half.measurement,expected[key].measurement)
+      const receipt={op:'nativePathVerifyOffsetJoined',reference:half.reference,path:half.path,measurement:half.measurement}
+      assert.equal(exact(receipt).ok,true)
+      assert.equal(exact({...receipt,measurement:undefined}).ok,false)
+      assert.equal(exact({...receipt,measurement:{...half.measurement,reverseSum:!half.measurement.reverseSum}}).ok,false)
+      assert.equal(exact({...receipt,measurement:{...half.measurement,contributions:half.measurement.contributions.map((n,i)=>i===0?n+1:n)}}).ok,false)
     }
     if(source===trimmed){
       const a=source.path.segments[gapAt-1].end,b=source.path.segments[gapAt].start
