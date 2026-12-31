@@ -597,7 +597,7 @@ type SegmentedMode='ordinary'|'derived'|'pair'|'certifiedOrdinary'|'verifiedOffs
   | {operation:'extract';closed:false;reference:object;segmentCount:number}
   | {operation:'endpoint';closed:false}
   | {operation:'exact';closed:boolean;measured:boolean}
-function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:SegmentedMode='ordinary',deferCustody=false):JoinedPath|OffsetPath{
+function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:SegmentedMode='ordinary',deferCustody=false,exactClosed=false):JoinedPath|OffsetPath{
   const offsetDerived=typeof mode==='object'
   const verifiedExact=mode==='certifiedOrdinary'||mode==='verifiedOffsetEndpoint'||mode==='verifiedExactOffset'||mode==='verifiedMeasuredOffset'||offsetDerived&&(mode.operation==='endpoint'||mode.operation==='exact')
   const pair=mode==='pair'||(offsetDerived&&mode.operation==='split')
@@ -640,7 +640,7 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     }))
     let measurement:NativeMeasurement|undefined
     if(result.measurement!==undefined){
-      if(!measured||result.reference===undefined||raw.closed)throw Error('Invalid native derived offset measurement')
+      if(!measured||result.reference===undefined||raw.closed&&!exactClosed)throw Error('Invalid native derived offset measurement')
       const m=objectRecord(result.measurement,['contributions','reverseSum'])
       if(typeof m.reverseSum!=='boolean'||!Array.isArray(m.contributions)||m.contributions.length!==segments.length)throw Error('Invalid native derived offset contribution roster')
       if(pair&&m.reverseSum!==false)throw Error('Invalid native split contribution order')
@@ -661,7 +661,7 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     if(offsetDerived){
       const first=segments[0]!.start,last=segments.at(-1)!.end
       if(raw.closed!==mode.closed||!exactPoint(start,first)||!exactPoint(end,last)||
-        raw.closed&&Math.hypot(start.x-end.x,start.y-end.y)>1e-9*(1+8*Number.EPSILON)||
+        raw.closed&&!exactClosed&&Math.hypot(start.x-end.x,start.y-end.y)>1e-9*(1+8*Number.EPSILON)||
         (reverseOf?length!==reverseOf.length:!verifiedExact&&!extractSource&&reverseSum))throw Error('Inconsistent native offset join result')
       // Retained native geometry is the authority, including the exact
       // primitive order, all measurements and deliberate internal gaps.
@@ -695,15 +695,18 @@ function decodeExactRetained(value:unknown,kind:'offsetLine'|'joinedPath',closed
   const measured=receipt.measurement!==undefined
   const mode=kind==='offsetLine'?(measured?'verifiedMeasuredOffset':'verifiedExactOffset'):
     {operation:'exact' as const,closed,measured}
-  const result=segmentedPathResult(value,kind,stations,mode,true)
+  const result=segmentedPathResult(value,kind,stations,mode,true,closed)
+  if(result.closed!==closed)throw Error('Inconsistent exact path closure')
   exactRetainedPaths.add(result)
   return result
 }
-function verifiedExactRetained(operation:object,value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean):OffsetPath|JoinedPath{
+function verifiedExactRetained<T extends {kind:string}>(operation:T,value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean):OffsetPath|JoinedPath{
   try{
     const receipt=exactRetainedReceipt(value)
     objectRecord(construct('nativePathVerifyExact',{operation,outputs:[receipt]}),[])
     const result=decodeExactRetained(value,kind,closed)
+    if(operation.kind==='transform'&&(receipt.measurement===undefined||result.kind==='offsetLine'&&result.warnings.length))
+      throw Error('Invalid native transform result')
     bindNativePath(result,receipt.reference)
     return result
   }catch(error){discardResultReference(value);throw error}
@@ -1412,18 +1415,23 @@ export function tangentAngle(input:TangentAngleInput):number
 export function tangentAngle(input:unknown,...rest:unknown[]):number {
   return measure('tangentAngle',input,rest,['path','point'])
 }
-type TransformSource = Point | Segment | Arc | Bezier | Polyline | JoinedPath
-type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : S extends JoinedPath ? JoinedPath : Segment
+type TransformSource = Point | Segment | Arc | Bezier | Polyline | JoinedPath | OffsetPath
+type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : S extends JoinedPath ? JoinedPath : S extends OffsetPath ? OffsetPath : Segment
 export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
 export type TransformInput<S extends TransformSource=TransformSource> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 function applyTransform(source:unknown,transform:object):TransformSource{
-  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline or ordinary JoinedPath')
+  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline, JoinedPath or OffsetPath')
   if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
   const path=source as Path
-  if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'&&path.kind!=='bezier'&&path.kind!=='polyline'&&path.kind!=='joinedPath'))throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline or ordinary JoinedPath')
-  if(isOffsetJoin(path))throw new TypeError('Cannot transform an offset-derived JoinedPath')
+  if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'&&path.kind!=='bezier'&&path.kind!=='polyline'&&path.kind!=='joinedPath'&&path.kind!=='offsetLine'))throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline, JoinedPath or OffsetPath')
+  if(path.kind==='offsetLine'||path.kind==='joinedPath'&&isOffsetJoin(path)){
+    const reference=nativePathReference(path)
+    if(!reference)throw Error('Transform requires a live native path reference')
+    const request={path:reference,transform}
+    return verifiedExactRetained({kind:'transform',...request},construct('nativePathTransform',request),path.kind,(path as JoinedPath|OffsetPath).closed)
+  }
   const {operation,process,verify}=ordinaryOperation(path,'transform',{transform})
   const raw=construct(process,{operation})
   try{

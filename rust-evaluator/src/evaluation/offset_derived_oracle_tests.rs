@@ -829,3 +829,65 @@ fn certified_arc_consumers_match_materialized_unwrapped_split_and_offset() {
         }
     }
 }
+
+#[test]
+fn retained_transform_matches_materialized_identity_and_binds_exact_measurement() {
+    use super::direct_geometry::test_request;
+    use super::geometry_value_runtime::identity_free_geometry_value;
+    let run = |request| {
+        let reply = test_request(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["geometry"].clone()
+    };
+    run(json!({"op":"nativePathInit","instance":"3656".repeat(8)}));
+    for mut doc in [curve_elements("right", 3.), mixed_elements()] {
+        let before = native(&doc);
+        let sources: Vec<_> = doc.last().unwrap()["baseLineIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| {
+                identity_free_geometry_value(geometry(&before, id.as_str().unwrap())).unwrap()
+            })
+            .collect();
+        let root = run(
+            json!({"op":"offsetLine","sources":sources,"distance":3,"side":"right",
+            "closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        );
+        doc.push(json!({"id":"pivot","name":"pivot","type":"freePoint","activity":"visible","x":0,"y":0}));
+        doc.push(json!({"id":"move","name":"move","type":"move","activity":"visible",
+            "startPoint":{"mode":"reference","pointId":"pivot"},"angleDeg":0,"scale":1,"baseLineIds":["ofs"]}));
+        let legacy = native(&doc);
+        assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
+        let expected = identity_free_geometry_value(geometry(&legacy, "ofs")).unwrap();
+        let spec =
+            json!({"kind":"move","from":[0,0],"to":[0,0],"angle":0,"scale":1,"mirrorX":false});
+        let out =
+            run(json!({"op":"nativePathTransform","path":root["reference"],"transform":spec}));
+        assert_ne!(root["path"]["length"], expected["length"]);
+        assert_eq!(out["path"], expected);
+        let lengths: Vec<_> = segments(&expected).iter().map(length).collect();
+        assert_eq!(
+            out["measurement"],
+            json!({"contributions":lengths,"reverseSum":false})
+        );
+        let proof = json!({"op":"nativePathVerifyExact","operation":{"kind":"transform",
+            "path":root["reference"],"transform":spec},"outputs":[{"path":out["path"],
+            "measurement":out["measurement"],"reference":out["reference"]}]});
+        run(proof.clone());
+        let mut wrong = proof.clone();
+        wrong["operation"]["transform"]["scale"] = json!(2);
+        assert_eq!(test_request(wrong)["ok"], false);
+        let mut swapped = proof.clone();
+        swapped["operation"]["path"] = out["reference"].clone();
+        assert_eq!(test_request(swapped)["ok"], false);
+        let mut altered = proof.clone();
+        altered["outputs"][0]["measurement"]["contributions"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        assert_eq!(test_request(altered)["ok"], false);
+        run(json!({"op":"nativePathRelease","reference":root["reference"]}));
+        assert_eq!(test_request(proof)["ok"], false);
+    }
+}

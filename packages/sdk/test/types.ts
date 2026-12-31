@@ -37,8 +37,11 @@ export function checkTypes() {
     mirrorMove(joined,a,b),mirrorMove({source:joined,axisPoint1:a,axisPoint2:b})] as const
   const exactJoins:Assert<Equal<typeof joins,readonly [JoinedPath,JoinedPath,JoinedPath,JoinedPath]>>=true
   void [joins,exactJoins]
-  // @ts-expect-error offsets are unsupported
-  transform(offsetLine([edge],1),{from:a})
+  const retained=offsetLine([edge],1)
+  const offsets=[transform(retained,{from:a}),transform({source:retained,from:b}),
+    mirrorMove(retained,a,b),mirrorMove({source:retained,axisPoint1:a,axisPoint2:b})] as const
+  const exactOffsets:Assert<Equal<typeof offsets,readonly [OffsetPath,OffsetPath,OffsetPath,OffsetPath]>>=true
+  void [offsets,exactOffsets]
   const cubic=bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1})
   const curves=[transform(cubic,{from:a}),transform({source:cubic,from:b}),
     mirrorMove(cubic,a,b),mirrorMove({source:cubic,axisPoint1:a,axisPoint2:b})] as const

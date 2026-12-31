@@ -618,7 +618,9 @@ transformation remeasures forward traversal and retains valid zero segments.
 A certified scaled implicit closed seam preserves the actual native segment
 roster without widening the raw constructor admission boundary. Ordinary joined
 transforms preserve actual mixed primitive order and seams and use the legacy
-forward remeasurement; retained offset-derived joins remain a separate lane.
+forward remeasurement. Live retained offsets and offset-derived joins use
+the same segmented transform. The existing exact receipt binds the native
+source reference and transform to the resulting path and forward measurement.
 The native construction boundary can retain actual constructed offset paths
 in a bounded, immutable instance-local store. Its private reference carrier is
 disjoint from the strictly validated raw geometry carrier; it cannot assert

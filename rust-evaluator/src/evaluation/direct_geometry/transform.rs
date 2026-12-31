@@ -289,7 +289,7 @@ impl Spec {
 
     pub(super) fn joined(self, source: &Value) -> Result<Value, String> {
         let result = transform_line_like_geometry(source, &self.native()?)
-            .ok_or("Cannot transform ordinary join")?;
+            .ok_or("Cannot transform segmented path")?;
         // The legacy segmented owner remeasures cubics and sums forward.
         // Stored descendant lengths need not scale with that new measurement.
         native_number(&result, "length")?;

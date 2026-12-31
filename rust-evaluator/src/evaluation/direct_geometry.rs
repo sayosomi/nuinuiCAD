@@ -166,6 +166,10 @@ enum Geometry {
     NativePathRelease {
         reference: Object<WirePath>,
     },
+    NativePathTransform {
+        path: Object<WirePath>,
+        transform: Object<transform::Spec>,
+    },
     NativePathVerifyExact {
         operation: Box<Object<exact_receipt::Operation>>,
         outputs: Vec<Object<exact_receipt::Output>>,
@@ -1766,6 +1770,12 @@ fn moved_measurement(
     path: &Value,
     proof: native_path_reference::NativePathProof,
 ) -> Result<native_path_reference::NativePathMeasurement, String> {
+    forward_measurement(path, Some(proof))
+}
+fn forward_measurement(
+    path: &Value,
+    proof: Option<native_path_reference::NativePathProof>,
+) -> Result<native_path_reference::NativePathMeasurement, String> {
     let measurement = native_path_reference::NativePathMeasurement {
         contributions: path["segments"]
             .as_array()
@@ -1774,7 +1784,7 @@ fn moved_measurement(
             .map(|s| native_number(s, "length"))
             .collect::<Result<_, _>>()?,
         reverse_sum: false,
-        proof: Some(proof),
+        proof,
     };
     Ok(measurement)
 }
@@ -2242,6 +2252,9 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 }),
         } => native_path_reference::release(&instance, &slot, &generation),
         Geometry::NativePathRelease { .. } => Err("Expected a native path reference".into()),
+        Geometry::NativePathTransform { path, transform } => {
+            exact_receipt::transform_path(path.0, transform.0)
+        }
         Geometry::NativePathVerifyExact { operation, outputs } => operation.0.verify(outputs),
         Geometry::NativePathVerifyOffsetJoined {
             reference:
