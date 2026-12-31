@@ -1,7 +1,7 @@
 import type { captureParts } from './capture-parts.ts'
 import assert from 'node:assert/strict'
 import { inspectPatternIdentity, preparePattern } from '../src/compiler.ts'
-import type { ExecutionResult, PreparedPattern, WorkerReply } from '../src/contracts.ts'
+import type { PreparedPattern, WorkerReply } from '../src/contracts.ts'
 import { acceptReturnedParts, containsReturnedBody, visibleReturnedBodies } from '../src/returned-parts.ts'
 import { createCanvasNavigation } from '../src/canvas-navigation.ts'
 import { PatternSession } from '../src/session.ts'
@@ -84,35 +84,46 @@ export const view=canvas({draw:()=>Root({})})
     mutate(bad)
     assert.equal(accept(bad),undefined)
   }
-  // Even identical source, geometry and frame coordinates cannot revive
-  // another publication. Other current source/navigation evidence survives.
-  const stale=new PatternSession(()=>authority,()=>({run:async(...args)=>{args[6]?.capture(result,wire);return result},dispose(){}}),5000)
-  const replay:ExecutionResult=await stale.run(pattern,new Uint8Array([1]),{})
-  assert.deepEqual(replay,result)
-  assert.ok(stale.sourceOccurrence(['input']))
-  assert.equal(stale.returnedParts(replay),undefined)
-  stale.stop()
+  // Parent labels are not an authority. The actual manifest does not
+  // repeat the parent integers; nearest real structural ancestor wins.
+  const sibling=structuredClone(wire)
+  sibling.rows[2]![1]=0
+  assert.equal(accept(sibling),undefined)
+  const omitted=structuredClone(wire)
+  omitted.rows=omitted.rows.filter((row,i)=>i===0||typeof row[3]==='string')
+  for(const row of omitted.rows.slice(1))row[1]=0
+  assert.equal(accept(omitted),undefined)
+  const alias=structuredClone(wire)
+  const first=alias.rows.find(row=>JSON.stringify(row[0])===JSON.stringify(['input']))!
+  const last=alias.rows.find(row=>JSON.stringify(row[0])===JSON.stringify(['line','end']))!
+  assert.ok(first&&last&&first[2]!==last[2])
+  last[2]=first[2]
+  const m=JSON.parse(alias.census) as [string,unknown[][],[string[],number,string][]]
+  m[2].find(row=>JSON.stringify(row[0])===JSON.stringify(last[0]))![1]=first[2]
+  alias.census=JSON.stringify(m)
+  assert.equal(accept(alias),undefined)
 
-  // A post-receipt substitution of both the rows and their census cannot
-  // replace the snapshot pinned at the private channel boundary.
-  for(const fault of ['duplicate','substitute','alias','frame','missing']){
+  // Even identical source, geometry, frames and a current challenge cannot
+  // let a generic transport mint the private Worker receipt. An exact old
+  // reply, copied reply, or coherent substitute is not a new publication.
+  for(const fault of ['replay','substitute','coherent','missing']){
     const session=new PatternSession(()=>authority,()=>({
       async run(...args):Promise<WorkerReply>{
-        const sink=args[6]!
+        const challenge=args[6]!
+        assert.equal(Object.hasOwn(challenge,'capture'),false)
         const current=structuredClone(wire)
-        current.census=JSON.stringify([sink.id,current.rows])
-        if(fault!=='missing')sink.capture(result,current)
-        if(fault==='duplicate')sink.capture(result,current)
-        if(fault==='alias')current.rows[3]![2]=current.rows[1]![2]
-        if(fault==='frame')current.rows[3]![3]=current.rows[1]![3]
-        current.census=JSON.stringify([sink.id,current.rows])
+        const sealed=JSON.parse(current.census) as unknown[]
+        sealed[0]=challenge.id
+        current.census=JSON.stringify(sealed)
+        if(fault==='coherent')return {...result,returnedParts:current} as WorkerReply
         return fault==='substitute'?{...result}:result
       },dispose(){}
     }),5000)
     const reply=await session.run(pattern,new Uint8Array([1]),{})
-    assert.deepEqual(reply,result)
+    assert.equal(reply.status,'success')
     assert.equal(session.returnedParts(reply),undefined,fault)
     assert.ok(session.sourceOccurrence(['input']))
+    assert.deepEqual(reply.canvasGeometry,result.canvasGeometry)
     session.stop()
   }
 

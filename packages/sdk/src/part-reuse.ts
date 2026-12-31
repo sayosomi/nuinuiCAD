@@ -549,11 +549,11 @@ export function canvasPairOccurrence(value:object,stringify:typeof JSON.stringif
 function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringify,root:unknown,publication:string){
   const owners:{value:object;owner:number}[]=[]
   const objects=new WeakMap<object,number>()
-  // Seal each row as observed, before other getters or the transport can
-  // change it. Reserve half the result budget for this independent census.
-  const rows:unknown[]=[],census:string[]=[]
+  // The manifest records actual emitted objects and call frames, not the
+  // derived parent labels. The Host independently resolves path ancestry.
+  const rows:unknown[]=[],partCensus:string[]=[],bodyCensus:string[]=[]
   const prefix='['+stringify(publication)+',['
-  let parts=0,nextObject=0,chars=prefix.length+2,overflow=false
+  let parts=0,nextObject=0,chars=prefix.length+6,overflow=false
   function record(current:object,holder:object,path:readonly string[],kind:string|void){
     if(overflow)return
     const container=owners[path.length-1]
@@ -570,11 +570,13 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
       if(frames.length>=128){overflow=true;return}
       frames.push(node.frame)
     }
-    const row=[path,parent,id,kind||frames.reverse()]
-    const snapshot=stringify(row)
-    chars+=snapshot.length+1
+    const evidence=kind||frames.reverse()
+    const observation=stringify([path,id,evidence])
+    const row=[path,parent,id,evidence]
+    chars+=observation.length+stringify(row).length+2
     if(rows.length>=10000||chars>1024*1024){overflow=true;return}
-    census.push(snapshot)
+    if(kind)bodyCensus.push(observation)
+    else partCensus.push(observation)
     rows.push(row)
   }
   return {
@@ -583,7 +585,7 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
     },
     finish(){
       if(overflow||source.partCount>10000)return
-      try{return {rows,census:prefix+census.join(',')+']]'}}catch{return}
+      try{return {rows,census:prefix+partCensus.join(',')+'],['+bodyCensus.join(',')+']]'}}catch{return}
     }
   }
 }

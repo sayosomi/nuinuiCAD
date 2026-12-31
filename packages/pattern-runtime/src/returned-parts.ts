@@ -63,17 +63,24 @@ function matchesSnapshot(actual:unknown,expected:unknown,depth=0):boolean{
     Object.hasOwn(actual,key)&&matchesSnapshot((actual as Record<string,unknown>)[key],value,depth+1))
 }
 
-// The private Worker channel supplies a bounded snapshot independent of the
-// mutable rows. Never derive Part calls from the geometry construction ledger.
+// The actual private Worker channel supplies separate emitted Part and body
+// observations, independent of derived parent labels. Never derive Part calls
+// from geometry construction origin. This parser does not grant authority.
 export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceSites,value:unknown,geometry:readonly CanvasGeometry[]):ReturnedParts|undefined{
   try{
     if(!publication||!exact(raw,['rows','census'])||typeof raw.census!=='string'||raw.census.length>1024*1024
       ||!list(raw.rows,10000)||!raw.rows.length)return
     const snapshot:unknown=JSON.parse(raw.census)
-    if(!list(snapshot,2)||snapshot[0]!==publication||!matchesSnapshot(raw.rows,snapshot[1]))return
+    if(!list(snapshot,3)||snapshot[0]!==publication||!list(snapshot[1],10000)||!list(snapshot[2],10000))return
+    const partCensus=snapshot[1],bodyCensus=snapshot[2]
+    if(partCensus.length+bodyCensus.length!==raw.rows.length)return
+    let partCursor=0,bodyCursor=0
     const calls=new Set(sites.calls.filter(c=>c.operation==='part').map(c=>c.id))
     const canonical=canvasBodyKeys(geometry)
     const seen=new Set<string>(),objects=new Map<number,string>(),instances=new Map<string,number>()
+    const geometryObjects=new Map<number,CanvasGeometry>()
+    const ancestor=(a:Path,b:Path)=>a.length<b.length&&a.every((key,i)=>b[i]===key)
+    const aliasSignature=(item:CanvasGeometry)=>{const copy:Record<string,unknown>={...item};delete copy.path;return JSON.stringify(copy)}
     const parts:Part[]=[],bodies:Body[]=[],open:number[]=[]
     let cursor=0
     for(const row of raw.rows){
@@ -83,12 +90,16 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
       const path=Object.freeze(keys.slice()),key=JSON.stringify(path)
       if(seen.has(key))return
       seen.add(key)
+      const manifest=typeof evidence==='string'?bodyCensus[bodyCursor++]:partCensus[partCursor++]
+      if(!matchesSnapshot([keys,object,evidence],manifest))return
       if(!parts.length){
         if(parent!==-1||path.length||typeof evidence==='string')return
       }else{
         if(!index(parent)||!path.length)return
-        while(open.length&&open.at(-1)!==parent)parts[open.pop()!]!.end=bodies.length
-        if(!open.length)return
+        // Close completed actual structural subtrees and check the nearest
+        // remaining exact ancestor, not a claimed ordinal or dotted prefix.
+        while(open.length&&!ancestor(parts[open.at(-1)!]!.path,path))parts[open.pop()!]!.end=bodies.length
+        if(!open.length||open.at(-1)!==parent)return
       }
       const signature=JSON.stringify(evidence)
       if(objects.has(object)&&objects.get(object)!==signature)return
@@ -96,6 +107,9 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
       if(typeof evidence==='string'){
         const item=geometry[cursor++]
         if(!item||item.kind!==evidence||JSON.stringify(item.path)!==key)return
+        const earlier=geometryObjects.get(object)
+        if(earlier&&aliasSignature(earlier)!==aliasSignature(item))return
+        if(!earlier)geometryObjects.set(object,item)
         if(canonical.has(key))bodies.push(Object.freeze({path,owner:parent,object}))
       }else{
         let target=value
@@ -113,7 +127,7 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
         parts.push({path,parent,object,frames,start:bodies.length,end:bodies.length})
       }
     }
-    if(cursor!==geometry.length||bodies.length!==canonical.size)return
+    if(partCursor!==partCensus.length||bodyCursor!==bodyCensus.length||cursor!==geometry.length||bodies.length!==canonical.size)return
     for(const id of open)parts[id]!.end=bodies.length
     for(const part of parts)Object.freeze(part)
     return Object.freeze({parts:Object.freeze(parts),bodies:Object.freeze(bodies)})

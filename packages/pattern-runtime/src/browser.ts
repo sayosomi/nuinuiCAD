@@ -112,6 +112,16 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
   })
 }
 
+// Sole producer is the real, validated private Worker response below. A
+// replaceable transport can see a challenge, but cannot publish authority.
+const returnedPartReceipts=new WeakMap<WorkerReply,{id:string;receipt:string}>()
+export function readReturnedPartReceipt(reply:WorkerReply,id:string,consume=true):unknown{
+  const received=returnedPartReceipts.get(reply)
+  if(!received||received.id!==id)return
+  if(consume)returnedPartReceipts.delete(reply)
+  try{return JSON.parse(received.receipt)}catch{return undefined}
+}
+
 export class BrowserWorkerTransport implements ExecutionTransport {
   private frame: HTMLIFrameElement | undefined
   private port: MessagePort | undefined
@@ -229,7 +239,14 @@ export class BrowserWorkerTransport implements ExecutionTransport {
               if('canvasGeometry' in message&&message.canvasGeometry!==undefined){
                 if(this.persistent&&!this.transientCanvas||!validCanvasGeometry(value,message.canvasGeometry))throw new Error('Invalid Canvas geometry')
                 reply={...reply,canvasGeometry:message.canvasGeometry}
-                if(publication&&!this.persistent&&'returnedParts' in message)publication.capture(reply,message.returnedParts)
+                if(publication&&!this.persistent&&'returnedParts' in message){
+                  // The actual private channel owns this receipt; pin its
+                  // original identity and bytes before exposing the reply.
+                  try{
+                    const receipt=JSON.stringify(message.returnedParts)
+                    if(receipt&&receipt.length<=2*1024*1024)returnedPartReceipts.set(reply,{id:publication.id,receipt})
+                  }catch{/* Membership alone is optional. */}
+                }
               }
               if(this.persistent){
                 if(!('trace' in message)||!validTrace(message.trace)||!('reuseFallback' in message)||typeof message.reuseFallback!=='boolean')throw new Error('Invalid part trace')

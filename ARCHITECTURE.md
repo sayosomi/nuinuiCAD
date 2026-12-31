@@ -650,8 +650,11 @@ the sidecar only for the admitted current execution and resolves selection
 against the matching source table. For traced Canvas previews the same
 serialization records actual returned Part objects, their invocation frames
 and emitted containment separately from geometry construction provenance.
-The session admits this optional evidence only with the current source and
-complete ordered Canvas geometry. Canonical body membership excludes synthetic
+The private Browser Worker channel pins the actual returned-Part/body manifest
+against the original reply and current publication. Generic transports cannot
+mint membership authority. The session independently verifies nearest structural
+parents, same-object aliases, current source and complete ordered Canvas geometry.
+Canonical body membership excludes synthetic
 path projections and remains independent of Host visibility. The drawing root
 anchors containment without becoming a selectable Part.
 Source edits are minimal, type-checked

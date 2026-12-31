@@ -1,4 +1,5 @@
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
+import { readReturnedPartReceipt } from './browser.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
@@ -124,17 +125,10 @@ export class PatternSession {
         }, this.timeoutMs)
       })
       const id=preview&&sites?globalThis.crypto?.randomUUID?.():undefined
-      let captured:ExecutionResult|undefined,receipt:unknown,duplicate=false
-      const publication:PartPublication|undefined=id?{id,capture(reply,evidence){
-        if(captured){duplicate=true;return}
-        captured=reply
-        // Pin the independent string census before returning control to
-        // the adapter. Any later mutation of the rows fails comparison.
-        if(evidence&&typeof evidence==='object')receipt={...evidence}
-      }}:undefined
+      const publication:PartPublication|undefined=id?{id}:undefined
       let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable,transientCanvas,publication)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
-      if(duplicate||captured!==result)receipt=undefined
+      const receipt=id&&result.status==='success'?readReturnedPartReceipt(result,id):undefined
       if(result.status==='success'&&result.offsetWarnings!==undefined&&(!preview||!validOffsetWarnings(result.offsetWarnings))){
         const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
         this.latest={identity,result:failure};return failure

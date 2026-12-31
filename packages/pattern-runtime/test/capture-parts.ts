@@ -1,5 +1,6 @@
 import type { ExecutionTransport, PreparedPattern } from '../src/contracts.ts'
 import { PatternSession } from '../src/session.ts'
+import { readReturnedPartReceipt } from '../src/browser.ts'
 
 // Exercise the actual transport once, retaining the wire evidence only in
 // the trusted test host for the independent corruption probes below.
@@ -8,14 +9,10 @@ export async function captureParts(pattern:PreparedPattern,wasm:Uint8Array,trans
   const session=new PatternSession(()=>({...pattern,trusted:true}),()=>({
     async run(...args){
       const sink=args[6]
-      if(sink){
-        publication=sink.id
-        args[6]={id:sink.id,capture(reply,raw){
-          receipt=raw
-          sink.capture(reply,raw)
-        }}
-      }
-      return transport.run(...args)
+      publication=sink?.id
+      const result=await transport.run(...args)
+      if(publication)receipt=readReturnedPartReceipt(result,publication,false)
+      return result
     },
     dispose:()=>transport.dispose()
   }),5000)
