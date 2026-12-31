@@ -411,6 +411,45 @@ assert.throws(()=>transform(rawOffset,{from:zero,to:point(1e20,0)}))
     assert.deepEqual(mirrorMove(value,from,a),mirrorMove(expected[i]!,from,a))
   })
 }
+// A collection transforms each actual geometry at most once. Distinct
+// equal-valued Points remain distinct drawing occurrences.
+{
+  const inputs=[a,line,a,curve,line] as const
+  const result=transform(inputs,opts)
+  assert.equal(result.length,5)
+  assert.equal(result[0],result[2])
+  assert.equal(result[1],result[4])
+  assert.deepEqual(result,inputs.map(value=>transform(value,opts)))
+  assert.ok(Object.isFrozen(result))
+  assert.notEqual(result[0],a)
+  assert.notEqual(result[1],line)
+  xy(a,5,7)
+  xy(line.end,7,4)
+  const equalPoint=point(a.x,a.y)
+  const distinct=transform({source:[a,equalPoint,a] as const,...opts})
+  assert.deepEqual(distinct[0],distinct[1])
+  assert.notEqual(distinct[0],distinct[1])
+  assert.equal(distinct[0],distinct[2])
+  const reflected=mirrorMove({source:inputs,axisPoint1:from,axisPoint2:a})
+  assert.equal(reflected[0],reflected[2])
+  assert.equal(reflected[1],reflected[4])
+  assert.deepEqual(reflected,inputs.map(value=>mirrorMove(value,from,a)))
+  const again=transform(inputs,opts)
+  assert.notEqual(again[0],result[0])
+  assert.equal(again[0],again[2])
+  // Selecting an actual path endpoint or center preserves that projection.
+  const leftFirst=transform([line.start,line,line.start] as const,opts)
+  assert.equal(leftFirst[0],leftFirst[1].start)
+  assert.equal(leftFirst[0],leftFirst[2])
+  const pathFirst=transform([line,line.end] as const,opts)
+  assert.equal(pathFirst[0].end,pathFirst[1])
+  const centerFirst=mirrorMove([original.center,original] as const,from,a)
+  assert.equal(centerFirst[0],centerFirst[1].center)
+  const baseline=[ordinaryPathCertificateStats(),nativePathReferenceStats()]
+  assert.throws(()=>transform([longOffset,line,farQuarter] as const,{from:zero,scale:1.25}),/arc radius loses precision/)
+  assert.deepEqual([ordinaryPathCertificateStats(),nativePathReferenceStats()],baseline)
+  near(transform(longOffset,{from:zero,scale:2}).length,40)
+}
 for(const field of ['contributions','closed','warnings']){
   const parse=JSON.parse,before=nativePathReferenceStats()
   let changed=false

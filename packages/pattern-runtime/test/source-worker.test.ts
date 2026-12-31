@@ -2818,3 +2818,35 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.ok(verifyExistingReferenceProposal(sites,proposed.sites,target('reflected'),final.changes,
     [{role:'axisPoint1',selected:at('c'),uses},{role:'source',selected:at('other'),uses}],proposed.outputs,proposed.uses))
 }))
+
+test('direct collection transform computes each actual geometry once in the Canvas Worker',{timeout:120000},()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(4,2),b=point(20,10),line=segment(a,b)
+  const moved=transform([a,line,a] as const,{from:a,to:b})
+  const reflected=mirrorMove({source:moved,axisPoint1:point(0,0),axisPoint2:point(1,0)})
+  return {a,line,moved,reflected,same:moved[0]===moved[2],different:moved[0]!==a,reflectedSame:reflected[0]===reflected[2]}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'collection-transform',revision:'collection-transform',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const value=result.value as {a:{x:number;y:number};line:{length:number};moved:[{x:number;y:number},{length:number},{x:number;y:number}];reflected:[{x:number;y:number},{length:number},{x:number;y:number}];same:boolean;different:boolean;reflectedSame:boolean}
+  assert.deepEqual(value.a,{x:4,y:2})
+  assert.equal(value.same,true)
+  assert.equal(value.different,true)
+  assert.equal(value.reflectedSame,true)
+  assert.deepEqual(value.moved[0],{x:20,y:10})
+  assert.deepEqual(value.moved[2],value.moved[0])
+  assert.deepEqual(value.reflected[0],{x:20,y:-10})
+  assert.deepEqual(value.reflected[2],value.reflected[0])
+  assert.equal(value.moved[1].length,value.line.length)
+  assert.equal(value.reflected[1].length,value.line.length)
+  // Batch provenance is a later stage, not multiple fabricated scalar calls.
+  assert.ok(result.sourceOutputs?.some(o=>o.path.join('.')==='a'))
+  assert.ok(!result.sourceOutputs?.some(o=>o.path[0]==='moved'||o.path[0]==='reflected'))
+}))

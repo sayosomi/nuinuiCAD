@@ -23,6 +23,11 @@ export function checkTypes() {
     [Segment,Segment,Point,Point,Segment,Point]>>
   const results:Results=true
   void [results,moved,reflected,copied,reflectedPoint,refined,refinedPoint]
+  const batch=transform([a,edge,a] as const,{from:a})
+  const mirroredBatch=mirrorMove({source:[edge,a] as const,axisPoint1:a,axisPoint2:b})
+  const exactBatch:Assert<Equal<typeof batch,readonly [Point,Segment,Point]>>=true
+  const exactMirrorBatch:Assert<Equal<typeof mirroredBatch,readonly [Segment,Point]>>=true
+  void [batch,mirroredBatch,exactBatch,exactMirrorBatch]
   const polylines=[transform(poly,{from:a}),transform({source:poly,from:b}),
     mirrorMove(poly,a,b),mirrorMove({source:poly,axisPoint1:a,axisPoint2:b})] as const
   const exactPolylines:Assert<Equal<typeof polylines,readonly [Polyline,Polyline,Polyline,Polyline]>>=true
