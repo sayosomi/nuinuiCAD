@@ -294,12 +294,13 @@ export function inspectBezierEvidence(curve: Bezier): BezierEvidence {
 type ArcEvidence=Readonly<{kind:'arcLine';center:Point;start:Point;end:Point;radius:number;startAngleDeg:number;endAngleDeg:number;
   startTangentAngleDeg:number;endTangentAngleDeg:number;sweepAngleDeg:number;length:number}>
 const arcEvidence=new WeakMap<Arc,ArcEvidence>()
+const arcPresentationStart=new WeakMap<Arc,number>()
 function arcDirection(value:unknown):ArcDirection{
   if(value!=='clockwise'&&value!=='counterclockwise')throw new TypeError('Expected clockwise or counterclockwise')
   return value
 }
 function arcResult(value:unknown,authoredCenter?:Point):Arc{
-  const result=objectRecord(value,['path','direction','startAngleDeg','endAngleDeg','startRadiusAngleDeg','endRadiusAngleDeg'])
+  const result=objectRecord(value,['path','direction','startAngleDeg','endAngleDeg','startRadiusAngleDeg','endRadiusAngleDeg','presentationStartAngleDeg'])
   const raw=objectRecord(result.path,['kind','center','start','end','radius','startAngleDeg','endAngleDeg','startTangentAngleDeg','endTangentAngleDeg','sweepAngleDeg','length'])
   if(raw.kind!=='arcLine')throw Error('Invalid WASM arc kind')
   const actualCenter=objectPoint(raw.center),start=objectPoint(raw.start),end=objectPoint(raw.end)
@@ -311,7 +312,10 @@ function arcResult(value:unknown,authoredCenter?:Point):Arc{
   const arc:Arc=Object.freeze({kind:'arc',center,start,end,radius,length,sweepAngleDeg,direction:directionValue,
     startAngleDeg:direction(result.startAngleDeg),endAngleDeg:direction(result.endAngleDeg),
     startRadiusAngleDeg:direction(result.startRadiusAngleDeg),endRadiusAngleDeg:direction(result.endRadiusAngleDeg)})
+  const presentationStart=finite(result.presentationStartAngleDeg,'arc presentation start angle')
+  if(presentationStart<0||presentationStart>360||arc.startRadiusAngleDeg!==undefined&&arc.startRadiusAngleDeg!==presentationStart)throw Error('Invalid WASM arc presentation direction')
   paths.add(arc)
+  arcPresentationStart.set(arc,presentationStart)
   arcEvidence.set(arc,Object.freeze({kind:'arcLine',center,start,end,radius,length,sweepAngleDeg,
     startAngleDeg:finite(raw.startAngleDeg,'raw start angle'),endAngleDeg:finite(raw.endAngleDeg,'raw end angle'),
     startTangentAngleDeg:finite(raw.startTangentAngleDeg,'raw start tangent'),endTangentAngleDeg:finite(raw.endTangentAngleDeg,'raw end tangent')}))
@@ -382,7 +386,7 @@ export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'point';point:CanvasPosition} |
   {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
   {kind:'bezier';segments:readonly CanvasCubic[]} |
-  {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number}
+  {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
 const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
 // Exact geometry from genuine SDK identities, not shape matching or a second
@@ -392,7 +396,7 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   if(!paths.has(value))return undefined
   const item=value as Path
   if(item.kind==='segment')return {kind:'segment',path,start:position(item.start),end:position(item.end)}
-  if(item.kind==='arc'){const a=inspectArcEvidence(item as Arc);return {kind:'arc',path,center:position(a.center),start:position(a.start),end:position(a.end),radius:a.radius,startAngleDeg:a.startAngleDeg,endAngleDeg:a.endAngleDeg,sweepAngleDeg:a.sweepAngleDeg,startTangentAngleDeg:a.startTangentAngleDeg,endTangentAngleDeg:a.endTangentAngleDeg,length:a.length}}
+  if(item.kind==='arc'){const a=inspectArcEvidence(item as Arc);return {kind:'arc',path,center:position(a.center),start:position(a.start),end:position(a.end),radius:a.radius,startAngleDeg:a.startAngleDeg,endAngleDeg:a.endAngleDeg,sweepAngleDeg:a.sweepAngleDeg,startTangentAngleDeg:a.startTangentAngleDeg,endTangentAngleDeg:a.endTangentAngleDeg,length:a.length,presentationStartAngleDeg:arcPresentationStart.get(item as Arc)!}}
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
     start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)
   }))}

@@ -73,6 +73,11 @@ test('real wasm: directed arcs, three circle points, public measurement and inva
     if(end===null)assert.equal(g.endAngleDeg,null);else close(g.endAngleDeg,end)
     assert.equal(g.direction,direction)
   }
+  const huge=h.call({op:'arc',center:[0,0],radius:10,startAngle:1e308,endAngle:1e308,direction:'counterclockwise'})
+  assert.equal(huge.ok,true);assert.equal(huge.geometry.path.startAngleDeg,1e308)
+  assert.equal(huge.geometry.presentationStartAngleDeg,huge.geometry.startRadiusAngleDeg)
+  const radians=huge.geometry.presentationStartAngleDeg*(Math.PI/180)
+  close(xy(huge.geometry.path.start),[10*Math.cos(radians),10*Math.sin(radians)])
   const through=h.call({op:'through',point1:[10,0],point2:[0,-10],point3:[-10,0],startAngle:0,endAngle:90})
   assert.equal(through.ok,true);close(through.geometry.path.length,5*Math.PI);close(xy(through.geometry.path.end),[0,10])
   for(const input of [{op:'arc',center:[0,0],radius:0,startAngle:0,endAngle:90,direction:'clockwise'},

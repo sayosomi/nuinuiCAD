@@ -107,7 +107,7 @@ const data=()=>{
     else if(item.kind==='arc'){
       const point=(p:CanvasPosition,role:string):ComputedPoint=>({kind:'point',elementId:elementId+':'+role,name:name+'.'+role,...p})
       arcs.push({kind:'arcLine',elementId,name,centerPointId:null,center:point(item.center,'center'),start:point(item.start,'start'),end:point(item.end,'end'),
-        radius:item.radius,startAngleDeg:item.startAngleDeg,endAngleDeg:item.endAngleDeg,sweepAngleDeg:item.sweepAngleDeg,
+        radius:item.radius,startAngleDeg:item.presentationStartAngleDeg,endAngleDeg:item.presentationStartAngleDeg+item.sweepAngleDeg,sweepAngleDeg:item.sweepAngleDeg,
         startTangentAngleDeg:item.startTangentAngleDeg,endTangentAngleDeg:item.endTangentAngleDeg,length:item.length})
     }else curves.push({elementId,name,segments:item.segments})
   }
@@ -119,7 +119,7 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
     if(item.kind==='point')return [item.point]
     if(item.kind==='segment')return [item.start,item.end]
     if(item.kind==='bezier')return item.segments.flatMap(s=>[s.start,s.control1,s.control2,s.end])
-    const bounds=canvasPathSegmentsDrawingBounds([{kind:'arc',center:item.center,radius:item.radius,startAngleDeg:item.startAngleDeg,sweepAngleDeg:item.sweepAngleDeg}])
+    const bounds=canvasPathSegmentsDrawingBounds([{kind:'arc',center:item.center,radius:item.radius,startAngleDeg:item.presentationStartAngleDeg,sweepAngleDeg:item.sweepAngleDeg}])
     return bounds?[item.start,item.end,{x:bounds.minX,y:bounds.minY},{x:bounds.maxX,y:bounds.maxY}]:[item.start,item.end]
   })
   if(!positions.length)return

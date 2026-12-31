@@ -159,12 +159,21 @@ fn arc_result(arc: StructuralArcLine, direction: &str) -> Result<Value, String> 
     let canonical = identity_free_arc_value(&geometry)
         .ok_or_else(|| "Arc produced invalid canonical geometry".to_owned())?;
     let (start, end, start_radius, end_radius) = arc_public_angles(&canonical);
+    // Canvas consumes a bounded presentation direction from the actual
+    // Rust endpoint rather than applying JS trig to huge authored angles.
+    // For a sub-epsilon or coincident radius vector the public direction
+    // is intentionally undefined; the normalized authored angle is only
+    // a display fallback, never a public measurement or geometry input.
+    let presentation_start =
+        start_radius.unwrap_or_else(|| super::math::normalize_degrees(arc.start_angle_deg));
+    finite(&[presentation_start])?;
+
     for angle in [start, end, start_radius, end_radius].into_iter().flatten() {
         finite(&[angle])?;
     }
     Ok(
         json!({"path":canonical,"direction":direction,"startAngleDeg":start,
-        "endAngleDeg":end,"startRadiusAngleDeg":start_radius,"endRadiusAngleDeg":end_radius}),
+        "endAngleDeg":end,"startRadiusAngleDeg":start_radius,"endRadiusAngleDeg":end_radius,"presentationStartAngleDeg":presentation_start}),
     )
 }
 

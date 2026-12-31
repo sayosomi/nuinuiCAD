@@ -459,7 +459,7 @@ const testArcs=async()=>{
   editor.selection=new vscode.Selection(doc.positionAt(returnAt),doc.positionAt(returnAt))
   await cmd('nuinuiCAD.openCanvas')
   const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
-  const arcs=first.geometry.filter(g=>g.kind==='arc');assert.equal(arcs.length,5)
+  const arcs=first.geometry.filter(g=>g.kind==='arc');assert.equal(arcs.length,7)
   assert.equal(arcs.find(g=>g.path.join('.')==='full').sweepAngleDeg,360)
   assert.equal(arcs.find(g=>g.path.join('.')==='cw').sweepAngleDeg,-270)
   const toScreen=(x,y)=>({x:first.size.width/2+first.viewport.panX+x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-y*first.viewport.zoom})
@@ -467,6 +467,12 @@ const testArcs=async()=>{
     const p=toScreen(x,y);assert.ok(p.x>=0&&p.y>=0&&p.x<=first.size.width&&p.y<=first.size.height,'actual full-circle fit misses a cardinal point '+JSON.stringify(p))
   }
   await until(canvasActive,'arc Canvas activation')
+  const huge=arcs.find(g=>g.path.join('.')==='huge'),hugeZero=arcs.find(g=>g.path.join('.')==='hugeZero')
+  assert.equal(hugeZero.startAngleDeg,1e308);assert.ok(Number.isFinite(hugeZero.presentationStartAngleDeg))
+  const angle=(huge.presentationStartAngleDeg+huge.sweepAngleDeg/2)*Math.PI/180
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(huge.center.x+huge.radius*Math.cos(angle),huge.center.y+huge.radius*Math.sin(angle))})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='huge'?o:undefined},'actual large finite angle arc hit')
+
   await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(10/Math.sqrt(2),10/Math.sqrt(2))})
   const selected=await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='quarter'?o:undefined},'actual arc path hit')
   await cmd('nuinuiCAD.copyCanvasReference')

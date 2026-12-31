@@ -344,9 +344,10 @@ const Piece=definePart(({cw}:{cw:boolean})=>{
   const defaultArc=arc(center,15)
   const full=arc(center,7,0,360)
   const zero=arc(center,3,{endAngle:0})
+  const huge=arc(center,10,1e308,1e308)
   const throughCurve=through(point(10,0),point(0,-10),point(-10,0),{startAngle,endAngle})
   const defaultThrough=through(point(20,0),point(0,-20),point(-20,0))
-  return {center,circle,positional,mixed,defaultArc,full,zero,throughCurve,defaultThrough}
+  return {center,circle,positional,mixed,defaultArc,full,zero,huge,throughCurve,defaultThrough}
 })
 const Drawing=definePart(()=>({first:Piece({cw:false}),second:Piece({cw:true})}))
 export const view=canvas({draw:()=>Drawing({})})
@@ -373,7 +374,7 @@ export const view=canvas({draw:()=>Drawing({})})
     const endAngleRole=arcNamed.arguments.find(a=>a.role==='endAngle')!
     assert.deepEqual(arcQuery(endAngleRole.value,firstArc),{status:'ok',rows:[{role:'endAngle',value:'90',unit:'deg',copy:'90'}],path:['first','circle']})
     const arcShapes=arcResult.canvasGeometry!.filter(g=>g.kind==='arc')
-    assert.equal(arcShapes.length,16)
+    assert.equal(arcShapes.length,18)
     assert.equal(arcShapes.find(g=>g.path.join('.')==='first.full')?.sweepAngleDeg,360)
     assert.equal(arcShapes.find(g=>g.path.join('.')==='first.zero')?.sweepAngleDeg,0)
     const defaultArc=arcOutputs.find(o=>o.path.join('.')==='first.defaultArc')!
@@ -382,6 +383,12 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.deepEqual(arcSites.calls.find(c=>c.id===defaultThrough.site)?.arguments.map(a=>a.role),['point1','point2','point3'])
     assert.equal(arcShapes.find(g=>g.path.join('.')==='first.defaultArc')?.sweepAngleDeg,90)
     assert.equal(arcShapes.find(g=>g.path.join('.')==='first.defaultThrough')?.sweepAngleDeg,90)
+    const huge=arcShapes.find(g=>g.path.join('.')==='first.huge')!
+    assert.equal(huge.startAngleDeg,1e308)
+    assert.ok(Number.isFinite(huge.presentationStartAngleDeg)&&huge.presentationStartAngleDeg>=0&&huge.presentationStartAngleDeg<=360)
+    const radians=huge.presentationStartAngleDeg*(Math.PI/180)
+    assert.ok(Math.abs(huge.start.x-huge.radius*Math.cos(radians))<1e-9&&Math.abs(huge.start.y-huge.radius*Math.sin(radians))<1e-9)
+
     const throughOutput=arcOutputs.find(o=>o.path.join('.')==='first.throughCurve')!
     assert.equal(arcSites.calls.find(c=>c.id===throughOutput.site)?.operation,'through')
     assert.ok(arcResult.sourceUses?.some(u=>u.target.site===arcNamed.id&&u.role==='center'&&u.input?.site===arcOutputs.find(o=>o.path.join('.')==='first.center')?.site))

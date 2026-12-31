@@ -35,7 +35,9 @@ const Drawing=definePart(()=>{
   const cw=arc(point(20,0),5,{direction:'clockwise',startAngle:0,endAngle:90})
   const via=through(point(26,25),point(20,19),point(14,25),{startAngle:0,endAngle:90})
   const zero=arc(center,3,{endAngle:0})
-  return {center,quarter,full,cw,via,zero}
+  const huge=arc(point(-20,-20),8,1e16,1e16+90)
+  const hugeZero=arc(point(-20,20),5,1e308,1e308)
+  return {center,quarter,full,cw,via,zero,huge,hugeZero}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
