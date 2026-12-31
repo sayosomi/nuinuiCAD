@@ -1,0 +1,341 @@
+//! #3687 native behavior witnesses for offset descendants. These are legacy
+//! materialized evaluator contracts, not a new SDK geometry implementation.
+use super::bezier_math::{distance, Point};
+use super::bezier_path::approximate_segment_length;
+use super::extract_path_interval::{
+    extract_path_interval, path_distance, tangent_angle, ExtractBoundary,
+};
+use super::line_path::{geometry_length, point_at_distance_from_endpoint};
+use super::path_reverse_geometry::reverse_line_like_geometry;
+use super::{evaluate_document_input, EvaluationInput, EvaluationPayload};
+use serde_json::{json, Value};
+
+fn coordinate(x: f64, y: f64) -> Value {
+    json!({"mode":"coordinate","x":x,"y":y})
+}
+fn native(elements: &[Value]) -> EvaluationPayload {
+    let input: EvaluationInput = serde_json::from_value(json!({"elements":elements})).unwrap();
+    evaluate_document_input(input)
+}
+fn geometry<'a>(result: &'a EvaluationPayload, id: &str) -> &'a Value {
+    result
+        .computed_geometry
+        .iter()
+        .find(|g| g["elementId"] == id)
+        .unwrap()
+}
+fn segments(g: &Value) -> &[Value] {
+    g["segments"].as_array().unwrap()
+}
+fn length(g: &Value) -> f64 {
+    g["length"].as_f64().unwrap()
+}
+fn stored_sum(g: &Value) -> f64 {
+    segments(g).iter().map(length).sum()
+}
+fn point(v: &Value) -> Point {
+    Point {
+        x: v["x"].as_f64().unwrap(),
+        y: v["y"].as_f64().unwrap(),
+    }
+}
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-9, "{a} != {b}");
+}
+fn same_point(a: &Value, b: &Value) {
+    close(point(a).x, point(b).x);
+    close(point(a).y, point(b).y);
+}
+fn curve_elements(side: &str, offset: f64) -> Vec<Value> {
+    vec![
+        json!({"id":"curve","name":"curve","type":"bezierCurve","activity":"visible","startPoint":coordinate(0.,0.),"endPoint":coordinate(100.,0.),"startHandleAngleDeg":0,"startHandleLength":65,"endHandleAngleDeg":45,"endHandleLength":65,"intermediatePoints":[]}),
+        json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["curve"],"offset":offset,"side":side,"closed":false}),
+    ]
+}
+fn mixed_elements() -> Vec<Value> {
+    vec![
+        json!({"id":"arc","name":"arc","type":"arcLine","activity":"visible","centerPoint":coordinate(0.,0.),"radius":10,"startAngleDeg":0,"endAngleDeg":90,"direction":"counterclockwise"}),
+        json!({"id":"curve","name":"curve","type":"bezierCurve","activity":"visible","startPoint":coordinate(0.,10.),"endPoint":coordinate(50.,60.),"startHandleAngleDeg":30,"startHandleLength":20,"endHandleAngleDeg":60,"endHandleLength":20,"intermediatePoints":[]}),
+        json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["arc","curve"],"offset":3,"side":"right","closed":false}),
+    ]
+}
+fn cubic_midpoint(s: &Value) -> Point {
+    assert_eq!(s["kind"], "bezier");
+    let a = point(&s["start"]);
+    let b = point(&s["control1"]);
+    let c = point(&s["control2"]);
+    let d = point(&s["end"]);
+    Point {
+        x: (a.x + 3. * b.x + 3. * c.x + d.x) / 8.,
+        y: (a.y + 3. * b.y + 3. * c.y + d.y) / 8.,
+    }
+}
+fn split(elements: &[Value], source: &str, at: Point) -> EvaluationPayload {
+    let mut all = elements.to_vec();
+    all.push(
+        json!({"id":"cut","name":"cut","type":"freePoint","activity":"visible","x":at.x,"y":at.y}),
+    );
+    all.push(json!({"id":"far","name":"far","type":"splitLine","activity":"visible","baseLineId":source,"splitPoint":{"mode":"reference","pointId":"cut"}}));
+    native(&all)
+}
+fn trim_start(elements: &[Value], source: &str, at: Point) -> EvaluationPayload {
+    let mut all = elements.to_vec();
+    all.push(json!({"id":"trim","name":"trim","type":"extendTrim","activity":"visible","endpoint":{"lineId":source,"endpointKey":"start"},"point":coordinate(at.x,at.y)}));
+    native(&all)
+}
+fn join(elements: &[Value], ids: &[&str]) -> EvaluationPayload {
+    let mut all = elements.to_vec();
+    all.push(json!({"id":"joined","name":"joined","type":"joinedPath","activity":"visible","pathIds":ids,"closed":false}));
+    native(&all)
+}
+
+#[test]
+fn native_curve_split_and_trim_have_different_public_lengths_for_retained_controls() {
+    let elements = curve_elements("right", 3.);
+    let baseline = native(&elements);
+    assert!(baseline.errors.is_empty());
+    let original = geometry(&baseline, "ofs");
+    assert_eq!(segments(original).len(), 3);
+    close(length(original), 113.21845370992855);
+    close(length(original), stored_sum(original));
+    let at = cubic_midpoint(&segments(original)[0]);
+    let divided = split(&elements, "ofs", at);
+    assert!(divided.errors.is_empty(), "{:?}", divided.errors);
+    let near = geometry(&divided, "ofs");
+    let far = geometry(&divided, "far");
+    assert_eq!(near["kind"], "offsetLine");
+    assert_eq!(far["kind"], "offsetLine");
+    assert_eq!(&segments(far)[1..], &segments(original)[1..]);
+    close(length(near), 36.22995542087885);
+    close(length(far), 76.99503420414575);
+    close(stored_sum(far), 76.99246455062493);
+    assert!(length(far) > stored_sum(far));
+    close(
+        length(far),
+        segments(far)
+            .iter()
+            .map(|s| approximate_segment_length(s, 32).unwrap())
+            .sum(),
+    );
+    let clipped = trim_start(&elements, "ofs", at);
+    assert!(clipped.errors.is_empty(), "{:?}", clipped.errors);
+    let trimmed = geometry(&clipped, "ofs");
+    assert_eq!(trimmed["kind"], "offsetLine");
+    assert_eq!(&segments(trimmed)[1..], &segments(original)[1..]);
+    close(length(trimmed), stored_sum(trimmed));
+    assert!(length(far) - length(trimmed) > 0.001);
+    same_point(&far["end"], &trimmed["end"]);
+    let reader_length = path_distance(far, point(&far["start"]), point(&far["end"])).unwrap();
+    close(reader_length, length(far));
+    let original_public = geometry_length(original).unwrap();
+    let at_ratio_one = point_at_distance_from_endpoint(original, "start", original_public).unwrap();
+    let end = point(&original["end"]);
+    assert!(
+        distance(
+            Point {
+                x: at_ratio_one.0,
+                y: at_ratio_one.1
+            },
+            end
+        ) > 1e-4
+    );
+    let from_other = point_at_distance_from_endpoint(original, "end", original_public).unwrap();
+    let start = point(&original["start"]);
+    assert!(
+        distance(
+            Point {
+                x: from_other.0,
+                y: from_other.1
+            },
+            start
+        ) > 1e-4
+    );
+    let measured = path_distance(original, start, end).unwrap();
+    assert!(measured > original_public);
+    for (direction, endpoint) in [("start", end), ("end", start)] {
+        let (x, y) = point_at_distance_from_endpoint(original, direction, measured).unwrap();
+        close(distance(Point { x, y }, endpoint), 0.);
+        let (x, y) = point_at_distance_from_endpoint(original, direction, measured + 1.).unwrap();
+        close(distance(Point { x, y }, endpoint), 1.);
+    }
+    let near_joint = length(&segments(original)[0]);
+    for direction in ["start", "end"] {
+        for d in [
+            near_joint - 0.0005,
+            near_joint + 0.0005,
+            original_public + 1.,
+        ] {
+            let (x, y) = point_at_distance_from_endpoint(original, direction, d).unwrap();
+            assert!(x.is_finite() && y.is_finite());
+        }
+    }
+    let endpoint = point(&original["start"]);
+    assert!(!split(&elements, "ofs", endpoint).errors.is_empty());
+}
+
+#[test]
+fn native_join_and_auto_reverse_do_not_normalize_offset_segments() {
+    let elements = curve_elements("right", 3.);
+    let baseline = native(&elements);
+    let original = geometry(&baseline, "ofs");
+    let joined = join(&elements, &["ofs"]);
+    assert!(joined.errors.is_empty(), "{:?}", joined.errors);
+    let joined_path = geometry(&joined, "joined");
+    assert_eq!(joined_path["kind"], "joinedPath");
+    assert_eq!(segments(joined_path), segments(original));
+    close(length(joined_path), length(original));
+    let mut joined_elements = elements.clone();
+    joined_elements.push(json!({"id":"joined","name":"joined","type":"joinedPath","activity":"visible","pathIds":["ofs"],"closed":false}));
+    let chopped = split(
+        &joined_elements,
+        "joined",
+        cubic_midpoint(&segments(original)[0]),
+    );
+    assert!(chopped.errors.is_empty(), "{:?}", chopped.errors);
+    let far = geometry(&chopped, "far");
+    assert_eq!(far["kind"], "joinedPath");
+    close(length(far), 76.99503420414575);
+    close(stored_sum(far), 76.99246455062493);
+    let legacy_rev = reverse_line_like_geometry(original).unwrap();
+    close(length(&legacy_rev), length(original));
+    assert!(stored_sum(&legacy_rev) - length(&legacy_rev) > 0.001);
+    let sdk_rev = super::path_reverse_geometry::reverse_identity_free_path(original).unwrap();
+    close(length(&sdk_rev), length(original));
+    close(stored_sum(&sdk_rev), stored_sum(original));
+    let legacy_double = reverse_line_like_geometry(&legacy_rev).unwrap();
+    same_point(&legacy_double["start"], &original["start"]);
+    same_point(&legacy_double["end"], &original["end"]);
+    close(length(&legacy_double), length(original));
+    assert!(stored_sum(&legacy_double) - length(&legacy_double) > 0.001);
+    let end = point(&original["end"]);
+    let mut lead_elements = elements.clone();
+    lead_elements.push(json!({"id":"lead","name":"lead","type":"line","activity":"visible","startPoint":coordinate(end.x+10.,end.y),"endPoint":coordinate(end.x,end.y)}));
+    let auto = join(&lead_elements, &["lead", "ofs"]);
+    assert!(auto.errors.is_empty(), "{:?}", auto.errors);
+    let auto_path = geometry(&auto, "joined");
+    same_point(&auto_path["end"], &original["start"]);
+    close(length(auto_path), 10. + stored_sum(&legacy_rev));
+    assert!((length(auto_path) - (10. + length(original))).abs() > 0.001);
+}
+
+#[test]
+fn native_extract_retains_sampled_arc_endpoint_without_neighbour_and_remeasures_cubics() {
+    let elements = mixed_elements();
+    let baseline = native(&elements);
+    assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+    let original = geometry(&baseline, "ofs");
+    let old = segments(original);
+    assert_eq!(old.len(), 2);
+    assert_eq!(old[0]["kind"], "arc");
+    assert_eq!(old[1]["kind"], "bezier");
+    let inward = old[0]["radius"].as_f64().unwrap()
+        - distance(point(&old[0]["center"]), point(&old[0]["end"]));
+    assert!(inward > 0.001);
+    let whole = extract_path_interval(
+        original,
+        &ExtractBoundary::Start,
+        &ExtractBoundary::End,
+        "whole",
+        "whole",
+    )
+    .unwrap();
+    let new = segments(&whole.geometry);
+    assert_eq!(whole.geometry["kind"], "joinedPath");
+    close(length(&whole.geometry), stored_sum(&whole.geometry));
+    assert!(length(&whole.geometry) > length(original));
+    close(
+        length(&new[1]),
+        approximate_segment_length(&old[1], 32).unwrap(),
+    );
+    same_point(&new[0]["end"], &old[0]["end"]);
+    let arc_only = extract_path_interval(
+        original,
+        &ExtractBoundary::Start,
+        &ExtractBoundary::Point(point(&old[0]["end"])),
+        "arc",
+        "arc",
+    )
+    .unwrap();
+    assert_eq!(segments(&arc_only.geometry).len(), 1);
+    let arc = &segments(&arc_only.geometry)[0];
+    assert_eq!(arc["kind"], "arc");
+    same_point(&arc["end"], &old[0]["end"]);
+    close(length(arc), length(&old[0]));
+    let back = reverse_line_like_geometry(&arc_only.geometry).unwrap();
+    same_point(&back["start"], &old[0]["end"]);
+    let arc_start = point(&old[0]["start"]);
+    let arc_end = point(&old[0]["end"]);
+    assert!(
+        path_distance(&arc_only.geometry, arc_start, arc_end).is_err(),
+        "native station lookup rejects its inward standalone arc endpoint"
+    );
+    assert!(tangent_angle(&arc_only.geometry, arc_end).is_err());
+    let center = point(&old[0]["center"]);
+    let radius = old[0]["radius"].as_f64().unwrap();
+    let angle = (old[0]["startAngleDeg"].as_f64().unwrap()
+        + old[0]["sweepAngleDeg"].as_f64().unwrap() / 2.)
+        .to_radians();
+    let midpoint = Point {
+        x: center.x + radius * angle.cos(),
+        y: center.y + radius * angle.sin(),
+    };
+    let fresh_cut = extract_path_interval(
+        original,
+        &ExtractBoundary::Start,
+        &ExtractBoundary::Point(midpoint),
+        "cut",
+        "cut",
+    )
+    .unwrap();
+    let cut_arc = &segments(&fresh_cut.geometry)[0];
+    assert_eq!(cut_arc["kind"], "arc");
+    let actual = point(&cut_arc["end"]);
+    close(distance(actual, center), radius);
+    close(distance(actual, midpoint), 0.);
+    assert!(tangent_angle(&fresh_cut.geometry, actual).is_ok());
+}
+
+#[test]
+fn native_gap_join_and_extract_disagree_on_connectivity_and_closed_split_is_explicit() {
+    let elements = curve_elements("left", 30.);
+    let baseline = native(&elements);
+    assert!(baseline.errors.is_empty());
+    let source = geometry(&baseline, "ofs");
+    assert!(segments(source)
+        .windows(2)
+        .any(|v| distance(point(&v[0]["end"]), point(&v[1]["start"])) > 7.));
+    let joined = join(&elements, &["ofs"]);
+    assert!(joined.errors.is_empty(), "{:?}", joined.errors);
+    let path = geometry(&joined, "joined");
+    assert_eq!(segments(path), segments(source));
+    let extract = extract_path_interval(
+        source,
+        &ExtractBoundary::Start,
+        &ExtractBoundary::End,
+        "extracted",
+        "extracted",
+    );
+    assert_eq!(extract.unwrap_err().code, "invalid-source");
+    let closed = vec![
+        json!({"id":"rect","name":"rect","type":"polyline","activity":"visible","points":[coordinate(0.,0.),coordinate(50.,0.),coordinate(50.,30.),coordinate(0.,30.)],"closed":true}),
+        json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["rect"],"offset":3,"side":"right","closed":true}),
+    ];
+    let scene = native(&closed);
+    assert!(scene.errors.is_empty(), "{:?}", scene.errors);
+    let offset = geometry(&scene, "ofs");
+    assert_eq!(offset["closed"], true);
+    let first = &segments(offset)[0];
+    let a = point(&first["start"]);
+    let b = point(&first["end"]);
+    let cut = split(
+        &closed,
+        "ofs",
+        Point {
+            x: (a.x + b.x) / 2.,
+            y: (a.y + b.y) / 2.,
+        },
+    );
+    assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+    assert_eq!(geometry(&cut, "ofs")["closed"], false);
+    assert_eq!(geometry(&cut, "far")["closed"], false);
+}
