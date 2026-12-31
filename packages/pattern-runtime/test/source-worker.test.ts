@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referencePickExpressionRoster, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, freshReferenceExpressionRoster, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import { matchingScalarLedgers, completeScalarRosters } from '../src/scalar-invocation.ts'
 import type { CanvasGeometry, CanvasJoinedPrimitive, SourceInspection } from '@nuinuicad/sdk/development'
@@ -458,6 +458,9 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(referencePickExpressions(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,chosenC,polyResult.sourceUses!).some(c=>c.expression==='c'),false,'a distinct per-instance point must not be used for every execution')
     const chosenCommon=polyOutputs.find(o=>o.path.join('.')==='common')!
     assert.ok(referencePickExpressions(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,chosenCommon,polyResult.sourceUses!).some(c=>c.expression==='common'))
+    const roster=[chosenC,chosenCommon,polyOutputs.find(o=>o.path.join('.')==='first.named')!]
+    assert.deepEqual(referencePickExpressionRoster(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,roster,polyResult.sourceUses!),
+      roster.map(selected=>({selected,choices:referencePickExpressions(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,selected,polyResult.sourceUses!)})).filter(v=>v.choices.length))
     const polyEdit=planSourceEdit(polySites,polySnapshot,entry,auth(polySnapshot),namedCall.id,pointRole.role,'common')!
     assert.ok(polyEdit)
     const polyText=polySnapshot.files[0]!.text
@@ -1817,6 +1820,9 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.ok(!firstChoices.some(c=>c.expression==='items[0]!'),'partial pick must not assume mutable array membership')
     const wholePath=drawn.sourceOutputs!.find(o=>o.path.join('.')==='line')!
     assert.deepEqual(freshReferenceExpressions(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,wholePath),[],'a path cannot fill a point hole')
+    const freshRoster=[wholePath,actualA]
+    assert.deepEqual(freshReferenceExpressionRoster(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,freshRoster,firstDraft!,drawn.sourceUses!),
+      freshRoster.map(selected=>({selected,choices:freshReferenceExpressions(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,selected,firstDraft,drawn.sourceUses!)})).filter(v=>v.choices.length))
     const firstPick=planFreshReference(candidate.sourceSites!,preview,freshSnapshot,entry,auth(freshSnapshot),'entry.ts',firstSelection,firstChoices.find(c=>c.expression==='a')!,firstDraft)!
     assert.ok(firstPick&&!firstPick.completed)
     const partialText=freshText.slice(0,firstPick.write.range.start)+firstPick.write.newText+freshText.slice(firstPick.write.range.end)

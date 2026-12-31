@@ -53,6 +53,59 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testKeyboardPick=async()=>{
+  const doc=await open('keyboard.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const initial=await renderedAfter(0)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('segment(loner,')+'segment('.length
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+5))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'Keyboard Pick active')
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'},'Keyboard Pick ready')
+  write({step:'TS keyboard Pick'})
+  await until(()=>fs.existsSync(path.join(root,'keyboard-pick-done')),'keyboard pick sent')
+  await until(()=>doc.getText()===original.replace('segment(loner,','segment(alias,'),'exact keyboard alias edit')
+  assert.equal(doc.version,version+1)
+  const next=await renderedAfter(initial.generation)
+  const edge=next.geometry.find(g=>g.path.join('.')==='picked')
+  assert.deepEqual(edge.start,{x:0,y:0})
+  assert.deepEqual(edge.end,{x:40,y:0})
+  const acceptedText=doc.getText(),acceptedVersion=doc.version
+  const edit=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at2=acceptedText.indexOf('segment(alias,')+'segment('.length
+  edit.selection=new vscode.Selection(doc.positionAt(at2),doc.positionAt(at2+5))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas')
+  await until(canvasActive,'Keyboard cancellation Pick active')
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'},'Keyboard cancellation Pick ready')
+  const roster=action=>cmd('nuinuiCAD.testTsCanvasKeyboardRoster',action)
+  await roster('hold');await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  write({step:'TS keyboard Pick focus race'})
+  await until(async()=>await roster('count')===1,'actual first roster held')
+  write({step:'TS first roster held'})
+  await until(async()=>await roster('count')===2,'actual refocused new roster held')
+  await roster('release-one');write({step:'TS old roster released'})
+  await until(()=>fs.existsSync(path.join(root,'keyboard-stale-ignored')),'old roster not applied')
+  await roster('release-all');write({step:'TS fresh roster released'})
+  await until(()=>fs.existsSync(path.join(root,'keyboard-mixed-done')),'keyboard to real pointer pick sent')
+  await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).some(o=>o.type==='referencePickChoice'&&o.selected?.path.join('.')==='loner'),'actual pointer choose delivered')
+  assert.equal(doc.getText(),acceptedText);assert.equal(doc.version,acceptedVersion)
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  await until(()=>doc.getText()===acceptedText.replace('segment(alias,','segment(loner,'),'exact pointer pick after stale roster')
+  assert.equal(doc.version,acceptedVersion+1)
+  const mixed=await renderedAfter(next.generation),mixedText=doc.getText(),mixedVersion=doc.version
+  const mixedLine=mixed.geometry.find(g=>g.path.join('.')==='picked')
+  assert.deepEqual(mixedLine.start,{x:15,y:25})
+  const edit3=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at3=mixedText.indexOf('segment(loner,')+'segment('.length
+  edit3.selection=new vscode.Selection(doc.positionAt(at3),doc.positionAt(at3+5))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'Keyboard cancel after pointer Pick active')
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'},'Keyboard cancel ready')
+  write({step:'TS keyboard Pick cancel'})
+  await until(()=>fs.existsSync(path.join(root,'keyboard-cancel-done')),'keyboard cancel sent')
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='cancelled'||vscode.window.activeTextEditor?.document===doc},'keyboard Escape cancels Pick')
+  assert.equal(doc.getText(),mixedText);assert.equal(doc.version,mixedVersion)
+  write({step:'keyboard selection, focus-race recovery, pointer highlight, exact Worker-authorized edits and cancellation PASS'})
+}
+
 const testSpacePan=async()=>{
   const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
   const legacy=await open('viewport.nui'),legacyText=legacy.getText(),legacyVersion=legacy.version
@@ -1672,6 +1725,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='keyboardPick'){await testKeyboardPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='spacePan'){await testSpacePan();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='viewportGrid'){await testViewportGrid();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}

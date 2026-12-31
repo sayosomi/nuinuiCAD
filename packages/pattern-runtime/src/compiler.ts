@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import ts from 'typescript'
 import { authorized } from './contracts.ts'
-import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
+import { analyzeSourceSites, analyzeCanvasSourceSites, discoverCanvasEntries, instrumentSourceSites, incompleteArgument, planArgumentEdit, planIncompleteEdit, referencePickArgument, scopedReferenceExpressions, prepareScopedReferenceExpressions, freshReferenceDraft, existingReferenceDraft, planFreshReferenceEdit } from './source-sites.ts'
 import type { SourceSites, Span, ReferenceExpression, FreshReferenceDraft, ExistingDraftChange } from './source-sites.ts'
 import type { SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { applicableReferenceBindings, referenceDraftHole, sameReferenceOccurrence, referenceKind } from './reference-pick.ts'
@@ -339,6 +339,21 @@ export function referencePickExpressions(table:SourceSites,snapshot:PatternSnaps
     .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
 }
 
+/** Accessible keyboard roster, using the same lexical authority as mouse Pick,
+ * but one Program per request rather than one per rendered value. */
+export function referencePickExpressionRoster(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  site:string,role:string,selecteds:readonly SourceOutput[],uses:readonly SourceUse[]){
+  const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
+  if(snapshot.dependencies.length>0||!authorized(authority,identity))return []
+  const target=table.calls.find(c=>c.id===site),arg=target?.arguments.find(a=>a.role===role)
+  if(!target||!arg)return []
+  const bindings=selecteds.map(selected=>({selected,bindings:applicableReferenceBindings(table,target,role,selected,uses)})).filter(v=>v.bindings.length)
+  if(!bindings.length)return []
+  const resolve=prepareScopedReferenceExpressions(table,identity,sources,readSdk(),target.file,arg.value.start)
+  if(!resolve)return []
+  return bindings.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)].sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
+}
+
 // Copy is a read-only reference query. Return stable candidates and, only
 // for an exact actual SDK value slot, candidates that require one complete
 // hypothetical consuming evaluation. Share one lexical query for both.
@@ -448,6 +463,24 @@ export function freshReferenceExpressions(table:SourceSites,prior:PatternSnapsho
     .filter(c=>draft.holes.length===1||c.sequentialInitialization&&!c.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member)))
     .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))
 }
+export function freshReferenceExpressionRoster(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,
+  authority:ExecutionAuthority,file:string,selection:Span,selecteds:readonly SourceOutput[],proof?:FreshReferenceDraft,uses:readonly SourceUse[]=[]){
+  const context=freshDraftContext(table,prior,current,entry,authority)
+  const draft=context&&draftForContext(context,file,selection,proof)
+  if(!context||!draft)return []
+  const bindingRoster=selecteds.filter(selected=>referenceKind(table,selected)===draft.selected.referenceKind).map(selected=>({
+    selected,bindings:draft.existing?applicableReferenceBindings(table,draft.existing.target,draft.selected.role,selected,uses)
+      :(selected.bindings??[]).filter(b=>b.count===1&&b.totalCount===1)
+  })).filter(v=>v.bindings.length)
+  if(!bindingRoster.length)return []
+  const anchor=draft.existing?.target.arguments.find(a=>a.role===draft.selected.role)?.value.start??draft.insertion.start
+  const resolve=prepareScopedReferenceExpressions(table,context.old,context.previous,readSdk(),file,anchor)
+  if(!resolve)return []
+  return bindingRoster.map(({selected,bindings})=>({selected,choices:[...resolve(bindings)]
+    .filter(c=>draft.holes.length===1||c.sequentialInitialization&&!c.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member)))
+    .sort((a,b)=>a.expression.length-b.expression.length||a.expression.localeCompare(b.expression))})).filter(v=>v.choices.length)
+}
+
 export function planFreshReference(table:SourceSites,prior:PatternSnapshot,current:PatternSnapshot,entry:Entry,
   authority:ExecutionAuthority,file:string,selection:Span,candidate:ReferenceExpression,proof?:FreshReferenceDraft){
   const context=freshDraftContext(table,prior,current,entry,authority)

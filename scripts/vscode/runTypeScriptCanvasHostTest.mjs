@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,7 +20,7 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='viewportGrid'||testScenario==='spacePan'){
+if(testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -46,6 +46,15 @@ line edgeLine = segment(start: base, end: tip)
 const Drawing=definePart((_:object)=>{
   const base=point(0,0),tip=point(40,0),loner=point(15,25)
   return {base,tip,loner,edgeLine:segment(base,tip)}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
+  writeFileSync(join(workspace,'keyboard.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const base=point(0,0),tip=point(40,0),loner=point(15,25)
+  const alias=base
+  const picked=segment(loner,tip)
+  return {base,tip,loner,picked}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -466,6 +475,92 @@ try{
     }
     throw Error('Native command matrix stage did not arrive: '+name)
   }
+  if(testScenario==='keyboardPick'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const status=frame.locator('header [role=status]')
+    const waitLabel=async(label)=>{
+      const deadline=Date.now()+15000
+      while((await status.textContent())!==label){
+        if(Date.now()>deadline)throw Error('Expected keyboard cursor '+label+', got '+await status.textContent())
+        await new Promise(r=>setTimeout(r,30))
+      }
+    }
+    await waitCommandStep('TS keyboard Pick')
+    await frame.locator('canvas').waitFor()
+    await window.keyboard.press('ArrowDown')
+    await waitLabel('base · base')
+    await window.keyboard.press('ArrowUp')
+    await waitLabel('loner · loner')
+    await window.keyboard.press('ArrowDown')
+    await waitLabel('base · base')
+    await window.keyboard.press('ArrowRight')
+    await waitLabel('base · alias')
+    await window.keyboard.press('ArrowLeft')
+    await waitLabel('base · base')
+    await window.keyboard.press('ArrowRight')
+    await waitLabel('base · alias')
+    await window.keyboard.press('Space')
+    writeFileSync(join(workspace,'keyboard-pick-done'),'ok')
+    await waitCommandStep('TS keyboard Pick focus race')
+    const canvas=frame.locator('canvas')
+    // Observe the actual response after the app's earlier registered
+    // message handler, not the already-existing pending text.
+    await canvas.evaluate(el=>{
+      const win=el.ownerDocument.defaultView
+      el.dataset.testRosterReceipts='[]'
+      el.__observeRoster=e=>{
+        if(e.data?.type!=='keyboardPickRoster')return
+        queueMicrotask(()=>{
+          const receipts=JSON.parse(el.dataset.testRosterReceipts)
+          receipts.push({roster:e.data.roster,status:el.ownerDocument.querySelector('header [role=status]').textContent})
+          el.dataset.testRosterReceipts=JSON.stringify(receipts)
+        })
+      }
+      win.addEventListener('message',el.__observeRoster)
+    })
+    const receipts=()=>canvas.evaluate(el=>JSON.parse(el.dataset.testRosterReceipts))
+    const receiptCount=async(count)=>{
+      const deadline=Date.now()+5000
+      while((await receipts()).length<count){
+        if(Date.now()>deadline)throw Error('Actual released roster response did not arrive')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      return await receipts()
+    }
+    await window.keyboard.press('ArrowDown')
+    await waitCommandStep('TS first roster held')
+    await waitLabel('Finding accessible references…')
+    await window.keyboard.press('F1')
+    const quick=window.locator('.quick-input-widget:visible')
+    await quick.waitFor()
+    await window.keyboard.press('Escape');await quick.waitFor({state:'hidden'})
+    await canvas.focus()
+    assert.equal(await canvas.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el),true)
+    await window.keyboard.press('ArrowDown')
+    await waitCommandStep('TS old roster released')
+    const old=await receiptCount(1)
+    assert.equal(old[0].status,'Finding accessible references…','old roster arrived and was not applied')
+    await waitLabel('Finding accessible references…')
+    writeFileSync(join(workspace,'keyboard-stale-ignored'),'ok')
+    await waitCommandStep('TS fresh roster released')
+    const both=await receiptCount(2)
+    assert.notEqual(both[0].roster,both[1].roster,'different actual host roster nonces')
+    assert.equal(both[1].status,'base · base')
+    await canvas.evaluate(el=>el.ownerDocument.defaultView.removeEventListener('message',el.__observeRoster))
+    await waitLabel('base · base')
+    const selectedLabel=frame.locator('text.overlay-element-identity-primary-selected')
+    await selectedLabel.filter({hasText:/^base$/}).waitFor()
+    const loner=frame.locator('text[data-element-identity]').filter({hasText:/^loner$/})
+    const p=await loner.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    await canvas.click({position:p})
+    await selectedLabel.filter({hasText:/^loner$/}).waitFor()
+    assert.equal(await selectedLabel.filter({hasText:/^base$/}).count(),0,'pointer claim must replace keyboard highlight during actual proof')
+    writeFileSync(join(workspace,'keyboard-mixed-done'),'ok')
+    await waitCommandStep('TS keyboard Pick cancel')
+    await window.keyboard.press('ArrowDown');await waitLabel('base · base')
+    await window.keyboard.press('Escape')
+    writeFileSync(join(workspace,'keyboard-cancel-done'),'ok')
+  }
   if(testScenario==='spacePan'){
     const current=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const marker=(name)=>current.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
@@ -486,8 +581,7 @@ try{
       await focusViewport(viewport)
       const before=await position(mark),box=await viewport.boundingBox()
       // Space alone is inert in ordinary mode.
-      await window.keyboard.press('Space')
-      assert.deepEqual(await position(mark),before)
+      if(releaseFirst){await window.keyboard.press('Space');assert.deepEqual(await position(mark),before)}
       const from={x:box.x+before.x,y:box.y+before.y}
       await window.keyboard.down('Space')
       await window.mouse.move(from.x,from.y)
