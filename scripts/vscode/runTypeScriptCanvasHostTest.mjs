@@ -503,6 +503,30 @@ try{
     writeFileSync(join(workspace,'keyboard-pick-done'),'ok')
     await waitCommandStep('TS keyboard Pick focus race')
     const canvas=frame.locator('canvas')
+    // Observe the actual response after the app's earlier registered
+    // message handler, not the already-existing pending text.
+    await canvas.evaluate(el=>{
+      const win=el.ownerDocument.defaultView
+      el.dataset.testRosterReceipts='[]'
+      el.__observeRoster=e=>{
+        if(e.data?.type!=='keyboardPickRoster')return
+        queueMicrotask(()=>{
+          const receipts=JSON.parse(el.dataset.testRosterReceipts)
+          receipts.push({roster:e.data.roster,status:el.ownerDocument.querySelector('header [role=status]').textContent})
+          el.dataset.testRosterReceipts=JSON.stringify(receipts)
+        })
+      }
+      win.addEventListener('message',el.__observeRoster)
+    })
+    const receipts=()=>canvas.evaluate(el=>JSON.parse(el.dataset.testRosterReceipts))
+    const receiptCount=async(count)=>{
+      const deadline=Date.now()+5000
+      while((await receipts()).length<count){
+        if(Date.now()>deadline)throw Error('Actual released roster response did not arrive')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      return await receipts()
+    }
     await window.keyboard.press('ArrowDown')
     await waitCommandStep('TS first roster held')
     await waitLabel('Finding accessible references…')
@@ -514,9 +538,15 @@ try{
     assert.equal(await canvas.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el),true)
     await window.keyboard.press('ArrowDown')
     await waitCommandStep('TS old roster released')
+    const old=await receiptCount(1)
+    assert.equal(old[0].status,'Finding accessible references…','old roster arrived and was not applied')
     await waitLabel('Finding accessible references…')
     writeFileSync(join(workspace,'keyboard-stale-ignored'),'ok')
     await waitCommandStep('TS fresh roster released')
+    const both=await receiptCount(2)
+    assert.notEqual(both[0].roster,both[1].roster,'different actual host roster nonces')
+    assert.equal(both[1].status,'base · base')
+    await canvas.evaluate(el=>el.ownerDocument.defaultView.removeEventListener('message',el.__observeRoster))
     await waitLabel('base · base')
     const selectedLabel=frame.locator('text.overlay-element-identity-primary-selected')
     await selectedLabel.filter({hasText:/^base$/}).waitFor()
