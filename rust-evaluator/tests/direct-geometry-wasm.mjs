@@ -2081,3 +2081,39 @@ test('certified presentation preserves exact native geometry and public directio
   assert.equal(exact({op:'ordinaryPresentation',...altered}).ok,false)
   assert.equal(h.call({op:'ordinaryPresentation',path:moved.path,certificate:reversed.certificate}).ok,false)
 })
+
+test('lazy joined arc replay binds both contours to the exact operation and live source',async()=>{
+  const h=await host(),instance='3692abcdef0123456789abcdef012345'
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const reject=g=>assert.equal(exact(g).ok,false)
+  run({op:'nativePathInit',instance})
+  for(const [startAngle,endAngle,direction] of [[350,400,'counterclockwise'],[10,-40,'clockwise']]){
+    const arc=run({op:'arc',center:[0,0],radius:10,startAngle,endAngle,direction})
+    const make=()=>run({op:'join',paths:[arc.path],closed:false,certificate:'ordinary'})
+    const source=make(),other=make()
+    const operation={kind:'reverse',source}
+    const raw=run({op:'reverse',path:source.path})
+    const derived=run({op:'ordinaryDerive',operation,legacy:[source.path]})
+    assert.equal(derived.path.segments[0].startAngleDeg,endAngle)
+    assert.notEqual(raw.path.segments[0].startAngleDeg,endAngle)
+    const proof={op:'ordinaryVerifyDerived',operation,...derived,legacy:raw}
+    run(proof)
+    reject({...proof,operation:{kind:'reverse',source:other}})
+    reject({...proof,legacy:undefined})
+    reject({...proof,path:raw.path})
+    reject({...proof,legacy:{path:derived.path}})
+    const nested={op:'ordinaryDerive',operation:{kind:'join',paths:[derived],closed:false},legacy:[raw.path]}
+    run(nested)
+    reject({...nested,legacy:[derived.path]})
+    for(const path of [raw.path,derived.path]){
+      const changed=structuredClone(path)
+      changed.segments[0].center.y=-0
+      assert.equal(path.segments[0].center.y,0)
+      reject(path===raw.path?{...proof,legacy:{path:changed}}:{...proof,path:changed})
+    }
+    const view=run({op:'ordinaryPresentation',...derived})
+    assert.deepEqual(view.path,derived.path)
+    reject({op:'ordinaryPresentation',path:raw.path,certificate:derived.certificate})
+  }
+})

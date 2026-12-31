@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { commonTangent,point,segment,polarLine,arc,bezier,join,offsetLine,extendTrim,edge,reverse,split,extract,onLine,distance,pathDistance,tangentAngle,lineDistance,lineAngle,intersection,bezierExtremePoint } from '@nuinuicad/sdk'
-import { beginSourceEvaluation,endSourceEvaluation,traceSourceCall,serializeSourceResult,initializeGeometryWasm,ordinaryPathCertificateStats,nativePathReferenceStats,canvasGeometry } from '@nuinuicad/sdk/development'
+import { beginSourceEvaluation,endSourceEvaluation,traceSourceCall,serializeSourceResult,initializeGeometryWasm,ensureOrdinaryPathCertificate,ordinaryPathCertificateStats,nativePathReferenceStats,canvasGeometry } from '@nuinuicad/sdk/development'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected actual WASM')
 initializeGeometryWasm(new WebAssembly.Module(readFileSync(artifact)))
@@ -108,4 +108,100 @@ try{
   const secondUse=serializeSourceResult(second,JSON.stringify).uses.find(u=>u.target.site==='certifiedJoin'&&u.role==='paths[0]')
   assert.equal(secondUse?.input?.site,'replacement')
 }finally{endSourceEvaluation()}
+
+// Each branch starts raw. Capture display geometry before the first custody
+// request, including the normalized start of the reversed arc.
+for(const [start,end,dir] of [[350,400,'counterclockwise'],[10,-40,'clockwise']] as const){
+  const fresh=()=>join([arc(p,10,start,end,dir)])
+  const raw=fresh(),cut=split(raw,onLine(raw,{ratio:.5}))
+  const outputs=[reverse(fresh()),extract(fresh(),'end','start'),cut.near,cut.far,
+    join([reverse(fresh())]),reverse(join([reverse(fresh())]))]
+  const before=structuredClone(outputs.map(o=>canvasGeometry(o,[])))
+  for(const [i,output] of outputs.entries()){
+    ensureOrdinaryPathCertificate(output)
+    assert.deepEqual(canvasGeometry(output,[]),before[i])
+    const mid=onLine(output,{ratio:.5})
+    length(pathDistance(output,output.start,mid),output.length/2)
+    assert.ok(Number.isFinite(tangentAngle(output,mid)))
+    length(extendTrim(output,'end',mid).length,output.length/2)
+    const again=reverse(reverse(output))
+    length(pathDistance(again,again.start,again.end),output.length)
+    assert.deepEqual(canvasGeometry(output,[]),before[i])
+  }
+  const hit=edge(outputs[0]!,'end',segment(point(5,0),point(12,0)),'start')
+  length(hit.intersection.x,10)
+  length(hit.first.length,10*40*Math.PI/180)
+}
+
+// Corrupt the actual response after native execution. Both stores must
+// remain unchanged even if a sibling has already decoded successfully.
+type Packet={
+  start?:number[];end:number[];length:number;direction?:string;startAngleDeg:number;endTangentAngle:number
+  path?:{sweepAngleDeg:number};joins?:unknown[];segments:{control1:{x:number}}[]
+  near?:{certificate?:unknown};far?:{path:{segments:{startAngleDeg:number}[]}}
+}
+function corrupt(run:()=>unknown,change:(g:Packet)=>boolean){
+  const parse=JSON.parse,ordinary=ordinaryPathCertificateStats(),retained=nativePathReferenceStats()
+  let changed=false
+  JSON.parse=(text,reviver)=>{
+    const response=parse(text,reviver)
+    if(!changed&&response?.ok)changed=change(response.geometry)
+    return response
+  }
+  try{assert.throws(run,/Invalid native ordinary response/)}finally{JSON.parse=parse}
+  assert.ok(changed)
+  assert.deepEqual(ordinaryPathCertificateStats(),ordinary)
+  assert.deepEqual(nativePathReferenceStats(),retained)
+}
+const trim=()=>extendTrim(source,'end',point(8,0))
+// The same trusted decoder must cover the proof response itself, not
+// just the presentation: a modified verification success cannot grant custody.
+corrupt(trim,g=>{if(g&&Object.keys(g).length===0){Object.assign(g,{unverified:true});return true}return false})
+corrupt(trim,g=>{if(g.start&&g.length===8){g.length=7;return true}return false})
+corrupt(trim,g=>{if(g.start){g.start[1]=-0;return true}return false})
+corrupt(()=>extendTrim(circ,'end',point(-10,0)),g=>{
+  if(g.direction&&g.path?.sweepAngleDeg===180){g.startAngleDeg=42;return true}return false
+})
+corrupt(()=>extendTrim(curve,'end',point(12,0)),g=>{
+  if(g.joins){g.segments[0]!.control1.x++;return true}return false
+})
+corrupt(()=>edge(off,'end',guide,'start'),g=>{if(g.start){g.end[0]=99;return true}return false})
+let presentations=0
+corrupt(()=>split(source,point(4,0)),g=>{
+  if(g.start&&++presentations===2){g.endTangentAngle=1;return true}return false
+})
+const rawJoinedArc=join([arc(p,10,350,400,'counterclockwise')])
+const lazy=split(rawJoinedArc,onLine(rawJoinedArc,{ratio:.5}))
+ensureOrdinaryPathCertificate(rawJoinedArc)
+corrupt(()=>ensureOrdinaryPathCertificate(lazy.near),g=>{
+  if(g.far){g.far.path.segments[0]!.startAngleDeg++;return true}return false
+})
+corrupt(()=>ensureOrdinaryPathCertificate(lazy.far),g=>{
+  if(g.near){delete g.near.certificate;return true}return false
+})
+ensureOrdinaryPathCertificate(lazy.near)
+ensureOrdinaryPathCertificate(lazy.far)
+// A raw sibling can itself have been corrupted long before custody.
+// The valid near half must remain unbound if the far replay fails.
+const parent=join([arc(p,10,350,400,'counterclockwise')])
+const at=onLine(parent,{ratio:.5})
+const parse=JSON.parse
+let intercepted=false
+JSON.parse=(text,reviver)=>{
+  const response=parse(text,reviver)
+  const far=response?.geometry?.far
+  if(far?.path?.kind==='joinedPath'){
+    far.path.segments[0].center.y=-0
+    intercepted=true
+  }
+  return response
+}
+const broken=(()=>{try{return split(parent,at)}finally{JSON.parse=parse}})()
+assert.ok(intercepted)
+ensureOrdinaryPathCertificate(parent)
+const live=ordinaryPathCertificateStats()
+for(const half of [broken.near,broken.far]){
+  assert.throws(()=>ensureOrdinaryPathCertificate(half),/Invalid or retired/)
+  assert.deepEqual(ordinaryPathCertificateStats(),live)
+}
 console.log('PASS typed SDK endpoint operations through actual native custody')

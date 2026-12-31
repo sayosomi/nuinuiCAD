@@ -1,5 +1,5 @@
 import type { InspectionValue } from './part-reuse.ts'
-import { bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
+import { bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
 import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
@@ -279,6 +279,12 @@ export function between(input:unknown,...rest:unknown[]):Point {
 type LazySplitOrigin=Readonly<{source:Path;at:readonly number[];near:WeakRef<Path>;far:WeakRef<Path>}>
 type DirectOrdinaryOrigin = Readonly<{kind:'primitive';construction:object;owners?:readonly Path[]}|{kind:'bezier';operation:object}|{kind:'join';paths:readonly Path[];closed:boolean}|
   {kind:'reverse';source:Path}|{kind:'extract';source:Path;left:object;right:object}|{kind:'split';pair:LazySplitOrigin}>
+// A lazy joined owner keeps its original display primitives. Only certified
+// consumers may see the separately verified, unwrapped native contour.
+const exactOrdinaryContours=new WeakMap<Path,object>()
+function certifiedContour(path:Path):object{
+  return exactOrdinaryContours.get(path)??canonicalPath(path)
+}
 const directOrdinaryOrigins=new WeakMap<Path,DirectOrdinaryOrigin>()
 function recordDirectOrdinaryOrigin<P extends Path>(path:P,origin:DirectOrdinaryOrigin):P{
   directOrdinaryOrigins.set(path,origin)
@@ -291,6 +297,7 @@ export function ensureOrdinaryPathCertificate(path:Path):object{
   if(!origin)throw Error('Native ordinary path provenance unavailable')
   requireNativePathStore()
   if(origin.kind==='split'){certifyLazySplit(origin.pair);return ordinaryPathCertificate(path)!}
+  let dual=false
   let result:unknown,verify:(certificate:unknown,canonical:object)=>unknown
   if(origin.kind==='primitive'){
     result=construct('certifiedPrimitive',{construction:origin.construction})
@@ -300,13 +307,19 @@ export function ensureOrdinaryPathCertificate(path:Path):object{
     verify=(certificate,path)=>construct('bezierVerify',{operation:origin.operation,certificate,path})
   }else if(origin.kind==='reverse'||origin.kind==='extract'){
     const derived=ordinaryOperation(origin.source,origin.kind,origin.kind==='extract'?{left:origin.left,right:origin.right}:{})
-    result=construct(derived.process, {operation:derived.operation})
-    verify=(certificate,canonical)=>construct(derived.verify,{operation:derived.operation,certificate,path:canonical,
-      ...(origin.kind==='extract'?{extractionStations:(path as ExtractedPath).extractionStations}:{})})
+    dual=origin.source.kind==='joinedPath'
+    result=construct(derived.process,{operation:derived.operation,...(dual?{legacy:[canonicalPath(origin.source)]}:{})})
+    verify=(certificate,canonical)=>{
+      const stations=origin.kind==='extract'?{extractionStations:(path as ExtractedPath).extractionStations}:{}
+      return construct(derived.verify,dual?
+        {operation:derived.operation,...result as object,legacy:{path:canonical,...stations}}:
+        {operation:derived.operation,certificate,path:canonical,...stations})
+    }
   }else if(origin.paths.some(p=>p.kind==='joinedPath'||ordinaryPathCertificate(p))){
     const operation={kind:'join',paths:origin.paths.map(p=>(p.kind==='joinedPath'||ordinaryPathCertificate(p))?ordinaryOperand(p):{path:canonicalPath(p)}),closed:origin.closed}
-    result=construct('ordinaryDerive',{operation})
-    verify=(certificate,path)=>construct('ordinaryVerifyDerived',{operation,certificate,path})
+    dual=true
+    result=construct('ordinaryDerive',{operation,legacy:origin.paths.map(canonicalPath)})
+    verify=(_certificate,path)=>construct('ordinaryVerifyDerived',{operation,...result as object,legacy:{path}})
   }else{
     const values=origin.paths.map(canonicalPath),closed=origin.closed
     result=construct('join',{paths:values,closed,certificate:'ordinary'})
@@ -314,9 +327,10 @@ export function ensureOrdinaryPathCertificate(path:Path):object{
   }
   const certificate=result&&typeof result==='object'?(result as Record<string,unknown>).certificate:undefined
   try{
-    objectRecord(result,['path','certificate'],origin.kind==='extract'?['extractionStations']:[])
+    const receipt=objectRecord(result,['path','certificate'],origin.kind==='extract'?['extractionStations']:[])
     objectRecord(verify(certificate,canonicalPath(path)),[])
     bindOrdinaryPathCertificate(path,certificate)
+    if(dual)exactOrdinaryContours.set(path,receipt.path as object)
     directOrdinaryOrigins.delete(path)
     return ordinaryPathCertificate(path)!
   }catch(error){
@@ -777,11 +791,11 @@ function nativePathCarrier(path:Path):object{
   if(reference)return reference
   if(isOffsetJoin(path)||path.kind==='offsetLine'&&joinedEvidence.get(path as OffsetPath)?.measurement)throw Error('Native derived offset reference unavailable')
   const certificate=ordinaryPathCertificate(path)
-  return certificate?{path:canonicalPath(path),certificate}:canonicalPath(path)
+  return certificate?{path:certifiedContour(path),certificate}:canonicalPath(path)
 }
 function measurementPath(path:Path):object{
   const certificate=ordinaryPathCertificate(path)
-  return certificate?{path:canonicalPath(path),certificate}:{path:nativePathCarrier(path)}
+  return certificate?{path:certifiedContour(path),certificate}:{path:nativePathCarrier(path)}
 }
 function canonicalPath(path:Path):object{
   const measured={startTangentAngleDeg:path.startAngleDeg??null,endTangentAngleDeg:path.endAngleDeg??null}
@@ -812,7 +826,8 @@ export type EdgeOptions=Readonly<{endpoint1:PathEndpoint;endpoint2:PathEndpoint;
 export type EdgeInput<A extends EndpointPath=EndpointPath,B extends EndpointPath=EndpointPath>=Readonly<{line1:A;line2:B}>&EdgeOptions
 export type EdgeResult<A extends EndpointPath=EndpointPath,B extends EndpointPath=EndpointPath>=Readonly<{first:SplitKind<A>;second:SplitKind<B>;intersection:Point}>
 function ordinaryOperand(path:Path):{path:object;certificate:object}{
-  return {path:canonicalPath(path),certificate:ensureOrdinaryPathCertificate(path)}
+  const certificate=ensureOrdinaryPathCertificate(path)
+  return {path:certifiedContour(path),certificate}
 }
 function ordinaryOperation(source:Path,kind:'reverse'|'split'|'extract',args:object){
   const bezier=source.kind==='bezier'&&kind!=='extract'
@@ -824,20 +839,25 @@ function discardOrdinaryPeer(value:unknown):void{
 }
 function certifyLazySplit(pair:LazySplitOrigin):void{
   const derived=ordinaryOperation(pair.source,'split',{at:pair.at})
-  const result=construct(derived.process,{operation:derived.operation})
+  const dual=pair.source.kind==='joinedPath'
+  const result=construct(derived.process,{operation:derived.operation,...(dual?{legacy:[canonicalPath(pair.source)]}:{})})
   const peer=(side:'near'|'far')=>result&&typeof result==='object'?(result as Record<string,unknown>)[side]:undefined
   try{
     objectRecord(result,['near','far'])
-    const owners=[] as {owner:Path;kind:'ordinary';value:unknown}[]
+    const owners=[] as {owner:Path;kind:'ordinary';value:unknown;contour:object}[]
     for(const side of ['near','far'] as const){
       const raw=objectRecord(peer(side),['path','certificate']),owner=pair[side].deref()
       if(owner){
-        objectRecord(construct(derived.verify,{operation:derived.operation,path:canonicalPath(owner),certificate:raw.certificate,side}),[])
-        owners.push({owner,kind:'ordinary',value:raw.certificate})
+        const proof=dual?{...raw,legacy:{path:canonicalPath(owner)}}:{path:canonicalPath(owner),certificate:raw.certificate}
+        objectRecord(construct(derived.verify,{operation:derived.operation,...proof,side}),[])
+        owners.push({owner,kind:'ordinary',value:raw.certificate,contour:raw.path as object})
       }
     }
     bindPathCustody(owners)
-    for(const {owner} of owners)directOrdinaryOrigins.delete(owner)
+    for(const {owner,contour} of owners){
+      if(dual)exactOrdinaryContours.set(owner,contour)
+      directOrdinaryOrigins.delete(owner)
+    }
     // The unpublished sibling can already have been collected; do not
     // extend its lifetime or repeat the native split later.
     for(const side of ['near','far'] as const)if(!pair[side].deref())discardOrdinaryPeer(peer(side))
@@ -876,13 +896,16 @@ function checkedEndpoint(value:unknown):PathEndpoint{
 function decodeOrdinaryEndpoint(value:unknown,source:Path):EndpointPath{
   const raw=objectRecord(value,['path','certificate'])
   const presentation=construct('ordinaryPresentation',{path:raw.path,certificate:raw.certificate})
+  let owner:EndpointPath
   switch(source.kind){
-    case 'segment':return pathResult('segment',objectRecord(presentation,pathFields))
-    case 'arc':return arcResult(presentation)
-    case 'bezier':return bezierResult(presentation)
-    case 'joinedPath':return segmentedPathResult(presentation,'joinedPath',undefined,'certifiedOrdinary')
+    case 'segment':owner=pathResult('segment',objectRecord(presentation,pathFields));break
+    case 'arc':owner=arcResult(presentation);break
+    case 'bezier':owner=bezierResult(presentation);break
+    case 'joinedPath':owner=segmentedPathResult(presentation,'joinedPath',undefined,'certifiedOrdinary');break
     default:throw Error('Invalid ordinary endpoint result kind')
   }
+  if(!sameNativeValue(canonicalPath(owner),raw.path))throw Error('Invalid native ordinary contour')
+  return owner
 }
 function retainedEndpointReceipt(value:unknown,source:Path):{path:unknown;reference:unknown;measurement:unknown}{
   const raw=source.kind==='offsetLine'?objectRecord(value,['path','reference','measurement','warnings']):objectRecord(value,['path','reference','measurement','offsetDerived'])

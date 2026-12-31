@@ -83,6 +83,34 @@ export function finite(value: unknown, label: string): number {
   return value
 }
 
+// The native presentation is computed from the certified path in WASM.
+// Compare the complete decoded packet with an independent read of those
+// immutable bytes, including nulls, field sets, array order and signed zero.
+const parseNative=JSON.parse
+export function sameNativeValue(actual:unknown,expected:unknown):boolean{
+  if(Object.is(actual,expected))return true
+  if(!actual||!expected||typeof actual!=='object'||typeof expected!=='object'||
+    Array.isArray(actual)!==Array.isArray(expected))return false
+  const keys=Reflect.ownKeys(expected)
+  return Reflect.ownKeys(actual).length===keys.length&&keys.every(key=>{
+    const field=Object.getOwnPropertyDescriptor(actual,key)
+    return field&&'value' in field&&sameNativeValue(field.value,Reflect.get(expected,key))
+  })
+}
+
+// If a decoded packet lost or replaced a token, release from the native
+// packet after reset. Never use the suspect token to identify its owner.
+function discardPacket(value:unknown):void{
+  if(!value||typeof value!=='object')return
+  const packet=value as Record<string,unknown>
+  if(Array.isArray(packet.outputs))for(const output of packet.outputs)discardPacket(output)
+  if(packet.near)discardPacket(packet.near)
+  if(packet.far)discardPacket(packet.far)
+  // Continue sibling cleanup even if a release response was itself corrupted.
+  if(packet.certificate)try{discardUnownedOrdinaryCertificate(packet.certificate)}catch{/* preserve original packet failure */}
+  if(packet.reference)try{discardUnownedNativePath(packet.reference)}catch{/* preserve original packet failure */}
+}
+
 export function construct(op: string, args: object): unknown {
   const wasm = requireGeometryWasm()
   // JSON numeric deserialization on the native boundary can round a
@@ -93,6 +121,7 @@ export function construct(op: string, args: object): unknown {
     if(!Number.isFinite(value))throw new TypeError('Geometry requires finite numeric values')
     return Object.is(value,-0)?'-0':value.toString()
   })
+  let unpublished:unknown
   const request=encoder.encode('{"version":1,"geometry":'+geometry+'}')
   try {
     const input = wasm.nui_geometry_prepare(request.byteLength) >>> 0
@@ -103,7 +132,18 @@ export function construct(op: string, args: object): unknown {
     if (!output || !length) throw new Error('Geometry WASM failed to return a response')
     // Run can grow memory. Obtain a fresh view, decode into owned JS values,
     // and never let a borrowed WASM pointer escape.
-    const response: unknown = JSON.parse(decoder.decode(new Uint8Array(wasm.memory.buffer, output, length)))
+    const text=decoder.decode(new Uint8Array(wasm.memory.buffer, output, length))
+    let response:unknown
+    const proofResponse=op==='verifyCertifiedPrimitive'||op==='bezierVerify'||op==='ordinaryVerifyDerived'||op==='ordinaryVerifyJoin'||
+      op==='ordinaryVerifyEndpoint'||op==='nativePathVerifyEndpoint'||op==='nativePathVerifyExact'||op==='nativePathVerifyOffsetJoined'||op==='verifyRetainedEdge'
+    if(proofResponse||op==='ordinaryPresentation'||op==='ordinaryDerive'||op==='ordinaryExtendTrim'||op==='retainedEdge'||
+      op==='bezierProcess'||op==='certifiedPrimitive'||op==='join'&&'certificate' in args){
+      const native:unknown=parseNative(text)
+      if(native&&typeof native==='object'&&'geometry' in native)unpublished=native.geometry
+      if(!sameNativeValue(JSON.parse(text),native))throw Error('Invalid native ordinary response')
+      unpublished=undefined
+      response=native
+    }else response=JSON.parse(text)
     if (typeof response !== 'object' || response === null || !('ok' in response)) {
       throw new Error('Invalid geometry WASM response')
     }
@@ -114,6 +154,7 @@ export function construct(op: string, args: object): unknown {
     return response.geometry
   } finally {
     wasm.nui_geometry_reset()
+    if(unpublished)discardPacket(unpublished)
   }
 }
 

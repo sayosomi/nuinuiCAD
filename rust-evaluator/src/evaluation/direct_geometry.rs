@@ -178,10 +178,12 @@ enum Geometry {
         target: [WireNumber; 2],
     },
     OrdinaryDerive {
+        legacy: Option<Vec<Object<WirePath>>>,
         operation: Object<ordinary_descendant::Operation>,
     },
     #[serde(rename_all = "camelCase")]
     OrdinaryVerifyDerived {
+        legacy: Option<Object<ordinary_descendant::Legacy>>,
         operation: Object<ordinary_descendant::Operation>,
         certificate: Object<OrdinaryToken>,
         path: Object<WirePath>,
@@ -557,7 +559,7 @@ impl WireExtractionStations {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum WireExtractBoundary {
     Start {},
@@ -2125,8 +2127,9 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             path,
             side,
         } => operation.0.verify(certificate.0, path.0, side),
-        Geometry::OrdinaryDerive { operation } => operation.0.derive(),
+        Geometry::OrdinaryDerive { operation, legacy } => operation.0.derive(legacy),
         Geometry::OrdinaryVerifyDerived {
+            legacy,
             operation,
             certificate,
             path,
@@ -2134,7 +2137,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             extraction_stations,
         } => operation
             .0
-            .verify(certificate.0, path.0, side, extraction_stations),
+            .verify(certificate.0, path.0, side, extraction_stations, legacy),
         Geometry::OrdinaryRelease { certificate } => certificate.0.release(),
         Geometry::OrdinaryStats { instance } => native_path_reference::ordinary_stats(&instance),
         Geometry::OrdinaryVerifyJoin {
