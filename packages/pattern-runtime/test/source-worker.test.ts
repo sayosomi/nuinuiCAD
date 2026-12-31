@@ -2956,3 +2956,47 @@ export const view=canvas({draw:()=>Root({})})
     await new Promise<void>(r=>server.close(()=>r()))
   }
 })
+
+test('public Group properties across modules retain concrete membership in the Canvas Worker',()=>withSourceWorker(async page=>{
+  const piece=`
+import {definePart,point,segment,group} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+export const Piece=definePart(({base,width}:{base:Point;width:number})=>{
+  const tip=point(base.x+width,base.y),edge=segment(base,tip)
+  const helper=point(99,99),outline=group([edge,base,helper])
+  return {base,edge,outline}
+})
+`
+  const text=`
+import {canvas,definePart,point,group} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart(()=>{
+  const base=point(0,0),left=Piece({base,width:8}),right=Piece({base,width:8})
+  const combined=group([right.outline,left.outline])
+  return {forward:left.outline,left,right,combined,base}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'group-module',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree?.groups)
+  const groups=tree.groups
+  const bodies=tree.bodies.map(b=>b.path.join('.'))
+  assert.deepEqual(bodies,['left.base','left.edge','right.base','right.edge','base'])
+  const group=(path:string)=>{
+    const id=groups.aliases.find(a=>a.path.join('.')===path)?.id
+    assert.notEqual(id,undefined)
+    const members=groups.members[id!]
+    assert.ok(members)
+    return {id,members:members.map(index=>bodies[index])}
+  }
+  assert.deepEqual(group('forward'),group('left.outline'))
+  assert.notEqual(group('left.outline').id,group('right.outline').id)
+  assert.deepEqual(group('left.outline').members,['left.base','left.edge'])
+  assert.deepEqual(group('right.outline').members,['right.base','right.edge'])
+  assert.deepEqual(group('combined').members,['left.base','left.edge','right.base','right.edge'])
+  assert.equal(result.canvasGeometry?.filter(g=>g.kind!=='point').length,2)
+  assert.ok(!result.canvasGeometry?.some(g=>g.path.includes('helper')||g.path.includes('outline')))
+}))
