@@ -971,3 +971,101 @@ test('native offset-origin join preserves gaps, chain lineage, exact stored prim
   assert.equal(exact({op:'reverse',path:last}).ok,false)
   result({op:'nativePathDispose',instance})
 })
+
+test('retained extract keeps materialized measurements, sampled endpoints and exact source stations',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='36910000000000000000000000000000'
+  result({op:'nativePathInit',instance})
+  const offset=(sources,distance=3,side='right',closed=false)=>result({op:'offsetLine',sources,distance,side,closed,suppressTrimWarnings:false,retention:'required'})
+  const join=(paths,closed=false)=>result({op:'join',paths,closed,retention:'required'})
+  const curvePath=({segments,length})=>({kind:'bezierCurve',segments,length})
+  const start={kind:'start'},end={kind:'end'},point=value=>({kind:'point',value})
+  const request=(source,left=start,right=end)=>({op:'extract',source,left,right,retention:'required'})
+  const extract=(...args)=>result(request(...args))
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  const curve=curvePath(result({op:'bezier',start:xy(arc.end),startAngle:30,startLength:20,intermediates:[],end:[50,60],endAngle:60,endLength:20}))
+  const root=offset([arc,curve]),joined=join([root.reference])
+  const [sampled]=root.path.segments,junction=point(xy(sampled.end))
+  close(Math.hypot(...junction.value),13-0.004784357092608715)
+  for(const source of [root.reference,joined.reference]){
+    for(const retention of [undefined,'ifCapacity'])assert.equal(exact({...request(source),retention}).ok,false)
+    const whole=extract(source),back=extract(source,end,start)
+    assert.equal(whole.offsetDerived,true)
+    assert.equal(whole.path.kind,'joinedPath')
+    assert.equal(whole.path.closed,false)
+    assert.ok(whole.path.length>root.path.length)
+    assert.deepEqual(whole.measurement,{contributions:whole.path.segments.map(s=>s.length),reverseSum:false})
+    assert.equal(back.path.length,whole.path.length)
+    assert.deepEqual(back.measurement,{contributions:[...whole.measurement.contributions].reverse(),reverseSum:true})
+    assert.deepEqual(back.extractionStations,{left:{segmentIndex:1,t:1},right:{segmentIndex:0,t:0}})
+    assert.deepEqual(back.path.segments[0].control1,whole.path.segments[1].control2)
+    const explicit=result({op:'reverse',path:back.reference})
+    assert.equal(explicit.offsetDerived,true)
+    assert.deepEqual(explicit.measurement,whole.measurement)
+    assert.equal(explicit.path.length,whole.path.length)
+    assert.equal(explicit.path.segments[1].length,back.path.segments[0].length)
+    result({op:'nativePathVerifyOffsetJoined',reference:explicit.reference,path:explicit.path,measurement:explicit.measurement})
+    const {reference,path,measurement,extractionStations}=back
+    const receipt={op:'nativePathVerifyOffsetJoined',source,reference,path,measurement,extractionStations}
+    result(receipt)
+    for(const change of [
+      {source:source===root.reference?joined.reference:root.reference},
+      {source:undefined,extractionStations:undefined},{measurement:undefined},
+      {measurement:{...measurement,reverseSum:false}},
+      {measurement:{...measurement,contributions:measurement.contributions.map(n=>n+1)}},
+      {extractionStations:{...extractionStations,left:{segmentIndex:0,t:1}}},
+      {extractionStations:{...extractionStations,right:{segmentIndex:0,t:Number.EPSILON}}},
+      {path:{...path,length:path.length+1}},
+    ])assert.equal(exact({...receipt,...change}).ok,false)
+    const only=extract(source,start,junction)
+    assert.deepEqual(only.path.segments,[sampled])
+    assert.deepEqual(only.extractionStations.right,{segmentIndex:1,t:0})
+    assert.deepEqual(extract(only.reference).path,only.path)
+    assert.deepEqual(result({op:'reverse',path:only.reference}).path.start,sampled.end)
+    assert.match(exact(request(only.reference,start,junction)).error,/off-source/)
+    assert.equal(exact({op:'tangentAngle',path:only.reference,point:junction.value}).ok,false)
+    assert.equal(exact({...request(only.path),retention:undefined}).ok,false)
+    const angle=(sampled.startAngleDeg+sampled.sweepAngleDeg/2)*Math.PI/180
+    const mid=point([13*Math.cos(angle),13*Math.sin(angle)])
+    const fresh=extract(source,start,mid)
+    close(xy(fresh.path.end),mid.value)
+    close(fresh.extractionStations.right.t,.5)
+    assert.deepEqual(extract(source,mid,junction).path.end,sampled.end)
+    assert.match(exact(request(source,mid,mid)).error,/zero-interval/)
+    assert.match(exact(request(source,start,point([999,999]))).error,/off-source.*right/)
+  }
+  for(const source of [arc,root.path,joined.path,{...joined.path,offsetDerived:true},{...root.reference,offsetDerived:true}]){
+    assert.equal(exact(request(source)).ok,false)
+  }
+  const rect=result({op:'polyline',points:[[0,0],[50,0],[50,30],[0,30]],closed:true}).path
+  const closed=offset([rect],3,'right',true)
+  const midpoint=s=>point(['x','y'].map(k=>(s.start[k]+s.end[k])/2))
+  const edges=closed.path.segments
+  for(const source of [closed.reference,join([closed.reference],true).reference]){
+    assert.match(exact(request(source)).error,/zero-interval/)
+    const wrap=extract(source,midpoint(edges.at(-1)),midpoint(edges[0]))
+    assert.equal(wrap.path.closed,false)
+    assert.equal(wrap.path.segments.length,2)
+    assert.equal(wrap.measurement.reverseSum,false)
+    assert.deepEqual(wrap.extractionStations,{left:{segmentIndex:edges.length-1,t:.5},right:{segmentIndex:0,t:.5}})
+    assert.deepEqual(wrap.path.segments[0].end,closed.path.end)
+    assert.deepEqual(wrap.path.segments[1].start,closed.path.start)
+  }
+  const trimmed=offset([curvePath(result({op:'bezier',start:[0,0],startAngle:0,startLength:65,intermediates:[],end:[100,0],endAngle:45,endLength:65}))],30,'left')
+  for(const source of [trimmed.reference,join([trimmed.reference]).reference]){
+    assert.match(exact(request(source)).error,/invalid-source/)
+  }
+  const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
+  const base=offset([line],2)
+  const cross=result({op:'polyline',points:[[10,-2],[5,3],[5,-7]],closed:false}).path
+  const crossing=join([base.reference,cross])
+  assert.match(exact(request(crossing.reference,point([5,-2]),end)).error,/ambiguous-station.*left/)
+  const saved=extract(root.reference)
+  result({op:'nativePathRelease',reference:root.reference})
+  assert.equal(exact(request(root.reference)).ok,false)
+  assert.equal(exact({op:'nativePathVerifyOffsetJoined',source:root.reference,reference:saved.reference,path:saved.path,measurement:saved.measurement,extractionStations:saved.extractionStations}).ok,false)
+  assert.deepEqual(extract(saved.reference).path,saved.path)
+  assert.equal(extract(joined.reference).offsetDerived,true)
+  result({op:'nativePathDispose',instance})
+})
