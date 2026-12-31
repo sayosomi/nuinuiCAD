@@ -287,6 +287,72 @@ impl Spec {
         Ok(result)
     }
 
+    pub(super) fn joined(self, source: &Value) -> Result<Value, String> {
+        let result = transform_line_like_geometry(source, &self.native()?)
+            .ok_or("Cannot transform ordinary join")?;
+        // The legacy segmented owner remeasures cubics and sums forward.
+        // Stored descendant lengths need not scale with that new measurement.
+        native_number(&result, "length")?;
+        let scale = match self {
+            Self::Move { scale, .. } => scale.0,
+            Self::Reflect { .. } => 1.0,
+        };
+        let before = source["segments"]
+            .as_array()
+            .ok_or("Missing joined segments")?;
+        let after = result["segments"]
+            .as_array()
+            .ok_or("Missing transformed segments")?;
+        if before.is_empty() || before.len() != after.len() || source["closed"] != result["closed"]
+        {
+            return Err("Invalid transformed join topology".into());
+        }
+        // Check actual local distances, including admitted gaps. Never
+        // reconnect the contour or reapply construction tolerances.
+        let check_span =
+            |a: OffsetPoint, b: OffsetPoint, x: OffsetPoint, y: OffsetPoint, internal: bool| {
+                let expected = (a.x - b.x).hypot(a.y - b.y) * scale;
+                let actual = (x.x - y.x).hypot(x.y - y.y);
+                if !consistent(expected, actual) || (internal && expected > 0. && actual == 0.) {
+                    return Err("Transform joined span loses precision");
+                }
+                Ok(())
+            };
+        let mut previous = if source["closed"] == true {
+            Some((endpoint(source, "end")?, endpoint(&result, "end")?))
+        } else {
+            None
+        };
+        for (input, output) in before.iter().zip(after) {
+            if input["kind"] != output["kind"] {
+                return Err("Changed joined primitive".into());
+            }
+            native_number(output, "length")?;
+            let keys: &[&str] = match input["kind"].as_str() {
+                Some("line") => &["start", "end"],
+                Some("bezier") => &["start", "control1", "control2", "end"],
+                Some("arc") => {
+                    let radius = native_number(output, "radius")?;
+                    if !consistent(native_number(input, "radius")? * scale, radius) {
+                        return Err("Transform joined radius loses precision".into());
+                    }
+                    &["start", "center", "end"]
+                }
+                _ => return Err("Invalid joined primitive".into()),
+            };
+            for key in keys {
+                let a = endpoint(input, key)?;
+                let b = endpoint(output, key)?;
+                self.validate_result(a, b)?;
+                if let Some((p, q)) = previous {
+                    check_span(p, a, q, b, *key != "start")?;
+                }
+                previous = Some((a, b));
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn path(self, source: &Value) -> Result<Value, String> {
         let result = transform_line_like_geometry(source, &self.native()?)
             .ok_or("Cannot transform segment or arc")?;
@@ -338,6 +404,148 @@ mod tests {
 
     fn call(request: Value) -> Result<Value, String> {
         construct(serde_json::from_value(request).unwrap())
+    }
+
+    #[test]
+    fn ordinary_join_matches_materialized_moves_and_closed_seam() {
+        native_path_reference::initialize("e".repeat(32)).unwrap();
+        let point = |id: &str, x: f64, y: f64| json!({"id":id,"name":id,"activity":"visible","type":"freePoint","x":x,"y":y});
+        let r = |id: &str| json!({"mode":"reference","pointId":id});
+        let evaluate = |doc: Value, id: &str| {
+            let actual =
+                evaluate_document_input(serde_json::from_value::<EvaluationInput>(doc).unwrap());
+            assert!(actual.errors.is_empty(), "{:?}", actual.errors);
+            identity_free_geometry_value(
+                actual
+                    .computed_geometry
+                    .iter()
+                    .find(|v| v["elementId"] == id)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let derive = |operation: Value| call(json!({"op":"ordinaryDerive","operation":operation}));
+        for closed in [false, true] {
+            let mut elements = vec![
+                point("a", 0., 0.),
+                point("b", 10., 0.),
+                json!({"id":"line","name":"line","activity":"visible","type":"line","startPoint":r("a"),"endPoint":r("b")}),
+            ];
+            if closed {
+                elements.extend([point("c",0.,8e-10),
+                    json!({"id":"last","name":"last","activity":"visible","type":"line","startPoint":r("b"),"endPoint":r("c")})]);
+            } else {
+                elements.extend([point("c",20.,10.),point("m",13.,7.),point("center",20.,20.),point("from",2.,3.),point("to",10.,-5.),point("axis",5.,7.),
+                    json!({"id":"curve","name":"curve","activity":"visible","type":"bezierCurve","startPoint":r("b"),"endPoint":r("c"),
+                        "startHandleAngleDeg":90,"startHandleLength":4,"endHandleAngleDeg":-160,"endHandleLength":2,
+                        "intermediatePoints":[{"id":"mid","point":r("m"),"handleAngleDeg":-80,"incomingHandleLength":2,"outgoingHandleLength":5}]}),
+                    json!({"id":"arc","name":"arc","activity":"visible","type":"arcLine","centerPoint":r("center"),"radius":10,"startAngleDeg":270,"endAngleDeg":0,"direction":"counterclockwise"}),
+                    json!({"id":"first","name":"first","activity":"visible","type":"joinedPath","pathIds":["line","curve"],"closed":false})]);
+            }
+            let ids = if closed {
+                ["line", "last"]
+            } else {
+                ["first", "arc"]
+            };
+            elements.push(json!({"id":"whole","name":"whole","activity":"visible","type":"joinedPath","pathIds":ids,"closed":closed}));
+            let shape = |id: &str| evaluate(json!({"elements":elements}), id);
+            let second = if closed { "last" } else { "curve" };
+            let first=call(json!({"op":"join","certificate":"ordinary","closed":closed,"paths":[shape("line"),shape(second)]})).unwrap();
+            let source = if closed {
+                first
+            } else {
+                derive(json!({"kind":"join","closed":false,"paths":[first,{"path":shape("arc")}]}))
+                    .unwrap()
+            };
+            assert_eq!(source["path"], shape("whole"));
+            for (mut op, spec, length) in if closed {
+                vec![(
+                    json!({"type":"move","startPoint":r("a"),"angleDeg":0,"scale":2}),
+                    json!({"kind":"move","from":[0,0],"to":[0,0],"angle":0,"mirrorX":false,"scale":2}),
+                    40.,
+                )]
+            } else {
+                vec![
+                    (
+                        json!({"type":"move","startPoint":r("from"),"endPoint":r("to"),"angleDeg":90,"mirrorX":true,"scale":1.5}),
+                        json!({"kind":"move","from":[2,3],"to":[10,-5],"angle":90,"mirrorX":true,"scale":1.5}),
+                        67.05912095662516,
+                    ),
+                    (
+                        json!({"type":"symmetricMove","axisPoint1":r("from"),"axisPoint2":r("axis")}),
+                        json!({"kind":"reflect","axisPoint1":[2,3],"axisPoint2":[5,7]}),
+                        44.70608063775011,
+                    ),
+                ]
+            } {
+                op["id"] = json!("op");
+                op["name"] = json!("op");
+                op["activity"] = json!("visible");
+                op["baseLineIds"] = json!(["whole"]);
+                elements.push(op);
+                let expected = evaluate(json!({"elements":elements}), "whole");
+                elements.pop();
+                let operation = json!({"kind":"transform","source":source,"transform":spec});
+                let result = derive(operation.clone()).unwrap();
+                assert_eq!(result["path"], expected);
+                call(json!({"op":"ordinaryPresentation","path":result["path"],"certificate":result["certificate"]})).unwrap();
+                assert!((expected["length"].as_f64().unwrap() - length).abs() < 1e-12);
+                if closed {
+                    assert_eq!(expected["end"]["y"], 1.6e-9);
+                }
+                let mut verify = json!({"op":"ordinaryVerifyDerived","operation":operation,"path":result["path"],"certificate":result["certificate"]});
+                call(verify.clone()).unwrap();
+                verify["path"]["segments"][0]["length"] = json!(999.);
+                assert!(call(verify).is_err());
+                let mut raw = operation;
+                raw["source"] = json!({"path":source["path"]});
+                assert!(derive(raw).is_err());
+                let rev = derive(json!({"kind":"reverse","source":result})).unwrap();
+                assert_eq!(rev["path"]["start"], expected["end"]);
+            }
+        }
+    }
+
+    #[test]
+    fn transformed_join_descendants_and_precision() {
+        native_path_reference::initialize("f".repeat(32)).unwrap();
+        let derive = |operation: Value| call(json!({"op":"ordinaryDerive","operation":operation}));
+        let source=call(json!({"op":"join","certificate":"ordinary","closed":false,"paths":[
+            {"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10,"startAngleDeg":0,"endAngleDeg":0}
+        ]})).unwrap();
+        let scale = |operand: &Value, factor: f64, pivot: f64| {
+            derive(json!({"kind":"transform",
+            "source":{"path":operand["path"],"certificate":operand["certificate"]},
+            "transform":{"kind":"move","from":[pivot,0],"to":[pivot,0],"angle":0,"mirrorX":false,"scale":factor}}))
+        };
+        assert!(scale(&source, 1e-15, 0.).is_err());
+        assert!(scale(&source, 1., 1e20).is_err());
+        let moved = scale(&source, 2., 0.).unwrap();
+        let pair = derive(json!({"kind":"split","source":moved,"at":[6,0]})).unwrap();
+        assert_eq!(scale(&pair["near"], 2., 0.).unwrap()["path"]["length"], 12.);
+        assert_eq!(scale(&pair["far"], 2., 0.).unwrap()["path"]["length"], 28.);
+        let part=derive(json!({"kind":"extract","source":moved,"left":{"kind":"start"},"right":{"kind":"point","value":[6,0]}})).unwrap();
+        assert!(part.get("extractionStations").is_some());
+        let fresh = scale(&part, 2., 0.).unwrap();
+        assert!(fresh.get("extractionStations").is_none());
+        assert_eq!(fresh["path"]["length"], 12.);
+        assert_eq!(source["path"]["length"], 10.);
+    }
+
+    #[test]
+    fn ordinary_join_keeps_auto_oriented_internal_gap() {
+        native_path_reference::initialize("b".repeat(32)).unwrap();
+        let source=call(json!({"op":"join","certificate":"ordinary","closed":false,"paths":[
+            {"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10,"startAngleDeg":0,"endAngleDeg":0},
+            {"kind":"line","start":{"x":20,"y":8e-10},"end":{"x":10,"y":8e-10},"length":10,"startAngleDeg":180,"endAngleDeg":180}
+        ]})).unwrap();
+        let moved=call(json!({"op":"ordinaryDerive","operation":{"kind":"transform","source":source,
+            "transform":{"kind":"move","from":[0,0],"to":[0,0],"angle":0,"mirrorX":false,"scale":2}}})).unwrap();
+        let path = &moved["path"];
+        assert_eq!(path["segments"][0]["end"]["y"], 0.);
+        assert_eq!(path["segments"][1]["start"]["y"], 1.6e-9);
+        assert_eq!(path["end"]["x"], 40.);
+        assert_eq!(path["length"], 40.);
     }
 
     #[test]

@@ -140,3 +140,11 @@ uses the native interval measurement, which can differ from the sum of stored
 primitive lengths after reversal. An explicit `reverse` preserves that length
 and returns a joined path without source stations. Offset endpoint trimming
 remains unsupported.
+
+### Ordinary joined transformations
+
+Both forms of `transform` and `mirrorMove` accept ordinary `JoinedPath` values.
+The fresh join preserves traversal and closure, with lengths measured again
+by native geometry. Extraction stations belong to the source only.
+Offset-derived joins share the same public type and currently throw at runtime.
+Direct `OffsetPath` inputs are unsupported.

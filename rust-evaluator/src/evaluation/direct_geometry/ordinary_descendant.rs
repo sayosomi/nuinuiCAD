@@ -133,9 +133,15 @@ impl Operation {
             Self::Transform { source, .. } => {
                 if !matches!(
                     source.0.path.0,
-                    WirePath::Line { .. } | WirePath::ArcLine { .. } | WirePath::Polyline { .. }
+                    WirePath::Line { .. }
+                        | WirePath::ArcLine { .. }
+                        | WirePath::Polyline { .. }
+                        | WirePath::JoinedPath { .. }
                 ) {
-                    return Err("Transform requires a certified segment, arc or polyline".into());
+                    return Err(
+                        "Transform requires a certified segment, arc, polyline or ordinary join"
+                            .into(),
+                    );
                 }
                 Ok(vec![source.0.resolve(false)?])
             }
@@ -247,6 +253,8 @@ impl Operation {
             }
             Self::Transform { transform, .. } => projected(&if inputs[0]["kind"] == "polyline" {
                 transform.0.polyline(&inputs[0])?
+            } else if inputs[0]["kind"] == "joinedPath" {
+                transform.0.joined(&inputs[0])?
             } else {
                 transform.0.path(&inputs[0])?
             })?,
