@@ -338,12 +338,12 @@ export function sourceRecordingActive(){return !!transaction?.source&&!transacti
 const transformLane=({instance,site}:SourceCoordinate)=>instance.length+':'+instance+site
 
 // A zero-member call has no geometry receipt. Carry its ordinal once per
-// ledger on the first actual aggregate source in the same site and frame.
+// ledger on the first actual source in the same site and frame.
 function includeEmptyTransforms(source:SourceRecording,rows:(SourceUse|SourceInspection)[],totals?:Map<string,number>){
   if(!source.emptyTransforms.size)return
   const pending=new Map(source.emptyTransforms)
   for(const [index,row] of rows.entries()){
-    if(row.role!=='source'||row.target.member!==0)continue
+    if(row.role!=='source'||row.target.member!==undefined&&row.target.member!==0)continue
     const key=transformLane(row.target),emptyOrdinals=pending.get(key)
     if(!emptyOrdinals)continue
     pending.delete(key)

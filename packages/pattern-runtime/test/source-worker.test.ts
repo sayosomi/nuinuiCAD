@@ -3135,6 +3135,42 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.equal(navigation.fromCanvas(output.path)?.target.site,output.site)
 }))
 
+test('empty and scalar and aggregate calls share actual same-site navigation',()=>withSourceWorker(async page=>{
+  for(const [members,paths,ordinals,empty] of [
+    ['group([]),a',['moved.1'],[1],[0]],
+    ['a,group([]),[a]',['moved.0','moved.2.0'],[0,2],[1]],
+    ['group([]),[a],a',['moved.1.0','moved.2'],[1,2],[0]],
+  ] as const){
+    const text=`
+import {canvas,definePart,point,group,transform} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(4,5),from=point(0,0),to=point(1,3)
+  const values=[${members}] as const
+  const moved=values.map(item=>transform(item,{from,to}))
+  return {moved}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const snapshot:PatternSnapshot={projectId:'mixed-empty',revision:members,dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.ok(tree&&result.sourceOutputs&&result.sourceUses&&result.sourceInspections)
+    assert.deepEqual(result.sourceOutputs.map(o=>o.path.join('.')),paths)
+    assert.deepEqual(result.sourceOutputs.map(o=>o.ordinal),ordinals)
+    const site=result.sourceOutputs[0]!.site
+    for(const rows of [result.sourceUses,result.sourceInspections]){
+      const sources=rows.filter(r=>r.target.site===site&&r.role==='source')
+      assert.deepEqual(sources.map(r=>r.target.ordinal),ordinals)
+      assert.deepEqual(sources[0]!.emptyOrdinals,empty)
+      assert.equal(sources.filter(r=>r.emptyOrdinals).length,1)
+    }
+    assert.ok(result.sourceUses.filter(r=>r.target.site===site).every(r=>r.invocationCount===ordinals.length+empty.length))
+    const nav=createCanvasNavigation(pattern.sourceSites!,result.sourceOutputs,tree.bodies.map(b=>b.path))
+    for(const output of result.sourceOutputs)assert.equal(nav.fromCanvas(output.path)?.target.site,site)
+  }
+}))
+
 test('ordinary transformed Part dependencies reuse unchanged geometry',()=>withSourceWorker(async page=>{
   const text=`
 import {definePart,point,segment,group,transform,mirrorMove} from '@nuinuicad/sdk'

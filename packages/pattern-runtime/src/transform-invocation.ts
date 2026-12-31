@@ -35,7 +35,7 @@ export function completeTransformRosters(sites:SourceSites,items:readonly (Sourc
   let emptyCount=0
   for(const item of items){
     const {target,role}=item,roster=rosters.get(target.site)
-    if(item.emptyOrdinals!==undefined&&(!roster||role!=='source'||target.member!==0))return false
+    if(item.emptyOrdinals!==undefined&&(!roster||role!=='source'||target.member!==undefined&&target.member!==0))return false
     if(!roster)continue
     const op=calls.get(target.site)!,{opaque}=roster
     // Shared options occur once on member zero. Later members have
@@ -100,7 +100,7 @@ export function transformReferenceReady(sites:SourceSites,call:CallSite,uses:rea
   const roles=geometryRoles(call)
   if(!source||!roles.every(role=>call.arguments.some(a=>a.role===role&&a.referenceKind===(role==='source'?source:'point'))))return false
   const roster=uses.filter(u=>u.target.site===call.id)
-  if(!roster.length||roster.some(u=>u.target.member!==undefined)||!completeTransformRosters(sites,roster,false))return false
+  if(!roster.length||roster.some(u=>u.target.member!==undefined||u.emptyOrdinals!==undefined)||!completeTransformRosters(sites,roster,false))return false
   const count=roster.filter(u=>u.role==='source').length
   if(roster.length!==count*roles.length)return false
   const producers=new Map(sites.calls.map(c=>[c.id,c.operation]))
