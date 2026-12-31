@@ -100,7 +100,7 @@ export function sameNativeValue(actual:unknown,expected:unknown):boolean{
 
 // If a decoded packet lost or replaced a token, release from the native
 // packet after reset. Never use the suspect token to identify its owner.
-function discardPacket(value:unknown):void{
+export function discardPacket(value:unknown):void{
   if(!value||typeof value!=='object')return
   const packet=value as Record<string,unknown>
   if(Array.isArray(packet.outputs))for(const output of packet.outputs)discardPacket(output)
@@ -135,8 +135,8 @@ export function construct(op: string, args: object): unknown {
     const text=decoder.decode(new Uint8Array(wasm.memory.buffer, output, length))
     let response:unknown
     const proofResponse=op==='verifyCertifiedPrimitive'||op==='bezierVerify'||op==='ordinaryVerifyDerived'||op==='ordinaryVerifyJoin'||
-      op==='ordinaryVerifyEndpoint'||op==='nativePathVerifyEndpoint'||op==='nativePathVerifyExact'||op==='nativePathVerifyOffsetJoined'||op==='verifyRetainedEdge'
-    if(proofResponse||op==='ordinaryPresentation'||op==='ordinaryDerive'||op==='ordinaryExtendTrim'||op==='retainedEdge'||
+      op==='ordinaryVerifyEndpoint'||op==='nativePathVerifyEndpoint'||op==='nativePathVerifyExact'||op==='nativePathVerifyOffsetJoined'||op==='verifyRetainedEdge'||op==='verifyRetainedCorner'
+    if(proofResponse||op==='ordinaryPresentation'||op==='ordinaryDerive'||op==='ordinaryExtendTrim'||op==='retainedEdge'||op==='retainedCorner'||
       op==='bezierProcess'||op==='certifiedPrimitive'||op==='join'&&'certificate' in args){
       const native:unknown=parseNative(text)
       if(native&&typeof native==='object'&&'geometry' in native)unpublished=native.geometry
