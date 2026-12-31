@@ -363,3 +363,97 @@ it('direct ordinary click changes primary without expanding single-output author
   state=rectangleSelection(state,visible,[JSON.stringify(b)],'toggle')
   expect(state.primary).toBe(JSON.stringify(a));expect(state.paths).toEqual([a,c])
 })
+
+const hoveredLabels=()=>Array.from(document.querySelectorAll('.overlay-element-identity-hovered'),el=>el.getAttribute('data-element-identity'))
+const hoverRows=()=>Array.from(document.querySelectorAll('.canvas-hover-identity-candidate-menu [role=option]'),el=>[el.firstElementChild?.textContent,el.lastElementChild?.textContent])
+function hoverFrames(){
+  const callbacks:FrameRequestCallback[]=[]
+  const raf=vi.spyOn(window,'requestAnimationFrame').mockImplementation(cb=>callbacks.push(cb))
+  return {callbacks,flush:(index=callbacks.length-1)=>act(()=>callbacks[index]!(0)),restore:()=>raf.mockRestore()}
+}
+it('coalesces passive moves and retains coincident actual owners without messages or canvas redraw',()=>{
+  const frames=hoverFrames()
+  try{
+    const count=messages.length,draws=paint.mock.calls.length
+    pointer('pointermove',400,280);pointer('pointermove')
+    expect(frames.callbacks).toHaveLength(1)
+    frames.flush()
+    expect(hoveredLabels()).toEqual([JSON.stringify(first),JSON.stringify(second)])
+    expect(hoverRows()).toEqual([['right.edge','line · right']])
+    pointer('pointermove',400,330);frames.flush()
+    expect(hoverRows()).toEqual([['piece.edge','line · piece'],['piece.edge','line · ::']])
+    pointer('pointerleave')
+    expect(hoverRows()).toEqual([])
+    expect(messages).toHaveLength(count)
+    expect(paint.mock.calls).toHaveLength(draws)
+    command('toggleCanvasPointNames')
+    try{
+      pointer('pointermove');frames.flush()
+      expect(hoverRows().map(r=>r[0])).toEqual(['right.mark','left.mark','right.edge'])
+      pointer('pointermove',400,280);frames.flush()
+      expect(hoveredLabels()).toEqual([JSON.stringify(single)])
+      expect(hoverRows()).toEqual([])
+    }finally{command('toggleCanvasPointNames')}
+  }finally{frames.restore()}
+})
+it('retires painted and pending hover on visibility, viewport, overlap, pick and generation changes',()=>{
+  const frames=hoverFrames()
+  try{
+    pointer('pointermove');frames.flush()
+    expect(hoverRows()).toHaveLength(1)
+    pointer('pointermove')
+    command('toggleCanvasPoints')
+    try{
+      expect(hoveredLabels()).toEqual([])
+      pointer('pointermove')
+      frames.flush(1)
+      expect(hoveredLabels()).toEqual([])
+      frames.flush()
+      expect(hoveredLabels()).toEqual([JSON.stringify(line)])
+      command('resetCanvasView')
+      expect(hoveredLabels()).toEqual([])
+    }finally{command('toggleCanvasPoints')}
+    click();pointer('pointermove')
+    expect(hoverRows()).toEqual([])
+    key('Escape')
+    host({type:'startReferencePick',request:9,kind:'point',site:'s',role:'r'})
+    const count=frames.callbacks.length
+    pointer('pointermove')
+    expect(frames.callbacks).toHaveLength(count)
+    host({type:'finishReferencePick',request:9})
+    pointer('pointermove')
+    host({type:'invalidate',generation:++generation})
+    frames.flush()
+    expect(hoveredLabels()).toEqual([])
+    expect(hoverRows()).toEqual([])
+    expect(selections()).toEqual([])
+  }finally{frames.restore()}
+})
+it('emphasizes the primary without repeating it in a passive menu and cancels on pan or resize',()=>{
+  const frames=hoverFrames()
+  try{
+    click();key('Enter')
+    command('toggleCanvasPointNames')
+    try{
+      pointer('pointermove');frames.flush()
+      expect(hoveredLabels()).toEqual([JSON.stringify(second)])
+      expect(hoverRows().map(r=>r[0])).toEqual(['left.mark','right.edge'])
+      pointer('pointerdown',400,300,{button:1})
+      expect(hoverRows()).toEqual([])
+      const count=frames.callbacks.length
+      pointer('pointermove',410)
+      expect(frames.callbacks).toHaveLength(count)
+      pointer('pointerup',410,300,{button:1})
+      command('resetCanvasView')
+      pointer('pointermove')
+      Object.defineProperty(canvas,'clientWidth',{value:820})
+      frames.flush()
+      expect(hoveredLabels()).toEqual([])
+      expect(hoverRows()).toEqual([])
+      expect(selections().map(m=>m.path)).toEqual([second])
+    }finally{
+      Object.defineProperty(canvas,'clientWidth',{value:800})
+      command('toggleCanvasPointNames')
+    }
+  }finally{frames.restore()}
+})

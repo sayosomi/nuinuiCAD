@@ -713,8 +713,36 @@ try{
       await check('modifiedBlank',1,'loner')
       await viewport.focus();await window.keyboard.press('Escape');await check('clear',0)
     }
+    const passiveHover=async viewport=>{
+      const marker=name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
+      const position=name=>marker(name).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+      const base=await position('base'),tip=await position('tip')
+      const popup=frame.locator('.canvas-hover-identity-candidate-menu')
+      const hovered=frame.locator('text.overlay-element-identity-hovered')
+      await viewport.hover({position:await position('loner')})
+      await hovered.filter({hasText:/^loner$/}).waitFor()
+      assert.equal(await popup.count(),0)
+      await viewport.hover({position:{x:(base.x+tip.x)/2,y:base.y}})
+      await hovered.filter({hasText:/^edgeLine$/}).waitFor()
+      assert.equal(await popup.count(),0)
+      await viewport.hover({position:tip})
+      await hovered.filter({hasText:/^tip$/}).waitFor()
+      await popup.waitFor()
+      assert.deepEqual(await popup.locator('[role=option] strong').allTextContents(),['edgeLine'])
+      const appearance=await popup.evaluate(el=>{
+        const c=getComputedStyle(el)
+        return [c.backgroundColor,c.color,c.borderTopColor,c.pointerEvents]
+      })
+      assert.equal(appearance[3],'none')
+      assert.equal(await frame.locator('.overlay-element-identity-primary-selected').count(),0)
+      await window.mouse.move(1,1) // Leave the entire webview, including its ribbon.
+      await popup.waitFor({state:'detached'})
+      await hovered.first().waitFor({state:'detached'})
+      return appearance
+    }
     const legacyRectangleStyles=await rectangles(legacy,true)
     await modifierClicks(legacy,true)
+    const legacyHover=await passiveHover(legacy)
     let oldAppearance
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear]){
       await clickNamed(legacy,'tip');await ordinaryPopup.waitFor({state:'visible'})
@@ -741,6 +769,7 @@ try{
     const canvas=frame.locator('canvas'),tsSelected=frame.locator('.overlay-element-identity-primary-selected')
     assert.deepEqual(await rectangles(canvas,false),legacyRectangleStyles,'legacy/TS live rectangle styles')
     await modifierClicks(canvas,false)
+    assert.deepEqual(await passiveHover(canvas),legacyHover,'legacy/TS passive hover appearance')
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear,()=>nativeClear(canvas)]){
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})

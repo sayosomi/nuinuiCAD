@@ -9,14 +9,15 @@ export type TypeScriptDisplayPath = {id:string;name:string;points:readonly Scree
 export type TypeScriptDisplayPoint = {id:string;name:string;screen:ScreenPoint};
 
 /** Present only actual accepted TS paths; no legacy document or selection is synthesized. */
-export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,draggablePoints=[],testRosterGeneration}:{
+export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,hovered,draggablePoints=[],testRosterGeneration}:{
   size:ViewportSize;theme:CanvasTheme;display:CanvasDisplayDefaults;
-  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null;draggablePoints?:readonly TypeScriptDisplayPoint[];testRosterGeneration?:number
+  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null;hovered?:ReadonlySet<string>;draggablePoints?:readonly TypeScriptDisplayPoint[];testRosterGeneration?:number
 })=>{
+  const lone=(id:string)=>hovered?.size===1&&hovered.has(id);
   const identities=[
-    ...paths.filter(p=>(display.showCanvasGeometryNames||p.id===selected)&&p.points.length>0)
+    ...paths.filter(p=>(display.showCanvasGeometryNames||p.id===selected||lone(p.id))&&p.points.length>0)
       .map(p=>({id:p.id,name:p.name,anchor:screenSpaceCumulativeLengthMidpoint(p.points)})),
-    ...points.filter(p=>display.showCanvasPointNames||p.id===selected).map(p=>({id:p.id,name:p.name,anchor:p.screen}))
+    ...points.filter(p=>display.showCanvasPointNames||p.id===selected||lone(p.id)).map(p=>({id:p.id,name:p.name,anchor:p.screen}))
   ].filter(p=>p.name.trim());
   // Keep the primary identity painted last, just as in the existing Canvas.
   const primary=identities.find(p=>p.id===selected);
@@ -26,7 +27,7 @@ export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,
       return arrow?<CanvasDirectionArrowMarker key={`arrow-${p.id}`} elementId={p.id} {...arrow} canvasTheme={theme}/>:null;
     })}
     {draggablePoints.map(p=><CanvasDraggableTargetRing key={p.id} elementId={p.id} screen={p.screen}/>)}
-    {identities.filter(p=>p!==primary).map(p=><CanvasIdentityNameLabel key={p.id} elementId={p.id} name={p.name} anchor={p.anchor}/>)}
-    {primary&&<CanvasIdentityNameLabel key={primary.id} elementId={primary.id} name={primary.name} anchor={primary.anchor} primary/>}
+    {identities.filter(p=>p!==primary).map(p=><CanvasIdentityNameLabel key={p.id} elementId={p.id} name={p.name} anchor={p.anchor} hovered={hovered?.has(p.id)}/>)}
+    {primary&&<CanvasIdentityNameLabel key={primary.id} elementId={primary.id} name={primary.name} anchor={primary.anchor} hovered={hovered?.has(primary.id)} primary/>}
   </svg>;
 };

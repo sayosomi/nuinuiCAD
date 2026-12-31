@@ -1,3 +1,4 @@
+import { hoverPopupFor } from "./canvasHoverIdentity";
 import { CanvasSpaceInput, isCanvasSpaceKey } from "./canvasSpaceInput";
 import type { LockedBezierDrawing } from "../vscode/lockedBezierStartLengthClient";
 import {
@@ -1451,14 +1452,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     : null;
   const primaryIdentityLabelId = hostAdapter.generatedSelection?.highlightedElementId ?? selectedElementId;
   const hoverIdentityCandidatePopup = useMemo(() => {
-    if (!hoverIdentityState || hoverIdentityState.candidates.length < 2) return null;
-    const popupCandidates = hoverIdentityState.candidates.filter((candidate) => {
-      const persistent = candidate.kind === "point" ? showCanvasPointNames : showCanvasGeometryNames;
-      return !persistent && candidate.elementId !== primaryIdentityLabelId;
-    });
-    return popupCandidates.length > 0
-      ? { pointer: hoverIdentityState.pointer, candidates: popupCandidates.map(displayIdentityName) }
-      : null;
+    const popup = hoverPopupFor(hoverIdentityState, primaryIdentityLabelId, showCanvasPointNames, showCanvasGeometryNames);
+    return popup && { ...popup, candidates: popup.candidates.map(displayIdentityName) };
   }, [displayIdentityName, hoverIdentityState, primaryIdentityLabelId, showCanvasGeometryNames, showCanvasPointNames]);
   const displayedOverlapCandidateSession = useMemo(() =>
     overlapCandidateSession && (generatedDisplayNames?.size || hostAdapter.identityOwnerPaths?.size || hostAdapter.identityOwnerCaptions?.size)
