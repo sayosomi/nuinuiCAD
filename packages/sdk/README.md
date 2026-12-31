@@ -22,7 +22,13 @@ commands.
 | Direction (degrees) | `angle(a, b)` | `angle({ point1: a, point2: b })` |
 | Path distance (mm) | `pathDistance(path, a, b)` | `pathDistance({ path, point1: a, point2: b })` |
 | Forward tangent (degrees) | `tangentAngle(path, a)` | `tangentAngle({ path, point: a })` |
+| Intersection | `intersection(line1, line2, { index: 0, extensions: false })` | `intersection({ line1, line2, index: 0, extensions: false })` |
 | Reverse path | `reverse(path)` | `reverse({ path })` |
+
+Intersection returns a point selected by native traversal order (first path,
+then second path). Its zero-based index defaults to 0 and extension rays
+are disabled by default. No intersection, overlap, same actual Path or
+unavailable index produce an error; no speculative coordinate is returned.
 
 Measurements return plain numbers for TypeScript arithmetic. Path distance uses
 the shorter route on closed paths. Path measurements require points with a

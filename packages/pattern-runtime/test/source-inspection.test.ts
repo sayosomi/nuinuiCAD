@@ -162,3 +162,20 @@ test('scalar measurements own complete invocation receipts and never a drawn occ
   assert.equal(validInspectionSites(table,values.map(r=>({...r,target:{...scalar,projection:'result'}}))),false)
   assert.equal(validInspectionSites(table,values.map(r=>r.role==='result'?{...r,value:{kind:'point',point:{x:3,y:4}}}:r)),false)
 })
+
+test('intersection option receipts are unitless and constrained to native option roles',()=>{
+  const c={...call,operation:'intersection',arguments:[
+    {role:'index',type:'number',kind:'literal',value:{start:20,end:21}},
+    {role:'extensions',type:'true',kind:'literal',value:{start:30,end:34}},
+  ]} as const
+  const table={...sites,calls:[c]}
+  const index:SourceInspection={target,role:'index',value:{kind:'number',value:1}}
+  const extensions:SourceInspection={target,role:'extensions',value:{kind:'boolean',value:true}}
+  const values=[index,extensions,result]
+  assert.equal(validInspectionSites(table,values),true)
+  assert.deepEqual(inspectSourceEvaluation(table,values,{file:'part.ts',offset:20,start:20,end:20},outputs,outputs[0]),{status:'ok',rows:[{role:'index',value:'1',copy:'1',unit:'none'}],path:['a']})
+  assert.deepEqual(inspectSourceEvaluation(table,values,{file:'part.ts',offset:30,start:30,end:30},outputs,outputs[0]),{status:'ok',rows:[{role:'extensions',value:'true',copy:'true',unit:'none'}],path:['a']})
+  assert.equal(validInspectionSites(table,[{...index,value:{kind:'number',value:.5}},extensions,result]),false)
+  assert.equal(validInspectionSites(table,[index,{...extensions,value:{kind:'choice',value:'start'}},result]),false)
+  assert.equal(validInspectionSites(sites,[extensions]),false)
+})

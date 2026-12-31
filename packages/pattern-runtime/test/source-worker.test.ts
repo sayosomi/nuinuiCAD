@@ -826,6 +826,48 @@ export const view=canvas({draw:()=>Drawing({})})
     const existingPicks=freshPicks.map(p=>({...p,uses:oldScalarUses}))
     assert.equal(verifyExistingReferenceProposal(pmSites,erasedScalarPattern.sourceSites!,oldScalar,changes,existingPicks,erasedScalarRun.sourceOutputs!,erasedScalarRun.sourceUses!),true)
     assert.equal(verifyExistingReferenceProposal(pmSites,erasedScalarPattern.sourceSites!,oldScalar,changes,existingPicks.map(p=>({...p,uses:oldScalarUses.filter(u=>u.role!=='point1')})),erasedScalarRun.sourceOutputs!,erasedScalarRun.sourceUses!),false,'unpicked operand remains in complete precursor census')
+    // Intersection returns an actual editable Point, with the actual two
+    // Path operands and native candidate options (not screen coordinates).
+    const intersectionText=`import {canvas,definePart,point,segment,intersection} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const line=segment(point(0,0),point(10,0))
+  const vertical=segment(point(5,-5),point(5,5))
+  const alternative=segment(point(8,-5),point(8,5))
+  const crossing=intersection(line,vertical,{index:0,extensions:false})
+  const dependent=segment(crossing,point(10,8))
+  return {line,vertical,alternative,crossing,dependent}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const crossSnapshot={...preview,revision:'intersection-preview',files:[{path:'entry.ts',text:intersectionText}]}
+    const crossPattern=await preparePattern(crossSnapshot,entry,auth(crossSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(crossSnapshot))
+    const crossRun=await run(crossPattern,{})
+    assert.equal(crossRun.status,'success',JSON.stringify(crossRun))
+    if(crossRun.status!=='success')throw Error('intersection Worker failed')
+    const crossSites=crossPattern.sourceSites!,crossOutputs=crossRun.sourceOutputs!,crossUses=crossRun.sourceUses!,crossInspections=crossRun.sourceInspections!
+    const crossSite=crossSites.calls.find(c=>c.operation==='intersection')!,crossOutput=crossOutputs.find(o=>o.path.join('.')==='crossing')!
+    assert.equal(validInspectionSites(crossSites,crossInspections),true)
+    assert.deepEqual(crossSite.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['line1','path'],['line2','path']])
+    for(const [role,value] of [['index','0'],['extensions','false']] as const){
+      const span=crossSite.arguments.find(a=>a.role===role)!.value
+      assert.deepEqual(inspectSourceEvaluation(crossSites,crossInspections,{file:'entry.ts',offset:span.start,start:span.start,end:span.end},crossOutputs,crossOutput),
+        {status:'ok',rows:[{role,value,copy:value,unit:'none'}],path:['crossing']})
+    }
+    assert.equal(crossUses.find(u=>u.target.site===crossSite.id&&u.role==='line2')?.input?.site,crossOutputs.find(o=>o.path.join('.')==='vertical')?.site)
+    const replacement=crossOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(crossSites,crossSnapshot,entry,auth(crossSnapshot),crossSite.id,'line2',replacement,crossUses).some(c=>c.expression==='alternative'))
+    const crossEdit=planSourceEdit(crossSites,crossSnapshot,entry,auth(crossSnapshot),crossSite.id,'line2','alternative')!
+    const changedCross={...crossSnapshot,revision:'intersection-pick',files:[{path:'entry.ts',text:intersectionText.slice(0,crossEdit.range.start)+crossEdit.newText+intersectionText.slice(crossEdit.range.end)}]}
+    const changedCrossPattern=await preparePattern(changedCross,entry,auth(changedCross),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changedCross))
+    const crossAfter=await run(changedCrossPattern,{})
+    assert.equal(crossAfter.status,'success',JSON.stringify(crossAfter))
+    if(crossAfter.status!=='success')throw Error('intersection pick failed')
+    assert.equal(verifyReferenceProposal(crossSites,changedCrossPattern.sourceSites!,crossEdit,crossSite,'line2',replacement,crossUses,crossAfter.sourceOutputs!,crossAfter.sourceUses!),true)
+    const newPoint=crossAfter.canvasGeometry!.find(g=>g.path.join('.')==='crossing'),newDependent=crossAfter.canvasGeometry!.find(g=>g.path.join('.')==='dependent')
+    assert.ok(newPoint?.kind==='point');assert.deepEqual(newPoint.point,{x:8,y:0})
+    assert.ok(newDependent?.kind==='segment');assert.deepEqual(newDependent.start,{x:8,y:0})
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

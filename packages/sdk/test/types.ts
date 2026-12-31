@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -174,4 +174,20 @@ export function checkMeasurementOptions(a: Point, b: Point) {
   // @ts-expect-error unconstructed point
   distance({point1:a,point2:{x:0,y:0}})
   return {d,t,result:pathDistance(path,a,b)}
+}
+
+export function checkGeometryIntersectionOptions(a: Point,b: Point,c: Point) {
+  const first=segment(a,b),second=segment(b,c)
+  const good=intersection(first,second,{index:0,extensions:true})
+  // @ts-expect-error a Point is not a Path
+  intersection(a,second)
+  // @ts-expect-error missing second path
+  intersection({line1:first})
+  // @ts-expect-error index is numeric
+  intersection(first,second,{index:'0'})
+  // @ts-expect-error extensions is boolean
+  intersection({line1:first,line2:second,extensions:1})
+  // @ts-expect-error options cannot duplicate the positional path
+  intersection(first,second,{index:0,line1:first})
+  return good
 }

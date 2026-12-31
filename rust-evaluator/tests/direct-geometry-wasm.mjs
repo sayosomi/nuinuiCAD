@@ -331,3 +331,31 @@ test('real wasm: native distances, forward tangents, path stations and refusal',
   ])assert.equal(exact(bad).ok,false,JSON.stringify(bad))
   close(value({op:'distance',point1:[0,0],point2:[3,4]}),5)
 })
+
+test('real wasm: selected native intersection, ordered circular roots, extensions and failures',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const line=(start,end)=>{const g=result({op:'segment',start,end});return {kind:'line',start:{x:g.start[0],y:g.start[1]},end:{x:g.end[0],y:g.end[1]},length:g.length,startAngleDeg:g.startAngle,endAngleDeg:g.endAngle}}
+  const solve=(line1,line2,index=0,extensions=false)=>result({op:'intersection',line1,line2,index,extensions}).point
+  const a=line([0,0],[10,0]), b=line([5,-5],[5,5]), far=line([15,-5],[15,5])
+  close(solve(a,b),[5,0]);close(solve(a,far,0,true),[15,0])
+  const circle=result({op:'arc',center:[0,0],radius:5,startAngle:0,endAngle:360,direction:'counterclockwise'}).path
+  const reversed=result({op:'reverse',path:circle,direction:'counterclockwise'}).path
+  const cut=line([-10,3],[10,3])
+  close(solve(circle,cut,0),[4,3]);close(solve(circle,cut,1),[-4,3])
+  close(solve(reversed,cut,0),[-4,3]);close(solve(reversed,cut,1),[4,3])
+  close(solve(circle,line([-10,5],[10,5])),[0,5])
+  const poly=result({op:'polyline',points:[[0,0],[5,5],[10,0]],closed:false}).path
+  close(solve(poly,line([-2,2],[12,2]),0),[2,2]);close(solve(poly,line([-2,2],[12,2]),1),[8,2])
+  for(const bad of [
+    {line1:a,line2:far,index:0,extensions:false},
+    {line1:a,line2:line([5,0],[15,0]),index:0,extensions:false},
+    {line1:a,line2:b,index:-1,extensions:false},
+    {line1:a,line2:b,index:.5,extensions:false},
+    {line1:a,line2:b,index:1,extensions:false},
+    {line1:a,line2:b,index:0,extensions:'false'},
+    {line1:{...a,length:8},line2:b,index:0,extensions:false}
+  ])assert.equal(exact({op:'intersection',...bad}).ok,false,JSON.stringify(bad))
+  close(solve(a,b),[5,0])
+})

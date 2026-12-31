@@ -525,3 +525,17 @@ export const view=canvas({draw:()=>Piece({})})
   }
   assert.deepEqual(insert('pathDistance( @,a, )').draft?.holes.map(h=>[h.role,h.referenceKind]),[['path','path'],['point2','point']])
 })
+
+test('intersection uses exact positional, named and mixed Path roles and typed options',()=>{
+  const text=`import {point,segment,intersection} from '@nuinuicad/sdk'
+const a=segment(point(0,0),point(10,0)),b=segment(point(5,-5),point(5,5))
+const p=intersection(a,b,0,true),q=intersection({line1:a,line2:b,index:0,extensions:false}),r=intersection(a,b,{index:0,extensions:true})
+`
+  const calls=inspect(text).calls.filter(c=>c.operation==='intersection')
+  assert.equal(calls.length,3)
+  for(const c of calls){
+    assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['line1','path'],['line2','path']])
+    assert.match(c.arguments.find(a=>a.role==='index')?.type??'',/^number(?: \| undefined)?$/)
+    assert.match(c.arguments.find(a=>a.role==='extensions')?.type??'',/^(?:boolean(?: \| undefined)?|true|false)$/)
+  }
+})

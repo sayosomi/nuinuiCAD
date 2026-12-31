@@ -7,8 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--scalar-measure','--path-pick'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--scalar-measure|--path-pick]')
-const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--scalar-measure','--path-pick','--intersection'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--scalar-measure|--path-pick|--intersection]')
+const testScenario=scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -82,6 +82,17 @@ const Drawing=definePart(()=>{
   const station=onLine(path,{distance:12+2.5*Math.PI})
   const extended=onLine(line,-4)
   return {path,station,extended}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`);
+writeFileSync(join(workspace,'intersection.ts'),`import {canvas,definePart,point,segment,intersection,offset} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const line=segment(point(0,0),point(10,0))
+  const vertical=segment(point(5,-5),point(5,5))
+  const alternative=segment(point(8,-5),point(8,5))
+  const crossing=intersection(line,vertical,{index:0,extensions:false})
+  const dependent=offset(crossing,2,3)
+  return {line,vertical,alternative,crossing,dependent}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
@@ -286,6 +297,16 @@ try{
     await waitStep('return cancel quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await picker.locator('.quick-input-box input').first().press('Escape')
     await waitStep('return stale quickpick ready');await picker.waitFor({state:'visible'});writeFileSync(join(workspace,'return-stale-ready'),'ready');await waitStep('return stale source updated');await choose('p');await accept()
     await waitStep('return readonly quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await accept()
+  }
+  if(testScenario==='intersection'){
+    const picker=window.locator('.quick-input-widget:visible')
+    const deadline=Date.now()+15000
+    while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"intersection extensions quickpick ready"')))await new Promise(r=>setTimeout(r,50))
+    const text=picker.getByText('false',{exact:true})
+    await text.waitFor({state:'visible',timeout:15000})
+    const row=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+    await row.getByText('= extensions',{exact:true}).waitFor({state:'visible',timeout:15000})
+    await row.click()
   }
   if(testScenario==='scalarMeasure'){
     const picker=window.locator('.quick-input-widget:visible')

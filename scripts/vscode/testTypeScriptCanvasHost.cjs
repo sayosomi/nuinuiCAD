@@ -580,6 +580,40 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testIntersection=async()=>{
+  const doc=await open('intersection.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  assert.deepEqual(first.geometry.find(g=>g.path.join('.')==='crossing').point,{x:5,y:0})
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const boolStart=original.indexOf('extensions:false')+'extensions:'.length
+  editor.selection=new vscode.Selection(doc.positionAt(boolStart),doc.positionAt(boolStart+5))
+  write({step:'intersection extensions quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const inspected=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'actual intersection boolean report')
+  assert.equal(inspected.copy,'false');assert.equal(doc.getText(),original)
+  const slot=original.indexOf('intersection(line,vertical')+'intersection(line,ver'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'intersection Path pick Canvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'actual intersection input ready')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+8*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY+4*ready.viewport.zoom})
+  await until(()=>doc.getText().includes('intersection(line,alternative,{index:0,extensions:false})'),'actual selected second Path written')
+  const second=await renderedAfter(first.generation);assert.ok(!second.diagnostic)
+  assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='crossing').point,{x:8,y:0})
+  assert.deepEqual(second.geometry.find(g=>g.path.join('.')==='dependent').point,{x:10,y:3})
+  const text=doc.getText(),source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const pos=text.indexOf('return {')+8;source.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'intersection Canvas focus')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='crossing')?.point?.x===8?o:undefined},'current intersection Canvas')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:displayed.size.width/2+displayed.viewport.panX+8*displayed.viewport.zoom,y:displayed.size.height/2+displayed.viewport.panY})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='crossing'?o:undefined},'actual native intersection hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult')},'intersection Point reference copy')
+  assert.equal(copied.expression,'crossing')
+  await until(canvasActive,'intersection F12 Canvas focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='intersection(line,alternative,{index:0,extensions:false})','intersection F12 source')
+  write({step:'actual native intersection Path repick, boolean copy, Point hit/Copy/F12 and dependent redraw',copied,inspected})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testPathPick=async()=>{
   const doc=await open('path-pick.ts')
   await cmd('nuinuiCAD.openCanvas')
@@ -752,6 +786,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
