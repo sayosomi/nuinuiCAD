@@ -35,6 +35,7 @@ export type CanvasGridCommandTextKey =
 
 export type CanvasGridCommandFeatureDependencies = {
   hasActiveCanvas: () => boolean;
+  activeSession?: () => object | undefined;
   getSettings: () => CanvasGridSettings;
   updateSetting: (key: CanvasGridSettingKey, value: boolean | number) => Thenable<void> | Promise<void>;
   text: (key: CanvasGridCommandTextKey, parameters?: Record<string, string | number>) => string;
@@ -64,7 +65,9 @@ export const registerCanvasGridCommandFeature = (
   const configureCanvasGrid = async (): Promise<void> => {
     if (!dependencies.hasActiveCanvas()) return;
 
-    while (true) {
+    const session = dependencies.activeSession?.();
+    const current = () => dependencies.activeSession ? !!session && session === dependencies.activeSession() : dependencies.hasActiveCanvas();
+    while (current()) {
       const settings = dependencies.getSettings();
       const items: CanvasGridQuickPickItem[] = [
         {
@@ -96,7 +99,7 @@ export const registerCanvasGridCommandFeature = (
         title: dependencies.text("canvas.grid.configure.title"),
         placeHolder: dependencies.text("canvas.grid.configure.placeholder")
       });
-      if (!selected) return;
+      if (!selected || !current()) return;
 
       if (selected.setting === "grid") {
         await vscode.commands.executeCommand("nuinuiCAD.toggleCanvasGrid");
@@ -107,6 +110,8 @@ export const registerCanvasGridCommandFeature = (
         continue;
       }
       if (selected.setting === "resetToDefaults") {
+        // Confirm the initiating Canvas before this action, then finish the
+        // single authorized reset even if focus changes during its writes.
         await dependencies.updateSetting(CANVAS_GRID_ENABLED_SETTING, DEFAULT_CANVAS_GRID_SETTINGS.enabled);
         await dependencies.updateSetting(CANVAS_GRID_SPACING_SETTING, DEFAULT_CANVAS_GRID_SETTINGS.spacingMm);
         await dependencies.updateSetting(CANVAS_GRID_MAJOR_EVERY_SETTING, DEFAULT_CANVAS_GRID_SETTINGS.majorEvery);
@@ -122,7 +127,7 @@ export const registerCanvasGridCommandFeature = (
             ? dependencies.text("canvas.grid.configure.spacingInvalid")
             : undefined
         });
-        if (value === undefined) return;
+        if (value === undefined || !current()) return;
         const spacingMm = parseSpacing(value);
         if (spacingMm !== null) await dependencies.updateSetting(CANVAS_GRID_SPACING_SETTING, spacingMm);
         continue;
@@ -136,7 +141,7 @@ export const registerCanvasGridCommandFeature = (
           ? dependencies.text("canvas.grid.configure.majorEveryInvalid")
           : undefined
       });
-      if (value === undefined) return;
+      if (value === undefined || !current()) return;
       const majorEvery = parseMajorEvery(value);
       if (majorEvery !== null) await dependencies.updateSetting(CANVAS_GRID_MAJOR_EVERY_SETTING, majorEvery);
     }

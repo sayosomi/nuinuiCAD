@@ -1,3 +1,4 @@
+import { snapWorldPointToGrid, type CanvasGridPoint } from "./canvasGrid";
 import {
   screenToWorld,
   worldToScreen,
@@ -70,5 +71,38 @@ export const constrainedWorldDelta = ({
   return {
     dx: axis === "vertical" ? 0 : screenDx / zoom,
     dy: axis === "horizontal" ? 0 : -screenDy / zoom
+  };
+};
+
+export const pointDragDeltaForScreenDisplacement = ({
+  originWorldPoint,
+  screenDx,
+  screenDy,
+  zoom,
+  shiftKey,
+  snapEnabled,
+  spacingMm
+}: {
+  originWorldPoint: CanvasGridPoint | null;
+  screenDx: number;
+  screenDy: number;
+  zoom: number;
+  shiftKey: boolean;
+  snapEnabled: boolean;
+  spacingMm: number;
+}) => {
+  const rawDelta = constrainedWorldDelta({ screenDx, screenDy, zoom, shiftKey });
+  if (!snapEnabled || !originWorldPoint) return rawDelta;
+
+  const axis = pointDragAxisForScreenDelta({ screenDx, screenDy, shiftKey });
+  const snappedTarget = snapWorldPointToGrid({
+    x: originWorldPoint.x + rawDelta.dx,
+    y: originWorldPoint.y + rawDelta.dy
+  }, spacingMm);
+  if (axis === "horizontal") snappedTarget.y = originWorldPoint.y;
+  if (axis === "vertical") snappedTarget.x = originWorldPoint.x;
+  return {
+    dx: snappedTarget.x - originWorldPoint.x,
+    dy: snappedTarget.y - originWorldPoint.y
   };
 };

@@ -818,7 +818,7 @@ export const activate = (
 ): void => {
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
-  const typeScriptCanvas = createTypeScriptCanvasFeature(context);
+  const typeScriptCanvas = createTypeScriptCanvasFeature(context, normalizedCanvasGridConfiguration);
   context.subscriptions.push(typeScriptCanvas);
   context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.addReturnGeometry",typeScriptCanvas.addReturnGeometry));
   if (context.extensionMode !== undefined && context.extensionMode === vscode.ExtensionMode.Test) {
@@ -1357,6 +1357,7 @@ export const activate = (
 
   const broadcastCanvasGridConfiguration = (): void => {
     const settings = normalizedCanvasGridConfiguration();
+    typeScriptCanvas.broadcastGrid(settings);
     for (const session of sessions.valuesForSurface("canvas")) postCanvasGridConfiguration(session.panel, settings);
   };
 
@@ -1606,9 +1607,9 @@ export const activate = (
     );
   };
 
+  const gridSession = () => canvasSessionForCommand() ?? typeScriptCanvas.activeCanvas();
   const toggleCanvasGridSnap = async (): Promise<void> => {
-    const session = canvasSessionForCommand();
-    if (!session) return;
+    if (!gridSession()) return;
     const configuration = canvasConfiguration();
     if (!configuration) return;
     const snapEnabled = normalizeCanvasGridSettings({
@@ -7874,7 +7875,8 @@ export const activate = (
     toggleCanvasGridSnap
   );
   const canvasGridCommandFeature = registerCanvasGridCommandFeature({
-    hasActiveCanvas: () => canvasSessionForCommand() !== null,
+    hasActiveCanvas: () => !!gridSession(),
+    activeSession: gridSession,
     getSettings: normalizedCanvasGridConfiguration,
     updateSetting: updateCanvasGridSetting,
     text: (key, parameters) => canvasPresentationTextFor(key, extensionDisplayLanguage(), parameters)
@@ -7896,6 +7898,11 @@ export const activate = (
     ["nuinuiCAD.toggleCanvasPoints", "toggleCanvasPoints"],
     ["nuinuiCAD.duplicateAsSnapshot", "duplicateAsSnapshot"]
   ].map(([command, commandId]) => vscode.commands.registerCommand(command, () => {
+    if (commandId === "zoomInCanvas" || commandId === "zoomOutCanvas" ||
+        commandId === "resetCanvasView" || commandId === "fitDrawing") {
+      const preview = typeScriptCanvas.activeCanvas();
+      if (preview) return preview.viewport(commandId);
+    }
     executeCanvasCommand(commandId as VscodeCanvasCommandId);
   }));
   const webviewContextCommandAliases = registerWebviewContextCommandAliases();
