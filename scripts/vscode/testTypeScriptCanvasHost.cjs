@@ -176,6 +176,65 @@ const testViewportGrid=async()=>{
   assert.equal(source.getText(),original.replace('offset(base, 10, 5)','offset(base, 5, 4)'))
   assert.equal(source.version,version+1)
   write({step:'legacy and TS viewport, grid persistence, focus exclusions and snapped offset',passGeometry:true,passSource:true})
+  await source.save()
+  await cmd('workbench.action.closeAllEditors')
+  const legacyDisplay=await open('display.nui')
+  await cmd('nuinuiCAD.openCanvas')
+  write({step:'legacy display initial'})
+  await barrier('legacy-display-verified')
+  assert.equal(legacyDisplay.isDirty,false)
+  await cmd('workbench.action.closeAllEditors')
+  const displaySource=await open('display.ts'),displayOriginal=displaySource.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const displayView=await until(async()=>{
+    const o=await observation();return o?.type==='rendered'&&o.geometry.some(g=>g.path.join('.')==='loner')?o:undefined
+  },'display preview')
+  await until(canvasActive,'display preview focus')
+  write({step:'display initial'});await barrier('display-ready')
+  for(const [step,key,value] of [
+    ['display names off','showCanvasPointNames',false],['display names on','showCanvasPointNames',true],
+    ['display geometry on','showCanvasGeometryNames',true],['display geometry off','showCanvasGeometryNames',false],
+    ['display direction on','showCanvasDirectionArrows',true],['display direction off','showCanvasDirectionArrows',false],
+    ['display points off','showCanvasPoints',false]
+  ]){
+    write({step});await interaction(o=>o.display?.[key]===value,step)
+  }
+  await barrier('display-hidden')
+  const center=displayView.geometry.find(g=>g.path.join('.')==='loner').point
+  const position={x:displayView.size.width/2+displayView.viewport.panX+center.x*displayView.viewport.zoom,
+    y:displayView.size.height/2+displayView.viewport.panY-center.y*displayView.viewport.zoom}
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...position})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null},'hidden point cannot receive ordinary pick')
+  write({step:'display points on'});await interaction(o=>o.display?.showCanvasPoints===true,'display points on')
+  await barrier('display-shown')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...position})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='loner'},'restored point selectable')
+  assert.equal(displaySource.getText(),displayOriginal);assert.equal(displaySource.isDirty,false)
+  write({step:'display ribbon/actual palette, hidden point and independent names PASS'})
+  await cmd('workbench.action.closeAllEditors')
+  const prefs=vscode.workspace.getConfiguration('nuinuiCAD.canvas.display')
+  for(const [key,value] of [['showPoints',false],['showPointNames',false],['showGeometryNames',true],['showDirectionArrows',true]])await prefs.update(key,value,vscode.ConfigurationTarget.Workspace)
+  await open('display.ts');await cmd('nuinuiCAD.openCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry.some(g=>g.path.join('.')==='loner')},'explicit display defaults')
+  await until(canvasActive,'display defaults focus')
+  write({step:'display explicit defaults'})
+  await barrier('display-defaults-verified')
+  for(const [key,value] of [['showPoints',false],['showPointNames',false],['showGeometryNames',true],['showDirectionArrows',true]]){
+    assert.equal(prefs.inspect(key).workspaceValue,value)
+    assert.equal(prefs.inspect(key).globalValue,undefined)
+  }
+  const hidePickDoc=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'display.ts')))
+  const hidePickOriginal=hidePickDoc.getText(),editor=await vscode.window.showTextDocument(hidePickDoc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const slot=hidePickOriginal.indexOf('segment(base,tip)')+'segment('.length
+  editor.selection=new vscode.Selection(hidePickDoc.positionAt(slot),hidePickDoc.positionAt(slot+4))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'hidden-point Pick Canvas focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'hidden Point available in explicitly active Pick')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+15*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-25*ready.viewport.zoom})
+  await until(()=>hidePickDoc.getText()===hidePickOriginal.replace('segment(base,tip)','segment(loner,tip)'),'hidden point Pick source exact')
+  write({step:'active Pick retains actual hidden point eligibility'})
+
+
+
 }
 
 const testNumericDrag=async()=>{

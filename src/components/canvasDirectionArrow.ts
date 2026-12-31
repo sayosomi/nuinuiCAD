@@ -51,3 +51,14 @@ export const canvasDirectionArrowGeometryForPath = (
 
   return null;
 };
+
+/** An intentionally disconnected path has no artificial chord between runs. */
+export const representativeCanvasScreenRun = (runs:readonly ScreenPoint[][]|undefined,points:readonly ScreenPoint[]):readonly ScreenPoint[]=>{
+  if(!runs||runs.length<=1)return points;
+  let best:readonly ScreenPoint[]=[],longest=-1;
+  for(const run of runs){
+    const length=run.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p.x-run[i]!.x,p.y-run[i]!.y),0);
+    if(length>longest){best=run;longest=length;}
+  }
+  return best;
+};
