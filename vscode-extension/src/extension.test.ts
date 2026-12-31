@@ -5678,7 +5678,27 @@ describe("VS Code production document lifecycle", () => {
         expect(runInNewContext(copyPaletteWhen!, context(false, "nuinuiCAD.tsCanvas"))).toBe(true);
         expect(runInNewContext(copyPaletteWhen!, context(false, "nuinuiCAD.outputPreview"))).toBe(false);
         expect(runInNewContext(copyPaletteWhen!, context(false, ""))).toBe(false);
-        expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
+        // The legacy empty-selection witness must evaluate its actual
+        // webview condition, not reject a section name in another surface.
+        // TS has a separate selected-blank route for a proven single target.
+        const copyMenus = manifest.menus["webview/context"].filter(item => item.command === id);
+        expect(copyMenus).toHaveLength(1);
+        const copyInContext = (webviewId: string, webviewSection: string, canCopy: boolean, multi: boolean, singleTarget: boolean) =>
+          copyMenus.some(item => runInNewContext(item.when, { webviewId, webviewSection, nuinuiCAD: {
+            canvasCanCopyReference: canCopy, canvasCanExplainMultiCopy: multi, tsCanvasContextSingleTarget: singleTarget
+          } }, { timeout: 100 }) === true);
+        for (const canCopy of [false, true]) for (const multi of [false, true]) for (const singleTarget of [false, true]) {
+          for (const section of ["blank", "selection-blank"]) {
+            expect(copyInContext("nuinuiCAD.canvas", section, canCopy, multi, singleTarget)).toBe(false);
+          }
+          expect(copyInContext("nuinuiCAD.tsCanvas", "blank", canCopy, multi, singleTarget)).toBe(false);
+          expect(copyInContext("nuinuiCAD.tsCanvas", "selection-blank", canCopy, multi, singleTarget)).toBe(singleTarget);
+          expect(copyInContext("nuinuiCAD.outputPreview", "selection-blank", canCopy, multi, singleTarget)).toBe(false);
+        }
+        expect(copyInContext("nuinuiCAD.canvas", "element", false, false, true)).toBe(false);
+        expect(copyInContext("nuinuiCAD.canvas", "element", true, false, false)).toBe(true);
+        expect(copyInContext("nuinuiCAD.canvas", "staleReferenceCopy", false, true, false)).toBe(true);
+        expect(copyInContext("nuinuiCAD.tsCanvas", "element", false, false, false)).toBe(true);
         // The platform condition is intersected with the contributed command precondition.
         await vi.waitFor(() => expect(emptyGate()).toBe(true));
         expect(resolvedF12(true)).toEqual([explainDefId]);
