@@ -53,6 +53,42 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testSpacePan=async()=>{
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
+  const legacy=await open('viewport.nui'),legacyText=legacy.getText(),legacyVersion=legacy.version
+  await cmd('nuinuiCAD.openCanvas')
+  write({step:'legacy space pan'});await barrier('legacy-space-done')
+  assert.equal(legacy.getText(),legacyText);assert.equal(legacy.version,legacyVersion)
+  await cmd('workbench.action.closeAllEditors')
+  const doc=await open('viewport.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const initial=await renderedAfter(0);await until(canvasActive,'TS space pan active')
+  write({step:'TS space pan'});await barrier('ts-space-done')
+  const moved=await observation()
+  assert.equal(moved.type,'interaction')
+  assert.ok(Math.abs(moved.viewport.panX-initial.viewport.panX-60)<1e-8)
+  assert.ok(Math.abs(moved.viewport.panY-initial.viewport.panY-40)<1e-8)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'TS capture loss'});await barrier('ts-capture-done')
+  const captured=await observation()
+  assert.equal(captured.type,'interaction');assert.ok(Math.abs(captured.viewport.panX-moved.viewport.panX-12)<1e-8)
+  assert.ok(Math.abs(captured.viewport.panY-moved.viewport.panY-8)<1e-8)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'TS native blur'});await barrier('ts-blur-done')
+  const blurred=await observation()
+  assert.equal(blurred.type,'interaction');assert.ok(Math.abs(blurred.viewport.panX-captured.viewport.panX-10)<1e-8)
+  assert.ok(Math.abs(blurred.viewport.panY-captured.viewport.panY-6)<1e-8)
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('offset(base,')+'offset('.length
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+4))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'Space Pick active')
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'},'Space Pick ready')
+  write({step:'TS active Pick space pan'});await barrier('ts-pick-space-done')
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='cancelled'||vscode.window.activeTextEditor?.document===doc},'Esc cancels Pick after pan')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'legacy and TS Space and middle pan, key release and Pick cancellation without source mutation PASS'})
+}
+
 const testViewportGrid=async()=>{
   const settings=()=>vscode.workspace.getConfiguration('nuinuiCAD.canvas.grid')
   const initial={enabled:true,snapEnabled:false,spacingMm:10,majorEvery:5}
@@ -1636,6 +1672,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='spacePan'){await testSpacePan();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='viewportGrid'){await testViewportGrid();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}

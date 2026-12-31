@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,7 +20,7 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='viewportGrid'){
+if(testScenario==='viewportGrid'||testScenario==='spacePan'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -431,7 +431,7 @@ const Slow=definePart((_:object)=>{while(true){} return {marker:point(1,2)}})
 export const slow=canvas({draw:()=>Slow({})})
 `);
 console.log('Synthetic automated host evidence:',scratch);
-const args=['--new-window',...(testScenario==='viewportGrid'?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...((testScenario==='viewportGrid'||testScenario==='spacePan')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -465,6 +465,134 @@ try{
       await new Promise(r=>setTimeout(r,40))
     }
     throw Error('Native command matrix stage did not arrive: '+name)
+  }
+  if(testScenario==='spacePan'){
+    const current=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const marker=(name)=>current.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
+    const position=mark=>mark.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    const focusViewport=async(viewport)=>{
+      const box=await viewport.boundingBox()
+      await viewport.click({position:{x:box.width*.5,y:box.height*.75}})
+      const deadline=Date.now()+10000
+      while(!await current.locator(viewport===legacyViewport?'[data-canvas-viewport]':'canvas').evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el)){
+        if(Date.now()>deadline)throw Error('Canvas focus was not acquired')
+        await new Promise(r=>setTimeout(r,30))
+      }
+    }
+    const legacyViewport=current.locator('[data-canvas-viewport]')
+    const tsViewport=current.locator('canvas')
+    const close=(actual,expected,message)=>assert.ok(Math.abs(actual-expected)<1,message+': '+actual+' vs '+expected)
+    const pan=async(viewport,mark,releaseFirst=true)=>{
+      await focusViewport(viewport)
+      const before=await position(mark),box=await viewport.boundingBox()
+      // Space alone is inert in ordinary mode.
+      await window.keyboard.press('Space')
+      assert.deepEqual(await position(mark),before)
+      const from={x:box.x+before.x,y:box.y+before.y}
+      await window.keyboard.down('Space')
+      await window.mouse.move(from.x,from.y)
+      await window.mouse.down()
+      await window.mouse.move(from.x+30,from.y+20,{steps:5})
+      const deadline=Date.now()+5000
+      while(Math.abs((await position(mark)).x-before.x-30)>1){
+        if(Date.now()>deadline)throw Error('Space pointer did not pan actual Canvas')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      if(releaseFirst){
+        await window.keyboard.up('Space')
+        await window.mouse.move(from.x+60,from.y+40,{steps:4})
+        await window.mouse.up()
+      }else{
+        await window.mouse.up()
+        await window.keyboard.up('Space')
+      }
+      const after=await position(mark)
+      close(after.x-before.x,30,'Space pan X')
+      close(after.y-before.y,20,'Space pan Y')
+    }
+    const middlePan=async(viewport,mark)=>{
+      await focusViewport(viewport)
+      const before=await position(mark),box=await viewport.boundingBox()
+      const from={x:box.x+before.x,y:box.y+before.y}
+      await viewport.evaluate(el=>el.ownerDocument.addEventListener('pointerdown',e=>{
+        el.dataset.testMiddlePrevented=String(e.button===1&&e.defaultPrevented)
+      },{once:true}))
+      const middle=(type,x,y,pressed)=>control.send('Input.dispatchMouseEvent',{type,x,y,button:type==='mouseMoved'&&!pressed?'none':'middle',buttons:pressed?4:0,clickCount:type==='mouseMoved'?0:1})
+      await window.keyboard.down('Space')
+      await middle('mouseMoved',from.x,from.y,false)
+      await middle('mousePressed',from.x,from.y,true)
+      assert.equal(await viewport.evaluate(el=>el.dataset.testMiddlePrevented),'true','middle default action prevented')
+      await middle('mouseMoved',from.x+12,from.y+8,true)
+      const deadline=Date.now()+5000
+      while(Math.abs((await position(mark)).x-before.x-12)>1){
+        if(Date.now()>deadline)throw Error('Actual middle pan did not move before Space release')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      await window.keyboard.up('Space')
+      await middle('mouseMoved',from.x+30,from.y+20,true)
+      while(Math.abs((await position(mark)).x-before.x-30)>1){
+        if(Date.now()>deadline)throw Error('Actual middle pan stopped on Space release')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      await middle('mouseReleased',from.x+30,from.y+20,false)
+      await middle('mouseMoved',from.x+50,from.y+40,false)
+      const after=await position(mark)
+      close(after.x-before.x,30,'middle pan survives Space release X')
+      close(after.y-before.y,20,'middle pan survives Space release Y')
+    }
+    await waitCommandStep('legacy space pan')
+    await marker('Tip').waitFor()
+    await pan(legacyViewport,marker('Tip'))
+    await middlePan(legacyViewport,marker('Tip'))
+    writeFileSync(join(workspace,'legacy-space-done'),'ok')
+    await waitCommandStep('TS space pan')
+    await marker('tip').waitFor()
+    await pan(tsViewport,marker('base'))
+    await middlePan(tsViewport,marker('base'))
+    writeFileSync(join(workspace,'ts-space-done'),'ok')
+    await waitCommandStep('TS capture loss')
+    await focusViewport(tsViewport)
+    const capMark=marker('base'),capBefore=await position(capMark),capBox=await tsViewport.boundingBox()
+    await tsViewport.evaluate(el=>el.addEventListener('pointerdown',e=>{el.dataset.testPointerId=String(e.pointerId)},{once:true}))
+    await window.keyboard.down('Space')
+    await window.mouse.move(capBox.x+capBefore.x,capBox.y+capBefore.y)
+    await window.mouse.down()
+    await window.mouse.move(capBox.x+capBefore.x+12,capBox.y+capBefore.y+8,{steps:4})
+    assert.equal(await tsViewport.evaluate(el=>{
+      const id=Number(el.dataset.testPointerId);delete el.dataset.testPointerId
+      if(!el.hasPointerCapture(id))return false
+      el.releasePointerCapture(id);return true
+    }),true,'release actual browser pointer capture')
+    await window.mouse.move(capBox.x+capBefore.x+45,capBox.y+capBefore.y+30,{steps:4})
+    await window.mouse.up();await window.keyboard.up('Space')
+    const capAfter=await position(capMark)
+    close(capAfter.x-capBefore.x,12,'capture-loss stops further pan X')
+    close(capAfter.y-capBefore.y,8,'capture-loss stops further pan Y')
+    writeFileSync(join(workspace,'ts-capture-done'),'ok')
+    await waitCommandStep('TS native blur')
+    await focusViewport(tsViewport)
+    const blurMark=marker('base'),blurBefore=await position(blurMark),blurBox=await tsViewport.boundingBox()
+    await window.keyboard.down('Space')
+    await window.mouse.move(blurBox.x+blurBefore.x,blurBox.y+blurBefore.y)
+    await window.mouse.down()
+    await window.mouse.move(blurBox.x+blurBefore.x+10,blurBox.y+blurBefore.y+6,{steps:4})
+    await window.keyboard.press('F1')
+    const quick=window.locator('.quick-input-widget:visible')
+    await quick.waitFor()
+    await window.mouse.move(blurBox.x+blurBefore.x+50,blurBox.y+blurBefore.y+30,{steps:4})
+    await window.mouse.up();await window.keyboard.up('Space')
+    await window.keyboard.press('Escape')
+    await quick.waitFor({state:'hidden'})
+    const blurAfter=await position(blurMark)
+    close(blurAfter.x-blurBefore.x,10,'native focus loss stops further pan X')
+    close(blurAfter.y-blurBefore.y,6,'native focus loss stops further pan Y')
+    writeFileSync(join(workspace,'ts-blur-done'),'ok')
+
+    await waitCommandStep('TS active Pick space pan')
+    await marker('tip').waitFor()
+    await pan(tsViewport,marker('base'),false)
+    await window.keyboard.press('Escape')
+    writeFileSync(join(workspace,'ts-pick-space-done'),'ok')
   }
   if(testScenario==='viewportGrid'){
     const waitStep=waitCommandStep

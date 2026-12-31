@@ -20,6 +20,7 @@ import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geom
 import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
 import { representativeCanvasScreenRun } from '../components/canvasDirectionArrow'
 import type { CanvasTheme } from '../components/canvasTheme'
+import { CanvasSpaceInput, isCanvasSpaceKey } from '../components/canvasSpaceInput'
 import { TypeScriptCanvasDisplayOverlay, type TypeScriptDisplayPath } from './typeScriptCanvasDisplayOverlay'
 import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -541,7 +542,8 @@ function numericDragCandidate(screenPoint:CanvasPosition):PointCandidate|undefin
   const candidates=hits.map(hit=>resolve(hit.elementId)),first=candidates[0]
   return first&&candidates.every(candidate=>candidate&&sameReferenceOccurrence(candidate,first))?capture(first):undefined
 }
-let drag:{id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;zoom:number}|undefined
+const spaceInput=new CanvasSpaceInput<never>()
+let drag:{id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;zoom:number;mode:'ordinary'|'space-primary'|'middle'}|undefined
 function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
   if(!activeDrag||!pointer.candidate||activeDrag.selected!==pointer.candidate.output)return
   const {dx,dy}=pointDragDeltaForScreenDisplacement({
@@ -554,6 +556,7 @@ function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
 function clearPendingPointer(){
   const pointer=drag
   drag=undefined
+  viewportElement.classList.remove('is-panning')
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
 }
 
@@ -562,8 +565,11 @@ canvas.addEventListener('pointerdown',event=>{
   if(activeDrag?.step)resetNumericDrag(true,true)
   if(activeDrag)return
   clearPendingPointer()
-  const p=screen(event),candidate=event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
-  drag={id:event.pointerId,start:p,last:p,moved:false,zoom:viewport.zoom,...(candidate?{candidate}:{})}
+  const mode=event.button===1?'middle':spaceInput.held?'space-primary':'ordinary'
+  if(mode!=='ordinary'){spaceInput.cancelTap();event.preventDefault()}
+  const p=screen(event),candidate=mode==='ordinary'&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
+  drag={id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,mode,...(candidate?{candidate}:{})}
+  if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
 })
 canvas.addEventListener('pointermove',event=>{
@@ -576,12 +582,20 @@ canvas.addEventListener('pointermove',event=>{
   }
   drag.last=p
 })
-const cancelPointer=()=>{if(drag&&activeDrag)resetNumericDrag(true,true);drag=undefined}
+const cancelPointer=(event:PointerEvent)=>{
+  if(drag?.id!==event.pointerId)return
+  const mode=drag.mode
+  clearPendingPointer()
+  if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)
+  spaceInput.cancelTap()
+  if(mode!=='ordinary')reportInteraction()
+}
 canvas.addEventListener('pointercancel',cancelPointer)
 canvas.addEventListener('lostpointercapture',cancelPointer)
 canvas.addEventListener('pointerup',event=>{
   if(drag?.id!==event.pointerId)return
-  const moved=drag.moved
+  const moved=drag.moved,mode=drag.mode
+  if(mode!=='ordinary'){clearPendingPointer();reportInteraction();return}
   if(moved&&activeDrag){movePoint(drag,screen(event));releaseNumericDrag(activeDrag)}
   drag=undefined
   if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick)return
@@ -620,7 +634,28 @@ canvas.addEventListener('pointerup',event=>{
   }
   status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??'';paint();send({type:'selection',generation,path,viewport})
 })
+const clearSpacePan=()=>{
+  spaceInput.clear()
+  if(drag?.mode==='space-primary'){clearPendingPointer();reportInteraction()}
+}
+window.addEventListener('keyup',event=>{
+  if(!isCanvasSpaceKey(event))return
+  clearSpacePan()
+},{capture:true})
+const cancelFocusedGesture=()=>{
+  clearSpacePan()
+  if(drag){clearPendingPointer();if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)}
+}
+canvas.addEventListener('blur',cancelFocusedGesture)
+window.addEventListener('blur',cancelFocusedGesture)
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')cancelFocusedGesture()})
 canvas.addEventListener('keydown',event=>{
+  if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
+    event.preventDefault();event.stopPropagation()
+    spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,null)
+    return
+  }
+  if(event.key==='Escape')clearSpacePan()
   if(event.key==='Escape'&&activeDrag){clearPendingPointer();resetNumericDrag(true,true);event.preventDefault();return}
   if(event.key==='Escape'&&drag){
     clearPendingPointer()
@@ -629,5 +664,5 @@ canvas.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
   if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault()}
 })
-window.addEventListener('pagehide',()=>{resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();ribbonRoot.unmount();displayRoot.unmount()})
+window.addEventListener('pagehide',()=>{clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();ribbonRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})
