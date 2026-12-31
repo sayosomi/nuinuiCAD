@@ -44,3 +44,13 @@ export function rectangleBodyPaths(geometry: readonly CanvasGeometry[], visible:
   }
   return result
 }
+
+/** Old modifier click applies only the exact selected body to the prior set.
+ * A modified empty click or a no-op keeps the existing selection subject. */
+export function clickSelection(prior: ReturnType<typeof canvasSelection>, path: readonly string[] | null, mode: OrderedSelectionUpdateMode) {
+  if(mode==='replace')return canvasSelection(path?[path]:[])
+  if(!path)return prior
+  const paths=updateOrderedSelectionMembers(prior.paths,[path],mode,key)
+  if(paths.length===prior.paths.length&&paths.every((p,i)=>p===prior.paths[i]))return prior
+  return canvasSelection(paths)
+}

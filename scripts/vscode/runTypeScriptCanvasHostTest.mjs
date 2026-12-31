@@ -681,7 +681,38 @@ try{
       await checkOld([],false)
       return styles
     }
+    const modifierClicks=async(viewport,isLegacy)=>{
+      const check=async(name,count)=>{
+        if(isLegacy){
+          const deadline=Date.now()+3000
+          while(await oldSelected.count()!==count){if(Date.now()>deadline)throw Error('legacy modifier membership '+name);await new Promise(resolve=>setTimeout(resolve,25))}
+        }else{
+          writeFileSync(join(workspace,'ts-modifier-'+name),'ok')
+          await waitCommandStep('TS modifier '+name)
+        }
+      }
+      const modified=async(name,modifier)=>{
+        await window.keyboard.down(modifier)
+        try{await clickNamed(viewport,name)}finally{await window.keyboard.up(modifier)}
+      }
+      const choose=async(name)=>{
+        await ordinaryPopup.locator('button > strong').filter({hasText:new RegExp('^'+name+'$')}).click()
+        await ordinaryPopup.waitFor({state:'detached'})
+      }
+      const toggle=process.platform==='darwin'?'Meta':'Control'
+      await clickNamed(viewport,'loner');await check('initial',1)
+      await modified('tip','Shift');await ordinaryPopup.waitFor({state:'visible'});await choose('tip');await check('add',2)
+      await modified('tip',toggle);await ordinaryPopup.waitFor({state:'visible'})
+      await window.keyboard.press('Escape');await ordinaryPopup.waitFor({state:'detached'});await check('cancel',2)
+      await modified('tip',toggle);await ordinaryPopup.waitFor({state:'visible'});await choose('tip');await check('toggle',1)
+      const box=await viewport.boundingBox()
+      await window.keyboard.down('Shift')
+      try{await viewport.click({position:{x:box.width*.5,y:box.height*.90}})}finally{await window.keyboard.up('Shift')}
+      await check('modifiedBlank',1)
+      await viewport.focus();await window.keyboard.press('Escape');await check('clear',0)
+    }
     const legacyRectangleStyles=await rectangles(legacy,true)
+    await modifierClicks(legacy,true)
     let oldAppearance
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear]){
       await clickNamed(legacy,'tip');await ordinaryPopup.waitFor({state:'visible'})
@@ -707,6 +738,7 @@ try{
     }
     const canvas=frame.locator('canvas'),tsSelected=frame.locator('.overlay-element-identity-primary-selected')
     assert.deepEqual(await rectangles(canvas,false),legacyRectangleStyles,'legacy/TS live rectangle styles')
+    await modifierClicks(canvas,false)
     for(const clear of [()=>window.keyboard.press('Control+Shift+d'),paletteClear,()=>nativeClear(canvas)]){
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})

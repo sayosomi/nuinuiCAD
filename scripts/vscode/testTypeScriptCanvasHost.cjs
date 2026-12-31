@@ -121,6 +121,16 @@ const testClearSelection=async()=>{
     assert.equal(doc.getText(),text);assert.equal(doc.version,version)
     write({step:'TS rectangle '+name})
   }
+  for(const [name,expected] of Object.entries({initial:['loner'],add:['loner','tip'],cancel:['loner','tip'],toggle:['loner'],modifiedBlank:['loner'],clear:[]})){
+    await barrier('ts-modifier-'+name)
+    await until(async()=>{
+      const o=await observation()
+      const paths=o?.type==='selection'?(o.paths??(o.path?[o.path]:[])):undefined
+      return paths&&JSON.stringify(paths.map(p=>p.join('.')).sort())===JSON.stringify(expected)
+    },'modifier click exact paths '+name)
+    assert.equal(doc.getText(),text);assert.equal(doc.version,version)
+    write({step:'TS modifier '+name})
+  }
   for(const mode of ['middle','space','capture-loss']){
     await barrier('ts-clear-'+mode+'-active')
     await until(async()=>!(await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,'actual held '+mode+' disables clear')
