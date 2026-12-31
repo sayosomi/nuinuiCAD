@@ -13,7 +13,7 @@ const until=async(fn,description)=>{
   while(Date.now()<deadline){const result=await fn();if(result)return result;await new Promise(resolve=>setTimeout(resolve,30));}
   write({step:'native wait failed',description,observation:await observation(),active:vscode.window.activeTextEditor?.document.uri.fsPath,
     tabs:vscode.window.tabGroups.all.map(group=>({active:group.activeTab?.input?.viewType??group.activeTab?.input?.uri?.fsPath,tabs:group.tabs.map(tab=>tab.input?.viewType??tab.input?.uri?.fsPath)})),
-    history:(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(-8)});
+    history:(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(-8),commandContext:await cmd('nuinuiCAD.testTsCanvasCommandContext')});
   throw Error('Timed out: '+description);
 };
 // Native Undo/Redo is a focus-routed workbench command. The isolated

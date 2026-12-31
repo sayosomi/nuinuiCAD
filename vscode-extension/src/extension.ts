@@ -7545,9 +7545,11 @@ export const activate = (
 
   const latestSourceRevealRequest = new WeakMap<vscode.TextDocument, number>();
   const revealInCanvas = (): void => {
+    typeScriptCanvas.noteCommand("reveal:registered-command");
     const tsEditor = vscode.window.activeTextEditor;
     const tsTab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
     if (tsEditor && isTypeScriptCanvasSource(tsEditor.document) && tsTab instanceof vscode.TabInputText && tsTab.uri.toString() === tsEditor.document.uri.toString()) {
+      typeScriptCanvas.noteCommand("reveal:ts-target");
       typeScriptCanvas.reveal(tsEditor);
       return;
     }
@@ -7716,6 +7718,7 @@ export const activate = (
   };
 
   const command = vscode.commands.registerCommand("nuinuiCAD.openCanvas", async () => {
+    typeScriptCanvas.noteCommand("open:registered-command");
     const outputPreviewSession = activeOutputPreviewSessionForOpenCommand();
     if (outputPreviewSession) {
       if (!await createCanvasPanel(outputPreviewSession.document))
@@ -7746,6 +7749,7 @@ export const activate = (
     const tsEditor = vscode.window.activeTextEditor;
     const tsTab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
     if (tsEditor && isTypeScriptCanvasSource(tsEditor.document) && tsTab instanceof vscode.TabInputText && tsTab.uri.toString() === tsEditor.document.uri.toString()) {
+      typeScriptCanvas.noteCommand("open:ts-target");
       await typeScriptCanvas.open(tsEditor.document);
       return;
     }

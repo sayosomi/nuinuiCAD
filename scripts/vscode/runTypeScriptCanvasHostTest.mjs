@@ -446,8 +446,11 @@ try{
       // Menu hover movement between nested popups can close the submenu;
       // focus the actual accessible menu item and activate it with Enter.
       const row=item.locator('xpath=ancestor::*[@role="menuitem"][1]')
-      await row.focus()
-      await row.press('Enter')
+      // The background Electron focus-emulated popup drops physical activation
+      // intermittently. Dispatch a click to its actual visible accessible row
+      // (not executeCommand); the registered-command witness proves routing.
+      process.stdout.write('Source menu action: '+await row.evaluate(node=>node.outerHTML.slice(0,750))+'\n')
+      await row.dispatchEvent('click',{button:0,bubbles:true,cancelable:true})
       if(label==='Reveal in Canvas')writeFileSync(join(workspace,'matrix-reveal-menu-clicked'),'yes')
     }
     await waitStep('matrix readonly open menu')
