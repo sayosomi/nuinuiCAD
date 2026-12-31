@@ -88,9 +88,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   const sessions=new Map<string,PreviewSession>()
   let editorListener:vscode.Disposable|undefined
   const matching=(doc:vscode.TextDocument)=>[...sessions.values()].filter(session=>session.canReveal(doc))
+  let revealContextAvailable=false
   const refreshContext=()=>{
     const editor=vscode.window.activeTextEditor
     const available=!!editor&&vscode.workspace.isTrusted&&isTypeScriptCanvasSource(editor.document)&&matching(editor.document).length===1
+    revealContextAvailable=available
     void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasRevealAvailable',available)
   }
   const reveal=(editor:vscode.TextEditor)=>{
@@ -133,6 +135,11 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   const getRuntime=()=>runtime??=loadRuntime(context).catch(error=>{runtime=undefined;throw error})
   let entryContextGeneration=0,entryContextTimer:ReturnType<typeof setTimeout>|undefined
   let entryContextPaths=new Set<string>()
+  let entryProjection={source:'',available:false,settled:false}
+  const publishEntryContext=(source:string,available:boolean,settled:boolean)=>{
+    entryProjection={source,available,settled}
+    void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',available)
+  }
   const activeEntryEditor=():vscode.TextEditor|undefined=>{
     const editor=vscode.window.activeTextEditor
     if(!editor||!isTypeScriptCanvasSource(editor.document)||!vscode.workspace.isTrusted)return undefined
@@ -144,7 +151,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
     clearTimeout(entryContextTimer)
     // An outdated candidate must not consume the old Open shortcut while
     // the new file or a changed dependency is still being inspected.
-    void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)
+    publishEntryContext(editor?.document.uri.toString()??'',false,!editor)
     if(!editor){entryContextPaths=new Set();return}
     const doc=editor.document,version=doc.version
     const isCurrent=()=>request===entryContextGeneration&&activeEntryEditor()===editor&&doc.version===version
@@ -159,9 +166,9 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
           const entries=compiler.inspectCanvasEntries(source,reader.entryFile)
           if(!isCurrent())return
           entryContextPaths=reader.tracked
-          void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',entries.length>0)
+          publishEntryContext(doc.uri.toString(),entries.length>0,true)
         }catch{
-          if(isCurrent()){entryContextPaths=new Set();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)}
+          if(isCurrent()){entryContextPaths=new Set();publishEntryContext(doc.uri.toString(),false,true)}
         }
       })()
     },120)
@@ -1165,7 +1172,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   }
   // Test mode only: read-only evidence from the actual trusted renderer.
   // There is no production command or author-accessible host operation.
-  return {open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
+  return {open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,commandContext:()=>({...entryProjection,reveal:revealContextAvailable}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
     setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}}}
 }

@@ -1097,6 +1097,29 @@ const testLineDistance=async()=>{
   write({step:'native infinite line distance exact result Copy, Segment Pick and dependent geometry',copied,passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testCommandBoundary=async()=>{
+  const plain=await open('plain.ts')
+  const state=()=>cmd('nuinuiCAD.testTsCanvasCommandContext')
+  await until(async()=>{const c=await state();return c.source===plain.uri.toString()&&c.settled&&!c.available&&!c.reveal?c:undefined},'ordinary TypeScript has no CAD open/reveal shortcut target')
+  await cmd('nuinuiCAD.openCanvas')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),0)
+  const doc=await open('hand.ts')
+  await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.settled&&c.available&&!c.reveal?c:undefined},'explicit Canvas entry with no panel')
+  write({step:'TS Open chord ready'})
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=doc.getText().indexOf('point(24,14)')
+  assert.ok(at>=0)
+  const caret=doc.positionAt(at+2);editor.selection=new vscode.Selection(caret,caret)
+  await until(async()=>{const c=await state();return c.source===doc.uri.toString()&&c.reveal?c:undefined},'unique current preview associated with source editor')
+  write({step:'TS Reveal chord ready'})
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='upper')?o:undefined},'same native chord chooses Reveal on existing Canvas')
+  await until(canvasActive,'actual Reveal activates existing Canvas')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  write({step:'actual Source shortcut initial Open then Reveal, ordinary TS refusal, no duplicate Canvas',revealed,passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testLineAngle=async()=>{
   const doc=await open('line-angle.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -1187,6 +1210,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineDistance'){await testLineDistance();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commandBoundary'){await testCommandBoundary();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}

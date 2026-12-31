@@ -825,6 +825,7 @@ export const activate = (
     context.subscriptions.push(vscode.commands.registerCommand("nuinuiCAD.testTsCanvasObservation", typeScriptCanvas.observation),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasInput", typeScriptCanvas.testInput),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasDiscovery", typeScriptCanvas.discovery),
+      vscode.commands.registerCommand("nuinuiCAD.testTsCanvasCommandContext", typeScriptCanvas.commandContext),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHistory", typeScriptCanvas.history),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHold", typeScriptCanvas.setHoldCandidate),
       vscode.commands.registerCommand("nuinuiCAD.testTsCanvasHoldPick", typeScriptCanvas.setHoldPickVerification));
