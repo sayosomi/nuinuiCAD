@@ -831,7 +831,7 @@ test('between uses native ratio or signed distance, exact branded points and exc
   for(const args of [[a,b,0.5],[a,b,{}],[a,b,{ratio:.5,distance:1}],[a,b,{ratio:Infinity}],[a,b,{ratio:.5,extra:1}],[{...a},b,{ratio:.5}],[{start:a,end:b,ratio:1,extra:1}]])assert.throws(()=>Reflect.apply(between,undefined,args))
   let reads=0
   const hidden=Object.defineProperty({},'ratio',{get(){reads++;return .5},enumerable:false})
-  xy(between(a,b,hidden),{x:5,y:7});assert.equal(reads,1)
+  xy(between(a,b,hidden as {ratio:number}),{x:5,y:7});assert.equal(reads,1)
   const named={get start(){reads++;return a},get end(){reads++;return b},get ratio(){reads++;return .5}}
   xy(between(named),{x:5,y:7});assert.equal(reads,4)
   const out=between(a,b,{ratio:.5});assert.ok(Object.isFrozen(out))
