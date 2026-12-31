@@ -1,4 +1,4 @@
-import { completeSplitUseRosters } from './split-invocation.ts'
+import { completeSplitUseRosters, directSplitBindingValidator } from './split-invocation.ts'
 import { sourceReferenceKind, sourceProducesScalar } from './source-operation.ts'
 import type { BindingReference, SourceOccurrence, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { completeScalarRosters } from './scalar-invocation.ts'
@@ -23,7 +23,8 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
   if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeSplitUseRosters(table,uses))return []
-  return (selected.bindings??[]).filter(binding=>binding.count===1&&slots.every(({target:use})=>
+  const validSplitBinding=directSplitBindingValidator(table,uses)
+  return (selected.bindings??[]).filter(binding=>validSplitBinding(selected,binding)&&binding.count===1&&slots.every(({target:use})=>
     binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameFrame(frame,use.frames[i]!))))
 }
 

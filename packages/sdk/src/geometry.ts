@@ -952,8 +952,15 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
       visit(path,members);visit(path.start,[...members,'start']);visit(path.end,[...members,'end']);
       if(path.kind==='arc')visit((path as Arc).center,[...members,'center']);return
     }
+    if(splitPairs.has(object)){
+      const pair=object as SplitResult
+      for(const [half,path] of [['near',pair.near],['far',pair.far]] as const){
+        visit(path,[...members,half]);visit(path.start,[...members,half,'start']);visit(path.end,[...members,half,'end'])
+      }
+      return
+    }
     const array=bindingArrays.has(object)
-    if(!array&&!partResults.has(object)&&!splitPairs.has(object))return
+    if(!array&&!partResults.has(object))return
     seen.add(object)
     // A literal array may have been extended or made sparse. Do not
     // enumerate an unbounded array merely to collect optional edit evidence.

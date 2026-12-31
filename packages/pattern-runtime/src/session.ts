@@ -1,4 +1,4 @@
-import { completeSplitUseRosters, matchesSplitObject } from './split-invocation.ts'
+import { completeSplitUseRosters, matchesSplitObject, directSplitBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
 import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
 import { authorized } from './contracts.ts'
@@ -261,6 +261,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
   const bindings=new Set(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>b.id)??[])
   const seen=new Set<string>()
+  const validSplitBinding=directSplitBindingValidator(sites,uses,preview)
   const reverseKinds=new Map(uses?.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!.result])??[])
   for(const output of outputs){
     const call=calls.get(output.site)
@@ -277,7 +278,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
         ||b.instance!==(b.frames.at(-1)?.instance??'entry')
         ||b.frames.some((frame:SourceOutput['frames'][number],index:number)=>frame.site==='selected-entry'?index!==0||!sites.entryDefinition
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
-        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')))return false
+        ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')||!validSplitBinding(output,b)))return false
     }
     if(!validSourceProjection(call.operation,output.projection)||(isSplitProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false
     const path=JSON.stringify(output.path)

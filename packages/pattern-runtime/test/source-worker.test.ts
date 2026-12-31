@@ -1107,6 +1107,9 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal((await replaySplit({...splitRun,sourceOutputs:swapped})).sourceOutputs,undefined)
     const wrongCut=splitOutputs.map(o=>o===nearEnd?{...o,projection:'far.start' as const}:o)
     assert.equal((await replaySplit({...splitRun,sourceOutputs:wrongCut})).sourceOutputs,undefined,'coincident cut endpoints do not share identity')
+    const wrongBinding={...nearEnd,bindings:nearEnd.bindings!.map(b=>({...b,members:['far','start']}))}
+    assert.equal((await replaySplit({...splitRun,sourceOutputs:splitOutputs.map(o=>o===nearEnd?wrongBinding:o)})).sourceOutputs,undefined)
+    assert.equal(referenceCopyExpressions(splitSites,splitSnapshot,entry,auth(splitSnapshot),'entry.ts',splitText.indexOf('return {'),wrongBinding,splitUses).some(c=>c.expression==='halves.far.start'),false)
     const cutUse=splitUses.find(u=>u.target.projection==='scalar'&&u.input?.projection==='near.end')!
     assert.ok(cutUse)
     const wrongCutUse=splitUses.map(u=>u===cutUse?{...u,input:{...u.input!,projection:'far.start' as const}}:u)
@@ -1137,7 +1140,8 @@ const Piece=definePart(({y}:{y:number})=>{
   const items=[3,8].map(x=>split({source,at:point(x,y)}))
   const only=items[0]!.far
   const lengths=items.map(v=>distance(v.near.start,v.near.end))
-  const hidden=split(source,point(5,y)).near
+  const pair=split(source,point(5,y))
+  const hidden=pair.near
   return {source,only,items,lengths,hidden}
 })
 const Drawing=definePart(()=>({first:Piece({y:0}),second:Piece({y:10})}))
@@ -1159,6 +1163,14 @@ export const view=canvas({draw:()=>Drawing({})})
     const hiddenSite=repeatedSplitPattern.sourceSites!.calls.filter(c=>c.operation==='split')[1]!
     assert.equal(repeatedSplit.sourceInspections!.filter(r=>r.target.site===hiddenSite.id&&r.target.projection==='far').length,2)
     assert.equal(repeatedSplit.sourceOutputs!.filter(o=>o.site===hiddenSite.id&&o.projection==='far').length,0)
+    const hiddenOutput=repeatedSplit.sourceOutputs!.find(o=>o.path.join('.')==='first.hidden')!
+    const directPair=repeatedSplitPattern.sourceSites!.bindings!.find(b=>b.id===hiddenOutput.bindings!.find(b=>b.members[0]==='near')!.binding)!
+    const forgedCount={...hiddenOutput,bindings:hiddenOutput.bindings!.map(b=>b.binding===directPair.id?{...b,totalCount:1}:b)}
+    const repeatedReplay=new PatternSession(()=>auth(repeatedSplitSnapshot),()=>({run:async()=>({...repeatedSplit,sourceOutputs:repeatedSplit.sourceOutputs!.map(o=>o===hiddenOutput?forgedCount:o)}),dispose:()=>{}}),5000)
+    const refusedRepeated=await repeatedReplay.run(repeatedSplitPattern,new Uint8Array(wasm),{})
+    assert.equal(refusedRepeated.status,'success')
+    if(refusedRepeated.status==='success')assert.equal(refusedRepeated.sourceOutputs,undefined)
+
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

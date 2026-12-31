@@ -1,3 +1,4 @@
+import { directSplitBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
 import { sourceProducesPath, sourceProducesScalar } from './source-operation.ts'
 import { build } from 'esbuild'
@@ -342,7 +343,8 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   const target=referencePickArgument(table,identity,file,selection)
   if(target&&sourceProducesScalar(target.call.operation)&&(!completeScalarRosters(table,uses,false)||!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
-  const bindings=(selected.bindings??[]).filter(b=>b.totalCount===1||applicable.includes(b))
+  const validSplitBinding=directSplitBindingValidator(table,uses,true)
+  const bindings=(selected.bindings??[]).filter(b=>validSplitBinding(selected,b)&&(b.totalCount===1||applicable.includes(b)))
   const declarations=new Map(table.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])
   const slots=target?uses.filter(u=>u.target.site===target.call.id&&u.role===target.argument.role):[]
   const alreadyConsumed=slots.length>0&&slots.every(u=>u.input&&sameReferenceOccurrence(u.input,selected))
