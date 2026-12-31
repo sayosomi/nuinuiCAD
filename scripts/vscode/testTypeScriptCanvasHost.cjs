@@ -268,6 +268,11 @@ const testNumericStep=async()=>{
   const lateHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,lateGeneration=view.generation
   await stepKey(1)
   await until(async()=>{const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(lateHistory);return h.some(o=>o.type==='numericDragVerified'&&o.outputs&&o.generation===lateGeneration)},'first burst proof held')
+  // A read-only inspection request during a held Step is refused, without
+  // cancelling the write or triggering a replacement Canvas evaluation.
+  await cmd('nuinuiCAD.showEvaluationResult')
+  assert.equal(doc.getText(),source.replace('dx: -18','dx: -6'))
+  assert.ok(!(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(lateHistory).some(o=>o.type==='numericStepStatus'&&o.state==='finished without write'),'inspection did not cancel the pending Step')
   await stepKey(1);await stepKey(1);await stepKey(-1);await stepKey(1)
   await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
   await until(()=>doc.getText()===source.replace('dx: -18','dx: -3'),'keys received while proof held retained across exact own commit')
@@ -408,8 +413,33 @@ const testReturnGeometry=async()=>{
   assert.equal(doc.getText(),stale);assert.equal(doc.version,staleVersion)
   write({step:'actual native multiple select, cancel, stale, readonly, without Canvas'});await cmd('workbench.action.closeAllEditors')
 }
+const testInspection=async()=>{
+  const doc=await open('inspection.ts');await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const original=doc.getText(),version=doc.version,offset=original.indexOf('40-55')
+  editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+5))
+  await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='40-55','actual selected calculation')
+  write({step:'inspection quickpick ready'})
+  await cmd('nuinuiCAD.showEvaluationResult')
+  const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='inspectionCopied')},'actual native measurement copy')
+  assert.equal(copied.copy,'-15');assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  assert.equal(copied.generation,first.generation);write({step:'native signed calculation result, unchanged source and Canvas',copied})
+  write({step:'inspection stale quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  await until(()=>fs.existsSync(path.join(root,'inspection-stale-ready')),'native inspection picker visibility')
+  await replace(doc,original.replace('40-55','40-60'))
+  const second=await renderedAfter(first.generation)
+  assert.ok(!second.diagnostic)
+  write({step:'inspection stale source updated'})
+  await until(()=>fs.existsSync(path.join(root,'inspection-stale-accepted')),'stale native picker dismissed')
+  const history=await cmd('nuinuiCAD.testTsCanvasHistory')
+  assert.equal(history.filter(o=>o.type==='inspectionCopied').length,1,'old picker cannot copy after source update')
+  assert.equal(doc.getText(),original.replace('40-55','40-60'))
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='inspection'){await testInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='returnGeometry'){await testReturnGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericStep'){await testNumericStep();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='numericDrag'){await testNumericDrag();write({pass:true});return}

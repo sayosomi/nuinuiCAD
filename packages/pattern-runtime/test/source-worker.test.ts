@@ -7,6 +7,7 @@ import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
 import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
+import { inspectSourceEvaluation, validInspectionSites } from '../src/source-inspection.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
@@ -151,6 +152,22 @@ export const none=()=>Piece({})
     assert.equal(drawn.status,'success')
     if(drawn.status!=='success')throw Error('Canvas preview failed')
     assert.ok(drawn.canvasGeometry)
+    assert.ok(drawn.sourceInspections,'actual Canvas Worker must publish inspection receipts')
+    assert.equal(validInspectionSites(candidate.sourceSites!,drawn.sourceInspections),true)
+    const inspect=(call:import('../src/source-sites.ts').CallSite,role?:string)=>{
+      const span=role?call.arguments.find(arg=>arg.role===role)!.value:call.call
+      return inspectSourceEvaluation(candidate.sourceSites!,drawn.sourceInspections,{file:call.file,offset:span.start,start:span.start,end:span.end},drawn.sourceOutputs!)
+    }
+    const actualLine=candidate.sourceSites!.calls.find(call=>call.operation==='segment')!
+    const length=inspect(actualLine)
+    assert.equal(length.status,'ok')
+    if(length.status==='ok')assert.deepEqual(length.rows.find(row=>row.role==='length'),{role:'length',value:'10',unit:'mm',copy:'10'})
+    const actualCurve=candidate.sourceSites!.calls.find(call=>call.operation==='bezier')!
+    const angle=inspect(actualCurve,'startAngle')
+    assert.deepEqual(angle,{status:'ok',rows:[{role:'startAngle',value:'0',unit:'deg',copy:'0'}],path:['curve']})
+    const missing=inspectSourceEvaluation(candidate.sourceSites!,undefined,{file:actualLine.file,offset:actualLine.call.start,start:actualLine.call.start,end:actualLine.call.end},drawn.sourceOutputs!)
+    assert.equal(missing.status,'unavailable')
+    assert.equal(validInspectionSites(candidate.sourceSites!,[...drawn.sourceInspections,drawn.sourceInspections[0]!]),false,'duplicate actual receipt is not authoritative')
     assert.equal(drawn.canvasGeometry.some(g=>g.path[0]==='fake'),false)
     const curve=drawn.canvasGeometry.find(g=>g.kind==='bezier')
     assert.equal(curve?.kind,'bezier')
@@ -163,6 +180,94 @@ export const none=()=>Piece({})
     assert.equal((await occurrence(['curve']))?.site.operation,'bezier')
     const text=preview.files[0]!.text
     const bindingName=(id:string)=>{const b=candidate.sourceSites?.bindings?.find(b=>b.id===id);return b&&text.slice(b.name.start,b.name.end)}
+    const inspectionSnapshot:PatternSnapshot={...preview,revision:'inspection',files:[{path:'entry.ts',text:`
+import {canvas,definePart} from '@nuinuicad/sdk'
+import {Piece,getReads} from './inspection-piece.ts'
+const Drawing=definePart(()=>({first:Piece({angle:40}),second:Piece({angle:50}),reads:getReads()}))
+export const view=canvas({draw:()=>Drawing({})})
+`},{path:'inspection-piece.ts',text:`
+import {definePart,point,polar,bezier} from '@nuinuicad/sdk'
+let reads=0
+export const getReads=()=>reads
+const signed=(x:number)=>{reads++;return x-55}
+const Child=definePart(()=>({marker:point(101,103)}))
+export const Piece=definePart(({angle}:{angle:number})=>{
+  const a=point(0,0), b=point(12,0), c=point(6,3)
+  const hidden=angle>45?point(99,99):undefined
+  const nested=angle>45?Child({}):undefined
+  const distance=5
+  const p=polar({from:a,angle,distance})
+  const positional=polar(a,angle,distance)
+  const named=polar({distance,angle,from:a})
+  const path=bezier(a,b,{startAngle:signed(angle),startLength:2,endAngle:70,endLength:3,intermediates:[{point:c,angle:20,incoming:1,outgoing:4}]})
+  return {p,positional,named,path, ...(hidden?{hidden}:{}), ...(nested?{nested}:{})}
+})
+`}]}
+    const inspectPattern=await preparePattern(inspectionSnapshot,entry,auth(inspectionSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(inspectionSnapshot))
+    const evaluated=await run(inspectPattern,{})
+    assert.equal(evaluated.status,'success',JSON.stringify(evaluated))
+    if(evaluated.status!=='success')throw Error('inspection Worker failed')
+    assert.equal((evaluated.value as {reads:number}).reads,2,'author numeric expression runs only once per instance')
+    const sites=inspectPattern.sourceSites!,receipts=evaluated.sourceInspections!,outputs=evaluated.sourceOutputs!
+    assert.ok(receipts)
+    const bezierSite=sites.calls.find(c=>c.operation==='bezier')!,startAngle=bezierSite.arguments.find(a=>a.role==='startAngle')!
+    const firstPath=outputs.find(o=>o.path.join('.')==='first.path')!,secondPath=outputs.find(o=>o.path.join('.')==='second.path')!
+    const query=(span:{start:number;end:number},selected?:typeof firstPath)=>inspectSourceEvaluation(sites,receipts,{file:'inspection-piece.ts',offset:span.start,start:span.start,end:span.end},outputs,selected)
+    assert.equal(query(startAngle.value).status,'ambiguous')
+    assert.equal(query({start:startAngle.value.start,end:startAngle.value.start+1},firstPath).status,'outside','a selected partial expression does not claim the full argument value')
+    assert.deepEqual(query(startAngle.value,firstPath),{status:'ok',rows:[{role:'startAngle',value:'-15',unit:'deg',copy:'-15'}],path:['first','path']})
+    assert.deepEqual(query(startAngle.key!,secondPath),{status:'ok',rows:[{role:'startAngle',value:'-5',unit:'deg',copy:'-5'}],path:['second','path']})
+    const otherAngle=bezierSite.arguments.find(a=>a.role==='endAngle')!
+    assert.deepEqual(query(otherAngle.value,firstPath),{status:'ok',rows:[{role:'endAngle',value:'70',unit:'deg',copy:'70'}],path:['first','path']})
+    for(const [site,path] of sites.calls.filter(c=>c.operation==='polar').map((c,i)=>[c,['p','positional','named'][i]!] as const)){
+      const selected=outputs.find(o=>o.path.join('.')==='first.'+path)!
+      for(const [role,value,unit] of [['angle','40','deg'],['distance','5','mm']] as const){
+        const span=site.arguments.find(a=>a.role===role)!.value
+        assert.deepEqual(query(span,selected),{status:'ok',rows:[{role,value,unit,copy:value}],path:['first',path]})
+      }
+    }
+    const knot=bezierSite.arguments.find(a=>a.role==='intermediates[0].angle')!
+    assert.deepEqual(query(knot.value,firstPath),{status:'ok',rows:[{role:'intermediates[0].angle',value:'20',unit:'deg',copy:'20'}],path:['first','path']})
+    const hidden=sites.calls.find(c=>c.file==='inspection-piece.ts'&&inspectionSnapshot.files[1]!.text.slice(c.call.start,c.call.end)==='point(99,99)')!
+    assert.equal(query(hidden.call,firstPath).status,'not-executed')
+    assert.equal(query(hidden.call,secondPath).status,'ok')
+    const nested=sites.calls.find(c=>c.file==='inspection-piece.ts'&&inspectionSnapshot.files[1]!.text.slice(c.call.start,c.call.end)==='point(101,103)')!
+    assert.equal(query(nested.call,firstPath).status,'not-executed','wrong repeated parent cannot borrow nested child receipt')
+    assert.equal(query(nested.call,secondPath).status,'ok','selected actual parent qualifies its executed child')
+    assert.deepEqual((await stats()).traffic,[{requests:1,responses:1}])
+    const recursiveSnapshot:PatternSnapshot={...preview,revision:'recursive-inspection',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,type Point,type Segment} from '@nuinuicad/sdk'
+const Piece=definePart(({n}:{n:number}):{path:Segment; outer?:Point; inner?:Point; nested?:unknown}=>{
+  const outer=n===2?point(99,99):undefined
+  const inner=n===1?point(77,77):undefined
+  const nested=n===2?Piece({n:1}):undefined
+  const path=segment(point(n,0),point(n,5))
+  return {path,...(outer?{outer}:{}),...(inner?{inner}:{}),...(nested?{nested}:{})}
+})
+export const view=canvas({draw:()=>Piece({n:2})})
+`}]}
+    const recursivePattern=await preparePattern(recursiveSnapshot,entry,auth(recursiveSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(recursiveSnapshot))
+    const recursive=await run(recursivePattern,{})
+    assert.equal(recursive.status,'success',JSON.stringify(recursive))
+    if(recursive.status!=='success')throw Error('recursive Worker failed')
+    const recursiveSites=recursivePattern.sourceSites!,recursiveOutputs=recursive.sourceOutputs!,recursiveReceipts=recursive.sourceInspections!
+    const outer=recursiveOutputs.find(o=>o.path.join('.')==='path')!,inner=recursiveOutputs.find(o=>o.path.join('.')==='nested.path')!
+    const recursiveQuery=(text:string,selected:typeof outer)=>{
+      const call=recursiveSites.calls.find(c=>recursiveSnapshot.files[0]!.text.slice(c.call.start,c.call.end)===text)!
+      return inspectSourceEvaluation(recursiveSites,recursiveReceipts,{file:'entry.ts',offset:call.call.start,start:call.call.start,end:call.call.end},recursiveOutputs,selected)
+    }
+    assert.equal(recursiveQuery('point(99,99)',outer).status,'ok')
+    assert.equal(recursiveQuery('point(99,99)',inner).status,'not-executed','recursive inner cannot borrow its outer instance')
+    assert.equal(recursiveQuery('point(77,77)',outer).status,'not-executed','recursive outer cannot borrow its inner instance')
+    assert.equal(recursiveQuery('point(77,77)',inner).status,'ok')
+    const outerPoint=recursiveQuery('point(n,0)',outer),innerPoint=recursiveQuery('point(n,0)',inner)
+    assert.equal(outerPoint.status==='ok'&&outerPoint.rows.find(row=>row.role==='result.x')?.copy,'2')
+    assert.equal(innerPoint.status==='ok'&&innerPoint.rows.find(row=>row.role==='result.x')?.copy,'1')
+    // Restore earlier actual Canvas for the existing pick/navigation assertions.
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
+    assert.equal((await run(candidate,{})).status,'success')
     const pointReceipt=await occurrence(['a'])
     assert.ok(pointReceipt)
     const aBindings=pointReceipt.occurrence.bindings?.map(b=>[bindingName(b.binding),b.members] as const)

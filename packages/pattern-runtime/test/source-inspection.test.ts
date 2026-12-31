@@ -1,0 +1,78 @@
+// @vitest-environment node
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import type { SourceInspection } from '@nuinuicad/sdk/development'
+import type { SourceSites } from '../src/source-sites.ts'
+import { inspectSourceEvaluation, validSourceInspections, validInspectionSites } from '../src/source-inspection.ts'
+
+const call={id:'part.ts:10',file:'part.ts',fileHash:'hash',call:{start:10,end:50},operation:'polar',calleeEnd:15,argsStart:16,
+  arguments:[
+    {role:'angle',type:'number',kind:'expression',key:{start:20,end:25},value:{start:27,end:32}},
+    {role:'distance',type:'number',kind:'literal',value:{start:44,end:46}},
+  ]} as const
+const sites:SourceSites={identity:{projectId:'test',revision:'1',sourceFingerprint:'test',entry:{file:'part.ts',exportName:'view'},dependencies:[]},calls:[call],helpers:[]}
+const target={instance:'entry',site:call.id,ordinal:0,projection:'result',frames:[]} as const
+const measured:SourceInspection={target,role:'angle',value:{kind:'number',value:-15}}
+const second:SourceInspection={...measured,target:{...target,ordinal:1},value:{kind:'number',value:37}}
+const outputs=[{...target,path:['a']},{...second.target,path:['b']}]
+const result:SourceInspection={target,role:'result',value:{kind:'point',point:{x:2,y:3}}}
+const receipts=[measured,second,result]
+const cursor={file:'part.ts',offset:22,start:22,end:22}
+test('query uses authored role and selected occurrence; a partial selection is not a scalar receipt',()=>{
+  assert.equal(inspectSourceEvaluation(sites,receipts,cursor,outputs).status,'ambiguous')
+  assert.deepEqual(inspectSourceEvaluation(sites,receipts,cursor,outputs,outputs[1]),{status:'ok',rows:[{role:'angle',value:'37',unit:'deg',copy:'37'}],path:['b']})
+  assert.deepEqual(inspectSourceEvaluation(sites,receipts,{...cursor,offset:32,start:27,end:32},outputs,outputs[0]),{status:'ok',rows:[{role:'angle',value:'-15',unit:'deg',copy:'-15'}],path:['a']})
+  assert.equal(inspectSourceEvaluation(sites,receipts,{...cursor,offset:28,start:27,end:28},outputs,outputs[0]).status,'outside')
+  assert.equal(inspectSourceEvaluation(sites,receipts,{...cursor,offset:45,start:45,end:45},outputs).status,'not-executed')
+  assert.equal(inspectSourceEvaluation(sites,undefined,cursor,outputs).status,'unavailable')
+  assert.equal(inspectSourceEvaluation(sites,[measured],cursor,outputs,outputs[1]).status,'not-executed','selected loop ordinal cannot borrow a singleton receipt')
+})
+test('malformed, duplicate and oversized inspection ledgers are rejected without numeric coercion',()=>{
+  assert.equal(validSourceInspections(receipts),true)
+  assert.equal(validInspectionSites(sites,receipts),true)
+  assert.equal(validInspectionSites(sites,[measured,measured]),false)
+  for(const value of [{kind:'number',value:NaN},{kind:'number',value:'15'},{kind:'point',point:{x:1,y:Infinity}},
+    {kind:'path',pathKind:'segment',start:{x:1,y:2},end:{x:3,y:4},length:-1}]){
+    assert.equal(validSourceInspections([{...measured,value}]),false)
+  }
+  assert.equal(validInspectionSites(sites,[{...measured,target:{...target,site:'missing'}}]),false)
+  assert.equal(validInspectionSites(sites,[{...measured,value:{kind:'point',point:{x:1,y:2}}}]),false)
+  assert.equal(validSourceInspections(new Array(10001).fill(measured)),false)
+  assert.equal(validSourceInspections(new Array(1)),false)
+  assert.equal(validInspectionSites(sites,new Array(1)),false)
+  assert.equal(validSourceInspections([{...measured,target:{...target,frames:new Array(1)}}]),false)
+  assert.equal(validSourceInspections(new Array(200).fill({...measured,role:'x'.repeat(16384)})),false)
+})
+
+test('selected parent qualifies its own nested child but cannot borrow other parent or unrelated root receipt',()=>{
+  const parentDefinition={file:'part.ts',range:{start:100,end:200}}
+  const childDefinition={file:'part.ts',range:{start:210,end:250}}
+  const parentSite=(id:string)=>({...call,id,operation:'part',arguments:[],definition:parentDefinition})
+  const childSite={...call,id:'child',operation:'part',arguments:[],definition:childDefinition}
+  const table={...sites,calls:[call,parentSite('first-parent'),parentSite('second-parent'),childSite]}
+  const first={site:'first-parent',instance:'first',definition:2,ordinal:0}
+  const second={site:'second-parent',instance:'second',definition:3,ordinal:0}
+  const child={site:'child',instance:'second/child',definition:4,ordinal:0}
+  const childTarget={...target,instance:child.instance,frames:[second,child]}
+  const childReceipt={...measured,target:childTarget}
+  // Different actual runtime definition IDs still refer to the same
+  // authored parent definition in this synthetic authority table.
+  const selectedFirst={...target,site:'selected-geometry',instance:first.instance,frames:[first]}
+  const selectedSecond={...target,site:'selected-geometry',instance:second.instance,frames:[second]}
+  assert.equal(inspectSourceEvaluation(table,[measured,childReceipt],cursor,[],selectedFirst).status,'not-executed')
+  assert.equal(inspectSourceEvaluation(table,[measured,childReceipt],cursor,[],selectedSecond).status,'ok')
+  assert.equal(inspectSourceEvaluation(table,[childReceipt],cursor,[],selectedFirst).status,'not-executed')
+  assert.equal(inspectSourceEvaluation(table,[childReceipt],cursor,[],selectedSecond).status,'ok')
+  const recursiveFrame={...first,instance:'first/recursive',ordinal:1}
+  const outerTarget={...target,instance:first.instance,frames:[first]}
+  const innerTarget={...target,instance:recursiveFrame.instance,frames:[first,recursiveFrame]}
+  const outerReceipt={...measured,target:outerTarget},innerReceipt:SourceInspection={...measured,target:innerTarget,value:{kind:'number',value:37}}
+  const selectedOuter={...selectedFirst,frames:[first]},selectedInner={...selectedFirst,instance:recursiveFrame.instance,frames:[first,recursiveFrame]}
+  assert.equal(inspectSourceEvaluation(table,[outerReceipt],cursor,[],selectedInner).status,'not-executed')
+  assert.equal(inspectSourceEvaluation(table,[innerReceipt],cursor,[],selectedOuter).status,'not-executed')
+  const outerQuery=inspectSourceEvaluation(table,[outerReceipt,innerReceipt],cursor,[],selectedOuter)
+  const innerQuery=inspectSourceEvaluation(table,[outerReceipt,innerReceipt],cursor,[],selectedInner)
+  assert.equal(outerQuery.status==='ok'&&outerQuery.rows[0]?.copy,'-15')
+  assert.equal(innerQuery.status==='ok'&&innerQuery.rows[0]?.copy,'37')
+
+})

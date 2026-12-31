@@ -67,7 +67,7 @@
         "command": "nuinuiCAD.showEvaluationResult",
         "key": "ctrl+shift+alt+v",
         "mac": "ctrl+shift+v",
-        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        "when": "editorTextFocus && ((editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable))"
       },
       {
         "command": "nuinuiCAD.stepSourceValueForward.keybinding",
@@ -376,7 +376,7 @@
         },
         {
           "command": "nuinuiCAD.showEvaluationResult",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)"
         },
         {
           "command": "nuinuiCAD.copySourceGeometryReference",
@@ -807,7 +807,7 @@
         },
         {
           "command": "nuinuiCAD.showEvaluationResult",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui",
+          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)",
           "group": "3_value@3"
         }
       ]
@@ -971,7 +971,7 @@
         "command": "nuinuiCAD.showEvaluationResult",
         "title": "%command.showEvaluationResult.title%",
         "category": "nuinuiCAD",
-        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || (editorLangId == typescript && resourceScheme == file && (resourceExtname == .ts || resourceExtname == .mts) && nuinuiCAD.tsCanvasRevealAvailable)"
       },
       {
         "command": "nuinuiCAD.copySourceGeometryReference",

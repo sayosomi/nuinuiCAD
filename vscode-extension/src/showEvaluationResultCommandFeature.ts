@@ -59,6 +59,7 @@ type Authority = { host: object; rootGeneration: number; session: NuiLanguageSes
   graphAuthority?: VscodeGraphScalarEvaluationAuthority };
 type Options = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
+  inspectTypeScript?: () => boolean;
   authorityFor: (document: vscode.TextDocument) => Authority | null;
   rustProcessOwner: NuiRuntimeEvaluationServiceDependencies["rustProcessOwner"];
   language: () => string;
@@ -224,7 +225,7 @@ const snapshotMatches = (capture: Capture, result: NuiRuntimeEvaluationSnapshot)
   result.proof.compiledDocumentRevision === capture.semantic.compiledDocumentRevision;
 
 export const registerVscodeShowEvaluationResultFeature = ({
-  activeSourceEditor, authorityFor, rustProcessOwner, language, publishedRootsForDependency
+  activeSourceEditor, authorityFor, rustProcessOwner, language, publishedRootsForDependency, inspectTypeScript
 }: Options): vscode.Disposable => {
   let disposed = false;
   let closeActive: (() => void) | undefined;
@@ -346,6 +347,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   const command = vscode.commands.registerCommand(VSCODE_SHOW_EVALUATION_RESULT, async () => {
     closeActive?.();
     if (disposed) return;
+    if (inspectTypeScript?.()) return;
 
     const editor = activeSourceEditor();
     if (!editor || editor.document.languageId !== "nui" || editor.document.uri.scheme !== "file" ||
