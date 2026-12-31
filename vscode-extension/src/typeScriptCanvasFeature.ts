@@ -884,8 +884,14 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(definition&&vscode.workspace.isTrusted){
             const path=regular(resolve(root,...definition.file.split('/')),root)
             const doc=await vscode.workspace.openTextDocument(vscode.Uri.file(path))
-            if(generation===request.generation&&panel.active&&!pendingDrag&&doc.getText()===request.snapshot.files.find(file=>file.path===definition.file)?.text)
-              await vscode.window.showTextDocument(doc,{selection:new vscode.Range(doc.positionAt(definition.range.start),doc.positionAt(definition.range.end))})
+            if(generation===request.generation&&panel.active&&!pendingDrag&&doc.getText()===request.snapshot.files.find(file=>file.path===definition.file)?.text){
+              // Reuse the source editor lane, as ordinary Canvas navigation
+              // does. Opening a formula in the active Canvas group covers
+              // the retained preview and prevents the next Reveal/drag.
+              const column=vscode.window.visibleTextEditors.find(editor=>editor.document===doc)?.viewColumn??sourceColumn
+              await vscode.window.showTextDocument(doc,{viewColumn:column,preserveFocus:false,preview:false,
+                selection:new vscode.Range(doc.positionAt(definition.range.start),doc.positionAt(definition.range.end))})
+            }
           }
         }
       }
