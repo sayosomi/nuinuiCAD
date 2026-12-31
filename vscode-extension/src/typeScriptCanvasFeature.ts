@@ -317,6 +317,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   const heldCandidates:Array<()=>void>=[]
   let holdPickVerification=false
   const heldPickVerifications:Array<()=>void>=[]
+  let holdKeyboardRoster=false
+  const heldKeyboardRosters:Array<()=>void>=[]
   const renderedHistory:PreviewViewMessage[]=[]
   const pickHistory:PreviewViewMessage[]=[]
   let discovered:readonly string[]=[]
@@ -943,9 +945,17 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             ...(request.draft?{provisionalGeneration:request.draft.predecessor}:{})})
         }catch(error){void vscode.window.showErrorMessage('Canvas Pick: '+message(error))}
       }
+      const postKeyboardRoster=(m:Extract<PreviewHostMessage,{type:'keyboardPickRoster'}>)=>{
+        if(context.extensionMode===vscode.ExtensionMode.Test&&holdKeyboardRoster)heldKeyboardRosters.push(()=>post(m))
+        else post(m)
+      }
       const receiveKeyboardPickRequest=(raw:Extract<PreviewViewMessage,{type:'keyboardPickRequest'}>)=>{
         const request=pendingPick
-        if(!request||request.state!=='choosing'||request.id!==raw.request||raw.generation!==generation||!panel.active||!pickCurrent(request)||!Array.isArray(raw.candidates)||!Array.isArray(raw.uses))return
+        if(!request||request.state!=='choosing'||request.id!==raw.request||raw.generation!==generation||!Number.isSafeInteger(raw.roster)||raw.roster<=0)return
+        if(!panel.active||!pickCurrent(request)||!Array.isArray(raw.candidates)||!Array.isArray(raw.uses)){
+          postKeyboardRoster({type:'keyboardPickRoster',generation,request:request.id,roster:raw.roster,retry:true,candidates:[]})
+          return
+        }
         try{
           const currentDraft=request.draft?.snapshot
           const draftAuthority=currentDraft?{...compiler.inspectPatternIdentity(currentDraft,entry),trusted:true}:undefined
@@ -955,12 +965,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               request.fresh.file,selection,raw.candidates,request.fresh,raw.uses)
             :compiler.referencePickExpressionRoster(request.sites,request.original,entry,{...compiler.inspectPatternIdentity(request.original,entry),trusted:true},
               request.target!.id,request.argument.role,raw.candidates,raw.uses)
-          if(!pickCurrent(request))return
-          post({type:'keyboardPickRoster',generation,request:request.id,candidates:roster.map(({selected,choices})=>({
+          if(!pickCurrent(request)){postKeyboardRoster({type:'keyboardPickRoster',generation,request:request.id,roster:raw.roster,retry:true,candidates:[]});return}
+          postKeyboardRoster({type:'keyboardPickRoster',generation,request:request.id,roster:raw.roster,candidates:roster.map(({selected,choices})=>({
             selected,expressions:[...new Set(choices.map(choice=>choice.expression))]
           }))})
         }catch{
-          if(pickCurrent(request))post({type:'keyboardPickRoster',generation,request:request.id,candidates:[]})
+          if(pickCurrent(request))postKeyboardRoster({type:'keyboardPickRoster',generation,request:request.id,roster:raw.roster,candidates:[]})
         }
       }
       const receivePickChoice=async(raw:Extract<PreviewViewMessage,{type:'referencePickChoice'}>)=>{
@@ -1295,5 +1305,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
   // There is no production command or author-accessible host operation.
   return {activeCanvas,broadcastGrid,broadcastRibbon,open,dispose,reveal,inspect,definition,pick,copy,step,addReturnGeometry,noteCommand,commandContext:()=>({...entryProjection,reveal:revealContextAvailable,commandEvents:[...commandEvents]}),observation:()=>latestObservation?{...latestObservation,panelActive:[...sessions.values()].some(session=>session.active())}:undefined,testInput:(input:PreviewTestInput)=>testInput?.(input),discovery:()=>discovered,history:()=>[...renderedHistory,...pickHistory],
     setHoldCandidate:(hold:boolean)=>{holdCandidate=hold;if(!hold){for(const candidate of heldCandidates.splice(0))candidate()}},
-    setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}}}
+    setHoldPickVerification:(hold:boolean)=>{holdPickVerification=hold;if(!hold){for(const apply of heldPickVerifications.splice(0))apply()}},
+    testKeyboardRoster:(action:'hold'|'release-one'|'count'|'release-all')=>{
+      if(context.extensionMode!==vscode.ExtensionMode.Test)return 0
+      if(action==='hold')holdKeyboardRoster=true
+      else if(action==='release-one')heldKeyboardRosters.shift()?.()
+      else if(action==='release-all'){holdKeyboardRoster=false;for(const deliver of heldKeyboardRosters.splice(0))deliver()}
+      return heldKeyboardRosters.length
+    }}
 }

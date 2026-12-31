@@ -40,7 +40,7 @@ export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvas
 export type PreviewHostMessage =
   | {type:'canvasCommand';generation:number;commandId:PreviewViewportCommand|PreviewDisplayCommand}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
-  | {type:'keyboardPickRoster';generation:number;request:number;candidates:readonly PreviewKeyboardPickCandidate[]}
+  | {type:'keyboardPickRoster';generation:number;request:number;roster:number;retry?:boolean;candidates:readonly PreviewKeyboardPickCandidate[]}
   | {type:'canvasRibbonPresentation';generation:number;positions:VscodeCanvasRibbonPositions;presentation:VscodeWebviewPresentation;display:CanvasDisplayDefaults}
   | {type:'inspectSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'startNumericStep';generation:number;request:number;site:string;role:'dx'|'dy';delta:number} | {type:'updateNumericStep'|'releaseNumericStep';generation:number;request:number;delta:number} | {type:'prepareNumericDrag'|'verifyNumericDrag';generation:number;request:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
   | {type:'finishNumericDrag';generation:number;request:number;diagnostic?:string;committed?:boolean} | {type:'showReferenceDraft';generation:number;predecessor:number} | {type:'requestReferenceCopy';generation:number;request:number} | {type:'startReferencePick';generation:number;request:number;kind:'point'|'path';site:string;role:string;provisionalGeneration?:number}
@@ -51,7 +51,7 @@ export type PreviewViewMessage = {type:'inspectionResult';generation:number;requ
   | {type:'numericDragCommit';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];geometry?:readonly CanvasGeometry[]}
   | {type:'numericDragCancelled';generation:number;request:number;diagnostic?:string}
-  | {type:'numericDragFrame';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];preferredExpression?:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
+  | {type:'numericDragFrame';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[];trace:readonly PartTrace[]} | {type:'referenceDraftFailurePending';generation:number} | {type:'referenceDraftDisplay';generation:number;predecessor:number;geometry:readonly CanvasGeometry[];viewport:Viewport;size:{width:number;height:number};status:string} | {type:'referenceCopyStatus';generation:number;request:number;diagnostic?:string} | {type:'referenceCopyResult';generation:number;request:number;expression:string} | {type:'acceptedDisplay';generation:number;sourceFingerprint:string} | {type:'referencePickStatus';generation:number;request:number;status:string;diagnostic?:string;viewport?:Viewport;size?:{width:number;height:number}} | {type:'referenceCopyChoice';generation:number;request:number;selected?:SourceOutput;uses:readonly SourceUse[]} | {type:'referencePickChoice';generation:number;request:number;selected:SourceOutput;alternatives?:readonly SourceOutput[];preferredExpression?:string;uses:readonly SourceUse[]} | {type:'keyboardPickRequest';generation:number;request:number;roster:number;candidates:readonly SourceOutput[];uses:readonly SourceUse[]}
   | {type:'referencePickVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string} | {type:'referenceCopyVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];uses?:readonly SourceUse[];diagnostic?:string}
   | {type:'referenceCopyCancelled';generation:number;request:number} | {type:'referencePickCancelled';generation:number;request:number} | {type:'navigation';generation:number;request:number;target?:CanvasSourceTarget} | {type:'revealApplied';generation:number;request:number;paths:readonly (readonly string[])[]} | {type:'ready'} | {type:'candidate';generation:number;sourceFingerprint:string} | {type:'rendered';generation:number;grid?:CanvasGridSettings;viewName?:string;paths:readonly string[][];geometry?:readonly CanvasGeometry[];viewport?:Viewport;size?:{width:number;height:number};diagnostic?:string;warnings?:readonly string[]} |
   {type:'ribbonGridCommand';generation:number;commandId:PreviewGridCommand} |
@@ -116,8 +116,9 @@ let navigationData:{sites:SourceSites;outputs:readonly SourceOutput[];uses:reado
 let provisionalDisplay=false,commitDisplay=false,commitDisplayRequest:number|undefined
 let lastDisplay:{generation:number;geometry:readonly CanvasGeometry[];data:NonNullable<typeof navigationData>;viewport:Viewport}|undefined
 type ActivePick={request:number;kind:'point'|'path';site:string;role:string;claimed:boolean;provisional:boolean;data:NonNullable<typeof navigationData>;
-  keyboard?:{requested:readonly SourceOutput[];queue:KeyboardPickAction[];items?:readonly PreviewKeyboardPickCandidate[];index:number;option:number}}
+  keyboard?:{roster:number;requested:readonly SourceOutput[];queue:KeyboardPickAction[];items?:readonly PreviewKeyboardPickCandidate[];index:number;option:number}}
 let activePick:ActivePick|undefined
+let keyboardRosterSequence=0
 let proofSession:PatternSession|undefined
 let activeCopy:{request:number;selection:string;claimed:boolean}|undefined
 type ActiveDrag={request:number;normal:NonNullable<typeof navigationData>;originalGeometry:readonly CanvasGeometry[];
@@ -179,9 +180,10 @@ function requestKeyboardPick(action:KeyboardPickAction){
       const values=byPath.get(JSON.stringify(item.path))??[],first=values[0]
       return first&&values.every(output=>sameReferenceOccurrence(first,output))?[first]:[]
     })
-    pick.keyboard={requested,queue:[action],index:-1,option:0}
+    const roster=++keyboardRosterSequence
+    pick.keyboard={roster,requested,queue:[action],index:-1,option:0}
     status.textContent='Finding accessible references…'
-    send({type:'keyboardPickRequest',generation,request:pick.request,candidates:requested,uses:pickUses(pick)})
+    send({type:'keyboardPickRequest',generation,request:pick.request,roster,candidates:requested,uses:pickUses(pick)})
     return
   }
   const keyboard=pick.keyboard
@@ -202,7 +204,12 @@ function requestKeyboardPick(action:KeyboardPickAction){
   paint()
 }
 function cancelQueuedKeyboardPick(){
-  if(activePick?.keyboard&&!activePick.keyboard.items)activePick.keyboard.queue=[]
+  // A focus transition can abandon the request before the Host answers.
+  // Retire the pending roster; a later gesture issues a fresh nonce.
+  if(activePick?.keyboard&&!activePick.keyboard.items){
+    activePick.keyboard=undefined
+    status.textContent=activePick.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel'
+  }
 }
 function resetPick(){if(activePick?.provisional&&!navigationData){geometry=[];selected=null;provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined}
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path))):undefined)
@@ -266,7 +273,7 @@ const fitDrawing=(ids?:ReadonlySet<string>)=>{
   const next=fitCanvasViewportToBounds({bounds:{minX,minY,maxX,maxY},size:size(),currentZoom:viewport.zoom,...(ids?{maxZoom:MAX_CANVAS_ZOOM}:{})})
   if(next)viewport=next
 }
-const keyboardSelectedPath=()=>{const keyboard=activePick?.keyboard;return keyboard?.items&&keyboard.index>=0?JSON.stringify(keyboard.items[keyboard.index]?.selected.path):undefined}
+const keyboardSelectedPath=()=>{const keyboard=activePick?.claimed?undefined:activePick?.keyboard;return keyboard?.items&&keyboard.index>=0?JSON.stringify(keyboard.items[keyboard.index]?.selected.path):undefined}
 let displayFrame:{geometry:readonly CanvasGeometry[];viewport:Viewport;display:CanvasDisplayDefaults;selected:string|null;size:ViewportSize;theme:string}|undefined
 function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme){
   const themeKey=JSON.stringify(theme),displaySelected=keyboardSelectedPath()??selected
@@ -330,8 +337,9 @@ window.addEventListener('message',async event=>{
   if(!message||!Number.isSafeInteger(message.generation)||message.generation!<generation)return
   if(message.type==='keyboardPickRoster'){
     const pick=activePick,keyboard=pick?.keyboard
-    if(message.generation!==generation||!pick||pick.claimed||message.request!==pick.request||!keyboard||keyboard.items||!Array.isArray(message.candidates))return
-    const candidates=message.candidates.filter(candidate=>Array.isArray(candidate.expressions)&&candidate.expressions.length>0&&candidate.expressions.every((value:unknown)=>typeof value==='string')&&Array.isArray(candidate.selected?.frames)&&keyboard.requested.some(requested=>sameReferenceOccurrence(requested,candidate.selected)&&JSON.stringify(requested.path)===JSON.stringify(candidate.selected.path)))
+    if(message.generation!==generation||!pick||pick.claimed||message.request!==pick.request||!keyboard||keyboard.items||message.roster!==keyboard.roster||!Array.isArray(message.candidates))return
+    if(message.retry===true){cancelQueuedKeyboardPick();return}
+    const candidates=message.candidates.filter(candidate=>candidate&&Array.isArray(candidate.expressions)&&candidate.expressions.length>0&&candidate.expressions.every((value:unknown)=>typeof value==='string')&&Array.isArray(candidate.selected?.frames)&&keyboard.requested.some(requested=>sameReferenceOccurrence(requested,candidate.selected)&&JSON.stringify(requested.path)===JSON.stringify(candidate.selected.path)))
     keyboard.items=candidates
     const actions=keyboard.queue;keyboard.queue=[]
     if(document.activeElement===canvas)for(const action of actions){if(activePick!==pick||pick.claimed)break;requestKeyboardPick(action)}
