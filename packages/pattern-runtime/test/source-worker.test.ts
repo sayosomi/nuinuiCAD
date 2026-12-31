@@ -1909,13 +1909,13 @@ self.addEventListener('message',async event=>{
       disposeNativePathReferences()
       let invalidated=false
       try{onLine(root,{ratio:.5})}catch{invalidated=true}
-      port.postMessage({status:'success',requestId,json:JSON.stringify({stats:nativePathReferenceStats(),invalidated})})
+      port.postMessage({status:'success',requestId,json:JSON.stringify({stats:nativePathReferenceStats(),invalidated}),trace:[],reuseFallback:false})
       port.close();return
     }
     const result=runReusableEvaluation(()=>Part({show:input.show,source:root}))
     if(input.show)saved=result.value.path
     const observed={stats:nativePathReferenceStats(),trace:result.trace,root:onLine(root,{ratio:.5}),old:onLine(saved,{ratio:.5}),value:result.value}
-    port.postMessage({status:'success',requestId,json:JSON.stringify(observed)})
+    port.postMessage({status:'success',requestId,json:JSON.stringify(observed),trace:result.trace,reuseFallback:result.fallback})
   }
   port.onmessage=event=>evaluate(event.data)
   evaluate(data)
@@ -1929,12 +1929,12 @@ self.addEventListener('message',async event=>{
     browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
     const page=await browser.newPage();await page.goto('http://127.0.0.1:'+addr.port);await page.addScriptTag({content:host})
     const observed=await page.evaluate(({probe,wasm})=>window.patternTest.nativeReferenceProbe(probe,wasm,[{show:true},{show:true},{show:false},{finish:true}]),{probe,wasm})
-    assert.deepEqual(observed.traffic,{requests:4,responses:4})
     const records=observed.values.map(result=>{
       assert.equal(result.status,'success',JSON.stringify(result))
       if(result.status!=='success')throw Error('Native reference Worker probe failed')
       return result.value as {stats:{entries:number;bytes:number;primitives:number};trace?:readonly {status:string}[];root?:{x:number;y:number};old?:{x:number;y:number};invalidated?:boolean}
     })
+    assert.deepEqual(observed.traffic,{requests:4,responses:4})
     for(const record of records.slice(0,3)){
       assert.equal(record.stats.entries,2)
       assert.deepEqual(record.root,{x:5,y:-2})
