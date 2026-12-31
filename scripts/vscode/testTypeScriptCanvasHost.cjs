@@ -1948,6 +1948,15 @@ const testStationDrag=async()=>{
     view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,frame.geometry);assert.equal(doc.version,version+1)
     text=doc.getText()
   }
+  const beforeFast=text,fastVersion=doc.version,fastHistory=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+  await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'station fast release focused')
+  const fastExpected=30-10/view.viewport.zoom
+  write({step:'TS station fast'});await barrier('fast')
+  const committed=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(fastHistory)
+    .find(o=>o.type==='numericDragCommit'&&Math.abs(o.values.station-fastExpected)<1e-7),'fast station release drains exact ordered trace')
+  const fastText=beforeFast.replace('onLine(short,25)','onLine(short,'+committed.values.station+')')
+  await until(()=>doc.getText()===fastText,'fast station one literal edit')
+  view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,committed.geometry);assert.equal(doc.version,fastVersion+1);text=doc.getText()
   for(const action of ['cancel','blur']){
     const prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
     await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'station focused '+action);write({step:'TS station '+action})
@@ -1958,8 +1967,7 @@ const testStationDrag=async()=>{
     await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragCancelled'),'station cancellation '+action)
     assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
   }
-  const beforeDivision=text.replace(/between\(e,f,\{ratio:[^}]+\}\)/,'between(e,f,{ratio:0.25})')
-  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===beforeDivision)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===beforeFast)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===text)
   write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation and native Undo/Redo PASS'})
   await cmd('workbench.action.closeAllEditors')

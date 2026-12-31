@@ -77,7 +77,7 @@ export function validOffsetInvocationCensus(values:unknown,endpoint=false):value
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
-  let chars=0
+  let chars=0,stationChars=0
   const paths=new Set<object>()
   return Array.from(values).every((item:unknown)=>{
     if(!record(item)||!only(item,['target','role','value','onLineSource','onLinePath','emptyOrdinals','splitEndpoints','endpointSources','offsetSources','betweenSources','polarLineSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
@@ -85,11 +85,11 @@ export function validSourceInspections(values:unknown):values is readonly Source
     if(item.onLinePath!==undefined||item.onLineSource!==undefined){
       if(item.role!=='result'||!validTarget(item.onLineSource)||!record(item.onLinePath))return false
       const o=item.onLineSource
-      chars+=o.site.length+o.instance.length+128+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
+      stationChars+=o.site.length+o.instance.length+128+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
       if(!paths.has(item.onLinePath)){
         if(!validStationPath(item.onLinePath))return false
         paths.add(item.onLinePath)
-        chars+=JSON.stringify(item.onLinePath).length
+        stationChars+=JSON.stringify(item.onLinePath,(_,v)=>Object.is(v,-0)?'-0':v).length
       }
     }
     if(item.emptyOrdinals!==undefined){
@@ -124,7 +124,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
       }
     }
     chars+=target.site.length+target.instance.length+item.role.length+128+target.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
-    return chars<=2*1024*1024
+    return chars<=2*1024*1024&&stationChars<=2*1024*1024
   })
 }
 

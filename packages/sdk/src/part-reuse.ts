@@ -34,7 +34,7 @@ export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
 type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
-type SourceRecording = { stationPaths:WeakSet<StationGeometry>; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { stationPaths:WeakSet<StationGeometry>; stationInspectionChars:number; emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -67,6 +67,13 @@ export function captureStationProducer<T extends object>(site:string,value:T):T{
 export function stationGeometryKey(value:StationGeometry){
   return JSON.stringify(value,(_,v)=>Object.is(v,-0)?'-0':v)
 }
+// Only the SDK-owned immutable-path capture opts into this cache. General
+// compiler and transport receipt comparisons always re-read their objects.
+const ownedStationKeys=new WeakMap<StationGeometry,string>()
+export function rememberStationGeometry(geometry:StationGeometry):void{
+  ownedStationKeys.set(geometry,stationGeometryKey(geometry))
+}
+const ownedStationGeometryKey=(geometry:StationGeometry)=>ownedStationKeys.get(geometry)??stationGeometryKey(geometry)
 type StationTransactionTarget=Omit<StationDragTarget,'geometry'|'origins'> & {geometryKey:string;producerSites:readonly string[]}
 type DragTarget = StationTransactionTarget | NumericDragTarget | PolarDragTarget | BezierDragTarget
 type Role = keyof StationDragValues | keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
@@ -320,7 +327,7 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
       ||(target.operation==='onLine'?get('from')!==target.from:(get('from')!==undefined||target.from!=='start'))
       ||refs.some((v,i)=>!v||typeof v!=='object'||stationProducers.get(v)!==target.producerSites[i])
       ||target.operation==='onLine'&&!Object.is((refs[0] as Path).length,target.length)
-      ||stationGeometryKey(geometry)!==target.geometryKey)throw Error('Station construction changed')
+      ||ownedStationGeometryKey(geometry)!==target.geometryKey)throw Error('Station construction changed')
   }
   if(drag.target.operation==='polar'){
     if(!polar||!Object.is(polar.from.x,drag.target.from.x)||!Object.is(polar.from.y,drag.target.from.y)
@@ -376,7 +383,7 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={stationPaths:new WeakSet(),emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={stationPaths:new WeakSet(),stationInspectionChars:0,emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -534,16 +541,24 @@ export function recordOperandSourceInspections(result:object,values:readonly {ro
   const origins=inputs.map(input=>source.receipts.get(input.value)??null)
   appendSourceInspections(source.receipts.get(result),values.map(row=>row.role==='result'?{...row,[kind]:origins}:row))
 }
-export function recordOnLineInspections(result:object,values:readonly {role:string;value:InspectionValue}[],path:Path,geometry:StationGeometry){
+export function recordOnLineInspections(result:object,values:readonly {role:string;value:InspectionValue}[],path:Path,geometryFor:()=>StationGeometry){
   const source=transaction?.source
   if(!source)return
   const origin=source.receipts.get(path)
-  if(origin&&!source.stationPaths.has(geometry)){
-    source.stationPaths.add(geometry)
-    source.inspectionChars+=stationGeometryKey(geometry).length
+  let evidence:StationGeometry|undefined
+  if(origin&&source.stationInspectionChars<2*1024*1024){
+    const geometry=geometryFor(),alreadyCounted=source.stationPaths.has(geometry)
+    const chars=origin.site.length+origin.instance.length+128+origin.frames.reduce((sum,f)=>sum+f.site.length+f.instance.length,0)
+      +(alreadyCounted?0:ownedStationGeometryKey(geometry).length)
+    // Optional drag evidence has its own bound. Exhausting it must not
+    // erase the ordinary source inspection/measurement ledger.
+    if(source.stationInspectionChars+chars<=2*1024*1024&&(!('segments' in geometry)||geometry.segments.length<=10000)){
+      source.stationInspectionChars+=chars
+      source.stationPaths.add(geometry)
+      evidence=geometry
+    }else if(source.stationInspectionChars+chars>2*1024*1024)source.stationInspectionChars=2*1024*1024
   }
-  if(origin)source.inspectionChars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((sum,f)=>sum+f.site.length+f.instance.length,0)
-  appendSourceInspections(source.receipts.get(result),values.map(row=>origin&&row.role==='result'?{...row,onLineSource:origin,onLinePath:geometry}:row))
+  appendSourceInspections(source.receipts.get(result),values.map(row=>origin&&evidence&&row.role==='result'?{...row,onLineSource:origin,onLinePath:evidence}:row))
 }
 function appendSourceInspections(target:SourceInvocation|undefined,values:readonly Omit<SourceInspection,'target'>[]):void{
   const source=transaction?.source

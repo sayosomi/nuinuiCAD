@@ -34,7 +34,7 @@ import {RelativePathStationGesture} from '../model/relativePathStationGesture'
 import {typeScriptStationTraversal} from './typeScriptStationTraversal'
 import {TypeScriptNumericDrag,TypeScriptPolarDrag,TypeScriptBezierDrag,TypeScriptStationDrag} from './typeScriptNumericDrag'
 import type {CertifiedPolarDragTarget,CertifiedBezierDragTarget} from '../../packages/pattern-runtime/src/drag-target'
-import {encodePolarInspections,motionZeros,restoreTargetZeros,bezierMotionZeros,restoreBezierTargetZeros,restoreStationTarget,type StationTargetReceipt,type PolarInspectionReceipt,type PolarMotionZero,type PolarTargetZero,type BezierMotionZero,type BezierTargetZero} from './typeScriptDragTransport'
+import {dragInspectionRows,encodePolarInspections,motionZeros,restoreTargetZeros,bezierMotionZeros,restoreBezierTargetZeros,restoreStationTarget,type StationTargetReceipt,type PolarInspectionReceipt,type PolarMotionZero,type PolarTargetZero,type BezierMotionZero,type BezierTargetZero} from './typeScriptDragTransport'
 import {sameCanvasGeometry} from '../../packages/pattern-runtime/src/canvas-geometry'
 import { DEFAULT_CANVAS_DISPLAY, canvasDisplayDefaultsDataAttribute, decodeCanvasDisplayDefaults, type CanvasDisplayDefaults } from '../state/canvasDisplayDefaults'
 import { representativeCanvasScreenRun } from '../components/canvasDirectionArrow'
@@ -136,7 +136,7 @@ function requestDraggableRoster(){
   const request=++draggableRosterRequest
   if(showDraggableTargets&&navigationData){
     const polarSites=new Set(navigationData.sites.calls.filter(call=>(call.operation==='polar'||call.operation==='onLine'||call.operation==='between')).map(call=>call.id))
-    const inspections=polarSites.size?navigationData.inspections?.filter(row=>polarSites.has(row.target.site)):undefined
+    const inspections=polarSites.size?dragInspectionRows(navigationData.inspections,polarSites):undefined
     send({type:'draggableRosterRequest',generation,request,outputs:navigationData.outputs,...(inspections?{polarInspections:encodePolarInspections(inspections)}:{})})
   }
   else if(!showDraggableTargets)send({type:'draggableRosterCancel',generation,request})
@@ -207,7 +207,7 @@ function beginNumericDrag(candidate:SourceOutput,stepRequest?:number,handle?:Bez
   const drag:ActiveDrag={request:++dragSequence,normal:navigationData,originalGeometry:geometry,selected:candidate,polarOperation,...(stationOperation?{stationGesture:new RelativePathStationGesture()}:{}),...(handle?{handle}:{}),...(selectedPoint?.kind==='point'?{start:selectedPoint.point}:{}),delta:{x:0,y:0},rawDelta:{x:0,y:0},released:false}
   activeDrag=drag;resetCopy(true);navigationData=undefined;navigation=undefined;pendingReveal=undefined;selection=canvasSelection([candidate.path])
   const inspections=drag.polarOperation||stationOperation||handle!==undefined
-    ?drag.normal.inspections?.filter(row=>row.target.site===candidate.site):undefined
+    ?dragInspectionRows(drag.normal.inspections,new Set([candidate.site])):undefined
   status.textContent='Preparing drag…';paint();send({type:'numericDragStart',generation,request:drag.request,selected:candidate,...(inspections?{polarInspections:encodePolarInspections(inspections)}:{}),...(handle?{bezier:{handle,outputs:drag.normal.outputs.filter(o=>o.site===candidate.site||JSON.stringify(o.path)===JSON.stringify(candidate.path)),geometry:drag.originalGeometry.filter(item=>JSON.stringify(item.path)===JSON.stringify(candidate.path))}}:{}),...(stepRequest===undefined?{}:{stepRequest})})
   return drag
 }
@@ -707,7 +707,7 @@ window.addEventListener('message',async event=>{
     if(activeDrag!==drag||generation!==currentGeneration)return
     delete drag.proof
     const matching=result.status==='success'&&(drag.polar||drag.bezier||drag.stationGesture)?result.sourceOutputs?.find(output=>JSON.stringify(output.path)===JSON.stringify(drag.selected.path)):undefined
-    const inspections=result.status==='success'&&matching?result.sourceInspections?.filter(row=>row.target.site===matching.site):undefined
+    const inspections=result.status==='success'&&matching?dragInspectionRows(result.sourceInspections,new Set([matching.site])):undefined
     send({type:'numericDragVerified',generation,request:drag.request,sourceFingerprint:message.pattern.sourceFingerprint,
       ...(result.status==='success'&&result.canvasGeometry&&result.sourceOutputs&&sameCanvasGeometry(result.canvasGeometry,drag.final.geometry)?{outputs:result.sourceOutputs,geometry:result.canvasGeometry,...(inspections?{polarInspections:encodePolarInspections(inspections)}:{})}:{})})
     return
@@ -959,14 +959,17 @@ function renderPointDragFeedback(active:ActiveDrag){
 }
 function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
   if(!activeDrag||!pointer.candidate||activeDrag.selected!==pointer.candidate.output)return
+  const active=activeDrag
+  const raw={x:(position.x-pointer.start.x)/pointer.zoom,y:-(position.y-pointer.start.y)/pointer.zoom}
+  if(active.stationGesture){updateNumericDrag(active,raw,raw);return}
   const {dx,dy}=pointDragDeltaForScreenDisplacement({
     originWorldPoint:pointer.candidate.origin,zoom:pointer.zoom,shiftKey:pointer.shiftKey,
     screenDx:position.x-pointer.start.x,screenDy:position.y-pointer.start.y,
     snapEnabled:grid.snapEnabled,spacingMm:grid.spacingMm
   })
-  activeDrag.feedback={origin:pointer.start,current:position,shiftKey:pointer.shiftKey}
-  updateNumericDrag(activeDrag,{x:dx,y:dy},{x:(position.x-pointer.start.x)/pointer.zoom,y:-(position.y-pointer.start.y)/pointer.zoom})
-  renderPointDragFeedback(activeDrag)
+  active.feedback={origin:pointer.start,current:position,shiftKey:pointer.shiftKey}
+  updateNumericDrag(active,{x:dx,y:dy},raw)
+  if(activeDrag===active)renderPointDragFeedback(active)
 }
 function clearPendingPointer(publish=true){
   const pointer=drag

@@ -234,7 +234,10 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
     const operation=calls.get(item.target.site)
     if(operation==='onLine'&&item.role==='result'){
       const key=occurrenceKey(item.target),input=paths.get(key)
-      if(!paths.has(key)||(input?!item.onLineSource||!sameReferenceOccurrence(input,item.onLineSource):item.onLineSource!==undefined))return false
+      // Optional exact station geometry has its own bounded receipt lane.
+      // Missing it excludes direct station manipulation, not ordinary
+      // inspection. If present, it must match the actual consumed Path.
+      if(!paths.has(key)||item.onLineSource!==undefined&&(!input||!sameReferenceOccurrence(input,item.onLineSource)))return false
     }
     if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation)||isTransform(operation))continue
     const recorded=kinds.get(occurrenceKey({...item.target,projection:operandProjection(item.target.projection)}))

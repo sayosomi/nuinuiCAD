@@ -33,6 +33,20 @@ export function restoreStationMotion(values:StationDragValues,negativeZero:boole
 }
 export type PolarMotionZero='angle'|'distance'
 export type PolarTargetZero=PolarMotionZero|'fromX'|'fromY'
+
+// Exact producer result receipts accompany station operands even when their
+// source geometry is hidden. A site index is only a filter; the compiler
+// still requires the full actual source occurrence.
+export function dragInspectionRows(rows:readonly SourceInspection[]|undefined,sites:ReadonlySet<string>):readonly SourceInspection[]|undefined{
+  if(!rows)return
+  const origins=new Set<string>()
+  for(const row of rows)if(sites.has(row.target.site)){
+    if(row.onLineSource)origins.add(row.onLineSource.site)
+    for(const origin of row.betweenSources??[])if(origin)origins.add(origin.site)
+  }
+  return rows.filter(row=>sites.has(row.target.site)||row.role==='result'&&origins.has(row.target.site))
+}
+
 export function encodePolarInspections(rows:readonly SourceInspection[]):PolarInspectionReceipt{
   const zeros:InspectionZero[]=[],paths=new Map<StationGeometry,number[]>()
   for(const [row,inspection] of rows.entries()){

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SourceInspection } from '@nuinuicad/sdk/development'
 import type { CertifiedPolarDragTarget, CertifiedBezierDragTarget, CertifiedStationDragTarget } from '../../packages/pattern-runtime/src/drag-target'
-import { decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros, stationTargetReceipt, restoreStationTarget, restoreStationMotion } from './typeScriptDragTransport'
+import { dragInspectionRows, decodePolarInspections, encodePolarInspections, motionZeros, restoreMotionZeros, restoreTargetZeros, targetZeros, bezierTargetZeros, bezierMotionZeros, restoreBezierMotionZeros, restoreBezierTargetZeros, stationTargetReceipt, restoreStationTarget, restoreStationMotion } from './typeScriptDragTransport'
 const roundTrip=<T>(value:T):T=>JSON.parse(JSON.stringify(value)) as T
 describe('polar authored signed zero through VS Code message bridge',()=>{
   const rows=[
@@ -53,4 +53,13 @@ it('shares exact consumed path across rows and restores signed zero over JSON',(
   expect(restoreStationTarget({...roundTrip(target),geometry:{...path,end:{x:12,y:0}}},stationTargetReceipt(target))).toBeUndefined()
   expect(restoreStationMotion({station:0},true)).toEqual({station:-0})
   expect(restoreStationMotion({station:1},true)).toBeUndefined()
+})
+
+it('ships exact station producers alongside the chosen consumer, not unrelated inputs',()=>{
+  const rows=[{target:{site:'P'},role:'result',onLineSource:{site:'hidden'}},
+    {target:{site:'hidden'},role:'result'},{target:{site:'hidden'},role:'start'},
+    {target:{site:'Q'},role:'result',betweenSources:[{site:'A'},{site:'B'}]},
+    {target:{site:'A'},role:'result'},{target:{site:'B'},role:'result'},{target:{site:'other'},role:'result'}] as unknown as SourceInspection[]
+  expect(dragInspectionRows(rows,new Set(['P']))).toEqual([rows[0],rows[1]])
+  expect(dragInspectionRows(rows,new Set(['P','Q']))).toEqual([rows[0],rows[1],rows[3],rows[4],rows[5]])
 })

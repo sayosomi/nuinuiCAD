@@ -204,8 +204,10 @@ const Drawing=definePart(()=>{
   const ratio=onLine({path:other,ratio:0.25,from:'end'})
   const e=point(0,-70),f=point(160,-70)
   const division=between(e,f,{ratio:0.25})
+  const short=segment(point(40,35),point(70,35))
+  const fast=onLine(short,25)
   const fixed=onLine(hidden,{distance:20+45})
-  return {a,b,c,d,e,f,distance,ratio,division,fixed}
+  return {a,b,c,d,e,f,distance,ratio,division,fast,fixed}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `)
@@ -765,7 +767,7 @@ try{
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
     const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-point]')
     await waitCommandStep('TS station rings')
-    const expected=['a','b','c','d','e','f','distance','ratio','division'].map(name=>JSON.stringify([name])).sort()
+    const expected=['a','b','c','d','e','f','distance','ratio','division','fast'].map(name=>JSON.stringify([name])).sort()
     const deadline=Date.now()+15000
     let paths=[]
     do{paths=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort());if(JSON.stringify(paths)===JSON.stringify(expected))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
@@ -773,7 +775,7 @@ try{
     writeFileSync(join(workspace,'ts-station-rings'),'ok')
     await waitCommandStep('TS station rings hidden');await rings.first().waitFor({state:'detached'})
     const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
-    for(const [name,pointName,dx,dy,shift] of [['distance','distance',18,-24,true],['ratio','ratio',-18,24,true],['division','division',18,24,false],['cancel','distance',18,-24,false],['blur','distance',18,-24,false]]){
+    for(const [name,pointName,dx,dy,shift] of [['distance','distance',18,-24,true],['ratio','ratio',-18,24,true],['division','division',18,24,false],['fast','fast',30,0,false],['cancel','distance',18,-24,false],['blur','distance',18,-24,false]]){
       await waitCommandStep('TS station '+name)
       await window.bringToFront();await canvas.focus()
       const point=await center(pointName),box=await canvas.boundingBox();assert.ok(box)
@@ -781,6 +783,14 @@ try{
       if(shift)await window.keyboard.down('Shift')
       try{
         await window.mouse.down();await window.mouse.move(box.x+point.x+dx,box.y+point.y+dy,{steps:6})
+        if(name==='fast'){
+          // Clamp at the endpoint then reverse before waiting for any
+          // preparation or frame, and deliver the last release immediately.
+          await window.mouse.move(box.x+point.x+dx-10,box.y+point.y)
+          await window.mouse.up()
+          writeFileSync(join(workspace,'ts-station-'+name),'ok')
+          continue
+        }
         await waitCommandStep('TS station '+name+' frame')
         assert.equal(await frame.locator('[data-point-drag-axis-lock-feedback], [data-mixed-polar-drag-guide]').count(),0)
         if(name==='cancel')await window.keyboard.press('Escape')

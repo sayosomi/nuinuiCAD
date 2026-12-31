@@ -11,7 +11,15 @@ export function validStationPath(raw:unknown):raw is StationGeometry{
   const selected=g.kind==='bezier'&&Array.isArray(g.segments)?{kind:g.kind,start:g.segments[0]?.start,end:g.segments.at(-1)?.end}
     :g.kind==='arc'?{...g,direction:g.sweepAngleDeg<0?'clockwise':'counterclockwise'}
     :'startTangentAngleDeg' in g?{...g,startAngleDeg:g.startTangentAngleDeg,endAngleDeg:g.endTangentAngleDeg}:g
-  return validCanvasGeometry(selected,[g])
+  // Existing retained offset extraction can express an arc across the
+  // angular seam with its raw start one turn outside the display interval.
+  // The Canvas validator owns the normalized presentation contract; keep
+  // the actual unnormalized operand for station math and equality.
+  const presentation=g.kind==='joinedPath'&&g.offsetDerived&&Array.isArray(g.segments)
+    ?{...g,segments:g.segments.map(segment=>segment.kind==='arc'
+      ?{...segment,startAngleDeg:segment.startAngleDeg<0?segment.startAngleDeg+360:segment.startAngleDeg>360?segment.startAngleDeg-360:segment.startAngleDeg}:segment)}
+    :g
+  return validCanvasGeometry(selected,[presentation])
 }
 
 export function consumedStation(rows:readonly SourceInspection[],operation:'onLine'|'between',mode:'distance'|'ratio',checkedPaths=new WeakSet<object>()){

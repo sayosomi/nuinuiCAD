@@ -1057,7 +1057,7 @@ test('actual certified Canvas Bezier handles bind indexed controls and preserve 
 }))
 
 test('actual certified Canvas station drag retains hidden ordered paths, fixed operands and exact visits',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
-  const template=text.replace('point,offset','point,onLine,between,polyline,arc,bezier,reverse,join,offsetLine,offset')
+  const template=text.replace('point,offset','point,onLine,between,polyline,arc,bezier,reverse,join,offsetLine,extract,offset')
   for(const [kind,call] of [
     ['segment',"onLine(segment(base,point(50,0)),+12,'end')"],
     ['arc',"onLine(arc(base,50,0,90),{distance:-12})"],
@@ -1065,6 +1065,8 @@ test('actual certified Canvas station drag retains hidden ordered paths, fixed o
     ['polyline',"onLine(reverse(polyline([base,point(10,0),point(20,10),point(30,0),point(40,0)])),{ratio:0.25,from:'end'})"],
     ['joinedPath',"onLine(join([segment(base,point(10,0)),arc(base,10,0,90)]),{distance:12})"],
     ['offsetLine',"onLine(offsetLine([segment(base,point(50,0))],3),{ratio:0.25})"],
+    ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,350,400,'counterclockwise')],3),'end','start'),{ratio:0.25})"],
+    ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,10,-40,'clockwise')],3),'end','start'),{ratio:0.25})"],
     ['segment',"between(base,point(50,0),{ratio:0.25})"],
     ['segment',"between({start:base,end:point(50,0),distance:12})"],
   ] as const){
@@ -1073,7 +1075,7 @@ test('actual certified Canvas station drag retains hidden ordered paths, fixed o
     const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
     const before=await onPage(page,ordinary,{})
-    if(before.status!=='success')assert.fail(JSON.stringify(before))
+    if(before.status!=='success')assert.fail(call+': '+JSON.stringify(before))
     const selected=before.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
     const sites=ordinary.sourceSites,inspections=before.sourceInspections
     assert.ok(selected&&sites&&inspections)
@@ -1089,12 +1091,12 @@ test('actual certified Canvas station drag retains hidden ordered paths, fixed o
     assert.equal(target.from,call.includes("'end'")?'end':'start')
     assert.equal(target.mode,call.includes('ratio')?'ratio':'distance')
     const cold=await onPage(page,prepared,target.original)
-    if(cold.status!=='success'||!cold.trace)assert.fail(JSON.stringify(cold))
+    if(cold.status!=='success'||!cold.trace)assert.fail(call+': '+JSON.stringify(cold))
     assert.deepEqual(cold.canvasGeometry,before.canvasGeometry)
     assert.deepEqual(counts(cold.trace),{evaluated:6,reused:0})
     const motion={station:target.mode==='ratio'?0.625:17}
     const moved=await onPage(page,prepared,motion)
-    if(moved.status!=='success'||!moved.trace)assert.fail(JSON.stringify(moved))
+    if(moved.status!=='success'||!moved.trace)assert.fail(call+': '+JSON.stringify(moved))
     assert.deepEqual(counts(moved.trace),{evaluated:4,reused:2})
     assert.equal(moved.sourceInspections,undefined)
     const edits=planNumericDragEdits(target,source,motion)
@@ -1106,7 +1108,7 @@ test('actual certified Canvas station drag retains hidden ordered paths, fixed o
     const fresh=await preparePattern(proposal,entry,auth(proposal),{canvasPreview:true})
     await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(proposal))
     const after=await onPage(oracle,fresh,{})
-    if(after.status!=='success')assert.fail(JSON.stringify(after))
+    if(after.status!=='success')assert.fail(call+': '+JSON.stringify(after))
     assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
     assert.deepEqual(moved.value,after.value)
     assert.ok(fresh.sourceSites&&after.sourceOutputs&&after.sourceInspections)
@@ -1130,4 +1132,45 @@ test('actual certified Canvas station drag retains hidden ordered paths, fixed o
       assert.equal((await onPage(page,forged,target.original)).status,'error')
     }
   }
+}))
+
+test('actual station receipt sharing keeps 1000 direct points and one complex shared operand',()=>withCertifiedDragWorker(async({snapshot,page,onPage})=>{
+  const n=1000,vertices=Array.from({length:129},(_,i)=>'point('+i+','+(i%2===0?0:2)+')')
+  const declarations=Array.from({length:n},(_,i)=>'const p'+i+'=onLine(path,{ratio:'+String((i+1)/(n+1))+'})')
+  const names=Array.from({length:n},(_,i)=>'p'+i)
+  const text="import {canvas,definePart,point,polyline,onLine} from '@nuinuicad/sdk'\nconst Root=definePart(()=>{\nconst path=polyline(["+vertices.join(',')+"])\n"+declarations.join('\n')+"\nreturn {path,"+names.join(',')+"}\n})\nexport const view=canvas({draw:()=>Root({})})"
+  const current={...snapshot,files:[{path:'entry.ts',text}]}
+  const a=auth(current)
+  const ordinary=await preparePattern(current,entry,a,{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+  const before=await onPage(page,ordinary,{})
+  assert.equal(before.status,'success',JSON.stringify(before).slice(0,900))
+  if(before.status!=='success')return
+  const rows=before.sourceInspections??[]
+  const receipts=rows.filter(r=>r.onLinePath)
+  const distinct=new Set(receipts.map(r=>r.onLinePath))
+  assert.equal(receipts.length,n,'all 1000 station receipts retained')
+  assert.equal(distinct.size,1,'exact same consumed ordered path receipt shared')
+  const roster=inspectNumericDragRoster(ordinary.sourceSites!,current,entry,a,before.sourceOutputs!,rows)
+  assert.equal(roster.filter(p=>p[0]?.startsWith('p')).length,n)
+}))
+
+test('actual bounded distinct station receipts preserve ordinary source inspection',()=>withCertifiedDragWorker(async({snapshot,page,onPage})=>{
+  const n=300,vertices=Array.from({length:129},(_,i)=>'point('+i+','+(i%2===0?0:2)+')')
+  const declarations=Array.from({length:n},(_,i)=>'const path'+i+'=reverse(path); const p'+i+'=onLine(path'+i+',{ratio:0.5})')
+  const names=Array.from({length:n},(_,i)=>'p'+i)
+  const text="import {canvas,definePart,point,polyline,reverse,onLine} from '@nuinuicad/sdk'\nconst Root=definePart(()=>{\nconst path=polyline(["+vertices.join(',')+"])\n"+declarations.join('\n')+"\nreturn {"+names.join(',')+"}\n})\nexport const view=canvas({draw:()=>Root({})})"
+  const current={...snapshot,files:[{path:'entry.ts',text}]}
+  const a=auth(current),ordinary=await preparePattern(current,entry,a,{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+  const before=await onPage(page,ordinary,{})
+  assert.equal(before.status,'success',JSON.stringify(before).slice(0,900))
+  if(before.status!=='success')return
+  const rows=before.sourceInspections??[],sites=new Set(ordinary.sourceSites!.calls.filter(c=>c.operation==='onLine').map(c=>c.id))
+  assert.equal(rows.filter(r=>sites.has(r.target.site)&&r.role==='result').length,n,'ordinary source inspections remain complete even if optional path data cannot fit')
+  assert.equal(before.sourceOutputs?.length,n)
+  const receipts=rows.filter(r=>r.onLinePath)
+  assert.ok(receipts.length>0&&receipts.length<n,'some station evidence omitted at independent budget')
+  const roster=inspectNumericDragRoster(ordinary.sourceSites!,current,entry,a,before.sourceOutputs!,rows)
+  assert.equal(roster.length,receipts.length)
 }))

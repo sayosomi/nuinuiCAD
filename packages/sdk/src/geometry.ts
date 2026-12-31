@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, stationDragActive, recordOnLineInspections, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, stationDragActive, recordOnLineInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -2150,7 +2150,7 @@ function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],trans
     const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
     if(operation===onLine){
       const path=references[0]!.value as Path
-      recordOnLineInspections(value,rows,path,stationPath(path))
+      recordOnLineInspections(value,rows,path,()=>stationPath(path))
     }else if(operation===offsetLine||operation===between||operation===polarLine)recordOperandSourceInspections(value,rows,references,operation===offsetLine?'offsetSources':operation===between?'betweenSources':'polarLineSources')
     else if(operation===extendTrim)recordOperandSourceInspections(value,rows,references,'endpointSources')
     else recordSourceInspections(value,rows)
@@ -2165,6 +2165,7 @@ function stationPath(path:Path):StationGeometry{
   const geometry=geometryEvidence(path,[],true)
   if(!geometry||geometry.kind==='point')throw Error('Expected a path')
   stationPaths.set(path,geometry)
+  rememberStationGeometry(geometry)
   return geometry
 }
 
