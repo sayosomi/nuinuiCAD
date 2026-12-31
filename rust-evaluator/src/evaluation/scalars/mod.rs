@@ -37,6 +37,8 @@ mod text_property_binding_payload;
 mod text_template_payload;
 mod types;
 
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) use angle_math::atan2_degrees_360;
 pub(crate) use angle_math::{degrees_to_radians, normalize_degrees_360};
 
 #[cfg(test)]

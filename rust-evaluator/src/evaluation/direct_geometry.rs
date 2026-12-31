@@ -1,6 +1,8 @@
 //! Private, versioned construction adapter. No document or host evaluation.
 use super::bezier_evaluator::{resolved_bezier_geometry, ResolvedKnot, BEZIER_LENGTH_STEPS};
+use super::bezier_math::{distance, Point};
 use super::bezier_path::approximate_segment_length;
+use super::extract_path_interval::{path_distance, tangent_angle};
 use super::geometry_value_kernels::{
     coordinate_geometry_kernel, direct_arc_geometry_kernel, offset_point_geometry_kernel,
     polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
@@ -17,6 +19,7 @@ use super::numeric_expression::{
 };
 use super::offset_types::offset_line_endpoint_measurements_from_values;
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
+use super::scalars::atan2_degrees_360;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -124,6 +127,23 @@ enum Geometry {
         path: Object<WirePath>,
         from: PathEndpoint,
         placement: Object<WirePlacement>,
+    },
+    Distance {
+        point1: [WireNumber; 2],
+        point2: [WireNumber; 2],
+    },
+    Angle {
+        point1: [WireNumber; 2],
+        point2: [WireNumber; 2],
+    },
+    PathDistance {
+        path: Object<WirePath>,
+        point1: [WireNumber; 2],
+        point2: [WireNumber; 2],
+    },
+    TangentAngle {
+        path: Object<WirePath>,
+        point: [WireNumber; 2],
     },
     Join {
         paths: Vec<Object<WirePath>>,
@@ -752,6 +772,16 @@ fn on_line_result(
         .ok_or_else(|| "Cannot determine a point on the supplied path".to_owned())?;
     Ok(json!({"point":pair(point([x,y])?)?}))
 }
+fn measurement_point(input: [WireNumber; 2]) -> Result<Point, String> {
+    let p = wire_point(input)?;
+    Ok(Point { x: p.x, y: p.y })
+}
+
+fn scalar_result(value: f64) -> Result<Value, String> {
+    finite(&[value])?;
+    Ok(json!({"value": value}))
+}
+
 fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Value, String> {
     let canonical = serde_json::to_value(path).map_err(|e| e.to_string())?;
     validate_path(&canonical)?;
@@ -893,6 +923,41 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             from,
             placement,
         } => on_line_result(path.0, from, placement.0),
+        Geometry::Distance { point1, point2 } => scalar_result(distance(
+            measurement_point(point1)?,
+            measurement_point(point2)?,
+        )),
+        Geometry::Angle { point1, point2 } => {
+            let a = measurement_point(point1)?;
+            let b = measurement_point(point2)?;
+            scalar_result(atan2_degrees_360(b.y - a.y, b.x - a.x))
+        }
+        Geometry::PathDistance {
+            path,
+            point1,
+            point2,
+        } => {
+            let path = traversal_path(path.0)?;
+            let value = path_distance(
+                &path,
+                measurement_point(point1)?,
+                measurement_point(point2)?,
+            )
+            .map_err(|e| {
+                format!(
+                    "evaluation-path-distance-{}{}",
+                    e.code,
+                    e.boundary.map(|b| format!("-{b}")).unwrap_or_default()
+                )
+            })?;
+            scalar_result(value)
+        }
+        Geometry::TangentAngle { path, point } => {
+            let path = traversal_path(path.0)?;
+            let value = tangent_angle(&path, measurement_point(point)?)
+                .map_err(|e| format!("evaluation-tangent-angle-{}", e.code))?;
+            scalar_result(value)
+        }
         Geometry::Join { paths, closed } => join_result(paths, closed),
         Geometry::Reverse {
             path: Object(path),
@@ -1269,6 +1334,59 @@ mod native_controls {
         assert_eq!(actual, &expected);
         close(&actual["length"], &json!(12.0 + 5.0 * std::f64::consts::PI));
         assert_eq!(actual["segments"][1]["sweepAngleDeg"], 90.0);
+    }
+
+    #[test]
+    fn scalar_measurements_use_native_geometry_and_station_oracles() {
+        let call = |geometry: Value| {
+            execute(&serde_json::to_vec(&json!({"version":1,"geometry":geometry})).unwrap())
+        };
+        let scalar = |geometry: Value| {
+            let reply = call(geometry);
+            assert_eq!(reply["ok"], true, "{reply}");
+            reply["geometry"]["value"].as_f64().unwrap()
+        };
+        assert_eq!(
+            scalar(json!({"op":"distance","point1":[0,0],"point2":[3,4]})),
+            5.0
+        );
+        assert_eq!(
+            scalar(json!({"op":"angle","point1":[0,0],"point2":[0,-4]})),
+            270.0
+        );
+        assert_eq!(
+            scalar(json!({"op":"angle","point1":[2,2],"point2":[2,2]})),
+            0.0
+        );
+        assert_eq!(
+            call(json!({"op":"distance","point1":[-1e308,0],"point2":[1e308,0]}))["ok"],
+            false
+        );
+        let line = json!({"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10});
+        assert_eq!(
+            scalar(json!({"op":"pathDistance","path":line,"point1":[8,0],"point2":[2,0]})),
+            6.0
+        );
+        assert_eq!(
+            scalar(json!({"op":"tangentAngle","path":line,"point":[4,0]})),
+            0.0
+        );
+        let off = call(json!({"op":"pathDistance","path":line,"point1":[4,0],"point2":[5,1]}));
+        assert_eq!(off["error"], "evaluation-path-distance-off-source-point2");
+        assert_eq!(
+            call(json!({"op":"tangentAngle","path":line,"point":[5,1]}))["error"],
+            "evaluation-tangent-angle-off-source"
+        );
+        let arc = call(json!({"op":"arc","center":[0,0],"radius":10,"startAngle":270,"endAngle":0,"direction":"counterclockwise"}))["geometry"]["path"].clone();
+        let mid = [5.0 * 2.0_f64.sqrt(), -5.0 * 2.0_f64.sqrt()];
+        let expected = 2.5 * std::f64::consts::PI;
+        assert!(
+            (scalar(json!({"op":"pathDistance","path":arc,"point1":[0,-10],"point2":mid}))
+                - expected)
+                .abs()
+                < 1e-9
+        );
+        assert!((scalar(json!({"op":"tangentAngle","path":arc,"point":mid})) - 45.0).abs() < 1e-9);
     }
 
     #[test]
