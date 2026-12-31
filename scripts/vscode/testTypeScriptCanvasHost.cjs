@@ -606,6 +606,11 @@ const testSplitGeometry=async()=>{
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'split geometry Canvas focus')
   const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='halves.far')?.segments[0]?.start?.x>7?o:undefined},'current split geometry')
   for(const [half,x,y] of [['near',2,5/3],['far',10,5/3]]){
+    // Copy is a lexical query at the current Source cursor. F12 moved
+    // it back before the pair initialization, so restore a valid use site.
+    const useEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    useEditor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+    await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'split use-site Canvas focus')
     // Reveal fits a single half; reacquire the actual full view before
     // clicking the other half rather than using a stale viewport.
     await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
