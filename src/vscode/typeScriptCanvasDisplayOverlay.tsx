@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { CanvasDirectionArrowMarker, CanvasIdentityNameLabel, CanvasDraggableTargetRing } from "../components/CanvasDisplayMarkers";
 import { canvasThemeCssVariables, type CanvasTheme } from "../components/canvasTheme";
 import { canvasDirectionArrowGeometryForPath } from "../components/canvasDirectionArrow";
@@ -9,25 +10,44 @@ export type TypeScriptDisplayPath = {id:string;name:string;points:readonly Scree
 export type TypeScriptDisplayPoint = {id:string;name:string;screen:ScreenPoint};
 
 /** Present only actual accepted TS paths; no legacy document or selection is synthesized. */
-export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,hovered,draggablePoints=[],testRosterGeneration}:{
+export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,hovered,transient,draggablePoints=[],testRosterGeneration}:{
   size:ViewportSize;theme:CanvasTheme;display:CanvasDisplayDefaults;
-  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null;hovered?:ReadonlySet<string>;draggablePoints?:readonly TypeScriptDisplayPoint[];testRosterGeneration?:number
+  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null;hovered?:ReadonlySet<string>;transient?:TypeScriptDisplayPath|TypeScriptDisplayPoint;draggablePoints?:readonly TypeScriptDisplayPoint[];testRosterGeneration?:number
 })=>{
-  const lone=(id:string)=>hovered?.size===1&&hovered.has(id);
-  const identities=[
-    ...paths.filter(p=>(display.showCanvasGeometryNames||p.id===selected||lone(p.id))&&p.points.length>0)
-      .map(p=>({id:p.id,name:p.name,anchor:screenSpaceCumulativeLengthMidpoint(p.points)})),
-    ...points.filter(p=>display.showCanvasPointNames||p.id===selected||lone(p.id)).map(p=>({id:p.id,name:p.name,anchor:p.screen}))
-  ].filter(p=>p.name.trim());
-  // Keep the primary identity painted last, just as in the existing Canvas.
-  const primary=identities.find(p=>p.id===selected);
+  const persistent=useMemo(()=>{
+    const identities=[
+      ...paths.filter(p=>(display.showCanvasGeometryNames||p.id===selected)&&p.points.length>0)
+        .map(p=>({id:p.id,name:p.name,anchor:screenSpaceCumulativeLengthMidpoint(p.points)})),
+      ...points.filter(p=>display.showCanvasPointNames||p.id===selected).map(p=>({id:p.id,name:p.name,anchor:p.screen}))
+    ].filter(p=>p.name.trim());
+    const primary=identities.find(p=>p.id===selected);
+    const others=identities.filter(p=>p!==primary);
+    const index=new Map(others.map((p,i)=>[p.id,i]));
+    const labels=others.map(p=><CanvasIdentityNameLabel key={p.id} elementId={p.id} name={p.name} anchor={p.anchor}/>);
+    return {primary,others,index,labels};
+  },[paths,points,display,selected]);
+  const arrows=useMemo(()=>display.showCanvasDirectionArrows&&paths.map(p=>{
+    const arrow=canvasDirectionArrowGeometryForPath(p.points);
+    return arrow?<CanvasDirectionArrowMarker key={`arrow-${p.id}`} elementId={p.id} {...arrow} canvasTheme={theme}/>:null;
+  }),[display,paths,theme]);
+  const rings=useMemo(()=>draggablePoints.map(p=><CanvasDraggableTargetRing key={p.id} elementId={p.id} screen={p.screen}/>),[draggablePoints]);
+  // Reuse unchanged React elements even when moving between persistent names.
+  const {primary,others,index}=persistent;
+  let labels:typeof persistent.labels|undefined;
+  for(const id of hovered??[]){
+    const i=index.get(id);
+    if(i===undefined)continue;
+    labels??=persistent.labels.slice();
+    const p=others[i]!;
+    labels[i]=<CanvasIdentityNameLabel key={id} elementId={id} name={p.name} anchor={p.anchor} hovered/>;
+  }
+  // Path names precede point names, and the primary identity always paints last.
   return <svg className="drawing-overlay" style={canvasThemeCssVariables(theme)} viewBox={`0 0 ${size.width} ${size.height}`} aria-hidden="true" data-draggable-roster-generation={testRosterGeneration}>
-    {display.showCanvasDirectionArrows&&paths.map(p=>{
-      const arrow=canvasDirectionArrowGeometryForPath(p.points);
-      return arrow?<CanvasDirectionArrowMarker key={`arrow-${p.id}`} elementId={p.id} {...arrow} canvasTheme={theme}/>:null;
-    })}
-    {draggablePoints.map(p=><CanvasDraggableTargetRing key={p.id} elementId={p.id} screen={p.screen}/>)}
-    {identities.filter(p=>p!==primary).map(p=><CanvasIdentityNameLabel key={p.id} elementId={p.id} name={p.name} anchor={p.anchor} hovered={hovered?.has(p.id)}/>)}
-    {primary&&<CanvasIdentityNameLabel key={primary.id} elementId={primary.id} name={primary.name} anchor={primary.anchor} hovered={hovered?.has(primary.id)} primary/>}
+    {arrows}
+    {rings}
+    {transient&&"points" in transient&&transient.points.length>0&&<CanvasIdentityNameLabel elementId={transient.id} name={transient.name} anchor={screenSpaceCumulativeLengthMidpoint(transient.points)} hovered/>}
+    {labels??persistent.labels}
+    {transient&&"screen" in transient&&<CanvasIdentityNameLabel elementId={transient.id} name={transient.name} anchor={transient.screen} hovered/>}
+    {primary&&<CanvasIdentityNameLabel elementId={primary.id} name={primary.name} anchor={primary.anchor} hovered={hovered?.has(primary.id)} primary/>}
   </svg>;
 };

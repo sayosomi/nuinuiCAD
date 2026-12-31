@@ -1,3 +1,5 @@
+import * as directionArrow from '../components/canvasDirectionArrow'
+import * as hitTesting from '../components/DrawingCanvasHitTest'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PreviewViewMessage } from './typeScriptCanvas'
@@ -456,4 +458,68 @@ it('emphasizes the primary without repeating it in a passive menu and cancels on
       command('toggleCanvasPointNames')
     }
   }finally{frames.restore()}
+})
+
+it('reuses committed geometry, curve samples and draggable resolution across changed hover sets',async()=>{
+  const a=['A'],b=['B'],start=vi.fn(()=>({x:100,y:100})),operation=vi.fn(()=>'offset')
+  const bodies=[
+    {kind:'point',path:a,point:{x:0,y:0}},{kind:'point',path:b,point:{x:50,y:0}},
+    {kind:'segment',path:['far'],get start(){return start()},end:{x:180,y:100}},
+    {kind:'bezier',path:['curve'],segments:[{start:{x:0,y:80},control1:{x:20,y:80},control2:{x:60,y:80},end:{x:80,y:80}}]}
+  ]
+  const sourceSites={...sites,calls:[{id:'A',get operation(){return operation()}}]}
+  generation++;host({type:'invalidate'})
+  run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:[{...outputs[0],site:'A',path:a}],sourceUses:[]})
+  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites},authority:{},wasm:[]}}))})
+  host({type:'accept'});command('resetCanvasView')
+  command('toggleCanvasGeometryNames');command('toggleCanvasDirectionArrows');command('toggleCanvasDraggableTargets')
+  const request=messages.find(m=>m.type==='draggableRosterRequest')
+  const frames=hoverFrames(),sample=vi.spyOn(hitTesting,'sampleBezierCurveScreenPoints')
+  const arrow=vi.spyOn(directionArrow,'canvasDirectionArrowGeometryForPath')
+  const midpoint=vi.spyOn(hitTesting,'screenSpaceCumulativeLengthMidpoint')
+  const counters=[start,sample,operation,arrow,midpoint]
+  const work=()=>counters.map(counter=>counter.mock.calls.length)
+  const reset=()=>counters.forEach(counter=>counter.mockClear())
+  const move=(x:number,y:number,name:string)=>{
+    pointer('pointermove',x,y);frames.flush()
+    expect(hoveredLabels()).toEqual([JSON.stringify([name])])
+    expect(document.querySelector('.overlay-element-identity-hovered')?.textContent).toBe(name)
+  }
+  try{
+    reset()
+    host({type:'draggableRoster',request:request?.request,paths:[a]})
+    expect(work()).toEqual([1,1,1,2,2])
+    expect(document.querySelector('[data-draggable-point]')?.getAttribute('data-draggable-point')).toBe(JSON.stringify(a))
+    expect(document.querySelector('[data-canvas-direction-arrow]')).toBeInTheDocument()
+    const count=messages.length
+    move(400,300,'A')
+    expect(work()).toEqual([1,1,1,2,2])
+    reset()
+    move(450,300,'B');move(440,220,'curve');move(400,300,'A')
+    expect(work()).toEqual([0,0,0,0,0])
+    expect(messages).toHaveLength(count)
+    pointer('pointermove',450,300)
+    command('zoomInCanvas')
+    frames.flush()
+    expect(hoveredLabels()).toEqual([])
+    expect(work()).toEqual([1,1,1,2,2])
+    move(400,300,'A')
+    expect(work()).toEqual([1,1,1,2,2])
+    reset()
+    pointer('pointerleave');move(400,300,'A')
+    expect(work()).toEqual([0,0,0,0,0])
+    command('toggleCanvasGeometryNames')
+    try{
+      expect(hoveredLabels()).toEqual([])
+      expect(work()).toEqual([1,1,1,2,0])
+      command('resetCanvasView')
+      reset()
+      move(440,220,'curve');move(450,300,'B')
+      expect(document.querySelector('[data-element-identity=\'["curve"]\']')).toBeNull()
+      expect(work()).toEqual([0,0,0,0,1])
+    }finally{command('toggleCanvasGeometryNames')}
+  }finally{
+    frames.restore();sample.mockRestore();arrow.mockRestore();midpoint.mockRestore()
+    command('toggleCanvasDraggableTargets');command('toggleCanvasDirectionArrows');command('toggleCanvasGeometryNames')
+  }
 })
