@@ -1296,6 +1296,45 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(rejectedHidden.status,'success')
     if(rejectedHidden.status==='success')assert.equal(rejectedHidden.sourceOutputs,undefined,'hidden whole offset invocation suffix cannot disappear')
     }
+    const betweenText=`import {canvas,definePart,point,between} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0), b=point(10,0), alternative=point(20,10)
+  const mid=between(a,b,{ratio:.5}), directed=between({start:a,end:b,distance:-4})
+  return {a,b,alternative,mid,directed}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const betweenSnapshot:PatternSnapshot={...preview,revision:'between-preview',files:[{path:'entry.ts',text:betweenText}]}
+    const betweenPattern=await preparePattern(betweenSnapshot,entry,auth(betweenSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(betweenSnapshot))
+    const betweenResult=await run(betweenPattern,{})
+    assert.equal(betweenResult.status,'success',JSON.stringify(betweenResult))
+    if(betweenResult.status!=='success')throw Error('Between Worker failed')
+    const betweenSites=betweenPattern.sourceSites!,betweenOutputs=betweenResult.sourceOutputs!,betweenUses=betweenResult.sourceUses!,betweenInspections=betweenResult.sourceInspections!
+    const betweenOutput=betweenOutputs.find(o=>o.path.join('.')==='mid')!
+    const betweenCall=betweenSites.calls.find(c=>c.id===betweenOutput.site)!
+    assert.equal(betweenCall.operation,'between')
+    assert.equal(validInspectionSites(betweenSites,betweenInspections),true)
+    assert.equal(validInspectionSites(betweenSites,betweenInspections.filter(r=>r.target.site!==betweenCall.id||r.role!=='ratio')),false)
+    assert.deepEqual(betweenUses.filter(u=>u.target.site===betweenCall.id).map(u=>[u.role,u.input?.site]),[['start',betweenOutputs.find(o=>o.path.join('.')==='a')?.site],['end',betweenOutputs.find(o=>o.path.join('.')==='b')?.site]])
+    const betweenRatio=betweenCall.arguments.find(a=>a.role==='ratio')!
+    const betweenQuery=inspectSourceEvaluation(betweenSites,betweenInspections,{file:'entry.ts',offset:betweenRatio.value.start,start:betweenRatio.value.start,end:betweenRatio.value.end},betweenOutputs,betweenOutput,betweenResult.bindingInspections)
+    assert.equal(betweenQuery.status,'ok')
+    if(betweenQuery.status==='ok')assert.deepEqual(betweenQuery.rows,[{role:'ratio',value:'0.5',copy:'0.5',unit:'none'}])
+    const betweenMid=betweenResult.canvasGeometry!.find(g=>g.path.join('.')==='mid')!
+    assert.equal(betweenMid.kind,'point');assert.deepEqual(betweenMid.point,{x:5,y:0})
+    const betweenReplacement=betweenOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(betweenSites,betweenSnapshot,entry,auth(betweenSnapshot),betweenCall.id,'end',betweenReplacement,betweenUses).some(c=>c.expression==='alternative'))
+    const betweenEdit=planSourceEdit(betweenSites,betweenSnapshot,entry,auth(betweenSnapshot),betweenCall.id,'end','alternative')!
+    const betweenProposed:PatternSnapshot={...betweenSnapshot,revision:'between-pick',files:[{path:'entry.ts',text:betweenText.slice(0,betweenEdit.range.start)+betweenEdit.newText+betweenText.slice(betweenEdit.range.end)}]}
+    const nextBetween=await preparePattern(betweenProposed,entry,auth(betweenProposed),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(betweenProposed))
+    const nextBetweenResult=await run(nextBetween,{})
+    assert.equal(nextBetweenResult.status,'success')
+    if(nextBetweenResult.status!=='success')throw Error('Between pick proposal failed')
+    assert.equal(verifyReferenceProposal(betweenSites,nextBetween.sourceSites!,betweenEdit,betweenCall,'end',betweenReplacement,betweenUses,nextBetweenResult.sourceOutputs!,nextBetweenResult.sourceUses!),true)
+    const betweenChanged=nextBetweenResult.canvasGeometry!.find(g=>g.path.join('.')==='mid')!
+    assert.equal(betweenChanged.kind,'point');assert.deepEqual(betweenChanged.point,{x:10,y:5})
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

@@ -5,13 +5,15 @@ use super::bezier_feature_point_evaluator::{
 };
 use super::bezier_math::{distance, Point};
 use super::bezier_path::approximate_segment_length;
+use super::division_placement::DivisionPlacementKind;
 use super::extract_path_interval::{
     extract_identity_free_interval, path_distance, tangent_angle, ExtractBoundary,
 };
 use super::geometry_value_kernels::{
     common_tangent_geometry_kernel, coordinate_geometry_kernel, direct_arc_geometry_kernel,
-    offset_point_geometry_kernel, polar_point_geometry_kernel, segment_geometry_kernel,
-    through_arc_geometry_kernel, StructuralArcLine, StructuralPoint, StructuralSegment,
+    division_point_geometry_kernel, offset_point_geometry_kernel, polar_point_geometry_kernel,
+    segment_geometry_kernel, through_arc_geometry_kernel, StructuralArcLine, StructuralPoint,
+    StructuralSegment,
 };
 use super::geometry_value_runtime::identity_free_geometry_value;
 use super::geometry_value_runtime::{
@@ -127,6 +129,11 @@ enum Geometry {
         from: [WireNumber; 2],
         angle: WireNumber,
         distance: WireNumber,
+    },
+    Between {
+        start: [WireNumber; 2],
+        end: [WireNumber; 2],
+        placement: Object<WirePlacement>,
     },
     Segment {
         start: [WireNumber; 2],
@@ -1411,6 +1418,21 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 json!({"point":pair(polar_point_geometry_kernel(wire_point(from)?, angle,distance))?}),
             )
         }
+        Geometry::Between {
+            start,
+            end,
+            placement: Object(placement),
+        } => {
+            let (kind, value) = match placement {
+                WirePlacement::Distance { value } => (DivisionPlacementKind::Distance, value.0),
+                WirePlacement::Ratio { value } => (DivisionPlacementKind::Ratio, value.0),
+            };
+            finite(&[value])?;
+            let result =
+                division_point_geometry_kernel(wire_point(start)?, wire_point(end)?, kind, value)
+                    .ok_or_else(|| "Between requires a nonzero distance direction".to_owned())?;
+            Ok(json!({"point":pair(result)?}))
+        }
         Geometry::Segment { start, end } => {
             let segment = segment_geometry_kernel(wire_point(start)?, wire_point(end)?);
             segment_result(segment)
@@ -1802,6 +1824,77 @@ mod native_controls {
         let expected =
             super::super::path_reverse_geometry::reverse_line_like_geometry(value).unwrap();
         (actual["geometry"].clone(), expected)
+    }
+
+    #[test]
+    fn between_matches_drawable_native_ratio_and_distance() {
+        for (start, end, kind, value, expected) in [
+            (
+                json!([2, 3]),
+                json!([8, 11]),
+                "ratio",
+                0.5,
+                Some(json!([5, 7])),
+            ),
+            (
+                json!([2, 3]),
+                json!([8, 11]),
+                "ratio",
+                -0.5,
+                Some(json!([-1, -1])),
+            ),
+            (
+                json!([2, 3]),
+                json!([8, 11]),
+                "ratio",
+                2.0,
+                Some(json!([14, 19])),
+            ),
+            (
+                json!([2, 3]),
+                json!([8, 11]),
+                "distance",
+                -5.0,
+                Some(json!([-1, -1])),
+            ),
+            (
+                json!([2, 3]),
+                json!([8, 11]),
+                "distance",
+                15.0,
+                Some(json!([11, 15])),
+            ),
+            (
+                json!([2, 3]),
+                json!([2, 3]),
+                "ratio",
+                2.0,
+                Some(json!([2, 3])),
+            ),
+            (json!([2, 3]), json!([2, 3]), "distance", 0.0, None),
+            (json!([0, 0]), json!([1e-9, 0]), "distance", 1.0, None),
+        ] {
+            let placement = json!({"kind":kind,"value":value});
+            let native:EvaluationInput=serde_json::from_value(json!({"elements":[{"id":"p","name":"p","type":"divisionPoint","activity":"visible","startPoint":anchor(&start),"endPoint":anchor(&end),"placement":placement}]})).unwrap();
+            let result = evaluate_document_input(native);
+            let actual=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"between","start":exact_wire(&start),"end":exact_wire(&end),"placement":exact_wire(&placement)}})).unwrap());
+            if let Some(expected) = expected {
+                assert!(result.errors.is_empty(), "{:?}", result.errors);
+                assert_eq!(actual["ok"], true, "{actual}");
+                close(&actual["geometry"]["point"], &expected);
+                close(
+                    &actual["geometry"]["point"],
+                    &xy(result
+                        .computed_geometry
+                        .iter()
+                        .find(|v| v["elementId"] == "p")
+                        .unwrap()),
+                );
+            } else {
+                assert!(!result.errors.is_empty());
+                assert_eq!(actual["ok"], false, "{actual}");
+            }
+        }
     }
 
     #[test]
