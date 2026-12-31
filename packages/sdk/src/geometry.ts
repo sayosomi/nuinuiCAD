@@ -1737,18 +1737,25 @@ export function constructionInvocation(value: Group | Part<object>): object | un
 // in first-occurrence order, without recursion through deep authored nesting.
 export function expandGroup(handle: Group): readonly (Point | Path)[] {
   if (!groups.has(handle)) throw new TypeError('Expected a constructed Group')
-  const pending: GroupMember[] = [handle]
-  const seen = new Set<GroupMember>()
-  const targets: (Point | Path)[] = []
+  const targets = new Set<Point | Path>()
+  for (const { target } of groupLeaves(handle)) targets.add(target)
+  return Object.freeze([...targets])
+}
+
+function* groupLeaves(handle: Group) {
+  const pending: { member: GroupMember; owner: object | undefined }[] = [{ member: handle, owner: undefined }]
+  const seen = new Set<Group>()
   while (pending.length) {
-    const member = pending.pop()!
-    if (seen.has(member)) continue
-    seen.add(member)
-    const nested = groups.get(member as Group)
-    if (!nested) targets.push(member as Point | Path)
-    else for (let i = nested.members.length - 1; i >= 0; i--) pending.push(nested.members[i]!)
+    const { member, owner } = pending.pop()!
+    const nested = groups.get(member)
+    if (!nested) {
+      yield { target: member as Point | Path, owner }
+      continue
+    }
+    if (seen.has(member as Group)) continue
+    seen.add(member as Group)
+    for (let i = nested.members.length - 1; i >= 0; i--) pending.push({ member: nested.members[i]!, owner: nested.invocation })
   }
-  return Object.freeze(targets)
 }
 
 // Join one serialization's observations to its canonical canvasBodyKeys.
@@ -1760,26 +1767,65 @@ export function returnedGroupOccurrences(
 ) {
   type Body = Readonly<{ value: Point | Path; path: CanvasGeometry['path'] }>
   const bodies = new Map<Point | Path, Body[]>()
+  // Serialization visits parents first. Share the enclosing Part chain across
+  // bodies, including when one invocation appears at several result paths.
+  type Scope = { owner: object; depth: number; parent: Scope | undefined }
+  let scope: Scope | undefined
+  const scopes = new Map<Body, Scope | undefined>()
+  const returned = new Set<object>()
   const occurrences: { group: Group; path: CanvasGeometry['path'] }[] = []
   for (const { value, path } of observations) {
+    while (scope && scope.depth >= path.length) scope = scope.parent
+    const owner = partResults.get(value)
+    if (owner) {
+      returned.add(owner)
+      scope = { owner, depth: path.length, parent: scope }
+    }
     if (groups.has(value)) occurrences.push({ group: value as Group, path })
     else if ((points.has(value) || paths.has(value)) && bodyKeys.has(JSON.stringify(path))) {
       const target = value as Point | Path
       const aliases = bodies.get(target) ?? []
-      aliases.push({ value: target, path })
+      const body = { value: target, path }
+      scopes.set(body, scope)
+      aliases.push(body)
       bodies.set(target, aliases)
     }
   }
 
-  const resolved = new Map<Group, readonly Body[]>()
-  return occurrences.map(({ group, path }) => {
-    let members = resolved.get(group)
-    if (!members) {
-      members = Object.freeze(expandGroup(group).flatMap(target => bodies.get(target) ?? []))
-      resolved.set(group, members)
+  function project(group: Group, scoped: boolean) {
+    const selected = new Set<Body>()
+    for (const { target, owner } of groupLeaves(group)) {
+      const aliases = bodies.get(target)
+      if (!aliases) continue
+      // No observed origin to disambiguate a forwarded leaf. Hold the
+      // entire projection instead of silently returning partial membership.
+      if (scoped && owner && !returned.has(owner)) return undefined
+      if (scoped && !owner && aliases.length > 1) return undefined
+      for (const body of aliases) {
+        if (scoped && owner) {
+          let current = scopes.get(body)
+          while (current && current.owner !== owner) current = current.parent
+          if (!current) continue
+        }
+        selected.add(body)
+      }
     }
-    return { group, path, members }
-  })
+    return Object.freeze([...selected])
+  }
+
+  const global = new Map<Group, readonly Body[]>()
+  const concrete = new Map<Group, readonly Body[] | undefined>()
+  return occurrences.map(({ group, path }) => ({
+    group, path,
+    get members() {
+      if (!global.has(group)) global.set(group, project(group, false)!)
+      return global.get(group)!
+    },
+    get concreteMembers() {
+      if (!concrete.has(group)) concrete.set(group, project(group, true))
+      return concrete.get(group)
+    },
+  }))
 }
 
 const applySourceFunction=Reflect.apply

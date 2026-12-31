@@ -130,12 +130,60 @@ try {
     [['combined'], [['pieces','0','curve'], ['pieces','0','edge'], ['alias'], ['pieces','1','curve'], ['pieces','1','edge']]],
     [['hidden'], []],
   ])
+  assert.deepEqual(occurrences[0]!.concreteMembers?.map(body => body.path), [
+    ['pieces','0','curve'], ['pieces','0','edge']
+  ])
+  assert.deepEqual(occurrences[2]!.concreteMembers?.map(body => body.path), [['pieces','0','edge']])
+  assert.deepEqual(occurrences[5]!.concreteMembers?.map(body => body.path), [
+    ['pieces','0','curve'], ['pieces','0','edge'], ['pieces','1','curve'], ['pieces','1','edge'], ['alias']
+  ])
   assert.equal(occurrences[0]!.group, first.outline)
   assert.equal(occurrences[1]!.group, first.outline)
   assert.equal(occurrences[3]!.group, second.outline)
   assert.equal(constructionInvocation(occurrences[0]!.group), constructionInvocation(first))
   const expected = [first.curve, first.edge, first.edge, second.curve, second.edge]
   expected.forEach((value, index) => assert.equal(occurrences[5]!.members[index]!.value, value))
+} finally { endSourceEvaluation() }
+
+// The same input is drawn under two invocations and two aliases of one
+// invocation. Forwarding a handle never moves its construction scope.
+const SharedPiece = definePart(({ vertex }: { vertex: Point }) => ({
+  vertex, equal: point(1, 2), local: group([vertex, helper, vertex])
+}))
+const outside = group([a])
+const Scene = definePart(() => {
+  const one = SharedPiece({ vertex: a }), two = SharedPiece({ vertex: a })
+  const omitted = SharedPiece({ vertex: a })
+  return {
+    forwarded: one.local, one, two, again: one, outside,
+    nested: group([two.local, one.local, two.local]),
+    missing: omitted.local, partial: group([one.local, outside]),
+    privateOnly: group([helper])
+  }
+})
+beginSourceEvaluation()
+try {
+  const scene = Scene({})
+  const observed: { value: object; path: CanvasGeometry['path'] }[] = []
+  const geometry: CanvasGeometry[] = []
+  serializeSourceResult(runCanvas(canvas({ draw: () => scene })), JSON.stringify, (value, path) => {
+    observed.push({ value, path })
+    const item = canvasGeometry(value, path)
+    if (item) geometry.push(item)
+    return item?.kind
+  })
+  const rows = returnedGroupOccurrences(observed, canvasBodyKeys(geometry))
+  const firstPaths = [['one', 'vertex'], ['again', 'vertex']]
+  const secondPaths = [['two', 'vertex']]
+  assert.deepEqual(rows.map(row => [row.path, row.concreteMembers?.map(body => body.path)]), [
+    [['forwarded'], firstPaths], [['one', 'local'], firstPaths],
+    [['two', 'local'], secondPaths], [['again', 'local'], firstPaths],
+    [['outside'], undefined], [['nested'], [...secondPaths, ...firstPaths]],
+    [['missing'], undefined], [['partial'], undefined], [['privateOnly'], []]
+  ])
+  assert.equal(rows[0]!.concreteMembers, rows[3]!.concreteMembers)
+  assert.equal(rows[0]!.members, rows[3]!.members)
+  expectMembers(scene.nested, a, helper)
 } finally { endSourceEvaluation() }
 
 // Nested inputs distinguish repeated objects from equal-coordinate vertices.
