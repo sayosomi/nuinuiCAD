@@ -9,9 +9,9 @@ export type TypeScriptDisplayPath = {id:string;name:string;points:readonly Scree
 export type TypeScriptDisplayPoint = {id:string;name:string;screen:ScreenPoint};
 
 /** Present only actual accepted TS paths; no legacy document or selection is synthesized. */
-export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,draggablePoints=[]}:{
+export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,selected,draggablePoints=[],testRosterGeneration}:{
   size:ViewportSize;theme:CanvasTheme;display:CanvasDisplayDefaults;
-  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null;draggablePoints?:readonly TypeScriptDisplayPoint[]
+  paths:readonly TypeScriptDisplayPath[];points:readonly TypeScriptDisplayPoint[];selected:string|null;draggablePoints?:readonly TypeScriptDisplayPoint[];testRosterGeneration?:number
 })=>{
   const identities=[
     ...paths.filter(p=>(display.showCanvasGeometryNames||p.id===selected)&&p.points.length>0)
@@ -20,7 +20,7 @@ export const TypeScriptCanvasDisplayOverlay = ({size,theme,display,paths,points,
   ].filter(p=>p.name.trim());
   // Keep the primary identity painted last, just as in the existing Canvas.
   const primary=identities.find(p=>p.id===selected);
-  return <svg className="drawing-overlay" style={canvasThemeCssVariables(theme)} viewBox={`0 0 ${size.width} ${size.height}`} aria-hidden="true">
+  return <svg className="drawing-overlay" style={canvasThemeCssVariables(theme)} viewBox={`0 0 ${size.width} ${size.height}`} aria-hidden="true" data-draggable-roster-generation={testRosterGeneration}>
     {display.showCanvasDirectionArrows&&paths.map(p=>{
       const arrow=canvasDirectionArrowGeometryForPath(p.points);
       return arrow?<CanvasDirectionArrowMarker key={`arrow-${p.id}`} elementId={p.id} {...arrow} canvasTheme={theme}/>:null;
