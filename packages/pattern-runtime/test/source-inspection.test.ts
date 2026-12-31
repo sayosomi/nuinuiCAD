@@ -13,8 +13,9 @@ const call={id:'part.ts:10',file:'part.ts',fileHash:'hash',call:{start:10,end:50
 const sites:SourceSites={identity:{projectId:'test',revision:'1',sourceFingerprint:'test',entry:{file:'part.ts',exportName:'view'},dependencies:[]},calls:[call],helpers:[]}
 const target={instance:'entry',site:call.id,ordinal:0,projection:'result',frames:[]} as const
 const measured:SourceInspection={target,role:'angle',value:{kind:'number',value:-15}}
-const second:SourceInspection={...measured,target:{...target,ordinal:1},value:{kind:'number',value:37}}
-const outputs=[{...target,path:['a']},{...second.target,path:['b']}]
+const secondTarget={...target,ordinal:1} as const
+const second:SourceInspection={...measured,target:secondTarget,value:{kind:'number',value:37}}
+const outputs=[{...target,path:['a']},{...secondTarget,path:['b']}]
 const result:SourceInspection={target,role:'result',value:{kind:'point',point:{x:2,y:3}}}
 const receipts=[measured,second,result]
 const cursor={file:'part.ts',offset:22,start:22,end:22}
@@ -85,7 +86,7 @@ test('binding census preserves unavailable iterations and distinct actual geomet
   const one:BindingInspection={binding:scalar.id,instance:'entry',ordinal:0,frames:[],value:{kind:'number',value:15}}
   const missing:BindingInspection={...one,ordinal:1,value:{kind:'unavailable'}}
   const p0:BindingInspection={...one,binding:alias.id,value:{kind:'point',point:{x:2,y:3}},geometry:target}
-  const p1:BindingInspection={...p0,ordinal:1,geometry:second.target}
+  const p1:BindingInspection={...p0,ordinal:1,geometry:secondTarget}
   const selectConst=(name:typeof scalar|typeof alias,receipts:readonly BindingInspection[],selected?:typeof outputs[number])=>inspectSourceEvaluation(table,[],{file:'part.ts',offset:name.name.start,start:name.name.start,end:name.name.end},outputs,selected,receipts)
   assert.equal(validBindingInspectionSites(table,[one,missing,p0,p1]),true)
   assert.equal(selectConst(scalar,[one,missing]).status,'ambiguous')
@@ -138,4 +139,26 @@ test('onLine endpoint choices are role-specific and ratios are unitless',()=>{
   assert.equal(validInspectionSites({...sites,calls:[{...c,operation:'arc'}]},[from]),false)
   assert.deepEqual(inspectSourceEvaluation(table,[from,ratio,result],{file:'part.ts',offset:20,start:20,end:20},outputs,outputs[0]),{status:'ok',rows:[{role:'from',value:'end',copy:'end',unit:'none'}],path:['a']})
   assert.deepEqual(inspectSourceEvaluation(table,[from,ratio,result],{file:'part.ts',offset:30,start:30,end:30},outputs,outputs[0]),{status:'ok',rows:[{role:'ratio',value:'0.5',copy:'0.5',unit:'none'}],path:['a']})
+})
+
+test('scalar measurements own complete invocation receipts and never a drawn occurrence',()=>{
+  const c={...call,operation:'distance',arguments:[
+    {role:'point1',type:'Point',referenceKind:'point',kind:'reference',value:{start:20,end:25}},
+    {role:'point2',type:'Point',referenceKind:'point',kind:'reference',value:{start:30,end:35}},
+  ]} as const
+  const table={...sites,calls:[c]}
+  const scalar={...target,projection:'scalar'} as const
+  const values:SourceInspection[]=[
+    {target:scalar,role:'point1',value:{kind:'point',point:{x:0,y:0}}},
+    {target:scalar,role:'point2',value:{kind:'point',point:{x:3,y:4}}},
+    {target:scalar,role:'result',value:{kind:'number',value:5}},
+  ]
+  assert.equal(validInspectionSites(table,values),true)
+  assert.deepEqual(inspectSourceEvaluation(table,values,{file:'part.ts',offset:10,start:10,end:50},[]),{status:'ok',rows:[{role:'result',value:'5',copy:'5',unit:'mm'}]})
+  assert.deepEqual(inspectSourceEvaluation({...table,calls:[{...c,operation:'angle'}]},values,{file:'part.ts',offset:10,start:10,end:50},[]),{status:'ok',rows:[{role:'result',value:'5',copy:'5',unit:'deg'}]})
+  assert.equal(validInspectionSites(table,values.slice(1)),false)
+  assert.equal(validInspectionSites(table,[...values,values[0]!]),false)
+  assert.equal(validInspectionSites(table,values.map(r=>({...r,target:{...scalar,ordinal:1}}))),false)
+  assert.equal(validInspectionSites(table,values.map(r=>({...r,target:{...scalar,projection:'result'}}))),false)
+  assert.equal(validInspectionSites(table,values.map(r=>r.role==='result'?{...r,value:{kind:'point',point:{x:3,y:4}}}:r)),false)
 })

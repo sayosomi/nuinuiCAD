@@ -1,4 +1,5 @@
-import { sourceProducesPath } from './source-operation.ts'
+import { completeScalarRosters } from './scalar-invocation.ts'
+import { sourceProducesPath, sourceProducesScalar } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -339,6 +340,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return {target:undefined, choices:[]}
   const target=referencePickArgument(table,identity,file,selection)
+  if(target&&sourceProducesScalar(target.call.operation)&&(!completeScalarRosters(table,uses,false)||!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
   const bindings=(selected.bindings??[]).filter(b=>b.totalCount===1||applicable.includes(b))
   const declarations=new Map(table.bindings?.filter(b=>b.inspection!=='number').map(b=>[b.id,b])??[])

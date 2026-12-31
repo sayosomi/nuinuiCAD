@@ -1,4 +1,5 @@
-import { validSourceProjection, sourceMatchesPathKind } from './source-operation.ts'
+import { completeScalarRosters, matchingScalarLedgers, validScalarUse } from './scalar-invocation.ts'
+import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
@@ -138,6 +139,9 @@ export class PatternSession {
         if(preview&&result.sourceUses&&!matchingReverseInspections(sites,result.sourceUses,result.sourceInspections,result.bindingInspections)){
           const safe={...result};delete safe.sourceInspections;delete safe.bindingInspections;result=safe
         }
+        if(preview&&!matchingScalarLedgers(result.sourceUses,result.sourceInspections)){
+          const safe={...result};if(safe.sourceUses)safe.sourceUses=safe.sourceUses.filter(use=>use.target.projection!=='scalar');if(safe.sourceInspections)safe.sourceInspections=safe.sourceInspections.filter(item=>item.target.projection!=='scalar');result=safe
+        }
         this.latest={identity,result,sourceSites:sites}
       }else if(result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
         const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
@@ -227,21 +231,23 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
 function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
   if(!Array.isArray(uses)||uses.length>10000)return false
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
-  const verify=(occurrence:SourceUse['target'])=>{
+  const verify=(occurrence:SourceUse['target'],target=false)=>{
     const call=occurrence&&calls.get(occurrence.site)
     return !!call&&call.operation!=='part'&&Number.isSafeInteger(occurrence.ordinal)&&occurrence.ordinal>=0
       &&Array.isArray(occurrence.frames)&&occurrence.frames.length<=128
       &&occurrence.instance===(occurrence.frames.at(-1)?.instance??'entry')
       &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
-      &&validSourceProjection(call.operation,occurrence.projection)
+      &&(target?validInvocationProjection(call.operation,occurrence.projection):validSourceProjection(call.operation,occurrence.projection))
       &&(call.operation==='reverse'?sourceMatchesPathKind('reverse',occurrence.pathKind):occurrence.pathKind===undefined)
   }
   const seen=new Set<string>()
   const reverseKinds=new Map<string,NonNullable<SourceUse['pathKinds']>>()
   for(const use of uses){
-    if(!use||typeof use.role!=='string'||!verify(use.target)||use.input!==undefined&&!verify(use.input)||use.target.projection!=='result')return false
+    if(!use||typeof use.role!=='string'||!verify(use.target,true)||use.input!==undefined&&!verify(use.input))return false
     const operation=calls.get(use.target.site)?.operation
-    if(operation==='reverse'){
+    if(operation&&sourceProducesScalar(operation)){
+      if(!validScalarUse(use,operation,use.input?calls.get(use.input.site)?.operation:undefined))return false
+    }else if(operation==='reverse'){
       const kinds=use.pathKinds
       if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&use.input.projection!=='result')return false
       const occurrence=occurrenceKey(use.target)
@@ -256,10 +262,11 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     seen.add(key)
   }
   for(const use of uses){
+    if(use.target.projection==='scalar'&&use.input&&calls.get(use.input.site)?.operation==='reverse'&&reverseKinds.get(occurrenceKey({...use.input,projection:'result'}))?.result!==use.input.pathKind)return false
     if(!use.pathKinds||!use.input)continue
     const producer=calls.get(use.input.site)?.operation
     if(!producer||!sourceMatchesPathKind(producer,use.pathKinds.input))return false
     if(producer==='reverse'&&(use.input.pathKind!==use.pathKinds.input||reverseKinds.get(occurrenceKey(use.input))?.result!==use.pathKinds.input))return false
   }
-  return true
+  return completeScalarRosters(sites,uses,false)
 }

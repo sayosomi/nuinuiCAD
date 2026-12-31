@@ -1,5 +1,6 @@
-import { sourceProducesPath, validSourceProjection } from './source-operation.ts'
-import type { BindingReference, SourceOccurrence, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import { sourceReferenceKind, sourceProducesScalar } from './source-operation.ts'
+import type { BindingReference, SourceOccurrence, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
+import { completeScalarRosters } from './scalar-invocation.ts'
 import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
 
 const equalPath=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((v,i)=>v===b[i])
@@ -8,9 +9,7 @@ const sameFrame=(a:SourceOccurrence['frames'][number],b:SourceOccurrence['frames
 
 export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSite['referenceKind']{
   const operation=table.calls.find(c=>c.id===output.site)?.operation
-  if(!operation||operation==='part'||!validSourceProjection(operation,output.projection))return undefined
-  if(output.projection!=='result'||['point','offset','polar','onLine'].includes(operation))return 'point'
-  return sourceProducesPath(operation)?'path':undefined
+  return operation?sourceReferenceKind(operation,output.projection):undefined
 }
 
 // A real source binding may appear in a different lexical invocation from
@@ -22,7 +21,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   const argument=target.arguments.find(a=>a.role===role)
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
-  if(!slots.length||slots.some(use=>!use.input))return []
+  if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false))return []
   return (selected.bindings??[]).filter(binding=>binding.count===1&&slots.every(({target:use})=>
     binding.frames.length<=use.frames.length&&binding.frames.every((frame,i)=>sameFrame(frame,use.frames[i]!))))
 }
@@ -50,17 +49,18 @@ export function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readon
   const matches=after.calls.filter(c=>c.file===old.file&&c.operation===old.operation&&c.call.start===start&&c.call.end===end)
   return matches.length===1?matches[0]!.id:undefined
 }
-export function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceOccurrence,next:SourceOccurrence){
+export function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceInvocation,next:SourceInvocation){
   return siteAfterEdits(before,after,edits,old.site)===next.site&&old.ordinal===next.ordinal&&old.projection===next.projection
     &&old.frames.length===next.frames.length&&old.frames.every((frame,i)=>{
       const actual=next.frames[i]!
       return siteAfterEdits(before,after,edits,frame.site)===actual.site&&frame.ordinal===actual.ordinal&&frame.definition===actual.definition
     })
 }
-const corresponds=(before:SourceSites,after:SourceSites,edit:ArgumentEdit,old:SourceOccurrence,next:SourceOccurrence)=>
+const corresponds=(before:SourceSites,after:SourceSites,edit:ArgumentEdit,old:SourceInvocation,next:SourceInvocation)=>
   correspondsEdits(before,after,[edit],old,next)
 function verifyExistingRole(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],target:CallSite,role:string,
   selected:SourceOutput,oldUses:readonly SourceUse[],newOutputs:readonly SourceOutput[],newUses:readonly SourceUse[]):boolean{
+  if(sourceProducesScalar(target.operation)&&(!completeScalarRosters(before,oldUses,false)||!completeScalarRosters(after,newUses,false)))return false
   const site=siteAfterEdits(before,after,edits,target.id)
   if(!site||!after.calls.find(c=>c.id===site)?.arguments.some(a=>a.role===role&&a.referenceKind))return false
   if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&correspondsEdits(before,after,edits,selected,output)).length!==1)return false
@@ -101,7 +101,7 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
     ||!Number.isSafeInteger(cursor)||[...before].some(([path,text])=>path!==file&&current.get(path)!==text))return undefined
   const matches:ReferenceDraftHole[]=[]
   for(const target of table.calls){
-    if(target.file!==file)continue
+    if(target.file!==file||sourceProducesScalar(target.operation))continue
     for(const argument of target.arguments){
       if(!argument.referenceKind||argument.kind!=='reference')continue
       const {start,end}=argument.value
@@ -115,7 +115,7 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
   return matches.length===1?matches[0]:undefined
 }
 
-export function sameReferenceOccurrence(a:SourceOccurrence,b:SourceOccurrence):boolean{
+export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):boolean{
   return a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection
     &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
 }
@@ -137,6 +137,7 @@ export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSite
   const targets=after.calls.filter(c=>c.file===insertion.file&&c.operation===operation&&c.call.start===call.start&&c.call.end===call.end)
   if(targets.length!==1)return false
   const target=targets[0]!
+  if(sourceProducesScalar(target.operation))return false // scalar draft admission is a separate contract
   return choices.every(({role,selected})=>{
     if(!target.arguments.some(a=>a.role===role&&a.kind==='reference'&&a.referenceKind===referenceKind(before,selected)))return false
     if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&corresponds(before,after,insertion,selected,output)).length!==1)return false
@@ -159,7 +160,7 @@ export function verifyExistingReferenceProposal(before:SourceSites,after:SourceS
     ||changes.length<2||changes.length!==choices.length||new Set(changes.map(c=>c.role)).size!==changes.length
     ||new Set(choices.map(c=>c.role)).size!==choices.length)return false
   const actual=before.calls.find(c=>c.id===target.id)
-  if(!actual)return false
+  if(!actual||sourceProducesScalar(actual.operation))return false
   const sorted=[...changes].sort((a,b)=>a.edit.range.start-b.edit.range.start)
   if(sorted.some(({role,edit},i)=>{
     const arg=actual.arguments.find(a=>a.role===role&&a.kind==='reference'&&a.referenceKind&&!a.shorthand)

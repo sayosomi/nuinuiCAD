@@ -580,6 +580,34 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testScalarMeasure=async()=>{
+  const doc=await open('scalar-measure.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  assert.deepEqual(first.geometry.find(g=>g.path.join('.')==='measured').point,{x:10,y:10})
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const expression='pathDistance(line,a,b)',start=original.indexOf(expression)
+  assert.ok(start>=0)
+  editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+expression.length))
+  await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===expression,'actual measurement selection')
+  write({step:'scalar measurement quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'actual scalar measurement copy')
+  assert.equal(copied.copy,'10')
+  assert.equal(doc.getText(),original)
+  const slot=start+'pathDistance('.length+1
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'scalar operand Pick Canvas focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'scalar Path slot ready')
+  // Midpoint of other path's diagonal, not on any competing point/line.
+  const screen={x:ready.size.width/2+ready.viewport.panX+5*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-5*ready.viewport.zoom}
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...screen})
+  await until(()=>doc.getText().includes('pathDistance(other,a,b)'),'actual scalar Path pick verified')
+  const second=await renderedAfter(first.generation);assert.ok(!second.diagnostic,second.diagnostic)
+  const moved=second.geometry.find(g=>g.path.join('.')==='measured').point
+  assert.ok(Math.abs(moved.x-(10+10*Math.SQRT2))<1e-9&&moved.y===10)
+  write({step:'actual measurement result copy and Path operand pick with dependent Canvas',copied,moved})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testOnLine=async()=>{
   const doc=await open('on-line.ts'),original=doc.getText(),editor=vscode.window.activeTextEditor
   const returnAt=original.indexOf('return {')+8
@@ -607,6 +635,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='reverse'){await testReverse();write({pass:true});return}

@@ -1,6 +1,7 @@
-import { sourceProducesPath, sourceMatchesPathKind, validSourceProjection } from './source-operation.ts'
-import type { InspectionValue, SourceInspection, SourceOccurrence, BindingInspection } from '@nuinuicad/sdk/development'
+import { sourceProducesPath, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands } from './source-operation.ts'
+import type { InspectionValue, SourceInspection, SourceOccurrence, SourceInvocation, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
+import { completeScalarRosters } from './scalar-invocation.ts'
 
 const finite=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value)
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
@@ -28,15 +29,15 @@ function validFrames(value:unknown):value is SourceOccurrence['frames']{
   return Array.isArray(value)&&value.length<=128&&Array.from(value).every(frame=>record(frame)&&only(frame,['site','instance','definition','ordinal'])
     &&boundedText(frame.site)&&boundedText(frame.instance)&&ordinal(frame.definition)&&ordinal(frame.ordinal))
 }
-function validTarget(value:unknown):value is SourceOccurrence{
+function validTarget(value:unknown,scalarAllowed=false):value is SourceInvocation{
   return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind'])&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
-    &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center')&&validFrames(value.frames)
+    &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center'||scalarAllowed&&value.projection==='scalar'&&value.pathKind===undefined)&&validFrames(value.frames)
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
   return Array.from(values).every((item:unknown)=>{
-    if(!record(item)||!only(item,['target','role','value'])||!boundedText(item.role)||!validTarget(item.target)||item.target.projection!=='result'||!validInspectionValue(item.value))return false
+    if(!record(item)||!only(item,['target','role','value'])||!boundedText(item.role)||!validTarget(item.target,true)||(item.target.projection!=='result'&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
     const target=item.target
     chars+=target.site.length+target.instance.length+item.role.length+128+target.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
     return chars<=2*1024*1024
@@ -50,12 +51,18 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
   const reverseKinds=new Map<string,{input?:string;result?:string}>()
   for(const item of values){
     const target=item.target,call=target&&calls.get(target.site)
-    if(!call||call.operation==='part'||target.projection!=='result'||typeof target.instance!=='string'||!Number.isSafeInteger(target.ordinal)||target.ordinal<0
+    if(!call||call.operation==='part'||!validInvocationProjection(call.operation,target.projection)||typeof target.instance!=='string'||!Number.isSafeInteger(target.ordinal)||target.ordinal<0
       ||target.frames.length>128||target.instance!==(target.frames.at(-1)?.instance??'entry')
       ||target.frames.some(frame=>calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition))return false
     const key=JSON.stringify([target.instance,target.site,target.ordinal,item.role])
     if(seen.has(key))return false
     seen.add(key)
+    const scalar=scalarMeasurementOperands(call.operation)
+    if(scalar){
+      if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
+      if(item.role==='result'&&item.value.kind==='number'&&(item.value.value<0||(call.operation==='angle'||call.operation==='tangentAngle')&&item.value.value>360))return false
+      continue
+    }
     if(call.operation==='reverse'){
       if(item.value.kind!=='path'||item.role!=='result'&&item.role!=='path'||target.pathKind!==item.value.pathKind)return false
       const occurrence=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
@@ -76,7 +83,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     // exact authored source slot. Only matching typed slots can be queried.
     if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')||((call.operation==='arc'&&item.role==='direction'||call.operation==='onLine'&&item.role==='from')&&item.value.kind!=='choice')))return false
   }
-  return [...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)
+  return [...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
@@ -87,7 +94,7 @@ export function validBindingInspections(values:unknown):values is readonly Bindi
   return Array.from(values).every((item:unknown)=>{
     if(!record(item)||!only(item,['binding','instance','ordinal','frames','value','geometry'])||!boundedText(item.binding)
       ||!boundedText(item.instance)||!ordinal(item.ordinal)||!validFrames(item.frames)||(!validInspectionValue(item.value)&&!unavailableValue(item.value)))return false
-    if(item.geometry!==undefined&&(!validTarget(item.geometry)||!record(item.value)||item.value.kind!=='point'&&item.value.kind!=='path'))return false
+    if(item.geometry!==undefined&&(!validTarget(item.geometry)||item.geometry.projection==='scalar'||!record(item.value)||item.value.kind!=='point'&&item.value.kind!=='path'))return false
     const geometry=item.geometry as SourceOccurrence|undefined
     chars+=item.binding.length+item.instance.length+frameChars(item.frames)+128+(geometry?geometry.site.length+geometry.instance.length+frameChars(geometry.frames):0)
     return chars<=2*1024*1024
@@ -125,7 +132,7 @@ export type InspectionQuery = Readonly<{status:'ok';rows:readonly InspectionRow[
   Readonly<{status:'outside'|'not-executed'|'ambiguous'|'unavailable'}>
 
 const hit=(range:{start:number;end:number},offset:number)=>range.start<=offset&&offset<range.end
-const sameOccurrence=(a:SourceOccurrence,b:SourceOccurrence)=>a.site===b.site&&a.ordinal===b.ordinal&&a.instance===b.instance
+const sameOccurrence=(a:SourceInvocation,b:SourceInvocation)=>a.site===b.site&&a.ordinal===b.ordinal&&a.instance===b.instance
   &&JSON.stringify(a.frames)===JSON.stringify(b.frames)
 const numberText=(value:number)=>Object.is(value,-0)?'-0':String(value)
 const coordinate=(point:{x:number;y:number})=>'('+numberText(point.x)+', '+numberText(point.y)+')'
@@ -248,7 +255,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
     const directInitializer=calls.some(call=>call.call.start===binding.initializer.start&&call.call.end===binding.initializer.end)
     // The existing direct constructor-name route remains available if
     // the independent binding ledger overflows or is unavailable.
-    if(!directInitializer)return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
+    if(!directInitializer||binding.inspection==='number'&&authored(binding.name))return inspectBinding(sites,binding,bindingReceipts,outputs,selected)
   }else if(bindingCandidates.length>1)return {status:'outside'}
   const bound=direct.length?[]:calls.filter(call=>named.some(binding=>binding.initializer.start===call.call.start&&binding.initializer.end===call.call.end))
   const terminal=direct.length||bound.length?[]:calls.filter(call=>offset===call.call.end)
@@ -282,5 +289,6 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   }
   if(matches.length!==1)return {status:'ambiguous'}
   const match=matches[0]!,output=outputs.find(output=>sameOccurrence(output,match.target)&&output.projection==='result')
-  return {status:'ok',rows:rowsFor(role,match.value),...(output?{path:output.path}:{})}
+  const rows=rowsFor(role,match.value)
+  return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
 }
