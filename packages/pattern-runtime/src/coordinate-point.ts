@@ -82,7 +82,10 @@ export function coordinatePointPlan(before:SourceSites,snapshot:PatternSnapshot,
   if(!declaration||!ts.isVariableDeclaration(declaration)||!ts.isIdentifier(declaration.name)
     ||declaration.getSourceFile()!==source||declaration.name.getStart(source)!==root.site.definition?.range.start
     ||!ts.isVariableDeclarationList(declaration.parent)||!(declaration.parent.flags&ts.NodeFlags.Const)
-    ||declaration.parent.parent.parent!==source)return
+    ||!ts.isVariableStatement(declaration.parent.parent)||declaration.parent.parent.parent!==source)return
+  // An exported Part can be instantiated by another source or Canvas that
+  // is outside the selected drawing. Its exclusive ownership is not proved.
+  if(declaration.parent.parent.modifiers?.some(modifier=>modifier.kind===ts.SyntaxKind.ExportKeyword))return
   const init=declaration.initializer
   if(!init||!ts.isCallExpression(init)||!sdkValue(checker,init.expression,'definePart'))return
   const targets=collectReturnGeometryTargets(source).filter(t=>t.target.callback===init.arguments[0])

@@ -65,3 +65,12 @@ ${other}
 export const view=canvas({draw:()=>${draw}})`)
   assert.equal(plan(),undefined)
 })
+
+test('C53 refuses a root Part exported to another source or Canvas',async()=>{
+  const direct=`import {canvas,definePart,point} from '@nuinuicad/sdk'
+export const Root=definePart(()=>({}))
+export const view=canvas({draw:()=>Root({})})`
+  assert.equal((await fixture(direct))(),undefined)
+  const alias=direct.replace('export const Root','const Root')+'\nexport {Root as shared}'
+  assert.equal((await fixture(alias))(),undefined)
+})
