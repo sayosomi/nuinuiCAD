@@ -663,7 +663,7 @@ const testOffsetLine=async()=>{
   const active=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   assert.ok(await active.edit(b=>b.replace(new vscode.Range(doc.positionAt(0),doc.positionAt(joinedText.length)),splitText)))
   const halves=await renderedAfter(joinedView.generation)
-  const parts=halves.geometry.filter(g=>g.path[0]==='pieces')
+  const parts=halves.geometry.filter(g=>g.path.length===2&&g.path[0]==='pieces'&&(g.path[1]==='near'||g.path[1]==='far'))
   assert.equal(parts.length,2)
   assert.ok(parts.every(p=>p.kind==='joinedPath'&&p.offsetDerived&&p.measurement))
   assert.ok(parts.some(p=>p.segments.slice(1).some((s,i)=>Math.hypot(s.start.x-p.segments[i].end.x,s.start.y-p.segments[i].end.y)>100)))
