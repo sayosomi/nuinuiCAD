@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier } from '../src/index.ts'
-import { initializeGeometryWasm,ordinaryPathCertificateStats,disposeNativePathReferences } from '../src/development.ts'
+import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier,extract,extendTrim,edge } from '../src/index.ts'
+import { initializeGeometryWasm,inspectBezierEvidence,ordinaryPathCertificateStats,disposeNativePathReferences } from '../src/development.ts'
 import { construct,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
 
 const artifact=process.env.NUI_GEOMETRY_WASM
@@ -104,9 +104,60 @@ near(transform(farQuarter,{from:zero,scale:2}).radius,8)
 assert.deepEqual(structuredClone(original),before)
 assert.deepEqual(transform(original,opts),rotated)
 
+// Materialized native move and symmetricMove. Intermediate parameters stay
+// authored even though the actual controls move and scale.
+const curve=bezier(a,b,{startAngle:150,startLength:4,endAngle:-160,endLength:2,
+  intermediates:[{point:point(3,-2),angle:-80,incoming:2,outgoing:5}]})
+const pristine=structuredClone(inspectBezierEvidence(curve))
+const scaled=transform(curve,opts)
+const mirrored=mirrorMove({source:curve,axisPoint1:from,axisPoint2:a})
+function checkCurve(child:typeof curve,coordinates:number[],length:number,start:number,end:number){
+  assert.equal(child.kind,'bezier');assert.notEqual(child,curve);assert.ok(Object.isFrozen(child))
+  const {segments,joins}=inspectBezierEvidence(child)
+  assert.equal(segments.length,2);assert.equal(joins.length,1)
+  const [first,last]=[segments[0]!,segments[1]!]
+  assert.deepEqual(first.start,child.start);assert.deepEqual(last.end,child.end)
+  assert.deepEqual(first.end,joins[0]);assert.deepEqual(last.start,joins[0])
+  for(const [i,p] of [first.start,first.control1,first.control2,first.end,last.control1,last.control2,last.end].entries()){
+    xy(p,coordinates[2*i]!,coordinates[2*i+1]!)
+  }
+  near(child.length,length);near(child.startAngleDeg!,start);near(child.endAngleDeg!,end)
+}
+checkCurve(scaled,[4,-9.5,1,-4.303847577293366,14.545576740963376,-5.97905546699921,
+  17.5,-6.5,24.88605814759156,-7.802361332501979,7.473939570022994,-15.319077862357727,8.5,-12.5],
+  31.80078346643392,120,250)
+checkCurve(mirrored,[5,7,7.889948452238571,4.234462449467756,-1.0919261347230798,2.77808784056633,
+  -3.08,2.56,-8.050184663192303,2.014780398584174,1.690450807545176,10.075741112171318,1.56,8.08],
+  21.200522310955954,316.260204708312,86.260204708312)
+near(mirrorMove(curve,a,from).length,mirrored.length)
+xy(mirrorMove(mirrored,a,from).end,7,4)
+assert.deepEqual(inspectBezierEvidence(transform({source:reverse(curve),...opts})),inspectBezierEvidence(reverse(scaled)))
+const straight={startAngle:0,startLength:3,endAngle:0,endLength:3}
+const single=transform(bezier(zero,point(10,0),straight),{from:zero,scale:2})
+const cut=point(10,0),halves=split(single,cut)
+near(halves.near.length,10);near(halves.far.length,10)
+near(extract(single,'start',cut).length,10)
+const extended=extendTrim(single,'end',point(24,0))
+xy(inspectBezierEvidence(extended).segments[0]!.control2,18,0)
+const connected=edge(single,'end',segment(point(24,2),point(24,4)),'start')
+near(connected.first.length,24);near(connected.second.length,4)
+xy(inspectBezierEvidence(connected.first).segments[0]!.control2,18,0)
+const loop=bezier(zero,zero,{...straight,startLength:0})
+assert.ok(transform(loop,{from:zero,scale:2}).length>0)
+const collapsed=bezier(zero,zero,{...straight,startLength:0,endLength:0})
+assert.throws(()=>transform(collapsed,{from:zero}))
+assert.throws(()=>mirrorMove(collapsed,from,a))
+for(const scale of [1e-15,Number.MAX_VALUE])assert.throws(()=>transform(curve,{from,scale}))
+assert.throws(()=>transform(curve,{from:point(1e20,0)}),/precision/)
+// The scaled total and endpoints agree, but a 4 mm handle rounds away from 5 mm.
+const large=bezier(point(1e16,0),point(1e16+64,0),{...straight,startLength:4,endLength:0})
+assert.throws(()=>transform(large,{from:zero,scale:1.25}),/control distance/)
+assert.deepEqual(structuredClone(inspectBezierEvidence(curve)),pristine)
+assert.deepEqual(inspectBezierEvidence(transform(curve,opts)),inspectBezierEvidence(scaled))
+
 const unchecked=transform as (...args:unknown[])=>unknown
 for(const invalid of [{...a},{...line},{...original},polyline([a,b]),join([line]),offsetLine([line],1),
-  bezier(a,b,{startAngle:0,startLength:1,endAngle:180,endLength:1})]){
+  {...curve}]){
   assert.throws(()=>unchecked(invalid,{from}))
   assert.throws(()=>Reflect.apply(mirrorMove,null,[invalid,from,a]))
 }
@@ -143,6 +194,34 @@ const issue=()=>construct('certifiedPrimitive',{construction:{op:'segment',start
 const source=issue(),other=issue()
 const poly=construct('certifiedPrimitive',{construction:{op:'polyline',points:[[0,0],[3,4]],closed:false}})
 const move={kind:'move',from:[0,0],to:[0,0],angle:0,scale:1,mirrorX:false}
+const issueCurve=()=>construct('bezierProcess',{operation:{kind:'construct',start:[0,0],end:[64,0],
+  startAngle:0,startLength:1,endAngle:0,endLength:0,intermediates:[]}}) as Receipt
+const input=issueCurve(),sameShape=issueCurve()
+const curveOp={kind:'transform',source:input,transform:move}
+const processCurve=(operation:object)=>construct('bezierProcess',{operation}) as Receipt
+const child=processCurve(curveOp)
+const proof={operation:curveOp,...child}
+const altered=structuredClone(input.path) as {segments:{control1:{x:number}}[]}
+altered.segments[0]!.control1.x=2
+const held=stats()
+for(const invalid of [{path:input.path},source,{...input,certificate:source.certificate},
+  {...input,path:altered},{...input,path:{...input.path,length:63}},
+  {...input,certificate:{...input.certificate,instance:'f'.repeat(32)}}]){
+  assert.throws(()=>processCurve({...curveOp,source:invalid}))
+}
+for(const invalid of [{side:'near'},{path:altered},{path:{...child.path,length:63}},
+  {operation:{...curveOp,source:sameShape}},{operation:{...curveOp,transform:{...move,angle:360}}},
+  {operation:{kind:'reverse',source:input}},{certificate:input.certificate}]){
+  assert.throws(()=>construct('bezierVerify',{...proof,...invalid}))
+}
+// Translation loses only the first control. Both endpoints remain representable.
+assert.throws(()=>processCurve({...curveOp,transform:{...move,to:[1e16,0]}}),/precision/)
+assert.deepEqual(stats(),held)
+construct('bezierVerify',proof)
+discardPacket(input)
+assert.throws(()=>processCurve(curveOp))
+assert.throws(()=>construct('bezierVerify',proof))
+discardPacket(child);discardPacket(sameShape)
 const operation={kind:'transform',source,transform:move}
 const derive=(operation:object)=>construct('ordinaryDerive',{operation}) as Receipt
 const receipt=derive(operation)
@@ -202,7 +281,7 @@ for(const mutate of [
   xy(onLine(line,{ratio:.5}),6,5.5)
 }
 // Failure after issuance must also reclaim the unpublished certificate.
-for(const phase of ['proof','presentation']){
+for(const target of [line,curve])for(const phase of ['proof','presentation']){
   const parse=JSON.parse
   let changed=false
   JSON.parse=(text,reviver)=>{
@@ -213,10 +292,11 @@ for(const phase of ['proof','presentation']){
     }
     return response
   }
-  try{assert.throws(()=>transform(line,opts),/Invalid native ordinary response/)}finally{JSON.parse=parse}
+  try{assert.throws(()=>transform(target,opts),/Invalid native ordinary response/)}finally{JSON.parse=parse}
   assert.ok(changed);assert.deepEqual(stats(),stable)
 }
 xy(line.start,5,7);xy(line.end,7,4)
 assert.deepEqual(transform(line,opts),moved)
+assert.deepEqual(inspectBezierEvidence(transform(curve,opts)),inspectBezierEvidence(scaled))
 disposeNativePathReferences()
 console.log('PASS native transforms')

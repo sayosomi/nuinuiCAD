@@ -1111,7 +1111,7 @@ test('ordinary and retained native custody share one atomic ownership lifetime',
   assert.match(result.stdout,/PASS mixed native custody/)
 })
 
-test('native Point and certified Segment and Arc transformations',()=>{
+test('native Point and certified Segment, Arc and Bezier transformations',()=>{
   const result=spawnSync(process.execPath,['--import','tsx',join(sdk,'test/native-transform-sdk.ts')],{
     cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
   })

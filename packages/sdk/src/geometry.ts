@@ -830,7 +830,7 @@ function ordinaryOperand(path:Path):{path:object;certificate:object}{
   const certificate=ensureOrdinaryPathCertificate(path)
   return {path:certifiedContour(path),certificate}
 }
-function ordinaryOperation(source:Path,kind:'reverse'|'split'|'extract',args:object){
+function ordinaryOperation(source:Path,kind:'reverse'|'split'|'extract'|'transform',args:object){
   const bezier=source.kind==='bezier'&&kind!=='extract'
   const operand=ordinaryOperand(source)
   return {operation:{kind,source:operand,...args},process:bezier?'bezierProcess':'ordinaryDerive',verify:bezier?'bezierVerify':'ordinaryVerifyDerived'}
@@ -1412,23 +1412,23 @@ export function tangentAngle(input:TangentAngleInput):number
 export function tangentAngle(input:unknown,...rest:unknown[]):number {
   return measure('tangentAngle',input,rest,['path','point'])
 }
-type TransformSource = Point | Segment | Arc
-type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : Segment
+type TransformSource = Point | Segment | Arc | Bezier
+type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : Segment
 export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
 export type TransformInput<S extends TransformSource=TransformSource> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 function applyTransform(source:unknown,transform:object):TransformSource{
-  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment or Arc')
+  if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc or Bezier')
   if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
   const path=source as Path
-  if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'))throw new TypeError('Expected a constructed Point, Segment or Arc')
-  const operation={kind:'transform',source:ordinaryOperand(path),transform}
-  const raw=construct('ordinaryDerive',{operation})
+  if(!paths.has(source)||(path.kind!=='segment'&&path.kind!=='arc'&&path.kind!=='bezier'))throw new TypeError('Expected a constructed Point, Segment, Arc or Bezier')
+  const {operation,process,verify}=ordinaryOperation(path,'transform',{transform})
+  const raw=construct(process,{operation})
   try{
     const receipt=objectRecord(raw,['path','certificate'])
-    objectRecord(construct('ordinaryVerifyDerived',{operation,...receipt}),[])
-    const result=decodeOrdinaryEndpoint(receipt,path.kind) as Segment|Arc
+    objectRecord(construct(verify,{operation,...receipt}),[])
+    const result=decodeOrdinaryEndpoint(receipt,path.kind) as Segment|Arc|Bezier
     bindOrdinaryPathCertificate(result,receipt.certificate)
     return result
   }catch(error){discardPacket(raw);throw error}
