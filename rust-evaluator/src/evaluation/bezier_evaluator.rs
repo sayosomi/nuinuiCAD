@@ -15,7 +15,7 @@ use super::point_anchor::{
 };
 use super::types::{element_id, element_name, insert_geometry, EvaluationState, Point};
 
-const BEZIER_LENGTH_STEPS: usize = 32;
+pub(crate) const BEZIER_LENGTH_STEPS: usize = 32;
 
 struct IntermediatePoint {
     slot_id: String,

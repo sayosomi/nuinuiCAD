@@ -544,6 +544,32 @@ export const view=canvas({draw:()=>Drawing({})})
     const namedReverse=nextReverseResult.canvasGeometry!.find(g=>g.path.join('.')==='first.named')!
     assert.equal(namedReverse.kind,'arc')
     if(namedReverse.kind==='arc')assert.equal(namedReverse.sweepAngleDeg,90)
+    const nonPreview:PatternSnapshot={...preview,revision:'reverse-source-only',files:[{path:'entry.ts',text:`
+import {point,segment,reverse} from '@nuinuicad/sdk'
+export function view(){
+  const a=point(0,0),b=point(3,4),line=segment(a,b),back=reverse(line)
+  return {a,b,line,back}
+}
+`}]}
+    const navigationOnly=await preparePattern(nonPreview,entry,auth(nonPreview),{sourceIdentity:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(nonPreview))
+    const navResult=await run(navigationOnly,{})
+    assert.equal(navResult.status,'success')
+    if(navResult.status!=='success')throw Error('Reverse source-only execution failed')
+    assert.equal(navResult.sourceUses,undefined)
+    assert.ok(await occurrence(['a']))
+    assert.equal((await occurrence(['back']))?.occurrence.pathKind,'segment')
+    assert.equal((await occurrence(['back','start']))?.occurrence.pathKind,'segment')
+    const endpointOnly:PatternSnapshot={...reverseSnapshot,revision:'reverse-endpoint-only',files:[{path:'entry.ts',text:reverseText.replace('return {line,reversed,named}','return {tip:reversed.start}')}]}
+    const endpointPattern=await preparePattern(endpointOnly,entry,auth(endpointOnly),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(endpointOnly))
+    const endpointResult=await run(endpointPattern,{})
+    assert.equal(endpointResult.status,'success')
+    if(endpointResult.status!=='success')throw Error('Reverse endpoint execution failed')
+    assert.equal((await occurrence(['first','tip']))?.occurrence.pathKind,'segment')
+    const endpointSession=new PatternSession(()=>auth(endpointOnly),()=>({run:async()=>({...endpointResult,sourceUses:[]}),dispose:()=>{}}),5000)
+    assert.equal((await endpointSession.run(endpointPattern,new Uint8Array(wasm),{})).status,'success')
+    assert.equal(endpointSession.sourceOccurrence(['first','tip']),undefined)
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
     assert.equal((await run(candidate,{})).status,'success')

@@ -426,6 +426,7 @@ test('actual SDK reverses native path kinds, controls, lengths and exact public 
   }
   assert.equal(canvasGeometry(reverse(rlarge),['large'])?.kind,'polyline')
   assert.throws(()=>reverse({...line}),/Expected/)
+  assert.throws(()=>Reflect.apply(reverse,undefined,[line,line]),/Too many reverse arguments/)
   // @ts-expect-error a Point is not a Path
   assert.throws(()=>reverse(a),/Expected|Unknown/)
 })

@@ -29,7 +29,7 @@ function validFrames(value:unknown):value is SourceOccurrence['frames']{
     &&boundedText(frame.site)&&boundedText(frame.instance)&&ordinal(frame.definition)&&ordinal(frame.ordinal))
 }
 function validTarget(value:unknown):value is SourceOccurrence{
-  return record(value)&&only(value,['site','instance','ordinal','projection','frames'])&&boundedText(value.site)&&boundedText(value.instance)
+  return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind'])&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center')&&validFrames(value.frames)
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
@@ -57,13 +57,13 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(seen.has(key))return false
     seen.add(key)
     if(call.operation==='reverse'){
-      if(item.value.kind!=='path'||item.role!=='result'&&item.role!=='path')return false
+      if(item.value.kind!=='path'||item.role!=='result'&&item.role!=='path'||target.pathKind!==item.value.pathKind)return false
       const occurrence=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
       const kinds=reverseKinds.get(occurrence)??{}
       if(item.role==='result')kinds.result=item.value.pathKind
       else kinds.input=item.value.pathKind
       reverseKinds.set(occurrence,kinds)
-    }
+    }else if(target.pathKind!==undefined)return false
     if(item.role==='result'){
       if(sourceProducesPath(call.operation)){
         if(item.value.kind!=='path'||!sourceMatchesPathKind(call.operation,item.value.pathKind))return false
@@ -105,10 +105,11 @@ export function validBindingInspectionSites(sites:SourceSites,values:readonly Bi
     if(!expected||!validScope(item.instance,item.frames)||item.value.kind!=='unavailable'&&item.value.kind!==expected)return false
     if(item.geometry){
       const origin=calls.get(item.geometry.site)
-      if(!origin||origin.operation==='part'||!validSourceProjection(origin.operation,item.geometry.projection)||!validScope(item.geometry.instance,item.geometry.frames))return false
+      if(!origin||origin.operation==='part'||!validSourceProjection(origin.operation,item.geometry.projection)||!validScope(item.geometry.instance,item.geometry.frames)||
+        (origin.operation==='reverse'?!sourceMatchesPathKind('reverse',item.geometry.pathKind):item.geometry.pathKind!==undefined))return false
       const path=sourceProducesPath(origin.operation)
       if(item.value.kind==='path'){
-        if(!path||item.geometry.projection!=='result'||!sourceMatchesPathKind(origin.operation,item.value.pathKind))return false
+        if(!path||item.geometry.projection!=='result'||!sourceMatchesPathKind(origin.operation,item.value.pathKind)||origin.operation==='reverse'&&item.geometry.pathKind!==item.value.pathKind)return false
       }else if(item.value.kind!=='point'||(path?item.geometry.projection==='result':item.geometry.projection!=='result'))return false
     }
     const key=JSON.stringify([item.binding,item.instance]),ordinals=census.get(key)??new Set<number>()

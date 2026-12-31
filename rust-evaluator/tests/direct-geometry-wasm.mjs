@@ -197,6 +197,13 @@ test('real wasm: reverse exact canonical paths and reject invalid carriers',asyn
     assert.equal(c.length,a.length)
     assert.equal(exact({op:'reverse',path:{...a,length:a.length+10}}).ok,false)
   }
+  const quarter=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  assert.equal(exact({op:'reverse',path:{...quarter,end:{x:100,y:0}},direction:'counterclockwise'}).ok,false)
+  assert.equal(exact({op:'reverse',path:{...quarter,end:{x:-10,y:0}},direction:'counterclockwise'}).ok,false)
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:0,intermediates:[],end:[10,10],endAngle:0,endLength:0})
+  assert.equal(exact({op:'reverse',path:{kind:'bezierCurve',segments:curve.segments,length:0}}).ok,false)
+  const reversedCurve=result({op:'reverse',path:{kind:'bezierCurve',segments:curve.segments,length:curve.length}})
+  assert.equal(reversedCurve.length,curve.length)
   const line={kind:'line',start:{x:0,y:0},end:{x:3,y:4},length:5,startAngleDeg:Math.atan2(4,3)*180/Math.PI,endAngleDeg:Math.atan2(-4,-3)*180/Math.PI}
   const reversed=result({op:'reverse',path:line})
   assert.deepEqual(reversed.start,[3,4]);assert.deepEqual(reversed.end,[0,0])

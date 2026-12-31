@@ -1,5 +1,6 @@
 //! Private, versioned construction adapter. No document or host evaluation.
-use super::bezier_evaluator::{resolved_bezier_geometry, ResolvedKnot};
+use super::bezier_evaluator::{resolved_bezier_geometry, ResolvedKnot, BEZIER_LENGTH_STEPS};
+use super::bezier_path::approximate_segment_length;
 use super::geometry_value_kernels::{
     coordinate_geometry_kernel, direct_arc_geometry_kernel, offset_point_geometry_kernel,
     polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
@@ -301,22 +302,16 @@ fn arc_result(
         if start_radius.is_none() || end_radius.is_none() {
             return Err("Arc endpoints cannot be represented at this coordinate precision".into());
         }
-        let reconstructed = direct_arc_geometry_kernel(
+        if !arc_endpoint_matches(
             arc.center,
             arc.radius,
+            arc.start,
+            arc.end,
             presentation_start,
-            presentation_start + arc.sweep_angle_deg,
+            arc.sweep_angle_deg,
             direction,
-        );
-        let tolerance = super::math::CIRCLE_EPSILON.max(arc.radius * f64::EPSILON * 16.0);
-        for (actual, expected) in [
-            (arc.start, reconstructed.start),
-            (arc.end, reconstructed.end),
-        ] {
-            let deviation = (actual.x - expected.x).hypot(actual.y - expected.y);
-            if !deviation.is_finite() || deviation > tolerance {
-                return Err("Arc endpoints and signed sweep are numerically inconsistent".into());
-            }
+        ) {
+            return Err("Arc endpoints and signed sweep are numerically inconsistent".into());
         }
     }
 
@@ -351,6 +346,63 @@ fn native_point(value: &Value, key: &str) -> Result<StructuralPoint, String> {
 fn equal_points(a: StructuralPoint, b: StructuralPoint) -> bool {
     a.x == b.x && a.y == b.y
 }
+fn arc_endpoint_matches(
+    center: StructuralPoint,
+    radius: f64,
+    start: StructuralPoint,
+    end: StructuralPoint,
+    angle: f64,
+    sweep: f64,
+    direction: &str,
+) -> bool {
+    let reconstructed = direct_arc_geometry_kernel(center, radius, angle, angle + sweep, direction);
+    let tolerance = super::math::CIRCLE_EPSILON.max(radius * f64::EPSILON * 16.0);
+    [(start, reconstructed.start), (end, reconstructed.end)]
+        .iter()
+        .all(|(actual, expected)| (actual.x - expected.x).hypot(actual.y - expected.y) <= tolerance)
+}
+
+// Check the already-computed endpoints using the same bounded native
+// reconstruction proof as construction, not the historical authored angles.
+// Either traversal orientation may be the original admitted geometry.
+fn valid_reverse_arc(
+    path: &Value,
+    center: StructuralPoint,
+    start: StructuralPoint,
+    end: StructuralPoint,
+    radius: f64,
+    sweep: f64,
+) -> bool {
+    let epsilon = super::math::CIRCLE_EPSILON;
+    let tolerance = epsilon.max(radius * f64::EPSILON * 16.0);
+    if radius <= epsilon {
+        return [start, end]
+            .iter()
+            .all(|p| (p.x - center.x).hypot(p.y - center.y) <= radius + tolerance);
+    }
+    let (_, _, start_radius, end_radius) = arc_public_angles(path);
+    let matches = |a: StructuralPoint, b: StructuralPoint, angle: Option<f64>, sweep: f64| {
+        let Some(angle) = angle else {
+            return false;
+        };
+        let direction = if sweep < 0.0 {
+            "clockwise"
+        } else {
+            "counterclockwise"
+        };
+        arc_endpoint_matches(center, radius, a, b, angle, sweep, direction)
+    };
+    matches(start, end, start_radius, sweep) || matches(end, start, end_radius, -sweep)
+}
+
+fn native_cubic_length(path: &Value) -> Option<f64> {
+    let segments = path.get("segments")?.as_array()?;
+    let mut length = 0.0;
+    for segment in segments {
+        length += approximate_segment_length(segment, BEZIER_LENGTH_STEPS)?;
+    }
+    length.is_finite().then_some(length)
+}
 // Trusted SDK carriers are strict at the raw boundary too: reject absent,
 // disconnected or non-finite geometry before applying native mutations.
 fn validate_path(path: &Value) -> Result<(), String> {
@@ -367,14 +419,15 @@ fn validate_path(path: &Value) -> Result<(), String> {
             }
         }
         Some("arcLine") => {
-            native_point(path, "center")?;
-            native_point(path, "start")?;
-            native_point(path, "end")?;
+            let center = native_point(path, "center")?;
+            let start = native_point(path, "start")?;
+            let end = native_point(path, "end")?;
             let radius = native_number(path, "radius")?;
             let sweep = native_number(path, "sweepAngleDeg")?;
             if radius <= 0.0
                 || sweep.abs() > 360.0
                 || radius * sweep.to_radians().abs() != native_number(path, "length")?
+                || !valid_reverse_arc(path, center, start, end, radius, sweep)
             {
                 return Err(bad());
             }
@@ -411,6 +464,17 @@ fn validate_path(path: &Value) -> Result<(), String> {
                     return Err(bad());
                 }
                 previous = Some(end);
+            }
+            if kind == "bezierCurve" {
+                let stored = native_number(path, "length")?;
+                if native_cubic_length(path) != Some(stored)
+                    && reverse_identity_free_path(path)
+                        .as_ref()
+                        .and_then(native_cubic_length)
+                        != Some(stored)
+                {
+                    return Err(bad());
+                }
             }
             if kind == "polyline" {
                 let length = native_number(path, "length")?;
@@ -460,7 +524,6 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
     }
     let next = reverse_identity_free_path(&canonical)
         .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
-    validate_path(&next)?;
     match kind {
         "line" => {
             let start = computed_reference_value(&next, "startAngleDeg");

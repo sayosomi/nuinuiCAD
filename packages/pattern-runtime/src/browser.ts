@@ -83,12 +83,13 @@ function validBindingReferences(value:unknown):boolean{
   })
 }
 
+const validPathKind=(v:unknown)=>v==='segment'||v==='bezier'||v==='arc'||v==='polyline'
 function validOccurrence(value:unknown):boolean{
   if(!value||typeof value!=='object')return false
   const r=value as Record<string,unknown>
   return typeof r.instance==='string'&&r.instance.length<=16384&&typeof r.site==='string'&&r.site.length<=16384
     &&Number.isSafeInteger(r.ordinal)&&typeof r.ordinal==='number'&&r.ordinal>=0
-    &&(r.projection==='result'||r.projection==='start'||r.projection==='end'||r.projection==='center')&&validSourceFrames(r.frames)
+    &&(r.projection==='result'||r.projection==='start'||r.projection==='end'||r.projection==='center')&&validSourceFrames(r.frames)&&(r.pathKind===undefined||validPathKind(r.pathKind))
 }
 function validSourceOutputs(value:unknown):value is readonly SourceOutput[]{
   return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
@@ -103,9 +104,8 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
     if(!item||typeof item!=='object')return false
     const r=item as Record<string,unknown>
     const kinds=r.pathKinds
-    const pathKind=(v:unknown)=>v==='segment'||v==='bezier'||v==='arc'||v==='polyline'
     return typeof r.role==='string'&&r.role.length<=16384&&validOccurrence(r.target)&&(r.input===undefined||validOccurrence(r.input))
-      &&(kinds===undefined||!!kinds&&typeof kinds==='object'&&Object.keys(kinds).length===2&&pathKind((kinds as Record<string,unknown>).input)&&pathKind((kinds as Record<string,unknown>).result))
+      &&(kinds===undefined||!!kinds&&typeof kinds==='object'&&Object.keys(kinds).length===2&&validPathKind((kinds as Record<string,unknown>).input)&&validPathKind((kinds as Record<string,unknown>).result))
   })
 }
 

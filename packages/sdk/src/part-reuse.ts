@@ -3,7 +3,7 @@
 // cache. No geometry arithmetic or source interpretation lives here.
 type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
-export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'|'center'; frames:readonly SourceFrame[] }>
+export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'|'center'; frames:readonly SourceFrame[]; pathKind?:SourcePathKind }>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'
 export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
@@ -272,7 +272,7 @@ export function beginSourceEvaluation(bindingMode=false) {
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
 }
-export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object) {
+export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object,pathKind?:SourcePathKind) {
   const source=transaction?.source
   if(!source||source.disabled||currentFrame()?.sourceKnown===false)return
   if(++source.recorded>10000){source.disabled=true;return}
@@ -285,10 +285,11 @@ export function recordSourceGeometry(site:string, value:object, endpoints?:reado
     const frame=transaction!.stack[i]!.sourceFrame
     if(frame)frames[frames.length]=frame
   }
-  source.receipts.set(value,{instance,site,ordinal,frames,projection:'result'})
+  const kindEvidence=pathKind?{pathKind}:{}
+  source.receipts.set(value,{instance,site,ordinal,frames,projection:'result',...kindEvidence})
   if(endpoints){
-    source.receipts.set(endpoints[0],{instance,site,ordinal,frames,projection:'start'})
-    source.receipts.set(endpoints[1],{instance,site,ordinal,frames,projection:'end'})
+    source.receipts.set(endpoints[0],{instance,site,ordinal,frames,projection:'start',...kindEvidence})
+    source.receipts.set(endpoints[1],{instance,site,ordinal,frames,projection:'end',...kindEvidence})
   }
   if(generatedCenter)source.receipts.set(generatedCenter,{instance,site,ordinal,frames,projection:'center'})
 }

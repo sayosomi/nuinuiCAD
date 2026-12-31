@@ -461,7 +461,8 @@ export function reverse(input:Readonly<{path:Bezier}>):Bezier
 export function reverse(input:Readonly<{path:Arc}>):Arc
 export function reverse(input:Readonly<{path:Polyline}>):Polyline
 export function reverse(input:ReverseInput):Path
-export function reverse(input:unknown):Path{
+export function reverse(input:unknown,...rest:unknown[]):Path{
+  if(rest.length)throw new TypeError('Too many reverse arguments')
   if(!input||typeof input!=='object')throw new TypeError('Expected a constructed Path')
   const pathValue=paths.has(input)?input:Object.hasOwn(input,'path')?objectRecord(input,['path']).path:undefined
   if(typeof pathValue!=='object'||pathValue===null||!paths.has(pathValue))throw new TypeError('Expected a constructed Path')
@@ -553,7 +554,7 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   if(fn===point||fn===offset||fn===polar)recordSourceGeometry(site,value as Point)
   else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===reverse){
     const path=value as Path
-    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined)
+    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
   if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
