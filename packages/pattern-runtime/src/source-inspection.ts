@@ -178,10 +178,18 @@ function inspectBinding(sites:SourceSites,binding:NonNullable<SourceSites['bindi
   let matches=receipts.filter(receipt=>receipt.binding===binding.id)
   if(!matches.length)return {status:'not-executed'}
   if(selected){
-    matches=qualifyFrames(sites,matches,selected,receipt=>receipt.frames)
-    if(!matches.length)return {status:'not-executed'}
+    // Actual projected object identity can cross a lexical part boundary
+    // (e.g. a parent binds a child's returned geometry). If that identity
+    // proves a unique binding execution, do not replace it with a scope
+    // guess. Shared geometry aliases still require actual frame proof.
     const same=matches.filter(receipt=>receipt.geometry&&sameOccurrence(receipt.geometry,selected)&&receipt.geometry.projection===selected.projection)
-    if(same.length)matches=same
+    if(same.length===1)matches=same
+    else{
+      matches=qualifyFrames(sites,same.length?same:matches,selected,receipt=>receipt.frames)
+      if(!matches.length)return {status:same.length?'ambiguous':'not-executed'}
+      if(!same.length&&matches.some(receipt=>receipt.geometry?.site===selected.site)
+        &&!matches.some(receipt=>receipt.geometry&&sameOccurrence(receipt.geometry,selected)))return {status:'not-executed'}
+    }
   }
   if(matches.length!==1)return {status:'ambiguous'}
   const match=matches[0]!
@@ -201,8 +209,15 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const calls=sites.calls.filter(call=>call.file===file&&call.operation!=='part')
   const direct=calls.filter(call=>exact(call.call)||hit(call.call,offset))
   const named=sites.bindings?.filter(binding=>binding.file===file&&authored(binding.name))??[]
-  const bindingCandidates=(sites.bindings??[]).filter(binding=>binding.file===file&&binding.inspection
-    &&(authored(binding.name)||!direct.length&&authored(binding.initializer)||exact(binding.initializer)&&!direct.some(call=>exact(call.call))))
+  const inspectableBindings=(sites.bindings??[]).filter(binding=>binding.file===file&&binding.inspection)
+  let bindingCandidates=inspectableBindings.filter(binding=>
+    authored(binding.name)||!direct.length&&authored(binding.initializer)||exact(binding.initializer)&&!direct.some(call=>exact(call.call)))
+  // The normal Source position contract includes the exact terminal
+  // caret, but only when no admitted span contains it.
+  if(!bindingCandidates.length&&!direct.length&&start===end){
+    bindingCandidates=inspectableBindings.filter(binding=>offset===binding.name.end||offset===binding.initializer.end)
+    if(bindingCandidates.length&&calls.some(call=>call.call.end===offset))return {status:'outside'}
+  }
   if(bindingCandidates.length===1){
     const binding=bindingCandidates[0]!
     const directInitializer=calls.some(call=>call.call.start===binding.initializer.start&&call.call.end===binding.initializer.end)

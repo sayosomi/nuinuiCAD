@@ -90,8 +90,12 @@ test('binding census preserves unavailable iterations and distinct actual geomet
   assert.equal(validBindingInspectionSites(table,[one,missing,p0,p1]),true)
   assert.equal(selectConst(scalar,[one,missing]).status,'ambiguous')
   assert.deepEqual(selectConst(scalar,[one]),{status:'ok',rows:[{role:'n',value:'15',copy:'15',unit:'none'}]})
+  for(const caret of [scalar.name.start,scalar.name.end,scalar.initializer.start,scalar.initializer.end]){
+    assert.equal(inspectSourceEvaluation(table,[],{file:'part.ts',offset:caret,start:caret,end:caret},outputs,undefined,[one]).status,'ok')
+  }
   assert.equal(selectConst(alias,[p0,p1]).status,'ambiguous')
   assert.equal(selectConst(alias,[p0,p1],outputs[1]).status,'ok')
+  assert.equal(selectConst(alias,[p0],outputs[1]).status,'not-executed','a singleton alias receipt cannot borrow another loop ordinal')
   const selected=selectConst(alias,[p0,p1],outputs[1])
   assert.equal(selected.status==='ok'&&selected.path?.join('.'),'b')
   assert.equal(validBindingInspectionSites(table,[missing]),false,'a missing first ordinal is not a complete census')

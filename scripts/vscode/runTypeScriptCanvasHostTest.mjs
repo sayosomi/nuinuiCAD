@@ -206,21 +206,24 @@ try{
     while(Date.now()<deadline&&(!existsSync(log)||!readFileSync(log,'utf8').includes('"step":"inspection quickpick ready"')))await new Promise(r=>setTimeout(r,50))
     await picker.getByText('-15°',{exact:true}).waitFor({state:'visible',timeout:15000})
     const row=picker.getByText('-15°',{exact:true}).locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+    await row.getByText('= startAngle',{exact:true}).waitFor({state:'visible',timeout:15000})
     await row.click()
     const waitStage=async name=>{
       const deadline=Date.now()+15000
       while(Date.now()<deadline){if(existsSync(log)&&readFileSync(log,'utf8').includes('"step":"'+name+'"'))return;await new Promise(r=>setTimeout(r,50))}
       throw Error('Native inspection stage did not arrive: '+name)
     }
-    const chooseInspection=async(label)=>{
+    const chooseInspection=async(label,description)=>{
       const text=picker.getByText(label,{exact:true})
       await text.waitFor({state:'visible',timeout:15000})
-      await text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]').click()
+      const item=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+      await item.getByText(description,{exact:true}).waitFor({state:'visible',timeout:15000})
+      await item.click()
     }
     await waitStage('inspection scalar quickpick ready')
-    await chooseInspection('-15')
+    await chooseInspection('-15','= signed')
     await waitStage('inspection alias quickpick ready')
-    await chooseInspection('(0, 0) mm')
+    await chooseInspection('(0, 0) mm','= start')
     await waitStage('inspection stale quickpick ready')
     await picker.getByText('-15°',{exact:true}).waitFor({state:'visible',timeout:15000})
     writeFileSync(join(workspace,'inspection-stale-ready'),'ready')

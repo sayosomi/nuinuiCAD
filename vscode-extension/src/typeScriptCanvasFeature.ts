@@ -1,5 +1,6 @@
 import * as vscode from 'vscode'
 import { nativeShowQuickPick } from './nativeQuickInput'
+import { publishableResult } from './evaluationResultPresentation'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -423,7 +424,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
         }
         const valid=(row:InspectionRow)=>row&&typeof row.role==='string'&&row.role.length<=128&&typeof row.copy==='string'&&row.copy.length<=128&&row.value===row.copy&&(row.unit==='mm'||row.unit==='deg'||row.unit==='none')
         if(!Array.isArray(query.rows)||!query.rows.length||query.rows.length>12||!query.rows.every(valid)){pendingInspection=undefined;return}
-        const choices=query.rows.map(row=>({label:row.value+(row.unit==='deg'?'°':row.unit==='mm'?' mm':''),description:row.role,copy:row.copy}))
+        const choices=query.rows.map(row=>publishableResult({valueLabel:row.value+(row.unit==='deg'?'°':row.unit==='mm'?' mm':''),explanation:row.role,rawCopy:row.copy}))
         try{
           const choice=await nativeShowQuickPick(choices,{title:messageFor('Evaluation Result','計算結果'),placeHolder:messageFor('Select a value to copy','コピーする値を選択'),matchOnDescription:true})
           if(choice&&choices.includes(choice)&&inspectionCurrent(request)){
