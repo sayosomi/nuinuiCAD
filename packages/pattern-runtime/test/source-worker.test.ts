@@ -570,6 +570,55 @@ export function view(){
     const endpointSession=new PatternSession(()=>auth(endpointOnly),()=>({run:async()=>({...endpointResult,sourceUses:[]}),dispose:()=>{}}),5000)
     assert.equal((await endpointSession.run(endpointPattern,new Uint8Array(wasm),{})).status,'success')
     assert.equal(endpointSession.sourceOccurrence(['first','tip']),undefined)
+    const joinedSnapshot:PatternSnapshot={...preview,revision:'joined-preview',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,arc,join,reverse} from '@nuinuicad/sdk'
+const first=segment(point(-12,0),point(0,0))
+const common=arc(point(0,10),10,{startAngle:0,endAngle:270,direction:'clockwise'})
+const alternative=segment(point(0,0),point(0,20))
+const Piece=definePart(()=>{
+  const joined=join({paths:[first,common]})
+  const flipped=reverse(joined)
+  const array=[first,common]
+  const dynamic=join(array)
+  return {joined,flipped,dynamic}
+})
+const Drawing=definePart(()=>({first,common,alternative,piece:Piece({})}))
+export const view=canvas({draw:()=>Drawing({})})
+`}]}
+    const joinedPattern=await preparePattern(joinedSnapshot,entry,auth(joinedSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(joinedSnapshot))
+    const joinedResult=await run(joinedPattern,{})
+    assert.equal(joinedResult.status,'success',JSON.stringify(joinedResult))
+    if(joinedResult.status!=='success')throw Error('Joined Worker failed')
+    const joinSites=joinedPattern.sourceSites!,joinOutputs=joinedResult.sourceOutputs!,joinUses=joinedResult.sourceUses!
+    assert.equal(validInspectionSites(joinSites,joinedResult.sourceInspections!),true)
+    const actualJoin=joinOutputs.find(o=>o.path.join('.')==='piece.joined')!
+    assert.ok(actualJoin)
+    const joinCall=joinSites.calls.find(c=>c.id===actualJoin.site)!
+    assert.deepEqual(joinCall.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['paths[0]','path'],['paths[1]','path']])
+    const shape=joinedResult.canvasGeometry!.find(g=>g.path.join('.')==='piece.joined')!
+    assert.equal(shape.kind,'joinedPath')
+    if(shape.kind==='joinedPath'){
+      assert.equal(shape.length,12+5*Math.PI)
+      assert.equal(shape.segments[1]?.kind,'arc')
+    }
+    assert.equal(joinOutputs.find(o=>o.path.join('.')==='piece.flipped')?.pathKind,'joinedPath')
+    assert.equal(joinSites.calls.find(c=>c.id===joinOutputs.find(o=>o.path.join('.')==='piece.dynamic')?.site)?.arguments.some(a=>a.referenceKind),false)
+    const joinChoice=joinOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(joinSites,joinedSnapshot,entry,auth(joinedSnapshot),joinCall.id,'paths[1]',joinChoice,joinUses).some(c=>c.expression==='alternative'))
+    const joinEdit=planSourceEdit(joinSites,joinedSnapshot,entry,auth(joinedSnapshot),joinCall.id,'paths[1]','alternative')!
+    assert.ok(joinEdit)
+    const joinText=joinedSnapshot.files[0]!.text
+    const joinProposed:PatternSnapshot={...joinedSnapshot,revision:'joined-pick',files:[{path:'entry.ts',text:joinText.slice(0,joinEdit.range.start)+joinEdit.newText+joinText.slice(joinEdit.range.end)}]}
+    const nextJoin=await preparePattern(joinProposed,entry,auth(joinProposed),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(joinProposed))
+    const nextJoinResult=await run(nextJoin,{})
+    assert.equal(nextJoinResult.status,'success',JSON.stringify(nextJoinResult))
+    if(nextJoinResult.status!=='success')throw Error('Join pick proposal failed')
+    assert.equal(verifyReferenceProposal(joinSites,nextJoin.sourceSites!,joinEdit,joinCall,'paths[1]',joinChoice,joinUses,nextJoinResult.sourceOutputs!,nextJoinResult.sourceUses!),true)
+    const joinedAfter=nextJoinResult.canvasGeometry!.find(g=>g.path.join('.')==='piece.joined')
+    assert.equal(joinedAfter?.kind,'joinedPath')
+    if(joinedAfter?.kind==='joinedPath')assert.equal(joinedAfter.length,32)
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
     assert.equal((await run(candidate,{})).status,'success')

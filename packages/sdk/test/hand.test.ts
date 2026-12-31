@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -429,4 +429,42 @@ test('actual SDK reverses native path kinds, controls, lengths and exact public 
   assert.throws(()=>Reflect.apply(reverse,undefined,[line,line]),/Too many reverse arguments/)
   // @ts-expect-error a Point is not a Path
   assert.throws(()=>reverse(a),/Expected|Unknown/)
+})
+
+
+test('actual SDK joins ordered mixed paths and reverses exact native composite geometry',()=>{
+  const line=segment(point(-12,0),point(0,0))
+  const curve=arc(point(0,10),10,{startAngle:0,endAngle:270,direction:'clockwise'})
+  const j=joinPaths([line,curve])
+  near(j.length,12+5*Math.PI)
+  assert.deepEqual(j.start,line.start);assert.deepEqual(j.end,curve.start)
+  assert.deepEqual(joinPaths({paths:[line,curve]}),j)
+  assert.deepEqual(joinPaths([reverse(line),curve],{closed:false}),j)
+  const c=canvasGeometry(j,['j'])!
+  assert.equal(c.kind,'joinedPath')
+  if(c.kind!=='joinedPath')throw Error('Expected joined path')
+  assert.equal(c.segments[1]?.kind,'arc')
+  const backwards=reverse(j)
+  assert.equal(backwards.length,j.length);assert.deepEqual(backwards.start,j.end);assert.deepEqual(backwards.end,j.start)
+  assert.deepEqual(canvasGeometry(reverse(backwards),['j']),c)
+  const tail=bezier(j.end,point(20,20),{startAngle:0,startLength:2,endAngle:90,endLength:3})
+  const mixed=joinPaths([j,tail])
+  assert.equal(reverse(mixed).length,mixed.length)
+  assert.deepEqual(reverse(reverse(mixed)).start,mixed.start)
+  const closed=joinPaths([segment(point(0,0),point(3,0)),segment(point(3,0),point(3,4)),segment(point(3,4),point(0,0))],true)
+  assert.equal(closed.closed,true);assert.equal(closed.length,12)
+  const nearClosed=polyline([point(0,0),point(3,0),point(5e-10,0)],true)
+  const joinedNear=joinPaths([nearClosed],true)
+  assert.equal(joinedNear.end.x,5e-10)
+  assert.equal(reverse(joinedNear).start.x,5e-10)
+  const large=joinPaths([segment(point(0,0),point(1e16,0)),segment(point(1e16,0),point(1e16,1)),segment(point(1e16,1),point(1e16,2))])
+  const r=canvasGeometry(reverse(large),['large'])
+  assert.equal(r?.kind,'joinedPath')
+  if(r?.kind==='joinedPath')assert.deepEqual(r.oppositeLengths,[1e16,1,1])
+  assert.throws(()=>joinPaths([]))
+  assert.throws(()=>joinPaths([line],true))
+  assert.throws(()=>joinPaths([line,segment(point(100,0),point(101,0))]))
+  assert.throws(()=>joinPaths([{...line}]))
+  assert.throws(()=>Reflect.apply(joinPaths,undefined,[[line],false,true]))
+  assert.equal(joinPaths([line]).length,12)
 })

@@ -58,6 +58,26 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
       const nativeClosureEpsilon=1e-9
       const transportTolerance=nativeClosureEpsilon*(1+8*Number.EPSILON)
       if(row.closed?(!samePoint(row.start,row.end)||Math.hypot(previous.x-row.start.x,previous.y-row.start.y)>transportTolerance):!samePoint(previous,row.end))return false
+    }else if(row.kind==='joinedPath'){
+      const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)
+      if(selected.kind!=='joinedPath'||typeof row.closed!=='boolean'||selected.closed!==row.closed||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)
+        ||!finite(row.length)||row.length<0||selected.length!==row.length||!Array.isArray(row.segments)||!row.segments.length
+        ||(row.startTangentAngleDeg!==null&&!finite(row.startTangentAngleDeg))||(row.endTangentAngleDeg!==null&&!finite(row.endTangentAngleDeg))
+        ||(selected.startAngleDeg??null)!==row.startTangentAngleDeg||(selected.endAngleDeg??null)!==row.endTangentAngleDeg)return false
+      totalSegments+=row.segments.length;if(totalSegments>10000)return false
+      const near=(a:CanvasPosition,b:CanvasPosition)=>Math.hypot(a.x-b.x,a.y-b.y)<=1e-9*(1+8*Number.EPSILON)
+      let previous:CanvasPosition=row.start,totalLength=0
+      for(const [i,segment] of row.segments.entries()){
+        if(!isRecord(segment)||!point(segment.start)||!point(segment.end)||!(i===0?samePoint(segment.start,previous):near(segment.start,previous))||!finite(segment.length)||segment.length<0)return false
+        if(segment.kind==='bezier'){if(!point(segment.control1)||!point(segment.control2))return false}
+        else if(segment.kind==='arc'){
+          if(!point(segment.center)||!finite(segment.radius)||segment.radius<=0||!finite(segment.startAngleDeg)||segment.startAngleDeg<0||segment.startAngleDeg>360||!finite(segment.sweepAngleDeg)||Math.abs(segment.sweepAngleDeg)>360)return false
+        }else if(segment.kind!=='line')return false
+        previous=segment.end;totalLength+=segment.length
+      }
+      if(!samePoint(previous,row.end)||row.closed&&!near(row.start,row.end))return false
+      if(row.oppositeLengths!==undefined&&(!Array.isArray(row.oppositeLengths)||row.oppositeLengths.length!==row.segments.length||Array.from(row.oppositeLengths).some(n=>!finite(n)||n<0)||row.oppositeLengths.reduce((sum:number,n:number)=>sum+n,0)!==row.length))return false
+      if(totalLength!==row.length&&!row.oppositeLengths)return false
     }else if(row.kind==='bezier'){
       if(selected.kind!=='bezier'||!Array.isArray(row.segments)||row.segments.length===0)return false
       totalSegments+=row.segments.length

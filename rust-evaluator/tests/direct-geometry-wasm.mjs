@@ -213,3 +213,46 @@ test('real wasm: reverse exact canonical paths and reject invalid carriers',asyn
   assert.equal(exact({op:'reverse',path:{kind:'polyline',start:{x:0,y:0},end:{x:8,y:0},length:2,closed:false,segments:[{start:{x:0,y:0},end:{x:1,y:0},length:1},{start:{x:7,y:0},end:{x:8,y:0},length:1}]}}).ok,false)
   assert.deepEqual(result({op:'point',x:3,y:4}).point,[3,4])
 })
+
+test('real wasm: ordered mixed join, exact endpoint continuity, closure and reverse',async()=>{
+  const h=await host()
+  const exact=(geometry)=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_key,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=(geometry)=>{const r=exact(geometry);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const line=(start,end)=>{const g=result({op:'segment',start,end});return {kind:'line',start:{x:g.start[0],y:g.start[1]},end:{x:g.end[0],y:g.end[1]},length:g.length,startAngleDeg:g.startAngle,endAngleDeg:g.endAngle}}
+  const first=line([-12,0],[0,0])
+  const arc=result({op:'arc',center:[0,10],radius:10,startAngle:0,endAngle:270,direction:'clockwise'}).path
+  const j=result({op:'join',paths:[first,arc],closed:false}).path
+  assert.deepEqual(j.start,first.start);assert.deepEqual(j.end,arc.start)
+  close(j.length,12+5*Math.PI)
+  assert.deepEqual(j.segments[1].start,arc.end);assert.deepEqual(j.segments[1].end,arc.start)
+  assert.equal(j.segments[1].sweepAngleDeg,90)
+  const flippedFirst=line([0,0],[-12,0])
+  assert.deepEqual(result({op:'join',paths:[flippedFirst,arc],closed:false}).path,j)
+  const back=result({op:'reverse',path:j}).path
+  assert.deepEqual(back.start,j.end);assert.deepEqual(back.end,j.start);assert.equal(back.length,j.length)
+  assert.equal(back.segments[0].sweepAngleDeg,-90)
+  assert.deepEqual(result({op:'reverse',path:back}).path,j)
+  const nested=result({op:'join',paths:[j,line([10,10],[15,10])],closed:false}).path
+  close(nested.length,j.length+5)
+  assert.equal(nested.segments.length,3)
+  const closed=result({op:'join',paths:[line([0,0],[3,0]),line([3,0],[3,4]),line([3,4],[0,0])],closed:true}).path
+  assert.equal(closed.closed,true);assert.equal(closed.length,12)
+  assert.equal(exact({op:'join',paths:[],closed:false}).ok,false)
+  assert.equal(exact({op:'join',paths:[first,line([1,0],[2,0])],closed:false}).ok,false)
+  assert.equal(exact({op:'join',paths:[first],closed:true}).ok,false)
+  assert.equal(exact({op:'reverse',path:{...j,length:0}}).ok,false)
+  assert.equal(exact({op:'join',paths:[{...arc,end:{x:100,y:0}}],closed:false}).ok,false)
+  // Native admitted actual endpoint, not angle-reconstructed 360-degree point.
+  const unit=result({op:'arc',center:[0,0],radius:1,startAngle:270,endAngle:0,direction:'counterclockwise'}).path
+  assert.equal(unit.end.y,0)
+  for(const gap of [0.9999999999999999e-9,1e-9]){
+    const joined=result({op:'join',paths:[unit,line([1,gap],[2,gap])],closed:false}).path
+    assert.deepEqual(joined.segments[0].end,unit.end)
+  }
+  assert.equal(exact({op:'join',paths:[unit,line([1,1.0000000000000003e-9],[2,1.0000000000000003e-9])],closed:false}).ok,false)
+  const near=result({op:'join',paths:[line([0,0],[3,0]),line([3,0],[0,5e-10])],closed:true}).path
+  assert.equal(near.end.y,5e-10)
+  assert.equal(near.segments.length,2)
+  assert.equal(result({op:'reverse',path:near}).path.start.y,5e-10)
+  assert.deepEqual(result({op:'point',x:3,y:4}).point,[3,4])
+})

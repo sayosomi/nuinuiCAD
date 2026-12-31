@@ -14,7 +14,7 @@ export function validInspectionValue(value:unknown):value is InspectionValue{
   if(value.kind!=='path'||!point(value.start)||!point(value.end)||!finite(value.length)||value.length<0
     ||value.startAngleDeg!==undefined&&!finite(value.startAngleDeg)||value.endAngleDeg!==undefined&&!finite(value.endAngleDeg))return false
   const base=['kind','pathKind','start','end','length','startAngleDeg','endAngleDeg']
-  if(value.pathKind==='segment'||value.pathKind==='bezier'||value.pathKind==='polyline')return only(value,base)
+  if(value.pathKind==='segment'||value.pathKind==='bezier'||value.pathKind==='polyline'||value.pathKind==='joinedPath')return only(value,base)
   return value.pathKind==='arc'&&only(value,[...base,'center','radius','sweepAngleDeg','direction','startRadiusAngleDeg','endRadiusAngleDeg'])
     &&point(value.center)&&finite(value.radius)&&value.radius>0&&finite(value.sweepAngleDeg)&&Math.abs(value.sweepAngleDeg)<=360
     &&(value.direction==='clockwise'||value.direction==='counterclockwise')

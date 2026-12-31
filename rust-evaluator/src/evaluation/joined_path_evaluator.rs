@@ -222,7 +222,7 @@ impl JoinedPathOrientationFailure {
 }
 
 fn orient_joined_sources(
-    sources: &[Value],
+    can_reverse: impl Fn(usize) -> bool,
     source_endpoints: &[(OffsetPoint, OffsetPoint)],
     path_names: &[String],
     name: &str,
@@ -249,7 +249,7 @@ fn orient_joined_sources(
                 )));
             }
         };
-        if reversed && !can_reverse_join_source(&sources[index]) {
+        if reversed && !can_reverse(index) {
             let message = if index == 0 {
                 format!("{} の最初の path を反転できません。", name)
             } else {
@@ -286,6 +286,101 @@ fn orient_joined_sources(
         }
     }
     Ok(reversals)
+}
+
+// Geometry-only result assembly is shared with the SDK. Document IDs and
+// diagnostics remain exclusively in the materialized caller.
+fn assembled_joined_geometry(
+    segments: Vec<Value>,
+    start: Value,
+    end: Value,
+    closed: bool,
+) -> Option<Value> {
+    let measurements = segments
+        .iter()
+        .map(offset_segment)
+        .collect::<Option<Vec<_>>>()?;
+    let length = segments
+        .iter()
+        .filter_map(|segment| segment.get("length").and_then(Value::as_f64))
+        .sum::<f64>();
+    let (_, _, start_tangent, end_tangent) = offset_line_endpoint_measurements(&measurements);
+    Some(json!({
+        "kind":"joinedPath", "segments":segments, "closed":closed, "length":length,
+        "start":start, "end":end, "startTangentAngleDeg":start_tangent, "endTangentAngleDeg":end_tangent
+    }))
+}
+
+// Exact primitive geometry, with no document IDs or angle-based endpoint
+// reconstruction. The orientation oracle is the same as materialized join.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn join_identity_free_paths(sources: &[Value], closed: bool) -> Result<Value, String> {
+    use super::path_reverse_geometry::reverse_identity_free_path;
+    let bad = || "Cannot join canonical path primitives".to_owned();
+    if sources.is_empty() {
+        return Err("Join requires at least one path".into());
+    }
+    fn primitives(source: &Value) -> Option<Vec<Value>> {
+        let mut segments = exact_segments(source)?;
+        // Identity-free polyline edges intentionally omit a redundant kind.
+        if source.get("kind")?.as_str()? == "polyline" {
+            for segment in &mut segments {
+                segment["kind"] = json!("line");
+            }
+        }
+        Some(segments)
+    }
+    // Use physical endpoint coordinates for orientation without measuring
+    // cubic primitives until the chosen orientation is known.
+    let endpoints = sources
+        .iter()
+        .map(|source| {
+            let (start, end) = match source.get("kind")?.as_str()? {
+                "bezierCurve" | "polyline" | "joinedPath" => {
+                    let segments = source.get("segments")?.as_array()?;
+                    (
+                        segments.first()?.get("start")?,
+                        segments.last()?.get("end")?,
+                    )
+                }
+                _ => (source.get("start")?, source.get("end")?),
+            };
+            Some((value_point(start)?, value_point(end)?))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(bad)?;
+    let path_names = (0..sources.len())
+        .map(|i| format!("paths[{i}]"))
+        .collect::<Vec<_>>();
+    let authored = orient_joined_sources(|_| true, &endpoints, &path_names, "Join", closed, false);
+    let reversals = match authored {
+        Ok(reversals) => reversals,
+        Err(failure) if sources.len() >= 2 => {
+            orient_joined_sources(|_| true, &endpoints, &path_names, "Join", closed, true)
+                .map_err(|_| failure.message())?
+        }
+        Err(failure) => return Err(failure.message()),
+    };
+    let mut segments = Vec::new();
+    for (source, reversed) in sources.iter().zip(reversals) {
+        if reversed {
+            let next = reverse_identity_free_path(source).ok_or_else(bad)?;
+            segments.extend(primitives(&next).ok_or_else(bad)?);
+        } else {
+            segments.extend(primitives(source).ok_or_else(bad)?);
+        }
+    }
+    let start = segments
+        .first()
+        .and_then(|s| s.get("start"))
+        .cloned()
+        .ok_or_else(bad)?;
+    let end = segments
+        .last()
+        .and_then(|s| s.get("end"))
+        .cloned()
+        .ok_or_else(bad)?;
+    assembled_joined_geometry(segments, start, end, closed).ok_or_else(bad)
 }
 
 pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState) {
@@ -395,7 +490,7 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
         .unwrap_or(false);
     let name = element_name(element);
     let authored_attempt = orient_joined_sources(
-        &sources,
+        |index| can_reverse_join_source(&sources[index]),
         &source_endpoints,
         &path_names,
         &name,
@@ -409,7 +504,7 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
             | JoinedPathOrientationFailure::Closure(_)),
         ) if sources.len() >= 2 => {
             match orient_joined_sources(
-                &sources,
+                |index| can_reverse_join_source(&sources[index]),
                 &source_endpoints,
                 &path_names,
                 &name,
@@ -486,10 +581,8 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
         return;
     };
     let segments = segment_groups.into_iter().flatten().collect::<Vec<_>>();
-    let Some(measurements) = segments
-        .iter()
-        .map(offset_segment)
-        .collect::<Option<Vec<_>>>()
+    let Some(mut geometry) =
+        assembled_joined_geometry(segments, first_endpoints.0, last_endpoints.1, closed)
     else {
         state.errors.push(geometry_error(
             element,
@@ -500,23 +593,8 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
         ));
         return;
     };
-    let length = segments
-        .iter()
-        .filter_map(|segment| segment.get("length").and_then(Value::as_f64))
-        .sum::<f64>();
-    let (_, _, start_tangent, end_tangent) = offset_line_endpoint_measurements(&measurements);
-    let geometry = json!({
-        "kind": "joinedPath",
-        "elementId": joined_path_id,
-        "name": element_name(element),
-        "pathIds": selected_ids,
-        "segments": segments,
-        "closed": closed,
-        "length": length,
-        "start": first_endpoints.0,
-        "end": last_endpoints.1,
-        "startTangentAngleDeg": start_tangent,
-        "endTangentAngleDeg": end_tangent
-    });
+    geometry["elementId"] = json!(joined_path_id);
+    geometry["name"] = json!(element_name(element));
+    geometry["pathIds"] = json!(selected_ids);
     insert_geometry(state, joined_path_id, geometry);
 }

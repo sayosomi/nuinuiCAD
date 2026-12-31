@@ -116,6 +116,7 @@ pub(crate) fn reverse_identity_free_path(geometry: &Value) -> Option<Value> {
         "arcLine" => reverse_arc(geometry),
         "bezierCurve" => reverse_bezier_shape(geometry, reverse_bezier_segment_shape),
         "polyline" => reverse_polyline(geometry),
+        "joinedPath" => reverse_offset(geometry),
         _ => None,
     }
 }

@@ -553,8 +553,36 @@ const testReverse=async()=>{
   write({step:'real reversed segments, arcs and closed paths, hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testJoin=async()=>{
+  const doc=await open('join.ts'),original=doc.getText(),editor=vscode.window.activeTextEditor
+  const returnAt=original.indexOf('return {')+8
+  editor.selection=new vscode.Selection(doc.positionAt(returnAt),doc.positionAt(returnAt))
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic,first.diagnostic)
+  const joined=first.geometry.find(g=>g.path.join('.')==='joined')
+  assert.deepEqual(joined.segments.map(s=>s.kind),['line','arc','bezier'])
+  assert.equal(joined.segments[1].sweepAngleDeg,90)
+  assert.equal(first.geometry.find(g=>g.path.join('.')==='closed').closed,true)
+  const toScreen=(x,y)=>({x:first.size.width/2+first.viewport.panX+x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-y*first.viewport.zoom})
+  await until(canvasActive,'joined Canvas activation')
+  for(const [name,x,y] of [['closed',-30,-30],['joined',Math.SQRT1_2*10,10-Math.SQRT1_2*10],['joined',20,10]]){
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',...toScreen(x,y)})
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name?o:undefined},'actual joined primitive hit '+name)
+  }
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='referenceCopyResult')},'actual joined path copy')
+  assert.equal(copied.expression,'joined')
+  await until(canvasActive,'joined F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='join([line,curve,tail])','joined F12 actual definition')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='joined')?o:undefined},'exact joined Reveal')
+  assert.equal(doc.getText(),original)
+  write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='reverse'){await testReverse();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polyline'){await testPolyline();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='arc'){await testArcs();write({pass:true});return}

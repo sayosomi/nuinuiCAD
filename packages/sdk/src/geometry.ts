@@ -14,13 +14,16 @@ export type Path = Readonly<{
   // segment has no direction, not a fabricated zero.
   startAngleDeg: number | undefined
   endAngleDeg: number | undefined
-  kind: 'segment' | 'bezier' | 'arc' | 'polyline'
+  kind: 'segment' | 'bezier' | 'arc' | 'polyline' | 'joinedPath'
 }>
 export type Segment = Path & Readonly<{ kind: 'segment' }>
 export type Bezier = Path & Readonly<{ kind: 'bezier' }>
 export type Polyline = Path & Readonly<{kind:'polyline';closed:boolean}>
 export type PolylineOptions = Readonly<{closed?:boolean}>
 export type PolylineInput = Readonly<{points:readonly Point[]}> & PolylineOptions
+export type JoinedPath = Path & Readonly<{kind:'joinedPath';closed:boolean}>
+export type JoinOptions = Readonly<{closed?:boolean}>
+export type JoinInput = Readonly<{paths:readonly Path[]}> & JoinOptions
 export type ArcDirection = 'counterclockwise' | 'clockwise'
 export type Arc = Path & Readonly<{
   kind:'arc';center:Point;radius:number;sweepAngleDeg:number;direction:ArcDirection
@@ -430,6 +433,67 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
   return retainInputs(polylineResult(construct('polyline',{points,closed:closed??false})),inputs)
 }
 
+type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number}
+  | {kind:'bezier';start:Point;end:Point;control1:Point;control2:Point;length:number}
+  | {kind:'arc';start:Point;end:Point;center:Point;radius:number;startAngleDeg:number;sweepAngleDeg:number;length:number}>
+type JoinedEvidence = Readonly<{segments:readonly JoinedPrimitive[];presentationStartAngles:readonly (number|null)[];oppositeLengths?:readonly number[]}>
+const joinedEvidence=new WeakMap<JoinedPath,JoinedEvidence>()
+function joinedPathResult(value:unknown):JoinedPath{
+  const result=objectRecord(value,['path','presentationStartAngles'],['oppositeLengths'])
+  const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
+  if(raw.kind!=='joinedPath'||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length||!Array.isArray(result.presentationStartAngles)||result.presentationStartAngles.length!==raw.segments.length)throw Error('Invalid WASM joined path')
+  const start=objectPoint(raw.start),end=objectPoint(raw.end),length=finite(raw.length,'length')
+  const segments=Object.freeze(Array.from(raw.segments,(value:unknown):JoinedPrimitive=>{
+    const field=value as Record<string,unknown>
+    const kind=field?.kind,base=['kind','start','end','length']
+    const raw=objectRecord(value,kind==='line'?base:kind==='arc'?[...base,'center','radius','startAngleDeg','sweepAngleDeg']:[...base,'control1','control2'])
+    const a=objectPoint(raw.start),b=objectPoint(raw.end),n=finite(raw.length,'segment length')
+    if(n<0)throw Error('Invalid WASM joined segment length')
+    if(kind==='line')return Object.freeze({kind,start:a,end:b,length:n})
+    if(kind==='bezier')return Object.freeze({kind,start:a,end:b,length:n,control1:objectPoint(raw.control1),control2:objectPoint(raw.control2)})
+    if(kind==='arc'){
+      const radius=finite(raw.radius,'radius'),sweepAngleDeg=finite(raw.sweepAngleDeg,'sweep angle')
+      if(radius<=0||Math.abs(sweepAngleDeg)>360)throw Error('Invalid WASM joined arc')
+      return Object.freeze({kind,start:a,end:b,length:n,center:objectPoint(raw.center),radius,sweepAngleDeg,startAngleDeg:finite(raw.startAngleDeg,'start angle')})
+    }
+    throw Error('Invalid WASM joined primitive')
+  }))
+  const presentationStartAngles=Object.freeze(Array.from(result.presentationStartAngles,(v:unknown,i)=>{
+    if(segments[i]!.kind!=='arc'){if(v!==null)throw Error('Unexpected arc presentation angle');return null}
+    const angle=finite(v,'presentation angle')
+    if(angle<0||angle>360)throw Error('Invalid arc presentation angle')
+    return angle
+  }))
+  const oppositeLengths=result.oppositeLengths===undefined?undefined:Array.isArray(result.oppositeLengths)&&result.oppositeLengths.length===segments.length?Object.freeze(Array.from(result.oppositeLengths,v=>finite(v,'opposite length'))):undefined
+  if(result.oppositeLengths!==undefined&&!oppositeLengths)throw Error('Invalid WASM joined length proof')
+  const sum=segments.reduce((total,s)=>total+s.length,0)
+  if(length<0||oppositeLengths?.some(n=>n<0)||sum!==length&&oppositeLengths?.reduce((total,n)=>total+n,0)!==length)throw Error('Invalid WASM joined total length')
+  const joined:JoinedPath=Object.freeze({kind:'joinedPath',closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)})
+  paths.add(joined);joinedEvidence.set(joined,{segments,presentationStartAngles,...(oppositeLengths?{oppositeLengths}:{})})
+  return markPartValue(joined)
+}
+/** Join existing paths in authored order; reverse individual paths when needed. */
+export function join(input:JoinInput):JoinedPath
+export function join(paths:readonly Path[],closed?:boolean):JoinedPath
+export function join<O extends object & JoinOptions>(paths:readonly Path[],options:CheckedAngularOptions<O,JoinOptions>):JoinedPath
+export function join(input:unknown,...rest:unknown[]):JoinedPath{
+  if(rest.length>1)throw new TypeError('Too many join arguments')
+  const named=!Array.isArray(input)
+  if(named&&rest.length)throw new TypeError('Expected a named join object or paths array')
+  const o=named?objectRecord(input,['paths'],['closed']):rest.length&&typeof rest[0]==='object'&&rest[0]!==null?objectRecord(rest[0],[],['closed']):{closed:rest[0]}
+  const list=named?o.paths:input,closed=Object.hasOwn(o,'closed')?o.closed:undefined
+  if(closed!==undefined&&typeof closed!=='boolean')throw new TypeError('closed must be boolean')
+  if(!Array.isArray(list)||!list.length)throw new TypeError('Expected a non-empty paths array')
+  const inputs=captureInputs()
+  const values=Array.from({length:list.length},(_,i)=>{
+    const value=list[i]
+    if(!Object.hasOwn(list,i)||!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a dense array of constructed Paths')
+    const path=value as Path
+    inputs?.push({role:'paths['+i+']',value:path})
+    return canonicalPath(path)
+  })
+  return retainInputs(joinedPathResult(construct('join',{paths:values,closed:closed??false})),inputs)
+}
 // Reuse the actual Rust-produced coordinates/control points and lengths.
 // The carrier never contains legacy document identities or recalculated
 // author geometry. The exact decimal wire preserves each binary64 value.
@@ -447,6 +511,12 @@ function canonicalPath(path:Path):object{
     return {kind:'polyline',start:inspectionPoint(p.start),end:inspectionPoint(p.end),closed:p.closed,length:p.length,...measured,
       segments:polylineEvidence.get(p)!.map(s=>({start:inspectionPoint(s.start),end:inspectionPoint(s.end),length:s.length}))}
   }
+  if(path.kind==='joinedPath'){
+    const joined=path as JoinedPath,s=joinedEvidence.get(joined)!
+    return {kind:'joinedPath',start:inspectionPoint(path.start),end:inspectionPoint(path.end),closed:joined.closed,length:path.length,...measured,
+      segments:s.segments.map(primitive=>({...primitive,start:inspectionPoint(primitive.start),end:inspectionPoint(primitive.end),
+        ...(primitive.kind==='arc'?{center:inspectionPoint(primitive.center)}:primitive.kind==='bezier'?{control1:inspectionPoint(primitive.control1),control2:inspectionPoint(primitive.control2)}:{})}))}
+  }
   throw new TypeError('Expected a constructed Path')
 }
 export type ReverseInput = Readonly<{path:Path}>
@@ -455,11 +525,13 @@ export function reverse(path:Segment):Segment
 export function reverse(path:Bezier):Bezier
 export function reverse(path:Arc):Arc
 export function reverse(path:Polyline):Polyline
+export function reverse(path:JoinedPath):JoinedPath
 export function reverse(path:Path):Path
 export function reverse(input:Readonly<{path:Segment}>):Segment
 export function reverse(input:Readonly<{path:Bezier}>):Bezier
 export function reverse(input:Readonly<{path:Arc}>):Arc
 export function reverse(input:Readonly<{path:Polyline}>):Polyline
+export function reverse(input:Readonly<{path:JoinedPath}>):JoinedPath
 export function reverse(input:ReverseInput):Path
 export function reverse(input:unknown,...rest:unknown[]):Path{
   if(rest.length)throw new TypeError('Too many reverse arguments')
@@ -476,17 +548,20 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
     case 'bezier': result=bezierResult(raw);break
     case 'arc': result=arcResult(raw,(path as Arc).center);break
     case 'polyline': result=polylineResult(raw,!polylineReverseSum.get(path as Polyline));break
+    case 'joinedPath': result=joinedPathResult(raw);break
   }
   return retainInputs(result,inputs)
 }
 
 export type CanvasPosition = Readonly<{ x:number; y:number }>
 export type CanvasCubic = Readonly<{start:CanvasPosition;control1:CanvasPosition;control2:CanvasPosition;end:CanvasPosition}>
+export type CanvasJoinedPrimitive=Readonly<({kind:'line'}|{kind:'bezier';control1:CanvasPosition;control2:CanvasPosition}|{kind:'arc';center:CanvasPosition;radius:number;startAngleDeg:number;sweepAngleDeg:number}) & {start:CanvasPosition;end:CanvasPosition;length:number}>
 export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'point';point:CanvasPosition} |
   {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
   {kind:'bezier';segments:readonly CanvasCubic[]} |
   {kind:'polyline';start:CanvasPosition;end:CanvasPosition;segments:readonly Readonly<{start:CanvasPosition;end:CanvasPosition;length:number}>[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
+  {kind:'joinedPath';start:CanvasPosition;end:CanvasPosition;segments:readonly CanvasJoinedPrimitive[];closed:boolean;length:number;oppositeLengths?:readonly number[];startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
 const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
@@ -499,6 +574,16 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   if(item.kind==='segment')return {kind:'segment',path,start:position(item.start),end:position(item.end)}
   if(item.kind==='arc'){const a=inspectArcEvidence(item as Arc);return {kind:'arc',path,center:position(a.center),start:position(a.start),end:position(a.end),radius:a.radius,startAngleDeg:a.startAngleDeg,endAngleDeg:a.endAngleDeg,sweepAngleDeg:a.sweepAngleDeg,startTangentAngleDeg:a.startTangentAngleDeg,endTangentAngleDeg:a.endTangentAngleDeg,length:a.length,presentationStartAngleDeg:arcPresentationStart.get(item as Arc)!}}
   if(item.kind==='polyline'){const polyline=item as Polyline;return {kind:'polyline',path,start:position(item.start),end:position(item.end),closed:polyline.closed,length:item.length,reverseSum:polylineReverseSum.get(polyline)??false,startTangentAngleDeg:item.startAngleDeg??null,endTangentAngleDeg:item.endAngleDeg??null,segments:polylineEvidence.get(polyline)!.map(s=>({start:position(s.start),end:position(s.end),length:s.length}))}}
+  if(item.kind==='joinedPath'){
+    const joined=item as JoinedPath,e=joinedEvidence.get(joined)!
+    const segments=e.segments.map((s,i):CanvasJoinedPrimitive=>{
+      const base={start:position(s.start),end:position(s.end),length:s.length}
+      return s.kind==='arc'?{...base,kind:'arc',center:position(s.center),radius:s.radius,startAngleDeg:e.presentationStartAngles[i]!,sweepAngleDeg:s.sweepAngleDeg}
+        :s.kind==='bezier'?{...base,kind:'bezier',control1:position(s.control1),control2:position(s.control2)}:{...base,kind:'line'}
+    })
+    return {kind:'joinedPath',path,start:position(joined.start),end:position(joined.end),closed:joined.closed,length:joined.length,
+      startTangentAngleDeg:joined.startAngleDeg??null,endTangentAngleDeg:joined.endAngleDeg??null,segments,...(e.oppositeLengths?{oppositeLengths:e.oppositeLengths}:{})}
+  }
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
     start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)
   }))}
@@ -552,11 +637,11 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
   const value=applySourceFunction(fn,undefined,args)
   if(fn===point||fn===offset||fn===polar)recordSourceGeometry(site,value as Point)
-  else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===reverse){
+  else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')

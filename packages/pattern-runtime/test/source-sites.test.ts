@@ -459,3 +459,16 @@ const five=polyline({points:[a,...list]})
   }
   for(const call of calls.slice(3))assert.equal(call.arguments.some(a=>a.referenceKind),false)
 })
+
+test('join uses actual typed literal Path slots; dynamic and spread lists remain opaque',()=>{
+  const text=`import {point,segment,join} from '@nuinuicad/sdk'
+const a=segment(point(0,0),point(1,0)),b=segment(point(1,0),point(1,1))
+const paths=[a,b]
+const one=join({paths:[a,b]}),two=join([a,b],false),three=join([a,b],{closed:false})
+const dynamic=join(paths),spread=join([...paths])
+`
+  const calls=inspect(text).calls.filter(c=>c.operation==='join')
+  assert.equal(calls.length,5)
+  for(const call of calls.slice(0,3))assert.deepEqual(call.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['paths[0]','path'],['paths[1]','path']])
+  for(const call of calls.slice(3))assert.equal(call.arguments.some(a=>a.referenceKind),false)
+})
