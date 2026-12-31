@@ -1,5 +1,4 @@
 import ts from 'typescript'
-import { sourceProducesScalar } from './source-operation.ts'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { sourceFingerprint } from './dependencies.ts'
@@ -387,7 +386,7 @@ function viableSignatures(checker:ts.TypeChecker,node:ts.CallExpression,index:nu
   checker.getResolvedSignature(node,candidates)
   return candidates.flatMap(signature=>{
     const operation=sdkOperation(signature.getDeclaration()),params=signature.getParameters()
-    if(!operation||sourceProducesScalar(operation)||!sdkValue(checker,node.expression,operation)||params.length<=index||params.length<node.arguments.length)return []
+    if(!operation||!sdkValue(checker,node.expression,operation)||params.length<=index||params.length<node.arguments.length)return []
     const acceptable=node.arguments.every((arg,i)=>{
       if(ts.isSpreadElement(arg)||ts.isOmittedExpression(arg))return false
       const actual=checker.getTypeAtLocation(arg)
@@ -834,7 +833,7 @@ function typedDraftHoles(current:ExecutionIdentity,sources:ReadonlyMap<string,st
   const identity={...current,sourceFingerprint:sourceFingerprint(filled)}
   const table=analyzeCanvasSourceSites(identity,filled,sdk)
   const target=table.calls.find(c=>c.file===file&&c.call.start===call.start&&c.call.end===call.end+raw.length*placeholder.length)
-  if(!target||sourceProducesScalar(target.operation))return undefined
+  if(!target)return undefined
   const holes:ArgumentSite[]=[]
   for(const [i,hole] of raw.entries()){
     const start=hole.span.start+i*placeholder.length
@@ -919,7 +918,7 @@ export function existingReferenceDraft(table:SourceSites,previous:ReadonlyMap<st
     ||!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)
     ||selection.start<0||selection.end<selection.start||selection.end>text.length)return undefined
   const parsed=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true)
-  const targets=table.calls.filter(c=>c.file===file&&!sourceProducesScalar(c.operation)&&c.call.start<=selection.start&&c.call.end+(text.length-old.length)>=selection.end
+  const targets=table.calls.filter(c=>c.file===file&&c.call.start<=selection.start&&c.call.end+(text.length-old.length)>=selection.end
     &&text.startsWith(old.slice(0,c.call.start))&&text.endsWith(old.slice(c.call.end)))
   const found:FreshReferenceDraft[]=[]
   const visit=(node:ts.Node)=>{
