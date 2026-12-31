@@ -1780,6 +1780,86 @@ const testLegacyCartesian=async()=>{
   write({step:'legacy Shift dominant-axis movement and one undo per gesture PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testPolarDrag=async()=>{
+  const doc=await open('polar-drag.ts'),initial=doc.getText();await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'polar Canvas active')
+  const point=(name)=>view.geometry.find(g=>g.path.join('.')===name).point
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'ts-polar-'+name)),name)
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-7,JSON.stringify({actual,expected}))
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS polar rings'});await barrier('rings')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS polar rings hidden'})
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  const snapped=await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'actual polar grid snap enabled')
+  let zoom=snapped.viewport.zoom
+  const states=[
+    {name:'free',before:'free=polar(origin,30,30)',next:v=>'free=polar(origin,'+v.angle+','+v.distance+')',expected:p=>{const x=Math.round((p.x+32/zoom)/10)*10-10,y=p.y-10;return {angle:Math.atan2(y,x)*180/Math.PI,distance:Math.hypot(x,y)}}},
+    {name:'ray',before:'ray=polar({from:origin,angle:90+0,distance:30})',next:v=>'ray=polar({from:origin,angle:90+0,distance:'+v.distance+'})',expected:()=>({angle:90,distance:30+24/zoom})},
+    {name:'circle',before:'circle=polar(origin,0,-18*2)',next:v=>'circle=polar(origin,'+v.angle+',-18*2)',expected:p=>({angle:((Math.atan2(p.y+20/zoom-10,p.x+10/zoom-10)*180/Math.PI+180)%360+360)%360,distance:-36})},
+    {name:'negative',before:'negative=polar(origin,0+0,-20)',next:v=>'negative=polar(origin,0+0,'+v.distance+')',expected:()=>({angle:0,distance:-20-15/zoom})},
+    {name:'signed',before:'signed=polar(origin,-0,60)',next:v=>'signed=polar(origin,-0,'+v.distance+')',expected:p=>({angle:0,distance:Math.round((p.x+25/zoom)/10)*10-10})},
+    {name:'signRay',before:'signRay=polar({from:origin,angle:-0*2,distance:-60})',next:v=>'signRay=polar({from:origin,angle:-0*2,distance:'+v.distance+'})',expected:()=>({angle:0,distance:-60-20/zoom})}
+  ]
+  for(const state of states){
+    const {name}=state,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,version=doc.version,prior=text
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'polar native focused '+name)
+    const oldPoint=point(name),expected=state.expected(oldPoint)
+    write({step:'TS polar '+name});await barrier(name+'-guide')
+    const frame=await until(async()=>{
+      const rows=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+      return rows.findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.angle-expected.angle)<1e-7&&Math.abs(o.values.distance-expected.distance)<1e-7)
+    },'actual polar Worker projected frame '+name)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    const moved=frame.geometry.find(g=>g.path.join('.')===name).point
+    close(moved.x,10+expected.distance*Math.cos(expected.angle*Math.PI/180));close(moved.y,10+expected.distance*Math.sin(expected.angle*Math.PI/180))
+    write({step:'TS polar '+name+' frame'});await barrier(name)
+    const next=prior.replace(state.before,state.next(frame.values))
+    await until(()=>doc.getText()===next,'exact source edit '+name)
+    view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,frame.geometry);assert.equal(doc.version,version+1)
+    text=doc.getText();zoom=view.viewport.zoom
+  }
+  for(const action of ['cancel','blur']){
+    const prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'polar native focused '+action)
+    write({step:'TS polar '+action});await barrier(action+'-guide')
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'real polar preview before '+action)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    write({step:'TS polar '+action+' frame'})
+    if(action==='blur'){
+      await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false});await cmd('workbench.action.focusActiveEditorGroup')
+      write({step:'TS polar blur source focused'})
+    }
+    await barrier(action)
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragCancelled'),'actual polar '+action+' cancellation')
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+  }
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const circle=/circle=polar\(origin,([-0-9.]+),-18\*2\)/.exec(text);assert.ok(circle,text)
+  const at=circle.index+circle[0].indexOf('origin,')+7
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+circle[1].length))
+  const stepVersion=doc.version,stepText=text
+  for(let i=0;i<3;i++)await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  const stepped=stepText.replace(circle[0],'circle=polar(origin,'+(Number(circle[1])+3)+',-18*2)')
+  await until(()=>doc.getText()===stepped,'polar angle Step burst')
+  assert.equal(doc.version,stepVersion+1)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepText)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped)
+  const ray=/ray=polar\(\{from:origin,angle:90\+0,distance:([-0-9.]+)\}\)/.exec(stepped);assert.ok(ray)
+  // Undo/Redo helper deliberately closes the preview to prove native routing.
+  // Reopen the actual accepted Canvas before a new source Step.
+  await cmd('nuinuiCAD.openCanvas');await renderedAfter(0);await until(canvasActive,'polar Canvas reopened after Undo/Redo')
+  const sourceEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const rayAt=ray.index+ray[0].indexOf('distance:')+9
+  sourceEditor.selection=new vscode.Selection(doc.positionAt(rayAt),doc.positionAt(rayAt+ray[1].length))
+  await until(()=>vscode.window.activeTextEditor===sourceEditor&&doc.offsetAt(sourceEditor.selection.start)===rayAt,'exact polar distance literal selection')
+  const distanceVersion=doc.version
+  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  const backward=stepped.replace(ray[0],ray[0].replace('distance:'+ray[1],'distance:'+String(Number(ray[1])-1)))
+  await until(()=>doc.getText()===backward,'polar distance Step backward with fixed formula')
+  assert.equal(doc.version,distanceVersion+1)
+  write({step:'TS polar free and signed ray/circle motion, fixed formulas, grid/Shift, cancel/blur and one native Step edit with Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testCartesian=async()=>{
   const doc=await open('cartesian.ts'),initial=doc.getText()
   await cmd('nuinuiCAD.openCanvas');let view=await renderedAfter(0),text=initial
@@ -2463,6 +2543,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
