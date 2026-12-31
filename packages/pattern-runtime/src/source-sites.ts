@@ -585,11 +585,18 @@ export type ReferenceExpression = Readonly<{binding:string;members:readonly stri
 // are resolved using the same TypeScript Program as source sites.
 export function scopedReferenceExpressions(table:SourceSites,current:ExecutionIdentity,sources:ReadonlyMap<string,string>,
   sdk:ReadonlyMap<string,string>,file:string,offset:number,receipts:readonly ReferenceBinding[]):readonly ReferenceExpression[]{
+  return receipts.length?prepareScopedReferenceExpressions(table,current,sources,sdk,file,offset)?.(receipts)??[]:[]
+}
+
+// One lexical program and symbol-scope calculation for an explicitly requested
+// keyboard Pick roster. The resolver never outlives its pinned snapshot.
+export function prepareScopedReferenceExpressions(table:SourceSites,current:ExecutionIdentity,sources:ReadonlyMap<string,string>,
+  sdk:ReadonlyMap<string,string>,file:string,offset:number):((receipts:readonly ReferenceBinding[])=>readonly ReferenceExpression[])|undefined {
   if(!authorized({...current,trusted:true},table.identity)||current.sourceFingerprint!==sourceFingerprint(sources)
-    ||!Number.isSafeInteger(offset)||offset<0||!receipts.length)return []
+    ||!Number.isSafeInteger(offset)||offset<0)return undefined
   const program=createProgram(sources,sdk,current.entry.file),checker=program.getTypeChecker()
   const source=program.getSourceFile(AUTHOR+file)
-  if(!source||offset>source.end)return []
+  if(!source||offset>source.end)return undefined
   let location:ts.Node=source
   const visit=(node:ts.Node)=>{
     // A caret at the end of a child is already outside that child.
@@ -645,24 +652,33 @@ export function scopedReferenceExpressions(table:SourceSites,current:ExecutionId
   // initialized when that function actually runs. Prove only sequential
   // statements in one lexical execution (including nested ordinary blocks),
   // not ordering across callbacks, switch cases, modules or class code.
-  const sequentialInitialization=(symbol:ts.Symbol):boolean=>{
+  const sameExecutionDeclaration=(symbol:ts.Symbol):ts.VariableDeclaration|undefined=>{
     const resolved=symbol.flags&ts.SymbolFlags.Alias?checker.getAliasedSymbol(symbol):symbol
     const decl=resolved.valueDeclaration
     if(!decl||!ts.isVariableDeclaration(decl)||!decl.initializer||decl.getSourceFile()!==source
-      ||!ts.isVariableDeclarationList(decl.parent)||!(decl.parent.flags&ts.NodeFlags.Const)
-      ||!ts.isVariableStatement(decl.parent.parent)||decl.initializer.end>offset)return false
+      ||!ts.isVariableDeclarationList(decl.parent)||!ts.isVariableStatement(decl.parent.parent))return undefined
     const block=decl.parent.parent.parent
-    if(!ts.isBlock(block)&&!ts.isSourceFile(block))return false
+    if(!ts.isBlock(block)&&!ts.isSourceFile(block))return undefined
     let node:ts.Node|undefined=location
     while(node&&node!==block){
-      if(ts.isFunctionLike(node)||ts.isClassLike(node)||ts.isClassStaticBlockDeclaration(node)||ts.isModuleBlock(node))return false
+      if(ts.isFunctionLike(node)||ts.isClassLike(node)||ts.isClassStaticBlockDeclaration(node)||ts.isModuleBlock(node))return undefined
       node=node.parent
     }
-    return node===block
+    return node===block?decl:undefined
+  }
+  const sequentialInitialization=(symbol:ts.Symbol):boolean=>{
+    const decl=sameExecutionDeclaration(symbol)
+    return !!decl&&!!(decl.parent.flags&ts.NodeFlags.Const)&&decl.initializer!.end<=offset
+  }
+  // Never advertise the current initializer or a later same-execution
+  // lexical binding. Cross-execution timing remains a runtime-proof concern.
+  const definitelyUninitialized=(symbol:ts.Symbol):boolean=>{
+    const decl=sameExecutionDeclaration(symbol)
+    return !!decl&&!!(decl.parent.flags&(ts.NodeFlags.Const|ts.NodeFlags.Let))&&decl.initializer!.end>offset
   }
   const byBinding=new Map<string,{expression:string;type:ts.Type;sequentialInitialization:boolean}[]>()
   const add=(id:string|undefined,expression:string,symbol:ts.Symbol)=>{
-    if(!id||!bindingIds.has(id))return
+    if(!id||!bindingIds.has(id)||definitelyUninitialized(symbol))return
     const list=byBinding.get(id)??[]
     list.push({expression,type:checker.getTypeOfSymbolAtLocation(symbol,location),sequentialInitialization:sequentialInitialization(symbol)});byBinding.set(id,list)
   }
@@ -674,6 +690,7 @@ export function scopedReferenceExpressions(table:SourceSites,current:ExecutionId
       for(const member of checker.getExportsOfModule(ns))if(identifier(member.name))add(declared(member),symbol.name+'.'+member.name,member)
     }
   }
+  return receipts=>{
   const result:ReferenceExpression[]=[]
   const seen=new Set<string>()
   for(const receipt of receipts){
@@ -686,6 +703,7 @@ export function scopedReferenceExpressions(table:SourceSites,current:ExecutionId
     }
   }
   return result
+  }
 }
 
 // A partially typed positional call may still need later required arguments.

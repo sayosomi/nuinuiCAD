@@ -943,6 +943,26 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             ...(request.draft?{provisionalGeneration:request.draft.predecessor}:{})})
         }catch(error){void vscode.window.showErrorMessage('Canvas Pick: '+message(error))}
       }
+      const receiveKeyboardPickRequest=(raw:Extract<PreviewViewMessage,{type:'keyboardPickRequest'}>)=>{
+        const request=pendingPick
+        if(!request||request.state!=='choosing'||request.id!==raw.request||raw.generation!==generation||!panel.active||!pickCurrent(request)||!Array.isArray(raw.candidates)||!Array.isArray(raw.uses))return
+        try{
+          const currentDraft=request.draft?.snapshot
+          const draftAuthority=currentDraft?{...compiler.inspectPatternIdentity(currentDraft,entry),trusted:true}:undefined
+          const selection={start:request.selectionStart,end:request.selectionEnd}
+          const roster=request.fresh&&currentDraft&&draftAuthority
+            ?compiler.freshReferenceExpressionRoster(request.sites,request.original,currentDraft,entry,draftAuthority,
+              request.fresh.file,selection,raw.candidates,request.fresh,raw.uses)
+            :compiler.referencePickExpressionRoster(request.sites,request.original,entry,{...compiler.inspectPatternIdentity(request.original,entry),trusted:true},
+              request.target!.id,request.argument.role,raw.candidates,raw.uses)
+          if(!pickCurrent(request))return
+          post({type:'keyboardPickRoster',generation,request:request.id,candidates:roster.map(({selected,choices})=>({
+            selected,expressions:[...new Set(choices.map(choice=>choice.expression))]
+          }))})
+        }catch{
+          if(pickCurrent(request))post({type:'keyboardPickRoster',generation,request:request.id,candidates:[]})
+        }
+      }
       const receivePickChoice=async(raw:Extract<PreviewViewMessage,{type:'referencePickChoice'}>)=>{
         const request=pendingPick
         if(!request||request.state!=='choosing'||request.id!==raw.request||raw.generation!==generation||!pickCurrent(request))return
@@ -965,7 +985,12 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
               request.target!.id,request.argument.role,selected,raw.uses)
           const labels=[...new Set(choices.map(choice=>choice.expression))]
           if(!labels.length){finishPick(request,'No accessible reference matches the selected geometry.');return}
-          const replacement=labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Select a reference'})
+          // A keyboard cursor names an accessible expression, not authority.
+          // Re-check the fresh exact expression roster and use the same runtime proposal proof.
+          if(raw.preferredExpression!==undefined&&(typeof raw.preferredExpression!=='string'||!labels.includes(raw.preferredExpression))){
+            finishPick(request,'The keyboard reference is no longer accessible.');return
+          }
+          const replacement=raw.preferredExpression??(labels.length===1?labels[0]:await nativeShowQuickPick(labels,{placeHolder:'Select a reference'}))
           if(!replacement||!pickCurrent(request)){finishPick(request);return}
           if(request.fresh&&currentDraft&&draftAuthority){
             const candidate=choices.find(choice=>choice.expression===replacement)
@@ -1179,6 +1204,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           else apply()
         }else if(!disposed&&raw?.type==='referenceCopyCancelled'){
           if(pendingCopy?.id===raw.request&&raw.generation===generation)finishCopy(pendingCopy)
+        }else if(!disposed&&raw?.type==='keyboardPickRequest'){
+          receiveKeyboardPickRequest(raw)
         }else if(!disposed&&raw?.type==='referencePickChoice'){
           if(context.extensionMode===vscode.ExtensionMode.Test){latestObservation=raw;pickHistory.push(raw)}
           void receivePickChoice(raw)

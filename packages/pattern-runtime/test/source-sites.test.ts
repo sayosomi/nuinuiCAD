@@ -340,6 +340,31 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.deepEqual(scopedReferenceExpressions(table,{...identity,revision:'2'},sources,sdk,'entry.ts',cursor,selected),[])
 })
 
+test('shared reference roster excludes own and later same-execution lexical initializers', async()=>{
+  const {analyzeCanvasSourceSites,scopedReferenceExpressions,prepareScopedReferenceExpressions}=await import('../src/source-sites.ts')
+  const source=`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+const Drawing=definePart((_:object)=>{
+  const prior=point(0,0)
+  const own=segment(prior,/*TARGET*/prior)
+  const later=point(1,1)
+  return {prior,own,later,outer}
+})
+const outer=point(2,2)
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const files=[{path:'entry.ts',text:source}],sources=new Map(files.map(f=>[f.path,f.text]))
+  const identity=inspectPatternIdentity({projectId:'scope-roster',revision:'1',files,dependencies:[]},{file:'entry.ts',exportName:'view'})
+  const table=analyzeCanvasSourceSites(identity,sources,sdk)
+  const receipt=(name:string,members:string[]=[])=>({binding:table.bindings!.find(b=>source.slice(b.name.start,b.name.end)===name)!.id,members})
+  const receipts=[receipt('prior'),receipt('own',['end']),receipt('later'),receipt('outer')]
+  const anchor=source.indexOf('/*TARGET*/')+'/*TARGET*/'.length
+  const single=scopedReferenceExpressions(table,identity,sources,sdk,'entry.ts',anchor,receipts)
+  assert.deepEqual(single.map(c=>c.expression).sort(),['outer','prior'])
+  const batch=prepareScopedReferenceExpressions(table,identity,sources,sdk,'entry.ts',anchor)!
+  assert.deepEqual(receipts.flatMap(r=>batch([r])),single)
+  assert.equal(single.find(c=>c.expression==='outer')?.sequentialInitialization,false,'different executions retain the actual runtime proof')
+})
+
 test('draft retains only an exact prior reference hole with unchanged other files',async()=>{
   const {referenceDraftHole}=await import('../src/reference-pick.ts')
   const sites=inspect()

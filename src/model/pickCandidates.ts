@@ -1,3 +1,4 @@
+import {pickCandidateIndex,pickOptionIndex} from "./pickCursorIndex";
 import type { NumericMeasurementKey } from "../geometry/numericExpressions";
 import {
   numericReferenceGeometrySupportsProperty,
@@ -546,9 +547,7 @@ export const pickCursorForCandidateOffset = (
   const currentIndex = cursor
     ? candidates.findIndex((candidate) => candidate.elementId === cursor.elementId)
     : -1;
-  const nextIndex = currentIndex < 0
-    ? offset > 0 ? 0 : candidates.length - 1
-    : (currentIndex + offset + candidates.length) % candidates.length;
+  const nextIndex = pickCandidateIndex(candidates.length,currentIndex,offset);
   const candidate = candidates[nextIndex];
   if (!candidate) return null;
   return {
@@ -567,6 +566,6 @@ export const pickCursorForOptionOffset = (
   const optionCount = selected.candidate.options.length;
   return {
     elementId: selected.candidate.elementId,
-    optionIndex: (selected.cursor.optionIndex + offset + optionCount) % optionCount
+    optionIndex: pickOptionIndex(optionCount,selected.cursor.optionIndex,offset)
   };
 };
