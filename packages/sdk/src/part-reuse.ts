@@ -5,8 +5,8 @@ type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
 type SourceCoordinate = Readonly<{instance:string;site:string;ordinal:number;frames:readonly SourceFrame[]}>
 export type SourceProjection='result'|'start'|'end'|'center'|'near'|'far'|'near.start'|'near.end'|'far.start'|'far.end'|'first'|'second'|'intersection'|'first.start'|'first.end'|'second.start'|'second.end'|'arc'|'arc.start'|'arc.end'|'arc.center'
-export type SourceOccurrence = Readonly<SourceCoordinate & {projection:SourceProjection;pathKind?:SourcePathKind;splitId?:number}>
-export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';pathKind?:never;splitId?:never}>
+export type SourceOccurrence = Readonly<SourceCoordinate & {projection:SourceProjection;resultKind?:'point';pathKind?:SourcePathKind;splitId?:number}>
+export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';resultKind?:never;pathKind?:never;splitId?:never}>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'|'joinedPath'|'offsetLine'
 export type CornerArguments=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end';radius:number;intersectionIndex:number}>
@@ -304,16 +304,16 @@ function allocateSourceCoordinate(site:string):SourceCoordinate|undefined {
   }
   return {instance,site,ordinal,frames}
 }
-export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object,pathKind?:SourcePathKind) {
+export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object,kind?:SourcePathKind|'point') {
   const source=transaction?.source,coordinate=allocateSourceCoordinate(site)
   if(!source||!coordinate)return
-  const kindEvidence=pathKind?{pathKind}:{}
+  const kindEvidence=kind==='point'?{resultKind:kind} as const:kind?{pathKind:kind}:{}
   source.receipts.set(value,{...coordinate,projection:'result',...kindEvidence})
   if(endpoints){
     source.receipts.set(endpoints[0],{...coordinate,projection:'start',...kindEvidence})
     source.receipts.set(endpoints[1],{...coordinate,projection:'end',...kindEvidence})
   }
-  if(generatedCenter)source.receipts.set(generatedCenter,{...coordinate,projection:'center'})
+  if(generatedCenter)source.receipts.set(generatedCenter,{...coordinate,projection:'center',...kindEvidence})
 }
 
 // Allocate one coordinate and a contiguous object range for one call.

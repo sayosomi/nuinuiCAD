@@ -43,7 +43,7 @@ export function completeOffsetRosters(sites:SourceSites,items:readonly {target:S
 
 export function validOffsetUse(use:SourceUse,producer:string|undefined):boolean{
   return offsetSourceIndex(use.role)!==undefined&&use.target.projection==='result'&&use.pathKinds===undefined
-    &&(!use.input||!!producer&&sourceReferenceKind(producer,use.input.projection)==='path')
+    &&(!use.input||!!producer&&sourceReferenceKind(producer,use.input)==='path')
 }
 
 export function validOffsetInspection(item:SourceInspection):boolean{

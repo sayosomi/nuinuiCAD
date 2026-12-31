@@ -23,7 +23,7 @@ const wasm=[...readFileSync(resolve(location))]
 const entry:Entry={file:'entry.ts',exportName:'view'}
 function auth(s:PatternSnapshot):ExecutionAuthority{return {...inspectPatternIdentity(s,entry),trusted:true}}
 
-test('real Worker binds serialized selection to exact source site and actual part or loop occurrence',async()=>{
+async function withSourceWorker(check:(page:import('playwright').Page)=>Promise<void>){
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
   if(!executable)throw new Error('Sandbox-enabled Chromium required')
   const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
@@ -36,6 +36,14 @@ test('real Worker binds serialized selection to exact source site and actual par
     const page=await browser.newPage()
     await page.goto('http://127.0.0.1:'+addr.port)
     await page.addScriptTag({content:host})
+    await check(page)
+  }finally{
+    await browser?.close()
+    await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
+  }
+}
+
+test('real Worker binds serialized selection to exact source site and actual part or loop occurrence',()=>withSourceWorker(async page=>{
     await checkReturnedParts((pattern,matching)=>page.evaluate(({pattern,wasm,matching})=>window.patternTest.parts(pattern,wasm,matching),{pattern,wasm,matching}))
     const run=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
     const fresh=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input,wasm})
@@ -2428,13 +2436,7 @@ export const view=canvas({draw:()=>Piece({})})
     await page.evaluate(a=>window.patternTest.notifyAuthority(a),otherAuthority)
     assert.equal((await stats()).latest,undefined)
     assert.equal((await run(next,{})).status,'error')
-
-
-  }finally{
-    await browser?.close()
-    await new Promise<void>((r,j)=>server.close(e=>e?j(e):r()))
-  }
-})
+}))
 
 test('actual isolated Worker retains SDK native path owners across cached part runs without extra host traffic',async()=>{
   const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
@@ -2540,3 +2542,115 @@ test('spreadAngle captures only successful outer operands once, including signed
     assert.equal(data.spreadAngleInvocations?.length,1)
   }finally{endSourceEvaluation()}
 })
+
+test('single-target transforms preserve live Point and Path occurrences in the Canvas Worker',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,arc,bezier,polyline,join,offsetLine,transform as move,mirrorMove,reverse,distance,lineDistance} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(4,0),c=point(4,3)
+  const line=segment(a,b),circle=arc(a,2,{startAngle:0,endAngle:90})
+  const curve=bezier(a,c,{startAngle:0,startLength:1,endAngle:90,endLength:1})
+  const chain=polyline([a,b,c]),joined=join([line,segment(b,c)]),allowance=offsetLine([line],1)
+  const originals=[c,line,circle,curve,chain,joined,allowance,c]
+  const copies=originals.map(source=>move(source,{from:a}))
+  const reflected=originals.map(source=>mirrorMove({source,axisPoint1:a,axisPoint2:b}))
+  const twins=[c,c].map(source=>move(source,{from:a}))
+  const left=segment(a,twins[0]!),right=segment(b,twins[1]!)
+  const shifted=move({source:c,from:a,to:b,angle:0,scale:2,mirrorX:false})
+  const alias=shifted
+  const moved=move(line,{from:a,to:c})
+  const flipped=mirrorMove(moved,a,b)
+  const sweep=move(circle,{from:a,to:c})
+  const link=segment(shifted,flipped.end)
+  const back=reverse(flipped)
+  const parallel=offsetLine([flipped],1,{side:'left'})
+  const again=move(shifted,{from:b})
+  return {twins,left,right,parallel,again,originals,copies,reflected,shifted,alias,moved,flipped,sweep,center:sweep.center,link,back,
+    length:distance(shifted,flipped.end),height:lineDistance(shifted,flipped)}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'moves',revision:'moves',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const {sourceOutputs:outputs,sourceUses:uses,sourceInspections:rows,bindingInspections:bindings}=result
+  assert.ok(outputs&&uses&&rows&&bindings)
+  const sites=pattern.sourceSites!
+  const at=(path:string)=>outputs.find(o=>o.path.join('.')===path)!
+  const kinds=['point','segment','arc','bezier','polyline','joinedPath','offsetLine','point']
+  for(const [name,operation] of [['copies','transform'],['reflected','mirrorMove']] as const){
+    const site=at(name+'.0').site
+    const call=sites.calls.find(c=>c.id===site)!
+    assert.equal(call.operation,operation)
+    assert.deepEqual(call.arguments.map(a=>a.role),name==='copies'?['source','from']:['source','axisPoint1','axisPoint2'])
+    kinds.forEach((kind,i)=>{
+      const output=at(name+'.'+i),original=at('originals.'+i)
+      assert.equal(output.site,site)
+      assert.equal(output.ordinal,i)
+      assert.equal(output.pathKind,kind==='point'?undefined:kind)
+      assert.equal(output.resultKind,kind==='point'?'point':undefined)
+      assert.notEqual(output.site,original.site)
+      const input=uses.find(u=>u.target.site===site&&u.target.ordinal===i&&u.role==='source')!.input!
+      assert.deepEqual([input.site,input.ordinal],[original.site,original.ordinal])
+      assert.deepEqual(rows.filter(r=>r.target.site===site&&r.target.ordinal===i).map(r=>r.role),[...call.arguments.map(a=>a.role),'result'])
+    })
+  }
+  for(const [i,line] of ['left','right'].entries()){
+    const end:import('@nuinuicad/sdk/development').SourceOccurrence=uses.find(u=>u.target.site===at(line).site&&u.role==='end')!.input!
+    assert.equal(end.site,at('twins.0').site)
+    assert.equal(end.ordinal,i)
+  }
+  const settings=rows.filter(r=>r.target.site===at('shifted').site)
+  assert.deepEqual(settings.map(r=>r.role),['source','from','to','angle','scale','mirrorX','result'])
+  assert.deepEqual(settings.slice(3,6).map(r=>r.value),[{kind:'number',value:0},{kind:'number',value:2},{kind:'boolean',value:false}])
+  assert.equal(at('center').site,at('sweep').site)
+  assert.equal(at('center').projection,'center')
+  assert.equal(at('center').pathKind,'arc')
+  assert.equal(at('alias').site,at('shifted').site)
+  const inputs=uses.filter(u=>u.target.site===at('link').site)
+  assert.deepEqual(inputs.map(u=>[u.input?.site,u.input?.projection]),[[at('shifted').site,'result'],[at('flipped').site,'end']])
+  assert.equal(uses.find(u=>u.target.site===at('parallel').site)?.input?.site,at('flipped').site)
+  assert.equal(uses.find(u=>u.target.site===at('again').site&&u.role==='source')?.input?.site,at('shifted').site)
+  assert.notEqual(at('again').site,at('shifted').site)
+  const value=result.value as {parallel:{start:unknown};length:number;height:number;link:{start:unknown;end:unknown};center:unknown;copies:unknown;originals:unknown}
+  assert.deepEqual(value.copies,value.originals)
+  assert.deepEqual(value.center,{x:4,y:3})
+  assert.deepEqual(value.link.start,{x:12,y:6})
+  assert.deepEqual(value.link.end,{x:8,y:-3})
+  assert.deepEqual(value.parallel.start,{x:4,y:-2})
+  assert.equal(value.length,Math.sqrt(97))
+  assert.equal(value.height,9)
+  const navigation=createCanvasNavigation(sites,outputs,result.canvasGeometry!.map(g=>g.path),bindings)
+  assert.equal(navigation.fromCanvas(['copies','7'])?.target.site,at('copies.7').site)
+  assert.deepEqual(navigation.fromSource('entry.ts',text.indexOf('alias='))?.paths,[['shifted'],['alias']])
+
+  const revisedText=text.replace('angle:0,scale:2,mirrorX:false','angle:0,scale:3,mirrorX:false')
+  const revised={...snapshot,revision:'moves-revised',files:[{path:'entry.ts',text:revisedText}]}
+  const revisedPattern=await preparePattern(revised,entry,auth(revised),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,10000),auth(revised))
+  const updated=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:revisedPattern,wasm})
+  if(updated.status!=='success')assert.fail(JSON.stringify(updated))
+  const updatedValue=updated.value as {shifted:unknown;alias:unknown;link:{start:unknown};copies:unknown;reflected:unknown}
+  assert.deepEqual(updatedValue.shifted,{x:16,y:9})
+  assert.deepEqual(updatedValue.link.start,updatedValue.shifted)
+  assert.deepEqual(updatedValue.alias,updatedValue.shifted)
+  assert.deepEqual(updatedValue.copies,value.copies)
+  assert.deepEqual(updatedValue.reflected,(result.value as {reflected:unknown}).reflected)
+  const updatedPoint=updated.sourceOutputs!.find(o=>o.path.join('.')==='shifted')!
+  const updatedAlias=updated.sourceOutputs!.find(o=>o.path.join('.')==='alias')!
+  assert.equal(updatedPoint.resultKind,'point')
+  assert.equal(updatedAlias.site,updatedPoint.site)
+  assert.equal(updatedPoint.site,at('shifted').site)
+  assert.notEqual(revisedPattern.sourceFingerprint,pattern.sourceFingerprint)
+
+  const nonPreview={...snapshot,revision:'moves-navigation-only',files:[{path:'entry.ts',text:text.replace('export const view=canvas({draw:()=>Drawing({})})','export const view=Drawing')}]}
+  const navigationOnly=await preparePattern(nonPreview,entry,auth(nonPreview),{sourceIdentity:true})
+  await page.evaluate(a=>window.patternTest.reset(a,10000),auth(nonPreview))
+  const navRun=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern:navigationOnly,wasm})
+  if(navRun.status!=='success')assert.fail(JSON.stringify(navRun))
+  assert.deepEqual(navRun.value,result.value)
+  assert.equal(navRun.sourceOutputs!.find(o=>o.path.join('.')==='copies.0')?.resultKind,'point')
+  assert.equal(navRun.sourceOutputs!.find(o=>o.path.join('.')==='copies.2')?.pathKind,'arc')
+}))

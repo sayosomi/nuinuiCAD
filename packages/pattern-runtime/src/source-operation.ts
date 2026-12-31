@@ -6,14 +6,16 @@ export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|'polyl
   return operation==='arc'||operation==='through'?'arc':undefined
 }
 
-export function sourceProducesPath(operation:string):boolean{return !!sourcePathKind(operation)||hasDynamicPathKind(operation)}
+function canProducePath(operation:string):boolean{return !!sourcePathKind(operation)||hasDynamicPathKind(operation)}
+export function sourceProducesPath(operation:string):boolean{return canProducePath(operation)&&!isTransform(operation)}
 export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{
   if(operation==='corner')return kind==='segment'||kind==='offsetLine'||kind==='arc'
   if(isEndpointOperation(operation)&&kind==='polyline')return false
   return hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath'||kind==='offsetLine':sourcePathKind(operation)===kind&&kind!==undefined
 }
 
-export function hasDynamicPathKind(operation:string):boolean{return operation==='reverse'||operation==='split'||isEndpointOperation(operation)}
+export function isTransform(operation:string):boolean{return operation==='transform'||operation==='mirrorMove'}
+export function hasDynamicPathKind(operation:string):boolean{return isTransform(operation)||operation==='reverse'||operation==='split'||isEndpointOperation(operation)}
 export function isEndpointOperation(operation:string):boolean{return operation==='corner'||operation==='edge'||operation==='extendTrim'}
 export function isEndpointChoice(operation:string|undefined,role:string):boolean{
   return operation==='extendTrim'&&role==='endpoint'||(operation==='corner'||operation==='edge')&&(role==='endpoint1'||role==='endpoint2')
@@ -38,7 +40,7 @@ export function operandProjection(projection:string){
   return result==='far'?'near':result
 }
 
-// A through center is newly constructed; a direct arc's center retains
+// Through and transformed arcs construct centers. A direct arc retains
 // the actual input Point receipt, so it is not a second projection.
 export function validSourceProjection(operation:string,projection:string):boolean{
   if(sourceProducesScalar(operation))return false
@@ -47,7 +49,7 @@ export function validSourceProjection(operation:string,projection:string):boolea
     const member=resultProjection(projection)
     return operation==='split'?member==='near'||member==='far':member==='first'||member==='second'||member==='intersection'
   }
-  return projection==='result'||(projection==='start'||projection==='end')&&sourceProducesPath(operation)||projection==='center'&&operation==='through'
+  return projection==='result'||(projection==='start'||projection==='end')&&canProducePath(operation)||projection==='center'&&(operation==='through'||isTransform(operation))
 }
 
 // Scalar calls are invocations, never geometry producers. Fixed native
@@ -72,18 +74,29 @@ export function validInvocationProjection(operation:string,projection:string):bo
   return sourceProducesScalar(operation)?projection==='scalar':validSourceProjection(operation,projection)&&isResultProjection(projection)
 }
 
-export function sourceReferenceKind(operation:string,projection:string):'point'|'path'|undefined{
+type Evidence={projection:string;pathKind?:unknown;resultKind?:unknown}
+// A transformed Point carries positive evidence. Absence of Path evidence
+// alone cannot distinguish a Point from an incomplete Path receipt.
+export function validResultKind(operation:string,o:Evidence):boolean{
+  if(o.resultKind!==undefined)return isTransform(operation)&&o.resultKind==='point'&&o.projection==='result'&&o.pathKind===undefined
+  if(!hasDynamicPathKind(operation)||o.projection==='intersection')return o.pathKind===undefined
+  return sourceMatchesPathKind(operation,o.pathKind)&&(o.projection!=='center'||o.pathKind==='arc')
+}
+export function sourceReferenceKind(operation:string,o:Evidence):'point'|'path'|undefined{
+  const {projection}=o
+  if(!validResultKind(operation,o))return undefined
+  if(o.resultKind==='point')return 'point'
   if(operation==='part'||!validSourceProjection(operation,projection))return undefined
   if(projection==='intersection')return 'point'
-  if(sourceProducesPath(operation))return isResultProjection(projection)?'path':'point'
+  if(canProducePath(operation))return isResultProjection(projection)?'path':'point'
   return projection==='result'&&['point','offset','polar','between','onLine','tangentOffset','bezierExtremePoint','bezierBulgePoint','intersection'].includes(operation)?'point':undefined
 }
 
 // Strict line measurements cannot accept an arbitrary Path producer even
 // when its public interface shares length and endpoints.
-export function scalarOperandAcceptsProducer(operation:string,role:string,producer:string,input:{projection:string;pathKind?:unknown}):boolean{
+export function scalarOperandAcceptsProducer(operation:string,role:string,producer:string,input:Evidence):boolean{
   const operands=scalarMeasurementOperands(operation)
-  if(!operands||!Object.hasOwn(operands,role)||sourceReferenceKind(producer,input.projection)!==operands[role])return false
+  if(!operands||!Object.hasOwn(operands,role)||sourceReferenceKind(producer,input)!==operands[role])return false
   if(operation==='lineDistance'&&role==='line')return sourceMatchesPathKind(producer,'segment')&&(!hasDynamicPathKind(producer)||input.pathKind==='segment')
   return true
 }

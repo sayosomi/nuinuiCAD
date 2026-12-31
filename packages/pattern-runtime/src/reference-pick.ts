@@ -12,7 +12,7 @@ const sameFrame=(a:SourceOccurrence['frames'][number],b:SourceOccurrence['frames
 
 export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSite['referenceKind']{
   const operation=table.calls.find(c=>c.id===output.site)?.operation
-  return operation?sourceReferenceKind(operation,output.projection):undefined
+  return operation?sourceReferenceKind(operation,output):undefined
 }
 
 export function endpointReferenceReady(table:SourceSites,target:CallSite,role:string,uses:readonly SourceUse[]):boolean{
@@ -147,7 +147,7 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
 }
 
 export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):boolean{
-  return a.pathKind===b.pathKind&&a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
+  return a.resultKind===b.resultKind&&a.pathKind===b.pathKind&&a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
     &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
 }
 

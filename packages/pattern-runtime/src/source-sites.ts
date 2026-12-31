@@ -29,7 +29,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'corner', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle', 'spreadAngle'])
+const operations = new Set(['point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'transform', 'mirrorMove', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'corner', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle', 'spreadAngle'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)

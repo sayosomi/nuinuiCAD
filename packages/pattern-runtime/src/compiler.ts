@@ -2,7 +2,7 @@ import { completeBetweenUses, completeFixedConstructionUses } from './fixed-cons
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
-import { validSourceProjection, isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
+import { isTransform, validSourceProjection, isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -419,7 +419,8 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
       const pairMember=sdkInitializer!==undefined&&['split','edge','corner'].includes(sdkInitializer.operation)
         &&candidate.members.every(member=>!member.includes('.'))&&validSourceProjection(sdkInitializer.operation,candidate.members.join('.'))
       const stableMember=pairMember||candidate.members.length===0||candidate.members.length===1
-        &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation))
+        &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation)
+          ||isTransform(sdkInitializer.operation)&&sdkInitializer.id===selected.site&&selected.pathKind!==undefined)
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))
       const stable=alreadyConsumed&&candidate.expression===currentReference
         ||candidate.sequentialInitialization&&stableMember&&(!target

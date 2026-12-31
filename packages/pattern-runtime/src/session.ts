@@ -1,10 +1,11 @@
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
 import { preparePartPublication, readReturnedPartReceipt } from './browser.ts'
+import { completeTransformRosters } from './transform-invocation.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters, matchingSpreadAngles, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
-import { isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
+import { isTransform, validResultKind, isEndpointOperation, validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isPairProjection } from './source-operation.ts'
 import { authorized, validOffsetWarnings } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCensus, validOffsetInvocationCensus } from './source-inspection.ts'
@@ -210,7 +211,7 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
   for(const item of inspections??[]){
     const operation=calls.get(item.target.site)
-    if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation))continue
+    if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation)||isTransform(operation))continue
     const recorded=kinds.get(occurrenceKey({...item.target,projection:operandProjection(item.target.projection)}))
     if(!recorded||item.target.pathKind!==recorded.result)return false
     if(operation==='split'&&item.role==='at'){if(item.value.kind!=='point')return false;continue}
@@ -219,7 +220,7 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
   for(const item of bindings??[]){
     if(!item.geometry)continue
     const operation=calls.get(item.geometry.site)
-    if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation))continue
+    if(!operation||!hasDynamicPathKind(operation)||isEndpointOperation(operation)||isTransform(operation))continue
     const kind=kinds.get(occurrenceKey({...item.geometry,projection:operandProjection(item.geometry.projection)}))?.result
     if(!kind||kind!==item.geometry.pathKind||item.value.kind==='path'&&item.value.pathKind!==kind)return false
   }
@@ -229,7 +230,7 @@ function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUs
 // and the same invocation coordinate. A missing sibling is not an editable
 // single-result call. A sibling need not be returned/rendered by the author.
 function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullable<SourceUse['input']>[]|undefined,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
-  const operations=new Map(sites.calls.filter(c=>c.operation==='split'||isEndpointOperation(c.operation)).map(c=>[c.id,c.operation]))
+  const operations=new Map(sites.calls.filter(c=>c.operation==='split'||isEndpointOperation(c.operation)||isTransform(c.operation)).map(c=>[c.id,c.operation]))
   const ids=new Set(operations.keys())
   const needsCensus=[...operations.values()].some(isEndpointOperation)
   if(needsCensus&&!census||census&&!validOffsetInvocationCensus(census,true))return false
@@ -251,17 +252,23 @@ function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullab
   if(groups.size!==byInvocation.size)return false
   const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r.value]))
   const exactResults=new Map(rows.filter(r=>r.role==='result').map(r=>[resultReceiptKey(r.target),r]))
-  const exactObject=(o:SourceUse['target'])=>operations.get(o.site)==='extendTrim'
-    ?exactResults.get(resultReceiptKey(o))?.target.pathKind===o.pathKind
-    :matchesPairObject(o,exactResults.get(resultReceiptKey(o)))
+  const exactObject=(o:SourceUse['target'])=>{
+    const result=exactResults.get(resultReceiptKey(o)),operation=operations.get(o.site)!
+    if(operation==='extendTrim'||isTransform(operation))
+      return !!result&&result.target.pathKind===o.pathKind&&result.target.resultKind===o.resultKind
+    return matchesPairObject(o,result)
+  }
   for(const use of uses??[]){
     if(ids.has(use.target.site)&&!exactObject(use.target))return false
     if(use.input&&ids.has(use.input.site)&&!exactObject(use.input))return false
   }
   for(const [key,operands] of groups){
     const group=byInvocation.get(key),op=operations.get(operands[0]!.target.site)
-    if(operands.length!==2||!group||group.length!==(op==='corner'?9:op==='edge'?8:4))return false
-    if(op!=='split'){
+    if(!group||!op)return false
+    if(isTransform(op)){
+      if(operands.length!==group.filter(r=>r.role!=='result'&&(r.value.kind==='point'||r.value.kind==='path')).length)return false
+    }else if(operands.length!==2||group.length!==(op==='corner'?9:op==='edge'?8:4))return false
+    if(isEndpointOperation(op)){
       const primary=operands.find(u=>u.role===(op==='edge'||op==='corner'?'line1':'source'))
       if(!primary||!sameSummary(primary.target,declared.get(key)))return false
       if(op==='corner'){
@@ -278,7 +285,7 @@ function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullab
       const row=group.find(r=>r.role===use.role),v=row?.value
       if(!row||!v||!sameSummary(row.target,use.target))return false
       if(op==='corner'&&(v.kind!=='path'||v.pathKind!==use.pathKinds?.input))return false
-      if(op!=='split'){
+      if(isEndpointOperation(op)){
         const origin=exactResults.get(resultReceiptKey(use.target))?.endpointSources?.[use.role==='target'?1:0]
         if(origin===undefined||!sameSummary(origin,use.input??null))return false
       }
@@ -364,7 +371,11 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       selected=(selected as Record<string,unknown>)[key]
     }
     if(!selected||typeof selected!=='object')return false
-    if(hasDynamicPathKind(call.operation)&&output.projection!=='intersection'){
+    if(!validResultKind(call.operation,output))return false
+    if(output.resultKind==='point'){
+      const point=selected as Record<string,unknown>
+      if(!Number.isFinite(point.x)||!Number.isFinite(point.y)||Object.keys(point).length!==2)return false
+    }else if(hasDynamicPathKind(call.operation)&&output.projection!=='intersection'){
       const kind=output.pathKind
       if(!sourceMatchesPathKind('reverse',kind))return false
       if(preview&&(call.operation==='corner'&&operandProjection(output.projection)==='arc'?'arc':reverseKinds.get(occurrenceKey({...output,projection:operandProjection(output.projection)})))!==kind)return false
@@ -386,7 +397,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
       &&(target?validInvocationProjection(call.operation,occurrence.projection):validSourceProjection(call.operation,occurrence.projection))
       &&(isPairProjection(occurrence.projection)?Number.isSafeInteger(occurrence.splitId)&&occurrence.splitId!>=0:occurrence.splitId===undefined)
-      &&(hasDynamicPathKind(call.operation)&&occurrence.projection!=='intersection'?sourceMatchesPathKind(call.operation,occurrence.pathKind):occurrence.pathKind===undefined)
+      &&validResultKind(call.operation,occurrence)
   }
   const seen=new Set<string>()
   const reverseKinds=new Map<string,NonNullable<SourceUse['pathKinds']>>()
@@ -398,11 +409,11 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       if(!validScalarUse(use,operation,use.input?calls.get(use.input.site)?.operation:undefined))return false
     }else if(operation==='offsetLine'){
       if(!validOffsetUse(use,use.input?calls.get(use.input.site)?.operation:undefined))return false
-    }else if(operation&&(operation==='split'||isEndpointOperation(operation))){
+    }else if(operation&&(operation==='split'||isEndpointOperation(operation)||isTransform(operation))){
       if(use.pathKinds)reverseKinds.set(occurrenceKey(use.target),use.pathKinds)
     }else if(operation==='reverse'){
       const kinds=use.pathKinds
-      if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&sourceReferenceKind(calls.get(use.input.site)?.operation??'',use.input.projection)!=='path')return false
+      if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&sourceReferenceKind(calls.get(use.input.site)?.operation??'',use.input)!=='path')return false
       const occurrence=occurrenceKey(use.target)
       if(reverseKinds.has(occurrence))return false
       reverseKinds.set(occurrence,kinds)
@@ -414,7 +425,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     if(seen.has(key))return false
     seen.add(key)
   }
-  if(!completeConstructionUseRosters(sites,uses))return false
+  if(!completeConstructionUseRosters(sites,uses)||!completeTransformRosters(sites,uses,false))return false
   const inputKind=(input:NonNullable<SourceUse['input']>)=>calls.get(input.site)?.operation==='corner'&&operandProjection(input.projection)==='arc'
     ?'arc':reverseKinds.get(occurrenceKey({...input,projection:operandProjection(input.projection)}))?.result
   for(const use of uses){
