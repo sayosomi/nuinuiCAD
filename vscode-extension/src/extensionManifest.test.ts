@@ -959,7 +959,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.pickReferenceFromCanvas", when: referencePickContextWhen, group: "2_reference@1" },
       { command: "nuinuiCAD.stepSourceValueForward", when: sourceValueStepContextWhen, group: "3_value@1" },
       { command: "nuinuiCAD.stepSourceValueBackward", when: sourceValueStepContextWhen, group: "3_value@2" },
-      { command: "nuinuiCAD.showEvaluationResult", when: sourcePaletteWhen, group: "3_value@3" }
+      { command: "nuinuiCAD.showEvaluationResult", when: sourceRevealPaletteWhen, group: "3_value@3" }
     ]);
     const placements = Object.entries(menus ?? {});
     expect(placements.flatMap(([menu, items]) => items.filter(({ submenu }) => submenu === sourceContextMenuId)
@@ -1591,13 +1591,13 @@ it("#1950 exposes one read-only Source command through its three agreed entry po
   const id = "nuinuiCAD.showEvaluationResult";
   const { commands, menus, keybindings } = manifest.contributes ?? {};
   expect(commands?.filter(row => row.command === id)).toEqual([{
-    command: id, title: "%command.showEvaluationResult.title%", category: "nuinuiCAD", enablement: sourcePaletteWhen
+    command: id, title: "%command.showEvaluationResult.title%", category: "nuinuiCAD", enablement: sourceRevealPaletteWhen
   }]);
   const placements = Object.entries(menus ?? {}).flatMap(([menu, rows]) =>
     rows.filter(row => row.command === id).map(row => [menu, row.when]));
-  expect(placements).toEqual([["commandPalette", sourcePaletteWhen], ["nuinuiCAD.sourceContext", sourcePaletteWhen]]);
+  expect(placements).toEqual([["commandPalette", sourceRevealPaletteWhen], ["nuinuiCAD.sourceContext", sourceRevealPaletteWhen]]);
   expect(keybindings?.filter(row => row.command === id)).toEqual([{
-    command: id, key: "ctrl+shift+alt+v", mac: "ctrl+shift+v", when: `editorTextFocus && ${sourcePaletteWhen}`
+    command: id, key: "ctrl+shift+alt+v", mac: "ctrl+shift+v", when: `editorTextFocus && (${sourceRevealPaletteWhen})`
   }]);
   for (const [path, title] of [[packageNlsPath, "Show Evaluation Result"], [packageNlsJaPath, "計算結果を表示"]]) {
     const strings = JSON.parse(await readFile(path!, "utf8")) as Record<string, string>;

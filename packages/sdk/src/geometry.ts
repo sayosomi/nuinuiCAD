@@ -1,5 +1,6 @@
+import type { InspectionValue } from './part-reuse.ts'
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -91,12 +92,26 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-type ConsumedInput={role:string;value:object}
+type ConsumedInput={role:string;value:Point|number}
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
-function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()?[]:undefined}
+function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
   if(inputs?.length)consumedInputs.set(result,inputs)
   return result
+}
+function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=role):number{
+  const number=finite(value,label)
+  if(inputs&&sourceInspectionActive())inputs.push({role,value:number})
+  return number
+}
+function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
+function inspectionValue(value:Point|Path|number):InspectionValue{
+  if(typeof value==='number')return {kind:'number',value}
+  if(points.has(value))return {kind:'point',point:inspectionPoint(value as Point)}
+  const path=value as Path
+  return {kind:'path',pathKind:path.kind,start:inspectionPoint(path.start),end:inspectionPoint(path.end),length:path.length,
+    ...(path.startAngleDeg===undefined?{}:{startAngleDeg:path.startAngleDeg}),
+    ...(path.endAngleDeg===undefined?{}:{endAngleDeg:path.endAngleDeg})}
 }
 function tuple(p: unknown,inputs?:ConsumedInput[],role?:string): [number, number] {
   if (typeof p !== 'object' || p === null || !points.has(p)) {
@@ -150,7 +165,8 @@ export function point(x: number, y: number): Point
 export function point(input: PointInput): Point
 export function point(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['x', 'y'])
-  return pointResult(construct('point', { x: finite(o.x, 'x'), y: finite(o.y, 'y') }))
+  const inputs=captureInputs()
+  return retainInputs(pointResult(construct('point', { x: measuredNumber(o.x,'x',inputs), y: measuredNumber(o.y,'y',inputs) })),inputs)
 }
 /** Construct a point offset from another point.
  * @param from Reference point to move from.
@@ -165,7 +181,7 @@ export function offset(input: OffsetInput): Point
 export function offset(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'dx', 'dy'])
   const inputs=captureInputs()
-  return retainInputs(pointResult(construct('offset', { from: tuple(o.from,inputs,'from'), dx: finite(o.dx, 'dx'), dy: finite(o.dy, 'dy') })),inputs)
+  return retainInputs(pointResult(construct('offset', { from: tuple(o.from,inputs,'from'), dx: measuredNumber(o.dx,'dx',inputs), dy: measuredNumber(o.dy,'dy',inputs) })),inputs)
 }
 /** Construct a point from an angle and signed distance.
  * @param from Reference point to move from.
@@ -180,7 +196,7 @@ export function polar(input: PolarInput): Point
 export function polar(input: unknown, ...rest: unknown[]): Point {
   const o = namedOrPositional(input, rest, ['from', 'angle', 'distance'])
   const inputs=captureInputs()
-  return retainInputs(pointResult(construct('polar', { from: tuple(o.from,inputs,'from'), angle: finite(o.angle, 'angle'), distance: finite(o.distance, 'distance') })),inputs)
+  return retainInputs(pointResult(construct('polar', { from: tuple(o.from,inputs,'from'), angle: measuredNumber(o.angle,'angle',inputs), distance: measuredNumber(o.distance,'distance',inputs) })),inputs)
 }
 const pathFields = ['start', 'end', 'length', 'startAngle', 'endAngle', 'startTangentAngle', 'endTangentAngle'] as const
 /** Construct a straight segment from start to end, measured in mm.
@@ -228,12 +244,12 @@ export function bezier(input: unknown, ...rest: unknown[]): Bezier {
   const inputs=captureInputs()
   const intermediates = Array.from(knots, (k: unknown,index) => {
     const knot = objectRecord(k, ['point', 'angle', 'incoming', 'outgoing'])
-    return { point: tuple(knot.point,inputs,'intermediates['+index+'].point'), angle: finite(knot.angle, 'angle'),
-      incoming: finite(knot.incoming, 'incoming'), outgoing: finite(knot.outgoing, 'outgoing') }
+    return { point: tuple(knot.point,inputs,'intermediates['+index+'].point'), angle: measuredNumber(knot.angle,'intermediates['+index+'].angle',inputs,'angle'),
+      incoming: measuredNumber(knot.incoming,'intermediates['+index+'].incoming',inputs,'incoming'), outgoing: measuredNumber(knot.outgoing,'intermediates['+index+'].outgoing',inputs,'outgoing') }
   })
   const result = objectRecord(construct('bezier', {
-    start: tuple(named ? o.start : input,inputs,'start'), startAngle: finite(o.startAngle, 'startAngle'), startLength: finite(o.startLength, 'startLength'),
-    intermediates, end: tuple(named ? o.end : rest[0],inputs,'end'), endAngle: finite(o.endAngle, 'endAngle'), endLength: finite(o.endLength, 'endLength'),
+    start: tuple(named ? o.start : input,inputs,'start'), startAngle: measuredNumber(o.startAngle,'startAngle',inputs), startLength: measuredNumber(o.startLength,'startLength',inputs),
+    intermediates, end: tuple(named ? o.end : rest[0],inputs,'end'), endAngle: measuredNumber(o.endAngle,'endAngle',inputs), endLength: measuredNumber(o.endLength,'endLength',inputs),
   }), [...pathFields, 'joins', 'segments'])
   if (!Array.isArray(result.joins) || !Array.isArray(result.segments)) throw new Error('Invalid WASM Bezier result')
   const joins = Object.freeze(result.joins.map(pointFromPair))
@@ -331,7 +347,13 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   }
   if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
-    if(inputs){recordSourceUses(value,inputs);consumedInputs.delete(value)}
+    if(inputs){
+      const references=inputs.filter((input):input is {role:string;value:Point}=>typeof input.value!=='number')
+      if(references.length)recordSourceUses(value,references)
+      if(sourceInspectionActive())recordSourceInspections(value,[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),
+        {role:'result',value:inspectionValue(value as Point|Path)}])
+      consumedInputs.delete(value)
+    }
   }
   return value
 }
