@@ -537,6 +537,13 @@ where
         .find_map(|segment| reverse_direction(direction(segment)))
 }
 
+pub(crate) fn bezier_public_angles(segments: &[Value]) -> (Option<f64>, Option<f64>) {
+    (
+        first_segment_direction(segments, bezier_start_forward_direction),
+        last_interior_direction(segments, bezier_end_forward_direction),
+    )
+}
+
 fn arc_endpoint_directions(geometry: &Value) -> (Option<f64>, Option<f64>) {
     let radius = geometry
         .get("radius")
@@ -698,9 +705,7 @@ pub(crate) fn computed_reference_value(geometry: &Value, property: &str) -> Opti
                 let segments = geometry.get("segments")?.as_array()?;
                 let first = segments.first();
                 let last = segments.last();
-                let start_direction =
-                    first_segment_direction(segments, bezier_start_forward_direction);
-                let end_direction = last_interior_direction(segments, bezier_end_forward_direction);
+                let (start_direction, end_direction) = bezier_public_angles(segments);
                 match property {
                     "length" => geometry.get("length")?.as_f64(),
                     "startAngleDeg" => start_direction,

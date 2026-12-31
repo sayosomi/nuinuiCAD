@@ -102,7 +102,10 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
   return Array.isArray(value)&&value.length<=10000&&value.every((item:unknown)=>{
     if(!item||typeof item!=='object')return false
     const r=item as Record<string,unknown>
+    const kinds=r.pathKinds
+    const pathKind=(v:unknown)=>v==='segment'||v==='bezier'||v==='arc'||v==='polyline'
     return typeof r.role==='string'&&r.role.length<=16384&&validOccurrence(r.target)&&(r.input===undefined||validOccurrence(r.input))
+      &&(kinds===undefined||!!kinds&&typeof kinds==='object'&&Object.keys(kinds).length===2&&pathKind((kinds as Record<string,unknown>).input)&&pathKind((kinds as Record<string,unknown>).result))
   })
 }
 

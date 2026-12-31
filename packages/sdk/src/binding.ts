@@ -63,7 +63,15 @@ export function finite(value: unknown, label: string): number {
 
 export function construct(op: string, args: object): unknown {
   const wasm = requireGeometryWasm()
-  const request = encoder.encode(JSON.stringify({ version: 1, geometry: { op, ...args } }))
+  // JSON numeric deserialization on the native boundary can round a
+  // shortest decimal by an ULP. Carry exact finite binary64 inputs as
+  // decimal strings; Rust parses these without changing legacy parsing.
+  const geometry = JSON.stringify({ op, ...args },(_key,value:unknown)=>{
+    if(typeof value!=='number')return value
+    if(!Number.isFinite(value))throw new TypeError('Geometry requires finite numeric values')
+    return Object.is(value,-0)?'-0':value.toString()
+  })
+  const request=encoder.encode('{"version":1,"geometry":'+geometry+'}')
   try {
     const input = wasm.nui_geometry_prepare(request.byteLength) >>> 0
     if (!input) throw new Error('Geometry WASM rejected the request size')

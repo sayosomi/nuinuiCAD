@@ -10,9 +10,12 @@ use super::geometry_value_runtime::identity_free_geometry_value;
 use super::geometry_value_runtime::{
     identity_free_arc_value, identity_free_polyline_value, polyline_json,
 };
-use super::numeric_expression::arc_public_angles;
+use super::numeric_expression::{
+    arc_public_angles, bezier_public_angles, computed_reference_value,
+};
+use super::path_reverse_geometry::reverse_identity_free_path;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::fmt;
 use std::marker::PhantomData;
@@ -20,6 +23,7 @@ use std::marker::PhantomData;
 // Derived struct deserialization also accepts positional sequences. At this
 // JSON boundary named records must be objects, preserving the normal serde
 // field/duplicate validation rather than round-tripping through a Value.
+#[derive(Serialize)]
 struct Object<T>(T);
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -37,6 +41,50 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+// The private SDK sends decimal strings from JS Number.toString so
+// Rust's correctly rounded f64 parser preserves the original binary64.
+// The earlier numeric JSON form remains accepted for existing callers,
+// but default serde_json float parsing is not a lossless carrier.
+#[derive(Clone, Copy)]
+struct WireNumber(f64);
+impl<'de> Deserialize<'de> for WireNumber {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NumberVisitor;
+        impl<'de> Visitor<'de> for NumberVisitor {
+            type Value = WireNumber;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a finite number or its exact decimal representation")
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                if value.is_finite() {
+                    Ok(WireNumber(value))
+                } else {
+                    Err(E::custom("Non-finite geometry number"))
+                }
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                self.visit_f64(value as f64)
+            }
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                self.visit_f64(value as f64)
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                let number = value.parse::<f64>().map_err(E::custom)?;
+                self.visit_f64(number)
+            }
+        }
+        deserializer.deserialize_any(NumberVisitor)
+    }
+}
+impl Serialize for WireNumber {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.0)
+    }
+}
+fn wire_point([x, y]: [WireNumber; 2]) -> Result<StructuralPoint, String> {
+    point([x.0, y.0])
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -48,52 +96,119 @@ struct Request {
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Geometry {
     Point {
-        x: f64,
-        y: f64,
+        x: WireNumber,
+        y: WireNumber,
     },
     Offset {
-        from: [f64; 2],
-        dx: f64,
-        dy: f64,
+        from: [WireNumber; 2],
+        dx: WireNumber,
+        dy: WireNumber,
     },
     Polar {
-        from: [f64; 2],
-        angle: f64,
-        distance: f64,
+        from: [WireNumber; 2],
+        angle: WireNumber,
+        distance: WireNumber,
     },
     Segment {
-        start: [f64; 2],
-        end: [f64; 2],
+        start: [WireNumber; 2],
+        end: [WireNumber; 2],
     },
     Polyline {
-        points: Vec<[f64; 2]>,
+        points: Vec<[WireNumber; 2]>,
         closed: bool,
+    },
+    Reverse {
+        path: Object<WirePath>,
+        direction: Option<ArcDirection>,
     },
     #[serde(rename_all = "camelCase")]
     Arc {
-        center: [f64; 2],
-        radius: f64,
-        start_angle: f64,
-        end_angle: f64,
+        center: [WireNumber; 2],
+        radius: WireNumber,
+        start_angle: WireNumber,
+        end_angle: WireNumber,
         direction: ArcDirection,
     },
     #[serde(rename_all = "camelCase")]
     Through {
-        point1: [f64; 2],
-        point2: [f64; 2],
-        point3: [f64; 2],
-        start_angle: f64,
-        end_angle: f64,
+        point1: [WireNumber; 2],
+        point2: [WireNumber; 2],
+        point3: [WireNumber; 2],
+        start_angle: WireNumber,
+        end_angle: WireNumber,
     },
     #[serde(rename_all = "camelCase")]
     Bezier {
-        start: [f64; 2],
-        start_angle: f64,
-        start_length: f64,
+        start: [WireNumber; 2],
+        start_angle: WireNumber,
+        start_length: WireNumber,
         intermediates: Vec<Object<Knot>>,
-        end: [f64; 2],
-        end_angle: f64,
-        end_length: f64,
+        end: [WireNumber; 2],
+        end_angle: WireNumber,
+        end_length: WireNumber,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WirePosition {
+    x: WireNumber,
+    y: WireNumber,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WireLineSegment {
+    start: Object<WirePosition>,
+    end: Object<WirePosition>,
+    length: WireNumber,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WireCubic {
+    start: Object<WirePosition>,
+    control1: Object<WirePosition>,
+    control2: Object<WirePosition>,
+    end: Object<WirePosition>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum WirePath {
+    #[serde(rename_all = "camelCase")]
+    Line {
+        start: Object<WirePosition>,
+        end: Object<WirePosition>,
+        length: WireNumber,
+        start_angle_deg: Option<WireNumber>,
+        end_angle_deg: Option<WireNumber>,
+        start_tangent_angle_deg: Option<WireNumber>,
+        end_tangent_angle_deg: Option<WireNumber>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ArcLine {
+        center: Object<WirePosition>,
+        start: Object<WirePosition>,
+        end: Object<WirePosition>,
+        radius: WireNumber,
+        length: WireNumber,
+        start_angle_deg: WireNumber,
+        end_angle_deg: WireNumber,
+        start_tangent_angle_deg: WireNumber,
+        end_tangent_angle_deg: WireNumber,
+        sweep_angle_deg: WireNumber,
+    },
+    BezierCurve {
+        segments: Vec<Object<WireCubic>>,
+        length: WireNumber,
+    },
+    #[serde(rename_all = "camelCase")]
+    Polyline {
+        segments: Vec<Object<WireLineSegment>>,
+        closed: bool,
+        start: Object<WirePosition>,
+        end: Object<WirePosition>,
+        length: WireNumber,
+        start_tangent_angle_deg: Option<WireNumber>,
+        end_tangent_angle_deg: Option<WireNumber>,
     },
 }
 
@@ -116,10 +231,10 @@ impl ArcDirection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Knot {
-    point: [f64; 2],
-    angle: f64,
-    incoming: f64,
-    outgoing: f64,
+    point: [WireNumber; 2],
+    angle: WireNumber,
+    incoming: WireNumber,
+    outgoing: WireNumber,
 }
 
 fn finite(values: &[f64]) -> Result<(), String> {
@@ -139,7 +254,11 @@ fn pair(p: StructuralPoint) -> Result<Value, String> {
     Ok(json!([p.x, p.y]))
 }
 
-fn arc_result(arc: StructuralArcLine, direction: &str) -> Result<Value, String> {
+fn arc_result(
+    arc: StructuralArcLine,
+    direction: &str,
+    verify_construction: bool,
+) -> Result<Value, String> {
     finite(&[
         arc.center.x,
         arc.center.y,
@@ -178,7 +297,7 @@ fn arc_result(arc: StructuralArcLine, direction: &str) -> Result<Value, String> 
     // Do not expose a Path whose canonical endpoint and traversal disagree.
     // Reuse the same native kernel for this bounded admission proof; this
     // does not replace any authored geometry or change legacy evaluation.
-    if arc.radius > super::math::CIRCLE_EPSILON {
+    if verify_construction && arc.radius > super::math::CIRCLE_EPSILON {
         if start_radius.is_none() || end_radius.is_none() {
             return Err("Arc endpoints cannot be represented at this coordinate precision".into());
         }
@@ -210,23 +329,233 @@ fn arc_result(arc: StructuralArcLine, direction: &str) -> Result<Value, String> 
     )
 }
 
+fn value_position(value: &Value) -> Result<StructuralPoint, String> {
+    let x = native_number(value, "x")?;
+    let y = native_number(value, "y")?;
+    point([x, y])
+}
+fn native_number(value: &Value, key: &str) -> Result<f64, String> {
+    value
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| format!("Missing finite path field: {key}"))
+}
+fn native_point(value: &Value, key: &str) -> Result<StructuralPoint, String> {
+    value_position(
+        value
+            .get(key)
+            .ok_or_else(|| format!("Missing path point: {key}"))?,
+    )
+}
+fn equal_points(a: StructuralPoint, b: StructuralPoint) -> bool {
+    a.x == b.x && a.y == b.y
+}
+// Trusted SDK carriers are strict at the raw boundary too: reject absent,
+// disconnected or non-finite geometry before applying native mutations.
+fn validate_path(path: &Value) -> Result<(), String> {
+    let bad = || "Invalid canonical path geometry".to_owned();
+    if native_number(path, "length")? < 0.0 {
+        return Err(bad());
+    }
+    match path.get("kind").and_then(Value::as_str) {
+        Some("line") => {
+            let start = native_point(path, "start")?;
+            let end = native_point(path, "end")?;
+            if segment_geometry_kernel(start, end).length != native_number(path, "length")? {
+                return Err(bad());
+            }
+        }
+        Some("arcLine") => {
+            native_point(path, "center")?;
+            native_point(path, "start")?;
+            native_point(path, "end")?;
+            let radius = native_number(path, "radius")?;
+            let sweep = native_number(path, "sweepAngleDeg")?;
+            if radius <= 0.0
+                || sweep.abs() > 360.0
+                || radius * sweep.to_radians().abs() != native_number(path, "length")?
+            {
+                return Err(bad());
+            }
+            for key in [
+                "startAngleDeg",
+                "endAngleDeg",
+                "startTangentAngleDeg",
+                "endTangentAngleDeg",
+            ] {
+                native_number(path, key)?;
+            }
+        }
+        Some(kind @ ("bezierCurve" | "polyline")) => {
+            let segments = path
+                .get("segments")
+                .and_then(Value::as_array)
+                .ok_or_else(bad)?;
+            if segments.is_empty() {
+                return Err(bad());
+            }
+            let mut previous = None;
+            for segment in segments {
+                let start = native_point(segment, "start")?;
+                let end = native_point(segment, "end")?;
+                if previous.is_some_and(|p| !equal_points(start, p)) {
+                    return Err(bad());
+                }
+                if kind == "bezierCurve" {
+                    native_point(segment, "control1")?;
+                    native_point(segment, "control2")?;
+                } else if native_number(segment, "length")?
+                    != segment_geometry_kernel(start, end).length
+                {
+                    return Err(bad());
+                }
+                previous = Some(end);
+            }
+            if kind == "polyline" {
+                let length = native_number(path, "length")?;
+                let lengths = segments
+                    .iter()
+                    .map(|s| native_number(s, "length"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if lengths.iter().sum::<f64>() != length
+                    && lengths.iter().rev().sum::<f64>() != length
+                {
+                    return Err(bad());
+                }
+                let start = native_point(path, "start")?;
+                let end = native_point(path, "end")?;
+                let closed = path
+                    .get("closed")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(bad)?;
+                let first = native_point(&segments[0], "start")?;
+                let last = previous.ok_or_else(bad)?;
+                if !equal_points(start, first)
+                    || if closed {
+                        !equal_points(start, end)
+                            || (last.x - start.x).hypot(last.y - start.y)
+                                > super::math::CIRCLE_EPSILON
+                    } else {
+                        !equal_points(end, last)
+                    }
+                {
+                    return Err(bad());
+                }
+            }
+        }
+        _ => return Err(bad()),
+    }
+    Ok(())
+}
+fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Value, String> {
+    let canonical = serde_json::to_value(path).map_err(|e| e.to_string())?;
+    validate_path(&canonical)?;
+    let kind = canonical
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing path kind".to_owned())?;
+    if (kind == "arcLine") != direction.is_some() {
+        return Err("Arc direction is required only for an arc".into());
+    }
+    let next = reverse_identity_free_path(&canonical)
+        .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
+    validate_path(&next)?;
+    match kind {
+        "line" => {
+            let start = computed_reference_value(&next, "startAngleDeg");
+            let end = computed_reference_value(&next, "endAngleDeg");
+            Ok(
+                json!({"start":pair(native_point(&next,"start")?)?,"end":pair(native_point(&next,"end")?)?,"length":next["length"],"startAngle":start,"endAngle":end,"startTangentAngle":start,"endTangentAngle":end}),
+            )
+        }
+        "arcLine" => {
+            let direction = direction.unwrap().as_str();
+            let old_sweep = native_number(&canonical, "sweepAngleDeg")?;
+            if old_sweep > 0.0 && direction != "counterclockwise"
+                || old_sweep < 0.0 && direction != "clockwise"
+            {
+                return Err("Inconsistent arc direction".into());
+            }
+            let direction = if direction == "clockwise" {
+                "counterclockwise"
+            } else {
+                "clockwise"
+            };
+            arc_result(
+                StructuralArcLine {
+                    center: native_point(&next, "center")?,
+                    start: native_point(&next, "start")?,
+                    end: native_point(&next, "end")?,
+                    radius: native_number(&next, "radius")?,
+                    start_angle_deg: native_number(&next, "startAngleDeg")?,
+                    end_angle_deg: native_number(&next, "endAngleDeg")?,
+                    start_tangent_angle_deg: native_number(&next, "startTangentAngleDeg")?,
+                    end_tangent_angle_deg: native_number(&next, "endTangentAngleDeg")?,
+                    sweep_angle_deg: native_number(&next, "sweepAngleDeg")?,
+                    length: native_number(&next, "length")?,
+                },
+                direction,
+                false,
+            )
+        }
+        "bezierCurve" => {
+            let segments = next["segments"]
+                .as_array()
+                .ok_or_else(|| "Missing reversed segments".to_owned())?;
+            let joins = segments
+                .iter()
+                .skip(1)
+                .map(|s| pair(native_point(s, "start")?))
+                .collect::<Result<Vec<_>, _>>()?;
+            let (public_start, public_end) = bezier_public_angles(segments);
+            let start = pair(native_point(
+                segments
+                    .first()
+                    .ok_or_else(|| "Missing first cubic".to_owned())?,
+                "start",
+            )?)?;
+            let end = pair(native_point(
+                segments
+                    .last()
+                    .ok_or_else(|| "Missing last cubic".to_owned())?,
+                "end",
+            )?)?;
+            Ok(
+                json!({"start":start,"end":end,"joins":joins,"segments":segments,"length":next["length"],
+                "startAngle":next["startTangentAngleDeg"],"endAngle":next["endTangentAngleDeg"],"startTangentAngle":next["startTangentAngleDeg"],"endTangentAngle":next["endTangentAngleDeg"],"publicStartAngle":public_start,"publicEndAngle":public_end}),
+            )
+        }
+        "polyline" => {
+            let value = identity_free_polyline_value(&next)
+                .ok_or_else(|| "Invalid reversed polyline".to_owned())?;
+            Ok(json!({"path":value}))
+        }
+        _ => Err("Unsupported path kind".into()),
+    }
+}
+
 fn construct(geometry: Geometry) -> Result<Value, String> {
     match geometry {
-        Geometry::Point { x, y } => Ok(json!({"point":pair(point([x,y])?)?})),
+        Geometry::Point { x, y } => Ok(json!({"point":pair(wire_point([x,y])?)?})),
         Geometry::Offset { from, dx, dy } => {
+            let (dx, dy) = (dx.0, dy.0);
             finite(&[dx, dy])?;
-            Ok(json!({"point":pair(offset_point_geometry_kernel(point(from)?, dx, dy))?}))
+            Ok(json!({"point":pair(offset_point_geometry_kernel(wire_point(from)?, dx, dy))?}))
         }
         Geometry::Polar {
             from,
             angle,
             distance,
         } => {
+            let (angle, distance) = (angle.0, distance.0);
             finite(&[angle, distance])?;
-            Ok(json!({"point":pair(polar_point_geometry_kernel(point(from)?, angle,distance))?}))
+            Ok(
+                json!({"point":pair(polar_point_geometry_kernel(wire_point(from)?, angle,distance))?}),
+            )
         }
         Geometry::Segment { start, end } => {
-            let segment = segment_geometry_kernel(point(start)?, point(end)?);
+            let segment = segment_geometry_kernel(wire_point(start)?, wire_point(end)?);
             finite(&[segment.length])?;
             for angle in [
                 segment.start_angle_deg,
@@ -248,13 +577,17 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
         Geometry::Polyline { points, closed } => {
             let points = points
                 .into_iter()
-                .map(point)
+                .map(wire_point)
                 .collect::<Result<Vec<_>, _>>()?;
             let value = polyline_json(&points, closed)
                 .and_then(|value| identity_free_polyline_value(&value))
                 .ok_or_else(|| "Polyline requires valid finite geometry and at least two open or three closed points".to_owned())?;
             Ok(json!({"path":value}))
         }
+        Geometry::Reverse {
+            path: Object(path),
+            direction,
+        } => reverse_result(path, direction),
         Geometry::Arc {
             center,
             radius,
@@ -262,6 +595,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             end_angle,
             direction,
         } => {
+            let (radius, start_angle, end_angle) = (radius.0, start_angle.0, end_angle.0);
             finite(&[radius, start_angle, end_angle])?;
             if radius <= 0.0 {
                 return Err("Arc radius must be positive".into());
@@ -269,13 +603,14 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             let direction = direction.as_str();
             arc_result(
                 direct_arc_geometry_kernel(
-                    point(center)?,
+                    wire_point(center)?,
                     radius,
                     start_angle,
                     end_angle,
                     direction,
                 ),
                 direction,
+                true,
             )
         }
         Geometry::Through {
@@ -285,16 +620,17 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             start_angle,
             end_angle,
         } => {
+            let (start_angle, end_angle) = (start_angle.0, end_angle.0);
             finite(&[start_angle, end_angle])?;
             let arc = through_arc_geometry_kernel(
-                point(point1)?,
-                point(point2)?,
-                point(point3)?,
+                wire_point(point1)?,
+                wire_point(point2)?,
+                wire_point(point3)?,
                 start_angle,
                 end_angle,
             )
             .ok_or_else(|| "Three points must define a nondegenerate circle".to_owned())?;
-            arc_result(arc, "counterclockwise")
+            arc_result(arc, "counterclockwise", true)
         }
         Geometry::Bezier {
             start,
@@ -305,16 +641,20 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             end_angle,
             end_length,
         } => {
+            let (start_angle, start_length, end_angle, end_length) =
+                (start_angle.0, start_length.0, end_angle.0, end_length.0);
+            let start = start.map(|v| v.0);
+            let end = end.map(|v| v.0);
             finite(&[start_angle, start_length, end_angle, end_length])?;
             let knots = intermediates
                 .into_iter()
                 .map(|Object(k)| {
-                    finite(&[k.angle, k.incoming, k.outgoing])?;
+                    finite(&[k.angle.0, k.incoming.0, k.outgoing.0])?;
                     Ok(ResolvedKnot {
-                        point: point(k.point)?,
-                        angle_deg: k.angle,
-                        incoming_length: k.incoming,
-                        outgoing_length: k.outgoing,
+                        point: wire_point(k.point)?,
+                        angle_deg: k.angle.0,
+                        incoming_length: k.incoming.0,
+                        outgoing_length: k.outgoing.0,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -343,10 +683,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             }) {
                 return Err("Bezier produced non-finite coordinates".into());
             }
+            let (public_start, public_end) = bezier_public_angles(&resolved.segments);
             Ok(
                 json!({"start":start,"end":end,"joins":knots.iter().map(|k|[k.point.x,k.point.y]).collect::<Vec<_>>(),"segments":resolved.segments,"length":resolved.length,
                 "startAngle":start_angle,"endAngle":end_angle,"startTangentAngle":resolved.start_tangent_angle_deg,
-                "endTangentAngle":resolved.end_tangent_angle_deg}),
+                "endTangentAngle":resolved.end_tangent_angle_deg,"publicStartAngle":public_start,"publicEndAngle":public_end}),
             )
         }
     }
@@ -424,6 +765,38 @@ mod wasm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_decimal_wire_preserves_binary64_and_rejects_nonfinite() {
+        for decimal in [
+            "-958924274.6631385",
+            "989358246623.3817",
+            "-999990206550703.5",
+            "5e-324",
+            "1.7976931348623157e308",
+            "-0",
+        ] {
+            let result = execute(
+                &serde_json::to_vec(
+                    &json!({"version":1,"geometry":{"op":"point","x":decimal,"y":"0"}}),
+                )
+                .unwrap(),
+            );
+            assert_eq!(result["ok"], true, "{result}");
+            assert_eq!(
+                result["geometry"]["point"][0].as_f64().unwrap().to_bits(),
+                decimal.parse::<f64>().unwrap().to_bits()
+            );
+        }
+        for decimal in ["NaN", "inf", "1e999", "", " 1"] {
+            let result = execute(
+                &serde_json::to_vec(
+                    &json!({"version":1,"geometry":{"op":"point","x":decimal,"y":"0"}}),
+                )
+                .unwrap(),
+            );
+            assert_eq!(result["ok"], false, "{result}");
+        }
+    }
     #[test]
     fn rejects_non_object_records_and_duplicate_fields() {
         for malformed in [

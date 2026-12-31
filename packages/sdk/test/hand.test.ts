@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline } from '@nuinuicad/sdk'
-import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence } from '@nuinuicad/sdk/development'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse } from '@nuinuicad/sdk'
+import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
 import { nativeReference } from './native-reference.ts'
@@ -373,4 +373,59 @@ test('actual SDK polyline preserves exact native endpoints and ordered lengths',
   // @ts-expect-error mixed form cannot duplicate points
   assert.throws(()=>polyline(points,{points}),/Unknown argument/)
   assert.equal(polyline(points).length,7)
+})
+
+test('SDK wire preserves exact finite JS point coordinates and subsequent path inputs',()=>{
+  for(const x of [-958924274.6631385,989358246623.3817,-999990206550703.5,-961397491879556800000,Number.MIN_VALUE,-Number.MIN_VALUE,Number.MAX_VALUE,-Number.MAX_VALUE,-0]){
+    const p=point(x,x)
+    assert.equal(p.x,x);assert.equal(p.y,x)
+  }
+  const a=point(-958924274.6631385,2.718281828459045),b=point(989358246623.3817,3.141592653589793)
+  const line=segment(a,b)
+  assert.deepEqual(line.start,a);assert.deepEqual(line.end,b)
+  const chain=polyline([a,b,point(0,0)])
+  assert.deepEqual(chain.start,a)
+  for(let i=0;i<1000;i++){
+    const x=(Math.sin(i+1)*1e15)*(10**(i%20-10))
+    assert.equal(point(x,0).x,x)
+  }
+})
+
+test('actual SDK reverses native path kinds, controls, lengths and exact public geometry',()=>{
+  const a=point(0,0),b=point(3,4),c=point(10,2)
+  const line=segment(a,b),back=reverse(line)
+  assert.equal(back.kind,'segment');assert.deepEqual(back.start,line.end);assert.deepEqual(back.end,line.start);assert.equal(back.length,line.length)
+  assert.deepEqual(reverse(back).start,line.start);near(back.startAngleDeg,line.endAngleDeg)
+  const degenerate=bezier(a,b,{startAngle:0,startLength:0,endAngle:45,endLength:0})
+  near(degenerate.startAngleDeg,Math.atan2(4,3)*180/Math.PI);near(degenerate.endAngleDeg,Math.atan2(4,3)*180/Math.PI+180)
+  const curve=bezier(a,c,{startAngle:20,startLength:2,intermediates:[{point:b,angle:45,incoming:1,outgoing:3}],endAngle:0,endLength:2})
+  const reversed=reverse({path:curve}),old=inspectBezierEvidence(curve),next=inspectBezierEvidence(reversed)
+  assert.equal(reversed.kind,'bezier');assert.equal(reversed.length,curve.length);assert.deepEqual(reversed.start,curve.end)
+  assert.deepEqual(next.segments,[...old.segments].reverse().map(s=>({start:s.end,control1:s.control2,control2:s.control1,end:s.start})))
+  assert.deepEqual(inspectBezierEvidence(reverse(reversed)),old)
+  assert.equal(reverse(bezier(a,a,{startAngle:0,startLength:0,endAngle:0,endLength:0})).startAngleDeg,undefined)
+  for(const original of [arc(a,10),arc(a,10,{direction:'clockwise',endAngle:360}),arc(a,10,{direction:'clockwise',endAngle:0}),arc(a,10,1e308,1e308)]){
+    const r=reverse(original),twice=reverse(r)
+    assert.deepEqual(r.start,original.end);assert.deepEqual(r.end,original.start);assert.equal(r.center,original.center)
+    assert.equal(r.length,original.length);assert.equal(Math.abs(r.sweepAngleDeg),Math.abs(original.sweepAngleDeg));assert.notEqual(r.direction,original.direction)
+    assert.deepEqual(twice.start,original.start);assert.deepEqual(twice.end,original.end);assert.equal(twice.direction,original.direction)
+    if(original.startAngleDeg===undefined)assert.equal(r.endAngleDeg,undefined)
+    else near(r.endAngleDeg,original.startAngleDeg)
+  }
+  const boundary=point(9.998955814026944e-10,1.4450823207274258e-11)
+  const closed=polyline([a,b,boundary],true),rclosed=reverse(closed)
+  assert.equal(rclosed.closed,true);assert.equal(rclosed.length,closed.length);assert.deepEqual(rclosed.start,boundary);assert.deepEqual(rclosed.end,boundary)
+  assert.deepEqual(reverse(rclosed).start,closed.start)
+  const large=polyline([a,point(1e16,0),point(1e16,1),point(1e16,2)]),rlarge=reverse(large)
+  assert.equal(rlarge.length,large.length);assert.equal(rlarge.length,1e16)
+  const rendered=canvasGeometry(rlarge,['large'])
+  assert.equal(rendered?.kind,'polyline')
+  if(rendered?.kind==='polyline'){
+    assert.equal(rendered.reverseSum,true);assert.notEqual(rendered.segments.reduce((sum,s)=>sum+s.length,0),rendered.length)
+    assert.equal(rendered.segments.reduceRight((sum,s)=>sum+s.length,0),rendered.length)
+  }
+  assert.equal(canvasGeometry(reverse(rlarge),['large'])?.kind,'polyline')
+  assert.throws(()=>reverse({...line}),/Expected/)
+  // @ts-expect-error a Point is not a Path
+  assert.throws(()=>reverse(a),/Expected|Unknown/)
 })

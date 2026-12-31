@@ -155,3 +155,13 @@ test('real wasm: polyline uses exact ordered segments, closure and failure recov
   for(const invalid of [{points:[[0,0]],closed:false},{points:[[0,0],[3,4]],closed:true},{points:[[-1e308,0],[1e308,0]],closed:false},{points:[[0,0],null],closed:false}])assert.equal(h.call({op:'polyline',...invalid}).ok,false);
   assert.equal(h.call({op:'polyline',points,closed:true}).ok,true);
 });
+
+test('real wasm exact decimal wire preserves JS binary64',async()=>{
+  const h=await host()
+  for(const x of [-958924274.6631385,989358246623.3817,-999990206550703.5,-961397491879556800000,Number.MIN_VALUE,-Number.MIN_VALUE,Number.MAX_VALUE,-Number.MAX_VALUE,-0]){
+    const r=h.call({op:'point',x:Object.is(x,-0)?'-0':x.toString(),y:'0'})
+    assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.geometry.point[0],x)
+  }
+  for(const x of ['NaN','inf','1e999','', ' 1'])assert.equal(h.call({op:'point',x,y:'0'}).ok,false)
+  assert.equal(h.call({op:'point',x:'2',y:'3'}).ok,true)
+})

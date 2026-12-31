@@ -5,11 +5,12 @@ type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
 export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'|'center'; frames:readonly SourceFrame[] }>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
-export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence}>
+export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'
+export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'choice';value:'clockwise'|'counterclockwise'} | {kind:'point';point:InspectionPoint} |
-  {kind:'path';pathKind:'segment'|'bezier'|'arc'|'polyline';start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
+  {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
 export type SourceInspection = Readonly<{target:SourceOccurrence;role:string;value:InspectionValue}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
@@ -337,18 +338,18 @@ export function recordBindingInspection(binding:string,value:BindingInspection['
   // mistake another valid execution for this unavailable declaration.
   source.bindingInspections.push({binding,instance,ordinal,frames,value,...(origin?{geometry:origin}:{})})
 }
-export function recordSourceUses(result:object,inputs:readonly {role:string;value:object}[]):void{
+export function recordSourceUses(result:object,inputs:readonly {role:string;value:object;pathKinds?:SourceUse['pathKinds']}[]):void{
   const source=transaction?.source,target=source?.receipts.get(result)
   if(!source||source.usesOverflow)return
   // A traced construction whose parent occurrence was not identifiable
   // must not silently disappear from the proof's execution census.
   if(!target){source.usesOverflow=true;source.uses=[];return}
-  for(const {role,value} of inputs){
+  for(const {role,value,pathKinds} of inputs){
     const input=source.receipts.get(value)
     const size=(o:SourceOccurrence)=>o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-    source.usesChars+=role.length+(input?size(input):0)+size(target)
+    source.usesChars+=role.length+(input?size(input):0)+size(target)+(pathKinds?pathKinds.input.length+pathKinds.result.length:0)
     if(source.uses.length>=10000||source.usesChars>2*1024*1024){source.usesOverflow=true;source.uses=[];return}
-    source.uses.push({target,role,...(input?{input}:{})})
+    source.uses.push({target,role,...(input?{input}:{}),...(pathKinds?{pathKinds}:{})})
   }
 }
 // Const initializers are evaluated exactly once by the normal author

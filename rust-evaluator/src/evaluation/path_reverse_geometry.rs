@@ -16,10 +16,9 @@ fn swap_fields(next: &mut Value, first: &str, second: &str) -> Option<()> {
     Some(())
 }
 
-fn reverse_line(line: &Value) -> Option<Value> {
+fn reverse_line_shape(line: &Value) -> Option<Value> {
     let mut next = line.clone();
     swap_fields(&mut next, "start", "end")?;
-    swap_fields(&mut next, "startPointId", "endPointId")?;
     let start = value_point(next.get("start")?)?;
     let end = value_point(next.get("end")?)?;
     let start_angle = angle_of_point(start, end);
@@ -28,6 +27,12 @@ fn reverse_line(line: &Value) -> Option<Value> {
     next["endAngleDeg"] = json!(end_angle);
     next["startTangentAngleDeg"] = json!(start_angle);
     next["endTangentAngleDeg"] = json!(end_angle);
+    Some(next)
+}
+
+fn reverse_line(line: &Value) -> Option<Value> {
+    let mut next = reverse_line_shape(line)?;
+    swap_fields(&mut next, "startPointId", "endPointId")?;
     Some(next)
 }
 
@@ -49,21 +54,29 @@ fn reverse_arc(arc: &Value) -> Option<Value> {
     Some(next)
 }
 
-fn reverse_bezier_segment(segment: &Value) -> Option<Value> {
+fn reverse_bezier_segment_shape(segment: &Value) -> Option<Value> {
     let mut next = segment.clone();
     swap_fields(&mut next, "start", "end")?;
-    swap_fields(&mut next, "startPointId", "endPointId")?;
     swap_fields(&mut next, "control1", "control2")?;
     Some(next)
 }
 
-fn reverse_bezier(curve: &Value) -> Option<Value> {
+fn reverse_bezier_segment(segment: &Value) -> Option<Value> {
+    let mut next = reverse_bezier_segment_shape(segment)?;
+    swap_fields(&mut next, "startPointId", "endPointId")?;
+    Some(next)
+}
+
+fn reverse_bezier_shape(
+    curve: &Value,
+    reverse_segment: fn(&Value) -> Option<Value>,
+) -> Option<Value> {
     let segments = curve
         .get("segments")?
         .as_array()?
         .iter()
         .rev()
-        .map(reverse_bezier_segment)
+        .map(reverse_segment)
         .collect::<Option<Vec<_>>>()?;
     let first = segments.first()?;
     let last = segments.last()?;
@@ -71,6 +84,15 @@ fn reverse_bezier(curve: &Value) -> Option<Value> {
     let start_control = value_point(first.get("control1")?)?;
     let end = value_point(last.get("end")?)?;
     let end_control = value_point(last.get("control2")?)?;
+    let mut next = curve.clone();
+    next["segments"] = json!(segments);
+    next["startTangentAngleDeg"] = json!(angle_of_point(start, start_control));
+    next["endTangentAngleDeg"] = json!(angle_of_point(end, end_control));
+    Some(next)
+}
+
+fn reverse_bezier(curve: &Value) -> Option<Value> {
+    let mut next = reverse_bezier_shape(curve, reverse_bezier_segment)?;
     let intermediate_slot_ids = curve
         .get("intermediateSlotIds")?
         .as_array()?
@@ -78,15 +100,24 @@ fn reverse_bezier(curve: &Value) -> Option<Value> {
         .rev()
         .cloned()
         .collect::<Vec<_>>();
-    let mut next = curve.clone();
     swap_fields(&mut next, "startPointId", "endPointId")?;
     swap_fields(&mut next, "startHandleAngleDeg", "endHandleAngleDeg")?;
     swap_fields(&mut next, "startHandleLength", "endHandleLength")?;
-    next["segments"] = json!(segments);
     next["intermediateSlotIds"] = json!(intermediate_slot_ids);
-    next["startTangentAngleDeg"] = json!(angle_of_point(start, start_control));
-    next["endTangentAngleDeg"] = json!(angle_of_point(end, end_control));
     Some(next)
+}
+
+// Identity-free SDK paths use the same geometric permutations. Do not
+// invent document metadata to pass through the materialized legacy lane.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn reverse_identity_free_path(geometry: &Value) -> Option<Value> {
+    match geometry.get("kind")?.as_str()? {
+        "line" => reverse_line_shape(geometry),
+        "arcLine" => reverse_arc(geometry),
+        "bezierCurve" => reverse_bezier_shape(geometry, reverse_bezier_segment_shape),
+        "polyline" => reverse_polyline(geometry),
+        _ => None,
+    }
 }
 
 fn reverse_offset_segment(segment: &Value) -> Option<(Value, OffsetSegment)> {
