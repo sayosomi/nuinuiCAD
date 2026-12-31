@@ -171,3 +171,7 @@ validation and stay unretained. Measured or exact offsets and offset-derived
 its concrete kind and requires fresh native retention. Native remeasurement
 uses 32 steps per cubic, so even identity can change the length of a raw
 offset. Construction warnings stay on the original offset.
+
+### Transforming a directly selected array
+
+`transform([a, edge, a], { from: origin, to: destination })` returns a new readonly array in the input order. Each actual geometry object is transformed once in that call, so the two occurrences of `a` refer to the same result. Distinct, equal-coordinate geometries stay distinct. Both positional and named forms of `transform` and `mirrorMove` accept a nonempty direct geometry array; readonly tuples preserve the individual element types. A selected endpoint or arc center with a single selected owning path follows that transformed path. Multiple selected owners of the same projected Point are not yet supported. Plain named geometry records and nested arrays can be transformed together, preserving their field names, order and repeated container identities. Complete Parts, Groups, and collection-level source correspondence are subsequent stages.

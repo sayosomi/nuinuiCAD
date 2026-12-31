@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier,extract,extendTrim,edge } from '../src/index.ts'
 import { initializeGeometryWasm,inspectBezierEvidence,canvasGeometry,ordinaryPathCertificateStats,nativePathReferenceStats,disposeNativePathReferences } from '../src/development.ts'
+import { withTransformCustody } from '../src/geometry.ts'
 import { construct,nativePathReference,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
 
 const artifact=process.env.NUI_GEOMETRY_WASM
@@ -353,6 +354,128 @@ xy(reverse(backwardsLong).start,0,0)
 near(split(backwardsLong,cut).near.length,10)
 near(extract(backwardsLong,'start',cut).length,10)
 assert.throws(()=>transform(rawOffset,{from:zero,to:point(1e20,0)}))
+// Use real native precision loss after successful preparations. The failing
+// arc is already certified, while the fresh segment acquires a reusable input.
+{
+  const counts=()=>[(ordinaryPathCertificateStats() as {entries:number}).entries,
+    (nativePathReferenceStats() as {entries:number}).entries] as const
+  const lazy=segment(zero,point(8,0))
+  const retained=nativePathReference(longOffset),arcCertificate=ordinaryPathCertificate(farQuarter)
+  assert.ok(retained&&arcCertificate)
+  assert.equal(ordinaryPathCertificate(lazy),undefined)
+  const [ordinary,refs]=counts()
+  const scale={kind:'move',from:[0,0],to:[0,0],angle:0,scale:1.25,mirrorX:false}
+  assert.throws(()=>withTransformCustody(scale,prepare=>{
+    prepare(lazy)
+    assert.deepEqual(counts(),[ordinary+2,refs])
+    prepare(farQuarter)
+  }),/arc radius loses precision/)
+  const input=ordinaryPathCertificate(lazy)
+  assert.ok(input)
+  assert.deepEqual(counts(),[ordinary+1,refs])
+  const baseline=[ordinaryPathCertificateStats(),nativePathReferenceStats()]
+  for(let i=0;i<3;i++){
+    assert.throws(()=>withTransformCustody(scale,prepare=>{
+      prepare(longOffset)
+      prepare(lazy)
+      assert.deepEqual(counts(),[ordinary+2,refs+1])
+      prepare(farQuarter)
+    }),/arc radius loses precision/)
+    assert.deepEqual([ordinaryPathCertificateStats(),nativePathReferenceStats()],baseline)
+    assert.equal(ordinaryPathCertificate(lazy),input)
+    assert.equal(ordinaryPathCertificate(farQuarter),arcCertificate)
+    assert.equal(nativePathReference(longOffset),retained)
+  }
+  near(transform(lazy,{from:zero,scale:2}).length,16)
+  near(transform(longOffset,{from:zero,scale:2}).length,40)
+  near(transform(farQuarter,{from:zero,scale:2}).radius,8)
+
+  const sources=[a,line,original,curve,openPoly,mixed,measuredOffset,movedJoined] as const
+  const expected=sources.map(source=>transform(source,opts))
+  const [certified,live]=counts()
+  const results=withTransformCustody({...opts,kind:'move',from:[2,3],to:[10,-5]},prepare=>{
+    const values=sources.map(prepare)
+    for(const value of values){
+      assert.equal(ordinaryPathCertificate(value),undefined)
+      assert.equal(nativePathReference(value),undefined)
+    }
+    return values
+  })
+  assert.deepEqual(results,expected)
+  assert.deepEqual(counts(),[certified+5,live+2])
+  results.forEach((value,i)=>{
+    assert.notEqual(value,expected[i])
+    assert.notEqual(value,sources[i])
+    assert.equal(!!ordinaryPathCertificate(value),!!ordinaryPathCertificate(expected[i]!))
+    assert.equal(!!nativePathReference(value),!!nativePathReference(expected[i]!))
+    assert.deepEqual(mirrorMove(value,from,a),mirrorMove(expected[i]!,from,a))
+  })
+}
+// A collection transforms each actual geometry at most once. Distinct
+// equal-valued Points remain distinct drawing occurrences.
+{
+  const inputs=[a,line,a,curve,line] as const
+  const result=transform(inputs,opts)
+  assert.equal(result.length,5)
+  assert.equal(result[0],result[2])
+  assert.equal(result[1],result[4])
+  assert.deepEqual(result,inputs.map(value=>transform(value,opts)))
+  assert.ok(Object.isFrozen(result))
+  assert.notEqual(result[0],a)
+  assert.notEqual(result[1],line)
+  xy(a,5,7)
+  xy(line.end,7,4)
+  const equalPoint=point(a.x,a.y)
+  const distinct=transform({source:[a,equalPoint,a] as const,...opts})
+  assert.deepEqual(distinct[0],distinct[1])
+  assert.notEqual(distinct[0],distinct[1])
+  assert.equal(distinct[0],distinct[2])
+  const reflected=mirrorMove({source:inputs,axisPoint1:from,axisPoint2:a})
+  assert.equal(reflected[0],reflected[2])
+  assert.equal(reflected[1],reflected[4])
+  assert.deepEqual(reflected,inputs.map(value=>mirrorMove(value,from,a)))
+  const again=transform(inputs,opts)
+  assert.notEqual(again[0],result[0])
+  assert.equal(again[0],again[2])
+  // Selecting an actual path endpoint or center preserves that projection.
+  const leftFirst=transform([line.start,line,line.start] as const,opts)
+  assert.equal(leftFirst[0],leftFirst[1].start)
+  assert.equal(leftFirst[0],leftFirst[2])
+  const pathFirst=transform([line,line.end] as const,opts)
+  assert.equal(pathFirst[0].end,pathFirst[1])
+  const centerFirst=mirrorMove([original.center,original] as const,from,a)
+  assert.equal(centerFirst[0],centerFirst[1].center)
+  const baseline=[ordinaryPathCertificateStats(),nativePathReferenceStats()]
+  assert.throws(()=>transform([longOffset,line,farQuarter] as const,{from:zero,scale:1.25}),/arc radius loses precision/)
+  assert.deepEqual([ordinaryPathCertificateStats(),nativePathReferenceStats()],baseline)
+  near(transform(longOffset,{from:zero,scale:2}).length,40)
+}
+// An authored named selection preserves nested structure and aliases.
+{
+  const piece={a,edge:line,tip:line.end}
+  const repeated=[piece,curve,a] as const
+  const input={left:piece,right:piece,items:repeated,again:repeated,equal:point(a.x,a.y)}
+  const result=transform(input,opts)
+  assert.deepEqual(Object.keys(result),Object.keys(input))
+  assert.equal(result.left,result.right)
+  assert.equal(result.items,result.again)
+  assert.equal(result.items[0],result.left)
+  assert.equal(result.items[2],result.left.a)
+  assert.equal(result.left.tip,result.left.edge.end)
+  assert.notEqual(result.equal,result.left.a)
+  assert.deepEqual(result.equal,result.left.a)
+  assert.deepEqual(result.left.edge,transform(line,opts))
+  assert.deepEqual(result.items[1],transform(curve,opts))
+  assert.ok(Object.isFrozen(result)&&Object.isFrozen(result.left)&&Object.isFrozen(result.items))
+  assert.equal(input.left,piece)
+  assert.equal(input.left.edge,line)
+  xy(input.left.a,5,7)
+  const reflected=mirrorMove({source:input,axisPoint1:from,axisPoint2:a})
+  assert.equal(reflected.left,reflected.right)
+  assert.equal(reflected.items[2],reflected.left.a)
+  assert.equal(reflected.left.tip,reflected.left.edge.end)
+  assert.deepEqual(reflected.left.edge,mirrorMove(line,from,a))
+}
 for(const field of ['contributions','closed','warnings']){
   const parse=JSON.parse,before=nativePathReferenceStats()
   let changed=false

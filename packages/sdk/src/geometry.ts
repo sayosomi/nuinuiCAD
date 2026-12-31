@@ -700,14 +700,16 @@ function decodeExactRetained(value:unknown,kind:'offsetLine'|'joinedPath',closed
   exactRetainedPaths.add(result)
   return result
 }
-function verifiedExactRetained<T extends {kind:string}>(operation:T,value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean):OffsetPath|JoinedPath{
+type PendingPathCustody={owner:Path;kind:'ordinary'|'retained';value:unknown}
+function verifiedExactRetained<T extends {kind:string}>(operation:T,value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean,pending?:PendingPathCustody[]):OffsetPath|JoinedPath{
   try{
     const receipt=exactRetainedReceipt(value)
     objectRecord(construct('nativePathVerifyExact',{operation,outputs:[receipt]}),[])
     const result=decodeExactRetained(value,kind,closed)
     if(operation.kind==='transform'&&(receipt.measurement===undefined||result.kind==='offsetLine'&&result.warnings.length))
       throw Error('Invalid native transform result')
-    bindNativePath(result,receipt.reference)
+    if(pending)pending.push({owner:result,kind:'retained',value:receipt.reference})
+    else bindNativePath(result,receipt.reference)
     return result
   }catch(error){discardResultReference(value);throw error}
 }
@@ -1416,19 +1418,133 @@ export function tangentAngle(input:unknown,...rest:unknown[]):number {
   return measure('tangentAngle',input,rest,['path','point'])
 }
 type TransformSource = Point | Segment | Arc | Bezier | Polyline | JoinedPath | OffsetPath
-type TransformResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : S extends JoinedPath ? JoinedPath : S extends OffsetPath ? OffsetPath : Segment
+type TransformLeafResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : S extends JoinedPath ? JoinedPath : S extends OffsetPath ? OffsetPath : Segment
+type TransformCollection = readonly TransformTarget[]
+type TransformRecord = Readonly<{[name:string]:TransformTarget;[partKind]?:never}>
+type TransformTarget = TransformSource | TransformCollection | TransformRecord
+type TransformResult<S extends TransformTarget> = TransformTarget extends S ? TransformTarget
+  : S extends TransformSource ? TransformLeafResult<S>
+  : S extends TransformCollection|TransformRecord
+  ? {readonly [K in keyof S]: S[K] extends TransformTarget ? TransformResult<S[K]> : never}
+  : never
 export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
-export type TransformInput<S extends TransformSource=TransformSource> = Readonly<{source:S}> & TransformOptions
-export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
+export type TransformInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S}> & TransformOptions
+export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
-function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformSource{
-  const result=constructTransform(source,transform)
+const transformedCollections=new WeakSet<object>()
+// Capture only the supplied dense ordinary collection. Reading an accessor
+// could change the target roster between validation and native preparation.
+type CollectionShape=Readonly<{array:boolean;entries:readonly (readonly [string,TransformSource|CollectionShape])[]}>
+
+function transformCollection(source:object,transform:object):TransformTarget{
+  const targets:TransformSource[]=[]
+  const seen=new Map<object,CollectionShape>()
+  const visiting=new Set<object>()
+  function capture(value:unknown):TransformSource|CollectionShape{
+    if(!value||typeof value!=='object')throw new TypeError('Expected a geometry collection member')
+    if(points.has(value)||paths.has(value)){
+      const leaf=value as TransformSource
+      targets.push(leaf)
+      return leaf
+    }
+    if(partResults.has(value))throw new TypeError('A Part requires its own transform correspondence')
+    if(visiting.has(value))throw new TypeError('Expected an acyclic geometry collection')
+    const known=seen.get(value)
+    if(known)return known
+    const array=Array.isArray(value)
+    if(Object.getPrototypeOf(value)!==(array?Array.prototype:Object.prototype))
+      throw new TypeError('Expected an array or named geometry record')
+    const keys=Reflect.ownKeys(value)
+    if(array&&keys.length!==value.length+1)throw new TypeError('Expected a dense geometry array')
+    const names=array?Array.from({length:value.length},(_,i)=>String(i)):keys
+    const entries:[string,TransformSource|CollectionShape][]=[]
+    visiting.add(value)
+    try{
+      for(const name of names){
+        if(typeof name!=='string')throw new TypeError('Expected named geometry fields')
+        const descriptor=Object.getOwnPropertyDescriptor(value,name)
+        if(!descriptor||!('value' in descriptor)||!descriptor.enumerable)throw new TypeError('Expected a geometry field: '+name)
+        entries.push([name,capture(descriptor.value)])
+      }
+    }finally{visiting.delete(value)}
+    const shape={array,entries}
+    seen.set(value,shape)
+    return shape
+  }
+  const shape=capture(source) as CollectionShape
+  if(!targets.length)throw new TypeError('Expected a nonempty geometry collection')
+  const distinct=[...new Set(targets)]
+  const selected=new Set(distinct)
+  const projections=new Map<Point,{path:TransformSource;role:'start'|'end'|'center'}>()
+  for(const candidate of distinct){
+    if(!paths.has(candidate))continue
+    const path=candidate as Path
+    const entries:[Point,'start'|'end'|'center'][]=[[path.start,'start'],[path.end,'end']]
+    if(path.kind==='arc')entries.push([(path as Arc).center,'center'])
+    for(const [point,role] of entries){
+      if(!selected.has(point))continue
+      // Multiple native owners of a single selected projection require
+      // the later derived-container correspondence contract. Never guess
+      // a projection by comparing coincident coordinates.
+      if(projections.has(point))throw new TypeError('Selected Point belongs to multiple path projections')
+      projections.set(point,{path:candidate,role})
+    }
+  }
+  const values=withTransformCustody(transform,prepare=>{
+    const results=new Map<TransformSource,TransformSource>()
+    // Projected Points use their actual transformed path owner regardless
+    // of whether the Point or the path arrived first in the authored array.
+    for(const target of distinct)if(paths.has(target))results.set(target,prepare(target))
+    for(const target of distinct)if(points.has(target)){
+      const projection=projections.get(target as Point)
+      if(!projection)results.set(target,prepare(target))
+      else{
+        const owner=results.get(projection.path) as Path
+        results.set(target,projection.role==='center'?(owner as Arc).center:owner[projection.role])
+      }
+    }
+    const copies=new Map<CollectionShape,TransformTarget>()
+    function rebuild(node:TransformSource|CollectionShape):TransformTarget{
+      if(points.has(node)||paths.has(node))return results.get(node as TransformSource)!
+      const structure=node as CollectionShape
+      const prior=copies.get(structure)
+      if(prior)return prior
+      const result=structure.array
+        ? Object.freeze(structure.entries.map(([,member])=>rebuild(member)))
+        : Object.freeze(Object.fromEntries(structure.entries.map(([name,member])=>[name,rebuild(member)])))
+      copies.set(structure,result)
+      return result
+    }
+    return rebuild(shape)
+  })
+  transformedCollections.add(values as object)
+  return values
+}
+
+function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformTarget{
+  if(source&&typeof source==='object'&&!points.has(source)&&!paths.has(source))return transformCollection(source,transform)
+  const result=withTransformCustody(transform,prepare=>prepare(source))
   // Successful native construction has checked the exact branded source.
   inputs?.unshift({role:'source',value:source as TransformSource})
   return retainInputs(result,inputs)
 }
 
-function constructTransform(source:unknown,transform:object):TransformSource{
+// Internal synchronous scope. Only verified outputs enter the packet.
+// Lazy source certificates belong to their inputs even if preparation fails.
+export function withTransformCustody<T>(transform:object,build:(prepare:(source:unknown)=>TransformSource)=>T):T{
+  const pending:PendingPathCustody[]=[]
+  try{
+    const result=build(source=>prepareTransform(source,transform,pending))
+    if(pending.length)bindPathCustody(pending)
+    return result
+  }catch(error){
+    for(const {kind,value} of pending)
+      discardPacket(kind==='ordinary'?{certificate:value}:{reference:value})
+    throw error
+  }
+}
+
+function prepareTransform(source:unknown,transform:object,pending:PendingPathCustody[]):TransformSource{
   if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline, JoinedPath or OffsetPath')
   if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
   const path=source as Path
@@ -1439,7 +1555,7 @@ function constructTransform(source:unknown,transform:object):TransformSource{
       throw Error('Transform requires a live native path reference')
     requireNativePathStore()
     const request={path:reference??canonicalPath(path),transform}
-    return verifiedExactRetained({kind:'transform',...request},construct('nativePathTransform',request),path.kind,(path as JoinedPath|OffsetPath).closed)
+    return verifiedExactRetained({kind:'transform',...request},construct('nativePathTransform',request),path.kind,(path as JoinedPath|OffsetPath).closed,pending)
   }
   const {operation,process,verify}=ordinaryOperation(path,'transform',{transform})
   const raw=construct(process,{operation})
@@ -1447,15 +1563,15 @@ function constructTransform(source:unknown,transform:object):TransformSource{
     const receipt=objectRecord(raw,['path','certificate'])
     objectRecord(construct(verify,{operation,...receipt}),[])
     const result=decodeOrdinaryDerived(receipt,path) as Segment|Arc|Bezier|Polyline|JoinedPath
-    bindOrdinaryPathCertificate(result,receipt.certificate)
+    pending.push({owner:result,kind:'ordinary',value:receipt.certificate})
     return result
   }catch(error){discardPacket(raw);throw error}
 }
 
 /** Translate, optionally mirror X, scale and rotate in Y-up degrees around the destination. */
-export function transform<S extends TransformSource>(source:S,options:TransformOptions):TransformResult<S>
-export function transform<S extends TransformSource>(input:TransformInput<S>):TransformResult<S>
-export function transform(input:unknown,...rest:unknown[]):TransformSource{
+export function transform<S extends TransformTarget>(source:S,options:TransformOptions):TransformResult<S>
+export function transform<S extends TransformTarget>(input:TransformInput<S>):TransformResult<S>
+export function transform(input:unknown,...rest:unknown[]):unknown{
   if(rest.length>1)throw new TypeError('Too many transform arguments')
   const options=objectRecord(rest.length?rest[0]:input,rest.length?['from']:['source','from'],['to','angle','scale','mirrorX'])
   const inputs=captureInputs(),from=tuple(options.from,inputs,'from')
@@ -1470,9 +1586,9 @@ export function transform(input:unknown,...rest:unknown[]):TransformSource{
 }
 
 /** Reflect across the infinite line through two distinct points. */
-export function mirrorMove<S extends TransformSource>(source:S,axisPoint1:Point,axisPoint2:Point):TransformResult<S>
-export function mirrorMove<S extends TransformSource>(input:MirrorMoveInput<S>):TransformResult<S>
-export function mirrorMove(input:unknown,...rest:unknown[]):TransformSource{
+export function mirrorMove<S extends TransformTarget>(source:S,axisPoint1:Point,axisPoint2:Point):TransformResult<S>
+export function mirrorMove<S extends TransformTarget>(input:MirrorMoveInput<S>):TransformResult<S>
+export function mirrorMove(input:unknown,...rest:unknown[]):unknown{
   const args=namedOrPositional(input,rest,['source','axisPoint1','axisPoint2'])
   const inputs=captureInputs()
   return applyTransform(args.source,{kind:'reflect',axisPoint1:tuple(args.axisPoint1,inputs,'axisPoint1'),axisPoint2:tuple(args.axisPoint2,inputs,'axisPoint2')},inputs)
@@ -1694,6 +1810,10 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     return value
   }
   const transformed=fn===transform||fn===mirrorMove
+  // Collection member provenance needs its own actual invocation roster.
+  // Do not fabricate several independent scalar geometry occurrences from
+  // this one author call. Explicit returned geometry remains drawable.
+  if(transformed&&typeof value==='object'&&value!==null&&transformedCollections.has(value))return value
   if(transformed&&typeof value==='object'&&value!==null&&points.has(value)){
     recordSourceGeometry(site,value,undefined,undefined,'point')
   }else if(fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection){
