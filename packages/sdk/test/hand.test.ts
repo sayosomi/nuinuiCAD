@@ -899,6 +899,32 @@ test('native offset split retains independent concrete halves and exact public m
   assert.throws(()=>joinPaths([suffix]));assert.throws(()=>extract(suffix,'start','end'))
 })
 
+test('native SDK offset split preserves closed, discontinuous and sampled mixed geometry',()=>{
+  const geometry=(path:ReturnType<typeof offsetLine>)=>{const value=canvasGeometry(path,['out']);assert.ok(value?.kind==='offsetLine');return value}
+  const midpoint=(s:ReturnType<typeof geometry>['segments'][number])=>s.kind==='bezier'?
+    point((s.start.x+3*s.control1.x+3*s.control2.x+s.end.x)/8,(s.start.y+3*s.control1.y+3*s.control2.y+s.end.y)/8):
+    point((s.start.x+s.end.x)/2,(s.start.y+s.end.y)/2)
+  const rectangle=polyline([point(0,0),point(50,0),point(50,30),point(0,30)],true)
+  const closed=offsetLine([rectangle],3,{closed:true}),closedGeometry=geometry(closed)
+  const opened=split(closed,midpoint(closedGeometry.segments[0]!))
+  assert.equal(opened.near.closed,false);assert.equal(opened.far.closed,false)
+  xy(opened.near.start,closed.start);xy(opened.far.end,closed.end);xy(opened.near.end,opened.far.start)
+  assert.deepEqual(geometry(closed),closedGeometry)
+  const curve=bezier(point(0,0),point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})
+  const gapped=offsetLine([curve],30,{side:'left'}),gappedGeometry=geometry(gapped)
+  const pair=split(gapped,midpoint(gappedGeometry.segments[0]!)),far=geometry(pair.far)
+  assert.deepEqual(far.segments.slice(1),gappedGeometry.segments.slice(1))
+  assert.ok(far.segments.slice(1).some((p,i)=>Math.hypot(p.start.x-far.segments[i]!.end.x,p.start.y-far.segments[i]!.end.y)>7))
+  assert.deepEqual(geometry(gapped),gappedGeometry)
+  const quarter=arc(point(0,0),10),continuation=bezier(quarter.end,point(50,60),{startAngle:30,startLength:20,endAngle:60,endLength:20})
+  const mixed=offsetLine([quarter,continuation],3),mixedGeometry=geometry(mixed)
+  const mixedPair=split(mixed,midpoint(mixedGeometry.segments[1]!)),mixedNear=geometry(mixedPair.near)
+  assert.deepEqual(mixedNear.segments[0],mixedGeometry.segments[0])
+  near(Math.hypot(mixedNear.segments[0]!.end.x,mixedNear.segments[0]!.end.y),13-0.004784357092608715)
+  assert.deepEqual(geometry(reverse(reverse(mixedPair.near))),mixedNear)
+  xy(mixedPair.near.end,mixedPair.far.start)
+})
+
 test('private native reference ownership follows actual live SDK values and abandoned cache graphs',()=>{
   const result=spawnSync(process.execPath,['--expose-gc','--import','tsx',join(sdk,'test/native-path-lifetime.ts')],{
     cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
