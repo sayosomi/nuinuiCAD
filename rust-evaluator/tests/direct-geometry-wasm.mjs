@@ -2053,3 +2053,25 @@ test('exact native receipts bind live origins, ordered operands, station and one
   run({op:'reverse',path:far.reference,exact:true})
   reject(verify({kind:'reverse',path:far.reference},measured))
 })
+
+test('certified presentation preserves exact native geometry and public directions without raw revalidation',async()=>{
+  const h=await host(),instance='3692abcdef0123456789abcdef012345'
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=geometry=>{const r=exact(geometry);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  run({op:'nativePathInit',instance})
+  const issued=run({op:'certifiedPrimitive',construction:{op:'arc',center:[0,0],radius:10,startAngle:350,endAngle:40,direction:'counterclockwise'}})
+  const reversed=run({op:'ordinaryDerive',operation:{kind:'reverse',source:issued}})
+  const view=run({op:'ordinaryPresentation',...reversed})
+  assert.deepEqual(view.path,reversed.path)
+  assert.equal(view.direction,'clockwise')
+  assert.ok(view.presentationStartAngleDeg>=0&&view.presentationStartAngleDeg<=360)
+  const c=run({op:'bezierProcess',operation:{kind:'construct',start:[0,0],startAngle:0,startLength:-3,intermediates:[],end:[10,0],endAngle:0,endLength:3}})
+  const moved=run({op:'bezierProcess',operation:{kind:'extendTrim',source:c,endpoint:'start',target:[-6,0]}})
+  const curve=run({op:'ordinaryPresentation',...moved})
+  assert.deepEqual(curve.segments,moved.path.segments)
+  assert.equal(curve.length,moved.path.length)
+  assert.ok(Number.isFinite(curve.publicStartAngle))
+  const altered=structuredClone(moved);assert.ok(moved.path.segments[0].start.y===0);altered.path.segments[0].start.y=Object.is(moved.path.segments[0].start.y,-0)?0:-0
+  assert.equal(exact({op:'ordinaryPresentation',...altered}).ok,false)
+  assert.equal(h.call({op:'ordinaryPresentation',path:moved.path,certificate:reversed.certificate}).ok,false)
+})
