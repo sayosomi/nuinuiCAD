@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -139,4 +139,20 @@ export function checkArcOptions(a:Point,b:Point,c:Point){
   // @ts-expect-error through requires three actual points
   through(a,b,good)
   return {good,mixed,fromThree}
+}
+
+export function checkOnLineOptions(a: Point, b: Point) {
+  const line = segment(a, b)
+  const station = onLine(line, 3)
+  // @ts-expect-error distance and ratio are mutually exclusive
+  onLine({path:line,distance:3,ratio:.5})
+  // @ts-expect-error path is required
+  onLine({distance:3})
+  // @ts-expect-error a point is not a path
+  onLine(a,3)
+  // @ts-expect-error the endpoint domain is start/end
+  onLine(line,3,'clockwise')
+  // @ts-expect-error mixed options must not contain another path
+  onLine(line,{distance:3,path:line})
+  return station
 }

@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 36)
+  assert.equal(expected.length, 41)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -493,16 +493,5 @@ test('actual SDK places path stations using native signed distances and ratios',
     assert.throws(()=>Reflect.apply(onLine,undefined,args))
   }
   xy(onLine(line,3),{x:3,y:0})
-  if(false){
-    // @ts-expect-error distance and ratio are mutually exclusive
-    onLine({path:line,distance:3,ratio:.5})
-    // @ts-expect-error path is required
-    onLine({distance:3})
-    // @ts-expect-error a point is not a path
-    onLine(point(0,0),3)
-    // @ts-expect-error the endpoint domain is start/end
-    onLine(line,3,'clockwise')
-    // @ts-expect-error mixed options must not contain another path
-    onLine(line,{distance:3,path:line})
-  }
+
 })
