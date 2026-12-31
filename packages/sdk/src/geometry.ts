@@ -25,6 +25,9 @@ export type JoinedPath = Path & Readonly<{kind:'joinedPath';closed:boolean}>
 export type JoinOptions = Readonly<{closed?:boolean}>
 export type JoinInput = Readonly<{paths:readonly Path[]}> & JoinOptions
 export type PathEndpoint = 'start' | 'end'
+type SplitKind<P extends Path> = P extends Segment ? Segment : P extends Bezier ? Bezier : P extends Arc ? Arc : P extends Polyline ? Polyline : P extends JoinedPath ? JoinedPath : Path
+export type SplitResult<P extends Path=Path> = Readonly<{near:SplitKind<P>;far:SplitKind<P>}>
+export type SplitInput<P extends Path=Path> = Readonly<{source:P;at:Point}>
 export type ExtractBoundary = Point | PathEndpoint
 export type ExtractStation = Readonly<{segmentIndex:number;t:number}>
 export type ExtractionStations = Readonly<{left:ExtractStation;right:ExtractStation}>
@@ -535,6 +538,25 @@ function canonicalPath(path:Path):object{
         ...(primitive.kind==='arc'?{center:inspectionPoint(primitive.center)}:primitive.kind==='bezier'?{control1:inspectionPoint(primitive.control1),control2:inspectionPoint(primitive.control2)}:{})}))}
   }
   throw new TypeError('Expected a constructed Path')
+}
+/** Split at a native interior point, retaining the concrete path kind. Neither input is mutated. */
+export function split<P extends Path>(source:P,at:Point):SplitResult<P>
+export function split<P extends Path>(input:SplitInput<P>):SplitResult<P>
+export function split(input:unknown,...rest:unknown[]):SplitResult {
+  const o=namedOrPositional(input,rest,['source','at'])
+  const source=o.source
+  const raw=objectRecord(construct('split',{source:nativePathInput(source),at:tuple(o.at)}),['near','far'])
+  const path=source as Path
+  const shape=(value:unknown):Path=>{
+    switch(path.kind){
+      case 'segment':return pathResult('segment',objectRecord(value,pathFields))
+      case 'arc':return arcResult(value,(path as Arc).center)
+      case 'bezier':return bezierResult(value)
+      case 'polyline':return polylineResult(value)
+      case 'joinedPath':return joinedPathResult(value)
+    }
+  }
+  return Object.freeze({near:shape(raw.near),far:shape(raw.far)})
 }
 function nativeExtractBoundary(value:unknown,inputs:ConsumedInput[]|undefined,role:string):object{
   if(value==='start'||value==='end'){

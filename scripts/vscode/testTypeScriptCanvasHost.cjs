@@ -580,6 +580,31 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testSplitGeometry=async()=>{
+  const doc=await open('split-geometry.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const check=(rendered,x,y)=>{
+    const near=rendered.geometry.find(g=>g.path.join('.')==='halves.near')
+    const far=rendered.geometry.find(g=>g.path.join('.')==='halves.far')
+    assert.equal(near.kind,'bezier');assert.equal(far.kind,'bezier')
+    assert.equal(near.segments.length,1);assert.equal(far.segments.length,1)
+    const a=near.segments[0].end,b=far.segments[0].start
+    for(const p of [a,b])assert.ok(Math.abs(p.x-x)<1e-9&&Math.abs(p.y-y)<1e-9,JSON.stringify(p))
+  }
+  check(first,6,3)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('point(6,3)')
+  assert.equal(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(at),doc.positionAt(at+'point(6,3)'.length)),'point(8,8/3)')),true)
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);check(next,8,8/3)
+  const pos=doc.getText().indexOf('return {')+8;editor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'split geometry Canvas focus')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='halves.far')?.segments[0]?.start?.x>7?o:undefined},'current split geometry')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:displayed.size.width/2+displayed.viewport.panX+10*displayed.viewport.zoom,y:displayed.size.height/2+displayed.viewport.panY-(5/3)*displayed.viewport.zoom})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='halves.far'?o:undefined},'actual split far cubic hit')
+  write({step:'native concrete split pair rendered, direct source cut edit reevaluated, actual far cubic hit; source receipt intentionally pending',passGeometry:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testExtract=async()=>{
   const doc=await open('extract.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -923,6 +948,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='extract'){await testExtract();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierFeature'){await testBezierFeature();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentOffset'){await testTangentOffset();write({pass:true});return}

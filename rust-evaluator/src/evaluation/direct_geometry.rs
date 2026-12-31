@@ -27,6 +27,7 @@ use super::numeric_expression::{
 use super::offset_types::offset_line_endpoint_measurements_from_values;
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
 use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360};
+use super::split_line_evaluator::split_identity_free_geometry;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -157,6 +158,10 @@ enum Geometry {
         base: [WireNumber; 2],
         distance: WireNumber,
         mode: Object<TangentOffsetMode>,
+    },
+    Split {
+        source: Object<WirePath>,
+        at: [WireNumber; 2],
     },
     Extract {
         source: Object<WirePath>,
@@ -902,6 +907,89 @@ fn segment_result(segment: StructuralSegment) -> Result<Value, String> {
     )
 }
 
+fn split_path_result(shape: &Value) -> Result<Value, String> {
+    let canonical = identity_free_geometry_value(shape)
+        .ok_or_else(|| "Invalid native split shape".to_owned())?;
+    let kind = canonical["kind"]
+        .as_str()
+        .ok_or_else(|| "Missing split result kind".to_owned())?;
+    let length = native_number(&canonical, "length")?;
+    if length <= 0.0 {
+        return Err("Zero-length split result".into());
+    }
+    match kind {
+        "line" => segment_result(segment_geometry_kernel(
+            native_point(&canonical, "start")?,
+            native_point(&canonical, "end")?,
+        )),
+        "arcLine" => {
+            validate_path(&canonical)?;
+            let sweep = native_number(&canonical, "sweepAngleDeg")?;
+            if sweep == 0.0 {
+                return Err("Zero-sweep split arc".into());
+            }
+            arc_result(
+                StructuralArcLine {
+                    center: native_point(&canonical, "center")?,
+                    start: native_point(&canonical, "start")?,
+                    end: native_point(&canonical, "end")?,
+                    radius: native_number(&canonical, "radius")?,
+                    start_angle_deg: native_number(&canonical, "startAngleDeg")?,
+                    end_angle_deg: native_number(&canonical, "endAngleDeg")?,
+                    start_tangent_angle_deg: native_number(&canonical, "startTangentAngleDeg")?,
+                    end_tangent_angle_deg: native_number(&canonical, "endTangentAngleDeg")?,
+                    sweep_angle_deg: sweep,
+                    length,
+                },
+                if sweep < 0.0 {
+                    "clockwise"
+                } else {
+                    "counterclockwise"
+                },
+                false,
+            )
+        }
+        "bezierCurve" => {
+            validate_path(&canonical)?;
+            let segments = canonical["segments"]
+                .as_array()
+                .ok_or_else(|| "Missing split cubic segments".to_owned())?;
+            let joins = segments
+                .iter()
+                .skip(1)
+                .map(|s| pair(native_point(s, "start")?))
+                .collect::<Result<Vec<_>, _>>()?;
+            let (public_start, public_end) = bezier_public_angles(segments);
+            for angle in [public_start, public_end].into_iter().flatten() {
+                finite(&[angle])?
+            }
+            let start = pair(native_point(&segments[0], "start")?)?;
+            let end = pair(native_point(
+                segments
+                    .last()
+                    .ok_or_else(|| "Missing split cubic".to_owned())?,
+                "end",
+            )?)?;
+            Ok(
+                json!({"start":start,"end":end,"joins":joins,"segments":segments,"length":length,
+                "startAngle":public_start,"endAngle":public_end,"startTangentAngle":public_start,"endTangentAngle":public_end,"publicStartAngle":public_start,"publicEndAngle":public_end}),
+            )
+        }
+        "polyline" => {
+            validate_path(&canonical)?;
+            Ok(json!({"path":canonical}))
+        }
+        "joinedPath" => joined_result(&canonical, true),
+        _ => Err("Unsupported split result kind".into()),
+    }
+}
+fn split_result(source: WirePath, at: [WireNumber; 2]) -> Result<Value, String> {
+    let source = traversal_path(source)?;
+    let (near, far) = split_identity_free_geometry(&source, measurement_point(at)?)
+        .map_err(|e| format!("Split failed: {e}"))?;
+    Ok(json!({"near":split_path_result(&near)?,"far":split_path_result(&far)?}))
+}
+
 fn extract_result(
     source: WirePath,
     left: WireExtractBoundary,
@@ -1166,6 +1254,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             distance,
             mode,
         } => tangent_offset_result(line.0, base, distance.0, mode.0),
+        Geometry::Split { source, at } => split_result(source.0, at),
         Geometry::Extract {
             source,
             left,
@@ -1623,6 +1712,38 @@ mod native_controls {
         let result = find_line_intersections(&circle, &cut, false).unwrap();
         assert_eq!(result.intersections.len(), 2);
         assert_eq!(solve(&circle, &cut, 2.0, false)["ok"], false);
+    }
+
+    #[test]
+    fn concrete_split_adapter_matches_native_drawable_halves() {
+        let call = |geometry: Value| {
+            execute(&serde_json::to_vec(&json!({"version":1,"geometry":geometry})).unwrap())
+        };
+        let input:EvaluationInput=serde_json::from_value(json!({"elements":[
+            {"id":"curve","name":"curve","activity":"visible","type":"bezierCurve","startPoint":{"mode":"coordinate","x":0,"y":0},"startHandleAngleDeg":90,"startHandleLength":10,"intermediatePoints":[],"endPoint":{"mode":"coordinate","x":10,"y":0},"endHandleAngleDeg":270,"endHandleLength":10},
+            {"id":"cut","name":"cut","activity":"visible","type":"freePoint","x":5,"y":7.5},
+            {"id":"split","name":"split","activity":"visible","type":"splitLine","baseLineId":"curve","splitPoint":{"mode":"reference","pointId":"cut"}}
+        ]})).unwrap();
+        let native = evaluate_document_input(input);
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        let get = |id: &str| {
+            native
+                .computed_geometry
+                .iter()
+                .find(|g| g["elementId"] == id)
+                .unwrap()
+        };
+        let curve=call(json!({"op":"bezier","start":[0,0],"startAngle":90,"startLength":10,"intermediates":[],"end":[10,0],"endAngle":270,"endLength":10}))["geometry"].clone();
+        let source = exact_wire(
+            &json!({"kind":"bezierCurve","segments":curve["segments"],"length":curve["length"]}),
+        );
+        let reply = call(json!({"op":"split","source":source,"at":[5,7.5]}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        for (key, id) in [("near", "curve"), ("far", "split")] {
+            let expected = identity_free_geometry_value(get(id)).unwrap();
+            assert_eq!(reply["geometry"][key]["segments"], expected["segments"]);
+            assert_eq!(reply["geometry"][key]["length"], expected["length"]);
+        }
     }
 
     #[test]

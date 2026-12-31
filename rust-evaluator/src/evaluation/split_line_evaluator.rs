@@ -585,6 +585,23 @@ fn split_bezier_curve_geometry(
     split_line_name: &str,
     split_point_id: Value,
 ) -> SplitGeometryResult {
+    split_bezier_curve_impl(
+        curve,
+        split_point,
+        split_line_id,
+        split_line_name,
+        split_point_id,
+        true,
+    )
+}
+fn split_bezier_curve_impl(
+    curve: &Value,
+    split_point: &ComputedPoint,
+    split_line_id: &str,
+    split_line_name: &str,
+    split_point_id: Value,
+    materialized: bool,
+) -> SplitGeometryResult {
     let Some(segments) = curve.get("segments").and_then(Value::as_array) else {
         return SplitGeometryResult::NotOnLine;
     };
@@ -655,6 +672,18 @@ fn split_bezier_curve_geometry(
     let far_segments = std::iter::once(right)
         .chain(segments[hit.segment_index + 1..].iter().cloned())
         .collect::<Vec<_>>();
+    // SDK construction has no Module or slot identity. The exact native
+    // partition above is common to both paths; only legacy owns slot IDs.
+    if !materialized {
+        let shape = |segments: Vec<Value>| {
+            let length = segments.iter().map(bezier_length).sum::<f64>();
+            json!({"kind":"bezierCurve","segments":segments,"length":length})
+        };
+        return SplitGeometryResult::Split(SplitResult {
+            near: shape(near_segments),
+            far: shape(far_segments),
+        });
+    }
     let Some(intermediate_slot_ids) = curve.get("intermediateSlotIds").and_then(Value::as_array)
     else {
         return SplitGeometryResult::NotOnLine;
@@ -994,6 +1023,56 @@ fn split_geometry(
             split_polyline_geometry(geometry, split_point, split_line_id, split_line_name)
         }
         _ => SplitGeometryResult::NotOnLine,
+    }
+}
+
+// Identity-free SDK outputs use the native split routines as shape
+// computation only. Blank transient metadata is stripped by the caller;
+// no document IDs or synthetic source receipts are assigned.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn split_identity_free_geometry(
+    geometry: &Value,
+    point: Point,
+) -> Result<(Value, Value), &'static str> {
+    let split_point = ComputedPoint {
+        element_id: String::new(),
+        name: String::new(),
+        x: point.x,
+        y: point.y,
+    };
+    let kind = geometry
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or("invalid-source")?;
+    let result = match kind {
+        "bezierCurve" => {
+            split_bezier_curve_impl(geometry, &split_point, "", "", Value::Null, false)
+        }
+        "line" | "arcLine" | "polyline" | "joinedPath" => {
+            split_geometry(geometry, &split_point, "", "", Value::Null)
+        }
+        _ => return Err("invalid-source"),
+    };
+    match result {
+        SplitGeometryResult::Split(mut pair) => {
+            // Retained joined primitives already carry their exact native
+            // lengths, including prior reverse rounding. Sum the actual
+            // output list rather than recomputing original retained cubics.
+            if kind == "joinedPath" {
+                for path in [&mut pair.near, &mut pair.far] {
+                    let length = path["segments"]
+                        .as_array()
+                        .ok_or("invalid-result")?
+                        .iter()
+                        .map(|s| s["length"].as_f64().ok_or("invalid-result"))
+                        .sum::<Result<f64, _>>()?;
+                    path["length"] = json!(length);
+                }
+            }
+            Ok((pair.near, pair.far))
+        }
+        SplitGeometryResult::Endpoint => Err("endpoint"),
+        SplitGeometryResult::NotOnLine => Err("off-source"),
     }
 }
 
