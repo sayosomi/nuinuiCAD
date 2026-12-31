@@ -733,7 +733,7 @@ fn split_bezier_curve_impl(
     SplitGeometryResult::Split(SplitResult { near, far })
 }
 
-fn offset_segment_length(segment: &Value) -> f64 {
+pub(crate) fn offset_segment_length(segment: &Value) -> f64 {
     match segment.get("kind").and_then(Value::as_str) {
         Some("line") => {
             let Some(start) = segment.get("start").and_then(value_point) else {
@@ -1048,7 +1048,7 @@ pub(crate) fn split_identity_free_geometry(
         "bezierCurve" => {
             split_bezier_curve_impl(geometry, &split_point, "", "", Value::Null, false)
         }
-        "line" | "arcLine" | "polyline" | "joinedPath" => {
+        "line" | "arcLine" | "polyline" | "joinedPath" | "offsetLine" => {
             split_geometry(geometry, &split_point, "", "", Value::Null)
         }
         _ => return Err("invalid-source"),

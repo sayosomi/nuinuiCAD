@@ -1,5 +1,6 @@
 //! Instance-local immutable paths. Transport tokens address existing native
 //! results; they are not assertions about the ancestry of caller geometry.
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 
@@ -20,8 +21,45 @@ struct Store {
 struct Entry {
     generation: u64,
     geometry: Value,
+    measurement: Option<NativePathMeasurement>,
     bytes: usize,
     primitives: usize,
+}
+/// Exact native-origin public sum, independent of stored primitive lengths.
+/// The order bit preserves the original binary64 sum through reversal.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NativePathMeasurement {
+    pub contributions: Vec<f64>,
+    pub reverse_sum: bool,
+}
+impl NativePathMeasurement {
+    fn valid_for(&self, geometry: &Value) -> bool {
+        let Some(segments) = geometry["segments"].as_array() else {
+            return false;
+        };
+        if self.contributions.len() != segments.len()
+            || self.contributions.is_empty()
+            || self
+                .contributions
+                .iter()
+                .any(|n| !n.is_finite() || *n < 0.0)
+        {
+            return false;
+        }
+        let sum = if self.reverse_sum {
+            self.contributions.iter().rev().sum::<f64>()
+        } else {
+            self.contributions.iter().sum::<f64>()
+        };
+        sum.is_finite() && geometry["length"].as_f64() == Some(sum)
+    }
+    pub(super) fn reversed(&self) -> Self {
+        Self {
+            contributions: self.contributions.iter().rev().copied().collect(),
+            reverse_sum: !self.reverse_sum,
+        }
+    }
 }
 thread_local! {
     static STORE: RefCell<Store> = RefCell::new(Store::default());
@@ -57,43 +95,84 @@ impl Store {
         Ok(())
     }
     fn try_insert(&mut self, geometry: &Value) -> Result<Option<Value>, String> {
+        Ok(self
+            .try_insert_many(&[(geometry, None)])?
+            .and_then(|mut values| values.pop()))
+    }
+    // Allocate the whole native result packet, or leave the store unchanged.
+    // All validation and capacity/generation checks precede every slot write.
+    fn try_insert_many(
+        &mut self,
+        items: &[(&Value, Option<&NativePathMeasurement>)],
+    ) -> Result<Option<Vec<Value>>, String> {
         let nonce = self.nonce.as_deref().ok_or_else(invalid)?;
         self.require(nonce)?;
-        // Called exclusively with a native-produced canonical result.
-        let bytes = serde_json::to_vec(geometry)
-            .map_err(|e| e.to_string())?
-            .len();
-        let primitives = geometry["segments"].as_array().ok_or_else(invalid)?.len();
-        let next_bytes = self.bytes.checked_add(bytes).ok_or_else(invalid)?;
-        let next_primitives = self
-            .primitives
-            .checked_add(primitives)
-            .ok_or_else(invalid)?;
-        if (self.free.is_empty() && self.slots.len() >= MAX_ENTRIES)
-            || next_bytes > MAX_BYTES
-            || next_primitives > MAX_PRIMITIVES
-        {
+        if items.is_empty() || items.len() > MAX_ENTRIES {
+            return Err(invalid());
+        }
+        let count = self.slots.len() - self.free.len();
+        if count + items.len() > MAX_ENTRIES {
             return Ok(None);
         }
-        let generation = self.next_generation.checked_add(1).ok_or_else(invalid)?;
-        let slot = self.free.pop().unwrap_or(self.slots.len());
-        let entry = Entry {
-            generation,
-            geometry: geometry.clone(),
-            bytes,
-            primitives,
-        };
-        if slot == self.slots.len() {
-            self.slots.push(Some(entry));
-        } else {
-            self.slots[slot] = Some(entry);
+        let last_generation = self
+            .next_generation
+            .checked_add(items.len() as u64)
+            .ok_or_else(invalid)?;
+        let mut next_bytes = self.bytes;
+        let mut next_primitives = self.primitives;
+        let mut sizes = Vec::with_capacity(items.len());
+        for (geometry, measurement) in items {
+            let bytes = serde_json::to_vec(geometry)
+                .map_err(|e| e.to_string())?
+                .len();
+            let primitives = geometry["segments"].as_array().ok_or_else(invalid)?.len();
+            let bytes = if let Some(measurement) = measurement {
+                if !measurement.valid_for(geometry) {
+                    return Err(invalid());
+                }
+                bytes
+                    .checked_add(
+                        serde_json::to_vec(measurement)
+                            .map_err(|e| e.to_string())?
+                            .len(),
+                    )
+                    .ok_or_else(invalid)?
+            } else {
+                bytes
+            };
+            next_bytes = next_bytes.checked_add(bytes).ok_or_else(invalid)?;
+            next_primitives = next_primitives
+                .checked_add(primitives)
+                .ok_or_else(invalid)?;
+            if next_bytes > MAX_BYTES || next_primitives > MAX_PRIMITIVES {
+                return Ok(None);
+            }
+            sizes.push((bytes, primitives));
+        }
+        let mut tokens = Vec::with_capacity(items.len());
+        for (index, ((geometry, measurement), (bytes, primitives))) in
+            items.iter().zip(sizes).enumerate()
+        {
+            let generation = self.next_generation + index as u64 + 1;
+            let slot = self.free.pop().unwrap_or(self.slots.len());
+            let entry = Entry {
+                generation,
+                geometry: (*geometry).clone(),
+                measurement: measurement.map(Clone::clone),
+                bytes,
+                primitives,
+            };
+            if slot == self.slots.len() {
+                self.slots.push(Some(entry));
+            } else {
+                self.slots[slot] = Some(entry);
+            }
+            tokens.push(json!({"kind":"nativeRef","instance":nonce,"slot":slot.to_string(),"generation":generation.to_string()}));
         }
         self.bytes = next_bytes;
         self.primitives = next_primitives;
-        self.next_generation = generation;
-        Ok(Some(
-            json!({"kind":"nativeRef","instance":nonce,"slot":slot.to_string(),"generation":generation.to_string()}),
-        ))
+        self.next_generation = last_generation;
+        Ok(Some(tokens))
     }
     #[cfg(test)]
     fn insert(&mut self, geometry: &Value) -> Result<Value, String> {
@@ -113,6 +192,16 @@ impl Store {
             return Err(invalid());
         }
         Ok(slot)
+    }
+    fn read_record(
+        &self,
+        instance: &str,
+        slot: &str,
+        generation: &str,
+    ) -> Result<(Value, Option<NativePathMeasurement>), String> {
+        let slot = self.locate(instance, slot, generation)?;
+        let entry = self.slots[slot].as_ref().ok_or_else(invalid)?;
+        Ok((entry.geometry.clone(), entry.measurement.clone()))
     }
     fn read(&self, instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
         let slot = self.locate(instance, slot, generation)?;
@@ -154,6 +243,20 @@ pub(super) fn try_insert(geometry: &Value) -> Result<Option<Value>, String> {
 }
 pub(super) fn read(instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
     STORE.with(|s| s.borrow().read(instance, slot, generation))
+}
+pub(super) fn read_record(
+    instance: &str,
+    slot: &str,
+    generation: &str,
+) -> Result<(Value, Option<NativePathMeasurement>), String> {
+    STORE.with(|s| s.borrow().read_record(instance, slot, generation))
+}
+pub(super) fn retain_derived(
+    items: &[(&Value, Option<&NativePathMeasurement>)],
+) -> Result<Vec<Value>, String> {
+    STORE
+        .with(|s| s.borrow_mut().try_insert_many(items))?
+        .ok_or_else(|| "Native path retention capacity exceeded".into())
 }
 pub(super) fn release(instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
     STORE.with(|s| s.borrow_mut().release(instance, slot, generation))
@@ -211,6 +314,39 @@ mod tests {
         assert!(a.read(id2, slot2, generation2).is_err());
         assert!(a.initialize(A.to_owned()).is_err());
         assert!(a.insert(&geometry).is_err());
+    }
+
+    #[test]
+    fn native_reference_packet_rejects_invalid_measurement_and_generation_before_any_insert() {
+        let mut store = Store::default();
+        store.initialize(A.to_owned()).unwrap();
+        let geometry = fixture();
+        let correct = NativePathMeasurement {
+            contributions: vec![2.],
+            reverse_sum: false,
+        };
+        let invalid = NativePathMeasurement {
+            contributions: vec![1.],
+            reverse_sum: false,
+        };
+        assert!(store
+            .try_insert_many(&[(&geometry, Some(&correct)), (&geometry, Some(&invalid))])
+            .is_err());
+        assert_eq!(store.stats(A).unwrap()["entries"], 0);
+        store.next_generation = u64::MAX - 1;
+        assert!(store
+            .try_insert_many(&[(&geometry, Some(&correct)), (&geometry, Some(&correct))])
+            .is_err());
+        assert_eq!(store.stats(A).unwrap()["entries"], 0);
+        let one = store
+            .try_insert_many(&[(&geometry, Some(&correct))])
+            .unwrap()
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        let (instance, slot, generation) = fields(&one[0]);
+        let (actual, measurement) = store.read_record(instance, slot, generation).unwrap();
+        assert_eq!(actual, geometry);
+        assert_eq!(measurement.unwrap().contributions, correct.contributions);
     }
 
     #[test]
