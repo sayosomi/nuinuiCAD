@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { canvas, definePart, group, point, segment, arc, type Group, type Point, type Path } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, runCanvas, runReusableEvaluation, beginSourceEvaluation, endSourceEvaluation, serializeSourceResult, canvasGeometry } from '@nuinuicad/sdk/development'
-import { constructionInvocation, expandGroup } from '../src/geometry.ts'
+import { constructionInvocation, expandGroup, returnedGroupOccurrences, type CanvasGeometry } from '../src/geometry.ts'
+import { canvasBodyKeys } from '../../pattern-runtime/src/canvas-geometry.ts'
 
 const artifact = process.env.NUI_GEOMETRY_WASM
 if (!artifact) throw Error('Expected actual geometry WASM')
@@ -93,6 +94,48 @@ try {
     ['left', 'edge'], ['left', 'curve'], ['right', 'edge'], ['right', 'curve'], ['alias']
   ])
   assert.deepEqual(JSON.parse(actual.json).left.outline, {})
+} finally { endSourceEvaluation() }
+
+// Observe the forwarded handle before its targets. The helper is private,
+// and the center is a drawing only at its explicitly returned Point path.
+const Assembly = definePart(() => {
+  const first = Piece({ start: a, helper })
+  const second = Piece({ start: a, helper: otherHelper })
+  const both = group([first.outline, second.outline])
+  return {
+    forwarded: first.outline, pieces: [first, second] as const, alias: first.edge,
+    center: a, combined: group([both, first.outline, first.edge]),
+    hidden: group([helper]),
+  }
+})
+beginSourceEvaluation()
+try {
+  const assembly = Assembly({})
+  const [first, second] = assembly.pieces
+  const observed: { value: object; path: CanvasGeometry['path'] }[] = []
+  const geometry: CanvasGeometry[] = []
+  serializeSourceResult(runCanvas(canvas({ draw: () => assembly })), JSON.stringify, (value, path) => {
+    observed.push({ value, path })
+    const item = canvasGeometry(value, path)
+    if (item) geometry.push(item)
+    return item?.kind
+  })
+  const occurrences = returnedGroupOccurrences(observed, canvasBodyKeys(geometry))
+  assert.deepEqual(occurrences.map(row => [row.path, row.members.map(member => member.path)]), [
+    [['forwarded'], [['pieces','0','curve'], ['pieces','0','edge'], ['alias']]],
+    [['pieces','0','outline'], [['pieces','0','curve'], ['pieces','0','edge'], ['alias']]],
+    [['pieces','0','overlap'], [['pieces','0','edge'], ['alias'], ['center']]],
+    [['pieces','1','outline'], [['pieces','1','curve'], ['pieces','1','edge']]],
+    [['pieces','1','overlap'], [['pieces','1','edge'], ['center']]],
+    [['combined'], [['pieces','0','curve'], ['pieces','0','edge'], ['alias'], ['pieces','1','curve'], ['pieces','1','edge']]],
+    [['hidden'], []],
+  ])
+  assert.equal(occurrences[0]!.group, first.outline)
+  assert.equal(occurrences[1]!.group, first.outline)
+  assert.equal(occurrences[3]!.group, second.outline)
+  assert.equal(constructionInvocation(occurrences[0]!.group), constructionInvocation(first))
+  const expected = [first.curve, first.edge, first.edge, second.curve, second.edge]
+  expected.forEach((value, index) => assert.equal(occurrences[5]!.members[index]!.value, value))
 } finally { endSourceEvaluation() }
 
 // Nested inputs distinguish repeated objects from equal-coordinate vertices.

@@ -1750,6 +1750,38 @@ export function expandGroup(handle: Group): readonly (Point | Path)[] {
   }
   return Object.freeze(targets)
 }
+
+// Join one serialization's observations to its canonical canvasBodyKeys.
+// A forwarded handle keeps its construction identity. Every returned alias
+// has its own path, even when several paths name the same drawing object.
+export function returnedGroupOccurrences(
+  observations: readonly Readonly<{ value: object; path: CanvasGeometry['path'] }>[],
+  bodyKeys: ReadonlySet<string>,
+) {
+  type Body = Readonly<{ value: Point | Path; path: CanvasGeometry['path'] }>
+  const bodies = new Map<Point | Path, Body[]>()
+  const occurrences: { group: Group; path: CanvasGeometry['path'] }[] = []
+  for (const { value, path } of observations) {
+    if (groups.has(value)) occurrences.push({ group: value as Group, path })
+    else if ((points.has(value) || paths.has(value)) && bodyKeys.has(JSON.stringify(path))) {
+      const target = value as Point | Path
+      const aliases = bodies.get(target) ?? []
+      aliases.push({ value: target, path })
+      bodies.set(target, aliases)
+    }
+  }
+
+  const resolved = new Map<Group, readonly Body[]>()
+  return occurrences.map(({ group, path }) => {
+    let members = resolved.get(group)
+    if (!members) {
+      members = Object.freeze(expandGroup(group).flatMap(target => bodies.get(target) ?? []))
+      resolved.set(group, members)
+    }
+    return { group, path, members }
+  })
+}
+
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
