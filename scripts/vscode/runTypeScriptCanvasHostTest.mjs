@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--station-drag','--bezier-drag','--polar-drag','--legacy-cartesian','--copy-identity','--transform-inspection','--transform','--belonging-range','--select-instance','--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--station-drag|--bezier-drag|--polar-drag|--legacy-cartesian|--copy-identity|--transform-inspection|--transform|--belonging-range|--select-instance|--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--station-drag'?'stationDrag':scenario[0]==='--bezier-drag'?'bezierDrag':scenario[0]==='--polar-drag'?'polarDrag':scenario[0]==='--legacy-cartesian'?'legacyCartesian':scenario[0]==='--copy-identity'?'copyIdentity':scenario[0]==='--transform-inspection'?'transformInspection':scenario[0]==='--transform'?'transform':scenario[0]==='--belonging-range'?'belongingRange':scenario[0]==='--select-instance'?'selectInstance':scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,7 +20,7 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
+if(testScenario==='stationDrag'||testScenario==='bezierDrag'||testScenario==='polarDrag'||testScenario==='legacyCartesian'||testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'||testScenario==='clearSelection'||testScenario==='selectInstance'||testScenario==='belongingRange'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
@@ -194,6 +194,21 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
+writeFileSync(join(workspace,'station-drag.ts'),`import {canvas,definePart,point,segment,onLine,between} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(160,0)
+  const hidden=segment(a,b)
+  const distance=onLine(hidden,/* keep */ 30)
+  const c=point(0,70),d=point(160,70)
+  const other=segment(c,d)
+  const ratio=onLine({path:other,ratio:0.25,from:'end'})
+  const e=point(0,-70),f=point(160,-70)
+  const division=between(e,f,{ratio:0.25})
+  const fixed=onLine(hidden,{distance:20+45})
+  return {a,b,c,d,e,f,distance,ratio,division,fixed}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`)
 writeFileSync(join(workspace,'bezier-drag.ts'),`import {canvas,definePart,point,bezier} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const base=point(0,0),end=point(80,0),knot=point(40,25)
@@ -744,6 +759,35 @@ try{
       }finally{if(shift)await window.keyboard.up('Shift')}
       writeFileSync(join(workspace,'ts-bezier-'+name),'ok')
       await canvas.evaluate(el=>{el.ownerDocument.defaultView.__bezierPointerEvents=[]})
+    }
+  }
+  if(testScenario==='stationDrag'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const canvas=frame.locator('canvas'),rings=frame.locator('[data-draggable-point]')
+    await waitCommandStep('TS station rings')
+    const expected=['a','b','c','d','e','f','distance','ratio','division'].map(name=>JSON.stringify([name])).sort()
+    const deadline=Date.now()+15000
+    let paths=[]
+    do{paths=await rings.evaluateAll(els=>els.map(el=>el.getAttribute('data-draggable-point')).sort());if(JSON.stringify(paths)===JSON.stringify(expected))break;await new Promise(r=>setTimeout(r,30))}while(Date.now()<deadline)
+    assert.deepEqual(paths,expected)
+    writeFileSync(join(workspace,'ts-station-rings'),'ok')
+    await waitCommandStep('TS station rings hidden');await rings.first().waitFor({state:'detached'})
+    const center=async name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+    for(const [name,pointName,dx,dy,shift] of [['distance','distance',18,-24,true],['ratio','ratio',-18,24,true],['division','division',18,24,false],['cancel','distance',18,-24,false],['blur','distance',18,-24,false]]){
+      await waitCommandStep('TS station '+name)
+      await window.bringToFront();await canvas.focus()
+      const point=await center(pointName),box=await canvas.boundingBox();assert.ok(box)
+      await window.mouse.move(box.x+point.x,box.y+point.y)
+      if(shift)await window.keyboard.down('Shift')
+      try{
+        await window.mouse.down();await window.mouse.move(box.x+point.x+dx,box.y+point.y+dy,{steps:6})
+        await waitCommandStep('TS station '+name+' frame')
+        assert.equal(await frame.locator('[data-point-drag-axis-lock-feedback], [data-mixed-polar-drag-guide]').count(),0)
+        if(name==='cancel')await window.keyboard.press('Escape')
+        if(name==='blur')await waitCommandStep('TS station blur source focused')
+        await window.mouse.up()
+      }finally{if(shift)await window.keyboard.up('Shift')}
+      writeFileSync(join(workspace,'ts-station-'+name),'ok')
     }
   }
   if(testScenario==='polarDrag'){
