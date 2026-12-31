@@ -31,9 +31,10 @@ off-path locations and degenerate geometry fail rather than guessing.
 Forward tangent on multi-segment paths additionally requires the existing
 native exact station/direction proof; unsupported joins, curved interior
 stations without that proof, and closed-path non-seam stations are rejected.
-Coincident points give zero for distance and direction. Numeric const values
-can be inspected using the existing binding display; measurement-call-specific
-reference editing and inline inspection are not yet implemented.
+Coincident points give zero for distance and direction. Numeric const values use the existing binding display; actual measurement-call
+results and operands can be inspected, and occupied Point/Path argument slots
+can use Canvas reference pick when their actual consuming occurrences are
+proven. A number is not a rendered geometry or a reference target.
 
 Named keys need not follow declaration order; TypeScript shorthand and aliases
 work normally (`segment({ start: upper, end: lower })`). Optional

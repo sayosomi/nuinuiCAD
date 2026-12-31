@@ -1,6 +1,6 @@
 import type { InspectionValue } from './part-reuse.ts'
 import { construct, finite, objectRecord, requireGeometryWasm } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -552,37 +552,49 @@ export type TangentAngleInput = Readonly<{path:Path;point:Point}>
 function scalarResult(value:unknown):number {
   return finite(objectRecord(value,['value']).value,'measurement')
 }
-function measurementPath(value:unknown):object {
+function measurementPath(value:unknown,inputs?:ConsumedInput[]):object {
   if(!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a constructed Path')
+  if(inputs)inputs.push({role:'path',value:value as Path})
   return canonicalPath(value as Path)
+}
+type MeasurementOperation='distance'|'angle'|'pathDistance'|'tangentAngle'
+type MeasurementTrace={operation:MeasurementOperation;inputs?:readonly ConsumedInput[]}
+let measurementTrace:MeasurementTrace|undefined
+function measure(operation:MeasurementOperation,input:unknown,rest:readonly unknown[],roles:readonly string[]):number{
+  const capture=measurementTrace?.operation===operation?measurementTrace:undefined
+  const inputs:ConsumedInput[]|undefined=capture?[]:undefined
+  const o=namedOrPositional(input,rest,roles)
+  const args:Record<string,unknown>={}
+  for(const role of roles)args[role]=role==='path'?measurementPath(o[role],inputs):tuple(o[role],inputs,role)
+  const value=scalarResult(construct(operation,args))
+  // A named getter may call this operation recursively. Only the successful
+  // outer invocation publishes its own local operands; no argument reread.
+  if(capture)capture.inputs=inputs!
+  return value
 }
 /** Euclidean distance between two points in mm. */
 export function distance(point1:Point,point2:Point):number
 export function distance(input:PointMeasurementInput):number
 export function distance(input:unknown,...rest:unknown[]):number {
-  const o=namedOrPositional(input,rest,['point1','point2'])
-  return scalarResult(construct('distance',{point1:tuple(o.point1),point2:tuple(o.point2)}))
+  return measure('distance',input,rest,['point1','point2'])
 }
 /** Direction from point1 to point2 in Y-up degrees, counterclockwise from +X. Coincident points give zero. */
 export function angle(point1:Point,point2:Point):number
 export function angle(input:PointMeasurementInput):number
 export function angle(input:unknown,...rest:unknown[]):number {
-  const o=namedOrPositional(input,rest,['point1','point2'])
-  return scalarResult(construct('angle',{point1:tuple(o.point1),point2:tuple(o.point2)}))
+  return measure('angle',input,rest,['point1','point2'])
 }
 /** Distance in mm along the path between two uniquely located points (shorter route on a closed path). */
 export function pathDistance(path:Path,point1:Point,point2:Point):number
 export function pathDistance(input:PathDistanceInput):number
 export function pathDistance(input:unknown,...rest:unknown[]):number {
-  const o=namedOrPositional(input,rest,['path','point1','point2'])
-  return scalarResult(construct('pathDistance',{path:measurementPath(o.path),point1:tuple(o.point1),point2:tuple(o.point2)}))
+  return measure('pathDistance',input,rest,['path','point1','point2'])
 }
 /** Forward tangent at a uniquely located point on the path, in Y-up degrees. */
 export function tangentAngle(path:Path,point:Point):number
 export function tangentAngle(input:TangentAngleInput):number
 export function tangentAngle(input:unknown,...rest:unknown[]):number {
-  const o=namedOrPositional(input,rest,['path','point'])
-  return scalarResult(construct('tangentAngle',{path:measurementPath(o.path),point:tuple(o.point)}))
+  return measure('tangentAngle',input,rest,['path','point'])
 }
 export type ReverseInput = Readonly<{path:Path}>
 /** Reverse traversal direction without recreating the original geometry. */
@@ -700,6 +712,18 @@ export function runCanvas(view: unknown): Part<object> {
 // against the actual SDK functions before recording a geometry occurrence.
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
+  const operation=fn===distance?'distance':fn===angle?'angle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
+  if(operation&&(sourceCaptureActive()||sourceInspectionActive())){
+    const previous=measurementTrace,trace:MeasurementTrace={operation}
+    measurementTrace=trace
+    try{
+      const value=applySourceFunction(fn,undefined,args) as number
+      if(!trace.inputs)throw Error('Missing native measurement operands')
+      const references=trace.inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
+      recordScalarInvocation(site,references,sourceInspectionActive()?[...references.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value)}]:[])
+      return value
+    }finally{measurementTrace=previous}
+  }
   const value=applySourceFunction(fn,undefined,args)
   if(fn===point||fn===offset||fn===polar||fn===onLine)recordSourceGeometry(site,value as Point)
   else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){

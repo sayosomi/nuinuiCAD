@@ -3,16 +3,18 @@
 // cache. No geometry arithmetic or source interpretation lives here.
 type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
-export type SourceOccurrence = Readonly<{ instance:string; site:string; ordinal:number; projection:'result'|'start'|'end'|'center'; frames:readonly SourceFrame[]; pathKind?:SourcePathKind }>
+type SourceCoordinate = Readonly<{instance:string;site:string;ordinal:number;frames:readonly SourceFrame[]}>
+export type SourceOccurrence = Readonly<SourceCoordinate & {projection:'result'|'start'|'end'|'center';pathKind?:SourcePathKind}>
+export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';pathKind?:never}>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'|'joinedPath'
-export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
+export type SourceUse = Readonly<{target:SourceInvocation;role:string;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{target:SourceOccurrence;role:string;value:InspectionValue}>
+export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
@@ -272,7 +274,7 @@ export function beginSourceEvaluation(bindingMode=false) {
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
 }
-export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object,pathKind?:SourcePathKind) {
+function allocateSourceCoordinate(site:string):SourceCoordinate|undefined {
   const source=transaction?.source
   if(!source||source.disabled||currentFrame()?.sourceKnown===false)return
   if(++source.recorded>10000){source.disabled=true;return}
@@ -285,13 +287,18 @@ export function recordSourceGeometry(site:string, value:object, endpoints?:reado
     const frame=transaction!.stack[i]!.sourceFrame
     if(frame)frames[frames.length]=frame
   }
+  return {instance,site,ordinal,frames}
+}
+export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object,pathKind?:SourcePathKind) {
+  const source=transaction?.source,coordinate=allocateSourceCoordinate(site)
+  if(!source||!coordinate)return
   const kindEvidence=pathKind?{pathKind}:{}
-  source.receipts.set(value,{instance,site,ordinal,frames,projection:'result',...kindEvidence})
+  source.receipts.set(value,{...coordinate,projection:'result',...kindEvidence})
   if(endpoints){
-    source.receipts.set(endpoints[0],{instance,site,ordinal,frames,projection:'start',...kindEvidence})
-    source.receipts.set(endpoints[1],{instance,site,ordinal,frames,projection:'end',...kindEvidence})
+    source.receipts.set(endpoints[0],{...coordinate,projection:'start',...kindEvidence})
+    source.receipts.set(endpoints[1],{...coordinate,projection:'end',...kindEvidence})
   }
-  if(generatedCenter)source.receipts.set(generatedCenter,{instance,site,ordinal,frames,projection:'center'})
+  if(generatedCenter)source.receipts.set(generatedCenter,{...coordinate,projection:'center'})
 }
 
 export function sourceCaptureActive():boolean {
@@ -305,7 +312,11 @@ export function sourceInspectionActive():boolean {
 export function recordSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[]):void{
   const source=transaction?.source
   if(!source||!sourceInspectionActive())return
-  const target=source.receipts.get(result)
+  appendSourceInspections(source.receipts.get(result),values)
+}
+function appendSourceInspections(target:SourceInvocation|undefined,values:readonly {role:string;value:InspectionValue}[]):void{
+  const source=transaction?.source
+  if(!source||!sourceInspectionActive())return
   if(!target){source.inspectionsOverflow=true;source.inspections=[];return}
   const targetChars=target.site.length+target.instance.length+target.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
   for(const {role,value} of values){
@@ -340,18 +351,30 @@ export function recordBindingInspection(binding:string,value:BindingInspection['
   source.bindingInspections.push({binding,instance,ordinal,frames,value,...(origin?{geometry:origin}:{})})
 }
 export function recordSourceUses(result:object,inputs:readonly {role:string;value:object;pathKinds?:SourceUse['pathKinds']}[]):void{
-  const source=transaction?.source,target=source?.receipts.get(result)
+  appendSourceUses(transaction?.source?.receipts.get(result),inputs)
+}
+function appendSourceUses(target:SourceInvocation|undefined,inputs:readonly {role:string;value:object;pathKinds?:SourceUse['pathKinds']}[]):void{
+  const source=transaction?.source
   if(!source||source.usesOverflow)return
   // A traced construction whose parent occurrence was not identifiable
   // must not silently disappear from the proof's execution census.
   if(!target){source.usesOverflow=true;source.uses=[];return}
   for(const {role,value,pathKinds} of inputs){
     const input=source.receipts.get(value)
-    const size=(o:SourceOccurrence)=>o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
+    const size=(o:SourceInvocation)=>o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
     source.usesChars+=role.length+(input?size(input):0)+size(target)+(pathKinds?pathKinds.input.length+pathKinds.result.length:0)
     if(source.uses.length>=10000||source.usesChars>2*1024*1024){source.usesOverflow=true;source.uses=[];return}
     source.uses.push({target,role,...(input?{input}:{}),...(pathKinds?{pathKinds}:{})})
   }
+}
+// Scalar calls have a genuine invocation coordinate, but never a geometry
+// receipt or an entry keyed by the returned number. Both ledgers use the
+// same allocated coordinate and actual consumed operand identities.
+export function recordScalarInvocation(site:string,inputs:readonly {role:string;value:object}[],values:readonly {role:string;value:InspectionValue}[]):void{
+  const coordinate=allocateSourceCoordinate(site)
+  const target=coordinate?{...coordinate,projection:'scalar' as const}:undefined
+  if(sourceCaptureActive())appendSourceUses(target,inputs)
+  if(sourceInspectionActive())appendSourceInspections(target,values)
 }
 // Const initializers are evaluated exactly once by the normal author
 // execution. Record the value identity and actual lexical part frame only.

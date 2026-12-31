@@ -8,6 +8,8 @@ import { chromium } from 'playwright'
 import test from 'node:test'
 import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
+import { matchingScalarLedgers, completeScalarRosters } from '../src/scalar-invocation.ts'
+import type { SourceInspection } from '@nuinuicad/sdk/development'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import { PatternSession } from '../src/session.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
@@ -633,7 +635,8 @@ const Piece=definePart(({width}:{width:number})=>{
   const routed=pathDistance(path,path.start,probe)
   const tangent=tangentAngle(path,probe)
   const calculated=polar(a,theta,d+routed)
-  return {edge,path,calculated}
+  const inline=polar(a,tangentAngle(path,probe),1)
+  return {edge,path,calculated,inline}
 })
 const Drawing=definePart(()=>({first:Piece({width:10}),second:Piece({width:20})}))
 export const view=canvas({draw:()=>Drawing({})})
@@ -660,6 +663,54 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.ok(Math.abs(queryMeasurement('routed','second')-5*Math.PI)<1e-9)
     assert.ok(Math.abs(queryMeasurement('tangent','first')-135)<1e-9)
     assert.ok(Math.abs(queryMeasurement('tangent','second')-135)<1e-9)
+    const measurementCalls=measSites.calls.filter(c=>c.operation==='tangentAngle')
+    assert.equal(measurementCalls.length,2)
+    assert.equal(validInspectionSites(measSites,measured.sourceInspections!),true)
+    const scalarUses=measured.sourceUses!.filter(u=>u.target.projection==='scalar')
+    assert.ok(scalarUses.length>0)
+    assert.ok(measOutputs.every(o=>measSites.calls.find(c=>c.id===o.site)?.operation!=='tangentAngle'))
+    for(const call of measurementCalls){
+      const selections:SourceInspection[]=measured.sourceInspections!.filter(r=>r.target.site===call.id&&r.role==='result')
+      assert.equal(selections.length,2)
+      assert.notEqual(selections[0]!.target.instance,selections[1]!.target.instance)
+      assert.equal(inspectSourceEvaluation(measSites,measured.sourceInspections!,{file:call.file,offset:call.call.start,start:call.call.start,end:call.call.end},measOutputs).status,'ambiguous')
+      for(const part of ['first','second']){
+        const selection=measOutputs.find(o=>o.path.join('.')===part+'.edge')!
+        const q=inspectSourceEvaluation(measSites,measured.sourceInspections!,{file:call.file,offset:call.call.start,start:call.call.start,end:call.call.end},measOutputs,selection,measured.bindingInspections)
+        assert.equal(q.status,'ok',JSON.stringify(q))
+        if(q.status==='ok'){assert.equal(q.path,undefined);assert.equal(q.rows[0]!.unit,'deg');assert.ok(Math.abs(Number(q.rows[0]!.copy)-135)<1e-9)}
+      }
+    }
+    assert.equal(matchingScalarLedgers(measured.sourceUses,measured.sourceInspections),true)
+    const omitted=scalarUses[0]!
+    assert.equal(completeScalarRosters(measSites,measured.sourceUses!.filter(u=>u!==omitted),false),false)
+    assert.equal(matchingScalarLedgers(measured.sourceUses!.filter(u=>u!==omitted),measured.sourceInspections),false)
+    const scalarReceipt=measured.sourceInspections!.find(r=>r.target.projection==='scalar')!
+    assert.equal(validInspectionSites(measSites,measured.sourceInspections!.filter(r=>r!==scalarReceipt)),false)
+    assert.equal(validInspectionSites(measSites,[...measured.sourceInspections!,scalarReceipt]),false)
+    assert.equal(validInspectionSites(measSites,measured.sourceInspections!.map(r=>r===scalarReceipt?{...r,target:{...r.target,projection:'result'}}:r)),false)
+    const replayScalar=async(reply:typeof measured)=>{
+      const session=new PatternSession(()=>auth(measureSnapshot),()=>({run:async()=>reply,dispose:()=>{}}),5000)
+      const result=await session.run(measurePattern,new Uint8Array(wasm),{})
+      assert.equal(result.status,'success')
+      if(result.status!=='success')throw Error('scalar replay rejected geometry')
+      return result
+    }
+    const scalarInvocation=scalarUses[0]!.target
+    const missingInvocation=measured.sourceUses!.filter(u=>!(u.target.site===scalarInvocation.site&&u.target.instance===scalarInvocation.instance&&u.target.ordinal===scalarInvocation.ordinal))
+    const incomplete=await replayScalar({...measured,sourceUses:missingInvocation})
+    assert.ok(incomplete.sourceOutputs?.length)
+    assert.equal(incomplete.sourceUses?.some(u=>u.target.projection==='scalar'),false)
+    assert.equal(incomplete.sourceInspections?.some(r=>r.target.projection==='scalar'),false)
+    const forgedPath=measOutputs.find(o=>o.path.join('.')==='first.edge')!
+    const pointUse=scalarUses.find(u=>measSites.calls.find(c=>c.id===u.target.site)?.operation==='distance'&&u.role==='point1')!
+    const wrongKind=await replayScalar({...measured,sourceUses:measured.sourceUses!.map(u=>u===pointUse?{...u,input:forgedPath}:u)})
+    assert.equal(wrongKind.sourceOutputs,undefined)
+    // Treat the typed union as untrusted at the host boundary: a scalar
+    // measurement must not be fabricated into a rendered Point receipt.
+    const fakeOutput={...scalarInvocation,path:['first','edge']} as unknown as typeof forgedPath
+    const fake=await replayScalar({...measured,sourceOutputs:[...measOutputs.filter(o=>o!==forgedPath),fakeOutput]})
+    assert.equal(fake.sourceOutputs,undefined)
     const calculated=measured.canvasGeometry!.find(g=>g.path.join('.')==='second.calculated')
     assert.equal(calculated?.kind,'point')
     if(calculated?.kind==='point')assert.ok(Math.abs(calculated.point.y-(20+5*Math.PI))<1e-9)
@@ -672,6 +723,65 @@ export const view=canvas({draw:()=>Drawing({})})
     const afterPoint=measuredAfter.canvasGeometry!.find(g=>g.path.join('.')==='second.calculated')
     assert.equal(afterPoint?.kind,'point')
     if(afterPoint?.kind==='point')assert.ok(Math.abs(afterPoint.point.y-(30+7.5*Math.PI))<1e-9)
+    // Occupied path and point picks consume genuine measurement operands.
+    // Reentrant named getter performs an actual nested call: even when the
+    // numerical result coincides, it cannot overwrite outer operand identity.
+    const pickMeasureText=`import {canvas,definePart,point,segment,polyline,offset,distance,pathDistance} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0), b=point(10,0), c=point(0,10), d=point(20,0)
+  const edge=segment(a,b)
+  const other=polyline([a,c,b])
+  const length=pathDistance(edge,a,b)
+  const straight=distance(a,b)
+  let reads=0
+  const nested=distance({get point1(){reads++;distance(b,d);return a},get point2(){reads++;return b}})
+  const observed=point(reads,nested)
+  const measured=offset(a,length,straight)
+  const repeated=[a,b].map(p=>distance(p,d))
+  return {a,b,c,d,edge,other,observed,measured,repeated}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const pmSnapshot={...preview,revision:'scalar-pick-preview',files:[{path:'entry.ts',text:pickMeasureText}]}
+    const pmPattern=await preparePattern(pmSnapshot,entry,auth(pmSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(pmSnapshot))
+    const pmRun=await run(pmPattern,{})
+    assert.equal(pmRun.status,'success',JSON.stringify(pmRun))
+    if(pmRun.status!=='success')throw Error('scalar pick Worker failed')
+    const pmSites=pmPattern.sourceSites!,pmOutputs=pmRun.sourceOutputs!,pmUses=pmRun.sourceUses!,pmInspections=pmRun.sourceInspections!
+    assert.equal(validInspectionSites(pmSites,pmInspections),true)
+    const observed=pmRun.canvasGeometry!.find(g=>g.path.join('.')==='observed')
+    assert.ok(observed?.kind==='point');assert.deepEqual(observed.point,{x:2,y:10})
+    const byText=(text:string)=>pmSites.calls.find(c=>pickMeasureText.slice(c.call.start,c.call.end)===text)!
+    const reentrant=pmSites.calls.find(c=>c.operation==='distance'&&pickMeasureText.slice(c.call.start,c.call.end).startsWith('distance({get point1'))!
+    assert.ok(reentrant)
+    const nestedSlots=pmUses.filter(u=>u.target.site===reentrant.id)
+    assert.equal(nestedSlots.length,2)
+    assert.equal(nestedSlots.find(u=>u.role==='point1')?.input?.site,pmOutputs.find(o=>o.path.join('.')==='a')?.site)
+    assert.equal(nestedSlots.find(u=>u.role==='point2')?.input?.site,pmOutputs.find(o=>o.path.join('.')==='b')?.site)
+    const repeatedCall=byText('distance(p,d)')
+    assert.deepEqual(pmUses.filter(u=>u.target.site===repeatedCall.id&&u.role==='point1').map(u=>u.target.ordinal),[0,1])
+    for(const [callText,role,path,expected] of [['pathDistance(edge,a,b)','path','other',10+10*Math.SQRT2],['distance(a,b)','point2','c',10]] as const){
+      const call=byText(callText), selected=pmOutputs.find(o=>o.path.join('.')===path)!
+      assert.ok(call&&selected)
+      assert.ok(referencePickExpressions(pmSites,pmSnapshot,entry,auth(pmSnapshot),call.id,role,selected,pmUses).some(c=>c.expression===path))
+      const edit=planSourceEdit(pmSites,pmSnapshot,entry,auth(pmSnapshot),call.id,role,path)!
+      assert.ok(edit)
+      const newSnapshot={...pmSnapshot,revision:'scalar-proposal-'+role,files:[{path:'entry.ts',text:pickMeasureText.slice(0,edit.range.start)+edit.newText+pickMeasureText.slice(edit.range.end)}]}
+      const newPattern=await preparePattern(newSnapshot,entry,auth(newSnapshot),{canvasPreview:true})
+      await page.evaluate(a=>window.patternTest.reset(a,5000),auth(newSnapshot))
+      const newRun=await run(newPattern,{})
+      assert.equal(newRun.status,'success',JSON.stringify(newRun))
+      if(newRun.status!=='success')throw Error('scalar proposal failed')
+      assert.equal(verifyReferenceProposal(pmSites,newPattern.sourceSites!,edit,call,role,selected,pmUses,newRun.sourceOutputs!,newRun.sourceUses!),true)
+      const targetSite=newPattern.sourceSites!.calls.find(c=>c.operation===call.operation&&c.call.start===call.call.start)!
+      const actual=newRun.sourceInspections!.find(r=>r.target.site===targetSite.id&&r.role==='result')!
+      assert.equal(actual.value.kind,'number');if(actual.value.kind==='number')assert.ok(Math.abs(actual.value.value-expected)<1e-9)
+      const lost=newRun.sourceUses!.find(u=>u.target.site===targetSite.id&&u.role!==role)!
+      assert.equal(verifyReferenceProposal(pmSites,newPattern.sourceSites!,edit,call,role,selected,pmUses,newRun.sourceOutputs!,newRun.sourceUses!.filter(u=>u!==lost)),false)
+      const slot=newRun.sourceUses!.find(u=>u.target.site===targetSite.id&&u.role===role)!
+      assert.equal(verifyReferenceProposal(pmSites,newPattern.sourceSites!,edit,call,role,selected,pmUses,newRun.sourceOutputs!,[...newRun.sourceUses!,slot]),false)
+    }
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))
