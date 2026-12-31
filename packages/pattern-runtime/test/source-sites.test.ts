@@ -628,3 +628,12 @@ const x=polarLine(a,30,12),y=polarLine({start:a,angle:90,length:-4})
     for(const role of ['angle','length'])assert.equal(c.arguments.find(a=>a.role===role)?.type,'number')
   }
 })
+
+test('lineDistance maps an actual Point and strict Segment source role in both argument forms',()=>{
+  const calls=inspect(`import {point,segment,lineDistance} from '@nuinuicad/sdk'
+const a=point(0,0),b=point(10,3),line=segment(a,b)
+const x=lineDistance(a,line),y=lineDistance({point:b,line})
+`).calls.filter(c=>c.operation==='lineDistance')
+  assert.equal(calls.length,2)
+  for(const c of calls)assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['point','point'],['line','path']])
+})

@@ -41,6 +41,7 @@ export function validSourceProjection(operation:string,projection:string):boolea
 const scalarOperands={
   distance:{point1:'point',point2:'point'},
   angle:{point1:'point',point2:'point'},
+  lineDistance:{point:'point',line:'path'},
   pathDistance:{path:'path',point1:'point',point2:'point'},
   tangentAngle:{path:'path',point:'point'},
 } as const
@@ -56,4 +57,13 @@ export function sourceReferenceKind(operation:string,projection:string):'point'|
   if(operation==='part'||!validSourceProjection(operation,projection))return undefined
   if(sourceProducesPath(operation))return isResultProjection(projection)?'path':'point'
   return projection==='result'&&['point','offset','polar','between','onLine','tangentOffset','bezierExtremePoint','bezierBulgePoint','intersection'].includes(operation)?'point':undefined
+}
+
+// Strict line measurements cannot accept an arbitrary Path producer even
+// when its public interface shares length and endpoints.
+export function scalarOperandAcceptsProducer(operation:string,role:string,producer:string,input:{projection:string;pathKind?:unknown}):boolean{
+  const operands=scalarMeasurementOperands(operation)
+  if(!operands||!Object.hasOwn(operands,role)||sourceReferenceKind(producer,input.projection)!==operands[role])return false
+  if(operation==='lineDistance'&&role==='line')return sourceMatchesPathKind(producer,'segment')&&(!hasDynamicPathKind(producer)||input.pathKind==='segment')
+  return true
 }

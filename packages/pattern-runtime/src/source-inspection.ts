@@ -110,6 +110,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     const scalar=scalarMeasurementOperands(call.operation)
     if(scalar){
       if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
+      if(call.operation==='lineDistance'&&item.role==='line'&&(item.value.kind!=='path'||item.value.pathKind!=='segment'))return false
       if(item.role==='result'&&item.value.kind==='number'&&(item.value.value<0||(call.operation==='angle'||call.operation==='tangentAngle')&&item.value.value>360))return false
       continue
     }

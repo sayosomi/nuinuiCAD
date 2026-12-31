@@ -9,6 +9,7 @@
 //! Mirrors `src/scalars/expressionEvaluator.ts` field-for-field, including
 //! its exact `evaluation-*` issue-code vocabulary.
 
+use super::super::geometry_value_kernels::{line_distance_geometry_kernel, StructuralPoint};
 use super::super::numeric_expression::computed_reference_value;
 use super::angle_math::atan2_degrees_360;
 use super::builtin_function_semantics::{
@@ -392,12 +393,19 @@ pub(crate) fn evaluate_geometry_builtin_call<'node>(
                         atan2_degrees_360(second_y - first_y, second_x - first_x)
                     }),
                 (BuiltinFunctionName::LineDistance, [point, line]) => {
-                    point_xy(point).zip(line_xy(line)).map(
+                    point_xy(point).zip(line_xy(line)).and_then(
                         |((point_x, point_y), ((start_x, start_y), (end_x, end_y)))| {
-                            let dx = end_x - start_x;
-                            let dy = end_y - start_y;
-                            (dx * (start_y - point_y) - (start_x - point_x) * dy).abs()
-                                / dx.hypot(dy)
+                            line_distance_geometry_kernel(
+                                StructuralPoint {
+                                    x: point_x,
+                                    y: point_y,
+                                },
+                                StructuralPoint {
+                                    x: start_x,
+                                    y: start_y,
+                                },
+                                StructuralPoint { x: end_x, y: end_y },
+                            )
                         },
                     )
                 }

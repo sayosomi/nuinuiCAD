@@ -682,6 +682,7 @@ export function onLine(input:unknown,...rest:unknown[]):Point{
 }
 /** Two constructed points in the Y-up drafting plane. */
 export type PointMeasurementInput = Readonly<{point1:Point;point2:Point}>
+export type LineDistanceInput = Readonly<{point:Point;line:Segment}>
 export type PathDistanceInput = PointMeasurementInput & Readonly<{path:Path}>
 export type TangentAngleInput = Readonly<{path:Path;point:Point}>
 function scalarResult(value:unknown):number {
@@ -692,7 +693,7 @@ function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):obje
   if(inputs)inputs.push({role,value:value as Path})
   return canonicalPath(value as Path)
 }
-type MeasurementOperation='distance'|'angle'|'pathDistance'|'tangentAngle'
+type MeasurementOperation='distance'|'angle'|'lineDistance'|'pathDistance'|'tangentAngle'
 type MeasurementTrace={operation:MeasurementOperation;inputs?:readonly ConsumedInput[]}
 let measurementTrace:MeasurementTrace|undefined
 function measure(operation:MeasurementOperation,input:unknown,rest:readonly unknown[],roles:readonly string[]):number{
@@ -700,7 +701,13 @@ function measure(operation:MeasurementOperation,input:unknown,rest:readonly unkn
   const inputs:ConsumedInput[]|undefined=capture?[]:undefined
   const o=namedOrPositional(input,rest,roles)
   const args:Record<string,unknown>={}
-  for(const role of roles)args[role]=role==='path'?nativePathInput(o[role],inputs):tuple(o[role],inputs,role)
+  for(const role of roles){
+    if(role==='line'){
+      const value=o[role]
+      if(!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='segment')throw new TypeError('lineDistance requires a constructed Segment')
+      args[role]=nativePathInput(value,inputs,role)
+    }else args[role]=role==='path'?nativePathInput(o[role],inputs):tuple(o[role],inputs,role)
+  }
   const value=scalarResult(construct(operation,args))
   // A named getter may call this operation recursively. Only the successful
   // outer invocation publishes its own local operands; no argument reread.
@@ -807,6 +814,12 @@ export function angle(input:unknown,...rest:unknown[]):number {
   return measure('angle',input,rest,['point1','point2'])
 }
 /** Distance in mm along the path between two uniquely located points (shorter route on a closed path). */
+/** Perpendicular distance in mm to an infinite strict line (Segment), not its finite extent. */
+export function lineDistance(point:Point,line:Segment):number
+export function lineDistance(input:LineDistanceInput):number
+export function lineDistance(input:unknown,...rest:unknown[]):number{
+  return measure('lineDistance',input,rest,['point','line'])
+}
 export function pathDistance(path:Path,point1:Point,point2:Point):number
 export function pathDistance(input:PathDistanceInput):number
 export function pathDistance(input:unknown,...rest:unknown[]):number {
@@ -938,7 +951,7 @@ export function runCanvas(view: unknown): Part<object> {
 // against the actual SDK functions before recording a geometry occurrence.
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
-  const operation=fn===distance?'distance':fn===angle?'angle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
+  const operation=fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
   if(operation&&(sourceCaptureActive()||sourceInspectionActive())){
     const previous=measurementTrace,trace:MeasurementTrace={operation}
     measurementTrace=trace

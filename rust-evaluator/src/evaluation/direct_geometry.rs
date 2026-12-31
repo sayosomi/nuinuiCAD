@@ -11,9 +11,9 @@ use super::extract_path_interval::{
 };
 use super::geometry_value_kernels::{
     common_tangent_geometry_kernel, coordinate_geometry_kernel, direct_arc_geometry_kernel,
-    division_point_geometry_kernel, offset_point_geometry_kernel, polar_line_geometry_kernel,
-    polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
-    StructuralArcLine, StructuralPoint, StructuralSegment,
+    division_point_geometry_kernel, line_distance_geometry_kernel, offset_point_geometry_kernel,
+    polar_line_geometry_kernel, polar_point_geometry_kernel, segment_geometry_kernel,
+    through_arc_geometry_kernel, StructuralArcLine, StructuralPoint, StructuralSegment,
 };
 use super::geometry_value_runtime::identity_free_geometry_value;
 use super::geometry_value_runtime::{
@@ -198,6 +198,10 @@ enum Geometry {
     Angle {
         point1: [WireNumber; 2],
         point2: [WireNumber; 2],
+    },
+    LineDistance {
+        point: [WireNumber; 2],
+        line: Object<WirePath>,
     },
     PathDistance {
         path: Object<WirePath>,
@@ -1511,6 +1515,19 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             let b = measurement_point(point2)?;
             scalar_result(atan2_degrees_360(b.y - a.y, b.x - a.x))
         }
+        Geometry::LineDistance { point, line } => {
+            let line = traversal_path(line.0)?;
+            if line["kind"] != "line" {
+                return Err("lineDistance requires a strict line".into());
+            }
+            let value = line_distance_geometry_kernel(
+                wire_point(point)?,
+                native_point(&line, "start")?,
+                native_point(&line, "end")?,
+            )
+            .ok_or_else(|| "lineDistance requires a nonzero line".to_owned())?;
+            scalar_result(value)
+        }
         Geometry::PathDistance {
             path,
             point1,
@@ -1841,6 +1858,52 @@ mod native_controls {
         let expected =
             super::super::path_reverse_geometry::reverse_line_like_geometry(value).unwrap();
         (actual["geometry"].clone(), expected)
+    }
+
+    #[test]
+    fn line_distance_matches_legacy_infinite_line_expression() {
+        for (point, start, end, expected) in [
+            (json!([10, 3]), json!([0, 0]), json!([1, 0]), Some(3.0)),
+            (json!([-3, 5]), json!([2, 0]), json!([2, 10]), Some(5.0)),
+            (
+                json!([2, 0]),
+                json!([0, 0]),
+                json!([2, 2]),
+                Some(2.0_f64.sqrt()),
+            ),
+            (json!([7, 0]), json!([0, 0]), json!([1, 0]), Some(0.0)),
+            (json!([1, 2]), json!([0, 0]), json!([1e-9, 0]), None),
+        ] {
+            let input:EvaluationInput=serde_json::from_value(json!({"elements":[
+                {"id":"p","name":"p","type":"freePoint","activity":"visible","x":point[0],"y":point[1]},
+                {"id":"line","name":"line","type":"line","activity":"visible","startPoint":anchor(&start),"endPoint":anchor(&end)},
+                {"id":"measured","name":"measured","type":"freePoint","activity":"visible","x":{"expression":"lineDistance(p,line)"},"y":0}
+            ]})).unwrap();
+            let result = evaluate_document_input(input);
+            let line = result
+                .computed_geometry
+                .iter()
+                .find(|v| v["elementId"] == "line")
+                .unwrap();
+            let path = identity_free_geometry_value(line).unwrap();
+            let actual=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"lineDistance","point":exact_wire(&point),"line":exact_wire(&path)}})).unwrap());
+            if let Some(expected) = expected {
+                assert!(result.errors.is_empty(), "{:?}", result.errors);
+                assert_eq!(actual["ok"], true, "{actual}");
+                close(&actual["geometry"]["value"], &json!(expected));
+                close(
+                    &actual["geometry"]["value"],
+                    &result
+                        .computed_geometry
+                        .iter()
+                        .find(|v| v["elementId"] == "measured")
+                        .unwrap()["x"],
+                );
+            } else {
+                assert!(!result.errors.is_empty());
+                assert_eq!(actual["ok"], false, "{actual}");
+            }
+        }
     }
 
     #[test]

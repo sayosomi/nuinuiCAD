@@ -546,3 +546,14 @@ test('real WASM polarLine uses native directed point and segment with strict inp
   }
   assert.equal(exact({op:'polarLine',start:[0,0],angle:90,length:3,extra:1}).ok,false)
 })
+
+test('real WASM lineDistance measures strict line extension and refuses cutoff/non-line',async()=>{
+  const h=await host(),exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const line={kind:'line',start:{x:0,y:0},end:{x:1,y:0},length:1,startAngleDeg:0,endAngleDeg:0}
+  const r=exact({op:'lineDistance',point:[10,3],line});assert.equal(r.ok,true,JSON.stringify(r));close(r.geometry.value,3)
+  const degenerate={kind:'line',start:{x:0,y:0},end:{x:1e-9,y:0},length:1e-9,startAngleDeg:null,endAngleDeg:null}
+  assert.equal(exact({op:'lineDistance',point:[10,3],line:degenerate}).ok,false)
+  const arc=exact({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).geometry.path
+  assert.equal(exact({op:'lineDistance',point:[10,3],line:arc}).ok,false)
+  assert.equal(exact({op:'lineDistance',point:[10,3],line}).ok,true)
+})

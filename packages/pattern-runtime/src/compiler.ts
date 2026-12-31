@@ -2,7 +2,7 @@ import { completeBetweenUses, completeFixedConstructionUses } from './fixed-cons
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directSplitBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
-import { sourceProducesPath, sourceProducesScalar } from './source-operation.ts'
+import { sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -343,6 +343,7 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
   const sources=fileMap(snapshot.files),identity=identityFor(snapshot,entry,sources)
   if(snapshot.dependencies.length>0||!authorized(authority,identity)||!sources.has(file))return {target:undefined, choices:[]}
   const target=referencePickArgument(table,identity,file,selection)
+  if(target&&target.call.operation==='lineDistance'&&target.argument.role==='line'&&!scalarOperandAcceptsProducer(target.call.operation,target.argument.role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return {target,choices:[]}
   if(target&&(sourceProducesScalar(target.call.operation)&&!completeScalarRosters(table,uses,false)||target.call.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.call.operation==='between'&&!completeBetweenUses(table,uses)||target.call.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine')|| (sourceProducesScalar(target.call.operation)||target.call.operation==='offsetLine'||target.call.operation==='between'||target.call.operation==='polarLine')&&!uses.some(u=>u.target.site===target.call.id&&u.role===target.argument.role)))return {target,choices:[]}
   const applicable=target?applicableReferenceBindings(table,target.call,target.argument.role,selected,uses):[]
   const validSplitBinding=directSplitBindingValidator(table,uses,true)

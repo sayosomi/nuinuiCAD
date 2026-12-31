@@ -21,6 +21,7 @@ commands.
 | Join paths | `join([a, b], true)` or `join([a, b], { closed: true })` | `join({ paths: [a, b], closed: true })` |
 | Point on path | `onLine(path, 12)` or `onLine(path, { ratio: 0.5, from: 'end' })` | `onLine({ path, distance: 12, from: 'start' })` |
 | Distance (mm) | `distance(a, b)` | `distance({ point1: a, point2: b })` |
+| Infinite-line distance (mm) | `lineDistance(p, line)` | `lineDistance({ point: p, line })` |
 | Direction (degrees) | `angle(a, b)` | `angle({ point1: a, point2: b })` |
 | Path distance (mm) | `pathDistance(path, a, b)` | `pathDistance({ path, point1: a, point2: b })` |
 | Forward tangent (degrees) | `tangentAngle(path, a)` | `tangentAngle({ path, point: a })` |
