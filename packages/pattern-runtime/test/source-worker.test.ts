@@ -1297,14 +1297,20 @@ export const view=canvas({draw:()=>Drawing({})})
     if(rejectedHidden.status==='success')assert.equal(rejectedHidden.sourceOutputs,undefined,'hidden whole offset invocation suffix cannot disappear')
     }
     const betweenText=`import {canvas,definePart,point,between,offset,polyline} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
-  const a=point(0,0), b=point(10,0), alternative=point(20,10)
+  const a=point(0,0), b=point(10,0), alternative=point(20,10), equal=point(0,0)
   const mid=between(a,b,{ratio:.5}), directed=between({start:a,end:b,distance:-4})
   const center=between(point(0,0),point(20,100),{ratio:.55})
   const printOrigin=offset(center,-60,-60)
   const square=polyline([printOrigin,offset(center,60,-60),offset(center,60,60),offset(center,-60,60)],true)
   const unchanged=point(7,9)
-  return {a,b,alternative,mid,directed,printOrigin,square,unchanged}
+  const opts={ratio:.25}
+  const opaque=between(a,b,opts)
+  const repeated=(p:Point)=>between(p,b,{ratio:.2})
+  const shared=repeated(a)
+  repeated(equal)
+  return {a,b,alternative,equal,mid,directed,printOrigin,square,unchanged,opaque,shared}
 })
 export const view=canvas({draw:()=>Drawing({})})
 `
@@ -1320,6 +1326,33 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(betweenCall.operation,'between')
     assert.equal(validInspectionSites(betweenSites,betweenInspections),true)
     assert.equal(validInspectionSites(betweenSites,betweenInspections.filter(r=>r.target.site!==betweenCall.id||r.role!=='ratio')),false)
+    assert.equal(validInspectionSites(betweenSites,betweenInspections.map(r=>r.target.site===betweenCall.id&&r.role==='ratio'?{...r,role:'distance'}:r)),false)
+    const directedOutput=betweenOutputs.find(o=>o.path.join('.')==='directed')!
+    assert.equal(validInspectionSites(betweenSites,betweenInspections.map(r=>r.target.site===directedOutput.site&&r.role==='distance'?{...r,role:'ratio'}:r)),false)
+    const opaqueOutput=betweenOutputs.find(o=>o.path.join('.')==='opaque')!
+    assert.ok(betweenInspections.some(r=>r.target.site===opaqueOutput.site&&r.role==='ratio'))
+    assert.equal(betweenSites.calls.find(c=>c.id===opaqueOutput.site)?.arguments.some(a=>a.role==='ratio'),false)
+    const missingStart=betweenUses.filter(u=>u.target.site!==betweenCall.id||u.role!=='start')
+    const chosenBetween=betweenOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.deepEqual(referencePickExpressions(betweenSites,betweenSnapshot,entry,auth(betweenSnapshot),betweenCall.id,'end',chosenBetween,missingStart),[])
+    const replayBetween=async(reply:typeof betweenResult)=>{
+      const session=new PatternSession(()=>auth(betweenSnapshot),()=>({run:async()=>reply,dispose:()=>{}}),5000)
+      const accepted=await session.run(betweenPattern,new Uint8Array(wasm),{})
+      assert.equal(accepted.status,'success')
+      return session.sourceOccurrence(['mid'])
+    }
+    assert.ok(await replayBetween(betweenResult))
+    assert.equal(await replayBetween({...betweenResult,sourceUses:missingStart}),undefined)
+    const equalOrigin=betweenOutputs.find(o=>o.path.join('.')==='equal')!
+    const samePointOrigin={site:equalOrigin.site,instance:equalOrigin.instance,ordinal:equalOrigin.ordinal,projection:equalOrigin.projection,frames:equalOrigin.frames}
+    const forgedUses=betweenUses.map(u=>u.target.site===betweenCall.id&&u.role==='start'?{...u,input:samePointOrigin}:u)
+    assert.equal(await replayBetween({...betweenResult,sourceUses:forgedUses}),undefined)
+    const sharedOutput=betweenOutputs.find(o=>o.path.join('.')==='shared')!
+    const excludeHidden=(r:{target:{site:string;ordinal:number}})=>r.target.site!==sharedOutput.site||r.target.ordinal!==1
+    assert.ok(betweenResult.betweenInvocations!.some(o=>o.site===sharedOutput.site&&o.ordinal===1))
+    assert.equal(await replayBetween({...betweenResult,sourceUses:betweenUses.filter(excludeHidden),sourceInspections:betweenInspections.filter(excludeHidden)}),undefined)
+    assert.equal(await replayBetween({...betweenResult,betweenInvocations:betweenResult.betweenInvocations!.filter(o=>o.site!==sharedOutput.site||o.ordinal!==1)}),undefined)
+
     assert.deepEqual(betweenUses.filter(u=>u.target.site===betweenCall.id).map(u=>[u.role,u.input?.site]),[['start',betweenOutputs.find(o=>o.path.join('.')==='a')?.site],['end',betweenOutputs.find(o=>o.path.join('.')==='b')?.site]])
     const betweenRatio=betweenCall.arguments.find(a=>a.role==='ratio')!
     const betweenQuery=inspectSourceEvaluation(betweenSites,betweenInspections,{file:'entry.ts',offset:betweenRatio.value.start,start:betweenRatio.value.start,end:betweenRatio.value.end},betweenOutputs,betweenOutput,betweenResult.bindingInspections)
@@ -1337,6 +1370,9 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(nextBetweenResult.status,'success')
     if(nextBetweenResult.status!=='success')throw Error('Between pick proposal failed')
     assert.equal(verifyReferenceProposal(betweenSites,nextBetween.sourceSites!,betweenEdit,betweenCall,'end',betweenReplacement,betweenUses,nextBetweenResult.sourceOutputs!,nextBetweenResult.sourceUses!),true)
+    const nextBetweenSite=nextBetweenResult.sourceOutputs!.find(o=>o.path.join('.')==='mid')!.site
+    assert.equal(verifyReferenceProposal(betweenSites,nextBetween.sourceSites!,betweenEdit,betweenCall,'end',betweenReplacement,betweenUses,nextBetweenResult.sourceOutputs!,nextBetweenResult.sourceUses!.filter(u=>u.target.site!==nextBetweenSite||u.role!=='start')),false)
+
     const betweenChanged=nextBetweenResult.canvasGeometry!.find(g=>g.path.join('.')==='mid')!
     assert.equal(betweenChanged.kind,'point');assert.deepEqual(betweenChanged.point,{x:10,y:5})
     const anchorSnapshot:PatternSnapshot={...betweenSnapshot,revision:'between-print-anchor',files:[{path:'entry.ts',text:betweenText.replace('ratio:.55','ratio:.60')}]}

@@ -1,5 +1,5 @@
 import { completeOffsetRosters, validOffsetInspection } from './offset-invocation.ts'
-import { sourceProducesPath, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands, isSplitProjection, isResultProjection, resultProjection, operandProjection, hasDynamicPathKind } from './source-operation.ts'
+import { sourceProducesPath, sourceReferenceKind, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands, isSplitProjection, isResultProjection, resultProjection, operandProjection, hasDynamicPathKind } from './source-operation.ts'
 import type { InspectionValue, SourceInspection, SourceOccurrence, SourceInvocation, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
@@ -52,7 +52,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
   return Array.from(values).every((item:unknown)=>{
-    if(!record(item)||!only(item,['target','role','value','splitEndpoints','offsetSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
+    if(!record(item)||!only(item,['target','role','value','splitEndpoints','offsetSources','betweenSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
     const target=item.target
     if(item.splitEndpoints!==undefined&&(!record(item.splitEndpoints)||!only(item.splitEndpoints,['start','end'])||!ordinal(item.splitEndpoints.start)||!ordinal(item.splitEndpoints.end)))return false
     if((item.splitEndpoints!==undefined)!==(isSplitProjection(target.projection)&&item.role==='result'))return false
@@ -61,6 +61,14 @@ export function validSourceInspections(values:unknown):values is readonly Source
       for(const origin of item.offsetSources){
         if(origin===null){chars+=4;continue}
         if(!validTarget(origin)||!isResultProjection(origin.projection))return false
+        chars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
+      }
+    }
+    if(item.betweenSources!==undefined){
+      if(item.offsetSources!==undefined||item.role!=='result'||target.projection!=='result'||!Array.isArray(item.betweenSources)||item.betweenSources.length!==2)return false
+      for(const origin of item.betweenSources){
+        if(origin===null){chars+=4;continue}
+        if(!validTarget(origin))return false
         chars+=origin.site.length+origin.instance.length+128+origin.frames.reduce((n,frame)=>n+frame.site.length+frame.instance.length,0)
       }
     }
@@ -96,7 +104,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     const key=JSON.stringify([target.instance,target.site,target.ordinal,target.projection,item.role])
     if(seen.has(key))return false
     seen.add(key)
-    if(call.operation!=='offsetLine'&&item.offsetSources!==undefined)return false
+    if(call.operation!=='offsetLine'&&item.offsetSources!==undefined||call.operation!=='between'&&item.betweenSources!==undefined)return false
     const scalar=scalarMeasurementOperands(call.operation)
     if(scalar){
       if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
@@ -140,7 +148,10 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     }else if(target.pathKind!==undefined)return false
     if(call.operation==='between'){
       const expected:Readonly<Record<string,string>>={start:'point',end:'point',ratio:'number',distance:'number',result:'point'}
-      if(!Object.hasOwn(expected,item.role)||expected[item.role]!==item.value.kind)return false
+      if(!Object.hasOwn(expected,item.role)||expected[item.role]!==item.value.kind||(item.betweenSources!==undefined)!==(item.role==='result'))return false
+      const explicit=call.arguments.filter(a=>a.role==='ratio'||a.role==='distance')
+      if(explicit.length>1||(item.role==='ratio'||item.role==='distance')&&explicit.length===1&&explicit[0]!.role!==item.role)return false
+      if(item.betweenSources?.some(origin=>origin!==null&&sourceReferenceKind(calls.get(origin.site)?.operation??'',origin.projection)!=='point'))return false
       const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
       const roles=betweenPoints.get(key)??new Set<string>();roles.add(item.role);betweenPoints.set(key,roles)
     }
