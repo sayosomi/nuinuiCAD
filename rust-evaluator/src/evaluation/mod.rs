@@ -95,6 +95,8 @@ mod module_demand;
 mod numeric_binding_runtime;
 mod numeric_expression;
 mod offset_bezier;
+#[cfg(test)]
+mod offset_derived_oracle_tests;
 mod offset_joins;
 mod offset_line_evaluator;
 #[cfg(test)]
