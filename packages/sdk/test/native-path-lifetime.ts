@@ -39,6 +39,7 @@ assert.deepEqual(onLine(moduleRoot,{ratio:.5}),point(5,-2))
 assert.deepEqual(onLine(first.value.path!,{ratio:.7}),point(7,-2))
 assert.equal(stats().entries,2)
 first=undefined;second=undefined
+assert.equal(first,undefined);assert.equal(second,undefined)
 for(let i=0;i<30&&stats().entries!==1;i++){
   await nextJob()
   globalThis.gc()
