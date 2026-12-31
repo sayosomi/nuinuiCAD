@@ -137,6 +137,8 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   let entryContextPaths=new Set<string>()
   let entryContextCanonicalPath:((uri:vscode.Uri)=>string)|undefined
   let entryWatcher:vscode.Disposable|undefined,entryWatcherRoot:string|undefined
+  let entryDocumentListeners:vscode.Disposable[]=[]
+  const disposeEntryDocumentListeners=()=>{for(const listener of entryDocumentListeners)listener.dispose();entryDocumentListeners=[]}
   const disposeEntryWatcher=()=>{entryWatcher?.dispose();entryWatcher=undefined;entryWatcherRoot=undefined}
   const watchEntryRoot=(root:string)=>{
     if(entryWatcherRoot===root)return
@@ -164,7 +166,16 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
     // An outdated candidate must not consume the old Open shortcut while
     // the new file or a changed dependency is still being inspected.
     publishEntryContext(editor?.document.uri.toString()??'',false,!editor)
-    if(!editor){entryContextPaths=new Set();entryContextCanonicalPath=undefined;disposeEntryWatcher();return}
+    if(!editor){
+      entryContextPaths=new Set();entryContextCanonicalPath=undefined;disposeEntryWatcher();disposeEntryDocumentListeners();return
+    }
+    // Do not subscribe every legacy NUI edit (including benchmark sessions)
+    // to TypeScript graph availability when there is no eligible source.
+    if(!entryDocumentListeners.length)entryDocumentListeners=[
+      vscode.workspace.onDidChangeTextDocument(event=>{if(event.contentChanges.length&&entryRelevant(event.document))refreshEntryContext()}),
+      vscode.workspace.onDidSaveTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
+      vscode.workspace.onDidCloseTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
+    ]
     const doc=editor.document,version=doc.version
     const isCurrent=()=>request===entryContextGeneration&&activeEntryEditor()===editor&&doc.version===version
     entryContextTimer=setTimeout(()=>{
@@ -194,12 +205,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   }
   const entryRelevant=(doc:vscode.TextDocument)=>doc===vscode.window.activeTextEditor?.document||
     doc.uri.scheme==='file'&&entryContextPaths.has(entryContextCanonicalPath?.(doc.uri)??resolve(doc.uri.fsPath))
-  const entryListeners=[
-    vscode.window.onDidChangeActiveTextEditor(refreshEntryContext),
-    vscode.workspace.onDidChangeTextDocument(event=>{if(event.contentChanges.length&&entryRelevant(event.document))refreshEntryContext()}),
-    vscode.workspace.onDidSaveTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
-    vscode.workspace.onDidCloseTextDocument(doc=>{if(entryRelevant(doc))refreshEntryContext()}),
-  ]
+  const entryListeners=[vscode.window.onDidChangeActiveTextEditor(refreshEntryContext)]
   if(typeof vscode.window.tabGroups?.onDidChangeTabs==='function')entryListeners.push(vscode.window.tabGroups.onDidChangeTabs(refreshEntryContext))
   if(typeof vscode.workspace.onDidGrantWorkspaceTrust==='function')entryListeners.push(vscode.workspace.onDidGrantWorkspaceTrust(refreshEntryContext))
   refreshEntryContext()
@@ -283,7 +289,7 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   const renderedHistory:PreviewViewMessage[]=[]
   const pickHistory:PreviewViewMessage[]=[]
   let discovered:readonly string[]=[]
-  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
+  const dispose=()=>{opening++;entryContextGeneration++;clearTimeout(entryContextTimer);disposeEntryWatcher();disposeEntryDocumentListeners();for(const listener of entryListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsCanvasEntryAvailable',false);returnContextGeneration++;returnDocumentListener?.dispose();returnDocumentListener=undefined;for(const listener of returnListeners)listener.dispose();void vscode.commands.executeCommand('setContext','nuinuiCAD.tsReturnGeometryAvailable',false);testInput=undefined;editorListener?.dispose();editorListener=undefined;for(const session of [...sessions.values()])session.dispose();sessions.clear()}
   const open=async(document:vscode.TextDocument):Promise<void>=>{
     const token=++opening
     if(!isTypeScriptCanvasSource(document)||!vscode.workspace.isTrusted){void vscode.window.showErrorMessage('Canvas preview requires a trusted TypeScript source.');return}

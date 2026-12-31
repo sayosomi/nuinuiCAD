@@ -26,6 +26,6 @@ describe('explicit TypeScript Canvas host admission',()=>{
     expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsReturnGeometryAvailable',false)
     feature.dispose()
     expect(mock.context).toHaveBeenCalledWith('setContext','nuinuiCAD.tsCanvasEntryAvailable',false)
-    expect(mock.dispose).toHaveBeenCalledTimes(6)
+    expect(mock.dispose).toHaveBeenCalledTimes(3)
   })
 })
