@@ -429,8 +429,7 @@ try{
       throw Error('Native command matrix stage did not arrive: '+name)
     }
     const chooseSourceMenu=async(label)=>{
-      // Use a real editor view-line pointer event rather than the programmatic
-      // VS Code menu command, which did not present a visible menu in the isolated host.
+      // Right-click for Open. The Host opens Reveal at the exact Source caret.
       const editor=window.locator('.monaco-editor .view-lines:visible').first()
       await editor.waitFor({state:'visible',timeout:15000})
       if(label==='Open Canvas')await editor.click({button:'right',position:{x:20,y:45}})
@@ -443,14 +442,10 @@ try{
       const item=menu.getByText(names,{exact:true}).first()
       await item.waitFor({state:'visible',timeout:15000})
       process.stdout.write('Source submenu: '+JSON.stringify(await menu.locator('.action-label').allTextContents())+'\n')
-      // Menu hover movement between nested popups can close the submenu;
-      // focus the actual accessible menu item and activate it with Enter.
       const row=item.locator('xpath=ancestor::*[@role="menuitem"][1]')
-      // The background Electron focus-emulated popup drops physical activation
-      // intermittently. Dispatch a click to its actual visible accessible row
-      // (not executeCommand); the registered-command witness proves routing.
-      process.stdout.write('Source menu action: '+await row.evaluate(node=>node.outerHTML.slice(0,750))+'\n')
-      await row.dispatchEvent('click',{button:0,bubbles:true,cancelable:true})
+      // VS Code 1.151.1 custom menus ignore click and arm mouseup 100 ms
+      // after rendering. Hold the pointer through that guard on the visible row.
+      await row.click({button:'left',delay:150,timeout:15000})
       if(label==='Reveal in Canvas')writeFileSync(join(workspace,'matrix-reveal-menu-clicked'),'yes')
     }
     await waitStep('matrix readonly open menu')

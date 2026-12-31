@@ -1215,8 +1215,14 @@ const testCommandMatrix=async(menu=false)=>{
   await until(stateOf(doc,true,false),'actual entry before Canvas')
   await cmd('workbench.action.files.setActiveEditorReadonlyInSession')
   await until(stateOf(doc,true,false),'readonly source context revalidated after native tab update')
+  const assertMenuRoute=async expected=>{
+    const {commandEvents}=await state()
+    write({step:'custom Source menu command events',commandEvents})
+    assert.deepEqual(commandEvents.filter(event=>event.endsWith(':registered-command')),expected)
+  }
   write({step:'matrix readonly open menu'})
   const first=await renderedAfter(0);assert.ok(!first.diagnostic);assert.equal(panels('nuinuiCAD.tsCanvas'),1)
+  if(menu)await assertMenuRoute(['open:registered-command'])
   const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const at=original.indexOf('point(24,14)');assert.ok(at>=0)
   editor.selection=new vscode.Selection(doc.positionAt(at+2),doc.positionAt(at+2))
@@ -1229,12 +1235,18 @@ const testCommandMatrix=async(menu=false)=>{
     await cmd('editor.action.showContextMenu')
     await until(()=>fs.existsSync(path.join(root,'matrix-reveal-menu-clicked')),'actual source submenu action clicked')
     const selection=editor.selection
-    write({step:'native menu selection witness',offset:doc.offsetAt(selection.active),expected:at+2})
+    write({step:'custom menu selection witness',offset:doc.offsetAt(selection.active),expected:at+2})
+    assert.equal(doc.offsetAt(selection.active),at+2)
   }
   await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='upper')?o:undefined},'actual readonly source submenu Reveal')
   await until(canvasActive,'readonly Reveal activates existing panel')
   assert.equal(panels('nuinuiCAD.tsCanvas'),1);assert.equal(doc.version,version);assert.equal(doc.getText(),original)
-  if(menu){write({step:'actual readonly native source submenu Open/Reveal',passGeometry:true,passSource:true});await cmd('workbench.action.closeAllEditors');return}
+  if(menu){
+    await assertMenuRoute(['open:registered-command','reveal:registered-command'])
+    write({step:'actual readonly custom Source submenu Open/Reveal',passGeometry:true,passSource:true})
+    await cmd('workbench.action.closeAllEditors')
+    return
+  }
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   const emitter=new vscode.EventEmitter()
   const terminal=vscode.window.createTerminal({name:'Synthetic command focus',pty:{onDidWrite:emitter.event,open:()=>emitter.fire('synthetic terminal> '),close:()=>{},handleInput:()=>{}}})
