@@ -1202,7 +1202,13 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal((await invalidWarning.run(offsetLinePattern,new Uint8Array(wasm),{})).status,'error')
     assert.deepEqual((offsetLineRun.value as {station:{x:number;y:number};measure:number}).station,{x:25,y:197})
     assert.equal((offsetLineRun.value as {measure:number}).measure,50)
-    assert.equal(offsetLineRun.sourceOutputs!.some(o=>o.path[0]==='gap'),false,'geometry-only offset stage has no fabricated source receipt')
+    const gapOutput=offsetLineRun.sourceOutputs!.find(o=>o.path.join('.')==='gap')!
+    assert.equal(offsetLinePattern.sourceSites!.calls.find(c=>c.id===gapOutput.site)?.operation,'offsetLine')
+    const gapReceipts=offsetLineRun.sourceInspections!.filter(r=>r.target.site===gapOutput.site)
+    assert.deepEqual(new Set(gapReceipts.map(r=>r.role)),new Set(['sources[0]','distance','side','closed','suppressTrimWarnings','result']))
+    assert.deepEqual(gapReceipts.find(r=>r.role==='side')?.value,{kind:'choice',value:'left'})
+    assert.deepEqual(gapReceipts.find(r=>r.role==='closed')?.value,{kind:'boolean',value:false})
+    assert.equal(offsetLineRun.sourceUses!.filter(u=>u.target.site===gapOutput.site).length,1)
     const cleanOffset={...offsetLineSnapshot,revision:'path-offset-clean',files:[{path:'entry.ts',text:offsetLineText.replaceAll('65','0')}]}
     const cleanOffsetPattern=await preparePattern(cleanOffset,entry,auth(cleanOffset),{canvasPreview:true})
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(cleanOffset))
@@ -1210,6 +1216,39 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(cleanOffsetRun.status,'success',JSON.stringify(cleanOffsetRun))
     if(cleanOffsetRun.status!=='success')throw Error('Clean offset Worker failed')
     assert.equal(cleanOffsetRun.offsetWarnings,undefined,'warnings retire with old run')
+    const offsetPickText=`import {canvas,definePart,point,segment,offsetLine} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const start=point(0,0), middle=point(10,0), end=point(20,0)
+  const first=segment(start,middle), second=segment(middle,end)
+  const alternative=segment(middle,point(15,10))
+  const outline=offsetLine([first,second],2,{side:'right',closed:false,suppressTrimWarnings:true})
+  return {first,second,alternative,outline,tip:outline.end}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const offsetPickSnapshot={...preview,revision:'offset-pick',files:[{path:'entry.ts',text:offsetPickText}]}
+    const offsetPickPattern=await preparePattern(offsetPickSnapshot,entry,auth(offsetPickSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(offsetPickSnapshot))
+    const offsetPickRun=await run(offsetPickPattern,{})
+    assert.equal(offsetPickRun.status,'success')
+    if(offsetPickRun.status!=='success')throw Error('Offset Pick Worker failed')
+    const offsetSites=offsetPickPattern.sourceSites!,offsetCall=offsetSites.calls.find(c=>c.operation==='offsetLine')!
+    const offsetOutputs=offsetPickRun.sourceOutputs!,offsetUses=offsetPickRun.sourceUses!
+    const offsetResult=offsetOutputs.find(o=>o.path.join('.')==='outline')!,offsetTip=offsetOutputs.find(o=>o.path.join('.')==='tip')!
+    assert.equal(offsetResult.site,offsetCall.id);assert.equal(offsetTip.site,offsetCall.id);assert.equal(offsetTip.projection,'end')
+    assert.deepEqual(offsetCall.arguments.map(a=>a.role),['sources[0]','sources[1]','distance','side','closed','suppressTrimWarnings'])
+    const offsetReplacement=offsetOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(offsetSites,offsetPickSnapshot,entry,auth(offsetPickSnapshot),offsetCall.id,'sources[1]',offsetReplacement,offsetUses).some(c=>c.expression==='alternative'))
+    assert.deepEqual(referencePickExpressions(offsetSites,offsetPickSnapshot,entry,auth(offsetPickSnapshot),offsetCall.id,'sources[1]',offsetReplacement,offsetUses.filter(u=>u.target.site!==offsetCall.id||u.role!=='sources[0]')),[])
+    const offsetEdit=planSourceEdit(offsetSites,offsetPickSnapshot,entry,auth(offsetPickSnapshot),offsetCall.id,'sources[1]','alternative')!
+    const changedOffsetPick={...offsetPickSnapshot,revision:'offset-pick-changed',files:[{path:'entry.ts',text:offsetPickText.slice(0,offsetEdit.range.start)+offsetEdit.newText+offsetPickText.slice(offsetEdit.range.end)}]}
+    const changedOffsetPickPattern=await preparePattern(changedOffsetPick,entry,auth(changedOffsetPick),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changedOffsetPick))
+    const changedOffsetPickRun=await run(changedOffsetPickPattern,{})
+    if(changedOffsetPickRun.status!=='success')throw Error('changed offset failed')
+    assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!),true)
+    const changedOffsetSite=changedOffsetPickPattern.sourceSites!.calls.find(c=>c.operation==='offsetLine')!
+    assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPickPattern.sourceSites!,offsetEdit,offsetCall,'sources[1]',offsetReplacement,offsetUses,changedOffsetPickRun.sourceOutputs!,changedOffsetPickRun.sourceUses!.filter(u=>u.target.site!==changedOffsetSite.id||u.role!=='sources[0]')),false)
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

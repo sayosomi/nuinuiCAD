@@ -1,3 +1,4 @@
+import { completeOffsetRosters, validOffsetInspection } from './offset-invocation.ts'
 import { sourceProducesPath, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands, isSplitProjection, isResultProjection, resultProjection, operandProjection, hasDynamicPathKind } from './source-operation.ts'
 import type { InspectionValue, SourceInspection, SourceOccurrence, SourceInvocation, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
@@ -52,7 +53,7 @@ function choiceDomain(operation:string,role:string):readonly string[]|undefined{
   if(operation==='onLine'&&role==='from'||operation==='extract'&&(role==='left'||role==='right'))return ['start','end']
   if(operation==='tangentOffset'&&role==='curveSide')return ['convex','concave']
   if(operation==='commonTangent'&&role==='kind')return ['external','internal']
-  if(operation==='commonTangent'&&role==='side')return ['left','right']
+  if((operation==='commonTangent'||operation==='offsetLine')&&role==='side')return ['left','right']
   return undefined
 }
 export function validInspectionSites(sites:SourceSites,values:readonly SourceInspection[]):boolean{
@@ -77,6 +78,10 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(scalar){
       if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
       if(item.role==='result'&&item.value.kind==='number'&&(item.value.value<0||(call.operation==='angle'||call.operation==='tangentAngle')&&item.value.value>360))return false
+      continue
+    }
+    if(call.operation==='offsetLine'){
+      if(target.pathKind!==undefined||!validOffsetInspection(item))return false
       continue
     }
     if(call.operation==='split'){
@@ -157,7 +162,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     // exact authored source slot. Only matching typed slots can be queried.
     if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')))return false
   }
-  return [...splits.values()].every(pair=>pair.roles.size===4&&pair.operandIds.length===2&&pair.operandIds.every(id=>id===pair.near))&&[...extracts.values()].every(roles=>roles.size===4&&['source','left','right','result'].every(role=>roles.has(role)))&&[...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
+  return [...splits.values()].every(pair=>pair.roles.size===4&&pair.operandIds.length===2&&pair.operandIds.every(id=>id===pair.near))&&[...extracts.values()].every(roles=>roles.size===4&&['source','left','right','result'].every(role=>roles.has(role)))&&[...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)&&completeOffsetRosters(sites,values,true)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
@@ -340,7 +345,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const best=pool.filter(call=>call.call.end-call.call.start===smallest)
   if(best.length!==1)return {status:'outside'}
   const call=best[0]!
-  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||choiceDomain(call.operation,argument.role)!==undefined||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index'))
+  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||choiceDomain(call.operation,argument.role)!==undefined||call.operation==='intersection'&&(argument.role==='extensions'||argument.role==='index')||call.operation==='offsetLine'&&(argument.role==='closed'||argument.role==='suppressTrimWarnings'))
   const roleMatches=exactCall.length||bound.length?[]:eligible.filter(argument=>authored(argument.value)||!!argument.key&&authored(argument.key))
   if(roleMatches.length>1||start!==end&&!exactCall.length&&!bound.length&&!roleMatches.length)return {status:'outside'}
   const role=roleMatches[0]?.role??'result'

@@ -28,7 +28,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'join', 'reverse', 'extract', 'split', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'pathDistance', 'tangentAngle'])
+const operations = new Set(['point', 'offset', 'polar', 'segment', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'reverse', 'extract', 'split', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'pathDistance', 'tangentAngle'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -241,7 +241,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
   const result: ArgumentSite[] = []
   let opaque=false
   function referenceArray(expression:ts.Expression,expected:ts.Type,role:string):boolean{
-    const kind=role==='points'?'point':role==='paths'?'path':undefined
+    const kind=role==='points'?'point':role==='paths'||role==='sources'?'path':undefined
     if(!kind)return false
     if(!ts.isArrayLiteralExpression(expression))return false
     const element=checker.getIndexTypeOfType(checker.getNonNullableType(expected),ts.IndexKind.Number)
@@ -265,7 +265,7 @@ function argumentsFor(checker: ts.TypeChecker, signature: ts.Signature, call: ts
       if (key === 'intermediates' && ts.isArrayLiteralExpression(value)) {
         const elementType = checker.getIndexTypeOfType(checker.getNonNullableType(expected), ts.IndexKind.Number)
         if (!elementType || !value.elements.every((element, index) => properties(element, elementType, role + '[' + index + ']'))) return false
-      } else if((key==='points'||key==='paths')&&!prefix&&referenceArray(value,expected,role)){
+      } else if((key==='points'||key==='paths'||key==='sources')&&!prefix&&referenceArray(value,expected,role)){
         // Only literal, typed geometry slots have individual author ranges.
       } else {
         result.push(argument(checker, role, expected, value, p.name, ts.isShorthandPropertyAssignment(p) ? p : undefined))

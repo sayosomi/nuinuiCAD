@@ -461,7 +461,8 @@ canvas.addEventListener('pointerup',event=>{
       if(occurrence&&![output,...alternatives].some(o=>o.instance===occurrence.instance&&o.site===occurrence.site&&o.ordinal===occurrence.ordinal&&o.projection===occurrence.projection))alternatives.push(occurrence)
     }
     pick.claimed=true;status.textContent=path!.join('.');paint()
-    send({type:'referencePickChoice',generation,request:pick.request,selected:output,...(alternatives.length?{alternatives}:{}),uses:pick.data.uses.filter(u=>u.target.site===pick.site&&(u.target.projection==='scalar'||u.target.projection==='near'||u.role===pick.role))})
+    const offsetRoster=pick.data.sites.calls.some(c=>c.id===pick.site&&c.operation==='offsetLine')
+    send({type:'referencePickChoice',generation,request:pick.request,selected:output,...(alternatives.length?{alternatives}:{}),uses:pick.data.uses.filter(u=>u.target.site===pick.site&&(u.target.projection==='scalar'||u.target.projection==='near'||offsetRoster||u.role===pick.role))})
     return
   }
   status.textContent=path?path.join('.'):initialEntry?.split(':').at(-1)??'';paint();send({type:'selection',generation,path,viewport})
