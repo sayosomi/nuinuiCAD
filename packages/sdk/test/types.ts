@@ -1,3 +1,4 @@
+import { corner,polyline,edge as connect,extendTrim,type Segment,type Arc } from '../src/index.ts'
 import { join, reverse, type ExtractedPath, type JoinedPath, offsetLine, type OffsetPath, bezier, point, polar, offset, between, segment, polarLine, arc, through, onLine, distance, angle, lineDistance, lineAngle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint, extract, split } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
@@ -11,6 +12,25 @@ export function checkTypes() {
   const a = point({ x: 0, y: 0 })
   const b = point({ x: 12, y: 0 })
   const edge = segment({ start: a, end: b })
+  const poly=polyline([a,b])
+  const rounded=corner(edge,'end',poly,'start',2)
+  const lineTrim:Segment=rounded.first
+  const sampled:OffsetPath=corner({line1:poly,line2:edge,endpoint1:'start',endpoint2:'end',radius:1}).first
+  const fillet:Arc=corner(poly,edge,{endpoint1:'end',endpoint2:'start',radius:1}).arc
+  void [lineTrim,sampled,fillet]
+  // @ts-expect-error sampled trims are not polylines
+  const wrong:Segment=rounded.second
+  void wrong
+  // @ts-expect-error immutable result
+  rounded.first=edge
+  // @ts-expect-error radius is required
+  corner(edge,poly,{endpoint1:'end',endpoint2:'start'})
+  // @ts-expect-error invalid endpoint
+  corner(edge,'left',poly,'start',1)
+  // @ts-expect-error edge still excludes standalone polylines
+  connect(poly,'end',edge,'start')
+  // @ts-expect-error extendTrim still excludes standalone polylines
+  extendTrim(poly,'end',a)
   const h = Hand({ notch: a, width: 12 })
   const numericLength: Assert<IsNumber<typeof h.curve.length>> = true
   const numericX: Assert<IsNumber<typeof h.curve.start.x>> = true

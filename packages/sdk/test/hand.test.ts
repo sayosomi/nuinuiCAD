@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 95)
+  assert.equal(expected.length, 101)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -1117,6 +1117,14 @@ test('ordinary construction provenance is lazy and verifies actual original SDK 
   })
   assert.equal(result.status,0,result.stdout+'\n'+result.stderr)
   assert.match(result.stdout,/PASS lazy authored native construction receipts/)
+})
+
+test('corner publishes immutable verified mixed owners and preserves independent lifetimes',()=>{
+  const result=spawnSync(process.execPath,['--expose-gc','--import','tsx',join(sdk,'test/native-corner-sdk.ts')],{
+    cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
+  })
+  assert.equal(result.status,0,result.stdout+'\n'+result.stderr)
+  assert.match(result.stdout,/PASS SDK corner/)
 })
 
 test('typed endpoint and edge SDK operations preserve actual native owner and descendant chains',()=>{

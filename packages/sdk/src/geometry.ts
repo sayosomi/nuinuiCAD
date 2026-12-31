@@ -1,5 +1,5 @@
 import type { InspectionValue } from './part-reuse.ts'
-import { bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
+import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
 import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
@@ -279,8 +279,8 @@ export function between(input:unknown,...rest:unknown[]):Point {
 type LazySplitOrigin=Readonly<{source:Path;at:readonly number[];near:WeakRef<Path>;far:WeakRef<Path>}>
 type DirectOrdinaryOrigin = Readonly<{kind:'primitive';construction:object;owners?:readonly Path[]}|{kind:'bezier';operation:object}|{kind:'join';paths:readonly Path[];closed:boolean}|
   {kind:'reverse';source:Path}|{kind:'extract';source:Path;left:object;right:object}|{kind:'split';pair:LazySplitOrigin}>
-// A lazy joined owner keeps its original display primitives. Only certified
-// consumers may see the separately verified, unwrapped native contour.
+// Preserve the certified contour when display primitives or public tangent
+// angles cannot reproduce every native field exactly.
 const exactOrdinaryContours=new WeakMap<Path,object>()
 function certifiedContour(path:Path):object{
   return exactOrdinaryContours.get(path)??canonicalPath(path)
@@ -562,7 +562,8 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
     if(!Object.hasOwn(list,i))throw new TypeError('Expected a dense points array')
     return tuple(list[i],inputs,'points['+i+']')
   })
-  return retainInputs(polylineResult(construct('polyline',{points,closed:closed??false})),inputs)
+  const args={points,closed:closed??false}
+  return retainInputs(recordDirectOrdinaryOrigin(polylineResult(construct('polyline',args)),{kind:'primitive',construction:{op:'polyline',...args}}),inputs)
 }
 
 type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number}
@@ -831,7 +832,7 @@ function ordinaryOperand(path:Path):{path:object;certificate:object}{
 }
 function ordinaryOperation(source:Path,kind:'reverse'|'split'|'extract',args:object){
   const bezier=source.kind==='bezier'&&kind!=='extract'
-  const operand=kind==='extract'&&source.kind==='polyline'?{path:canonicalPath(source)}:ordinaryOperand(source)
+  const operand=ordinaryOperand(source)
   return {operation:{kind,source:operand,...args},process:bezier?'bezierProcess':'ordinaryDerive',verify:bezier?'bezierVerify':'ordinaryVerifyDerived'}
 }
 function discardOrdinaryPeer(value:unknown):void{
@@ -872,7 +873,7 @@ function certifiedOrdinarySplit(path:Path,at:readonly number[]):SplitResult{
     const owners=(['near','far'] as const).map(side=>{
       const raw=objectRecord(peer(side),['path','certificate'])
       objectRecord(construct(derived.verify,{operation:derived.operation,...raw,side}),[])
-      return {owner:decodeOrdinaryEndpoint(raw,path),kind:'ordinary' as const,value:raw.certificate}
+      return {owner:decodeOrdinaryDerived(raw,path),kind:'ordinary' as const,value:raw.certificate}
     })
     bindPathCustody(owners)
     const pair=Object.freeze({near:owners[0]!.owner,far:owners[1]!.owner});splitPairs.add(pair)
@@ -893,12 +894,28 @@ function checkedEndpoint(value:unknown):PathEndpoint{
   if(value!=='start'&&value!=='end')throw new TypeError('Expected start or end endpoint')
   return value
 }
-function decodeOrdinaryEndpoint(value:unknown,source:Path):EndpointPath{
+function decodeOrdinaryDerived(value:unknown,source:Path,reversed=false):Path{
+  if(source.kind!=='polyline')return decodeOrdinaryEndpoint(value,source.kind)
+  const raw=objectRecord(value,['path','certificate'])
+  const owner=polylineResult(construct('ordinaryPresentation',raw),reversed&&!polylineReverseSum.get(source as Polyline))
+  if(!sameNativeValue(canonicalPath(owner),raw.path))throw Error('Invalid native polyline contour')
+  return owner
+}
+function decodeOrdinaryEndpoint(value:unknown,kind:Path['kind']):EndpointPath{
   const raw=objectRecord(value,['path','certificate'])
   const presentation=construct('ordinaryPresentation',{path:raw.path,certificate:raw.certificate})
   let owner:EndpointPath
-  switch(source.kind){
-    case 'segment':owner=pathResult('segment',objectRecord(presentation,pathFields));break
+  switch(kind){
+    case 'segment':{
+      const view=objectRecord(presentation,pathFields)
+      owner=pathResult('segment',view)
+      // Corner recalculates line angles but preserves the source tangents.
+      const contour={...canonicalPath(owner),startAngleDeg:view.startAngle,endAngleDeg:view.endAngle}
+      if(!sameNativeValue(contour,raw.path))throw Error('Invalid native line contour')
+      if(!Object.is(view.startAngle,view.startTangentAngle)||!Object.is(view.endAngle,view.endTangentAngle))
+        exactOrdinaryContours.set(owner,contour)
+      return owner
+    }
     case 'arc':owner=arcResult(presentation);break
     case 'bezier':owner=bezierResult(presentation);break
     case 'joinedPath':owner=segmentedPathResult(presentation,'joinedPath',undefined,'certifiedOrdinary');break
@@ -958,7 +975,7 @@ export function extendTrim(input:unknown,...rest:unknown[]):Path{
       const receipt=objectRecord(raw,['path','certificate'])
       objectRecord(construct('ordinaryVerifyDerived',{operation,...receipt}),[])
     }
-    const result=decodeOrdinaryEndpoint(raw,source)
+    const result=decodeOrdinaryEndpoint(raw,source.kind)
     bindOrdinaryPathCertificate(result,objectRecord(raw,['path','certificate']).certificate)
     return retainInputs(result,inputs)
   }catch(error){discardEndpointResult(raw,source);throw error}
@@ -986,7 +1003,7 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
     if(!Array.isArray(result.outputs)||result.outputs.length!==2)throw Error('Invalid native edge pair')
     const receipts=source.map((path,i)=>isRetainedPath(path)?retainedEndpointReceipt(peer(i),path):objectRecord(peer(i),['path','certificate']))
     objectRecord(construct('verifyRetainedEdge',{operation,target:result.target,outputs:receipts}),[])
-    const owners=source.map((path,i)=>isRetainedPath(path)?decodeRetainedEndpoint(peer(i),path):decodeOrdinaryEndpoint(peer(i),path))
+    const owners=source.map((path,i)=>isRetainedPath(path)?decodeRetainedEndpoint(peer(i),path):decodeOrdinaryEndpoint(peer(i),path.kind))
     const intersection=pointFromPair(result.target)
     bindPathCustody(owners.map((owner,i)=>isRetainedPath(source[i]!)?
       {owner,kind:'retained',value:(receipts[i] as {reference:unknown}).reference}:
@@ -996,6 +1013,62 @@ export function edge(input:unknown,...rest:unknown[]):EdgeResult{
     edgePairs.add(pair)
     return retainInputs(pair,inputs)
   }catch(error){discardEndpointResult(peer(0),line1);discardEndpointResult(peer(1),line2);throw error}
+}
+export type CornerOptions=EdgeOptions & Readonly<{radius:number}>
+export type CornerInput<A extends Path=Path,B extends Path=Path>=Readonly<{line1:A;line2:B}>&CornerOptions
+export type CornerTrim<P extends Path>=P extends Segment?Segment:'segment' extends P['kind']?Segment|OffsetPath:OffsetPath
+export type CornerResult<A extends Path=Path,B extends Path=Path>=Readonly<{first:CornerTrim<A>;second:CornerTrim<B>;arc:Arc}>
+
+function cornerOperand(path:Path):object{
+  return path.kind==='polyline'?ordinaryOperand(path):endpointOperand(path)
+}
+function decodeCornerTrim(value:unknown,source:Path){
+  if(source.kind!=='segment'){
+    const raw=objectRecord(value,['path','reference','measurement','warnings'])
+    const owner=segmentedPathResult(raw,'offsetLine',undefined,'verifiedMeasuredOffset',true)
+    if(owner.kind!=='offsetLine')throw Error('Invalid sampled corner trim')
+    return {owner,kind:'retained' as const,value:raw.reference}
+  }
+  const raw=objectRecord(value,['path','certificate'])
+  const owner=decodeOrdinaryEndpoint(raw,'segment')
+  if(owner.kind!=='segment')throw Error('Invalid straight corner trim')
+  return {owner,kind:'ordinary' as const,value:raw.certificate}
+}
+/** Trim two paths and construct the directed arc from the first tangent to the second. Radius is in mm. */
+export function corner<A extends Path,B extends Path>(line1:A,endpoint1:PathEndpoint,line2:B,endpoint2:PathEndpoint,radius:number,intersectionIndex?:number):CornerResult<A,B>
+export function corner<A extends Path,B extends Path>(line1:A,line2:B,options:CornerOptions):CornerResult<A,B>
+export function corner<A extends Path,B extends Path>(input:CornerInput<A,B>):CornerResult<A,B>
+export function corner(input:unknown,...rest:unknown[]):CornerResult{
+  let o:Record<string,unknown>
+  if(!rest.length)o=objectRecord(input,['line1','endpoint1','line2','endpoint2','radius'],['intersectionIndex'])
+  else if(rest.length===2)o={line1:input,line2:rest[0],...objectRecord(rest[1],['endpoint1','endpoint2','radius'],['intersectionIndex'])}
+  else if(rest.length===4||rest.length===5)o={line1:input,endpoint1:rest[0],line2:rest[1],endpoint2:rest[2],radius:rest[3],intersectionIndex:rest[4]}
+  else throw new TypeError('Expected two paths, two endpoints, radius and optional intersection index')
+  const inputs=captureInputs(),line1=consumePath(o.line1,inputs,'line1'),line2=consumePath(o.line2,inputs,'line2')
+  if(line1===line2)throw new TypeError('Corner requires distinct Paths')
+  const endpoint1=checkedEndpoint(o.endpoint1),endpoint2=checkedEndpoint(o.endpoint2)
+  const radius=measuredNumber(o.radius,'radius',inputs)
+  if(radius<=0)throw new TypeError('Expected a positive corner radius')
+  const index=Object.hasOwn(o,'intersectionIndex')?o.intersectionIndex:undefined
+  const intersectionIndex=measuredNumber(index===undefined?0:index,'intersectionIndex',inputs)
+  if(!Number.isSafeInteger(intersectionIndex)||intersectionIndex<0)throw new TypeError('Expected a non-negative intersection index')
+  if(inputs&&sourceInspectionActive())inputs.push({role:'endpoint1',value:endpoint1},{role:'endpoint2',value:endpoint2})
+  const operation={sources:[cornerOperand(line1),cornerOperand(line2)],endpoints:[endpoint1,endpoint2],radius,intersectionIndex}
+  const packet=construct('retainedCorner',{operation})
+  try{
+    const {outputs}=objectRecord(packet,['outputs'])
+    if(!Array.isArray(outputs)||outputs.length!==3)throw Error('Invalid native corner packet')
+    objectRecord(construct('verifyRetainedCorner',{operation,outputs}),[])
+    const first=decodeCornerTrim(outputs[0],line1)
+    const second=decodeCornerTrim(outputs[1],line2)
+    const receipt=objectRecord(outputs[2],['path','certificate'])
+    const arc=decodeOrdinaryEndpoint(receipt,'arc')
+    if(arc.kind!=='arc')throw Error('Invalid corner arc')
+    const members=[first,second,{owner:arc,kind:'ordinary' as const,value:receipt.certificate}]
+    bindPathCustody(members)
+    for(const member of members)if(member.kind==='retained')exactRetainedPaths.add(member.owner)
+    return retainInputs(Object.freeze({first:first.owner,second:second.owner,arc}),inputs)
+  }catch(error){discardPacket(packet);throw error}
 }
 /** Split at a native interior point, retaining the concrete path kind. Neither input is mutated. */
 const edgePairs=new WeakSet<object>()
@@ -1059,11 +1132,9 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
     }
   }
   const pair=Object.freeze({near:shape(raw.near),far:shape(raw.far)})
-  if(path.kind!=='polyline'){
-    const origin:LazySplitOrigin={source:path,at,near:new WeakRef(pair.near),far:new WeakRef(pair.far)}
-    recordDirectOrdinaryOrigin(pair.near,{kind:'split',pair:origin})
-    recordDirectOrdinaryOrigin(pair.far,{kind:'split',pair:origin})
-  }
+  const origin:LazySplitOrigin={source:path,at,near:new WeakRef(pair.near),far:new WeakRef(pair.far)}
+  recordDirectOrdinaryOrigin(pair.near,{kind:'split',pair:origin})
+  recordDirectOrdinaryOrigin(pair.far,{kind:'split',pair:origin})
   splitPairs.add(pair)
   return retainInputs(pair,inputs)
 }
@@ -1354,7 +1425,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
       raw=construct(derived.process,{operation:derived.operation})
       const receipt=objectRecord(raw,['path','certificate'])
       objectRecord(construct(derived.verify,{operation:derived.operation,...receipt}),[])
-      const result=decodeOrdinaryEndpoint(raw,path)
+      const result=decodeOrdinaryDerived(raw,path,true)
       bindOrdinaryPathCertificate(result,receipt.certificate)
       return retainInputs(result,inputs)
     }catch(error){discardOrdinaryPeer(raw);throw error}
@@ -1380,7 +1451,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
     }
     case 'offsetLine':result=segmentedPathResult(raw,'offsetLine',undefined,joinedEvidence.get(path as OffsetPath)?.measurement?'derived':'ordinary');break
   }
-  if(!isRetainedPath(path)&&path.kind!=='polyline')recordDirectOrdinaryOrigin(result,{kind:'reverse',source:path})
+  if(!isRetainedPath(path))recordDirectOrdinaryOrigin(result,{kind:'reverse',source:path})
   return retainInputs(result,inputs)
 }
 
