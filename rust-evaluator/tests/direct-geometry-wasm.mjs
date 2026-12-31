@@ -2117,3 +2117,54 @@ test('lazy joined arc replay binds both contours to the exact operation and live
     reject({op:'ordinaryPresentation',path:raw.path,certificate:derived.certificate})
   }
 })
+
+test('corner prerequisite polyline custody originates in the native constructor and exact derived operations',async()=>{
+  const h=await host(),instance='3693abcdef0123456789abcdef012345'
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const reject=g=>assert.equal(exact(g).ok,false,JSON.stringify(g))
+  run({op:'nativePathInit',instance})
+  const stats=()=>run({op:'ordinaryStats',instance}).entries
+  const construction={op:'polyline',points:[[0,0],[10,0],[10,8]],closed:false}
+  const raw=run(construction),source=run({op:'certifiedPrimitive',construction})
+  assert.deepEqual(source.path,raw.path)
+  assert.deepEqual(run({op:'ordinaryPresentation',...source}),raw)
+  run({op:'verifyCertifiedPrimitive',construction,...source})
+  reject({op:'verifyCertifiedPrimitive',construction:{...construction,points:[[0,0],[10,0],[10,9]]},...source})
+  const changed=structuredClone(source);changed.path.segments[0].end.x=9
+  reject({op:'ordinaryPresentation',...changed})
+  reject({op:'certifiedPrimitive',construction:{...construction,path:raw.path}})
+  reject({op:'ordinaryDerive',operation:{kind:'reverse',source:{path:raw.path}}})
+  const closedConstruction={...construction,closed:true}
+  const closed=run({op:'certifiedPrimitive',construction:closedConstruction})
+  assert.deepEqual(closed.path,run(closedConstruction).path)
+  const reverseOperation={kind:'reverse',source}
+  const reversedRaw=run({op:'reverse',path:raw.path})
+  const reversed=run({op:'ordinaryDerive',operation:reverseOperation,legacy:[raw.path]})
+  assert.deepEqual(reversed.path,reversedRaw.path)
+  run({op:'ordinaryVerifyDerived',operation:reverseOperation,...reversed,legacy:reversedRaw})
+  reject({op:'ordinaryVerifyDerived',operation:{...reverseOperation,source:closed},...reversed,legacy:reversedRaw})
+  const splitOperation={kind:'split',source,at:[5,0]}
+  const splitRaw=run({op:'split',source:raw.path,at:[5,0]})
+  const split=run({op:'ordinaryDerive',operation:splitOperation,legacy:[raw.path]})
+  for(const side of ['near','far']){
+    assert.deepEqual(split[side].path,splitRaw[side].path)
+    run({op:'ordinaryVerifyDerived',operation:splitOperation,side,...split[side],legacy:splitRaw[side]})
+  }
+  reject({op:'ordinaryVerifyDerived',operation:splitOperation,side:'far',...split.near,legacy:splitRaw.near})
+  const extractOperation={kind:'extract',source,left:{kind:'start'},right:{kind:'point',value:[10,4]}}
+  const extractRaw=run({op:'extract',source:raw.path,left:extractOperation.left,right:extractOperation.right})
+  const extracted=run({op:'ordinaryDerive',operation:extractOperation,legacy:[raw.path]})
+  assert.deepEqual(extracted.path,extractRaw.path)
+  run({op:'ordinaryVerifyDerived',operation:extractOperation,...extracted,legacy:extractRaw})
+  const guide=run({op:'certifiedPrimitive',construction:{op:'segment',start:[5,-5],end:[5,5]}})
+  const count=stats()
+  reject({op:'retainedEdge',operation:{sources:[source,guide],endpoints:['end','start'],intersectionIndex:0}})
+  reject({op:'ordinaryExtendTrim',...source,endpoint:'end',target:[10,9]})
+  assert.equal(stats(),count)
+  run({op:'ordinaryRelease',certificate:source.certificate})
+  reject({op:'ordinaryVerifyDerived',operation:reverseOperation,...reversed,legacy:reversedRaw})
+  assert.deepEqual(run({op:'ordinaryPresentation',...reversed}),reversedRaw)
+  for(const output of [closed,reversed,split.near,split.far,extracted,guide])run({op:'ordinaryRelease',certificate:output.certificate})
+  assert.equal(stats(),0)
+})

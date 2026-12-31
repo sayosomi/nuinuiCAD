@@ -1421,9 +1421,10 @@ fn certified_path(wire: &WirePath, token: &OrdinaryToken) -> Result<Value, Strin
     let mut path = json!(wire);
     match wire {
         WirePath::BezierCurve { .. } => token.bezier(&path, None)?.apply(&mut path),
-        WirePath::Line { .. } | WirePath::ArcLine { .. } | WirePath::JoinedPath { .. } => {
-            token.verify(&path, None)?
-        }
+        WirePath::Line { .. }
+        | WirePath::ArcLine { .. }
+        | WirePath::JoinedPath { .. }
+        | WirePath::Polyline { .. } => token.verify(&path, None)?,
         _ => return Err("Unsupported certified path".into()),
     }
     Ok(path)

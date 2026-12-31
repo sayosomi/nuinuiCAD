@@ -24,6 +24,10 @@ pub(super) enum Construction {
         kind: TangentKind,
         side: TangentSide,
     },
+    Polyline {
+        points: Vec<[WireNumber; 2]>,
+        closed: bool,
+    },
     PolarLine {
         start: [WireNumber; 2],
         angle: WireNumber,
@@ -58,6 +62,9 @@ impl Construction {
                 kind,
                 side,
             } => line_path(common_tangent_result(first.0, second.0, kind, side)?),
+            Self::Polyline { points, closed } => {
+                construct(Geometry::Polyline { points, closed })?["path"].take()
+            }
             Self::PolarLine {
                 start,
                 angle,
@@ -159,6 +166,11 @@ impl PathInput {
                 })
             }
             Self::Certified(Object(receipt)) => {
+                // The old endpoint-move owner does not support standalone
+                // polyline. Its constructor receipt is for corner/traversal.
+                if matches!(receipt.path.0, WirePath::Polyline { .. }) {
+                    return Err("Unsupported edge source".into());
+                }
                 let cert = &receipt.certificate.0;
                 let path = receipt.resolve()?;
                 Ok(Resolved {

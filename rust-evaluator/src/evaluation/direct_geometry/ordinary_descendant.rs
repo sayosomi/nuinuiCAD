@@ -74,9 +74,10 @@ impl Operand {
 
 pub(super) fn receipt(path: WirePath) -> Result<Value, String> {
     match path {
-        WirePath::Line { .. } | WirePath::ArcLine { .. } | WirePath::JoinedPath { .. } => {
-            Ok(json!(path))
-        }
+        WirePath::Line { .. }
+        | WirePath::ArcLine { .. }
+        | WirePath::JoinedPath { .. }
+        | WirePath::Polyline { .. } => Ok(json!(path)),
         _ => Err("Unsupported ordinary receipt".into()),
     }
 }
@@ -142,8 +143,15 @@ impl Operation {
         self.inputs()?;
         let stations = stations.map(|s| s.0.receipt()).transpose()?;
         let legacy = match legacy {
-            Some(Object(raw)) => Some(json!({"path":ordinary_receipt(raw.path.0)?,
-                "extractionStations":raw.extraction_stations.map(|s|s.0.receipt()).transpose()?})),
+            Some(Object(raw)) => {
+                let path = if matches!(raw.path.0, WirePath::Polyline { .. }) {
+                    receipt(raw.path.0)?
+                } else {
+                    ordinary_receipt(raw.path.0)?
+                };
+                Some(json!({"path":path,
+                    "extractionStations":raw.extraction_stations.map(|s|s.0.receipt()).transpose()?}))
+            }
             None => None,
         };
         token.verify(
@@ -166,7 +174,10 @@ impl Operation {
             Self::Reverse { source }
             | Self::Split { source, .. }
             | Self::Extract { source, .. }
-                if matches!(source.0.path.0, WirePath::JoinedPath { .. }) =>
+                if matches!(
+                    source.0.path.0,
+                    WirePath::JoinedPath { .. } | WirePath::Polyline { .. }
+                ) =>
             {
                 std::slice::from_ref(source)
             }
