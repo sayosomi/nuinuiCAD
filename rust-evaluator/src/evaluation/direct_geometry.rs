@@ -503,7 +503,7 @@ fn validate_joined(path: &Value) -> Result<(), String> {
                 let sweep = native_number(segment, "sweepAngleDeg")?;
                 let angle = native_number(segment, "startAngleDeg")?;
                 let (_, _, actual, _) = arc_public_angles(segment);
-                if angle < 0.0 || angle > 360.0 || actual.is_some_and(|actual| actual != angle) {
+                if !(0.0..=360.0).contains(&angle) || actual.is_some_and(|actual| actual != angle) {
                     return Err(bad());
                 }
                 if radius <= 0.0
