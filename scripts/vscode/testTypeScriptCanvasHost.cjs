@@ -420,6 +420,13 @@ const testInspection=async()=>{
   const original=doc.getText(),version=doc.version,offset=original.indexOf('startAngle:40-55')+'startAngle:'.length
   editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+5))
   await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)==='40-55','actual selected calculation')
+  // Native Source focus is a prerequisite of the physical shortcut; selecting
+  // a document alone does not establish editorTextFocus after Canvas.
+  await cmd('workbench.action.focusActiveEditorGroup')
+  await cmd('editor.action.selectAll')
+  await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===original,'native Source editor command routing')
+  editor.selection=new vscode.Selection(doc.positionAt(offset),doc.positionAt(offset+5))
+  await until(()=>doc.getText(editor.selection)==='40-55','native focused inspection selection restored')
   await until(async()=>{const c=await cmd('nuinuiCAD.testTsCanvasCommandContext');return c.reveal===true},'native evaluation result chord target')
   write({step:'inspection quickpick ready'})
   const copied=await until(async()=>{const history=await cmd('nuinuiCAD.testTsCanvasHistory');return history.find(o=>o.type==='inspectionCopied')},'actual native measurement copy')

@@ -7047,7 +7047,7 @@ export const activate = (
     { providedCodeActionKinds: [...nuiRefactorCodeActionKinds] }
   );
   const showEvaluationResultFeature = registerVscodeShowEvaluationResultFeature({
-    inspectTypeScript: () => { const editor=vscode.window.activeTextEditor; if(!editor||!isTypeScriptCanvasSource(editor.document))return false;typeScriptCanvas.inspect(editor);return true; },
+    inspectTypeScript: () => { typeScriptCanvas.noteCommand('inspect:registered-command');const editor=vscode.window.activeTextEditor; if(!editor||!isTypeScriptCanvasSource(editor.document))return false;typeScriptCanvas.noteCommand('inspect:ts-target');typeScriptCanvas.inspect(editor);return true; },
     activeSourceEditor: activeNuiTextEditorForCommand,
     rustProcessOwner,
     language: extensionDisplayLanguage,
