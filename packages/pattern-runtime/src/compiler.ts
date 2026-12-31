@@ -430,7 +430,13 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
         &&call.call.start===declaration.initializer.start&&call.call.end===declaration.initializer.end)
       const pairMember=sdkInitializer!==undefined&&['split','edge','corner'].includes(sdkInitializer.operation)
         &&candidate.members.every(member=>!member.includes('.'))&&validSourceProjection(sdkInitializer.operation,candidate.members.join('.'))
-      const stableMember=pairMember||candidate.members.length===0||candidate.members.length===1
+      // Aggregate transform returns frozen named/array containers and genuine
+      // Parts throughout the actual result graph. A directly initialized
+      // aggregate binding therefore retains its observed member path.
+      const aggregateMember=selected.member!==undefined&&sdkInitializer!==undefined
+        &&isTransform(sdkInitializer.operation)&&sdkInitializer.id===selected.site
+        &&candidate.members.length>0
+      const stableMember=pairMember||aggregateMember||candidate.members.length===0||candidate.members.length===1
         &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation)
           ||isTransform(sdkInitializer.operation)&&sdkInitializer.id===selected.site&&selected.pathKind!==undefined)
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))

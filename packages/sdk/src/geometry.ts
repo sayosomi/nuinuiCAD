@@ -1433,6 +1433,7 @@ export type TransformInput<S extends TransformTarget=TransformTarget> = Readonly
 export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 const transformedCollections=new WeakMap<object,(site:string)=>void>()
+const transformedBindingContainers=new WeakSet<object>()
 type SelectionField = object | number | string | boolean | null | undefined
 type CollectionShape =
   | {kind:'group';members:readonly GroupMember[];owner:object|undefined}
@@ -1558,29 +1559,32 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
       }
     }
     const result=copies.get(source)!
-    if(sourceRecordingActive())transformedCollections.set(result,site=>{
-      const call=beginCollectionSource(site,selected.size===0)
-      if(!call)return
-      for(const [original,shape] of shapes){
-        if(shape.kind==='fields'&&shape.identity)call.part(original,copies.get(original)!)
-      }
-      for(const original of selected){
-        // Explicit path projections already share the path's receipt.
-        if(projections.has(original as Point))continue
-        const output=copies.get(original) as TransformSource
-        const coordinate=call.geometry()
-        if(!coordinate)break
-        const path=paths.has(output)?output as Path:undefined
-        if(path)recordSourceGeometry(coordinate,path,[path.start,path.end],path.kind==='arc'?(path as Arc).center:undefined,path.kind)
-        else recordSourceGeometry(coordinate,output,undefined,undefined,'point')
-        if(coordinate.member===0)recordGeometryInvocation(output,'transform')
-        if(options){
-          const inputs:ConsumedInput[]=[{role:'source',value:original}]
-          if(coordinate.member===0)inputs.push(...options)
-          recordConsumedInputs(output,inputs,true)
+    if(sourceRecordingActive()){
+      for(const [original,shape] of shapes)if(shape.kind==='fields')transformedBindingContainers.add(copies.get(original)!)
+      transformedCollections.set(result,site=>{
+        const call=beginCollectionSource(site,selected.size===0)
+        if(!call)return
+        for(const [original,shape] of shapes){
+          if(shape.kind==='fields'&&shape.identity)call.part(original,copies.get(original)!)
         }
-      }
-    })
+        for(const original of selected){
+          // Explicit path projections already share the path's receipt.
+          if(projections.has(original as Point))continue
+          const output=copies.get(original) as TransformSource
+          const coordinate=call.geometry()
+          if(!coordinate)break
+          const path=paths.has(output)?output as Path:undefined
+          if(path)recordSourceGeometry(coordinate,path,[path.start,path.end],path.kind==='arc'?(path as Arc).center:undefined,path.kind)
+          else recordSourceGeometry(coordinate,output,undefined,undefined,'point')
+          if(coordinate.member===0)recordGeometryInvocation(output,'transform')
+          if(options){
+            const inputs:ConsumedInput[]=[{role:'source',value:original}]
+            if(coordinate.member===0)inputs.push(...options)
+            recordConsumedInputs(output,inputs,true)
+          }
+        }
+      })
+    }
     return result as TransformTarget
   })
   return values
@@ -2161,7 +2165,7 @@ const bindingDescriptor=Object.getOwnPropertyDescriptor
 export function traceSourceBinding<T>(binding:string,literalArray:boolean,value:T,inspection?:'number'|'point'|'path'):T{
   if(inspection!=='number'&&typeof value==='object'&&value!==null){
     if(literalArray)bindingArrays.add(value)
-    if(points.has(value)||paths.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value))recordSourceBinding(binding,value)
+    if(points.has(value)||paths.has(value)||partResults.has(value)||cornerResults.has(value)||edgePairs.has(value)||splitPairs.has(value)||bindingArrays.has(value)||transformedBindingContainers.has(value))recordSourceBinding(binding,value)
   }
   if(inspection&&bindingInspectionActive()){
     if(inspection==='number'&&typeof value==='number'&&Number.isFinite(value))recordBindingInspection(binding,inspectionValue(value))
@@ -2195,8 +2199,9 @@ export function sourceBindingLeaves(value:object,visit:(object:object,members:re
       }
       return
     }
-    const array=bindingArrays.has(object)
-    if(!array&&!partResults.has(object))return
+    const transformed=transformedBindingContainers.has(object)
+    const array=bindingArrays.has(object)||transformed&&Array.isArray(object)
+    if(!array&&!partResults.has(object)&&!transformed)return
     seen.add(object)
     // A literal array may have been extended or made sparse. Do not
     // enumerate an unbounded array merely to collect optional edit evidence.

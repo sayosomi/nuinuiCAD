@@ -12,7 +12,6 @@ const sameFrame=(a:SourceOccurrence['frames'][number],b:SourceOccurrence['frames
   a.site===b.site&&a.ordinal===b.ordinal&&a.definition===b.definition&&a.instance===b.instance
 
 export function referenceKind(table:SourceSites,output:SourceOutput):ArgumentSite['referenceKind']{
-  if(output.member!==undefined)return undefined
   const operation=table.calls.find(c=>c.id===output.site)?.operation
   return operation?sourceReferenceKind(operation,output):undefined
 }

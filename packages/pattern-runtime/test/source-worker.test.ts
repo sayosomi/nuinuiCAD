@@ -3213,3 +3213,46 @@ export function view(input:{width:number}){
     }
   }
 }))
+
+test('actual transformed Part members are available to ordinary reference copy and pick',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
+const Piece=definePart(()=>{const edge=segment(point(0,0),point(5,0));return {edge,outline:group([edge])}})
+const Drawing=definePart(()=>{
+  const left=Piece({}),right=Piece({}),base=point(0,0),end=point(9,9)
+  const moved=transform({left,right,alias:left},{from:base,to:point(2,3)})
+  const row=transform([left.edge,right.edge] as const,{from:base})
+  const consumer=segment(base,end)
+  return {left,right,moved,row,consumer}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const make=(text:string,revision:string):PatternSnapshot=>({projectId:'aggregate-ref',revision,dependencies:[],files:[{path:'entry.ts',text}]})
+  async function evaluate(snapshot:PatternSnapshot){
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
+    const run=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+    if(run.status!=='success')assert.fail(JSON.stringify(run))
+    return {sites:pattern.sourceSites!,outputs:run.sourceOutputs!,uses:run.sourceUses!}
+  }
+  const snapshot=make(text,'1'),{sites,outputs,uses}=await evaluate(snapshot)
+  const at=(path:string)=>outputs.find(o=>o.path.join('.')===path)!
+  const right=at('moved.right.edge.end'),left=at('moved.left.edge.end')
+  assert.notEqual(right.member,left.member)
+  const consumer=sites.calls.find(c=>c.id===at('consumer').site)!
+  const argument=consumer.arguments.find(a=>a.role==='end')!
+  const expression='moved.right.edge.end'
+  const copies=referenceCopyCandidates(sites,snapshot,entry,auth(snapshot),'entry.ts',{start:text.indexOf('return {left'),end:text.indexOf('return {left')},right,uses).choices
+  assert.ok(copies.some(c=>c.expression===expression&&!c.requiresProposal),JSON.stringify(copies))
+  assert.ok(!copies.some(c=>c.expression==='moved.left.edge.end'))
+  const array=referenceCopyExpressions(sites,snapshot,entry,auth(snapshot),'entry.ts',text.indexOf('return {left'),at('row.1.start'),uses)
+  assert.ok(array.some(c=>c.expression==='row[1].start'),JSON.stringify(array))
+  const candidates=referencePickExpressions(sites,snapshot,entry,auth(snapshot),consumer.id,'end',right,uses)
+  assert.ok(candidates.some(c=>c.expression===expression),JSON.stringify(candidates))
+  const edit=planSourceEdit(sites,snapshot,entry,auth(snapshot),consumer.id,'end',expression)!
+  assert.equal(edit.range.start,argument.value.start)
+  const proposed=await evaluate(make(text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),'2'))
+  const roster=uses.filter(u=>u.target.site===consumer.id)
+  assert.equal(verifyReferenceProposal(sites,proposed.sites,edit,consumer,'end',right,roster,proposed.outputs,proposed.uses),true)
+  assert.equal(verifyReferenceProposal(sites,proposed.sites,edit,consumer,'end',left,roster,proposed.outputs,proposed.uses),false)
+}))
