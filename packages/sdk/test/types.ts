@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -155,4 +155,23 @@ export function checkOnLineOptions(a: Point, b: Point) {
   // @ts-expect-error mixed options must not contain another path
   onLine(line,{distance:3,path:line})
   return station
+}
+
+export function checkMeasurementOptions(a: Point, b: Point) {
+  const path=segment(a,b)
+  const d: Assert<IsNumber<ReturnType<typeof distance>>> = true
+  const t: Assert<IsNumber<ReturnType<typeof tangentAngle>>> = true
+  // @ts-expect-error distance requires two points
+  distance(a)
+  // @ts-expect-error path is not a Point
+  angle(path,b)
+  // @ts-expect-error missing point2
+  pathDistance({path,point1:a})
+  // @ts-expect-error point cannot be used as a path
+  tangentAngle(a,b)
+  // @ts-expect-error invalid tangent point
+  tangentAngle({path,point:path})
+  // @ts-expect-error unconstructed point
+  distance({point1:a,point2:{x:0,y:0}})
+  return {d,t,result:pathDistance(path,a,b)}
 }

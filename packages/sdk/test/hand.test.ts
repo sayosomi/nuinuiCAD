@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 41)
+  assert.equal(expected.length, 47)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -494,4 +494,56 @@ test('actual SDK places path stations using native signed distances and ratios',
   }
   xy(onLine(line,3),{x:3,y:0})
 
+})
+
+test('native measurements return numbers for ordinary TypeScript calculations',()=>{
+  const a=point(0,0), b=point(3,4), c=point(0,-4)
+  near(distance(a,b),5);near(distance({point1:a,point2:b}),5)
+  near(angle(a,c),270);near(angle({point1:a,point2:b}),53.13010235415598)
+  assert.equal(angle(a,a),0);assert.equal(distance(a,a),0)
+  const line=segment(a,point(10,0))
+  near(pathDistance(line,point(8,0),point(2,0)),6)
+  near(pathDistance({path:line,point1:line.start,point2:line.end}),10)
+  near(tangentAngle(line,point(4,0)),0);near(tangentAngle({path:reverse(line),point:point(4,0)}),180)
+  const arcA=arc(point(0,0),10,270,0)
+  const mid=onLine(arcA,{ratio:.5})
+  near(pathDistance(arcA,arcA.start,mid),2.5*Math.PI)
+  near(tangentAngle(arcA,mid),45);near(tangentAngle(reverse(arcA),mid),225)
+  const curve=bezier(a,point(10,0),{startAngle:0,startLength:3,endAngle:0,endLength:3})
+  near(pathDistance(curve,curve.start,onLine(curve,{ratio:.5})),5)
+  near(tangentAngle(curve,point(5,0)),0)
+  const mixed=joinPaths([segment(point(-12,0),a),arc(point(0,10),10,{startAngle:0,endAngle:270,direction:'clockwise'})])
+  const station=onLine(mixed,12+2.5*Math.PI)
+  near(pathDistance(mixed,mixed.start,station),12+2.5*Math.PI)
+  // Native joined tangent certification is intentionally narrower than
+  // pathDistance: approximate seam continuity and non-axis arc membership
+  // are not exact joint/point proofs.
+  assert.throws(()=>tangentAngle(mixed,station),/unsupported-(segments|membership)/)
+  assert.throws(()=>tangentAngle(reverse(mixed),station),/unsupported-(segments|membership)/)
+  const smooth=joinPaths([segment(point(10,-12),point(10,0)),arc(a,10,0,180)])
+  near(tangentAngle(smooth,point(10,0)),90)
+  near(tangentAngle(reverse(smooth),point(10,0)),270)
+  near(tangentAngle(smooth,point(0,10)),180)
+  assert.throws(()=>tangentAngle(smooth,onLine(smooth,12+2.5*Math.PI)),/unsupported-membership/)
+  const square=polyline([a,point(10,0),point(10,10),point(0,10)],true)
+  near(pathDistance(square,point(0,3),point(2,0)),5)
+  near(pathDistance(square,a,a),0)
+  assert.throws(()=>tangentAngle(square,point(0,3)),/unsupported-segments/)
+  const open=polyline([a,point(10,0),point(10,10)])
+  near(tangentAngle(open,point(10,3)),90)
+  assert.throws(()=>tangentAngle(square,a),/ambiguous/)
+  assert.throws(()=>pathDistance(line,a,point(5,1)),/off-source-point2/)
+  assert.throws(()=>pathDistance(line,point(5,1),a),/off-source-point1/)
+  assert.throws(()=>tangentAngle(line,point(5,1)),/off-source/)
+  assert.throws(()=>tangentAngle(segment(a,a),a),/invalid-source/)
+  const cross=polyline([point(-1,-1),point(1,1),point(-1,1),point(1,-1)])
+  assert.throws(()=>pathDistance(cross,a,cross.end),/ambiguous-station-point1/)
+  assert.throws(()=>distance(point(-1e308,0),point(1e308,0)),/finite/i)
+  for(const [fn,args] of [[distance,[a,{x:0,y:0}]],[angle,[a,b,c]],[pathDistance,[{...line},a,b]],[tangentAngle,[{path:line,point:a,extra:1}]]] as const){
+    assert.throws(()=>Reflect.apply(fn,undefined,args))
+  }
+  let reads=0
+  near(distance({get point1(){reads++;return a},get point2(){reads++;return b}}),5)
+  assert.equal(reads,2)
+  xy(polar(a,tangentAngle(arcA,mid),distance(a,b)),{x:5*Math.SQRT1_2,y:5*Math.SQRT1_2})
 })

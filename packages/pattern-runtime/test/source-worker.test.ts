@@ -619,6 +619,59 @@ export const view=canvas({draw:()=>Drawing({})})
     const joinedAfter=nextJoinResult.canvasGeometry!.find(g=>g.path.join('.')==='piece.joined')
     assert.equal(joinedAfter?.kind,'joinedPath')
     if(joinedAfter?.kind==='joinedPath')assert.equal(joinedAfter.length,32)
+    // Plain native measurements are inspectable through the real numeric
+    // binding lane; separate equal-valued part frames are not conflated.
+    const measureText=`import {canvas,definePart,point,segment,polar,arc,onLine,distance,angle,pathDistance,tangentAngle} from '@nuinuicad/sdk'
+const Piece=definePart(({width}:{width:number})=>{
+  const a=point(0,0)
+  const b=point(width,0)
+  const edge=segment(a,b)
+  const d=distance(a,b)
+  const theta=angle(a,point(0,3))
+  const path=arc(a,width,0,90)
+  const probe=onLine(path,{ratio:.5})
+  const routed=pathDistance(path,path.start,probe)
+  const tangent=tangentAngle(path,probe)
+  const calculated=polar(a,theta,d+routed)
+  return {edge,path,calculated}
+})
+const Drawing=definePart(()=>({first:Piece({width:10}),second:Piece({width:20})}))
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const measureSnapshot={...preview,revision:'scalar-measure-preview',files:[{path:'entry.ts',text:measureText}]}
+    const measurePattern=await preparePattern(measureSnapshot,entry,auth(measureSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(measureSnapshot))
+    const measured=await run(measurePattern,{})
+    assert.equal(measured.status,'success',JSON.stringify(measured))
+    if(measured.status!=='success')throw Error('measurement Worker failed')
+    assert.equal(validBindingInspectionSites(measurePattern.sourceSites!,measured.bindingInspections!),true)
+    const measSites=measurePattern.sourceSites!, measOutputs=measured.sourceOutputs!
+    const queryMeasurement=(name:string,part:string)=>{
+      const binding=measSites.bindings!.find(b=>b.inspectionName===name)!
+      const selection=measOutputs.find(o=>o.path.join('.')===part+'.edge')!
+      const q=inspectSourceEvaluation(measSites,measured.sourceInspections!,{file:binding.file,offset:binding.name.start,start:binding.name.start,end:binding.name.end},measOutputs,selection,measured.bindingInspections)
+      assert.equal(q.status,'ok',JSON.stringify(q))
+      if(q.status!=='ok')throw Error('numeric inspection missing')
+      return Number(q.rows[0]!.copy)
+    }
+    assert.equal(queryMeasurement('d','first'),10)
+    assert.equal(queryMeasurement('d','second'),20)
+    assert.equal(queryMeasurement('theta','first'),90)
+    assert.ok(Math.abs(queryMeasurement('routed','second')-5*Math.PI)<1e-9)
+    assert.ok(Math.abs(queryMeasurement('tangent','first')-135)<1e-9)
+    assert.ok(Math.abs(queryMeasurement('tangent','second')-135)<1e-9)
+    const calculated=measured.canvasGeometry!.find(g=>g.path.join('.')==='second.calculated')
+    assert.equal(calculated?.kind,'point')
+    if(calculated?.kind==='point')assert.ok(Math.abs(calculated.point.y-(20+5*Math.PI))<1e-9)
+    const changedMeasure={...measureSnapshot,revision:'scalar-measure-changed',files:[{path:'entry.ts',text:measureText.replace('width:20','width:30')}]}
+    const changedMeasurePattern=await preparePattern(changedMeasure,entry,auth(changedMeasure),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changedMeasure))
+    const measuredAfter=await run(changedMeasurePattern,{})
+    assert.equal(measuredAfter.status,'success')
+    if(measuredAfter.status!=='success')throw Error('measurement edit failed')
+    const afterPoint=measuredAfter.canvasGeometry!.find(g=>g.path.join('.')==='second.calculated')
+    assert.equal(afterPoint?.kind,'point')
+    if(afterPoint?.kind==='point')assert.ok(Math.abs(afterPoint.point.y-(30+7.5*Math.PI))<1e-9)
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

@@ -299,3 +299,35 @@ test('real wasm: onLine station, endpoint extension, path kinds and invalid reco
   ])assert.equal(exact(invalid).ok,false,JSON.stringify(invalid))
   close(at(edge,3),[3,0])
 })
+
+test('real wasm: native distances, forward tangents, path stations and refusal',async()=>{
+  const h=await host()
+  const exact=(geometry)=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_key,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=geometry=>{const r=exact(geometry);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const value=g=>result(g).value
+  const line=(start,end)=>{const g=result({op:'segment',start,end});return {kind:'line',start:{x:g.start[0],y:g.start[1]},end:{x:g.end[0],y:g.end[1]},length:g.length,startAngleDeg:g.startAngle,endAngleDeg:g.endAngle}}
+  close(value({op:'distance',point1:[0,0],point2:[3,4]}),5)
+  for(const [p,a] of [[[1,0],0],[[0,1],90],[[-1,0],180],[[0,-1],270],[[0,0],0]])close(value({op:'angle',point1:[0,0],point2:p}),a)
+  const edge=line([0,0],[10,0])
+  close(value({op:'pathDistance',path:edge,point1:[8,0],point2:[2,0]}),6)
+  close(value({op:'tangentAngle',path:edge,point:[4,0]}),0)
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:270,endAngle:0,direction:'counterclockwise'}).path
+  const mid=[5*Math.SQRT2,-5*Math.SQRT2]
+  close(value({op:'pathDistance',path:arc,point1:xy(arc.start),point2:mid}),2.5*Math.PI)
+  close(value({op:'tangentAngle',path:arc,point:mid}),45)
+  close(value({op:'tangentAngle',path:result({op:'reverse',path:arc,direction:'counterclockwise'}).path,point:mid}),225)
+  const circle=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:360,direction:'counterclockwise'}).path
+  close(value({op:'pathDistance',path:circle,point1:[10,0],point2:[0,-10]}),5*Math.PI)
+  const cross=result({op:'polyline',points:[[-1,-1],[1,1],[-1,1],[1,-1]],closed:false}).path
+  assert.match(exact({op:'pathDistance',path:cross,point1:[0,0],point2:[1,-1]}).error,/ambiguous-station-point1/)
+  assert.match(exact({op:'pathDistance',path:edge,point1:[0,0],point2:[4,1]}).error,/off-source-point2/)
+  assert.match(exact({op:'tangentAngle',path:edge,point:[4,1]}).error,/off-source/)
+  for(const bad of [
+    {op:'distance',point1:[-1e308,0],point2:[1e308,0]},
+    {op:'distance',point1:[0,0],point2:[1,0],extra:0},
+    {op:'angle',point1:[0,0],point2:['NaN',0]},
+    {op:'tangentAngle',path:{...edge,length:9},point:[4,0]},
+    {op:'tangentAngle',path:line([0,0],[0,0]),point:[0,0]}
+  ])assert.equal(exact(bad).ok,false,JSON.stringify(bad))
+  close(value({op:'distance',point1:[0,0],point2:[3,4]}),5)
+})

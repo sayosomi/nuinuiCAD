@@ -18,7 +18,22 @@ commands.
 | Polyline | `polyline([a, b, c], true)` or `polyline([a, b, c], { closed: true })` | `polyline({ points: [a, b, c], closed: true })` |
 | Join paths | `join([a, b], true)` or `join([a, b], { closed: true })` | `join({ paths: [a, b], closed: true })` |
 | Point on path | `onLine(path, 12)` or `onLine(path, { ratio: 0.5, from: 'end' })` | `onLine({ path, distance: 12, from: 'start' })` |
+| Distance (mm) | `distance(a, b)` | `distance({ point1: a, point2: b })` |
+| Direction (degrees) | `angle(a, b)` | `angle({ point1: a, point2: b })` |
+| Path distance (mm) | `pathDistance(path, a, b)` | `pathDistance({ path, point1: a, point2: b })` |
+| Forward tangent (degrees) | `tangentAngle(path, a)` | `tangentAngle({ path, point: a })` |
 | Reverse path | `reverse(path)` | `reverse({ path })` |
+
+Measurements return plain numbers for TypeScript arithmetic. Path distance uses
+the shorter route on closed paths. Path measurements require points with a
+unique native station (with the existing native tolerance); ambiguous or
+off-path locations and degenerate geometry fail rather than guessing.
+Forward tangent on multi-segment paths additionally requires the existing
+native exact station/direction proof; unsupported joins, curved interior
+stations without that proof, and closed-path non-seam stations are rejected.
+Coincident points give zero for distance and direction. Numeric const values
+can be inspected using the existing binding display; measurement-call-specific
+reference editing and inline inspection are not yet implemented.
 
 Named keys need not follow declaration order; TypeScript shorthand and aliases
 work normally (`segment({ start: upper, end: lower })`). Optional

@@ -545,6 +545,45 @@ export function onLine(input:unknown,...rest:unknown[]):Point{
   const amount=measuredNumber(raw[kind],kind,inputs)
   return retainInputs(pointResult(construct('onLine',{path:canonicalPath(path),from,placement:{kind,value:amount}})),inputs)
 }
+/** Two constructed points in the Y-up drafting plane. */
+export type PointMeasurementInput = Readonly<{point1:Point;point2:Point}>
+export type PathDistanceInput = PointMeasurementInput & Readonly<{path:Path}>
+export type TangentAngleInput = Readonly<{path:Path;point:Point}>
+function scalarResult(value:unknown):number {
+  return finite(objectRecord(value,['value']).value,'measurement')
+}
+function measurementPath(value:unknown):object {
+  if(!value||typeof value!=='object'||!paths.has(value))throw new TypeError('Expected a constructed Path')
+  return canonicalPath(value as Path)
+}
+/** Euclidean distance between two points in mm. */
+export function distance(point1:Point,point2:Point):number
+export function distance(input:PointMeasurementInput):number
+export function distance(input:unknown,...rest:unknown[]):number {
+  const o=namedOrPositional(input,rest,['point1','point2'])
+  return scalarResult(construct('distance',{point1:tuple(o.point1),point2:tuple(o.point2)}))
+}
+/** Direction from point1 to point2 in Y-up degrees, counterclockwise from +X. Coincident points give zero. */
+export function angle(point1:Point,point2:Point):number
+export function angle(input:PointMeasurementInput):number
+export function angle(input:unknown,...rest:unknown[]):number {
+  const o=namedOrPositional(input,rest,['point1','point2'])
+  return scalarResult(construct('angle',{point1:tuple(o.point1),point2:tuple(o.point2)}))
+}
+/** Distance in mm along the path between two uniquely located points (shorter route on a closed path). */
+export function pathDistance(path:Path,point1:Point,point2:Point):number
+export function pathDistance(input:PathDistanceInput):number
+export function pathDistance(input:unknown,...rest:unknown[]):number {
+  const o=namedOrPositional(input,rest,['path','point1','point2'])
+  return scalarResult(construct('pathDistance',{path:measurementPath(o.path),point1:tuple(o.point1),point2:tuple(o.point2)}))
+}
+/** Forward tangent at a uniquely located point on the path, in Y-up degrees. */
+export function tangentAngle(path:Path,point:Point):number
+export function tangentAngle(input:TangentAngleInput):number
+export function tangentAngle(input:unknown,...rest:unknown[]):number {
+  const o=namedOrPositional(input,rest,['path','point'])
+  return scalarResult(construct('tangentAngle',{path:measurementPath(o.path),point:tuple(o.point)}))
+}
 export type ReverseInput = Readonly<{path:Path}>
 /** Reverse traversal direction without recreating the original geometry. */
 export function reverse(path:Segment):Segment
