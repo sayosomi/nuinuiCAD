@@ -472,3 +472,16 @@ const dynamic=join(paths),spread=join([...paths])
   for(const call of calls.slice(0,3))assert.deepEqual(call.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['paths[0]','path'],['paths[1]','path']])
   for(const call of calls.slice(3))assert.equal(call.arguments.some(a=>a.referenceKind),false)
 })
+
+test('onLine actual positional, named and mixed Path roles and numeric placement',()=>{
+  const text=`import {point,segment,onLine} from '@nuinuicad/sdk'
+const edge=segment(point(0,0),point(10,0))
+const a=onLine(edge,3,'end'), b=onLine({path:edge,ratio:.5}), c=onLine(edge,{distance:4,from:'start'})
+`
+  const calls=inspect(text).calls.filter(c=>c.operation==='onLine')
+  assert.equal(calls.length,3)
+  for(const [i,call] of calls.entries()){
+    assert.equal(call.arguments.find(a=>a.role==='path')?.referenceKind,'path')
+    assert.equal(call.arguments.find(a=>a.role===(i===1?'ratio':'distance'))?.type,'number')
+  }
+})

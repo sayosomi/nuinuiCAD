@@ -9,7 +9,7 @@ export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'|'joinedPath'
 export type SourceUse = Readonly<{target:SourceOccurrence;role:string;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
-  {kind:'number';value:number} | {kind:'choice';value:'clockwise'|'counterclockwise'} | {kind:'point';point:InspectionPoint} |
+  {kind:'number';value:number} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
 export type SourceInspection = Readonly<{target:SourceOccurrence;role:string;value:InspectionValue}>

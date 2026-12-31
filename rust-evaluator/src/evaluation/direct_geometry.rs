@@ -11,6 +11,7 @@ use super::geometry_value_runtime::{
     identity_free_arc_value, identity_free_polyline_value, polyline_json,
 };
 use super::joined_path_evaluator::join_identity_free_paths;
+use super::line_path::{geometry_length, point_at_distance_from_endpoint};
 use super::numeric_expression::{
     arc_public_angles, bezier_public_angles, computed_reference_value,
 };
@@ -118,6 +119,11 @@ enum Geometry {
     Polyline {
         points: Vec<[WireNumber; 2]>,
         closed: bool,
+    },
+    OnLine {
+        path: Object<WirePath>,
+        from: PathEndpoint,
+        placement: Object<WirePlacement>,
     },
     Join {
         paths: Vec<Object<WirePath>>,
@@ -252,6 +258,19 @@ enum WirePath {
         start_tangent_angle_deg: Option<WireNumber>,
         end_tangent_angle_deg: Option<WireNumber>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PathEndpoint {
+    Start,
+    End,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum WirePlacement {
+    Distance { value: WireNumber },
+    Ratio { value: WireNumber },
 }
 
 #[derive(Deserialize)]
@@ -691,6 +710,48 @@ fn validate_path(path: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+// Use the admission-proven actual radial direction for SDK station
+// consumers. Authored angles may be huge, or carry historical reversal
+// arithmetic; adding the sweep can otherwise disappear in rounding.
+// The stored geometry, native endpoint coordinates and sweep stay intact.
+fn traversal_path(path: WirePath) -> Result<Value, String> {
+    let mut canonical = serde_json::to_value(path).map_err(|e| e.to_string())?;
+    validate_path(&canonical)?;
+    if canonical["kind"] == "arcLine" {
+        let (_, _, start, end) = arc_public_angles(&canonical);
+        let start = start.unwrap_or_else(|| {
+            super::math::normalize_degrees(canonical["startAngleDeg"].as_f64().unwrap_or(f64::NAN))
+        });
+        let end = end.unwrap_or_else(|| {
+            super::math::normalize_degrees(canonical["endAngleDeg"].as_f64().unwrap_or(f64::NAN))
+        });
+        finite(&[start, end])?;
+        canonical["startAngleDeg"] = json!(start);
+        canonical["endAngleDeg"] = json!(end);
+    }
+    Ok(canonical)
+}
+fn on_line_result(
+    path: WirePath,
+    from: PathEndpoint,
+    placement: WirePlacement,
+) -> Result<Value, String> {
+    let canonical = traversal_path(path)?;
+    let distance = match placement {
+        WirePlacement::Distance { value } => value.0,
+        WirePlacement::Ratio { value } => {
+            geometry_length(&canonical).ok_or_else(|| "Missing path length".to_owned())? * value.0
+        }
+    };
+    finite(&[distance])?;
+    let from = match from {
+        PathEndpoint::Start => "start",
+        PathEndpoint::End => "end",
+    };
+    let (x, y) = point_at_distance_from_endpoint(&canonical, from, distance)
+        .ok_or_else(|| "Cannot determine a point on the supplied path".to_owned())?;
+    Ok(json!({"point":pair(point([x,y])?)?}))
+}
 fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Value, String> {
     let canonical = serde_json::to_value(path).map_err(|e| e.to_string())?;
     validate_path(&canonical)?;
@@ -827,6 +888,11 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .ok_or_else(|| "Polyline requires valid finite geometry and at least two open or three closed points".to_owned())?;
             Ok(json!({"path":value}))
         }
+        Geometry::OnLine {
+            path,
+            from,
+            placement,
+        } => on_line_result(path.0, from, placement.0),
         Geometry::Join { paths, closed } => join_result(paths, closed),
         Geometry::Reverse {
             path: Object(path),
@@ -1203,6 +1269,56 @@ mod native_controls {
         assert_eq!(actual, &expected);
         close(&actual["length"], &json!(12.0 + 5.0 * std::f64::consts::PI));
         assert_eq!(actual["segments"][1]["sweepAngleDeg"], 90.0);
+    }
+
+    #[test]
+    fn on_line_adapter_matches_native_traversal_and_independent_stations() {
+        let line = json!({"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10});
+        for (distance, from, x) in [
+            (-2.0, "start", -2.0),
+            (5.0, "start", 5.0),
+            (12.0, "start", 12.0),
+            (-2.0, "end", 12.0),
+            (12.0, "end", -2.0),
+        ] {
+            let request = json!({"version":1,"geometry":{"op":"onLine","path":exact_wire(&line),"from":from,"placement":{"kind":"distance","value":distance}}});
+            let result = execute(&serde_json::to_vec(&request).unwrap());
+            assert_eq!(result["ok"], true, "{result}");
+            assert_eq!(result["geometry"]["point"], json!([x, 0.0]));
+            assert_eq!(
+                point_at_distance_from_endpoint(&line, from, distance),
+                Some((x, 0.0))
+            );
+        }
+        let input:EvaluationInput=serde_json::from_value(json!({"elements":[
+            {"id":"line","name":"line","activity":"visible","type":"line","startPoint":{"mode":"coordinate","x":-12,"y":0},"endPoint":{"mode":"coordinate","x":0,"y":0}},
+            {"id":"arc","name":"arc","activity":"visible","type":"arcLine","centerPoint":{"mode":"coordinate","x":0,"y":10},"radius":10,"startAngleDeg":0,"endAngleDeg":270,"direction":"clockwise"},
+            {"id":"joined","name":"joined","activity":"visible","type":"joinedPath","pathIds":["line","arc"],"closed":false}
+        ]})).unwrap();
+        let native = evaluate_document_input(input);
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        let joined = native
+            .computed_geometry
+            .iter()
+            .find(|g| g["elementId"] == "joined")
+            .unwrap();
+        let canonical = joined_result(joined, true).unwrap()["path"].clone();
+        for (from, distance) in [
+            ("start", 12.0 + 2.5 * std::f64::consts::PI),
+            ("end", 2.5 * std::f64::consts::PI),
+        ] {
+            let result=execute(&serde_json::to_vec(&json!({"version":1,"geometry":{"op":"onLine","path":exact_wire(&canonical),"from":from,"placement":{"kind":"distance","value":distance.to_string()}}})).unwrap());
+            assert_eq!(result["ok"], true, "{result}");
+            let native = point_at_distance_from_endpoint(joined, from, distance).unwrap();
+            close(&result["geometry"]["point"], &json!([native.0, native.1]));
+            close(
+                &result["geometry"]["point"],
+                &json!([
+                    5.0 * std::f64::consts::SQRT_2,
+                    10.0 - 5.0 * std::f64::consts::SQRT_2
+                ]),
+            );
+        }
     }
 
     #[test]

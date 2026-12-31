@@ -9,7 +9,7 @@ const point=(value:unknown)=>record(value)&&only(value,['x','y'])&&finite(value.
 export function validInspectionValue(value:unknown):value is InspectionValue{
   if(!record(value))return false
   if(value.kind==='number')return only(value,['kind','value'])&&finite(value.value)
-  if(value.kind==='choice')return only(value,['kind','value'])&&(value.value==='clockwise'||value.value==='counterclockwise')
+  if(value.kind==='choice')return only(value,['kind','value'])&&(value.value==='clockwise'||value.value==='counterclockwise'||value.value==='start'||value.value==='end')
   if(value.kind==='point')return only(value,['kind','point'])&&point(value.point)
   if(value.kind!=='path'||!point(value.start)||!point(value.end)||!finite(value.length)||value.length<0
     ||value.startAngleDeg!==undefined&&!finite(value.startAngleDeg)||value.endAngleDeg!==undefined&&!finite(value.endAngleDeg))return false
@@ -70,11 +70,11 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       }else if(item.value.kind!=='point')return false
       continue
     }
-    if(item.value.kind==='choice'&&(call.operation!=='arc'||item.role!=='direction'))return false
+    if(item.value.kind==='choice'&&!((call.operation==='arc'&&item.role==='direction'&&(item.value.value==='clockwise'||item.value.value==='counterclockwise'))||(call.operation==='onLine'&&item.role==='from'&&(item.value.value==='start'||item.value.value==='end'))))return false
     const argument=call.arguments.find(argument=>argument.role===item.role)
     // Opaque options may yield real normalized receipt roles, but have no
     // exact authored source slot. Only matching typed slots can be queried.
-    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')||(call.operation==='arc'&&item.role==='direction'&&item.value.kind!=='choice')))return false
+    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')||((call.operation==='arc'&&item.role==='direction'||call.operation==='onLine'&&item.role==='from')&&item.value.kind!=='choice')))return false
   }
   return [...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)
 }
@@ -137,7 +137,7 @@ function rowsFor(role:string,value:InspectionValue,binding=false):readonly Inspe
     const copy=coordinate(point);return {role,value:copy,unit:'mm',copy}
   }
   if(value.kind==='choice')return [{role,value:value.value,copy:value.value,unit:'none'}]
-  if(value.kind==='number')return [numeric(role,value.value,binding?'none':/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role)?'deg':'mm')]
+  if(value.kind==='number')return [numeric(role,value.value,binding||role==='ratio'?'none':/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role)?'deg':'mm')]
   if(value.kind==='point')return [pointRow(role,value.point),numeric(role+'.x',value.point.x),numeric(role+'.y',value.point.y)]
   return [numeric('length',value.length),pointRow('start',value.start),pointRow('end',value.end),
     ...(value.startAngleDeg===undefined?[]:[numeric('startAngle',value.startAngleDeg,'deg')]),
@@ -259,7 +259,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const best=pool.filter(call=>call.call.end-call.call.start===smallest)
   if(best.length!==1)return {status:'outside'}
   const call=best[0]!
-  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||call.operation==='arc'&&argument.role==='direction')
+  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||call.operation==='arc'&&argument.role==='direction'||call.operation==='onLine'&&argument.role==='from')
   const roleMatches=exactCall.length||bound.length?[]:eligible.filter(argument=>authored(argument.value)||!!argument.key&&authored(argument.key))
   if(roleMatches.length>1||start!==end&&!exactCall.length&&!bound.length&&!roleMatches.length)return {status:'outside'}
   const role=roleMatches[0]?.role??'result'

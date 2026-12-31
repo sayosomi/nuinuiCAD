@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -467,4 +467,42 @@ test('actual SDK joins ordered mixed paths and reverses exact native composite g
   assert.throws(()=>joinPaths([{...line}]))
   assert.throws(()=>Reflect.apply(joinPaths,undefined,[[line],false,true]))
   assert.equal(joinPaths([line]).length,12)
+})
+
+
+test('actual SDK places path stations using native signed distances and ratios',()=>{
+  const line=segment(point(0,0),point(10,0))
+  for(const [distance,fromStart,fromEnd] of [[-2,-2,12],[0,0,10],[5,5,5],[10,10,0],[12,12,-2]]){
+    xy(onLine(line,distance!),{x:fromStart,y:0});xy(onLine(line,distance!,'end'),{x:fromEnd,y:0})
+  }
+  xy(onLine({path:line,ratio:1.2}),{x:12,y:0})
+  xy(onLine(line,{distance:5,from:'end'}),{x:5,y:0})
+  const curve=arc(point(0,10),10,{startAngle:0,endAngle:270,direction:'clockwise'})
+  const joined=joinPaths([segment(point(-12,0),point(0,0)),curve])
+  const station={x:5*Math.SQRT2,y:10-5*Math.SQRT2}
+  xy(onLine(joined,12+2.5*Math.PI),station)
+  xy(onLine({path:joined,distance:2.5*Math.PI,from:'end'}),station)
+  xy(onLine(reverse(joined),2.5*Math.PI),station)
+  const direct=arc(point(0,0),10,270,0)
+  xy(onLine(direct,{ratio:.5}),{x:5*Math.SQRT2,y:-5*Math.SQRT2})
+  const cubic=bezier(point(0,0),point(10,0),{startAngle:0,startLength:3,endAngle:0,endLength:3})
+  xy(onLine(cubic,{ratio:.5}),{x:5,y:0})
+  const nearClosed=polyline([point(0,0),point(3,0),point(5e-10,0)],true)
+  assert.equal(onLine(nearClosed,{ratio:1}).x,5e-10)
+  for(const args of [[segment(point(0,0),point(0,0)),0],[line,{distance:5,ratio:.5}],[line,{from:'end'}],[line,1,'bad'],[line,{ratio:1e308}],[{path:{...line},distance:5}],[line,0,'start',1]]){
+    assert.throws(()=>Reflect.apply(onLine,undefined,args))
+  }
+  xy(onLine(line,3),{x:3,y:0})
+  if(false){
+    // @ts-expect-error distance and ratio are mutually exclusive
+    onLine({path:line,distance:3,ratio:.5})
+    // @ts-expect-error path is required
+    onLine({distance:3})
+    // @ts-expect-error a point is not a path
+    onLine(point(0,0),3)
+    // @ts-expect-error the endpoint domain is start/end
+    onLine(line,3,'clockwise')
+    // @ts-expect-error mixed options must not contain another path
+    onLine(line,{distance:3,path:line})
+  }
 })

@@ -259,3 +259,43 @@ test('real wasm: ordered mixed join, exact endpoint continuity, closure and reve
   assert.equal(result({op:'reverse',path:near}).path.start.y,5e-10)
   assert.deepEqual(result({op:'point',x:3,y:4}).point,[3,4])
 })
+
+test('real wasm: onLine station, endpoint extension, path kinds and invalid recovery',async()=>{
+  const h=await host()
+  const exact=(geometry)=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_key,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const result=(geometry)=>{const r=exact(geometry);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const line=(start,end)=>{const g=result({op:'segment',start,end});return {kind:'line',start:{x:g.start[0],y:g.start[1]},end:{x:g.end[0],y:g.end[1]},length:g.length,startAngleDeg:g.startAngle,endAngleDeg:g.endAngle}}
+  const at=(path,value,kind='distance',from='start')=>result({op:'onLine',path,from,placement:{kind,value}}).point
+  const edge=line([0,0],[10,0])
+  for(const [d,first,last] of [[-2,-2,12],[0,0,10],[5,5,5],[10,10,0],[12,12,-2]]){
+    close(at(edge,d),[first,0]);close(at(edge,d,'distance','end'),[last,0])
+  }
+  close(at(edge,1.2,'ratio'),[12,0])
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:270,endAngle:0,direction:'counterclockwise'}).path
+  close(at(arc,.5,'ratio'),[5*Math.SQRT2,-5*Math.SQRT2])
+  close(at(arc,1,'ratio'),xy(arc.end))
+  const big=result({op:'arc',center:[0,0],radius:10,startAngle:1000000,endAngle:1000090,direction:'counterclockwise'}).path
+  const mid=at(big,.5,'ratio')
+  const expectedAngle=(1000000+45)%360*Math.PI/180
+  close(mid,[10*Math.cos(expectedAngle),10*Math.sin(expectedAngle)])
+  const second=result({op:'arc',center:[0,10],radius:10,startAngle:0,endAngle:270,direction:'clockwise'}).path
+  const joined=result({op:'join',paths:[line([-12,0],[0,0]),second],closed:false}).path
+  const expected=[5*Math.SQRT2,10-5*Math.SQRT2]
+  close(at(joined,12+2.5*Math.PI),expected)
+  close(at(joined,2.5*Math.PI,'distance','end'),expected)
+  close(at(result({op:'reverse',path:joined}).path,2.5*Math.PI),expected)
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:3,intermediates:[],end:[10,0],endAngle:0,endLength:3})
+  close(at({kind:'bezierCurve',segments:curve.segments,length:curve.length},.5,'ratio'),[5,0])
+  const poly=result({op:'polyline',points:[[0,0],[3,0],[3,4]],closed:false}).path
+  close(at(poly,.5,'ratio'),[3,.5])
+  const nearClosed=result({op:'polyline',points:[[0,0],[3,0],[5e-10,0]],closed:true}).path
+  assert.equal(at(nearClosed,1,'ratio')[0],5e-10)
+  for(const invalid of [
+    {op:'onLine',path:line([0,0],[0,0]),from:'start',placement:{kind:'distance',value:0}},
+    {op:'onLine',path:edge,from:'wrong',placement:{kind:'distance',value:5}},
+    {op:'onLine',path:edge,from:'start',placement:{kind:'ratio',value:1e308}},
+    {op:'onLine',path:edge,from:'start',placement:{kind:'distance',value:5,ratio:1}},
+    {op:'onLine',path:{...edge,length:1},from:'start',placement:{kind:'distance',value:5}}
+  ])assert.equal(exact(invalid).ok,false,JSON.stringify(invalid))
+  close(at(edge,3),[3,0])
+})
