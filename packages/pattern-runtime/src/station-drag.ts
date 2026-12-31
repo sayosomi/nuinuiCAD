@@ -1,4 +1,5 @@
-import type { SourceInspection, SourceOccurrence, StationGeometry } from '@nuinuicad/sdk/development'
+import type { InspectionValue, SourceInspection, SourceOccurrence, StationGeometry } from '@nuinuicad/sdk/development'
+import { sameSummary } from './scalar-invocation.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { sameReferenceOccurrence } from './source-occurrence.ts'
 
@@ -38,15 +39,39 @@ export function consumedStation(rows:readonly SourceInspection[],operation:'onLi
     return {occurrence,original,mode,from:'start' as const,length,geometry:{kind:'segment' as const,path:[],start,end},origins:[origins[0],origins[1]]}
   }
   const path=get('path'),from=get('from'),geometry=result.onLinePath,origin=result.onLineSource
-  if(!origin||!geometry||!checkedPaths.has(geometry)&&!validStationPath(geometry)||path?.kind!=='path'||path.pathKind!==geometry.kind||!Number.isFinite(path.length)||path.length<=0
-    ||from?.kind!=='choice'||from.value!=='start'&&from.value!=='end'||'length' in geometry&&geometry.length!==path.length)return
+  if(!origin||!geometry||from?.kind!=='choice'||from.value!=='start'&&from.value!=='end'||!matchesPath(path,geometry,checkedPaths))return
+  return {occurrence,original,mode,from:from.value,length:path.length,geometry,origins:[origin] as SourceOccurrence[]}
+}
+
+function matchesPath(path:InspectionValue|undefined,geometry:StationGeometry,checkedPaths:WeakSet<object>):path is Extract<InspectionValue,{kind:'path'}>{
+  if(!checkedPaths.has(geometry)&&!validStationPath(geometry)||path?.kind!=='path'||path.pathKind!==geometry.kind||!Number.isFinite(path.length)||path.length<=0
+    ||'length' in geometry&&geometry.length!==path.length)return false
   const start=geometry.kind==='bezier'?geometry.segments[0]!.start:geometry.start
   const end=geometry.kind==='bezier'?geometry.segments.at(-1)!.end:geometry.end
-  if(start.x!==path.start.x||start.y!==path.start.y||end.x!==path.end.x||end.y!==path.end.y)return
+  if(start.x!==path.start.x||start.y!==path.start.y||end.x!==path.end.x||end.y!==path.end.y)return false
   if(!checkedPaths.has(geometry)&&'segments' in geometry&&geometry.segments.some((s,i)=>{
     const previous=geometry.segments[i-1]
     return 'length' in s&&s.length<=0||previous&&Math.hypot(previous.end.x-s.start.x,previous.end.y-s.start.y)>1e-9
-  }))return
+  }))return false
   checkedPaths.add(geometry)
-  return {occurrence,original,mode,from:from.value,length:path.length,geometry,origins:[origin] as SourceOccurrence[]}
+  return true
+}
+
+export function consumedTangent(rows:readonly SourceInspection[],producerRows:(site:string)=>readonly SourceInspection[],checkedPaths=new WeakSet<object>()){
+  const result=rows.find(row=>row.role==='result'),motion=result?.tangentMotion,occurrence=result?.target
+  if(rows.length!==5||!motion||!occurrence||occurrence.projection!=='result'||occurrence.ordinal!==0||result.value.kind!=='point'
+    ||rows.some(row=>!sameReferenceOccurrence(row.target,occurrence))||!Number.isFinite(motion.tangentAngleDeg))return
+  const get=(role:string)=>rows.find(row=>row.role===role)?.value
+  const base=get('base'),angle=get('angle'),distance=get('distance')
+  if(base?.kind!=='point'||angle?.kind!=='number'||distance?.kind!=='number'
+    ||![base.point.x,base.point.y,angle.value,distance.value].every(Number.isFinite)
+    ||!matchesPath(get('line'),motion.geometry,checkedPaths))return
+  for(const role of ['line','base'] as const){
+    const origin=motion[role]
+    if(!origin)return
+    const producers=producerRows(origin.site).filter(row=>row.role==='result'&&sameReferenceOccurrence(row.target,origin))
+    if(producers.length!==1||!sameSummary(producers[0]!.value,get(role)))return
+  }
+  return {occurrence,original:{angle:angle.value,distance:distance.value},base:base.point,tangentAngleDeg:motion.tangentAngleDeg,
+    geometry:motion.geometry,origins:[motion.line,motion.base]}
 }

@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { type StationGeometry, stationDragActive, recordOnLineInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { type StationGeometry, stationDragActive, tangentDragActive, recordPathInspections, rememberStationGeometry, beginCollectionSource, sourceRecordingActive, groups, bezierDragActive, polarDragActive, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -148,6 +148,7 @@ function makePoint(x: unknown, y: unknown): Point {
   return markPartValue(p)
 }
 type ConsumedInput={role:string;value:Point|Path|number|boolean|ArcDirection|PathEndpoint|TangentKind|TangentSide|CurveSide}
+const tangentDirections=new WeakMap<object,number>()
 const polarInputs=new WeakMap<object,import('./part-reuse.ts').PolarEvidence>()
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
@@ -157,7 +158,7 @@ function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefine
 }
 function measuredNumber(value:unknown,role:string,inputs?:ConsumedInput[],label=role):number{
   const number=finite(value,label)
-  if(inputs&&(sourceInspectionActive()||bezierDragActive()||stationDragActive()))inputs.push({role,value:number})
+  if(inputs&&(sourceInspectionActive()||bezierDragActive()||stationDragActive()||tangentDragActive()))inputs.push({role,value:number})
   return number
 }
 function inspectionPoint(point:Point):{x:number;y:number}{return {x:point.x,y:point.y}}
@@ -1340,7 +1341,7 @@ export function tangentOffset(input:unknown,...rest:unknown[]):Point{
   const o=named?objectRecord(input,['line','base','distance'],['angle','curveSide']):
     rest.length===2&&typeof rest[1]==='object'&&rest[1]!==null?objectRecord(rest[1],['distance'],['angle','curveSide']):
       {distance:rest[1],angle:rest[2]}
-  const inputs=captureInputs()
+  const inputs=tangentDragActive()?[]:captureInputs()
   const line=nativePathInput(named?o.line:input,inputs,'line'),base=tuple(named?o.base:rest[0],inputs,'base')
   const distance=measuredNumber(o.distance,'distance',inputs)
   const angle=Object.hasOwn(o,'angle')?o.angle:undefined,curveSide=Object.hasOwn(o,'curveSide')?o.curveSide:undefined
@@ -1351,6 +1352,12 @@ export function tangentOffset(input:unknown,...rest:unknown[]):Point{
     if(inputs&&sourceInspectionActive())inputs.push({role:'curveSide',value:curveSide})
     mode={kind:'curveSide',side:curveSide}
   }else mode={kind:'angle',angle:measuredNumber(angle===undefined?0:angle,'angle',inputs)}
+  if(curveSide===undefined&&(sourceInspectionActive()||tangentDragActive())){
+    const receipt=objectRecord(construct('tangentOffset',{line,base,distance,mode:{...mode,includeTangent:true}}),['point','tangentAngleDeg'])
+    const result=pointFromPair(receipt.point)
+    tangentDirections.set(result,finite(receipt.tangentAngleDeg,'native tangent'))
+    return retainInputs(result,inputs)
+  }
   return retainInputs(pointResult(construct('tangentOffset',{line,base,distance,mode})),inputs)
 }
 /** Select a common tangent to the underlying circles of two arcs. Both choices are required. */
@@ -2148,9 +2155,10 @@ function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],trans
   }))
   if(sourceInspectionActive()){
     const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-    if(operation===onLine){
+    if(operation===onLine||operation===tangentOffset&&tangentDirections.has(value)){
       const path=references[0]!.value as Path
-      recordOnLineInspections(value,rows,path,()=>stationPath(path))
+      recordPathInspections(value,rows,path,()=>stationPath(path),operation===onLine?undefined:
+        {base:references[1]!.value as Point,tangentAngleDeg:tangentDirections.get(value)!})
     }else if(operation===offsetLine||operation===between||operation===polarLine)recordOperandSourceInspections(value,rows,references,operation===offsetLine?'offsetSources':operation===between?'betweenSources':'polarLineSources')
     else if(operation===extendTrim)recordOperandSourceInspections(value,rows,references,'endpointSources')
     else recordSourceInspections(value,rows)
@@ -2180,7 +2188,12 @@ export function captureNumericDragPoint<T extends Point|Bezier>(site:string,resu
     return result
   }
   if(!points.has(result))throw Error('Numeric drag result is not an SDK Point')
-  if(stationDragActive()){
+  if(tangentDragActive()){
+    const inputs=consumedInputs.get(result)
+    if(!inputs||inputs.length!==4||!tangentDirections.has(result))throw Error('Missing tangent operands')
+    recordNumericDragPoint(site,result,undefined,inputs,stationPath(inputs[0]!.value as Path),tangentDirections.get(result))
+    consumedInputs.delete(result)
+  }else if(stationDragActive()){
     const inputs=consumedInputs.get(result)
     if(!inputs||inputs.length!==3)throw Error('Missing station operands')
     const first=inputs[0]!.value as Path|Point
