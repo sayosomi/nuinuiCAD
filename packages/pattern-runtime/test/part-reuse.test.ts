@@ -8,10 +8,11 @@ import { chromium } from 'playwright'
 import test from 'node:test'
 import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedNumericDragLiteral } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
-import type { Entry, ExecutionAuthority, WorkerReply } from '../src/contracts.ts'
+import type { Entry, ExecutionAuthority, WorkerReply, PreparedPattern } from '../src/contracts.ts'
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
 import type { PartTrace } from '@nuinuicad/sdk/development'
 import { definePart } from '@nuinuicad/sdk'
+import { certifiedDragTargets } from '../src/drag-target.ts'
 import { proveReusableParts, proveReusableCanvasParts, applyReuseEdits } from '../src/reuse-proof.ts'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -102,6 +103,28 @@ export const Hand=definePart(({base}:{base:Point})=>({tip:offset(base,-18,2)}))
   assert.equal(proveReusableCanvasParts(new Map(map).set('entry.ts',recursive),entry),undefined)
   const impostor=source.replace('import {canvas,definePart,point,offset}', 'import {definePart,point,offset}').replace('export const view=canvas','const canvas=1;export const view=canvas')
   assert.equal(proveReusableCanvasParts(new Map(map).set('entry.ts',impostor),entry),undefined)
+})
+
+test('Canvas outline membership preserves the original numeric offset target', async () => {
+  for (const members of ['', 'edge,tip', 'base,helper']) {
+    const text = `import {canvas,definePart,point,offset,segment${members ? ',group' : ''}} from '@nuinuicad/sdk'
+const Panel=definePart((_:object)=>{
+  const base=point(0,0),tip=offset(base,3,4),edge=segment(base,tip)
+  const helper=point(70,70)
+  return {tip,edge${members ? ',outline:group(['+members+'])' : ''}}
+})
+export const view=canvas({draw:()=>Panel({})})`
+    const s = {...snapshot(), files:[{path:'entry.ts',text}]}
+    const normal = await preparePattern(s,entry,auth(s),{canvasPreview:true})
+    const sources = new Map([['entry.ts',text]])
+    const proof = proveReusableCanvasParts(sources,entry)
+    assert.ok(proof && normal.sourceSites)
+    const targets = certifiedDragTargets(normal.sourceSites,sources,proof)
+    assert.equal(targets.length,1)
+    assert.equal(targets[0]!.site,'entry.ts:'+text.indexOf('offset(base'))
+    assert.deepEqual(targets[0]!.path,['entry.ts:'+text.indexOf('Panel({})')])
+    assert.deepEqual(targets[0]!.original,{dx:3,dy:4})
+  }
 })
 
 test('ordinary Part reuse accepts explicit outline membership', async () => {
@@ -699,6 +722,74 @@ export function view(input:{width:number}){
       assert.equal(value.right.edge.length,30)
       assert.deepEqual(value.left.outline,{})
       assert.deepEqual(value.right.outline,{})
+    }
+  }finally{
+    await browser?.close()
+    await new Promise<void>(r=>server.close(()=>r()))
+  }
+})
+
+test('actual Canvas Worker numeric drag with an explicit Group keeps the unchanged sibling reused',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage(),oracle=await browser.newPage()
+    for(const p of [page,oracle]){await p.goto('http://127.0.0.1:'+addr.port);await p.addScriptTag({content:host})}
+    const text=`
+import {canvas,definePart,point,offset,segment,group} from '@nuinuicad/sdk'
+const Left=definePart(()=>{
+  const base=point(0,0),tip=offset({from:base,dx:3,dy:4}),edge=segment(base,tip)
+  const outline=group([edge,tip])
+  return {tip,edge,outline}
+})
+const Right=definePart(()=>{
+  const base=point(50,0),tip=point(80,0),edge=segment(base,tip)
+  const outline=group([edge,tip])
+  return {tip,edge,outline}
+})
+const Root=definePart(()=>({left:Left({}),right:Right({})}))
+export const view=canvas({draw:()=>Root({})})
+`
+    const s=snapshot('canvas-group-drag',text),a=auth(s)
+    const normal=await preparePattern(s,entry,a,{canvasPreview:true})
+    const run=(p:typeof page,pattern:PreparedPattern,input:unknown)=>p.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+    const original=await run(page,normal,{})
+    if(original.status!=='success')assert.fail(JSON.stringify(original))
+    const selected=original.sourceOutputs?.find(o=>o.path.join('.')==='left.tip')
+    assert.ok(selected&&normal.sourceSites)
+    assert.ok(inspectNumericDragRoster(normal.sourceSites,s,entry,a,original.sourceOutputs!).some(path=>path.join('.')==='left.tip'))
+    const drag=await preparePattern(s,entry,a,{numericDrag:{sites:normal.sourceSites,selected}})
+    assert.ok(drag.dragTarget&&drag.reusable)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+    const cold=await run(page,drag,{dx:3,dy:4})
+    if(cold.status!=='success'||!cold.trace)assert.fail(JSON.stringify(cold))
+    assert.deepEqual(counts(cold.trace),{evaluated:3,reused:0})
+    assert.deepEqual(cold.canvasGeometry,original.canvasGeometry)
+    for(const values of [{dx:6,dy:8},{dx:3,dy:4}]){
+      const changed=await run(page,drag,values)
+      if(changed.status!=='success'||!changed.trace)assert.fail(JSON.stringify(changed))
+      assert.deepEqual(counts(changed.trace),{evaluated:2,reused:1})
+      const proposed=snapshot('group-drag-oracle-'+values.dx,text.replace('dx:3,dy:4','dx:'+values.dx+',dy:'+values.dy))
+      const authFresh=auth(proposed),expectedPattern=await preparePattern(proposed,entry,authFresh,{canvasPreview:true})
+      await oracle.evaluate(a=>window.patternTest.reset(a,5000),authFresh)
+      const expected=await run(oracle,expectedPattern,{})
+      if(expected.status!=='success')assert.fail(JSON.stringify(expected))
+      assert.deepEqual(changed.value,expected.value)
+      assert.deepEqual(changed.canvasGeometry,expected.canvasGeometry)
+      assert.equal(changed.canvasGeometry?.filter(g=>g.kind!=='point').length,2)
+      assert.ok(!changed.canvasGeometry?.some(g=>g.path.includes('outline')))
+      const edits=planNumericDragEdits(drag.dragTarget,text,values)
+      assert.ok(edits&&expectedPattern.sourceSites&&expected.sourceOutputs)
+      const edited=[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),text)
+      assert.equal(edited,proposed.files[0]!.text)
+      assert.ok(verifyNumericDragProposal(normal.sourceSites,expectedPattern.sourceSites,drag.dragTarget,selected,edits,edited,values,expected.sourceOutputs))
     }
   }finally{
     await browser?.close()
