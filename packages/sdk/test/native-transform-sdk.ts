@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { point,segment,transform,mirrorMove,reverse,split,pathDistance,onLine,corner,arc,through,polyline,join,offsetLine,bezier,extract,extendTrim,edge } from '../src/index.ts'
 import { initializeGeometryWasm,inspectBezierEvidence,canvasGeometry,ordinaryPathCertificateStats,nativePathReferenceStats,disposeNativePathReferences } from '../src/development.ts'
+import { withTransformCustody } from '../src/geometry.ts'
 import { construct,nativePathReference,ordinaryPathCertificate,discardPacket } from '../src/binding.ts'
 
 const artifact=process.env.NUI_GEOMETRY_WASM
@@ -353,6 +354,63 @@ xy(reverse(backwardsLong).start,0,0)
 near(split(backwardsLong,cut).near.length,10)
 near(extract(backwardsLong,'start',cut).length,10)
 assert.throws(()=>transform(rawOffset,{from:zero,to:point(1e20,0)}))
+// Use real native precision loss after successful preparations. The failing
+// arc is already certified, while the fresh segment acquires a reusable input.
+{
+  const counts=()=>[(ordinaryPathCertificateStats() as {entries:number}).entries,
+    (nativePathReferenceStats() as {entries:number}).entries] as const
+  const lazy=segment(zero,point(8,0))
+  const retained=nativePathReference(longOffset),arcCertificate=ordinaryPathCertificate(farQuarter)
+  assert.ok(retained&&arcCertificate)
+  assert.equal(ordinaryPathCertificate(lazy),undefined)
+  const [ordinary,refs]=counts()
+  const scale={kind:'move',from:[0,0],to:[0,0],angle:0,scale:1.25,mirrorX:false}
+  assert.throws(()=>withTransformCustody(scale,prepare=>{
+    prepare(lazy)
+    assert.deepEqual(counts(),[ordinary+2,refs])
+    prepare(farQuarter)
+  }),/arc radius loses precision/)
+  const input=ordinaryPathCertificate(lazy)
+  assert.ok(input)
+  assert.deepEqual(counts(),[ordinary+1,refs])
+  const baseline=[ordinaryPathCertificateStats(),nativePathReferenceStats()]
+  for(let i=0;i<3;i++){
+    assert.throws(()=>withTransformCustody(scale,prepare=>{
+      prepare(longOffset)
+      prepare(lazy)
+      assert.deepEqual(counts(),[ordinary+2,refs+1])
+      prepare(farQuarter)
+    }),/arc radius loses precision/)
+    assert.deepEqual([ordinaryPathCertificateStats(),nativePathReferenceStats()],baseline)
+    assert.equal(ordinaryPathCertificate(lazy),input)
+    assert.equal(ordinaryPathCertificate(farQuarter),arcCertificate)
+    assert.equal(nativePathReference(longOffset),retained)
+  }
+  near(transform(lazy,{from:zero,scale:2}).length,16)
+  near(transform(longOffset,{from:zero,scale:2}).length,40)
+  near(transform(farQuarter,{from:zero,scale:2}).radius,8)
+
+  const sources=[a,line,original,curve,openPoly,mixed,measuredOffset,movedJoined] as const
+  const expected=sources.map(source=>transform(source,opts))
+  const [certified,live]=counts()
+  const results=withTransformCustody({...opts,kind:'move',from:[2,3],to:[10,-5]},prepare=>{
+    const values=sources.map(prepare)
+    for(const value of values){
+      assert.equal(ordinaryPathCertificate(value),undefined)
+      assert.equal(nativePathReference(value),undefined)
+    }
+    return values
+  })
+  assert.deepEqual(results,expected)
+  assert.deepEqual(counts(),[certified+5,live+2])
+  results.forEach((value,i)=>{
+    assert.notEqual(value,expected[i])
+    assert.notEqual(value,sources[i])
+    assert.equal(!!ordinaryPathCertificate(value),!!ordinaryPathCertificate(expected[i]!))
+    assert.equal(!!nativePathReference(value),!!nativePathReference(expected[i]!))
+    assert.deepEqual(mirrorMove(value,from,a),mirrorMove(expected[i]!,from,a))
+  })
+}
 for(const field of ['contributions','closed','warnings']){
   const parse=JSON.parse,before=nativePathReferenceStats()
   let changed=false

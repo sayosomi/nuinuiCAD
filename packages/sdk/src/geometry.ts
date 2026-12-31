@@ -700,14 +700,16 @@ function decodeExactRetained(value:unknown,kind:'offsetLine'|'joinedPath',closed
   exactRetainedPaths.add(result)
   return result
 }
-function verifiedExactRetained<T extends {kind:string}>(operation:T,value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean):OffsetPath|JoinedPath{
+type PendingPathCustody={owner:Path;kind:'ordinary'|'retained';value:unknown}
+function verifiedExactRetained<T extends {kind:string}>(operation:T,value:unknown,kind:'offsetLine'|'joinedPath',closed:boolean,pending?:PendingPathCustody[]):OffsetPath|JoinedPath{
   try{
     const receipt=exactRetainedReceipt(value)
     objectRecord(construct('nativePathVerifyExact',{operation,outputs:[receipt]}),[])
     const result=decodeExactRetained(value,kind,closed)
     if(operation.kind==='transform'&&(receipt.measurement===undefined||result.kind==='offsetLine'&&result.warnings.length))
       throw Error('Invalid native transform result')
-    bindNativePath(result,receipt.reference)
+    if(pending)pending.push({owner:result,kind:'retained',value:receipt.reference})
+    else bindNativePath(result,receipt.reference)
     return result
   }catch(error){discardResultReference(value);throw error}
 }
@@ -1422,13 +1424,28 @@ export type TransformInput<S extends TransformSource=TransformSource> = Readonly
 export type MirrorMoveInput<S extends TransformSource=TransformSource> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformSource{
-  const result=constructTransform(source,transform)
+  const result=withTransformCustody(transform,prepare=>prepare(source))
   // Successful native construction has checked the exact branded source.
   inputs?.unshift({role:'source',value:source as TransformSource})
   return retainInputs(result,inputs)
 }
 
-function constructTransform(source:unknown,transform:object):TransformSource{
+// Internal synchronous scope. Only verified outputs enter the packet.
+// Lazy source certificates belong to their inputs even if preparation fails.
+export function withTransformCustody<T>(transform:object,build:(prepare:(source:unknown)=>TransformSource)=>T):T{
+  const pending:PendingPathCustody[]=[]
+  try{
+    const result=build(source=>prepareTransform(source,transform,pending))
+    if(pending.length)bindPathCustody(pending)
+    return result
+  }catch(error){
+    for(const {kind,value} of pending)
+      discardPacket(kind==='ordinary'?{certificate:value}:{reference:value})
+    throw error
+  }
+}
+
+function prepareTransform(source:unknown,transform:object,pending:PendingPathCustody[]):TransformSource{
   if(!source||typeof source!=='object')throw new TypeError('Expected a constructed Point, Segment, Arc, Bezier, Polyline, JoinedPath or OffsetPath')
   if(points.has(source))return pointResult(construct('transformPoint',{source:tuple(source),transform}))
   const path=source as Path
@@ -1439,7 +1456,7 @@ function constructTransform(source:unknown,transform:object):TransformSource{
       throw Error('Transform requires a live native path reference')
     requireNativePathStore()
     const request={path:reference??canonicalPath(path),transform}
-    return verifiedExactRetained({kind:'transform',...request},construct('nativePathTransform',request),path.kind,(path as JoinedPath|OffsetPath).closed)
+    return verifiedExactRetained({kind:'transform',...request},construct('nativePathTransform',request),path.kind,(path as JoinedPath|OffsetPath).closed,pending)
   }
   const {operation,process,verify}=ordinaryOperation(path,'transform',{transform})
   const raw=construct(process,{operation})
@@ -1447,7 +1464,7 @@ function constructTransform(source:unknown,transform:object):TransformSource{
     const receipt=objectRecord(raw,['path','certificate'])
     objectRecord(construct(verify,{operation,...receipt}),[])
     const result=decodeOrdinaryDerived(receipt,path) as Segment|Arc|Bezier|Polyline|JoinedPath
-    bindOrdinaryPathCertificate(result,receipt.certificate)
+    pending.push({owner:result,kind:'ordinary',value:receipt.certificate})
     return result
   }catch(error){discardPacket(raw);throw error}
 }
