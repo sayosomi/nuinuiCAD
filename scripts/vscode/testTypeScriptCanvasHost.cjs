@@ -1073,6 +1073,30 @@ const testPathPick=async()=>{
   write({step:'actual Path occupied/retained/three native fresh forms and scalar multi-slot Tab/erased proof, wrong kind/cancel/stale and Undo/Redo',view})
   await cmd('workbench.action.closeAllEditors')
 }
+const testLineDistance=async()=>{
+  const doc=await open('line-distance.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  assert.deepEqual(first.geometry.find(g=>g.path.join('.')==='result').point,{x:13,y:3})
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const expression='lineDistance(p,line)',start=original.indexOf(expression)
+  assert.ok(start>=0)
+  editor.selection=new vscode.Selection(doc.positionAt(start),doc.positionAt(start+expression.length))
+  await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===expression,'actual line distance selection')
+  write({step:'line distance quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied')},'actual line distance result copy')
+  assert.equal(copied.copy,'3');assert.equal(doc.getText(),original)
+  const slot=start+'lineDistance(p,'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot+4))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'line distance Segment Pick focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'line distance Segment slot ready')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:ready.size.width/2+ready.viewport.panX+20*ready.viewport.zoom,y:ready.size.height/2+ready.viewport.panY-5*ready.viewport.zoom})
+  await until(()=>doc.getText()===original.replace(expression,'lineDistance(p,alternative)'),'actual line distance Segment Pick')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
+  assert.deepEqual(next.geometry.find(g=>g.path.join('.')==='result').point,{x:20,y:3})
+  write({step:'native infinite line distance exact result Copy, Segment Pick and dependent geometry',copied,passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testScalarMeasure=async()=>{
   const doc=await open('scalar-measure.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -1137,6 +1161,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commonTangent'){await testCommonTangent();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineDistance'){await testLineDistance();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
