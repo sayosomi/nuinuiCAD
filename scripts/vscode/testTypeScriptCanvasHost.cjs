@@ -580,6 +580,123 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testPathPick=async()=>{
+  const doc=await open('path-pick.ts')
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0);assert.ok(!view.diagnostic,view.diagnostic)
+  const shape=(name)=>view.geometry.find(g=>g.path.join('.')===name)
+  const select=async(marker,delta=0)=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+    const pos=doc.getText().indexOf(marker)+marker.length+delta
+    assert.ok(pos>=marker.length)
+    editor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+    return editor
+  }
+  const ready=async()=>{
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'Path pick Canvas focus')
+    return until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'typed reference slot ready')
+  }
+  const click=async(r,x=5,y=5)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:r.size.width/2+r.viewport.panX+x*r.viewport.zoom,y:r.size.height/2+r.viewport.panY-y*r.viewport.zoom})
+  const pick=async(expect,x=5,y=5,final=true)=>{
+    const r=await ready();await click(r,x,y)
+    try{await until(()=>doc.getText().includes(expect),'actual typed Pick write '+expect)}
+    catch(e){write({step:'Path pick failure',text:doc.getText(),history:(await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type.startsWith('referencePick'))});throw e}
+    await until(()=>vscode.window.activeTextEditor?.document===doc,'native Source after verified Path pick')
+    if(final){view=await renderedAfter(view.generation);assert.ok(!view.diagnostic,view.diagnostic)}
+    return r
+  }
+  const draft=async()=>{
+    const d=await until(async()=>{const o=await observation();return o?.type==='referenceDraftDisplay'&&o.predecessor===view.generation?o:undefined},'exact provisional Path draft display')
+    assert.deepEqual(d.geometry,view.geometry)
+    assert.match(d.status,/Draft.*previous Canvas.*Option\+Enter/)
+    const h=await cmd('nuinuiCAD.testTsCanvasHistory')
+    assert.ok(!h.some(o=>o.type==='rendered'&&o.generation===d.generation),'no placeholder execution')
+    return d
+  }
+  // Occupied Path slot, wrong Point and cancellation, then real native Undo/Redo.
+  await select('path:li')
+  const before=doc.getText(),wrong=await ready()
+  await click(wrong,30,30)
+  const rejected=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===wrong.request&&(o.status==='noHit'||o.status==='finished')?o:undefined},'wrong Point rejected for Path')
+  assert.equal(doc.getText(),before)
+  if(rejected.status==='noHit')await cmd('nuinuiCAD.testTsCanvasInput',{action:'cancel',x:0,y:0})
+  await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.request===wrong.request&&o.status==='finished'?o:undefined},'Path Pick cancelled')
+  await click(wrong)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='other'?o:undefined},'ordinary selection after cancellation')
+  assert.equal(doc.getText(),before)
+  await select('path:li')
+  await pick('path:other,ratio:.25')
+  const namedPoint=shape('named').point
+  assert.ok(Math.abs(namedPoint.x)<1e-9&&Math.abs(namedPoint.y-(10+10*Math.SQRT2)/4)<1e-9)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===before)
+  await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.x===2.5?o:undefined},'actual Path Undo reevaluation')
+  assert.deepEqual(shape('named').point,{x:2.5,y:0})
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText().includes('path:other,ratio:.25'))
+  await cmd('nuinuiCAD.openCanvas');view=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='named')?.point?.y===namedPoint.y?o:undefined},'actual Path Redo reevaluation')
+  assert.deepEqual(shape('named').point,namedPoint)
+  // Actual accessible array member and a same-named line inside another
+  // part must insert the correct TypeScript expressions, not display names.
+  await select('arrayPick=onLine(li')
+  await pick('arrayPick=onLine(pathList[0],1.5)',20,5)
+  assert.deepEqual(shape('arrayPick').point,{x:20,y:1.5})
+  await select('partPick=onLine(li')
+  await pick('partPick=onLine(front.line,{distance:2})',25,20)
+  assert.deepEqual(shape('partPick').point,{x:22,y:20})
+  // Retained exact single erased Path, with comment preserved.
+  await replace(doc,doc.getText().replace('/* keep */ line,3','/* keep */ ,3'))
+  await select('/* keep */ ');await draft()
+  await pick('/* keep */ other,3')
+  assert.deepEqual(shape('positional').point,{x:0,y:3})
+  // Fresh positional, named and mixed Path slots with actual native snippets.
+  const snippet=async(text)=>{
+    const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+    const at=doc.positionAt(doc.getText().indexOf('  return {'))
+    assert.ok(await editor.insertSnippet(new vscode.SnippetString(text),new vscode.Range(at,at),{keepWhitespace:true}))
+    await until(()=>vscode.window.activeTextEditor===editor&&doc.getText(editor.selection)===' ','native selected placeholder')
+    await draft()
+  }
+  await snippet('  const freshPos=onLine(${1: },4)\n')
+  await pick('freshPos=onLine(other,4)')
+  await snippet('  const freshNamed=onLine({path: ${1: },ratio:.25})\n')
+  await pick('freshNamed=onLine({path: other,ratio:.25})')
+  await snippet('  const freshMixed=onLine(${1: },{distance:5})\n')
+  await pick('freshMixed=onLine(other,{distance:5})')
+  // New scalar multi-slot snippet must consume Path and Point in the same
+  // final execution, not accept a partial synthetic value.
+  await snippet('  const freshLength=pathDistance(${1: },a,${2: })\n')
+  await pick('freshLength=pathDistance(other,a, )',5,5,false)
+  await cmd('jumpToNextSnippetPlaceholder')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)===' ','native Tab moves from Path to Point')
+  await pick('freshLength=pathDistance(other,a,c)',0,10)
+  // Existing scalar multi erased roles, actual prior fixed roster preserved.
+  await replace(doc,doc.getText().replace('/* scalar */ line,a,/* end */ b','/* scalar */ ,a,/* end */ '))
+  await select('/* scalar */ ');await draft()
+  await pick('/* scalar */ other,a,/* end */ ',5,5,false)
+  await select('/* end */ ')
+  await pick('/* scalar */ other,a,/* end */ c',0,10)
+  assert.deepEqual(shape('measured').point,{x:10,y:-5})
+  const text=doc.getText().replace('  return {','  const freshMeasure=offset(a,freshLength,-10)\n  return {freshPos,freshNamed,freshMixed,freshMeasure,')
+  await replace(doc,text);view=await renderedAfter(view.generation)
+  assert.deepEqual(shape('freshPos').point,{x:0,y:4})
+  assert.deepEqual(shape('freshMixed').point,{x:0,y:5})
+  assert.deepEqual(shape('freshNamed').point,namedPoint)
+  assert.deepEqual(shape('freshMeasure').point,{x:10,y:-10})
+  // A genuine already-computed Path proposal cannot commit after source
+  // changes while the verification is held.
+  await select('mixed=onLine(li')
+  const stale=await ready()
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',true)
+  await click(stale)
+  await until(async()=>{const o=await observation();return o?.type==='referencePickVerified'&&o.request===stale.request?o:undefined},'actual held Path proposal')
+  const changed=doc.getText()+'// intervening Path edit\n'
+  await replace(doc,changed)
+  await cmd('nuinuiCAD.testTsCanvasHoldPick',false)
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  assert.equal(doc.getText(),changed)
+  assert.deepEqual(shape('mixed').point,{x:4,y:0})
+  write({step:'actual Path occupied/retained/three native fresh forms and scalar multi-slot Tab/erased proof, wrong kind/cancel/stale and Undo/Redo',view})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testScalarMeasure=async()=>{
   const doc=await open('scalar-measure.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -635,6 +752,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='pathPick'){await testPathPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}

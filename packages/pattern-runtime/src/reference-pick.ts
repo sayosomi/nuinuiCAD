@@ -101,7 +101,7 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
     ||!Number.isSafeInteger(cursor)||[...before].some(([path,text])=>path!==file&&current.get(path)!==text))return undefined
   const matches:ReferenceDraftHole[]=[]
   for(const target of table.calls){
-    if(target.file!==file||sourceProducesScalar(target.operation))continue
+    if(target.file!==file)continue
     for(const argument of target.arguments){
       if(!argument.referenceKind||argument.kind!=='reference')continue
       const {start,end}=argument.value
@@ -137,7 +137,7 @@ export function verifyFreshReferenceProposal(before:SourceSites,after:SourceSite
   const targets=after.calls.filter(c=>c.file===insertion.file&&c.operation===operation&&c.call.start===call.start&&c.call.end===call.end)
   if(targets.length!==1)return false
   const target=targets[0]!
-  if(sourceProducesScalar(target.operation))return false // scalar draft admission is a separate contract
+  if(sourceProducesScalar(target.operation)&&!completeScalarRosters(after,newUses,false))return false
   return choices.every(({role,selected})=>{
     if(!target.arguments.some(a=>a.role===role&&a.kind==='reference'&&a.referenceKind===referenceKind(before,selected)))return false
     if(newOutputs.filter(output=>equalPath(output.path,selected.path)&&corresponds(before,after,insertion,selected,output)).length!==1)return false
@@ -160,7 +160,7 @@ export function verifyExistingReferenceProposal(before:SourceSites,after:SourceS
     ||changes.length<2||changes.length!==choices.length||new Set(changes.map(c=>c.role)).size!==changes.length
     ||new Set(choices.map(c=>c.role)).size!==choices.length)return false
   const actual=before.calls.find(c=>c.id===target.id)
-  if(!actual||sourceProducesScalar(actual.operation))return false
+  if(!actual)return false
   const sorted=[...changes].sort((a,b)=>a.edit.range.start-b.edit.range.start)
   if(sorted.some(({role,edit},i)=>{
     const arg=actual.arguments.find(a=>a.role===role&&a.kind==='reference'&&a.referenceKind&&!a.shorthand)

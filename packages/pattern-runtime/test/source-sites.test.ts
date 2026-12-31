@@ -486,10 +486,10 @@ const a=onLine(edge,3,'end'), b=onLine({path:edge,ratio:.5}), c=onLine(edge,{dis
   }
 })
 
-test('scalar occupied roles are genuine SDK slots; incomplete scalar drafts remain deferred', async()=>{
+test('scalar occupied roles and incomplete scalar drafts use genuine typed sites', async()=>{
   const {freshReferenceDraft}=await import('../src/source-sites.ts')
   const {referenceDraftHole}=await import('../src/reference-pick.ts')
-  const before=`import {canvas,definePart,point,segment,pathDistance,distance,angle,tangentAngle} from '@nuinuicad/sdk'
+  const before=`import {canvas,definePart,point,segment,pathDistance,distance,angle,tangentAngle,onLine} from '@nuinuicad/sdk'
 const Piece=definePart(()=>{
 const a=point(0,0),b=point(3,0),edge=segment(a,b)
 const m=pathDistance(edge,a,b), n=distance({point1:a,point2:b})
@@ -506,14 +506,22 @@ export const view=canvas({draw:()=>Piece({})})
   const old=new Map([['entry.ts',before]])
   const erased=before.replace('pathDistance(edge,a,b)','pathDistance( ,a,b)')
   const slot=erased.indexOf('pathDistance( ')+'pathDistance('.length
-  assert.equal(referenceDraftHole(sites,old,new Map([['entry.ts',erased]]),'entry.ts',slot),undefined)
-  const insert=(expression:string)=>{
+  assert.equal(referenceDraftHole(sites,old,new Map([['entry.ts',erased]]),'entry.ts',slot)?.argument.role,'path')
+  const insert=(marked:string)=>{
+    const offset=marked.includes('@')?marked.indexOf('@'):marked.indexOf(')')
+    const expression=marked.replace('@','')
     const inserted=before.replace('return {edge}', 'const extra='+expression+'\nreturn {edge}')
-    const cursor=inserted.indexOf(expression)+expression.indexOf(')')
+    const cursor=inserted.indexOf(expression)+offset
     const identity=inspectPatternIdentity({projectId:'scalar-draft',revision:'1',dependencies:[],files:[{path:'entry.ts',text:inserted}]},{file:'entry.ts',exportName:'view'})
     return {draft:freshReferenceDraft(old,new Map([['entry.ts',inserted]]),identity,sdk,'entry.ts',{start:cursor,end:cursor}),incomplete:incompleteArgument(new Map([['entry.ts',inserted]]),sdk,'entry.ts',cursor)}
   }
   assert.equal(insert('segment(a, )').draft?.selected.role,'end')
-  assert.equal(insert('distance(a, )').draft,undefined)
-  assert.equal(insert('distance(a, )').incomplete,undefined)
+  assert.equal(insert('distance(a, )').draft?.selected.role,'point2')
+  assert.equal(insert('distance(a, )').incomplete?.role,'point2')
+  assert.equal(insert('pathDistance( ,a,b)').draft,undefined,'cursor is not at the earlier Path hole')
+  for(const expression of ['onLine( @,3)','onLine({path: @,ratio:.25})','onLine( @,{distance:4})','pathDistance( @,a,b)','tangentAngle( @,a)']){
+    assert.equal(insert(expression).draft?.selected.referenceKind,'path',expression)
+    assert.equal(insert(expression).draft?.selected.role,'path',expression)
+  }
+  assert.deepEqual(insert('pathDistance( @,a, )').draft?.holes.map(h=>[h.role,h.referenceKind]),[['path','path'],['point2','point']])
 })

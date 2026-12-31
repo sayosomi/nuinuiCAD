@@ -793,6 +793,39 @@ export const view=canvas({draw:()=>Drawing({})})
       const slot=newRun.sourceUses!.find(u=>u.target.site===targetSite.id&&u.role===role)!
       assert.equal(verifyReferenceProposal(pmSites,newPattern.sourceSites!,edit,call,role,selected,pmUses,newRun.sourceOutputs!,[...newRun.sourceUses!,slot]),false)
     }
+    // #3544: the fresh scalar multi-slot proposal must carry the entire
+    // actual invocation roster, including the operand that was not picked.
+    const scalarInsertAt=pickMeasureText.indexOf('  return {')
+    const addition='  const freshScalar=pathDistance(other,a,c)\n'
+    const insertedScalar={...pmSnapshot,revision:'scalar-fresh-proof',files:[{path:'entry.ts',text:pickMeasureText.slice(0,scalarInsertAt)+addition+pickMeasureText.slice(scalarInsertAt)}]}
+    const insertedPattern=await preparePattern(insertedScalar,entry,auth(insertedScalar),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(insertedScalar))
+    const insertedRun=await run(insertedPattern,{})
+    assert.equal(insertedRun.status,'success',JSON.stringify(insertedRun))
+    if(insertedRun.status!=='success')throw Error('fresh scalar proposal failed')
+    const freshCall=insertedPattern.sourceSites!.calls.find(c=>c.operation==='pathDistance'&&c.call.start>=scalarInsertAt)!
+    const scalarInsertion={file:'entry.ts',range:{start:scalarInsertAt,end:scalarInsertAt},oldText:'',newText:addition}
+    const otherPath=pmOutputs.find(o=>o.path.join('.')==='other')!,pointC=pmOutputs.find(o=>o.path.join('.')==='c')!
+    const freshPicks=[{role:'path',selected:otherPath},{role:'point2',selected:pointC}]
+    assert.equal(verifyFreshReferenceProposal(pmSites,insertedPattern.sourceSites!,scalarInsertion,freshCall.call,'pathDistance',freshPicks,insertedRun.sourceOutputs!,insertedRun.sourceUses!),true)
+    const lostFresh=insertedRun.sourceUses!.find(u=>u.target.site===freshCall.id&&u.role==='point1')!
+    assert.equal(verifyFreshReferenceProposal(pmSites,insertedPattern.sourceSites!,scalarInsertion,freshCall.call,'pathDistance',freshPicks,insertedRun.sourceOutputs!,insertedRun.sourceUses!.filter(u=>u!==lostFresh)),false)
+    assert.equal(verifyFreshReferenceProposal(pmSites,insertedPattern.sourceSites!,scalarInsertion,freshCall.call,'pathDistance',[{role:'path',selected:pointC},freshPicks[1]!],insertedRun.sourceOutputs!,insertedRun.sourceUses!),false)
+    const oldScalar=byText('pathDistance(edge,a,b)')
+    const oldPathEdit=planSourceEdit(pmSites,pmSnapshot,entry,auth(pmSnapshot),oldScalar.id,'path','other')!
+    const oldPointEdit=planSourceEdit(pmSites,pmSnapshot,entry,auth(pmSnapshot),oldScalar.id,'point2','c')!
+    const changes=[{role:'path',edit:oldPathEdit},{role:'point2',edit:oldPointEdit}]
+    const changedScalarText=[oldPointEdit,oldPathEdit].reduce((text,edit)=>text.slice(0,edit.range.start)+edit.newText+text.slice(edit.range.end),pickMeasureText)
+    const erasedScalar={...pmSnapshot,revision:'scalar-erased-proof',files:[{path:'entry.ts',text:changedScalarText}]}
+    const erasedScalarPattern=await preparePattern(erasedScalar,entry,auth(erasedScalar),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(erasedScalar))
+    const erasedScalarRun=await run(erasedScalarPattern,{})
+    assert.equal(erasedScalarRun.status,'success')
+    if(erasedScalarRun.status!=='success')throw Error('existing scalar proposal failed')
+    const oldScalarUses=pmUses.filter(u=>u.target.site===oldScalar.id)
+    const existingPicks=freshPicks.map(p=>({...p,uses:oldScalarUses}))
+    assert.equal(verifyExistingReferenceProposal(pmSites,erasedScalarPattern.sourceSites!,oldScalar,changes,existingPicks,erasedScalarRun.sourceOutputs!,erasedScalarRun.sourceUses!),true)
+    assert.equal(verifyExistingReferenceProposal(pmSites,erasedScalarPattern.sourceSites!,oldScalar,changes,existingPicks.map(p=>({...p,uses:oldScalarUses.filter(u=>u.role!=='point1')})),erasedScalarRun.sourceOutputs!,erasedScalarRun.sourceUses!),false,'unpicked operand remains in complete precursor census')
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))
