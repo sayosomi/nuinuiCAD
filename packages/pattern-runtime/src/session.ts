@@ -1,3 +1,4 @@
+import { sameBezierFrame } from './bezier-drag.ts'
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
 import { preparePartPublication, readReturnedPartReceipt } from './browser.ts'
 import { completeTransformRosters } from './transform-invocation.ts'
@@ -93,9 +94,10 @@ export class PatternSession {
     }
     const sites=pattern.sourceSites?structuredClone(pattern.sourceSites):undefined
     const bundle=pattern.bundle
-    const preview=pattern.canvasPreview===true,transientCanvas=pattern.dragTarget!==undefined||pattern.polarDragTarget!==undefined
+    const targets=[pattern.dragTarget,pattern.polarDragTarget,pattern.bezierDragTarget].filter(t=>t!==undefined)
+    const preview=pattern.canvasPreview===true,transientCanvas=targets.length>0
     const reusable=pattern.reusable===true&&!preview
-    if(transientCanvas&&(!reusable||sites||pattern.dragTarget&&pattern.polarDragTarget)){
+    if(transientCanvas&&(!reusable||sites||targets.length!==1)){
       this.stop();return {status:'error',diagnostic:'Invalid transient Canvas authority'}
     }
     const identity: ExecutionIdentity = Object.freeze({
@@ -146,6 +148,15 @@ export class PatternSession {
       if(result.status==='success'&&(preview||transientCanvas?!validCanvasGeometry(result.value,result.canvasGeometry):result.canvasGeometry!==undefined)){
         const failure={status:'error',diagnostic:'Invalid or missing Canvas geometry for selected preview'} as const
         this.latest={identity,result:failure};return failure
+      }
+      if(result.status==='success'&&(pattern.bezierDragTarget||result.bezierEvidence)){
+        const target=pattern.bezierDragTarget,evidence=result.bezierEvidence
+        const motion=input as Partial<import('@nuinuicad/sdk/development').BezierDragValues>
+        if(!target||!evidence||!Object.is(evidence.anchor.x,target.anchor.x)||!Object.is(evidence.anchor.y,target.anchor.y)
+          ||!Object.is(evidence.angle,motion?.angle)||!Object.is(evidence.length,motion?.length)
+          ||!target.angle&&!Object.is(evidence.angle,target.original.angle)||!target.length&&!Object.is(evidence.length,target.original.length)
+          ||!sameBezierFrame(target,evidence,result.canvasGeometry??[]))
+          return {status:'error',diagnostic:'Invalid Bezier motion evidence'}
       }
       if(transientCanvas&&result.status==='success'&&(result.pairPaths!==undefined||result.sourceOutputs!==undefined||result.sourceUses!==undefined||result.sourceInspections!==undefined||result.bindingInspections!==undefined||result.offsetInvocations!==undefined||result.betweenInvocations!==undefined||result.polarLineInvocations!==undefined||result.endpointInvocations!==undefined||result.spreadAngleInvocations!==undefined||result.reuseFallback||!result.trace)){
         const failure={status:'error',diagnostic:'Invalid transient Canvas result'} as const;this.latest={identity,result:failure};return failure

@@ -2,6 +2,7 @@ import { immutablePointInputForAnchor, runtimeGeometryValuePointAtOccurrence } f
 import { runtimeDrawableAtStage } from "../geometry/runtimeDrawablePublication";
 import { evaluateElements } from "../geometry/evaluate";
 import { projectFreePolarDrag } from "./mixedPolarDrag";
+import { projectBezierHandleMotion } from "./bezierHandleDragProjection";
 import {
   isLineLikeGeometry,
   tangentAtPointOnLineLikeGeometry
@@ -553,58 +554,10 @@ const moveBezierHandle = ({
   const target = bezierHandleTarget({ element, context, role, intermediatePointId });
   if (!target) return element;
 
-  const currentVector = {
-    x: target.control.x - target.anchor.x,
-    y: target.control.y - target.anchor.y
-  };
-  const currentLength = Math.hypot(currentVector.x, currentVector.y);
-  const currentControlAngleDeg =
-    currentLength === 0
-      ? target.storedAngleOffsetDeg
-      : normalizeDegrees(radiansToDegrees(Math.atan2(currentVector.y, currentVector.x)));
-  const currentStoredAngleDeg = normalizeDegrees(
-    currentControlAngleDeg - target.storedAngleOffsetDeg
-  );
-
-  const movedControl = {
-    x: target.control.x + dx,
-    y: target.control.y + dy
-  };
-  const movedVector = {
-    x: movedControl.x - target.anchor.x,
-    y: movedControl.y - target.anchor.y
-  };
-
-  if (angleLocked) {
-    const angleRad = degreesToRadians(
-      target.storedAngleDeg + target.storedAngleOffsetDeg
-    );
-    const unit = { x: Math.cos(angleRad), y: Math.sin(angleRad) };
-    const projectedLength = target.signedLength + dx * unit.x + dy * unit.y;
-    if (projectedLength === target.signedLength) return element;
-    return setNumericParameterOrLocalVariable(element, target.lengthKey, projectedLength);
-  }
-
-  const movedLength = Math.hypot(movedVector.x, movedVector.y);
-  if (distanceLocked) {
-    if (movedLength === 0) return element;
-    const controlAngleDeg = normalizeDegrees(radiansToDegrees(Math.atan2(movedVector.y, movedVector.x)));
-    const storedAngleDeg = normalizeDegrees(controlAngleDeg - target.storedAngleOffsetDeg);
-    if (storedAngleDeg === currentStoredAngleDeg) return element;
-    return setNumericParameterOrLocalVariable(element, target.angleKey, storedAngleDeg);
-  }
-
-  const controlAngleDeg =
-    movedLength === 0
-      ? currentControlAngleDeg
-      : normalizeDegrees(radiansToDegrees(Math.atan2(movedVector.y, movedVector.x)));
-  const storedAngleDeg = normalizeDegrees(controlAngleDeg - target.storedAngleOffsetDeg);
-  if (movedLength === currentLength && storedAngleDeg === currentStoredAngleDeg) return element;
-  return setNumericParameterOrLocalVariable(
-    setNumericParameterOrLocalVariable(element, target.angleKey, storedAngleDeg),
-    target.lengthKey,
-    movedLength
-  );
+  const projected = projectBezierHandleMotion(target, dx, dy, angleLocked, distanceLocked);
+  if (!projected) return element;
+  const next = projected.angle === undefined ? element : setNumericParameterOrLocalVariable(element, target.angleKey, projected.angle);
+  return projected.length === undefined ? next : setNumericParameterOrLocalVariable(next, target.lengthKey, projected.length);
 };
 
 export const moveBezierHandleByDeltaInElements = (

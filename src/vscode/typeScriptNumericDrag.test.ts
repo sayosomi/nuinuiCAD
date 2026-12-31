@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { TypeScriptNumericDrag, TypeScriptPolarDrag } from './typeScriptNumericDrag'
-import type { CanvasGeometry, NumericDragValues, PolarDragValues } from '@nuinuicad/sdk/development'
+import { TypeScriptNumericDrag, TypeScriptPolarDrag, TypeScriptBezierDrag } from './typeScriptNumericDrag'
+import type { CanvasGeometry, NumericDragValues, PolarDragValues, BezierDragValues } from '@nuinuicad/sdk/development'
 import type { ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 const values=(dx:number,dy:number):NumericDragValues=>({dx,dy})
 const geometry=(dx:number,dy:number):readonly CanvasGeometry[]=>[{kind:'point',path:['tip'],point:{x:dx,y:dy}}]
@@ -75,4 +75,21 @@ it('polar motion uses the same latest-frame scheduler and one release',async()=>
   calls[2]!.resolve(frame(5,6));await Promise.resolve()
   expect(frames).toEqual([{angle:30,distance:-16},{angle:30,distance:-18}])
   expect(commits).toEqual([{angle:30,distance:-18}]);expect(stops).toBe(1);expect(errors).toEqual([])
+})
+
+it('signed Bezier handle updates share the same latest-only scheduler',async()=>{
+  const original:BezierDragValues={angle:20,length:-2}
+  const pattern={bezierDragTarget:{original}} as PreparedPattern
+  const calls:{values:BezierDragValues;resolve:(result:ExecutionResult)=>void}[]=[]
+  const completed:BezierDragValues[]=[],frames:BezierDragValues[]=[],failures:string[]=[]
+  let stops=0
+  const drag=new TypeScriptBezierDrag({run:(_p,_w,input)=>new Promise(resolve=>calls.push({values:input as BezierDragValues,resolve})),stop:()=>{stops++}},
+    pattern,new Uint8Array(),geometry(1,2),{frame:f=>frames.push(f.values),complete:f=>completed.push(f.values),failed:d=>failures.push(d)})
+  drag.start();drag.update({angle:20,length:0});drag.update({angle:20,length:4})
+  calls[0]!.resolve(frame(1,2));await Promise.resolve()
+  drag.update({angle:20,length:8});drag.release()
+  calls[1]!.resolve(frame(2,3));await Promise.resolve()
+  calls[2]!.resolve(frame(3,4));await Promise.resolve()
+  expect(calls.map(c=>c.values)).toEqual([original,{angle:20,length:4},{angle:20,length:8}])
+  expect(completed).toEqual([{angle:20,length:8}]);expect(stops).toBe(1);expect(failures).toEqual([])
 })

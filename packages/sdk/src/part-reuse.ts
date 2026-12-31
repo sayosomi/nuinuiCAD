@@ -43,8 +43,16 @@ export type NumericDragTarget = Target<NumericDragValues> & {operation:'point'|'
 export type PolarDragValues = Readonly<{angle:number;distance:number}>
 export type PolarEvidence = PolarDragValues & {from:InspectionPoint}
 export type PolarDragTarget = Target<PolarDragValues> & {operation:'polar';from:InspectionPoint}
-type DragTarget = NumericDragTarget | PolarDragTarget
-type Role = keyof NumericDragValues | keyof PolarDragValues
+export type BezierDragValues = Readonly<{angle:number;length:number}>
+export type BezierEvidence = BezierDragValues & {anchor:InspectionPoint}
+export type BezierHandle = 'startLength'|'endLength'|`intermediates[${number}].${'incoming'|'outgoing'}`
+export type BezierDragTarget = Target<BezierDragValues> & {
+  operation:'bezier';handle:BezierHandle;angleRole:string;anchorRole:string
+  operands:Readonly<Record<string,number|InspectionPoint>>
+}
+export function bezierDragActive(){return transaction?.drag?.target.operation==='bezier'}
+type DragTarget = NumericDragTarget | PolarDragTarget | BezierDragTarget
+type Role = keyof NumericDragValues | keyof PolarDragValues | keyof BezierDragValues
 export function polarDragActive(){return transaction?.drag?.target.operation==='polar'}
 export type NumericDragValues = Readonly<{dx:number;dy:number}>
 export type PartTrace = Readonly<{ instance: string; definition: number; status: Status; children: readonly string[]; inputs: readonly string[] }>
@@ -54,7 +62,7 @@ type Frame = { returnedCall?:ReturnedCall; dragFrame?:Readonly<{site:string;ordi
 const provenance = new WeakMap<object, Receipt>()
 const symbols = new Map<symbol, number>()
 let saved = new Map<string, CacheEntry>()
-type DragTransaction = {target:DragTarget;values:Partial<Record<Role,number>>;hits:Set<Role>;result?:object;polar?:PolarEvidence}
+type DragTransaction = {target:DragTarget;values:Partial<Record<Role,number>>;hits:Set<Role>;result?:object;polar?:PolarEvidence;bezier?:BezierEvidence}
 let transaction: { drag?:DragTransaction; next: Map<string, CacheEntry>; trace: PartTrace[]; stack: Frame[]; calls: Map<string, number>; weight: number; source?:SourceRecording } | undefined
 let definitionCounter = 0
 let receiptCounter = 0
@@ -284,7 +292,7 @@ export function readNumericDragLiteral(site:string,role:Role,original:number):nu
   drag.hits.add(role)
   return drag.values[role]!
 }
-export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence):void{
+export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvidence,inputs?:readonly {role:string;value:unknown}[]):void{
   const drag=transaction?.drag
   if(!drag||drag.result||site!==drag.target.site||drag.hits.size!==drag.target.writable.length)throw Error('Numeric drag result could not be proved')
   if(drag.target.operation==='polar'){
@@ -292,11 +300,22 @@ export function recordNumericDragPoint(site:string,point:object,polar?:PolarEvid
       ||!Object.is(polar.angle,drag.values.angle)||!Object.is(polar.distance,drag.values.distance))throw Error('Polar construction changed')
     drag.polar=polar
   }
+  if(drag.target.operation==='bezier'){
+    const target=drag.target
+    if(!inputs||inputs.length!==Object.keys(target.operands).length)throw Error('Bezier topology changed')
+    for(const {role,value} of inputs){
+      const expected=role===target.angleRole?drag.values.angle:role===target.handle?drag.values.length:target.operands[role]
+      if(typeof expected==='number'? !Object.is(value,expected)
+        : !expected||!Object.is((value as Point).x,expected.x)||!Object.is((value as Point).y,expected.y))throw Error('Bezier construction changed')
+    }
+    const anchor=inputs.find(i=>i.role===target.anchorRole)!.value as Point
+    drag.bezier={anchor:{x:anchor.x,y:anchor.y},angle:drag.values.angle!,length:drag.values.length!}
+  }
   drag.result=point
 }
 export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw:()=>T){
   const value=input&&typeof input==='object'&&!Array.isArray(input)?input as Record<string,unknown>:undefined
-  const roles:readonly Role[]=target.operation==='polar'?['angle','distance']:['dx','dy']
+  const roles:readonly Role[]=target.operation==='bezier'?['angle','length']:target.operation==='polar'?['angle','distance']:['dx','dy']
   if(!value||Object.keys(value).length!==2||!target.path.length||target.path.length>128
     ||!target.writable.length||target.writable.length>2||new Set<Role>(target.writable).size!==target.writable.length
     ||target.writable.some(role=>!roles.includes(role)))throw Error('Invalid numeric drag input')
@@ -304,10 +323,12 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
   for(const role of roles){
     const next=value[role],original=(target.original as Partial<Record<Role,number>>)[role]
     if(!Object.hasOwn(value,role)||typeof next!=='number'||!Number.isFinite(next)||original===undefined||!Number.isFinite(original)
-      ||!target.writable.some(key=>key===role)&&(original!==next||target.operation!=='polar'&&original!==0))throw Error('Invalid numeric drag input')
+      ||!target.writable.some(key=>key===role)&&(original!==next||(target.operation==='point'||target.operation==='offset')&&original!==0))throw Error('Invalid numeric drag input')
+    if(target.operation==='bezier'&&(!saved.size||!target.writable.some(key=>key===role))&&!Object.is(original,next))
+      throw Error('Bezier baseline or fixed operand changed')
     if(!saved.size&&next!==original)throw Error('Numeric drag baseline must be evaluated first')
     // Restore signed zero after JSON transport.
-    values[role]=next===original?original:next
+    values[role]=target.operation!=='bezier'&&next===original?original:next
   }
   beginPartEvaluation()
   const drag:DragTransaction={target,values,hits:new Set()}
@@ -316,7 +337,7 @@ export function runNumericDragEvaluation<T>(target:DragTarget,input:unknown,draw
     const result=draw()
     freezeData(result)
     if(drag.hits.size!==drag.target.writable.length||!drag.result)throw Error('Numeric drag target was not uniquely consumed')
-    return {value:result,trace:finishPartEvaluation(true),fallback:false as const,targetObject:drag.result,polar:drag.polar}
+    return {value:result,trace:finishPartEvaluation(true),fallback:false as const,targetObject:drag.result,polar:drag.polar,bezier:drag.bezier}
   }catch(error){
     // Unlike ordinary reuse, a transient drag must NEVER fall back to
     // a second/full evaluation. The caller retires the session.
@@ -620,7 +641,7 @@ export function serializeTransientGeometry(value:unknown,stringify:typeof JSON.s
         if(current!==target)throw Error('Numeric drag output path has a different object')
         matched++
       }
-      else if(unique&&current===target)throw Error('Ambiguous polar output')
+      else if(unique&&current===target)throw Error('Ambiguous numeric drag output')
       observe(current,path);return true
     }
     return false

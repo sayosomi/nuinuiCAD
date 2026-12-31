@@ -40,3 +40,16 @@ export const CanvasDraggableTargetRing = ({elementId,screen,highlighted=false}:{
 }) => <circle cx={screen.x} cy={screen.y} r={highlighted ? 13 : 10.5}
     className="overlay-draggable-target-ring" data-draggable-point={elementId}
     data-drag-target-highlighted={highlighted ? "true" : undefined}/>;
+
+/** Shared actual screen-space Bézier control, retaining the legacy marker. */
+export const CanvasBezierHandleMarker = ({id,anchor,control,draggable=false,highlighted=false}:{
+  id:string;anchor:ScreenPoint;control:ScreenPoint;draggable?:boolean;highlighted?:boolean
+}) => (
+  <g className="overlay-bezier-handle" data-draggable-handle={draggable?id:undefined}
+    data-drag-target-highlighted={highlighted?"true":undefined}>
+    <line x1={anchor.x} y1={anchor.y} x2={control.x} y2={control.y} className="overlay-bezier-handle-line"/>
+    <circle cx={control.x} cy={control.y} r={highlighted?7:5} className="overlay-bezier-handle-point"/>
+    {draggable&&<circle cx={control.x} cy={control.y} r={highlighted?13:10.5}
+      className="overlay-draggable-target-ring" data-drag-target-highlighted={highlighted?"true":undefined}/>}
+  </g>
+);

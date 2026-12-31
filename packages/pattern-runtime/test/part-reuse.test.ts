@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import test from 'node:test'
-import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedPolarDragLiteral, selectedNumericDragLiteral } from '../src/compiler.ts'
+import { inspectInstalledDependency, inspectPatternIdentity, inspectNumericDragRoster, inspectBezierDragRoster, inspectBezierDragRosters, selectedBezierDragLiteral, preparePattern, planNumericDragEdits, verifyNumericDragProposal, selectedPolarDragLiteral, selectedNumericDragLiteral } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 import type { Entry, ExecutionAuthority, WorkerReply, ExecutionResult, PreparedPattern } from '../src/contracts.ts'
 import { initializeGeometryWasm, runReusableEvaluation } from '@nuinuicad/sdk/development'
@@ -944,3 +944,114 @@ export const view=canvas({draw:()=>Root({})})
     await new Promise<void>(r=>server.close(()=>r()))
   }
 })
+
+test('actual certified Canvas Bezier handles bind indexed controls and preserve fixed operands',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
+  const options=`startAngle:0,startLength:-5,endLength:0,endAngle:45 /* fixed */ * 2,
+    intermediates:[{point:point(20,0),angle:0,incoming:2,outgoing:3},
+      {outgoing:7,point:point(40,0),incoming:-4,angle:+0}]`.replaceAll('\n','\r\n')
+  const source=text.replace('point,offset','point,bezier,offset').replace('offset({from:base,dx:-18,dy:2})',`bezier(base,point(60,0),{${options}})`)
+    .replace('tip,line:segment(base,tip)','tip').replace('p:parent.leaf.tip','p:point(parent.leaf.tip.length,0)')
+  const current={...snapshot,files:[{path:'entry.ts',text:source}]}
+  const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
+  const before=await onPage(page,ordinary,{})
+  if(before.status!=='success')assert.fail(JSON.stringify(before))
+  const {sourceOutputs:outputs,sourceInspections:inspections,canvasGeometry:geometry}=before
+  const selected=outputs?.find(o=>o.path.join('.')==='parent.leaf.tip'),sites=ordinary.sourceSites
+  assert.ok(sites&&selected&&inspections&&geometry&&outputs)
+  const roster=inspectBezierDragRoster(sites,current,entry,auth(current),selected,inspections,outputs,geometry)
+  assert.equal(roster.length,6)
+  assert.deepEqual(inspectBezierDragRosters(sites,current,entry,auth(current),outputs,inspections,geometry),roster.map(t=>({path:t.outputPath,handle:t.handle})))
+  for(const target of roster){
+    assert.equal(selectedBezierDragLiteral(sites,'entry.ts',source,target.length!.range)?.handle,target.handle)
+    if(target.angle){
+      const step=selectedBezierDragLiteral(sites,'entry.ts',source,target.angle.range)
+      assert.equal(step?.literal.sourceRole,target.angleRole)
+      assert.equal(step?.handle,target.handle.endsWith('.outgoing')?target.handle.replace('.outgoing','.incoming'):target.handle)
+    }
+  }
+  const numericDrag={sites,selected,inspections}
+  await assert.rejects(preparePattern(current,entry,auth(current),{numericDrag:{...numericDrag,bezier:{outputs,geometry,handle:'intermediates[2].incoming'}}}))
+  await assert.rejects(preparePattern(current,entry,auth(current),{numericDrag:{...numericDrag,bezier:{outputs:[...outputs,selected],geometry,handle:'startLength'}}}))
+  const stale=inspections.map(row=>row.role==='endAngle'?{...row,value:{kind:'number' as const,value:91}}:row)
+  const wrong=await preparePattern(current,entry,auth(current),{numericDrag:{...numericDrag,inspections:stale,bezier:{outputs,geometry,handle:'startLength'}}})
+  assert.equal((await onPage(page,wrong,wrong.bezierDragTarget!.original)).status,'error')
+  for(const [handle,initial,motion,edited,index,key,x,y] of [
+    ['startLength',[0,-5],[0,5],source.replace('startLength:-5','startLength:5'),0,'control1',5,0],
+    ['endLength',[90,0],[90,-6],source.replace('endLength:0','endLength:-6'),2,'control2',60,6],
+    ['intermediates[1].incoming',[0,-4],[90,4],source.replace('incoming:-4,angle:+0','incoming:4,angle:+90'),1,'control2',40,-4],
+    ['intermediates[0].outgoing',[0,3],[90,0],source.replace('angle:0,incoming:2,outgoing:3','angle:90,incoming:2,outgoing:0'),1,'control1',20,0],
+  ] as const){
+    const prepared=await preparePattern(current,entry,auth(current),{numericDrag:{...numericDrag,bezier:{outputs,geometry,handle}}})
+    const target=prepared.bezierDragTarget
+    assert.ok(target)
+    assert.deepEqual(target,roster.find(t=>t.handle===handle))
+    assert.deepEqual(target.original,{angle:initial[0],length:initial[1]})
+    assert.deepEqual(target.writable,handle==='endLength'?['length']:['angle','length'])
+    assert.equal(target.length?.sourceRole,handle)
+    assert.equal(target.segmentIndex,index)
+    assert.equal(target.controlKey,key)
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
+    const cold=await onPage(page,prepared,target.original)
+    if(cold.status!=='success')assert.fail(JSON.stringify(cold))
+    assert.deepEqual(cold.canvasGeometry,geometry)
+    const values={angle:motion[0],length:motion[1]}
+    const moved=await onPage(page,prepared,values)
+    if(moved.status!=='success'||!moved.canvasGeometry||!moved.trace)assert.fail(JSON.stringify(moved))
+    assert.deepEqual(moved.bezierEvidence,{...values,anchor:target.anchor})
+    assert.deepEqual(counts(moved.trace),{evaluated:4,reused:2})
+    const curve=moved.canvasGeometry.find(g=>g.kind==='bezier')
+    assert.ok(curve?.kind==='bezier')
+    const control=curve.segments[index]![key]
+    assert.ok(Math.abs(control.x-x)<1e-9&&Math.abs(control.y-y)<1e-9)
+    if(handle==='intermediates[1].incoming')assert.equal(curve.segments[2]!.control1.y,7)
+    if(handle==='intermediates[0].outgoing')assert.equal(curve.segments[0]!.control2.y,-2)
+    const edits=planNumericDragEdits(target,source,values)
+    assert.ok(edits)
+    assert.equal([...edits].reverse().reduce((s,e)=>s.slice(0,e.range.start)+e.newText+s.slice(e.range.end),source),edited)
+    assert.equal(planNumericDragEdits(target,source+' ',values),undefined)
+    assert.equal(planNumericDragEdits(target,source,{...values,length:Infinity}),undefined)
+    const proposal={...current,revision:'next',files:[{path:'entry.ts',text:edited}]}
+    const fresh=await preparePattern(proposal,entry,auth(proposal),{canvasPreview:true})
+    await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(proposal))
+    const after=await onPage(oracle,fresh,{})
+    if(after.status!=='success')assert.fail(JSON.stringify(after))
+    assert.deepEqual(moved.value,after.value)
+    assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+    assert.ok(fresh.sourceSites&&after.sourceOutputs&&after.sourceInspections&&after.canvasGeometry)
+    const verify=(rows:typeof after.sourceInspections,motion=moved.canvasGeometry!)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,edited,values,after.sourceOutputs!,rows,{geometry:after.canvasGeometry!,motion})
+    assert.ok(verify(after.sourceInspections))
+    assert.ok(!verify(after.sourceInspections,geometry))
+    assert.ok(!verify(after.sourceInspections.map(row=>row.role==='endAngle'?{...row,value:{kind:'number',value:91}}:row)))
+    const bad=handle==='endLength'?{angle:91,length:0}:{angle:0,distance:5}
+    assert.equal((await onPage(page,prepared,bad)).status,'error')
+  }
+
+  // Two coincident cubic results cannot substitute for one another, even
+  // with a forged output ledger. Only the start angle admits literal Step.
+  const call='bezier({start:base,end:point(60,0),startLength:2*3,startAngle:-0,endAngle:0+0,endLength:2+3})'
+  const namedText=source.replace(`bezier(base,point(60,0),{${options}})`,call).replace('return {tip}',`return {tip,other:${call}}`)
+  const named={...current,revision:'named',files:[{path:'entry.ts',text:namedText}]}
+  const preview=await preparePattern(named,entry,auth(named),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,5000),auth(named))
+  const result=await onPage(page,preview,{})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const tip=result.sourceOutputs?.find(o=>o.path.at(-1)==='tip')
+  const other=result.sourceOutputs?.find(o=>o.path.at(-1)==='other')
+  assert.ok(tip&&other&&preview.sourceSites&&result.sourceInspections&&result.canvasGeometry&&result.sourceOutputs)
+  const only=inspectBezierDragRoster(preview.sourceSites,named,entry,auth(named),tip,result.sourceInspections,result.sourceOutputs,result.canvasGeometry)
+  assert.deepEqual(only.map(target=>[target.handle,target.writable]),[['startLength',['angle']]])
+  assert.deepEqual(inspectBezierDragRosters(preview.sourceSites,named,entry,auth(named),result.sourceOutputs,result.sourceInspections,result.canvasGeometry),[])
+  assert.equal(selectedBezierDragLiteral(preview.sourceSites,'entry.ts',namedText,only[0]!.angle!.range)?.literal.role,'angle')
+  for(const path of [tip.path,other.path]){
+    const selected={...tip,path}
+    const step=await preparePattern(named,entry,auth(named),{numericDrag:{sites:preview.sourceSites,selected,inspections:result.sourceInspections,
+      bezier:{handle:'startLength',geometry:result.canvasGeometry,outputs:[selected]}}})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(named))
+    const baseline=await onPage(page,step,{angle:-0,length:6})
+    if(path===other.path){assert.equal(baseline.status,'error');continue}
+    assert.equal(baseline.status,'success')
+    assert.equal((await onPage(page,step,{angle:1,length:6})).status,'success')
+    assert.equal((await onPage(page,step,{angle:1,length:7})).status,'error')
+  }
+}))

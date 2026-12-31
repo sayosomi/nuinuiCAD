@@ -1780,6 +1780,142 @@ const testLegacyCartesian=async()=>{
   write({step:'legacy Shift dominant-axis movement and one undo per gesture PASS'})
   await cmd('workbench.action.closeAllEditors')
 }
+const testBezierDrag=async()=>{
+  const doc=await open('bezier-drag.ts'),initial=doc.getText();await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0),text=initial
+  assert.ok(!view.diagnostic);await until(canvasActive,'Bezier Canvas active')
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,'ts-bezier-'+name)),name)
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-7,JSON.stringify({actual:a,expected:b}))
+  const norm=a=>((a%360)+360)%360
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets');write({step:'TS Bezier rings'});await barrier('rings')
+  const clickVersion=doc.version
+  write({step:'TS Bezier selected control click'});await barrier('select-control')
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='curve'},'no-motion handle click selects its actual curve')
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+  write({step:'TS Bezier selected without rings'});await barrier('selected-without-rings')
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='curve'},'selected standalone control retains curve with rings disabled')
+  assert.equal(doc.getText(),initial);assert.equal(doc.version,clickVersion)
+  await cmd('nuinuiCAD.toggleCanvasDraggableTargets')
+
+  await cmd('nuinuiCAD.toggleCanvasGridSnap')
+  let zoom=(await until(async()=>{const o=await observation();return o?.grid?.snapEnabled?o:undefined},'Bezier grid snap toggle')).viewport.zoom
+  const getCurve=(name)=>view.geometry.find(g=>g.path.join('.')===name)
+  let knotAngle=30,knotIncoming=8,knotOutgoing=12
+  const states=[
+    {name:'start',curve:'curve',handle:'startLength',dx:60,dy:10,expected:()=>({angle:0,length:-8+60/zoom}),
+      edit:(s,v)=>s.replace('startLength:-8','startLength:'+v.length),index:0,key:'control1',anchor:'start',offset:0},
+    {name:'end',curve:'curve',handle:'endLength',dx:16,dy:24,expected:()=>({angle:90,length:12+24/zoom}),
+      edit:(s,v)=>s.replace('endLength:12','endLength:'+v.length),index:1,key:'control2',anchor:'end',offset:180},
+    {name:'incoming',curve:'curve',handle:'intermediates[0].incoming',dx:20,dy:-16,expected:()=>{
+      const s=getCurve('curve').segments[0],x=s.control2.x+20/zoom-s.end.x,y=s.control2.y+16/zoom-s.end.y
+      return {angle:norm(Math.atan2(y,x)*180/Math.PI-180),length:Math.hypot(x,y)}
+    },edit:(s,v)=>{knotAngle=v.angle;knotIncoming=v.length;return s.replace('angle:30,incoming:8','angle:'+v.angle+',incoming:'+v.length)},index:0,key:'control2',anchor:'end',offset:180},
+    {name:'outgoing',curve:'curve',handle:'intermediates[0].outgoing',dx:-18,dy:-20,expected:()=>({angle:knotAngle,length:knotOutgoing+(-18*Math.cos(knotAngle*Math.PI/180)+20*Math.sin(knotAngle*Math.PI/180))/zoom}),
+      edit:(s,v)=>{knotOutgoing=v.length;return s.replace('outgoing:12','outgoing:'+v.length)},index:1,key:'control1',anchor:'start',offset:0},
+    {name:'overlap',curve:'overlap',handle:'intermediates[0].outgoing',dx:22,dy:0,expected:()=>({angle:0,length:22/zoom}),
+      edit:(s,v)=>s.replace('incoming:0,outgoing:0','incoming:0,outgoing:'+v.length),index:1,key:'control1',anchor:'start',offset:0}
+  ]
+  for(const state of states){
+    const prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length,before=getCurve(state.curve),expected=state.expected()
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'Bezier native group focused '+state.name)
+    write({step:'TS Bezier '+state.name,generation:view.generation})
+    const actual=await until(async()=>{
+      const h=(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+      return h.findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.angle-expected.angle)<1e-7&&Math.abs(o.values.length-expected.length)<1e-7)
+    },'actual Bezier handle preview '+state.name)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    const segment=actual.geometry.find(g=>g.path.join('.')===state.curve).segments[state.index],anchor=segment[state.anchor]
+    close(segment[state.key].x,anchor.x+expected.length*Math.cos((expected.angle+state.offset)*Math.PI/180))
+    close(segment[state.key].y,anchor.y+expected.length*Math.sin((expected.angle+state.offset)*Math.PI/180))
+    if(state.name==='incoming'){
+      const opposite=actual.geometry.find(g=>g.path.join('.')==='curve').segments[1]
+      close(opposite.control1.x,opposite.start.x+knotOutgoing*Math.cos(expected.angle*Math.PI/180))
+      close(opposite.control1.y,opposite.start.y+knotOutgoing*Math.sin(expected.angle*Math.PI/180))
+    }
+    assert.deepEqual(actual.geometry.find(g=>g.path.join('.')===state.curve).segments.map(s=>[s.start,s.end]),before.segments.map(s=>[s.start,s.end]))
+    write({step:'TS Bezier '+state.name+' frame'});await barrier(state.name)
+    const next=state.edit(prior,actual.values)
+    await until(()=>doc.getText()===next,'exact Bezier source edit '+state.name)
+    view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,actual.geometry);assert.equal(doc.version,version+1)
+    text=doc.getText();zoom=view.viewport.zoom
+  }
+  // The remaining coincident handle must not steal the explicitly chosen
+  // ordinary anchor point. Its own Cartesian source edit moves the knot.
+  {
+    const prior=text,version=doc.version,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    const x=Math.round((40+40/zoom)/10)*10
+    assert.notEqual(x,40)
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'point/handle overlap native focus')
+    write({step:'TS Bezier pointOverlap',generation:view.generation})
+    const frame=await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history)
+      .findLast(o=>o.type==='numericDragFrame'&&Math.abs(o.values.dx-x)<1e-7&&o.values.dy===60),'chosen ordinary point instead of coincident handle')
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    assert.deepEqual(frame.geometry.find(g=>g.path.join('.')==='overlapKnot').point,{x,y:60})
+    assert.deepEqual(frame.geometry.find(g=>g.path.join('.')==='overlap').segments[0].end,{x,y:60})
+    write({step:'TS Bezier pointOverlap frame'});await barrier('pointOverlap')
+    const next=prior.replace('overlapKnot=point(40,60)','overlapKnot=point('+x+',60)')
+    await until(()=>doc.getText()===next,'exact chosen overlap point source edit')
+    view=await renderedAfter(view.generation);assert.deepEqual(view.geometry,frame.geometry);assert.equal(doc.version,version+1)
+    text=doc.getText();zoom=view.viewport.zoom
+  }
+  for(const name of ['cancel','blur']){
+    const version=doc.version,prior=text,history=(await cmd('nuinuiCAD.testTsCanvasHistory')).length
+    // The preceding gesture tested global unselected control vs a point.
+    // Cancellation is deliberately tested on the actual selected curve,
+    // through the native Source→Canvas navigation route.
+    const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const curveAt=doc.getText().indexOf('curve=bezier(')+7
+    source.selection=new vscode.Selection(doc.positionAt(curveAt),doc.positionAt(curveAt))
+    await until(async()=>vscode.window.activeTextEditor===source&&(await cmd('nuinuiCAD.testTsCanvasCommandContext')).reveal===true,'actual curve source navigation settled')
+    await cmd('nuinuiCAD.revealInCanvas')
+    await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths.some(path=>path.join('.')==='curve')},'actual selected curve before cancellation')
+    await until(canvasActive,'Bezier selected curve active '+name)
+    await cmd('workbench.action.focusActiveEditorGroup');await until(canvasActive,'Bezier Canvas focused '+name)
+    write({step:'TS Bezier '+name,generation:view.generation})
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragFrame'),'real Bezier preview '+name)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+    write({step:'TS Bezier '+name+' frame'})
+    if(name==='blur'){await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false});await cmd('workbench.action.focusActiveEditorGroup');write({step:'TS Bezier blur source focused'})}
+    await barrier(name)
+    await until(async()=>(await cmd('nuinuiCAD.testTsCanvasHistory')).slice(history).some(o=>o.type==='numericDragCancelled'),'Bezier preview cancellation '+name)
+    assert.equal(doc.getText(),prior);assert.equal(doc.version,version)
+  }
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const angle=/intermediates:\[\{point:knot,angle:([-0-9.]+),incoming:/.exec(text);assert.ok(angle)
+  const at=angle.index+angle[0].indexOf('angle:')+6
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+angle[1].length))
+  const version=doc.version
+  for(let i=0;i<3;i++)await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  const next=text.replace(angle[0],angle[0].replace('angle:'+angle[1],'angle:'+String(Number(angle[1])+3)))
+  await until(()=>doc.getText()===next,'shared intermediate angle Step burst')
+  assert.equal(doc.version,version+1)
+  await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===text)
+  await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===next)
+  await cmd('nuinuiCAD.openCanvas');view=await renderedAfter(0);await until(canvasActive,'Bezier Canvas reopened after native Undo/Redo')
+  const fixedEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const fixedAt=next.indexOf('startAngle:-0')+'startAngle:'.length
+  assert.equal(next.slice(fixedAt,fixedAt+2),'-0')
+  fixedEditor.selection=new vscode.Selection(doc.positionAt(fixedAt),doc.positionAt(fixedAt+2))
+  await until(()=>vscode.window.activeTextEditor===fixedEditor&&doc.offsetAt(fixedEditor.selection.start)===fixedAt,'signed angle-only literal selection')
+  const fixedVersion=doc.version
+  await cmd('nuinuiCAD.stepSourceValueForward.keybinding')
+  const fixedStep=next.replace('startAngle:-0,startLength:5+5','startAngle:1,startLength:5+5')
+  await until(()=>doc.getText()===fixedStep,'signed angle-only Step leaves fixed length expression')
+  assert.equal(doc.version,fixedVersion+1)
+  view=await renderedAfter(view.generation)
+  const end=/endAngle:90\+0,endLength:([-0-9.]+)/.exec(fixedStep);assert.ok(end)
+  const endEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const endAt=end.index+end[0].indexOf('endLength:')+10
+  endEditor.selection=new vscode.Selection(doc.positionAt(endAt),doc.positionAt(endAt+end[1].length))
+  await until(()=>vscode.window.activeTextEditor===endEditor&&doc.offsetAt(endEditor.selection.start)===endAt,'exact Bezier length literal selection')
+  const endVersion=doc.version
+  await cmd('nuinuiCAD.stepSourceValueBackward.keybinding')
+  const endStep=fixedStep.replace(end[0],end[0].replace('endLength:'+end[1],'endLength:'+String(Number(end[1])-1)))
+  await until(()=>doc.getText()===endStep,'Bezier length Step backward leaves fixed angle expression')
+  assert.equal(doc.version,endVersion+1)
+  write({step:'TS Bezier signed Shift handle motion, fixed angle, shared knot, exact overlap selection, cancel/blur and source Step Undo/Redo PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testPolarDrag=async()=>{
   const doc=await open('polar-drag.ts'),initial=doc.getText();await cmd('nuinuiCAD.openCanvas')
   let view=await renderedAfter(0),text=initial
@@ -2543,6 +2679,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierDrag'){await testBezierDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarDrag'){await testPolarDrag();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='legacyCartesian'){await testLegacyCartesian();await testCartesian();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
