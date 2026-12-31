@@ -194,6 +194,20 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
+writeFileSync(join(workspace,'aggregate-transform.ts'),`import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
+const Piece=definePart(({y}:{y:number})=>{
+  const edge=segment(point(0,y),point(5,y)),tip=point(7,y)
+  return {edge,tip,outline:group([edge,tip])}
+})
+const Drawing=definePart(()=>{
+  const left=Piece({y:0}),right=Piece({y:10})
+  const base=point(-10,-10),end=point(-5,-10)
+  const moved=transform({left,right},{from:point(0,0),to:point(20,0)})
+  const consumer=segment(base,end)
+  return {left,right,moved,consumer}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`);
 writeFileSync(join(workspace,'between.ts'),`import {canvas,definePart,point,between} from '@nuinuicad/sdk'
 const Drawing=definePart(()=>{
   const a=point(0,0)

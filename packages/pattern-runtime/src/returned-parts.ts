@@ -3,7 +3,8 @@ import { canvasBodyKeys } from './canvas-geometry.ts'
 import type { SourceSites } from './source-sites.ts'
 
 type Path=readonly string[]
-type Part={path:Path;parent:number;object:number;frames:SourceOutput['frames'];start:number;end:number}
+type Producer=Pick<SourceOutput,'site'|'instance'|'ordinal'|'frames'>&{readonly member:number}
+type Part={derived?:Readonly<{original:SourceOutput['frames'];steps:readonly Producer[]}>;path:Path;parent:number;object:number;frames:SourceOutput['frames'];start:number;end:number}
 type Body=Readonly<{path:Path;owner:number;object:number}>
 type Groups=Readonly<{
   aliases:readonly Readonly<{path:Path;id:number}>[]
@@ -56,6 +57,29 @@ function readFrames(raw:unknown,sites:Set<string>){
   return Object.freeze(frames)
 }
 
+function readOrigin(raw:unknown,calls:Set<string>,transforms:Set<string>){
+  if(Array.isArray(raw)){
+    const frames=readFrames(raw,calls)
+    if(frames)return {frames,instance:frames.at(-1)!.instance}
+    return
+  }
+  if(!exact(raw,['frames','derived'])||!list(raw.derived,128)||!raw.derived.length)return
+  const original=readFrames(raw.frames,calls)
+  if(!original)return
+  const steps:Producer[]=[]
+  for(const item of raw.derived){
+    if(!list(item,131)||item.length<3)return
+    const [site,ordinal,member,...enclosing]=item
+    const frames=enclosing.length?readFrames(enclosing,calls):Object.freeze([])
+    if(!frames||typeof site!=='string'||!transforms.has(site)||!index(ordinal)||!index(member))return
+    const instance=frames.at(-1)?.instance??'entry'
+    steps.push(Object.freeze({site,instance,ordinal,member,frames}))
+  }
+  const last=steps.at(-1)!
+  return {frames:last.frames,instance:JSON.stringify([last.instance,last.site,last.ordinal,last.member]),
+    derived:Object.freeze({original,steps:Object.freeze(steps)})}
+}
+
 function readGroups(raw:unknown,count:number):Groups|undefined{
   if(!exact(raw,['aliases','members'])||!list(raw.aliases,10000)||!raw.aliases.length
     ||!list(raw.members,raw.aliases.length))return
@@ -102,6 +126,7 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
     if(partCensus.length+bodyCensus.length!==raw.rows.length)return
     let partCursor=0,bodyCursor=0
     const calls=new Set(sites.calls.filter(c=>c.operation==='part').map(c=>c.id))
+    const transforms=new Set(sites.calls.filter(c=>c.operation==='transform'||c.operation==='mirrorMove').map(c=>c.id))
     const canonical=canvasBodyKeys(geometry)
     const seen=new Set<string>(),objects=new Map<number,string>(),instances=new Map<string,number>()
     const geometryObjects=new Map<number,CanvasGeometry>()
@@ -144,13 +169,13 @@ export function acceptReturnedParts(raw:unknown,publication:string,sites:SourceS
           target=(target as Record<string,unknown>)[name]
         }
         if(!target||typeof target!=='object'||Array.isArray(target))return
-        const frames=readFrames(evidence,calls)
-        if(!frames)return
-        const instance=frames.at(-1)!.instance
+        const origin=readOrigin(evidence,calls,transforms)
+        if(!origin)return
+        const {frames,instance}=origin
         if(instances.has(instance)&&instances.get(instance)!==object)return
         instances.set(instance,object)
         open.push(parts.length)
-        parts.push({path,parent,object,frames,start:bodies.length,end:bodies.length})
+        parts.push({path,parent,object,frames,...(origin.derived?{derived:origin.derived}:{}),start:bodies.length,end:bodies.length})
       }
     }
     if(partCursor!==partCensus.length||bodyCursor!==bodyCensus.length||cursor!==geometry.length||bodies.length!==canonical.size)return

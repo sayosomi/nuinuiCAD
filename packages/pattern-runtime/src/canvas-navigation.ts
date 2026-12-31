@@ -59,7 +59,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     const counts=new Map<string,number>()
     const expected=new Map<string,number>()
     const frameKey=(o:Pick<SourceOccurrence,'frames'>)=>o.frames.map(f=>[f.site,f.instance,f.ordinal,f.definition])
-    const geometryKey=(o:SourceOccurrence)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),o.projection,o.splitId,o.pathKind,o.resultKind])
+    const geometryKey=(o:SourceOccurrence)=>JSON.stringify([o.site,o.instance,o.ordinal,o.member,frameKey(o),o.projection,o.splitId,o.pathKind,o.resultKind])
     const bindingKey=(b:Pick<BindingInspection,'instance'|'ordinal'|'frames'>)=>JSON.stringify([b.instance,b.ordinal,frameKey(b)])
     for(const item of inspections??[]){
       if(item.binding!==binding.id)continue
@@ -155,7 +155,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
         // merely because another occurrence displays its entire line.
         const occurrences=new Map<string,SourceOutput[]>()
         for(const output of candidates){
-          const key=JSON.stringify([output.instance,output.site,output.ordinal,resultProjection(output.projection)])
+          const key=JSON.stringify([output.instance,output.site,output.ordinal,output.member,resultProjection(output.projection)])
           const group=occurrences.get(key)??[]
           group.push(output);occurrences.set(key,group)
         }

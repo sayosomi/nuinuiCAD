@@ -13,6 +13,7 @@ function geometryRoles(call:CallSite){
 export function completeTransformRosters(sites:SourceSites,items:readonly (SourceUse|SourceInspection)[],inspection:boolean):boolean{
   if(!sites.calls.some(c=>isTransform(c.operation)))return true
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
+  const members=new Map<string,number>()
   const counts=new Map<string,number>()
   const lanes=new Map<string,Set<number>>()
   const groups=new Map<string,{roles:Set<string>;kind:string;required:string[]}>()
@@ -31,14 +32,34 @@ export function completeTransformRosters(sites:SourceSites,items:readonly (Sourc
     if(inspection)required.push('result')
     rosters.set(call.id,{required,opaque})
   }
+  let emptyCount=0
   for(const item of items){
     const {target,role}=item,roster=rosters.get(target.site)
+    if(item.emptyOrdinals!==undefined&&(!roster||role!=='source'||target.member!==undefined&&target.member!==0))return false
     if(!roster)continue
-    const op=calls.get(target.site)!,{required,opaque}=roster
+    const op=calls.get(target.site)!,{opaque}=roster
+    // Shared options occur once on member zero. Later members have
+    // only their actual source and result, never another author call.
+    const secondary=target.member!==undefined&&target.member>0
+    const required=secondary?(inspection?['source','result']:['source']):roster.required
     const kind=sourceReferenceKind(op,target)
-    if(!kind||target.projection!=='result'||!opaque&&!required.includes(role))return false
-    if(role==='source'){
+    if(!kind||target.projection!=='result'||(secondary||!opaque)&&!required.includes(role))return false
+    if(role==='source'&&target.member!==undefined){
+      const key=JSON.stringify([target.site,target.instance,target.ordinal,target.frames])
+      if(target.member!==(members.get(key)??0))return false
+      members.set(key,target.member+1)
+    }
+    if(role==='source'&&!secondary){
       const lane=JSON.stringify([target.site,target.instance]),ordinals=lanes.get(lane)??new Set<number>()
+      if(item.emptyOrdinals!==undefined){
+        const empty=item.emptyOrdinals
+        if(ordinals.size||!Array.isArray(empty)||!empty.length||(emptyCount+=empty.length)>10000)return false
+        for(const ordinal of empty){
+          if(!Number.isSafeInteger(ordinal)||ordinal<0||ordinals.has(ordinal))return false
+          ordinals.add(ordinal)
+        }
+        counts.set(target.site,(counts.get(target.site)??0)+empty.length)
+      }
       if(ordinals.has(target.ordinal)||!Number.isSafeInteger(target.ordinal)||target.ordinal<0)return false
       ordinals.add(target.ordinal);lanes.set(lane,ordinals)
       counts.set(target.site,(counts.get(target.site)??0)+1)
@@ -79,7 +100,7 @@ export function transformReferenceReady(sites:SourceSites,call:CallSite,uses:rea
   const roles=geometryRoles(call)
   if(!source||!roles.every(role=>call.arguments.some(a=>a.role===role&&a.referenceKind===(role==='source'?source:'point'))))return false
   const roster=uses.filter(u=>u.target.site===call.id)
-  if(!roster.length||!completeTransformRosters(sites,roster,false))return false
+  if(!roster.length||roster.some(u=>u.target.member!==undefined||u.emptyOrdinals!==undefined)||!completeTransformRosters(sites,roster,false))return false
   const count=roster.filter(u=>u.role==='source').length
   if(roster.length!==count*roles.length)return false
   const producers=new Map(sites.calls.map(c=>[c.id,c.operation]))

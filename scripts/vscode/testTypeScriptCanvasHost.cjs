@@ -1741,6 +1741,42 @@ const testTransform=async()=>{
   write({step:'native transform named Point and positional Path Pick; mirror axis Pick; actual Point and Path Copy/F12/Reveal',passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testAggregateTransform=async()=>{
+  const doc=await open('aggregate-transform.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0)
+  assert.ok(!view.diagnostic)
+  const geometry=(v,name)=>v.geometry.find(g=>g.path.join('.')===name)
+  assert.deepEqual(geometry(view,'moved.right.tip').point,{x:27,y:10})
+  assert.deepEqual(geometry(view,'moved.right.edge').start,{x:20,y:10})
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const at=original.indexOf('segment(base,end)')+'segment(base,'.length
+  editor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+3))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'aggregate member Pick focus')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'aggregate member reference ready')
+  const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
+  await click(ready,27,10)
+  const updated=original.slice(0,at)+'moved.right.tip'+original.slice(at+3)
+  await until(()=>doc.getText()===updated,'aggregate member exact Pick')
+  view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+  assert.deepEqual(geometry(view,'consumer').end,{x:27,y:10})
+  const sourceEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const ret=updated.indexOf('return {left')+8
+  sourceEditor.selection=new vscode.Selection(doc.positionAt(ret),doc.positionAt(ret))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'aggregate current Canvas')
+  const current=await until(async()=>{const o=await observation();return o?.type==='rendered'&&geometry(o,'consumer')?.end?.x===27?o:undefined},'aggregate current render')
+  await click(current,22.5,10)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='moved.right.edge'?o:undefined},'derived Path actual hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='moved.right.edge')},'derived Path copy exact member')
+  await until(canvasActive,'aggregate F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='transform({left,right},{from:point(0,0),to:point(20,0)})','derived Path F12 actual aggregate call')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='moved.right.edge')?o:undefined},'derived Path exact Reveal')
+  assert.equal(doc.getText(),updated)
+  write({step:'actual derived Part member Pick, Copy, F12 and Reveal PASS',passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testBetween=async()=>{
   const doc=await open('between.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -2264,7 +2300,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
-  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='onLine'){await testOnLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='join'){await testJoin();write({pass:true});return}

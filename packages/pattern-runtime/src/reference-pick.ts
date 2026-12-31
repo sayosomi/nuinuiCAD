@@ -71,7 +71,7 @@ export function siteAfterEdits(before:SourceSites,after:SourceSites,edits:readon
   return matches.length===1?matches[0]!.id:undefined
 }
 export function correspondsEdits(before:SourceSites,after:SourceSites,edits:readonly ArgumentEdit[],old:SourceInvocation,next:SourceInvocation){
-  return siteAfterEdits(before,after,edits,old.site)===next.site&&old.ordinal===next.ordinal&&old.projection===next.projection
+  return siteAfterEdits(before,after,edits,old.site)===next.site&&old.member===next.member&&old.ordinal===next.ordinal&&old.projection===next.projection
     &&(!isTransform(before.calls.find(c=>c.id===old.site)?.operation??'')||old.resultKind===next.resultKind&&old.pathKind===next.pathKind)
     &&old.frames.length===next.frames.length&&old.frames.every((frame,i)=>{
       const actual=next.frames[i]!
@@ -161,7 +161,7 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
 }
 
 export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):boolean{
-  return a.resultKind===b.resultKind&&a.pathKind===b.pathKind&&a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
+  return a.member===b.member&&a.resultKind===b.resultKind&&a.pathKind===b.pathKind&&a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
     &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
 }
 

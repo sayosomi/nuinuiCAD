@@ -205,7 +205,7 @@ export class PatternSession {
   }
 }
 
-const occurrenceKey=(o:Pick<SourceUse['target'],'site'|'instance'|'ordinal'|'frames'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
+const occurrenceKey=(o:Pick<SourceUse['target'],'site'|'instance'|'ordinal'|'frames'|'member'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.member,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
 function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUse[],inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
@@ -284,6 +284,10 @@ function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullab
     for(const use of operands){
       const row=group.find(r=>r.role===use.role),v=row?.value
       if(!row||!v||!sameSummary(row.target,use.target))return false
+      if(isTransform(op)&&(row.emptyOrdinals||use.emptyOrdinals)){
+        if(!row.emptyOrdinals||row.emptyOrdinals.length!==use.emptyOrdinals?.length
+          ||row.emptyOrdinals.some((ordinal,i)=>ordinal!==use.emptyOrdinals![i]))return false
+      }
       if(op==='corner'&&(v.kind!=='path'||v.pathKind!==use.pathKinds?.input))return false
       if(isEndpointOperation(op)){
         const origin=exactResults.get(resultReceiptKey(use.target))?.endpointSources?.[use.role==='target'?1:0]
@@ -421,7 +425,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     const role=calls.get(use.target.site)?.arguments.find(a=>a.role===use.role&&a.referenceKind)
     // Opaque grouped arguments or unmatched roles carry no edit authority.
     if(!role)continue
-    const key=JSON.stringify([use.target.instance,use.target.site,use.target.ordinal,use.role])
+    const key=JSON.stringify([use.target.instance,use.target.site,use.target.ordinal,use.target.member,use.role])
     if(seen.has(key))return false
     seen.add(key)
   }

@@ -4,7 +4,7 @@ import type { SourceSites } from './source-sites.ts'
 import { scalarMeasurementOperands, scalarInspectionChoices, scalarOperandAcceptsProducer, resultProjection, endpointProjection, isResultProjection, isPairProjection } from './source-operation.ts'
 
 const frameKey=(o:SourceInvocation)=>JSON.stringify(o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal]))
-export const resultReceiptKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),resultProjection(o.projection)])
+export const resultReceiptKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,o.member,frameKey(o),resultProjection(o.projection)])
 const slotKey=(o:SourceInvocation,role:string)=>JSON.stringify([resultReceiptKey(o),role])
 
 // The trusted SDK publishes fixed operand roles, including untraceable

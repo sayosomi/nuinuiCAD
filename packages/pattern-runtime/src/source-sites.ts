@@ -341,7 +341,8 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         const directGeometry=!!directOperation&&ts.isCallExpression(init)&&sdkValue(checker,init.expression,directOperation)
         const inspection=clean?(numberOnly(type)?'number':directGeometry?undefined:referenceType(checker,type)):undefined
         const directReference=(inspection==='point'||inspection==='path')&&reference(init)&&!!definitionOf(checker,init)
-        if(referenceContainer(checker,type)||inspection==='number'){
+        const aggregateTransform=clean&&directGeometry&&isTransform(directOperation!)
+        if(referenceContainer(checker,type)||inspection==='number'||aggregateTransform){
           const arrayMap=ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&!init.questionDotToken
             &&!init.expression.questionDotToken&&init.expression.name.text==='map'&&ts.isArrayLiteralExpression(init.expression.expression)
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
