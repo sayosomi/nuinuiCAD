@@ -1109,7 +1109,7 @@ test('real wasm: simple endpoint extension retains legacy coordinates and signed
 })
 
 test('retained endpoints preserve native sums, primitive order and immutable source generations',async()=>{
-  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
   const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
   const instance='36920000000000000000000000000000'
   result({op:'nativePathInit',instance})
@@ -1120,6 +1120,16 @@ test('retained endpoints preserve native sums, primitive order and immutable sou
   const line={kind:'line',start:{x:0,y:0},end:{x:10,y:0},length:10,startAngleDeg:0,endAngleDeg:0}
   const root=offset(line,2),joined=join([root.reference])
   const extracted=result({op:'extract',source:root.reference,left:{kind:'start'},right:{kind:'end'},retention:'required'})
+  const zero=move(root.reference,'start',[0,-2])
+  const checkZero={op:'nativePathVerifyEndpoint',reference:zero.reference,path:zero.path,
+    measurement:zero.measurement,source:root.reference,endpoint:'start',target:[0,-2]}
+  result(checkZero)
+  assert.equal(zero.path.start.x,0)
+  assert.equal(exact({...checkZero,target:[-0,-2]}).ok,false)
+  const changed=structuredClone(checkZero)
+  changed.path.start.x=-0
+  assert.equal(exact(changed).ok,false)
+  result({op:'nativePathRelease',reference:zero.reference})
   for(const original of [root,joined,extracted]){
     const first=move(original.reference,'start',[2,-2])
     const second=move(first.reference,'end',[7.999999999999999,-2])
@@ -1254,7 +1264,9 @@ test('ordinary join certificates bind immutable native endpoint receipts and ind
   const ordinaryStats=()=>result({op:'ordinaryStats',instance})
   assert.equal(ordinaryStats().entries,5)
   // b, first, second, fresh and the last successful move remain live.
-  for(let i=5;i<4095;i++)assert.ok(result(join).certificate)
+  const simple=result({op:'certifiedPrimitive',construction:{op:'segment',start:[0,0],end:[10,0]}})
+  for(let i=6;i<4095;i++)assert.ok(result(join).certificate)
+  assert.match(exact({op:'ordinaryDerive',operation:{kind:'split',source:simple,at:[4,0]}}).error,/capacity/)
   assert.match(exact({op:'ordinaryDerive',operation:{kind:'split',source:b,at:[4,0]}}).error,/capacity/)
   assert.equal(ordinaryStats().entries,4095)
   assert.ok(result(join).certificate)
@@ -1654,6 +1666,10 @@ test('edge accepts certified primitives, joins and signed curves across both nat
   assert.deepEqual(pair(request(joined,retainedGuide)).target,[12,0])
   const mixed=request(vertical,off,['start','end'])
   const first=pair(mixed), again=pair(mixed)
+  const flipped=structuredClone(first)
+  assert.equal(flipped.outputs[1].path.start.x,0)
+  flipped.outputs[1].path.start.x=-0
+  reject(flipped)
   assert.deepEqual(first.target,[6,-2])
   assert.deepEqual(first.outputs.map(o=>o.path.length),[14,6])
   const midpoint=path=>run({op:'onLine',path,from:'start',placement:{kind:'ratio',value:.5}}).point
@@ -1693,4 +1709,108 @@ test('edge accepts certified primitives, joins and signed curves across both nat
   run({op:'nativePathRelease',reference:spare})
   assert.equal(BigInt(pair(retry).outputs[1].reference.generation),BigInt(spare.generation)+1n)
   run({op:'nativePathDispose',instance})
+})
+
+async function certifiedHost(){
+  const h=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v)+'}')
+  const run=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const reject=g=>assert.equal(exact(g).ok,false,JSON.stringify(g))
+  run({op:'nativePathInit',instance:'3692'.repeat(8)})
+  const derive=operation=>{
+    const out=run({op:'ordinaryDerive',operation})
+    if(operation.kind==='split'){
+      for(const side of ['near','far']){
+        const verify={op:'ordinaryVerifyDerived',operation,side,...out[side]}
+        run(verify)
+        reject({...verify,side:side==='near'?'far':'near'})
+      }
+    }else run({op:'ordinaryVerifyDerived',operation,...out})
+    return out
+  }
+  return {run,reject,derive}
+}
+
+test('simple certificates chain through native edits, split sides and edge outputs',async()=>{
+  const {run,reject,derive}=await certifiedHost()
+  const issue=construction=>run({op:'certifiedPrimitive',construction})
+  const guide=issue({op:'segment',start:[6,-4],end:[6,12]})
+  const edge=source=>({op:'retainedEdge',operation:{sources:[source,guide],endpoints:['end','start'],intersectionIndex:0}})
+  for(const arc of [false,true]){
+    const construction=arc?{op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}
+      :{op:'segment',start:[0,0],end:[10,0]}
+    const source=issue(construction)
+    const operation={kind:'extendTrim',source,endpoint:'end',target:arc?[-10,0]:[8,0]}
+    const moved=derive(operation)
+    close(moved.path.length,arc?10*Math.PI:8)
+    const verify={op:'ordinaryVerifyDerived',operation,...moved}
+    for(const change of [{source:issue(construction)},{target:[operation.target[0],-0]},{endpoint:'start'}]){
+      reject({...verify,operation:{...operation,...change}})
+    }
+    reject({...verify,path:source.path})
+    reject(edge({...source,path:moved.path}))
+    reject({op:'ordinaryDerive',operation:{...operation,source:{path:source.path}}})
+    reject({op:'onLine',path:moved.path,certificate:null,from:'start',placement:{kind:'ratio',value:.5}})
+    const reverse=derive({kind:'reverse',source:moved})
+    const split=derive({kind:'split',source:reverse,at:arc?[0,10]:[4,0]})
+    close(split.near.path.length,arc?5*Math.PI:4)
+    close(split.far.path.length,arc?5*Math.PI:4)
+    const target=arc?[6,8]:[6,0]
+    for(const input of [moved,reverse,split.far]){
+      const pair=run(edge(input))
+      close(pair.target,target)
+      const child=pair.outputs[0]
+      const at=run({op:'onLine',...child,from:'start',placement:{kind:'ratio',value:.5}}).point
+      const halves=derive({kind:'split',source:child,at})
+      close(halves.near.path.length,child.path.length/2)
+      close(halves.far.path.length,child.path.length/2)
+      const back=derive({kind:'reverse',source:child})
+      close(xy(back.path.start),target)
+      const next=derive({kind:'extendTrim',source:child,endpoint:'end',target:arc?[8,6]:[7,0]})
+      close(xy(next.path.end),arc?[8,6]:[7,0])
+    }
+    run({op:'ordinaryRelease',certificate:moved.certificate})
+    issue(construction)
+    reject(verify)
+    reject(edge(moved))
+    reject({op:'ordinaryDerive',operation:{kind:'reverse',source:moved}})
+  }
+})
+
+test('verified ordinary traversal preserves unwrapped arcs across reversal, nesting, edits and splits',async()=>{
+  const {run,reject,derive}=await certifiedHost()
+  const mid={op:'onLine',from:'start',placement:{kind:'ratio',value:.5}}
+  for(const sign of [1,-1]){
+    const path=run({op:'arc',center:[0,0],radius:10,startAngle:sign===1?350:10,
+      endAngle:sign===1?400:-40,direction:sign===1?'counterclockwise':'clockwise'}).path
+    const source=run({op:'join',paths:[path],closed:false,certificate:'ordinary'})
+    const back=derive({kind:'reverse',source})
+    const nested=derive({kind:'join',paths:[back],closed:false})
+    assert.equal(back.path.segments[0].startAngleDeg,sign===1?400:-40)
+    const point=[10*Math.cos(Math.PI/12),sign*10*Math.sin(Math.PI/12)]
+    const distance={op:'pathDistance',point1:xy(back.path.start),point2:xy(back.path.end)}
+    for(const query of [mid,distance]){
+      reject({...query,path:back.path})
+      reject({...query,...back,certificate:source.certificate})
+    }
+    const tampered=structuredClone(nested)
+    tampered.path.segments[0].startAngleDeg+=360
+    reject({...mid,...tampered})
+    reject({op:'ordinaryLength',...tampered})
+    reject({op:'tangentAngle',...tampered,point})
+    for(const receipt of [back,nested]){
+      close(run({...mid,...receipt}).point,point)
+      close(run({...distance,...receipt}).value,50*Math.PI/18)
+      assert.equal(run({op:'ordinaryLength',...receipt}).value,source.path.length)
+      close(run({op:'tangentAngle',...receipt,point}).value,sign===1?285:75)
+    }
+    const moved=run({op:'ordinaryExtendTrim',...nested,endpoint:'end',target:[10,0]})
+    close(run({op:'ordinaryLength',...moved}).value,40*Math.PI/18)
+    const split=derive({kind:'split',source:moved,at:run({...mid,...moved}).point})
+    for(const half of [split.near,split.far]){
+      close(run({op:'pathDistance',...half,point1:xy(half.path.start),point2:xy(half.path.end)}).value,20*Math.PI/18)
+    }
+    run({op:'ordinaryRelease',certificate:back.certificate})
+    reject({...mid,...back})
+  }
 })

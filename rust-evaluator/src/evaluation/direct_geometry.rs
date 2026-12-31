@@ -248,7 +248,13 @@ enum Geometry {
         points: Vec<[WireNumber; 2]>,
         closed: bool,
     },
+    OrdinaryLength {
+        path: Object<WirePath>,
+        certificate: Object<OrdinaryToken>,
+    },
     OnLine {
+        #[serde(default, deserialize_with = "read_certificate")]
+        certificate: Option<Object<OrdinaryToken>>,
         path: Object<WirePath>,
         from: PathEndpoint,
         placement: Object<WirePlacement>,
@@ -318,11 +324,15 @@ enum Geometry {
         endpoint2: PathEndpoint,
     },
     PathDistance {
+        #[serde(default, deserialize_with = "read_certificate")]
+        certificate: Option<Object<OrdinaryToken>>,
         path: Object<WirePath>,
         point1: [WireNumber; 2],
         point2: [WireNumber; 2],
     },
     TangentAngle {
+        #[serde(default, deserialize_with = "read_certificate")]
+        certificate: Option<Object<OrdinaryToken>>,
         path: Object<WirePath>,
         point: [WireNumber; 2],
     },
@@ -1284,7 +1294,23 @@ fn resolved_path(path: WirePath) -> Result<Value, String> {
     }
 }
 fn traversal_path(path: WirePath) -> Result<Value, String> {
-    let mut canonical = resolved_path(path)?;
+    traversal_geometry(resolved_path(path)?)
+}
+// Only omission selects raw validation. A present token must be an object.
+fn read_certificate<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Object<OrdinaryToken>>, D::Error> {
+    Object::deserialize(d).map(Some)
+}
+fn read_path(path: WirePath, certificate: Option<Object<OrdinaryToken>>) -> Result<Value, String> {
+    let Some(token) = certificate else {
+        return traversal_path(path);
+    };
+    let path = ordinary_descendant::receipt(path)?;
+    token.0.verify(&path, None)?;
+    traversal_geometry(path)
+}
+fn traversal_geometry(mut canonical: Value) -> Result<Value, String> {
     if canonical["kind"] == "arcLine" {
         let (_, _, start, end) = arc_public_angles(&canonical);
         let start = start.unwrap_or_else(|| {
@@ -1300,11 +1326,10 @@ fn traversal_path(path: WirePath) -> Result<Value, String> {
     Ok(canonical)
 }
 fn on_line_result(
-    path: WirePath,
+    canonical: Value,
     from: PathEndpoint,
     placement: WirePlacement,
 ) -> Result<Value, String> {
-    let canonical = traversal_path(path)?;
     let distance = match placement {
         WirePlacement::Distance { value } => value.0,
         WirePlacement::Ratio { value } => {
@@ -1490,6 +1515,22 @@ fn endpoint_proof(
         json!({"source":source,"endpoint":endpoint,"target":[target.x,target.y]}),
     )
 }
+fn line_path(g: Value) -> Value {
+    let position = |key: &str| json!({"x":g[key][0],"y":g[key][1]});
+    json!({"kind":"line","start":position("start"),"end":position("end"),"length":g["length"],
+    "startAngleDeg":g["startAngle"],"endAngleDeg":g["endAngle"],
+    "startTangentAngleDeg":g["startTangentAngle"],"endTangentAngleDeg":g["endTangentAngle"]})
+}
+
+fn simple_endpoint_path(path: &Value, end: &str, target: StructuralPoint) -> Result<Value, String> {
+    let mut result = simple_endpoint_result(path, end, target)?;
+    Ok(if path["kind"] == "line" {
+        line_path(result)
+    } else {
+        result["path"].take()
+    })
+}
+
 fn simple_endpoint_result(
     source: &Value,
     endpoint: &str,
@@ -2146,11 +2187,16 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .ok_or_else(|| "Polyline requires valid finite geometry and at least two open or three closed points".to_owned())?;
             Ok(json!({"path":value}))
         }
+        Geometry::OrdinaryLength { path, certificate } => scalar_result(native_number(
+            &read_path(path.0, Some(certificate))?,
+            "length",
+        )?),
         Geometry::OnLine {
+            certificate,
             path,
             from,
             placement,
-        } => on_line_result(path.0, from, placement.0),
+        } => on_line_result(read_path(path.0, certificate)?, from, placement.0),
         Geometry::Intersection {
             line1,
             line2,
@@ -2254,11 +2300,12 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             scalar_result(value)
         }
         Geometry::PathDistance {
+            certificate,
             path,
             point1,
             point2,
         } => {
-            let path = traversal_path(path.0)?;
+            let path = read_path(path.0, certificate)?;
             let value = path_distance(
                 &path,
                 measurement_point(point1)?,
@@ -2273,8 +2320,12 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             })?;
             scalar_result(value)
         }
-        Geometry::TangentAngle { path, point } => {
-            let path = traversal_path(path.0)?;
+        Geometry::TangentAngle {
+            path,
+            point,
+            certificate,
+        } => {
+            let path = read_path(path.0, certificate)?;
             let value = tangent_angle(&path, measurement_point(point)?)
                 .map_err(|e| format!("evaluation-tangent-angle-{}", e.code))?;
             scalar_result(value)

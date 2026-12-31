@@ -16,6 +16,11 @@ pub(super) enum Operation {
         paths: Vec<Object<Operand>>,
         closed: bool,
     },
+    ExtendTrim {
+        source: Object<Operand>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
     Reverse {
         source: Object<Operand>,
     },
@@ -40,7 +45,10 @@ impl Operand {
     fn resolve(&self, allow_primitive: bool) -> Result<Value, String> {
         let path = json!(self.path);
         match (&self.path.0, &self.certificate) {
-            (WirePath::JoinedPath { .. }, Some(token)) => token.0.verify(&path, None)?,
+            (
+                WirePath::JoinedPath { .. } | WirePath::Line { .. } | WirePath::ArcLine { .. },
+                Some(token),
+            ) => token.0.verify(&path, None)?,
             (
                 WirePath::Line { .. }
                 | WirePath::ArcLine { .. }
@@ -48,9 +56,26 @@ impl Operand {
                 | WirePath::Polyline { .. },
                 None,
             ) if allow_primitive => validate_path(&path)?,
-            _ => return Err("Expected certified ordinary joined path".into()),
+            _ => return Err("Expected certified ordinary path".into()),
         }
         Ok(path)
+    }
+}
+
+pub(super) fn receipt(path: WirePath) -> Result<Value, String> {
+    match path {
+        WirePath::Line { .. } | WirePath::ArcLine { .. } | WirePath::JoinedPath { .. } => {
+            Ok(json!(path))
+        }
+        _ => Err("Unsupported ordinary receipt".into()),
+    }
+}
+
+fn split_output(shape: &Value) -> Result<Value, String> {
+    match shape["kind"].as_str() {
+        Some("line") => Ok(json!({"path":line_path(split_path_result(shape)?)})),
+        Some("arcLine") => Ok(json!({"path":split_path_result(shape)?["path"]})),
+        _ => projected(shape),
     }
 }
 
@@ -70,7 +95,7 @@ fn origin(
 fn projected(shape: &Value) -> Result<Value, String> {
     let path = identity_free_geometry_value(shape).ok_or("Invalid ordinary result")?;
     let wire = serde_json::from_value::<WirePath>(path.clone()).map_err(|e| e.to_string())?;
-    if digest(&ordinary_receipt(wire)?)? != digest(&path)? {
+    if digest(&receipt(wire)?)? != digest(&path)? {
         return Err("Invalid ordinary result projection".into());
     }
     Ok(json!({"path":path}))
@@ -88,9 +113,9 @@ impl Operation {
             // A primitive extract constructs an ordinary joined result itself.
             // An uncertified raw joined source remains categorically ineligible.
             Self::Extract { source, .. } => Ok(vec![source.0.resolve(true)?]),
-            Self::Reverse { source } | Self::Split { source, .. } => {
-                Ok(vec![source.0.resolve(false)?])
-            }
+            Self::ExtendTrim { source, .. }
+            | Self::Reverse { source }
+            | Self::Split { source, .. } => Ok(vec![source.0.resolve(false)?]),
         }
     }
 
@@ -104,14 +129,14 @@ impl Operation {
         self.inputs()?;
         let stations = stations.map(|s| s.0.receipt()).transpose()?;
         token.verify(
-            &ordinary_receipt(path)?,
+            &receipt(path)?,
             Some(origin(digest(&json!(self))?, side, stations.as_ref())?),
         )?;
         Ok(json!({}))
     }
 
     pub(super) fn derive(self) -> Result<Value, String> {
-        let inputs = self.inputs()?;
+        let mut inputs = self.inputs()?;
         let operation = digest(&json!(self))?;
         let mut result = match self {
             Self::Join { closed, .. } => projected(&join_identity_free_paths(
@@ -119,17 +144,27 @@ impl Operation {
                 closed,
                 &vec![false; inputs.len()],
             )?)?,
+            Self::ExtendTrim {
+                endpoint, target, ..
+            } => {
+                let end = match endpoint {
+                    PathEndpoint::Start => "start",
+                    PathEndpoint::End => "end",
+                };
+                let path = simple_endpoint_path(&inputs[0], end, wire_point(target)?)?;
+                json!({"path":path})
+            }
             Self::Reverse { .. } => projected(
                 &reverse_identity_free_path(&inputs[0]).ok_or("Cannot reverse ordinary path")?,
             )?,
             Self::Split { at, .. } => {
                 let (near, far) = split_identity_free_geometry(
-                    &inputs[0],
+                    &traversal_geometry(inputs.remove(0))?,
                     SplitOrigin::Ordinary,
                     measurement_point(at)?,
                 )
                 .map_err(|e| format!("Split failed: {e}"))?;
-                let (mut near, mut far) = (projected(&near)?, projected(&far)?);
+                let (mut near, mut far) = (split_output(&near)?, split_output(&far)?);
                 certify_batch(
                     [
                         (&mut near, origin(operation, Some(Side::Near), None)?),

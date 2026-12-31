@@ -4,13 +4,6 @@ use super::*;
 use crate::evaluation::edge_extend_evaluator::select_edge_intersection;
 use crate::evaluation::endpoint_move::move_bezier_shape;
 
-fn line_path(g: Value) -> Value {
-    let position = |key: &str| json!({"x":g[key][0],"y":g[key][1]});
-    json!({"kind":"line","start":position("start"),"end":position("end"),"length":g["length"],
-    "startAngleDeg":g["startAngle"],"endAngleDeg":g["endAngle"],
-    "startTangentAngleDeg":g["startTangentAngle"],"endTangentAngleDeg":g["endTangentAngle"]})
-}
-
 // Restrict the issuing boundary to actual native constructors. In particular,
 // a raw reverse, split or endpoint request cannot recertify supplied geometry.
 #[derive(Deserialize, Serialize)]
@@ -201,8 +194,7 @@ fn ordinary_move(
             )
         }
         Some("joinedPath") => moved_receipt(path, end, target)?,
-        Some("line") => line_path(simple_endpoint_result(path, end, point(p)?)?),
-        Some("arcLine") => simple_endpoint_result(path, end, point(p)?)?["path"].take(),
+        Some("line" | "arcLine") => simple_endpoint_path(path, end, point(p)?)?,
         _ => return Err("Unsupported edge source".into()),
     };
     Ok((json!({"path":moved}), OrdinaryOrigin::Edge(proof)))

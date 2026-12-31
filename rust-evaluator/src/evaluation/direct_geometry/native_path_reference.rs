@@ -241,8 +241,51 @@ struct Entry {
     bytes: usize,
     primitives: usize,
 }
+// Receipt verification only. JSON numeric equality collapses signed zeros.
+fn exact_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => {
+            a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| exact_value(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|w| exact_value(v, w)))
+        }
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::String(a), Value::String(b)) => a == b,
+        _ => false,
+    }
+}
+
+impl PartialEq for NativePathProof {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Extraction(a), Self::Extraction(b))
+            | (Self::Endpoint(a), Self::Endpoint(b))
+            | (Self::Edge(a), Self::Edge(b)) => exact_value(a, b),
+            _ => false,
+        }
+    }
+}
+impl PartialEq for NativePathMeasurement {
+    fn eq(&self, other: &Self) -> bool {
+        self.reverse_sum == other.reverse_sum
+            && self.proof == other.proof
+            && self
+                .contributions
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(other.contributions.iter().map(|v| v.to_bits()))
+    }
+}
+
 /// Evidence of the originating native operation, never serialized to the SDK.
-#[derive(Clone, Serialize, PartialEq)]
+#[derive(Clone, Serialize)]
 pub(super) enum NativePathProof {
     Extraction(Value),
     Endpoint(Value),
@@ -250,7 +293,7 @@ pub(super) enum NativePathProof {
 }
 /// Exact native-origin public sum, independent of stored primitive lengths.
 /// The order bit preserves the original binary64 sum through reversal.
-#[derive(Clone, Serialize, PartialEq)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct NativePathMeasurement {
     pub contributions: Vec<f64>,
@@ -278,7 +321,7 @@ impl NativePathMeasurement {
         } else {
             self.contributions.iter().sum::<f64>()
         };
-        sum.is_finite() && geometry["length"].as_f64() == Some(sum)
+        sum.is_finite() && geometry["length"].as_f64().map(f64::to_bits) == Some(sum.to_bits())
     }
     pub(super) fn reversed(&self) -> Self {
         Self {
@@ -486,7 +529,7 @@ impl Store {
         let slot = self.locate(instance, slot, generation)?;
         let entry = self.slots[slot].as_ref().ok_or_else(invalid)?;
         if !entry.offset_joined
-            || entry.geometry != *receipt
+            || !exact_value(&entry.geometry, receipt)
             || entry.measurement.as_ref() != measurement
         {
             return Err("Native offset join receipt inconsistent with retained geometry".into());
@@ -505,7 +548,7 @@ impl Store {
         let slot = self.locate(instance, slot, generation)?;
         let entry = self.slots[slot].as_ref().ok_or_else(invalid)?;
         if entry.offset_joined != offset_joined
-            || entry.geometry != *receipt
+            || !exact_value(&entry.geometry, receipt)
             || entry.measurement.as_ref() != Some(measurement)
         {
             return Err("Native endpoint receipt inconsistent with retained geometry".into());
@@ -625,6 +668,30 @@ mod tests {
     use super::*;
     const A: &str = "0123456789abcdef0123456789abcdef";
     const B: &str = "fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn measurement_checks_signed_contributions_and_nested_proofs() {
+        let mut expected = NativePathMeasurement {
+            contributions: vec![0.0, 1.0],
+            reverse_sum: false,
+            proof: Some(NativePathProof::Extraction(json!({"stations":[0.0,1.0]}))),
+        };
+        let mut changed = expected.clone();
+        assert!(changed == expected);
+        changed.contributions[0] = -0.0;
+        assert!(changed != expected);
+        expected.contributions[0] = -0.0;
+        changed.proof = Some(NativePathProof::Extraction(json!({"stations":[-0.0,1.0]})));
+        assert!(changed != expected);
+        let geometry = json!({"segments":[{}],"length":0.0});
+        let zero = NativePathMeasurement {
+            contributions: vec![0.0],
+            reverse_sum: false,
+            proof: None,
+        };
+        assert!(zero.valid_for(&geometry));
+        assert!(!zero.valid_for(&json!({"segments":[{}],"length":-0.0})));
+    }
 
     fn fixture() -> Value {
         json!({"kind":"offsetLine","length":2,"segments":[{"kind":"line","length":2}]})
