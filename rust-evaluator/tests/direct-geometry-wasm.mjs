@@ -1524,3 +1524,79 @@ test('Bezier split reserves both slots and a full pool refuses unproven edits',a
   result({op:'ordinaryRelease',certificate:last.certificate})
   assert.equal(result(edit).path.length,12)
 })
+
+test('retained edge binds ordered sources and publishes both mixed results or neither',async()=>{
+  const h=await host()
+  const exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='3692eeeeeeeeeeeeeeeeeeeeeeeeeeee'
+  result({op:'nativePathInit',instance})
+  const stats=()=>result({op:'nativePathStats',instance})
+  const offset=(start,end,distance=2)=>{
+    const g=result({op:'segment',start,end})
+    const line={kind:'line',start:{x:start[0],y:start[1]},end:{x:end[0],y:end[1]},
+      length:g.length,startAngleDeg:g.startAngle,endAngleDeg:g.endAngle}
+    return result({op:'offsetLine',sources:[line],distance,side:'right',closed:false,
+      suppressTrimWarnings:false,retention:'required'})
+  }
+  const horizontal=()=>offset([0,0],[10,0])
+  const root=horizontal(), guide=offset([0,1],[0,8])
+  const joined=result({op:'join',paths:[guide.reference],closed:false,retention:'required'})
+  const operation={sources:[root.reference,joined.reference],endpoints:['start','start'],intersectionIndex:0}
+  const request={op:'retainedEdge',operation}
+  const pair=result(request)
+  const [a,b]=pair.outputs
+  assert.deepEqual(pair.target,[2,-2])
+  assert.deepEqual(pair.outputs.map(o=>[o.path.kind,o.path.length,xy(o.path.start)]),
+    [['offsetLine',8,[2,-2]],['joinedPath',10,[2,-2]]])
+  assert.equal(b.offsetDerived,true)
+  assert.equal(new Set([...operation.sources,a.reference,b.reference].map(r=>r.generation)).size,4)
+  const receipts=p=>p.outputs.map(({reference,path,measurement})=>({reference,path,measurement}))
+  const verify={op:'verifyRetainedEdge',operation,target:pair.target,outputs:receipts(pair)}
+  result(verify)
+  const again=result(request)
+  const secondGuide=offset([5,-7],[3,1],Math.sqrt(17))
+  const second=result({...request,operation:{...operation,sources:[a.reference,secondGuide.reference],endpoints:['end','end']}})
+  assert.deepEqual([xy(second.outputs[0].path.start),xy(second.outputs[0].path.end),second.outputs[0].path.length],
+    [[2,-2],[7.999999999999999,-2],5.999999999999999])
+  const u=result({op:'polyline',points:[[0,-6],[0,4],[10,4],[10,-6]],closed:false}).path
+  const crossing=result({op:'offsetLine',sources:[u],distance:2,side:'right',closed:false,
+    suppressTrimWarnings:false,retention:'required'})
+  for(const intersectionIndex of [0,1]){
+    const ordered={...operation,sources:[root.reference,crossing.reference],intersectionIndex}
+    const hit=result({...request,operation:ordered})
+    close(hit.target,[intersectionIndex===0?2:8,-2])
+    result({...verify,operation:ordered,target:hit.target,outputs:receipts(hit)})
+  }
+  result(verify)
+  const parallel=offset([0,4],[10,4]), duplicate=horizontal(), collapse=offset([0,-2],[0,8])
+  const before=stats()
+  const reject=changes=>assert.equal(exact({...request,operation:{...operation,...changes}}).ok,false)
+  for(const intersectionIndex of [-1,0.5,1])reject({intersectionIndex})
+  for(const other of [root.reference,parallel.reference,duplicate.reference,joined.path,
+    {...joined.reference,generation:root.reference.generation}])reject({sources:[root.reference,other]})
+  reject({sources:[root.reference,collapse.reference],endpoints:['start','end']})
+  const [first,last]=verify.outputs
+  for(const change of [
+    {target:[3,-2]}, {operation:{...operation,intersectionIndex:1}},
+    {operation:{...operation,endpoints:['start','end']}},
+    {operation:{...operation,sources:[duplicate.reference,joined.reference]}},
+    {outputs:[first,receipts(again)[1]]}, {outputs:[last,first]},
+    {outputs:[first,{...last,path:{...last.path,length:11}}]},
+    {outputs:[first,{...last,measurement:{...last.measurement,contributions:[11]}}]}
+  ])assert.equal(exact({...verify,...change}).ok,false)
+  assert.deepEqual(stats(),before)
+  let spare
+  for(let i=before.entries;i<4095;i++)spare=horizontal().reference
+  const oneFree=stats()
+  assert.match(exact(request).error,/capacity/)
+  assert.deepEqual(stats(),oneFree)
+  result(verify)
+  result({op:'nativePathRelease',reference:spare})
+  const retry=result(request)
+  assert.equal(BigInt(retry.outputs[0].reference.generation),BigInt(spare.generation)+1n)
+  assert.equal(stats().entries,4096)
+  result({op:'nativePathRelease',reference:joined.reference})
+  assert.equal(exact(verify).ok,false)
+  result({op:'nativePathDispose',instance})
+})

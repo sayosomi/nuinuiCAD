@@ -143,45 +143,20 @@ pub(crate) fn evaluate_edge_with_commit(
     ) else {
         return false;
     };
-    if !intersection_index.is_finite()
-        || intersection_index < 0.0
-        || intersection_index.fract() != 0.0
-    {
-        state.errors.push(geometry_error(
-            element,
-            format!("{name} の番号は0以上の整数で指定してください。"),
-        ));
-        return false;
-    }
-
-    let Some(intersection_result) = find_edge_intersections(&line1, &line2, true) else {
-        state
-            .errors
-            .push(dependency_error(state, element, &endpoint1.line_id));
-        return false;
+    let intersection = match select_edge_intersection(&line1, &line2, intersection_index, &name) {
+        Ok(point) => point,
+        Err(Some(message)) => {
+            state.errors.push(geometry_error(element, message));
+            return false;
+        }
+        Err(None) => {
+            state
+                .errors
+                .push(dependency_error(state, element, &endpoint1.line_id));
+            return false;
+        }
     };
-    if let Some(error) = intersection_result.error {
-        state.errors.push(geometry_error(element, error));
-        return false;
-    }
-    let intersection_index = intersection_index as usize;
-    let Some(intersection) = intersection_result.intersections.get(intersection_index) else {
-        let message = if intersection_result.intersections.is_empty() {
-            format!("{name} は参照線同士の交点を見つけられません。平行線など、延長しても交差しない線はエッジにできません。")
-        } else {
-            format!(
-                "{name} の番号 {intersection_index} に対応する交点はありません。交点数は {} 個です。",
-                intersection_result.intersections.len()
-            )
-        };
-        state.errors.push(geometry_error(element, message));
-        return false;
-    };
-    let corner = target_point(
-        element,
-        (intersection.x, intersection.y),
-        format!("{name}.交点"),
-    );
+    let corner = target_point(element, intersection, format!("{name}.交点"));
     apply_endpoint_moves(
         element,
         vec![
@@ -241,4 +216,38 @@ pub(crate) fn evaluate_extend_trim_with_commit(
         }],
         state,
     )
+}
+
+// None preserves the document adapter's dependency diagnostic.
+pub(super) fn select_edge_intersection(
+    line1: &Value,
+    line2: &Value,
+    intersection_index: f64,
+    name: &str,
+) -> Result<(f64, f64), Option<String>> {
+    if !intersection_index.is_finite()
+        || intersection_index < 0.0
+        || intersection_index.fract() != 0.0
+    {
+        return Err(Some(format!(
+            "{name} の番号は0以上の整数で指定してください。"
+        )));
+    }
+    let intersection_result = find_edge_intersections(line1, line2, true).ok_or(None)?;
+    if let Some(error) = intersection_result.error {
+        return Err(Some(error));
+    }
+    let intersection_index = intersection_index as usize;
+    let Some(hit) = intersection_result.intersections.get(intersection_index) else {
+        let message = if intersection_result.intersections.is_empty() {
+            format!("{name} は参照線同士の交点を見つけられません。平行線など、延長しても交差しない線はエッジにできません。")
+        } else {
+            format!(
+                "{name} の番号 {intersection_index} に対応する交点はありません。交点数は {} 個です。",
+                intersection_result.intersections.len()
+            )
+        };
+        return Err(Some(message));
+    };
+    Ok((hit.x, hit.y))
 }

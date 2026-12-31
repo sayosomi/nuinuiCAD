@@ -220,6 +220,7 @@ struct Entry {
 pub(super) enum NativePathProof {
     Extraction(Value),
     Endpoint(Value),
+    Edge(Value),
 }
 /// Exact native-origin public sum, independent of stored primitive lengths.
 /// The order bit preserves the original binary64 sum through reversal.
@@ -312,6 +313,13 @@ impl Store {
         items: &[(&Value, Option<&NativePathMeasurement>)],
         offset_joined: bool,
     ) -> Result<Option<Vec<Value>>, String> {
+        self.insert_packet(items, |_| offset_joined)
+    }
+    fn insert_packet(
+        &mut self,
+        items: &[(&Value, Option<&NativePathMeasurement>)],
+        joined: impl Fn(usize) -> bool,
+    ) -> Result<Option<Vec<Value>>, String> {
         let nonce = self.nonce.as_deref().ok_or_else(invalid)?;
         self.require(nonce)?;
         if items.is_empty() || items.len() > MAX_ENTRIES {
@@ -328,7 +336,8 @@ impl Store {
         let mut next_bytes = self.bytes;
         let mut next_primitives = self.primitives;
         let mut sizes = Vec::with_capacity(items.len());
-        for (geometry, measurement) in items {
+        for (index, (geometry, measurement)) in items.iter().enumerate() {
+            let offset_joined = joined(index);
             if offset_joined && geometry["kind"] != "joinedPath" {
                 return Err(invalid());
             }
@@ -371,10 +380,10 @@ impl Store {
             if next_bytes > MAX_BYTES || next_primitives > MAX_PRIMITIVES {
                 return Ok(None);
             }
-            sizes.push((bytes, primitives));
+            sizes.push((bytes, primitives, offset_joined));
         }
         let mut tokens = Vec::with_capacity(items.len());
-        for (index, ((geometry, measurement), (bytes, primitives))) in
+        for (index, ((geometry, measurement), (bytes, primitives, offset_joined))) in
             items.iter().zip(sizes).enumerate()
         {
             let generation = self.next_generation + index as u64 + 1;
@@ -517,6 +526,14 @@ pub(super) fn read_record(
     generation: &str,
 ) -> Result<(Value, Option<NativePathMeasurement>), String> {
     STORE.with(|s| s.borrow().read_record(instance, slot, generation))
+}
+pub(super) fn retain_edge(
+    items: [(&Value, &NativePathMeasurement, bool); 2],
+) -> Result<Vec<Value>, String> {
+    let packet = items.map(|(path, m, _)| (path, Some(m)));
+    STORE
+        .with(|s| s.borrow_mut().insert_packet(&packet, |i| items[i].2))?
+        .ok_or_else(|| "Native path retention capacity exceeded".into())
 }
 pub(super) fn retain_derived<const N: usize>(
     items: [(&Value, &NativePathMeasurement); N],

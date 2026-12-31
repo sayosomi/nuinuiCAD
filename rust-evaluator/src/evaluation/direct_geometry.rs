@@ -49,6 +49,7 @@ mod bezier_operation;
 mod bezier_tests;
 mod native_path_reference;
 mod ordinary_descendant;
+mod retained_edge;
 use native_path_reference::OrdinaryToken;
 
 // Derived struct deserialization also accepts positional sequences. At this
@@ -134,6 +135,14 @@ enum Geometry {
         certificate: Object<OrdinaryToken>,
         path: Object<WirePath>,
         side: Option<ordinary_descendant::Side>,
+    },
+    RetainedEdge {
+        operation: Box<Object<retained_edge::Operation>>,
+    },
+    VerifyRetainedEdge {
+        operation: Box<Object<retained_edge::Operation>>,
+        target: [WireNumber; 2],
+        outputs: Box<[Object<retained_edge::Output>; 2]>,
     },
     NativePathInit {
         instance: String,
@@ -1514,6 +1523,14 @@ fn retained_endpoint_result(
         return Err("Invalid retained endpoint source".into());
     }
     let path = moved_receipt(&source, endpoint, target)?;
+    let measurement = moved_measurement(&path, proof)?;
+    let references = native_path_reference::retain_derived([(&path, &measurement)], joined)?;
+    Ok(moved_output(&path, &measurement, &references[0], joined))
+}
+fn moved_measurement(
+    path: &Value,
+    proof: native_path_reference::NativePathProof,
+) -> Result<native_path_reference::NativePathMeasurement, String> {
     let measurement = native_path_reference::NativePathMeasurement {
         contributions: path["segments"]
             .as_array()
@@ -1524,14 +1541,21 @@ fn retained_endpoint_result(
         reverse_sum: false,
         proof: Some(proof),
     };
-    let references = native_path_reference::retain_derived([(&path, &measurement)], joined)?;
-    let mut result = json!({"path":path,"measurement":measurement,"reference":references[0]});
+    Ok(measurement)
+}
+fn moved_output(
+    path: &Value,
+    measurement: &native_path_reference::NativePathMeasurement,
+    reference: &Value,
+    joined: bool,
+) -> Value {
+    let mut result = json!({"path":path,"measurement":measurement,"reference":reference});
     if joined {
         result["offsetDerived"] = json!(true)
     } else {
         result["warnings"] = json!([])
     }
-    Ok(result)
+    result
 }
 
 fn split_result(
@@ -1924,6 +1948,12 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .verify(&ordinary_receipt(path.0)?, Some(origin))?;
             Ok(json!({}))
         }
+        Geometry::RetainedEdge { operation } => operation.0.execute(),
+        Geometry::VerifyRetainedEdge {
+            operation,
+            target,
+            outputs,
+        } => operation.0.verify(measurement_point(target)?, *outputs),
         Geometry::NativePathInit { instance } => native_path_reference::initialize(instance),
         Geometry::NativePathStats { instance } => native_path_reference::stats(&instance),
         Geometry::NativePathDispose { instance } => native_path_reference::dispose(&instance),
