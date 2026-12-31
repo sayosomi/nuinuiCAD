@@ -2850,3 +2850,35 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.ok(result.sourceOutputs?.some(o=>o.path.join('.')==='a'))
   assert.ok(!result.sourceOutputs?.some(o=>o.path[0]==='moved'||o.path[0]==='reflected'))
 }))
+
+test('named nested transforms preserve shared geometry and container identity in the Canvas Worker',{timeout:120000},()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,transform,mirrorMove} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const base=point(4,2),end=point(8,2),line=segment(base,end)
+  const selected={base,edge:line,tip:line.end},list=[selected,base] as const
+  const moved=transform({front:selected,back:selected,a:list,b:list},{from:base,to:end})
+  const reflected=mirrorMove(moved,point(0,0),point(1,0))
+  return {base,line,moved,reflected,
+    same:moved.front===moved.back&&moved.a===moved.b&&moved.a[0]===moved.front,
+    shared:moved.a[1]===moved.front.base&&moved.front.tip===moved.front.edge.end,
+    reflectionShared:reflected.front===reflected.back&&reflected.front.tip===reflected.front.edge.end}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'named-collection',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  await page.evaluate(a=>window.patternTest.reset(a,10000),auth(snapshot))
+  const result=await page.evaluate(({pattern,wasm})=>window.patternTest.run(pattern,wasm,{}),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  const value=result.value as {base:{x:number;y:number};same:boolean;shared:boolean;reflectionShared:boolean;moved:{front:{base:{x:number;y:number};tip:{x:number;y:number}}};reflected:{front:{tip:{x:number;y:number}}}}
+  assert.equal(value.same,true)
+  assert.equal(value.shared,true)
+  assert.equal(value.reflectionShared,true)
+  assert.deepEqual(value.base,{x:4,y:2})
+  assert.deepEqual(value.moved.front.base,{x:8,y:2})
+  assert.deepEqual(value.moved.front.tip,{x:12,y:2})
+  assert.deepEqual(value.reflected.front.tip,{x:12,y:-2})
+  assert.ok(result.sourceOutputs?.some(o=>o.path.join('.')==='base'))
+  assert.ok(!result.sourceOutputs?.some(o=>o.path[0]==='moved'||o.path[0]==='reflected'))
+}))

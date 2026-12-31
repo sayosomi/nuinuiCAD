@@ -28,6 +28,11 @@ export function checkTypes() {
   const exactBatch:Assert<Equal<typeof batch,readonly [Point,Segment,Point]>>=true
   const exactMirrorBatch:Assert<Equal<typeof mirroredBatch,readonly [Segment,Point]>>=true
   void [batch,mirroredBatch,exactBatch,exactMirrorBatch]
+  const named=transform({left:{a,edge},list:[edge,a] as const},{from:a})
+  const namedMirror=mirrorMove({source:{point:a,path:edge},axisPoint1:a,axisPoint2:b})
+  const exactNamed:Assert<Equal<typeof named,Readonly<{left:Readonly<{a:Point;edge:Segment}>;list:readonly [Segment,Point]}>>>=true
+  const exactNamedMirror:Assert<Equal<typeof namedMirror,Readonly<{point:Point;path:Segment}>>>=true
+  void [named,namedMirror,exactNamed,exactNamedMirror]
   const polylines=[transform(poly,{from:a}),transform({source:poly,from:b}),
     mirrorMove(poly,a,b),mirrorMove({source:poly,axisPoint1:a,axisPoint2:b})] as const
   const exactPolylines:Assert<Equal<typeof polylines,readonly [Polyline,Polyline,Polyline,Polyline]>>=true

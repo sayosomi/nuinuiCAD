@@ -450,6 +450,32 @@ assert.throws(()=>transform(rawOffset,{from:zero,to:point(1e20,0)}))
   assert.deepEqual([ordinaryPathCertificateStats(),nativePathReferenceStats()],baseline)
   near(transform(longOffset,{from:zero,scale:2}).length,40)
 }
+// An authored named selection preserves nested structure and aliases.
+{
+  const piece={a,edge:line,tip:line.end}
+  const repeated=[piece,curve,a] as const
+  const input={left:piece,right:piece,items:repeated,again:repeated,equal:point(a.x,a.y)}
+  const result=transform(input,opts)
+  assert.deepEqual(Object.keys(result),Object.keys(input))
+  assert.equal(result.left,result.right)
+  assert.equal(result.items,result.again)
+  assert.equal(result.items[0],result.left)
+  assert.equal(result.items[2],result.left.a)
+  assert.equal(result.left.tip,result.left.edge.end)
+  assert.notEqual(result.equal,result.left.a)
+  assert.deepEqual(result.equal,result.left.a)
+  assert.deepEqual(result.left.edge,transform(line,opts))
+  assert.deepEqual(result.items[1],transform(curve,opts))
+  assert.ok(Object.isFrozen(result)&&Object.isFrozen(result.left)&&Object.isFrozen(result.items))
+  assert.equal(input.left,piece)
+  assert.equal(input.left.edge,line)
+  xy(input.left.a,5,7)
+  const reflected=mirrorMove({source:input,axisPoint1:from,axisPoint2:a})
+  assert.equal(reflected.left,reflected.right)
+  assert.equal(reflected.items[2],reflected.left.a)
+  assert.equal(reflected.left.tip,reflected.left.edge.end)
+  assert.deepEqual(reflected.left.edge,mirrorMove(line,from,a))
+}
 for(const field of ['contributions','closed','warnings']){
   const parse=JSON.parse,before=nativePathReferenceStats()
   let changed=false

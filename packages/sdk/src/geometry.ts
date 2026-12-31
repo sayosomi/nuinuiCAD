@@ -1419,11 +1419,14 @@ export function tangentAngle(input:unknown,...rest:unknown[]):number {
 }
 type TransformSource = Point | Segment | Arc | Bezier | Polyline | JoinedPath | OffsetPath
 type TransformLeafResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : S extends JoinedPath ? JoinedPath : S extends OffsetPath ? OffsetPath : Segment
-type TransformCollection = readonly TransformSource[]
-type TransformTarget = TransformSource | TransformCollection
-type TransformResult<S extends TransformTarget> = S extends TransformCollection
-  ? {readonly [K in keyof S]: S[K] extends TransformSource ? TransformLeafResult<S[K]> : never}
-  : S extends TransformSource ? TransformLeafResult<S> : never
+type TransformCollection = readonly TransformTarget[]
+type TransformRecord = Readonly<{[name:string]:TransformTarget;[partKind]?:never}>
+type TransformTarget = TransformSource | TransformCollection | TransformRecord
+type TransformResult<S extends TransformTarget> = TransformTarget extends S ? TransformTarget
+  : S extends TransformSource ? TransformLeafResult<S>
+  : S extends TransformCollection|TransformRecord
+  ? {readonly [K in keyof S]: S[K] extends TransformTarget ? TransformResult<S[K]> : never}
+  : never
 export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
 export type TransformInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
@@ -1431,16 +1434,45 @@ export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonl
 const transformedCollections=new WeakSet<object>()
 // Capture only the supplied dense ordinary collection. Reading an accessor
 // could change the target roster between validation and native preparation.
-function transformCollection(source:readonly unknown[],transform:object):TransformCollection{
-  if(Object.getPrototypeOf(source)!==Array.prototype||!source.length
-    ||Reflect.ownKeys(source).length!==source.length+1)throw new TypeError('Expected a nonempty dense geometry array')
+type CollectionShape=Readonly<{array:boolean;entries:readonly (readonly [string,TransformSource|CollectionShape])[]}>
+
+function transformCollection(source:object,transform:object):TransformTarget{
   const targets:TransformSource[]=[]
-  for(let i=0;i<source.length;i++){
-    const field=Object.getOwnPropertyDescriptor(source,String(i))
-    const value=field&&'value' in field?field.value:undefined
-    if(!value||typeof value!=='object'||!points.has(value)&&!paths.has(value))throw new TypeError('Expected a constructed geometry at collection index '+i)
-    targets.push(value as TransformSource)
+  const seen=new Map<object,CollectionShape>()
+  const visiting=new Set<object>()
+  function capture(value:unknown):TransformSource|CollectionShape{
+    if(!value||typeof value!=='object')throw new TypeError('Expected a geometry collection member')
+    if(points.has(value)||paths.has(value)){
+      const leaf=value as TransformSource
+      targets.push(leaf)
+      return leaf
+    }
+    if(partResults.has(value))throw new TypeError('A Part requires its own transform correspondence')
+    if(visiting.has(value))throw new TypeError('Expected an acyclic geometry collection')
+    const known=seen.get(value)
+    if(known)return known
+    const array=Array.isArray(value)
+    if(Object.getPrototypeOf(value)!==(array?Array.prototype:Object.prototype))
+      throw new TypeError('Expected an array or named geometry record')
+    const keys=Reflect.ownKeys(value)
+    if(array&&keys.length!==value.length+1)throw new TypeError('Expected a dense geometry array')
+    const names=array?Array.from({length:value.length},(_,i)=>String(i)):keys
+    const entries:[string,TransformSource|CollectionShape][]=[]
+    visiting.add(value)
+    try{
+      for(const name of names){
+        if(typeof name!=='string')throw new TypeError('Expected named geometry fields')
+        const descriptor=Object.getOwnPropertyDescriptor(value,name)
+        if(!descriptor||!('value' in descriptor)||!descriptor.enumerable)throw new TypeError('Expected a geometry field: '+name)
+        entries.push([name,capture(descriptor.value)])
+      }
+    }finally{visiting.delete(value)}
+    const shape={array,entries}
+    seen.set(value,shape)
+    return shape
   }
+  const shape=capture(source) as CollectionShape
+  if(!targets.length)throw new TypeError('Expected a nonempty geometry collection')
   const distinct=[...new Set(targets)]
   const selected=new Set(distinct)
   const projections=new Map<Point,{path:TransformSource;role:'start'|'end'|'center'}>()
@@ -1471,14 +1503,26 @@ function transformCollection(source:readonly unknown[],transform:object):Transfo
         results.set(target,projection.role==='center'?(owner as Arc).center:owner[projection.role])
       }
     }
-    return Object.freeze(targets.map(target=>results.get(target)!))
+    const copies=new Map<CollectionShape,TransformTarget>()
+    function rebuild(node:TransformSource|CollectionShape):TransformTarget{
+      if(points.has(node)||paths.has(node))return results.get(node as TransformSource)!
+      const structure=node as CollectionShape
+      const prior=copies.get(structure)
+      if(prior)return prior
+      const result=structure.array
+        ? Object.freeze(structure.entries.map(([,member])=>rebuild(member)))
+        : Object.freeze(Object.fromEntries(structure.entries.map(([name,member])=>[name,rebuild(member)])))
+      copies.set(structure,result)
+      return result
+    }
+    return rebuild(shape)
   })
-  transformedCollections.add(values)
+  transformedCollections.add(values as object)
   return values
 }
 
 function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformTarget{
-  if(Array.isArray(source))return transformCollection(source,transform)
+  if(source&&typeof source==='object'&&!points.has(source)&&!paths.has(source))return transformCollection(source,transform)
   const result=withTransformCustody(transform,prepare=>prepare(source))
   // Successful native construction has checked the exact branded source.
   inputs?.unshift({role:'source',value:source as TransformSource})
