@@ -859,6 +859,71 @@ try{
       await check('modifiedBlank',1,'loner')
       await viewport.focus();await window.keyboard.press('Escape');await check('clear',0)
     }
+    const overlapSpace=async (viewport,ts=false)=>{
+      const primary=frame.locator('text.overlay-element-identity-primary-selected')
+      const loner=primary.filter({hasText:/^loner$/})
+      const focused=async target=>assert.ok(await target.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))
+      const points=()=>frame.locator('text[data-element-identity]').evaluateAll(labels=>Object.fromEntries(
+        labels.filter(el=>['base','tip','loner'].includes(el.textContent)).map(el=>[el.textContent,
+          {x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}])))
+      await clickNamed(viewport,'loner')
+      await loner.waitFor()
+      const before=await points()
+      assert.deepEqual(Object.keys(before).sort(),['base','loner','tip'])
+      await clickNamed(viewport,'tip')
+      await ordinaryPopup.waitFor()
+      const active=ordinaryPopup.locator('button[role=option][aria-selected=true]')
+      const rows=ordinaryPopup.locator('button[role=option] strong')
+      // The TS fixture also exposes its actual path-end projection.
+      // Candidate roster parity is a separate owner; test keyboard
+      // precedence against each exact current normal roster.
+      assert.deepEqual((await rows.allTextContents()).sort(),ts?['edgeLine','edgeLine.end','tip']:['edgeLine','tip'])
+      const preview=await active.locator('strong').textContent()
+      // Opening keeps Canvas focus. A row also has its own Space route
+      // which must suppress native button activation on key release.
+      for(const target of [viewport,active]){
+        if(target===active)await active.focus()
+        await focused(target)
+        await window.keyboard.press('Space')
+        await focused(target)
+        assert.equal(await active.locator('strong').textContent(),preview)
+        assert.deepEqual(await points(),before)
+      }
+      await window.keyboard.press('Escape')
+      await ordinaryPopup.waitFor({state:'detached'})
+      await focused(viewport)
+      await loner.waitFor()
+      assert.deepEqual(await primary.allTextContents(),['loner'])
+      assert.deepEqual(await points(),before)
+      const fill=await loner.evaluate(el=>getComputedStyle(el).fill)
+      // No intervening click or focus repair. Start on geometry so a
+      // normal selection or point drag cannot masquerade as panning.
+      const box=await viewport.boundingBox(),x=box.x+before.base.x,y=box.y+before.base.y
+      await window.mouse.move(x,y)
+      await window.keyboard.down('Space')
+      await window.mouse.down()
+      await window.mouse.move(x+12,y-7,{steps:4})
+      await window.mouse.up()
+      await window.keyboard.up('Space')
+      const deadline=Date.now()+5000
+      let after
+      do{
+        after=await points()
+        if(Math.abs(after.base.x-before.base.x-12)<1)break
+        if(Date.now()>deadline)throw Error('Space drag after overlap Escape did not pan')
+        await viewport.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)))
+      }while(true)
+      for(const name of Object.keys(before)){
+        assert.ok(Math.abs(after[name].x-before[name].x-12)<1,name+' pan X')
+        assert.ok(Math.abs(after[name].y-before[name].y+7)<1,name+' pan Y')
+      }
+      assert.equal(await ordinaryPopup.count(),0)
+      assert.deepEqual(await primary.allTextContents(),['loner'])
+      assert.equal(await loner.evaluate(el=>getComputedStyle(el).fill),fill)
+      await window.keyboard.press('Escape')
+      await primary.waitFor({state:'detached'})
+      return fill
+    }
     const passiveHover=async viewport=>{
       const marker=name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
       const position=name=>marker(name).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
@@ -906,6 +971,7 @@ try{
       await ordinaryPopup.waitFor({state:'detached'});await oldSelected.first().waitFor({state:'visible'})
       await clear();await oldSelected.first().waitFor({state:'detached'})
     }
+    const legacySelectionFill=await overlapSpace(legacy)
     writeFileSync(join(workspace,'legacy-clear-done'),'ok')
     await waitCommandStep('TS clear selection ready')
     const chooseTip=async()=>{
@@ -925,6 +991,7 @@ try{
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})
     }
+    assert.equal(await overlapSpace(canvas,true),legacySelectionFill,'restored selection appearance after overlap Escape')
     for(const mode of ['middle','space','capture-loss']){
       await frame.locator('[data-command-id="fitDrawing"]').click()
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
