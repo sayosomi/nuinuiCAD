@@ -7,18 +7,23 @@ export function sourcePathKind(operation:string):'segment'|'bezier'|'arc'|'polyl
 }
 
 export function sourceProducesPath(operation:string):boolean{return !!sourcePathKind(operation)||hasDynamicPathKind(operation)}
-export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{return isEndpointOperation(operation)&&kind==='polyline'?false:hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath'||kind==='offsetLine':sourcePathKind(operation)===kind&&kind!==undefined}
+export function sourceMatchesPathKind(operation:string,kind:unknown):boolean{
+  if(operation==='corner')return kind==='segment'||kind==='offsetLine'||kind==='arc'
+  if(isEndpointOperation(operation)&&kind==='polyline')return false
+  return hasDynamicPathKind(operation)?kind==='segment'||kind==='bezier'||kind==='arc'||kind==='polyline'||kind==='joinedPath'||kind==='offsetLine':sourcePathKind(operation)===kind&&kind!==undefined
+}
 
 export function hasDynamicPathKind(operation:string):boolean{return operation==='reverse'||operation==='split'||isEndpointOperation(operation)}
-export function isEndpointOperation(operation:string):boolean{return operation==='edge'||operation==='extendTrim'}
+export function isEndpointOperation(operation:string):boolean{return operation==='corner'||operation==='edge'||operation==='extendTrim'}
 export function isEndpointChoice(operation:string|undefined,role:string):boolean{
-  return operation==='extendTrim'&&role==='endpoint'||operation==='edge'&&(role==='endpoint1'||role==='endpoint2')
+  return operation==='extendTrim'&&role==='endpoint'||(operation==='corner'||operation==='edge')&&(role==='endpoint1'||role==='endpoint2')
 }
-const pairMembers=['near','far','first','second'] as const
+const pairMembers=['near','far','first','second','arc'] as const
 export function isPairProjection(projection:unknown):boolean{
-  return projection==='intersection'||pairMembers.some(m=>projection===m||projection===m+'.start'||projection===m+'.end')
+  return projection==='arc.center'||projection==='intersection'||pairMembers.some(m=>projection===m||projection===m+'.start'||projection===m+'.end')
 }
 export function resultProjection(projection:string){
+  if(projection==='arc.center')return 'arc'
   return pairMembers.find(m=>projection===m||projection===m+'.start'||projection===m+'.end')??
     (projection==='intersection'||projection==='scalar'?projection:'result')
 }
@@ -37,6 +42,7 @@ export function operandProjection(projection:string){
 // the actual input Point receipt, so it is not a second projection.
 export function validSourceProjection(operation:string,projection:string):boolean{
   if(sourceProducesScalar(operation))return false
+  if(operation==='corner')return ['first','second','arc'].includes(resultProjection(projection))
   if(operation==='split'||operation==='edge'){
     const member=resultProjection(projection)
     return operation==='split'?member==='near'||member==='far':member==='first'||member==='second'||member==='intersection'

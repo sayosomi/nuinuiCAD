@@ -2,7 +2,7 @@ import { completeBetweenUses, completeFixedConstructionUses } from './fixed-cons
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { directConstructionBindingValidator } from './split-invocation.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
-import { isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
+import { validSourceProjection, isEndpointOperation, sourceProducesPath, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
 import { build } from 'esbuild'
 import type { Plugin } from 'esbuild'
 import { readFileSync } from 'node:fs'
@@ -415,7 +415,8 @@ export function referenceCopyCandidates(table:SourceSites,snapshot:PatternSnapsh
       // freezes its own properties, not arbitrary nested containers.
       const sdkInitializer=table.calls.find(call=>call.file===declaration.file
         &&call.call.start===declaration.initializer.start&&call.call.end===declaration.initializer.end)
-      const pairMember=(sdkInitializer?.operation==='split'||sdkInitializer?.operation==='edge')&&['near','far','first','second','intersection'].includes(candidate.members[0]!)&&(candidate.members.length===1||candidate.members.length===2&&['start','end'].includes(candidate.members[1]!))
+      const pairMember=sdkInitializer!==undefined&&['split','edge','corner'].includes(sdkInitializer.operation)
+        &&candidate.members.every(member=>!member.includes('.'))&&validSourceProjection(sdkInitializer.operation,candidate.members.join('.'))
       const stableMember=pairMember||candidate.members.length===0||candidate.members.length===1
         &&sdkInitializer!==undefined&&(sdkInitializer.operation==='part'||sourceProducesPath(sdkInitializer.operation))
         &&!candidate.members.some(member=>/^(0|[1-9][0-9]*)$/u.test(member))

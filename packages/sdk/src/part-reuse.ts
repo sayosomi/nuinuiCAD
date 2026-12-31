@@ -4,18 +4,19 @@
 type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
 type SourceCoordinate = Readonly<{instance:string;site:string;ordinal:number;frames:readonly SourceFrame[]}>
-export type SourceProjection='result'|'start'|'end'|'center'|'near'|'far'|'near.start'|'near.end'|'far.start'|'far.end'|'first'|'second'|'intersection'|'first.start'|'first.end'|'second.start'|'second.end'
+export type SourceProjection='result'|'start'|'end'|'center'|'near'|'far'|'near.start'|'near.end'|'far.start'|'far.end'|'first'|'second'|'intersection'|'first.start'|'first.end'|'second.start'|'second.end'|'arc'|'arc.start'|'arc.end'|'arc.center'
 export type SourceOccurrence = Readonly<SourceCoordinate & {projection:SourceProjection;pathKind?:SourcePathKind;splitId?:number}>
 export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';pathKind?:never;splitId?:never}>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'|'joinedPath'|'offsetLine'
-export type SourceUse = Readonly<{target:SourceInvocation;role:string;invocationCount?:number;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
+export type CornerArguments=Readonly<{endpoint1:'start'|'end';endpoint2:'start'|'end';radius:number;intersectionIndex:number}>
+export type SourceUse = Readonly<{target:SourceInvocation;cornerArguments?:CornerArguments;role:string;invocationCount?:number;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
+export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number;center?:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
@@ -302,18 +303,25 @@ export function recordSourceGeometry(site:string, value:object, endpoints?:reado
   if(generatedCenter)source.receipts.set(generatedCenter,{...coordinate,projection:'center'})
 }
 
-// One pair invocation creates two distinct path objects and four
-// distinct endpoint objects. The common cut coordinate is not identity.
-export function recordPairGeometry(site:string,first:{start:object;end:object;kind:SourcePathKind},second:{start:object;end:object;kind:SourcePathKind},intersection?:object):void{
+// Allocate one coordinate and a contiguous object range for one call.
+// The two path triples precede the edge point or corner arc and its points.
+// Even coincident tangent endpoints are independently owned.
+export function recordPairGeometry(site:string,first:{start:object;end:object;kind:SourcePathKind},second:{start:object;end:object;kind:SourcePathKind},extra?:{kind:'edge';intersection:object}|{kind:'corner';arc:{kind:'arc';start:object;end:object;center:object}}):void{
   const source=transaction?.source,coordinate=allocateSourceCoordinate(site)
   if(!source||!coordinate)return
-  for(const [projection,path] of (intersection?[['first',first],['second',second]] as const:[['near',first],['far',second]] as const)){
+  for(const [projection,path] of (extra?[['first',first],['second',second]] as const:[['near',first],['far',second]] as const)){
     const evidence={...coordinate,pathKind:path.kind}
     source.receipts.set(path,{...evidence,projection,splitId:source.splitObjects++})
     source.receipts.set(path.start,{...evidence,projection:`${projection}.start`,splitId:source.splitObjects++})
     source.receipts.set(path.end,{...evidence,projection:`${projection}.end`,splitId:source.splitObjects++})
   }
-  if(intersection)source.receipts.set(intersection,{...coordinate,projection:'intersection',splitId:source.splitObjects++})
+  if(extra?.kind==='corner'){
+    const {arc}=extra
+    const evidence={...coordinate,pathKind:arc.kind}
+    source.receipts.set(arc,{...evidence,projection:'arc',splitId:source.splitObjects++})
+    for(const key of ['start','end','center'] as const)
+      source.receipts.set(arc[key],{...evidence,projection:`arc.${key}`,splitId:source.splitObjects++})
+  }else if(extra)source.receipts.set(extra.intersection,{...coordinate,projection:'intersection',splitId:source.splitObjects++})
 }
 
 // Collect actual native warnings, including offsets not returned by the
@@ -350,14 +358,15 @@ export function sourceInspectionActive():boolean {
   const source=transaction?.source
   return !!source&&source.bindingMode&&!source.disabled&&!source.inspectionsOverflow
 }
-export function recordSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[],endpoints?:readonly [object,object],operand?:object):void{
+export function recordSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[],endpoints?:readonly [object,object,object?],operand?:object):void{
   const source=transaction?.source
   if(!source||!sourceInspectionActive())return
   const target=source.receipts.get(result)
   if(endpoints){
     const start=source.receipts.get(endpoints[0])?.splitId,end=source.receipts.get(endpoints[1])?.splitId
-    if(start===undefined||end===undefined||target?.splitId===undefined){source.inspectionsOverflow=true;source.inspections=[];return}
-    appendSourceInspections(target,values.map(v=>v.role==='result'?{...v,...(operand?{endpointSources:[source.receipts.get(operand)??null]}:{}),splitEndpoints:{start,end}}:v))
+    const center=endpoints[2]&&source.receipts.get(endpoints[2])?.splitId
+    if(start===undefined||end===undefined||endpoints[2]&&center===undefined||target?.splitId===undefined){source.inspectionsOverflow=true;source.inspections=[];return}
+    appendSourceInspections(target,values.map(v=>v.role==='result'?{...v,...(operand?{endpointSources:[source.receipts.get(operand)??null]}:{}),splitEndpoints:{start,end,...(center===undefined?{}:{center})}}:v))
   }else appendSourceInspections(target,values)
 }
 // Record the actual ordered input census independently of the use rows.
@@ -405,21 +414,22 @@ export function recordBindingInspection(binding:string,value:BindingInspection['
   // mistake another valid execution for this unavailable declaration.
   source.bindingInspections.push({binding,instance,ordinal,frames,value,...(origin?{geometry:origin}:{})})
 }
-export function recordSourceUses(result:object,inputs:readonly {role:string;value:object;pathKinds?:SourceUse['pathKinds']}[]):void{
+type CapturedUse={role:string;value:object;pathKinds?:SourceUse['pathKinds'];cornerArguments?:CornerArguments}
+export function recordSourceUses(result:object,inputs:readonly CapturedUse[]):void{
   appendSourceUses(transaction?.source?.receipts.get(result),inputs)
 }
-function appendSourceUses(target:SourceInvocation|undefined,inputs:readonly {role:string;value:object;pathKinds?:SourceUse['pathKinds']}[]):void{
+function appendSourceUses(target:SourceInvocation|undefined,inputs:readonly CapturedUse[]):void{
   const source=transaction?.source
   if(!source||source.usesOverflow)return
   // A traced construction whose parent occurrence was not identifiable
   // must not silently disappear from the proof's execution census.
   if(!target){source.usesOverflow=true;source.uses=[];return}
-  for(const {role,value,pathKinds} of inputs){
+  for(const {role,value,pathKinds,cornerArguments} of inputs){
     const input=source.receipts.get(value)
     const size=(o:SourceInvocation)=>o.site.length+o.instance.length+o.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-    source.usesChars+=role.length+(input?size(input):0)+size(target)+(pathKinds?pathKinds.input.length+pathKinds.result.length:0)
+    source.usesChars+=role.length+(cornerArguments?128:0)+(input?size(input):0)+size(target)+(pathKinds?pathKinds.input.length+pathKinds.result.length:0)
     if(source.uses.length>=10000||source.usesChars>2*1024*1024){source.usesOverflow=true;source.uses=[];return}
-    source.uses.push({target,role,...(input?{input}:{}),...(pathKinds?{pathKinds}:{})})
+    source.uses.push({target,role,...(cornerArguments?{cornerArguments}:{}),...(input?{input}:{}),...(pathKinds?{pathKinds}:{})})
   }
 }
 // Scalar calls have a genuine invocation coordinate, but never a geometry

@@ -1,3 +1,4 @@
+import { beginSourceEvaluation,endSourceEvaluation,traceSourceCall,traceSourceBinding,serializeSourceResult,sourceBindingLeaves } from '../src/development.ts'
 import { setImmediate as nextJob } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -185,6 +186,28 @@ for(const index of [1,2]){
 }
 corrupt(g=>{if(!g.direction)return false;g.direction='clockwise';return true})
 near(onLine(both.first,{ratio:.5}).x,-55)
+beginSourceEvaluation(true)
+try{
+  const read:string[]=[]
+  const operands={
+    get line1(){read.push('line1');return poly},
+    get line2(){read.push('line2');return b},
+    get radius(){read.push('radius');return 10},
+    endpoint1:'end',endpoint2:'start'
+  }
+  const triple=traceSourceBinding('rounded',false,traceSourceCall('corner',corner,[operands] as never[]) as ReturnType<typeof corner>)
+  const center=traceSourceBinding('center',false,triple.arc.center,'point')
+  const evidence=serializeSourceResult({triple,center,copy:{...center}},JSON.stringify,undefined,sourceBindingLeaves)
+  assert.deepEqual(read,['line1','line2','radius'])
+  assert.equal(evidence.inspections!.length,9)
+  assert.equal(evidence.endpointInvocations!.length,1)
+  assert.equal(new Set(evidence.outputs.map(o=>o.splitId)).size,10)
+  assert.deepEqual(evidence.uses.map(u=>u.pathKinds),[{input:'polyline',result:'offsetLine'},{input:'segment',result:'segment'}])
+  assert.ok(!evidence.outputs.some(o=>o.path[0]==='copy'))
+  const alias=evidence.outputs.find(o=>o.path[0]==='center')!
+  assert.equal(alias.splitId,evidence.bindingInspections![0]!.geometry!.splitId)
+  assert.deepEqual(alias.bindings!.map(b=>b.members),[['arc','center'],[]])
+}finally{endSourceEvaluation()}
 disposeNativePathReferences()
 assert.deepEqual(stats(),before)
 console.log('PASS SDK corner mixed custody and immutable results')

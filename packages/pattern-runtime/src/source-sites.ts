@@ -29,7 +29,7 @@ const AUTHOR = '/author/'
 const SDK = '/sdk/'
 const SDK_GEOMETRY = SDK + 'geometry.ts'
 const SDK_INDEX = SDK + 'index.ts'
-const operations = new Set(['point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle'])
+const operations = new Set(['point', 'offset', 'polar', 'between', 'segment', 'polarLine', 'bezier', 'arc', 'through', 'polyline', 'join', 'offsetLine', 'reverse', 'extract', 'split', 'extendTrim', 'edge', 'corner', 'onLine', 'tangentOffset', 'bezierExtremePoint', 'bezierBulgePoint', 'intersection', 'commonTangent', 'distance', 'angle', 'lineDistance', 'lineAngle', 'pathDistance', 'tangentAngle'])
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function containsComment(text: string): boolean {
   const scanner=ts.createScanner(ts.ScriptTarget.Latest,false,ts.LanguageVariant.Standard,text)
@@ -216,8 +216,8 @@ function referenceContainer(checker:ts.TypeChecker,type:ts.Type,depth=0):boolean
     &&d.name.expression.getText()==='partKind'&&d.getSourceFile().fileName===SDK_GEOMETRY))
   if(part)return true
   // Require SDK declarations here and genuine pair objects at runtime.
-  const pairMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY&&ts.isPropertySignature(d)&&ts.isTypeLiteralNode(d.parent)&&ts.isTypeReferenceNode(d.parent.parent)&&ts.isTypeAliasDeclaration(d.parent.parent.parent)&&['SplitResult','EdgeResult'].includes(d.parent.parent.parent.name.text))
-  if(pairMember('near')&&pairMember('far')||pairMember('first')&&pairMember('second')&&pairMember('intersection'))return true
+  const pairMember=(name:string)=>checker.getPropertyOfType(type,name)?.declarations?.some(d=>d.getSourceFile().fileName===SDK_GEOMETRY&&ts.isPropertySignature(d)&&ts.isTypeLiteralNode(d.parent)&&ts.isTypeReferenceNode(d.parent.parent)&&ts.isTypeAliasDeclaration(d.parent.parent.parent)&&['SplitResult','EdgeResult','CornerResult'].includes(d.parent.parent.parent.name.text))
+  if(pairMember('near')&&pairMember('far')||pairMember('first')&&pairMember('second')&&(pairMember('intersection')||pairMember('arc')))return true
   if(checker.isArrayType(type)||checker.isTupleType(type)){
     const element=checker.getIndexTypeOfType(type,ts.IndexKind.Number)
     return !!element&&(element.isUnion()?element.types.some(t=>referenceContainer(checker,t,depth+1)):referenceContainer(checker,element,depth+1))
