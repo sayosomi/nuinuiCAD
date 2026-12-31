@@ -587,7 +587,7 @@
         },
         {
           "command": "nuinuiCAD.copyCanvasReference",
-          "when": "(webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)) || (webviewId == 'nuinuiCAD.tsCanvas' && webviewSection == 'element')",
+          "when": "(webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)) || (webviewId == 'nuinuiCAD.tsCanvas' && (webviewSection == 'element' || (webviewSection == 'selection-blank' && nuinuiCAD.tsCanvasContextSingleTarget)))",
           "group": "1_modification@5"
         },
         {

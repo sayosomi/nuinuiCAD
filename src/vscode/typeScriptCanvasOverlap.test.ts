@@ -578,3 +578,23 @@ it('projects only visible bodies, blocks pending gestures and retires on point v
   expect(frame()).toBeNull()
   expect(messages.filter(m=>m.type==='selectionAvailability').at(-1)).toMatchObject({rangeAvailable:false})
 })
+
+
+it('keeps the committed single context target on a blank right click and cancels provisional overlap first',()=>{
+  click(280)
+  selectedPaths(single)
+  const before=selections().length
+  fireEvent.contextMenu(canvas,{clientX:100,clientY:120})
+  expect(JSON.parse(canvas.dataset.vscodeContext!)).toMatchObject({webviewSection:'selection-blank','nuinuiCAD.tsCanvasContextSingleTarget':true})
+  expect(selections()).toHaveLength(before)
+  click();expect(screen.getByRole('listbox')).toBeInTheDocument()
+  fireEvent.contextMenu(canvas,{clientX:100,clientY:120})
+  expect(screen.queryByRole('listbox')).toBeNull()
+  selectedPaths(single)
+  expect(JSON.parse(canvas.dataset.vscodeContext!)).toMatchObject({webviewSection:'selection-blank','nuinuiCAD.tsCanvasContextSingleTarget':true})
+  expect(selections()).toHaveLength(before)
+  rectangle(388,412)
+  selectedPaths(first,second)
+  fireEvent.contextMenu(canvas,{clientX:100,clientY:120})
+  expect(JSON.parse(canvas.dataset.vscodeContext!)).toMatchObject({webviewSection:'selection-blank','nuinuiCAD.tsCanvasContextSingleTarget':false})
+})

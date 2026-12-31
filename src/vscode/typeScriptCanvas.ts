@@ -903,6 +903,18 @@ function clearSelection(){
   paint();send({type:'selection',generation,path:null,viewport})
   return true
 }
+// A blank right-click keeps the already committed selected output as the
+// command target. Do not give a logical range or mere paint identity single
+// reference authority, or reevaluate unrelated geometry on hover.
+let contextSingleCache:{data:NonNullable<typeof navigationData>;selected:string;available:boolean}|undefined
+function contextSingleTarget(){
+  const selected=selection.single,current=navigationData
+  if(!canClearSelection()||!selected||!current)return false
+  if(contextSingleCache?.data===current&&contextSingleCache.selected===selected)return contextSingleCache.available
+  const available=current.outputs.some(output=>JSON.stringify(output.path)===selected)
+  contextSingleCache={data:current,selected,available}
+  return available
+}
 function publishCurrentContext(){
   const available=canClearSelection(),instanceAvailable=canSelectCurrentInstance(),rangeAvailable=!!nextRange()
   if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available||lastSelectionAvailability.instanceAvailable!==instanceAvailable||lastSelectionAvailability.rangeAvailable!==rangeAvailable){
@@ -911,7 +923,7 @@ function publishCurrentContext(){
   if(!available)clearContextLane=undefined
   if(overlap.preview||activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
   if(clearContextLane){
-    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane,'nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable,'nuinuiCAD.tsCanvasCanSelectBelongingRange':rangeAvailable})
+    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane,'nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable,'nuinuiCAD.tsCanvasCanSelectBelongingRange':rangeAvailable,'nuinuiCAD.tsCanvasContextSingleTarget':contextSingleTarget()})
   }else if(blankContextEligible){
     canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
       showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
@@ -924,12 +936,13 @@ function publishBlankContext(event:MouseEvent){
   // Existing blank viewport menus stay separate from the selected-context
   // clear action. Do not expose unimplemented selected-element menus.
   const ordinary=!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!commitDisplay&&!provisionalDisplay
-  const hit=ordinary?hitTestAt(data(),screen(event)).first():undefined
+  const frame=displayFrame
+  const hit=ordinary?(frame?.current()?frame.hits(screen(event))[0]:hitTestAt(data(),screen(event)).first()):undefined
   blankContextEligible=ordinary&&!hasContextSelection()&&!hit
   clearContextLane=!canClearSelection()?undefined:!hit?'selection-blank':selection.single?undefined:'selection-element'
   publishCurrentContext()
 }
-canvas.addEventListener('contextmenu',event=>{hover.clear();publishBlankContext(event)},{capture:true})
+canvas.addEventListener('contextmenu',event=>{hover.clear();overlap.cancel();publishBlankContext(event)},{capture:true})
 canvas.addEventListener('pointerleave',()=>hover.clear())
 canvas.addEventListener('pointercancel',()=>hover.clear())
 canvas.addEventListener('pointerdown',event=>{
