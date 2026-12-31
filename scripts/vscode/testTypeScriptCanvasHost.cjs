@@ -2047,7 +2047,8 @@ const testStationDrag=async()=>{
     return {prior,next}
   }
   await stepStation(/onLine\(hidden,\/\* keep \*\/ ([-+0-9.eE]+)\)/,'/* keep */ ',1,3)
-  const stepped=await stepStation(/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
+  await stepStation(/ratio:([-+0-9.eE]+),from:'end'/,'ratio:',-1,1)
+  const stepped=await stepStation(/between\(e,f,\{ratio:([-+0-9.eE]+)\}\)/,'ratio:',1,1)
   await sourceUndoOrRedo(doc,'undo',()=>doc.getText()===stepped.prior)
   await sourceUndoOrRedo(doc,'redo',()=>doc.getText()===stepped.next)
   write({step:'TS Station hidden path, end ratio, between, Shift/grid independence, cancellation, native Step and Undo/Redo PASS'})

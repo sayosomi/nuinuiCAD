@@ -25,7 +25,8 @@ export function projectTangentOffsetMotion(target:TangentMotionTarget,dx:number,
     const projected=projectMixedPolarDrag(constraint,dx,dy)
     if(!projected)return original
     if(constraint.fixed==='angle')return {angle:original.angle,distance:projected.value}
-    return {angle:normalizeDegrees(projected.value-tangentAngleDeg),distance:original.distance}
+    const relative=normalizeDegrees(projected.value-tangentAngleDeg)
+    return {angle:relative===original.angle?original.angle:relative,distance:original.distance}
   }
   const projected=projectFreePolarDrag(target.origin,target.start,dx,dy)
   if(!projected)return original
