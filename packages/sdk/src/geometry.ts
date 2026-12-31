@@ -506,9 +506,15 @@ function joinedPathResult(value:unknown,stations:ExtractionStations):ExtractedPa
 function joinedPathResult(value:unknown,stations?:ExtractionStations):JoinedPath{
   return segmentedPathResult(value,'joinedPath',stations) as JoinedPath
 }
-function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,paired=false):JoinedPath|OffsetPath{
-  const result=objectRecord(value,kind==='offsetLine'?['path','warnings']:['path'],['reference','measurement'])
+function ownNativeReference(value:unknown):unknown {
+  return value!==null&&typeof value==='object'&&Object.hasOwn(value,'reference')?(value as {reference:unknown}).reference:undefined
+}
+function discardResultReference(value:unknown):void {
+  try{discardUnownedNativePath(ownNativeReference(value))}catch{/* validation failure remains authoritative; never revoke a live owner */}
+}
+function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',stations?:ExtractionStations,mode:'ordinary'|'derived'|'pair'='ordinary'):JoinedPath|OffsetPath{
   try{
+    const result=objectRecord(value,kind==='offsetLine'?['path','warnings']:['path'],['reference','measurement'])
     const warnings:readonly string[]|undefined=kind==='offsetLine'?
       (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
     const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
@@ -532,24 +538,29 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     }))
     let measurement:NativeMeasurement|undefined
     if(result.measurement!==undefined){
-      if(kind!=='offsetLine'||result.reference===undefined||raw.closed)throw Error('Invalid native derived offset measurement')
+      if(mode==='ordinary'||kind!=='offsetLine'||result.reference===undefined||raw.closed)throw Error('Invalid native derived offset measurement')
       const m=objectRecord(result.measurement,['contributions','reverseSum'])
       if(typeof m.reverseSum!=='boolean'||!Array.isArray(m.contributions)||m.contributions.length!==segments.length)throw Error('Invalid native derived offset contribution roster')
-      const contributions=Object.freeze(Array.from(m.contributions,(value:unknown)=>{
-        const n=finite(value,'native contribution');if(n<0)throw Error('Invalid native derived offset contribution');return n
+      if(mode==='pair'&&m.reverseSum!==false)throw Error('Invalid native split contribution order')
+      const agrees=(a:number,b:number)=>a===b||a>0&&b>0&&Math.abs(a-b)<=Math.max(Number.MIN_VALUE*8,Math.max(a,b)*Number.EPSILON*8)
+      const contributions=Object.freeze(Array.from(m.contributions,(value:unknown,i)=>{
+        const n=finite(value,'native contribution'),segment=segments[i]!
+        if(n<0||segment.kind!=='bezier'&&!agrees(segment.length,n)||segment.kind==='bezier'&&((segment.length===0)!==(n===0)))
+          throw Error('Invalid native derived offset contribution')
+        return n
       }))
       if((m.reverseSum?contributions.reduceRight((sum,n)=>sum+n,0):contributions.reduce((sum,n)=>sum+n,0))!==length)throw Error('Invalid native derived offset total')
       measurement=Object.freeze({contributions,reverseSum:m.reverseSum})
     }
-    if(paired&&!measurement)throw Error('Missing native split measurement')
+    if(mode!=='ordinary'&&!measurement)throw Error('Missing native derived offset measurement')
     const sum=segments.reduce((total,s)=>total+s.length,0),reverseSum=measurement?.reverseSum??sum!==length
     if(length<0||!measurement&&reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
     const base={closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)}
     const joined:JoinedPath|OffsetPath=Object.freeze(kind==='offsetLine'?{...base,kind,warnings:warnings!}:{...base,kind,...(stations?{extractionStations:stations}:{})})
     paths.add(joined);joinedEvidence.set(joined,{segments,reverseSum,...(measurement?{measurement}:{})})
-    if(!paired&&result.reference!==undefined)bindNativePath(joined,result.reference)
+    if(mode!=='pair'&&result.reference!==undefined)bindNativePath(joined,result.reference)
     return markPartValue(joined)
-  }catch(error){if(!paired)discardUnownedNativePath(result.reference);throw error}
+  }catch(error){if(mode!=='pair')discardResultReference(value);throw error}
 }
 /** Offset ordered paths by signed millimeters in their directed side. */
 export function offsetLine(input:OffsetLineInput):OffsetPath
@@ -635,23 +646,26 @@ export function split(input:unknown,...rest:unknown[]):SplitResult {
   const source=o.source,inputs=captureInputs()
   const carrier=nativePathInput(source,inputs,'source'),at=tuple(o.at,inputs,'at')
   const path=source as Path
-  const raw=objectRecord(construct('split',{source:carrier,at,...(path.kind==='offsetLine'?nativeRequiredRetention():{})}),['near','far'])
+  const result=construct('split',{source:carrier,at,...(path.kind==='offsetLine'?nativeRequiredRetention():{})})
   if(path.kind==='offsetLine'){
-    // Both actual native results must parse before either owner is published.
-    const ref=(value:unknown)=>value&&typeof value==='object'&&'reference' in value?value.reference:undefined
+    // Full roster validation is inside the cleanup boundary. Even an invalid
+    // outer envelope can still have two actual allocated, unpublished peers.
+    const ownPeer=(name:'near'|'far')=>result!==null&&typeof result==='object'&&Object.hasOwn(result,name)?(result as Record<string,unknown>)[name]:undefined
     try{
-      const near=segmentedPathResult(raw.near,'offsetLine',undefined,true) as OffsetPath
-      const far=segmentedPathResult(raw.far,'offsetLine',undefined,true) as OffsetPath
-      bindNativePaths([{owner:near,value:ref(raw.near)},{owner:far,value:ref(raw.far)}])
+      const raw=objectRecord(result,['near','far'])
+      const near=segmentedPathResult(raw.near,'offsetLine',undefined,'pair') as OffsetPath
+      const far=segmentedPathResult(raw.far,'offsetLine',undefined,'pair') as OffsetPath
+      bindNativePaths([{owner:near,value:ownNativeReference(raw.near)},{owner:far,value:ownNativeReference(raw.far)}])
       const pair=Object.freeze({near,far});splitPairs.add(pair)
       return retainInputs(pair,inputs)
     }catch(error){
-      // Independently discard any unpublished native peer, including when the
-      // other response is malformed. A live owner is never revoked.
-      for(const value of [raw.near,raw.far])try{discardUnownedNativePath(ref(value))}catch{/* original validation error owns this failure */}
+      // Independently discard any supplied unpublished peer, including when
+      // the other peer or its envelope is malformed. Live owners stay intact.
+      discardResultReference(ownPeer('near'));discardResultReference(ownPeer('far'))
       throw error
     }
   }
+  const raw=objectRecord(result,['near','far'])
   const shape=(value:unknown):Path=>{
     switch(path.kind){
       case 'segment':return pathResult('segment',objectRecord(value,pathFields))
@@ -914,7 +928,7 @@ export function reverse(input:unknown,...rest:unknown[]):Path{
     case 'arc': result=arcResult(raw,(path as Arc).center);break
     case 'polyline': result=polylineResult(raw,!polylineReverseSum.get(path as Polyline));break
     case 'joinedPath': result=joinedPathResult(raw);break
-    case 'offsetLine':result=segmentedPathResult(raw,'offsetLine');break
+    case 'offsetLine':result=segmentedPathResult(raw,'offsetLine',undefined,joinedEvidence.get(path as OffsetPath)?.measurement?'derived':'ordinary');break
   }
   return retainInputs(result,inputs)
 }
