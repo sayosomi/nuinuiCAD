@@ -499,6 +499,9 @@ type JoinedPrimitive = Readonly<{kind:'line';start:Point;end:Point;length:number
   | {kind:'bezier';start:Point;end:Point;control1:Point;control2:Point;length:number}
   | {kind:'arc';start:Point;end:Point;center:Point;radius:number;startAngleDeg:number;sweepAngleDeg:number;length:number}>
 type NativeMeasurement = Readonly<{contributions:readonly number[];reverseSum:boolean}>
+// Boundary consistency only; native supplies all authoritative lengths.
+const nativeLengthAgrees=(a:number,b:number)=>Number.isFinite(b)&&(a===b||a>0&&b>0&&Math.abs(a-b)<=Math.max(Number.MIN_VALUE*8,Math.max(a,b)*Number.EPSILON*8))
+const exactPoint=(a:Point,b:Point)=>a.x===b.x&&a.y===b.y
 type JoinedEvidence = Readonly<{segments:readonly JoinedPrimitive[];reverseSum:boolean;offsetDerived?:true;measurement?:NativeMeasurement}>
 const joinedEvidence=new WeakMap<JoinedPath|OffsetPath,JoinedEvidence>()
 function isOffsetJoin(path:Path):boolean{
@@ -520,7 +523,7 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     const offsetDerived=typeof mode==='object'
     const result=kind==='offsetLine'?objectRecord(value,['path','warnings'],['reference','measurement']):
       objectRecord(value,offsetDerived?['path','offsetDerived','reference']:['path'])
-    if(offsetDerived&&(result.offsetDerived!==true||result.reference===undefined))throw Error('Invalid native offset join receipt')
+    if(offsetDerived&&(kind!=='joinedPath'||result.offsetDerived!==true||result.reference===undefined))throw Error('Invalid native offset join receipt')
     const warnings:readonly string[]|undefined=kind==='offsetLine'?
       (()=>{if(!Array.isArray(result.warnings)||result.warnings.some(w=>typeof w!=='string'||w.length>4096))throw Error('Invalid offset warnings');return Object.freeze([...result.warnings] as string[])})():undefined
     const raw=objectRecord(result.path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
@@ -532,12 +535,16 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
       const raw=objectRecord(value,kind==='line'?base:kind==='arc'?[...base,'center','radius','startAngleDeg','sweepAngleDeg']:[...base,'control1','control2'])
       const a=objectPoint(raw.start),b=objectPoint(raw.end),n=finite(raw.length,'segment length')
       if(n<0)throw Error('Invalid WASM joined segment length')
-      if(kind==='line')return Object.freeze({kind,start:a,end:b,length:n})
+      if(kind==='line'){
+        if(offsetDerived&&!nativeLengthAgrees(n,Math.hypot(b.x-a.x,b.y-a.y)))throw Error('Inconsistent native joined line length')
+        return Object.freeze({kind,start:a,end:b,length:n})
+      }
       if(kind==='bezier')return Object.freeze({kind,start:a,end:b,length:n,control1:objectPoint(raw.control1),control2:objectPoint(raw.control2)})
       if(kind==='arc'){
         const radius=finite(raw.radius,'radius'),sweepAngleDeg=finite(raw.sweepAngleDeg,'sweep angle')
         const startAngleDeg=finite(raw.startAngleDeg,'start angle')
         if(radius<=0||Math.abs(sweepAngleDeg)>360||startAngleDeg<0||startAngleDeg>360)throw Error('Invalid WASM joined arc')
+        if(offsetDerived&&!nativeLengthAgrees(n,radius*Math.abs(sweepAngleDeg*(Math.PI/180))))throw Error('Inconsistent native joined arc length')
         return Object.freeze({kind,start:a,end:b,length:n,center:objectPoint(raw.center),radius,sweepAngleDeg,startAngleDeg})
       }
       throw Error('Invalid WASM joined primitive')
@@ -548,10 +555,9 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
       const m=objectRecord(result.measurement,['contributions','reverseSum'])
       if(typeof m.reverseSum!=='boolean'||!Array.isArray(m.contributions)||m.contributions.length!==segments.length)throw Error('Invalid native derived offset contribution roster')
       if(mode==='pair'&&m.reverseSum!==false)throw Error('Invalid native split contribution order')
-      const agrees=(a:number,b:number)=>a===b||a>0&&b>0&&Math.abs(a-b)<=Math.max(Number.MIN_VALUE*8,Math.max(a,b)*Number.EPSILON*8)
       const contributions=Object.freeze(Array.from(m.contributions,(value:unknown,i)=>{
         const n=finite(value,'native contribution'),segment=segments[i]!
-        if(n<0||segment.kind!=='bezier'&&!agrees(segment.length,n)||segment.kind==='bezier'&&((segment.length===0)!==(n===0)))
+        if(n<0||segment.kind!=='bezier'&&!nativeLengthAgrees(segment.length,n)||segment.kind==='bezier'&&((segment.length===0)!==(n===0)))
           throw Error('Invalid native derived offset contribution')
         return n
       }))
@@ -563,8 +569,19 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
     if(length<0||!measurement&&reverseSum&&segments.reduceRight((total,s)=>total+s.length,0)!==length)throw Error('Invalid WASM joined total length')
     if(offsetDerived){
       const first=segments[0]!.start,last=segments.at(-1)!.end
-      if(raw.closed!==mode.closed||start.x!==first.x||start.y!==first.y||end.x!==last.x||end.y!==last.y||
+      if(raw.closed!==mode.closed||!exactPoint(start,first)||!exactPoint(end,last)||
+        raw.closed&&Math.hypot(start.x-end.x,start.y-end.y)>1e-9*(1+8*Number.EPSILON)||
         (mode.reverseOf?length!==mode.reverseOf.length:reverseSum))throw Error('Inconsistent native offset join result')
+      if(mode.reverseOf){
+        const old=joinedEvidence.get(mode.reverseOf)!.segments
+        if(old.length!==segments.length||!segments.every((s,i)=>{
+          const prior=old[old.length-i-1]!
+          if(s.kind!==prior.kind||s.length!==prior.length||!exactPoint(s.start,prior.end)||!exactPoint(s.end,prior.start))return false
+          if(s.kind==='bezier'&&prior.kind==='bezier')return exactPoint(s.control1,prior.control2)&&exactPoint(s.control2,prior.control1)
+          if(s.kind==='arc'&&prior.kind==='arc')return exactPoint(s.center,prior.center)&&s.radius===prior.radius&&s.sweepAngleDeg===-prior.sweepAngleDeg
+          return s.kind==='line'&&prior.kind==='line'
+        }))throw Error('Inconsistent native offset join reversal')
+      }
     }
     const base={closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)}
     const joined:JoinedPath|OffsetPath=Object.freeze(kind==='offsetLine'?{...base,kind,warnings:warnings!}:{...base,kind,...(stations?{extractionStations:stations}:{})})
