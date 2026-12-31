@@ -717,9 +717,10 @@ and the legacy .nui route remain separate. No source mutation is involved.
 
 For the #3545 numeric-drag development runtime, a separate compiler-certified
 transient Canvas artifact intersects the normal typed argument table with a
-static, unique original part call-site chain. The first run must consume both
-original offset literals on a cold traversal and emit the actual returned SDK
-Point object at the selected output path; equal coordinates are not identity.
+static, unique original part call-site chain. The cold traversal must consume
+each writable point or offset coordinate literal exactly once. It must emit
+the actual returned SDK Point object at the selected output path. Equal
+coordinates cannot establish identity.
 Subsequent runs use the same
 isolated Worker and skip cache hits along the target's ancestor chain, then
 use ordinary producer/input keys for dependent parts. Source-recording
@@ -732,7 +733,7 @@ gesture only from the current normal preview, verifies a cold baseline
 against its actual visible geometry and retains one transient Worker. The
 motion scheduler keeps at most one in-flight run and the newest queued
 coordinates, with no source edits or author recompilation during motion.
-Release prepares one ordinary proposal from the exact two finite literal
+Release prepares one ordinary proposal from the certified finite literal
 spans. The normal proposal must emit identical geometry and the edit-mapped
 selected occurrence; only then does the Host perform a single native
 workspace transaction. An exact verified source-change receipt retains the
