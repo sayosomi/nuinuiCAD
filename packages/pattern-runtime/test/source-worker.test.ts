@@ -36,7 +36,7 @@ test('real Worker binds serialized selection to exact source site and actual par
     const page=await browser.newPage()
     await page.goto('http://127.0.0.1:'+addr.port)
     await page.addScriptTag({content:host})
-    await checkReturnedParts(pattern=>page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm}))
+    await checkReturnedParts((pattern,matching)=>page.evaluate(({pattern,wasm,matching})=>window.patternTest.parts(pattern,wasm,matching),{pattern,wasm,matching}))
     const run=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.run(pattern,wasm,input),{pattern,input,wasm})
     const fresh=(pattern:PreparedPattern,input:unknown)=>page.evaluate(({pattern,input,wasm})=>window.patternTest.fresh(pattern,wasm,input),{pattern,input,wasm})
     const stats=()=>page.evaluate(()=>window.patternTest.stats())

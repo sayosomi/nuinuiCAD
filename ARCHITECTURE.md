@@ -651,7 +651,7 @@ against the matching source table. For traced Canvas previews the same
 serialization records actual returned Part objects, their invocation frames
 and emitted containment separately from geometry construction provenance.
 The private Browser Worker channel pins the actual returned-Part/body manifest
-against the original reply and current publication. Generic transports cannot
+against the exact admitted bundle, WASM, export, input and original reply. Generic transports cannot
 mint membership authority. The session independently verifies nearest structural
 parents, same-object aliases, current source and complete ordered Canvas geometry.
 Canonical body membership excludes synthetic

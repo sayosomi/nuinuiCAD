@@ -6,7 +6,7 @@ import { acceptReturnedParts, containsReturnedBody, visibleReturnedBodies } from
 import { createCanvasNavigation } from '../src/canvas-navigation.ts'
 import { PatternSession } from '../src/session.ts'
 
-export async function checkReturnedParts(run:(pattern:PreparedPattern)=>ReturnType<typeof captureParts>){
+export async function checkReturnedParts(run:(pattern:PreparedPattern,matching?:boolean)=>ReturnType<typeof captureParts>){
   const snapshot={projectId:'returned',revision:'1',dependencies:[],files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc} from '@nuinuicad/sdk'
 const Leaf=definePart((_:object)=>({dot:point(1,1)}))
@@ -33,6 +33,12 @@ export const view=canvas({draw:()=>Root({})})
   assert.equal(result.status,'success')
   assert.ok(tree&&publication&&result.canvasGeometry&&result.sourceOutputs)
   assert.ok(!('returnedParts' in result))
+  const different=await run(pattern,false)
+  assert.equal(different.result.status,'success')
+  if(different.result.status!=='success')throw Error('Expected useful geometry')
+  assert.equal(different.tree,undefined)
+  assert.equal(different.receipt,undefined)
+  assert.deepEqual(different.result.canvasGeometry,result.canvasGeometry)
   const {parts,bodies}=tree
   assert.deepEqual(parts.map(p=>[p.parent,p.start,p.end]),[
     [-1,0,13],[0,0,4],[1,1,2],[1,2,3],[1,4,4],[0,4,8],[5,5,6],[5,6,7],[5,8,8],[0,12,13]

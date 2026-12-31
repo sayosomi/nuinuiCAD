@@ -112,12 +112,30 @@ function validSourceUses(value:unknown):value is readonly SourceUse[]{
   })
 }
 
-// Sole producer is the real, validated private Worker response below. A
-// replaceable transport can see a challenge, but cannot publish authority.
-const returnedPartReceipts=new WeakMap<WorkerReply,{id:string;receipt:string}>()
-export function readReturnedPartReceipt(reply:WorkerReply,id:string,consume=true):unknown{
+// The current session registers the admitted request before allowing it to
+// travel to the transport. The actual private Worker response alone can
+// publish membership for that exact request and original reply object.
+const partRequests=new WeakMap<PartPublication,{bundle:string;wasm:Uint8Array;exportName:string;inputJson:string}>()
+const returnedPartReceipts=new WeakMap<WorkerReply,{publication:PartPublication;receipt:string}>()
+export function preparePartPublication(bundle:string,wasm:Uint8Array,exportName:string,input:unknown):{publication:PartPublication;input:unknown}|undefined{
+  const id=globalThis.crypto?.randomUUID?.()
+  if(!id)return
+  const inputJson=JSON.stringify(input)
+  if(typeof inputJson!=='string'||inputJson.length>MAX_INPUT_CHARS)return
+  const publication=Object.freeze({id})
+  partRequests.set(publication,{bundle,wasm:snapshotWasm(wasm),exportName,inputJson})
+  return {publication,input:JSON.parse(inputJson)}
+}
+function currentPartRequest(publication:PartPublication|undefined,bundle:string,wasm:Uint8Array,exportName:string,inputJson:string):PartPublication|undefined{
+  if(!publication)return
+  const current=partRequests.get(publication)
+  if(!current)return
+  partRequests.delete(publication)
+  return current.bundle===bundle&&current.exportName===exportName&&current.inputJson===inputJson&&sameWasm(current.wasm,wasm)?publication:undefined
+}
+export function readReturnedPartReceipt(reply:WorkerReply,publication:PartPublication,consume=true):unknown{
   const received=returnedPartReceipts.get(reply)
-  if(!received||received.id!==id)return
+  if(!received||received.publication!==publication)return
   if(consume)returnedPartReceipts.delete(reply)
   try{return JSON.parse(received.receipt)}catch{return undefined}
 }
@@ -152,6 +170,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
     if (typeof inputJson !== 'string' || inputJson.length > MAX_INPUT_CHARS) {
       return Promise.resolve({ status: 'error', diagnostic: 'Input is not bounded JSON data' })
     }
+    publication=currentPartRequest(publication,bundle,artifact,exportName,inputJson)
     if (this.started) {
       const initial=this.initialized
       if (!persistent || !this.persistent || this.transientCanvas!==transientCanvas || !this.frame || !this.port || this.settle || !initial
@@ -244,7 +263,7 @@ export class BrowserWorkerTransport implements ExecutionTransport {
                   // original identity and bytes before exposing the reply.
                   try{
                     const receipt=JSON.stringify(message.returnedParts)
-                    if(receipt&&receipt.length<=2*1024*1024)returnedPartReceipts.set(reply,{id:publication.id,receipt})
+                    if(receipt&&receipt.length<=2*1024*1024)returnedPartReceipts.set(reply,{publication,receipt})
                   }catch{/* Membership alone is optional. */}
                 }
               }

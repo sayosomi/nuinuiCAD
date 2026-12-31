@@ -1,5 +1,5 @@
 import { acceptReturnedParts, type ReturnedParts } from './returned-parts.ts'
-import { readReturnedPartReceipt } from './browser.ts'
+import { preparePartPublication, readReturnedPartReceipt } from './browser.ts'
 import { completeBetweenUses, completeFixedConstructionUses, matchingFixedConstructionLedgers } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters, validOffsetUse, matchingOffsetLedgers } from './offset-invocation.ts'
 import { matchingCornerBindings, completeConstructionUseRosters, matchesPairObject, directConstructionBindingValidator } from './split-invocation.ts'
@@ -11,7 +11,7 @@ import { validInspectionSites, validBindingInspectionSites, validSpreadAngleCens
 import type { SourceSites } from './source-sites.ts'
 import type { CanvasGeometry, SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
-import type { PartPublication, ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
+import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
 
 // Host-owned lifecycle. The transport is replaceable; this development
@@ -124,11 +124,12 @@ export class PatternSession {
           transport?.dispose()
         }, this.timeoutMs)
       })
-      const id=preview&&sites?globalThis.crypto?.randomUUID?.():undefined
-      const publication:PartPublication|undefined=id?{id}:undefined
-      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, input,reusable,transientCanvas,publication)])
+      const prepared=preview&&sites?preparePartPublication(bundle,artifact,identity.entry.exportName,input):undefined
+      const publication=prepared?.publication
+      const id=publication?.id
+      let result = await Promise.race([timeout, transport.run(bundle, artifact, identity.entry.exportName, prepared?prepared.input:input,reusable,transientCanvas,publication)])
       if (sequence !== this.sequence || !this.canRun(identity)) return { status: 'cancelled' }
-      const receipt=id&&result.status==='success'?readReturnedPartReceipt(result,id):undefined
+      const receipt=publication&&result.status==='success'?readReturnedPartReceipt(result,publication):undefined
       if(result.status==='success'&&result.offsetWarnings!==undefined&&(!preview||!validOffsetWarnings(result.offsetWarnings))){
         const failure={status:'error',diagnostic:'Invalid offset warning receipt'} as const
         this.latest={identity,result:failure};return failure

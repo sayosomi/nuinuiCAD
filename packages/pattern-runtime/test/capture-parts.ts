@@ -11,7 +11,7 @@ export async function captureParts(pattern:PreparedPattern,wasm:Uint8Array,trans
       const sink=args[6]
       publication=sink?.id
       const result=await transport.run(...args)
-      if(publication)receipt=readReturnedPartReceipt(result,publication,false)
+      if(sink)receipt=readReturnedPartReceipt(result,sink,false)
       return result
     },
     dispose:()=>transport.dispose()
