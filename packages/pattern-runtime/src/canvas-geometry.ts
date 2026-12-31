@@ -24,7 +24,8 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
     if(totalPathChars>2*1024*1024||seen.has(id))return false
     seen.add(id)
     const selected=atPath(value,path)
-    if(!isRecord(selected)||row.measurement!==undefined&&row.kind!=='offsetLine')return false
+    if(!isRecord(selected))return false
+    if('measurement' in row&&(!Object.hasOwn(row,'measurement')||row.measurement===undefined||row.kind!=='offsetLine'&&row.kind!=='joinedPath'))return false
     if('offsetDerived' in row&&(!Object.hasOwn(row,'offsetDerived')||row.kind!=='joinedPath'||row.offsetDerived!==true))return false
     if(row.kind==='point'){
       if(!point(row.point)||!samePoint(selected,row.point))return false
@@ -90,7 +91,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         // This is a data-plane consistency check only: no reference token or
         // source authority crosses the Canvas transport.
         const m=row.measurement
-        if(!offset||row.closed||!isRecord(m)||Object.keys(m).length!==2||m.reverseSum!==row.reverseSum||
+        if(!preserveGaps||row.closed||!isRecord(m)||Object.keys(m).length!==2||!Object.hasOwn(m,'contributions')||!Object.hasOwn(m,'reverseSum')||m.reverseSum!==row.reverseSum||
           !Array.isArray(m.contributions)||m.contributions.length!==row.segments.length)return false
         const contributions=m.contributions
         for(let i=0;i<contributions.length;i++){

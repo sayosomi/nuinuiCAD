@@ -34,7 +34,9 @@ use super::offset_types::{
 };
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
 use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360};
-use super::split_line_evaluator::{offset_segment_length, split_identity_free_geometry};
+use super::split_line_evaluator::{
+    offset_segment_length, split_identity_free_geometry, SplitOrigin,
+};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -127,6 +129,7 @@ enum Geometry {
     NativePathVerifyOffsetJoined {
         reference: Object<WirePath>,
         path: Object<WirePath>,
+        measurement: Option<Object<WireNativeMeasurement>>,
     },
     NativePathStats {
         instance: String,
@@ -282,6 +285,25 @@ enum Geometry {
         end_angle: WireNumber,
         end_length: WireNumber,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireNativeMeasurement {
+    contributions: Vec<WireNumber>,
+    reverse_sum: bool,
+}
+impl WireNativeMeasurement {
+    fn native(self) -> native_path_reference::NativePathMeasurement {
+        native_path_reference::NativePathMeasurement {
+            contributions: self
+                .contributions
+                .into_iter()
+                .map(|value| value.0)
+                .collect(),
+            reverse_sum: self.reverse_sum,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1282,12 +1304,10 @@ fn split_path_result(shape: &Value) -> Result<Value, String> {
 }
 fn actual_offset_split_path(
     shape: &Value,
+    kind: &str,
 ) -> Result<(Value, native_path_reference::NativePathMeasurement), String> {
     let path = canonical_segmented_path(shape)?;
-    if path["kind"] != "offsetLine"
-        || path["closed"] != false
-        || native_number(&path, "length")? <= 0.0
-    {
+    if path["kind"] != kind || path["closed"] != false || native_number(&path, "length")? <= 0.0 {
         return Err("Invalid native offset split result".into());
     }
     let segments = path["segments"]
@@ -1322,24 +1342,40 @@ fn split_result(
     at: [WireNumber; 2],
     retention: Option<NativeRetention>,
 ) -> Result<Value, String> {
-    if offset_joined_origin(&source)? {
-        return Err("Splitting joined offset paths is not yet supported".into());
-    }
+    let offset_joined = offset_joined_origin(&source)?;
     let source = traversal_path(source)?;
-    let derived = source["kind"] == "offsetLine";
+    let origin = if offset_joined {
+        SplitOrigin::OffsetJoined
+    } else if source["kind"] == "offsetLine" {
+        SplitOrigin::OffsetLine
+    } else {
+        SplitOrigin::Ordinary
+    };
+    let derived = origin != SplitOrigin::Ordinary;
     if derived && !matches!(retention, Some(NativeRetention::Required)) {
         return Err("Split failed: invalid-source".into());
     }
     if !derived && retention.is_some() {
         return Err("Native split retention requires an offset path".into());
     }
-    let (near, far) = split_identity_free_geometry(&source, measurement_point(at)?)
+    let (near, far) = split_identity_free_geometry(&source, origin, measurement_point(at)?)
         .map_err(|e| format!("Split failed: {e}"))?;
     if derived {
-        let (near, nm) = actual_offset_split_path(&near)?;
-        let (far, fm) = actual_offset_split_path(&far)?;
+        let kind = if offset_joined {
+            "joinedPath"
+        } else {
+            "offsetLine"
+        };
+        let (near, nm) = actual_offset_split_path(&near, kind)?;
+        let (far, fm) = actual_offset_split_path(&far, kind)?;
         let references =
-            native_path_reference::retain_derived(&[(&near, Some(&nm)), (&far, Some(&fm))])?;
+            native_path_reference::retain_derived([(&near, &nm), (&far, &fm)], offset_joined)?;
+        if offset_joined {
+            return Ok(json!({
+                "near":{"path":near,"offsetDerived":true,"measurement":nm,"reference":references[0]},
+                "far":{"path":far,"offsetDerived":true,"measurement":fm,"reference":references[1]}
+            }));
+        }
         return Ok(
             json!({"near":{"path":near,"warnings":[],"measurement":nm,"reference":references[0]},"far":{"path":far,"warnings":[],"measurement":fm,"reference":references[1]}}),
         );
@@ -1484,6 +1520,14 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
     match kind {
         "joinedPath" if offset_joined => {
             let canonical = canonical_segmented_path(&next)?;
+            if let Some(measurement) = measurement {
+                let reversed = measurement.reversed();
+                let references =
+                    native_path_reference::retain_derived([(&canonical, &reversed)], true)?;
+                return Ok(
+                    json!({"path":canonical,"offsetDerived":true,"measurement":reversed,"reference":references[0]}),
+                );
+            }
             let reference = native_path_reference::retain_offset_joined(&canonical)?;
             Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}))
         }
@@ -1493,7 +1537,7 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
             if let Some(measurement) = measurement {
                 let reversed = measurement.reversed();
                 let references =
-                    native_path_reference::retain_derived(&[(&canonical, Some(&reversed))])?;
+                    native_path_reference::retain_derived([(&canonical, &reversed)], false)?;
                 Ok(
                     json!({"path":canonical,"warnings":[],"measurement":reversed,"reference":references[0]}),
                 )
@@ -1597,12 +1641,19 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                     generation,
                 }),
             path: Object(path @ WirePath::JoinedPath { .. }),
+            measurement,
         } => {
             // Evidence only: this does not admit raw geometry, allocate a
             // token, remeasure or perform any construction. Compare the exact
             // decoded receipt against the live native-owned record.
             let receipt = serde_json::to_value(path).map_err(|e| e.to_string())?;
-            native_path_reference::verify_offset_joined(&instance, &slot, &generation, &receipt)
+            native_path_reference::verify_offset_joined(
+                &instance,
+                &slot,
+                &generation,
+                &receipt,
+                measurement.map(|Object(value)| value.native()).as_ref(),
+            )
         }
         Geometry::NativePathVerifyOffsetJoined { .. } => {
             Err("Expected an offset-joined native path receipt".into())

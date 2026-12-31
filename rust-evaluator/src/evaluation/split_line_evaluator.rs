@@ -1026,12 +1026,21 @@ fn split_geometry(
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplitOrigin {
+    Ordinary,
+    OffsetLine,
+    OffsetJoined,
+}
+
 // Identity-free SDK outputs use the native split routines as shape
 // computation only. Blank transient metadata is stripped by the caller;
 // no document IDs or synthetic source receipts are assigned.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn split_identity_free_geometry(
     geometry: &Value,
+    origin: SplitOrigin,
     point: Point,
 ) -> Result<(Value, Value), &'static str> {
     let split_point = ComputedPoint {
@@ -1044,11 +1053,13 @@ pub(crate) fn split_identity_free_geometry(
         .get("kind")
         .and_then(Value::as_str)
         .ok_or("invalid-source")?;
-    let result = match kind {
-        "bezierCurve" => {
+    let result = match (kind, origin) {
+        ("bezierCurve", SplitOrigin::Ordinary) => {
             split_bezier_curve_impl(geometry, &split_point, "", "", Value::Null, false)
         }
-        "line" | "arcLine" | "polyline" | "joinedPath" | "offsetLine" => {
+        ("line" | "arcLine" | "polyline", SplitOrigin::Ordinary)
+        | ("joinedPath", SplitOrigin::Ordinary | SplitOrigin::OffsetJoined)
+        | ("offsetLine", SplitOrigin::OffsetLine) => {
             split_geometry(geometry, &split_point, "", "", Value::Null)
         }
         _ => return Err("invalid-source"),
@@ -1058,7 +1069,9 @@ pub(crate) fn split_identity_free_geometry(
             // Retained joined primitives already carry their exact native
             // lengths, including prior reverse rounding. Sum the actual
             // output list rather than recomputing original retained cubics.
-            if kind == "joinedPath" {
+            // Offset descendants keep the materialized split's 32-step
+            // public total even when retained cubics carry 16-step lengths.
+            if kind == "joinedPath" && origin == SplitOrigin::Ordinary {
                 for path in [&mut pair.near, &mut pair.far] {
                     let length = path["segments"]
                         .as_array()

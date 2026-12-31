@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { point, segment, bezier, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
-import { initializeGeometryWasm, nativePathReferenceStats, disposeNativePathReferences } from '@nuinuicad/sdk/development'
+import { canvasGeometry, initializeGeometryWasm, nativePathReferenceStats, disposeNativePathReferences } from '@nuinuicad/sdk/development'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected real WASM')
 initializeGeometryWasm(new WebAssembly.Module(readFileSync(artifact)))
@@ -11,7 +11,7 @@ const source=offsetLine([segment(point(0,0),point(10,0))],2)
 const cut=point(4,-2)
 const stats=()=>nativePathReferenceStats()
 const before=stats()
-type NativePeer={path:{kind:string;length:number};measurement?:{contributions:number[];reverseSum:boolean};reference?:unknown;extra?:boolean}
+type NativePeer={offsetDerived?:unknown;path:{kind:string;length:number};measurement?:{contributions:number[];reverseSum:boolean};reference?:unknown;extra?:boolean}
 type PairReceipt={near:NativePeer;far:NativePeer;extra?:boolean}
 const record=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value)
 function badReceipt<T,G>(operation:()=>T, matches:(geometry:unknown)=>geometry is G, mutate:(geometry:G)=>void):T{
@@ -85,11 +85,79 @@ assert.throws(()=>badReceipt(()=>reverse(gapJoined),joinReceipt,g=>{
   g.path.startTangentAngleDeg=g.path.startTangentAngleDeg===0?1:0
 }),/Native offset join receipt inconsistent/)
 assert.deepEqual(stats(),gapStats)
+const joinedCorruptions:((g:PairReceipt)=>void)[]=[
+  ...pairCorruptions,
+  g=>{delete g.near.offsetDerived},
+  g=>{g.far.offsetDerived=1},
+  g=>{[g.near.reference,g.far.reference]=[g.far.reference,g.near.reference]},
+  g=>{[g.near,g.far]=[g.far,g.near]},
+]
+for(const corrupt of joinedCorruptions){
+  assert.throws(()=>badReceipt(()=>split(joined,cut),pairReceipt,corrupt))
+  assert.deepEqual(stats(),gapStats)
+  assert.deepEqual(onLine(joined,{ratio:.5}),point(5,-2))
+}
+// Moving a single binary64 step passes line agreement. Only native
+// custody distinguishes this otherwise consistent total and sidecar.
+for(const half of ['near','far'] as const){
+  assert.throws(()=>badReceipt(()=>split(joined,cut),pairReceipt,g=>{
+    const peer=g[half]
+    peer.path.length+=2**-50
+    peer.measurement!.contributions[0]=peer.path.length
+  }),/Native offset join receipt inconsistent/)
+  assert.deepEqual(stats(),gapStats)
+}
+const gapRow=canvasGeometry(gapJoined,[])
+assert.ok(gapRow?.kind==='joinedPath')
+const first=gapRow.segments[0]!
+assert.ok(first.kind==='bezier')
+const station=point((first.start.x+3*first.control1.x+3*first.control2.x+first.end.x)/8,
+  (first.start.y+3*first.control1.y+3*first.control2.y+first.end.y)/8)
+assert.throws(()=>badReceipt(()=>split(gapJoined,station),pairReceipt,g=>{
+  const parts=g.far.measurement!.contributions
+  assert.ok(parts.length>1)
+  assert.notEqual(parts[0],parts[1])
+  ;[parts[0],parts[1]]=[parts[1]!,parts[0]!]
+  assert.equal(parts.reduce((a,b)=>a+b,0),g.far.path.length)
+}),/Native offset join receipt inconsistent/)
+assert.deepEqual(stats(),gapStats)
+const measured=split(gapJoined,station).far
+const measuredStats=stats()
+for(const corrupt of [...joinCorruptions,...reverseCorruptions,
+  (g:JoinReceipt)=>{g.measurement!.reverseSum=false},
+  (g:JoinReceipt)=>{g.measurement!.contributions.reverse()}]){
+  assert.throws(()=>badReceipt(()=>reverse(measured),joinReceipt,corrupt))
+  assert.deepEqual(stats(),measuredStats)
+}
+assert.throws(()=>badReceipt(()=>reverse(measured),joinReceipt,g=>{
+  g.path.startTangentAngleDeg=g.path.startTangentAngleDeg===0?1:0
+}),/Native offset join receipt inconsistent/)
+assert.deepEqual(stats(),measuredStats)
+assert.equal(reverse(measured).length,measured.length)
 const ordinary=segment(point(0,0),point(10,0))
+const plain=join([ordinary])
+assert.throws(()=>badReceipt(()=>split(plain,point(4,0)),pairReceipt,g=>{
+  g.far.offsetDerived=true
+  g.far.measurement={contributions:[6],reverseSum:false}
+}),/Unknown argument/)
 assert.throws(()=>badReceipt(()=>join([ordinary]),joinReceipt,g=>{g.offsetDerived=true}))
 // A malformed response that duplicates a still-live source's native token
 // must never revoke that source. A missing actual token cannot be recovered
 // from the malformed receipt; terminal disposal owns all remaining data.
+const entries=()=> (stats() as {entries:number}).entries
+let joinedToken:unknown
+const live=badReceipt(()=>join([source]),joinReceipt,g=>{joinedToken=g.reference})
+assert.ok(joinedToken)
+for(const corrupt of [
+  (g:PairReceipt)=>{g.far=g.near},
+  (g:PairReceipt)=>{g.near.reference=joinedToken},
+  (g:PairReceipt)=>{delete g.far.reference},
+]){
+  const count=entries()
+  assert.throws(()=>badReceipt(()=>split(live,cut),pairReceipt,corrupt))
+  assert.equal(entries(),count+1,'only the withheld token remains for terminal disposal')
+  assert.deepEqual(onLine(live,{ratio:.5}),point(5,-2))
+}
 let sourceToken:unknown
 const other=badReceipt(()=>offsetLine([segment(point(0,10),point(10,10))],2),offsetReceipt,
   g=>{sourceToken=g.reference})
