@@ -82,6 +82,9 @@ test('real wasm: directed arcs, three circle points, public measurement and inva
   assert.equal(through.ok,true);close(through.geometry.path.length,5*Math.PI);close(xy(through.geometry.path.end),[0,10])
   for(const input of [{op:'arc',center:[0,0],radius:0,startAngle:0,endAngle:90,direction:'clockwise'},
     {op:'arc',center:[1e308,0],radius:1e308,startAngle:0,endAngle:90,direction:'counterclockwise'},
+    {op:'arc',center:[0,0],radius:100,startAngle:1e16,endAngle:1e16+90,direction:'counterclockwise'},
+    {op:'arc',center:[0,0],radius:100,startAngle:1e20,endAngle:1e20+16384,direction:'counterclockwise'},
+    {op:'arc',center:[1e16,1e16],radius:1,startAngle:0,endAngle:90,direction:'counterclockwise'},
     {op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'invalid'},
     {op:'through',point1:[0,0],point2:[1,0],point3:[2,0],startAngle:0,endAngle:90}]){
     assert.equal(h.call(input).ok,false)

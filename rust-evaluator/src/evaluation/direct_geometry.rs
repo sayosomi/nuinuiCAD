@@ -167,6 +167,33 @@ fn arc_result(arc: StructuralArcLine, direction: &str) -> Result<Value, String> 
     let presentation_start =
         start_radius.unwrap_or_else(|| super::math::normalize_degrees(arc.start_angle_deg));
     finite(&[presentation_start])?;
+    // At extreme finite angles the legacy structural kernel may produce
+    // independently rounded endpoint vectors inconsistent with its sweep.
+    // Do not expose a Path whose canonical endpoint and traversal disagree.
+    // Reuse the same native kernel for this bounded admission proof; this
+    // does not replace any authored geometry or change legacy evaluation.
+    if arc.radius > super::math::CIRCLE_EPSILON {
+        if start_radius.is_none() || end_radius.is_none() {
+            return Err("Arc endpoints cannot be represented at this coordinate precision".into());
+        }
+        let reconstructed = direct_arc_geometry_kernel(
+            arc.center,
+            arc.radius,
+            presentation_start,
+            presentation_start + arc.sweep_angle_deg,
+            direction,
+        );
+        let tolerance = super::math::CIRCLE_EPSILON.max(arc.radius * f64::EPSILON * 16.0);
+        for (actual, expected) in [
+            (arc.start, reconstructed.start),
+            (arc.end, reconstructed.end),
+        ] {
+            let deviation = (actual.x - expected.x).hypot(actual.y - expected.y);
+            if !deviation.is_finite() || deviation > tolerance {
+                return Err("Arc endpoints and signed sweep are numerically inconsistent".into());
+            }
+        }
+    }
 
     for angle in [start, end, start_radius, end_radius].into_iter().flatten() {
         finite(&[angle])?;
@@ -618,6 +645,9 @@ mod native_controls {
             json!({"op":"arc","center":[0,0],"radius":-1,"startAngle":0,"endAngle":90,"direction":"clockwise"}),
             json!({"op":"arc","center":[0,0],"radius":10,"startAngle":0,"endAngle":90,"direction":"sideways"}),
             json!({"op":"arc","center":[1e308,0],"radius":1e308,"startAngle":0,"endAngle":90,"direction":"counterclockwise"}),
+            json!({"op":"arc","center":[0,0],"radius":100,"startAngle":1e16,"endAngle":1e16+90.0,"direction":"counterclockwise"}),
+            json!({"op":"arc","center":[0,0],"radius":100,"startAngle":1e20,"endAngle":1e20+16384.0,"direction":"counterclockwise"}),
+            json!({"op":"arc","center":[1e16,1e16],"radius":1,"startAngle":0,"endAngle":90,"direction":"counterclockwise"}),
             json!({"op":"through","point1":[0,0],"point2":[1,0],"point3":[2,0],"startAngle":0,"endAngle":90}),
             json!({"op":"through","point1":[0,0],"point2":[0,0],"point3":[-1,1],"startAngle":0,"endAngle":90}),
         ] {
