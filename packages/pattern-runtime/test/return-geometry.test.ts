@@ -1,5 +1,6 @@
+// @vitest-environment node
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import { inspectReturnGeometry, mayAddReturnGeometry, proposeReturnGeometry } from '../src/compiler.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
 

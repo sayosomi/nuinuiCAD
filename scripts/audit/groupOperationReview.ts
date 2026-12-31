@@ -9,7 +9,7 @@ export const groupOperationFamilies = {
     "findUnusedItems", "showEvaluationResult", "copySourceGeometryReference",
     "convertPointToXYOffset", "convertPointToAngleDistanceOffset", "convertPointToCoordinate",
     "convertGeometryToConst", "convertConstToDrawableGeometry",
-    "stepSourceValueForward", "stepSourceValueBackward",
+    "stepSourceValueForward", "stepSourceValueBackward", "addReturnGeometry",
   ],
   "runtime-selection-and-mutation": [
     "clearCanvasSelection", "selectParentGroup", "selectInstance", "duplicateAsSnapshot",
@@ -54,7 +54,7 @@ const nativeRegistrationGroups: readonly {
   { file: "canvasGridCommandFeature.ts", method: "registerCommand", family: "canvas-presentation", arguments: ["\"nuinuiCAD.toggleCanvasGrid\"", "\"nuinuiCAD.configureCanvasGrid\""] },
   { file: "coordinateOffsetConversionCommandFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID"] },
   { file: "coordinatePointConversionCommandFeature.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID", "VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID"] },
-  { file: "extension.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["\"nuinuiCAD.findUnusedItems\"", "\"nuinuiCAD.copyCanvasReference\"", "\"nuinuiCAD.explainEmptyCanvasCopyShortcut\"", "\"nuinuiCAD.explainEmptyCanvasDefinitionShortcut\"", "\"nuinuiCAD.goToSourceDefinition\"", "\"nuinuiCAD.goToSourceDefinitionFromCanvasShortcut\"", "\"nuinuiCAD.revealInCanvas\"", "NUI_CHOICE_QUICK_FIX_APPLY_COMMAND"] },
+  { file: "extension.ts", method: "registerCommand", family: "source-and-runtime-identity", arguments: ["\"nuinuiCAD.addReturnGeometry\"", "\"nuinuiCAD.findUnusedItems\"", "\"nuinuiCAD.copyCanvasReference\"", "\"nuinuiCAD.explainEmptyCanvasCopyShortcut\"", "\"nuinuiCAD.explainEmptyCanvasDefinitionShortcut\"", "\"nuinuiCAD.goToSourceDefinition\"", "\"nuinuiCAD.goToSourceDefinitionFromCanvasShortcut\"", "\"nuinuiCAD.revealInCanvas\"", "NUI_CHOICE_QUICK_FIX_APPLY_COMMAND"] },
   { file: "extension.ts", method: "registerCompletionItemProvider", family: "source-and-runtime-identity", arguments: ["nuiCompletionSelector"] },
   { file: "extension.ts", method: "registerSignatureHelpProvider", family: "source-and-runtime-identity", arguments: ["nuiSignatureHelpSelector"] },
   { file: "extension.ts", method: "registerDefinitionProvider", family: "source-and-runtime-identity", arguments: ["nuiDefinitionSelector"] },
