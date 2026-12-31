@@ -152,7 +152,10 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext) {
   let entryProjection={source:'',available:false,settled:false}
   const commandEvents:string[]=[]
   const noteCommand=(phase:string)=>{
-    if(context.extensionMode===vscode.ExtensionMode.Test){commandEvents.push(phase);if(commandEvents.length>32)commandEvents.shift()}
+    // The test-only witness never participates in normal command admission.
+    // Minimal host mocks have no extension mode; do not consult the VS Code
+    // enum in that case or accidentally make observation a prerequisite.
+    if(context.extensionMode!==undefined&&context.extensionMode===vscode.ExtensionMode.Test){commandEvents.push(phase);if(commandEvents.length>32)commandEvents.shift()}
   }
   const publishEntryContext=(source:string,available:boolean,settled:boolean)=>{
     entryProjection={source,available,settled}
