@@ -1103,6 +1103,14 @@ test('private native reference ownership follows actual live SDK values and aban
 })
 
 
+test('ordinary and retained native custody share one atomic ownership lifetime',()=>{
+  const result=spawnSync(process.execPath,['--expose-gc','--import','tsx',join(sdk,'test/native-ordinary-custody.ts')],{
+    cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
+  })
+  assert.equal(result.status,0,result.stdout+'\n'+result.stderr)
+  assert.match(result.stdout,/PASS mixed native custody/)
+})
+
 test('malformed actual native split/reverse receipts fail closed and release supplied unpublished peers',()=>{
   const result=spawnSync(process.execPath,['--import','tsx',resolve(sdk,'test/native-offset-split-validation.ts')],{
     cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,

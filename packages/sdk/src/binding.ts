@@ -9,14 +9,18 @@ type GeometryExports = {
 
 let binding: GeometryExports | undefined
 type NativeReference = Readonly<{kind:'nativeRef';instance:string;slot:string;generation:string}>
+type OrdinaryCertificate = Readonly<{instance:string;ordinarySlot:string;generation:string}>
+type NativeCustody = Readonly<{kind:'retained';reference:NativeReference}|{kind:'ordinary';reference:OrdinaryCertificate}>
 let referenceNonce:string|undefined
 let referenceInitialized=false,referenceDisposed=false,referenceHealthy=true
 const nativeReferences=new WeakMap<object,NativeReference>()
-const referenceOwners=new Map<string,{reference:NativeReference;owner:WeakRef<object>}>()
-const referenceKey=(reference:NativeReference)=>reference.slot+':'+reference.generation
-const nativeReferenceFinalizers=new FinalizationRegistry<NativeReference>(reference=>{
+const ordinaryCertificates=new WeakMap<object,OrdinaryCertificate>()
+const referenceOwners=new Map<string,{custody:NativeCustody;owner:WeakRef<object>}>()
+// Both native stores share one instance-local monotonically unique generation.
+const referenceKey=(custody:NativeCustody)=>custody.reference.generation
+const nativeReferenceFinalizers=new FinalizationRegistry<NativeCustody>(custody=>{
   // A finalizer may run after explicit terminal Worker disposal.
-  if(!referenceDisposed)releaseUnreachable(reference)
+  if(!referenceDisposed)releaseUnreachable(custody)
 })
 
 const encoder = new TextEncoder()
@@ -124,51 +128,80 @@ export function nativeOffsetRetention():object{
   }
   return {retention:'ifCapacity'}
 }
-export function nativeRequiredRetention():object{
+export function requireNativePathStore():void{
   if(!referenceNonce||referenceDisposed||!referenceHealthy)throw Error('Native path retention unavailable')
   if(!referenceInitialized){
     construct('nativePathInit',{instance:referenceNonce})
     referenceInitialized=true
   }
+}
+export function nativeRequiredRetention():object{
+  requireNativePathStore()
   return {retention:'required'}
 }
+const decimal=(value:unknown)=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)
 function checkedReference(value:unknown):NativeReference{
   const record=objectRecord(value,['kind','instance','slot','generation'])
-  const decimal=(value:unknown)=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)
   if(record.kind!=='nativeRef'||!referenceInitialized||referenceDisposed||record.instance!==referenceNonce||
     !decimal(record.slot)||!decimal(record.generation)||record.generation==='0')throw Error('Invalid native path reference result')
   return Object.freeze({...record}) as NativeReference
 }
+function checkedCertificate(value:unknown):OrdinaryCertificate{
+  const record=objectRecord(value,['instance','ordinarySlot','generation'])
+  if(!referenceInitialized||referenceDisposed||record.instance!==referenceNonce||
+    !decimal(record.ordinarySlot)||!decimal(record.generation)||record.generation==='0')throw Error('Invalid ordinary path certificate result')
+  return Object.freeze({...record}) as OrdinaryCertificate
+}
+function checkedCustody(kind:NativeCustody['kind'],value:unknown):NativeCustody{
+  return Object.freeze(kind==='retained'?{kind,reference:checkedReference(value)}:{kind,reference:checkedCertificate(value)})
+}
 export function bindNativePath(owner:object,value:unknown):void{
   bindNativePaths([{owner,value}])
 }
-// Validate the entire native result roster before binding either output.
 export function bindNativePaths(values:readonly {owner:object;value:unknown}[]):void{
-  const packet=values.map(({owner,value})=>({owner,reference:checkedReference(value)}))
+  bindPathCustody(values.map(value=>({...value,kind:'retained'})))
+}
+export function bindOrdinaryPathCertificate(owner:object,value:unknown):void{
+  bindPathCustody([{owner,value,kind:'ordinary'}])
+}
+// Validate the entire mixed packet before binding one output. The actual
+// native operation and exact receipt are verified by the geometry owner.
+export function bindPathCustody(values:readonly {owner:object;value:unknown;kind:NativeCustody['kind']}[]):void{
+  const packet=values.map(({owner,value,kind})=>({owner,custody:checkedCustody(kind,value)}))
   const keys=new Set<string>(),owners=new Set<object>()
-  for(const {owner,reference} of packet){
-    const key=referenceKey(reference)
-    if(nativeReferences.has(owner)||referenceOwners.has(key)||keys.has(key)||owners.has(owner))throw Error('Duplicate native path reference result')
+  for(const {owner,custody} of packet){
+    const key=referenceKey(custody)
+    if(nativeReferences.has(owner)||ordinaryCertificates.has(owner)||referenceOwners.has(key)||keys.has(key)||owners.has(owner))throw Error('Duplicate native path reference result')
     keys.add(key);owners.add(owner)
   }
-  for(const {owner,reference} of packet){
-    nativeReferences.set(owner,reference)
-    referenceOwners.set(referenceKey(reference),{reference,owner:new WeakRef(owner)})
-    nativeReferenceFinalizers.register(owner,reference,reference)
+  for(const {owner,custody} of packet){
+    if(custody.kind==='retained')nativeReferences.set(owner,custody.reference)
+    else ordinaryCertificates.set(owner,custody.reference)
+    referenceOwners.set(referenceKey(custody),{custody,owner:new WeakRef(owner)})
+    nativeReferenceFinalizers.register(owner,custody,custody)
   }
 }
 export function nativePathReference(owner:object):object|undefined{
   const reference=nativeReferences.get(owner)
-  if(reference&&referenceDisposed)throw Error('Native path instance has been disposed')
+  if(referenceDisposed&&(reference||ordinaryCertificates.has(owner)))throw Error('Native path instance has been disposed')
   return reference
 }
-function releaseUnreachable(reference:NativeReference):void{
-  const key=referenceKey(reference),entry=referenceOwners.get(key)
+export function ordinaryPathCertificate(owner:object):object|undefined{
+  const certificate=ordinaryCertificates.get(owner)
+  if(referenceDisposed&&(certificate||nativeReferences.has(owner)))throw Error('Native path instance has been disposed')
+  return certificate
+}
+function releaseCustody(custody:NativeCustody):void{
+  if(custody.kind==='retained')construct('nativePathRelease',{reference:custody.reference})
+  else construct('ordinaryRelease',{certificate:custody.reference})
+}
+function releaseUnreachable(custody:NativeCustody):void{
+  const key=referenceKey(custody),entry=referenceOwners.get(key)
   if(!entry||entry.owner.deref()!==undefined)return // never revoke a live owner
   try{
-    construct('nativePathRelease',{reference})
+    releaseCustody(custody)
     referenceOwners.delete(key)
-    nativeReferenceFinalizers.unregister(reference)
+    nativeReferenceFinalizers.unregister(custody)
   }catch{
     // Keep existing live references usable. Do not create new optional
     // references after inconsistent release evidence; the instance is
@@ -176,23 +209,32 @@ function releaseUnreachable(reference:NativeReference):void{
     referenceHealthy=false
   }
 }
-export function discardUnownedNativePath(value:unknown):void{
+function discardUnowned(kind:NativeCustody['kind'],value:unknown):void{
   if(value===undefined)return
-  const reference=checkedReference(value)
-  if(referenceOwners.has(referenceKey(reference)))return
-  construct('nativePathRelease',{reference})
+  const custody=checkedCustody(kind,value)
+  if(referenceOwners.has(referenceKey(custody)))return
+  releaseCustody(custody)
+}
+export function discardUnownedNativePath(value:unknown):void{
+  discardUnowned('retained',value)
+}
+export function discardUnownedOrdinaryCertificate(value:unknown):void{
+  discardUnowned('ordinary',value)
 }
 export function sweepNativePathReferences():void{
   if(referenceInitialized&&!referenceDisposed)
-    for(const {reference} of referenceOwners.values())releaseUnreachable(reference)
+    for(const {custody} of referenceOwners.values())releaseUnreachable(custody)
 }
 export function disposeNativePathReferences():void{
   if(referenceDisposed)return
   if(referenceInitialized)construct('nativePathDispose',{instance:referenceNonce})
   referenceDisposed=true
-  for(const {reference} of referenceOwners.values())nativeReferenceFinalizers.unregister(reference)
+  for(const {custody} of referenceOwners.values())nativeReferenceFinalizers.unregister(custody)
   referenceOwners.clear()
 }
 export function nativePathReferenceStats():unknown{
   return referenceInitialized&&!referenceDisposed?construct('nativePathStats',{instance:referenceNonce}):{entries:0,bytes:0,primitives:0}
+}
+export function ordinaryPathCertificateStats():unknown{
+  return referenceInitialized&&!referenceDisposed?construct('ordinaryStats',{instance:referenceNonce}):{entries:0}
 }
