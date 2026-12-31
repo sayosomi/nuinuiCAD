@@ -1,4 +1,4 @@
-import { sourcePathKind, validSourceProjection } from './source-operation.ts'
+import { sourceProducesPath, sourceMatchesPathKind, validSourceProjection } from './source-operation.ts'
 import type { InspectionValue, SourceInspection, SourceOccurrence, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 
@@ -29,7 +29,7 @@ function validFrames(value:unknown):value is SourceOccurrence['frames']{
     &&boundedText(frame.site)&&boundedText(frame.instance)&&ordinal(frame.definition)&&ordinal(frame.ordinal))
 }
 function validTarget(value:unknown):value is SourceOccurrence{
-  return record(value)&&only(value,['site','instance','ordinal','projection','frames'])&&boundedText(value.site)&&boundedText(value.instance)
+  return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind'])&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center')&&validFrames(value.frames)
 }
 export function validSourceInspections(values:unknown):values is readonly SourceInspection[]{
@@ -47,6 +47,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
   if(!validSourceInspections(values))return false
   const calls=new Map(sites.calls.map(call=>[call.id,call]))
   const seen=new Set<string>()
+  const reverseKinds=new Map<string,{input?:string;result?:string}>()
   for(const item of values){
     const target=item.target,call=target&&calls.get(target.site)
     if(!call||call.operation==='part'||target.projection!=='result'||typeof target.instance!=='string'||!Number.isSafeInteger(target.ordinal)||target.ordinal<0
@@ -55,10 +56,17 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     const key=JSON.stringify([target.instance,target.site,target.ordinal,item.role])
     if(seen.has(key))return false
     seen.add(key)
+    if(call.operation==='reverse'){
+      if(item.value.kind!=='path'||item.role!=='result'&&item.role!=='path'||target.pathKind!==item.value.pathKind)return false
+      const occurrence=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
+      const kinds=reverseKinds.get(occurrence)??{}
+      if(item.role==='result')kinds.result=item.value.pathKind
+      else kinds.input=item.value.pathKind
+      reverseKinds.set(occurrence,kinds)
+    }else if(target.pathKind!==undefined)return false
     if(item.role==='result'){
-      const kind=sourcePathKind(call.operation)
-      if(kind){
-        if(item.value.kind!=='path'||item.value.pathKind!==kind)return false
+      if(sourceProducesPath(call.operation)){
+        if(item.value.kind!=='path'||!sourceMatchesPathKind(call.operation,item.value.pathKind))return false
       }else if(item.value.kind!=='point')return false
       continue
     }
@@ -66,9 +74,9 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     const argument=call.arguments.find(argument=>argument.role===item.role)
     // Opaque options may yield real normalized receipt roles, but have no
     // exact authored source slot. Only matching typed slots can be queried.
-    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.type==='number'&&item.value.kind!=='number')||(call.operation==='arc'&&item.role==='direction'&&item.value.kind!=='choice')))return false
+    if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')||(call.operation==='arc'&&item.role==='direction'&&item.value.kind!=='choice')))return false
   }
-  return true
+  return [...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
@@ -97,10 +105,11 @@ export function validBindingInspectionSites(sites:SourceSites,values:readonly Bi
     if(!expected||!validScope(item.instance,item.frames)||item.value.kind!=='unavailable'&&item.value.kind!==expected)return false
     if(item.geometry){
       const origin=calls.get(item.geometry.site)
-      if(!origin||origin.operation==='part'||!validSourceProjection(origin.operation,item.geometry.projection)||!validScope(item.geometry.instance,item.geometry.frames))return false
-      const path=sourcePathKind(origin.operation)
+      if(!origin||origin.operation==='part'||!validSourceProjection(origin.operation,item.geometry.projection)||!validScope(item.geometry.instance,item.geometry.frames)||
+        (origin.operation==='reverse'?!sourceMatchesPathKind('reverse',item.geometry.pathKind):item.geometry.pathKind!==undefined))return false
+      const path=sourceProducesPath(origin.operation)
       if(item.value.kind==='path'){
-        if(!path||item.geometry.projection!=='result'||item.value.pathKind!==path)return false
+        if(!path||item.geometry.projection!=='result'||!sourceMatchesPathKind(origin.operation,item.value.pathKind)||origin.operation==='reverse'&&item.geometry.pathKind!==item.value.pathKind)return false
       }else if(item.value.kind!=='point'||(path?item.geometry.projection==='result':item.geometry.projection!=='result'))return false
     }
     const key=JSON.stringify([item.binding,item.instance]),ordinals=census.get(key)??new Set<number>()
@@ -250,7 +259,7 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   const best=pool.filter(call=>call.call.end-call.call.start===smallest)
   if(best.length!==1)return {status:'outside'}
   const call=best[0]!
-  const eligible=call.arguments.filter(argument=>argument.type==='number'||argument.referenceKind==='point'||call.operation==='arc'&&argument.role==='direction')
+  const eligible=call.arguments.filter(argument=>argument.type==='number'||(argument.referenceKind==='point'||argument.referenceKind==='path')||call.operation==='arc'&&argument.role==='direction')
   const roleMatches=exactCall.length||bound.length?[]:eligible.filter(argument=>authored(argument.value)||!!argument.key&&authored(argument.key))
   if(roleMatches.length>1||start!==end&&!exactCall.length&&!bound.length&&!roleMatches.length)return {status:'outside'}
   const role=roleMatches[0]?.role??'result'

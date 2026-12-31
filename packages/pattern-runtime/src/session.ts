@@ -1,9 +1,9 @@
-import { validSourceProjection } from './source-operation.ts'
+import { validSourceProjection, sourceMatchesPathKind } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
 import type { SourceSites } from './source-sites.ts'
-import type { SourceOutput, BindingReference, SourceUse } from '@nuinuicad/sdk/development'
+import type { SourceOutput, BindingReference, SourceUse, SourceInspection, BindingInspection } from '@nuinuicad/sdk/development'
 import { snapshotWasm, sameWasm } from './artifact.ts'
 import type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, ExecutionTransport, PreparedPattern, TransportFactory } from './contracts.ts'
 export type { ExecutionAuthority, ExecutionIdentity, ExecutionResult, PreparedPattern, TransportFactory, ExecutionTransport } from './contracts.ts'
@@ -129,11 +129,14 @@ export class PatternSession {
         const safe={...result};delete safe.bindingInspections;result=safe
       }
       if(result.status==='success'&&sites){
-        if(!authorized({...identity,trusted:true},sites.identity)||!validOutputs(sites,result.value,result.sourceOutputs)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))){
+        if(!authorized({...identity,trusted:true},sites.identity)||result.sourceUses!==undefined&&(!preview||!validUses(sites,result.sourceUses))||!validOutputs(sites,result.value,result.sourceOutputs,result.sourceUses,preview)){
           // The geometry result is still useful, but it carries no edit authority.
           const ordinary={status:'success',value:result.value,...(result.canvasGeometry?{canvasGeometry:result.canvasGeometry}:{})} as const
           this.latest={identity,result:ordinary}
           return ordinary
+        }
+        if(preview&&result.sourceUses&&!matchingReverseInspections(sites,result.sourceUses,result.sourceInspections,result.bindingInspections)){
+          const safe={...result};delete safe.sourceInspections;delete safe.bindingInspections;result=safe
         }
         this.latest={identity,result,sourceSites:sites}
       }else if(result.status==='success'&&(result.sourceOutputs!==undefined||result.sourceUses!==undefined)){
@@ -162,11 +165,27 @@ export class PatternSession {
   }
 }
 
-function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined):boolean {
+const occurrenceKey=(o:SourceUse['target'])=>JSON.stringify([o.site,o.instance,o.ordinal,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
+function matchingReverseInspections(sites:SourceSites,uses:readonly SourceUse[],inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
+  const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
+  const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
+  for(const item of inspections??[]){
+    if(calls.get(item.target.site)!=='reverse')continue
+    const recorded=kinds.get(occurrenceKey(item.target))
+    if(item.value.kind!=='path'||!recorded||item.target.pathKind!==recorded.result||item.value.pathKind!==(item.role==='path'?recorded.input:recorded.result))return false
+  }
+  for(const item of bindings??[]){
+    if(item.value.kind!=='path'||!item.geometry||calls.get(item.geometry.site)!=='reverse')continue
+    if(item.geometry.pathKind!==item.value.pathKind||kinds.get(occurrenceKey(item.geometry))?.result!==item.value.pathKind)return false
+  }
+  return true
+}
+function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOutput[]|undefined,uses:readonly SourceUse[]|undefined,preview:boolean):boolean {
   if(!Array.isArray(outputs)||outputs.length>10000)return false
   const calls=new Map(sites.calls.map(c=>[c.id,c]))
   const bindings=new Set(sites.bindings?.filter(b=>b.inspection!=='number').map(b=>b.id)??[])
   const seen=new Set<string>()
+  const reverseKinds=new Map(uses?.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!.result])??[])
   for(const output of outputs){
     const call=calls.get(output.site)
     if(!call||call.operation==='part'||typeof output.instance!=='string'||!Number.isSafeInteger(output.ordinal)
@@ -194,6 +213,13 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
       selected=(selected as Record<string,unknown>)[key]
     }
     if(!selected||typeof selected!=='object')return false
+    if(call.operation==='reverse'){
+      const kind=output.pathKind
+      if(!sourceMatchesPathKind('reverse',kind))return false
+      if(preview&&reverseKinds.get(occurrenceKey({...output,projection:'result'}))!==kind)return false
+      if(output.projection==='result'&&(selected as Record<string,unknown>).kind!==kind)return false
+      if(output.projection!=='result'&&(!Number.isFinite((selected as Record<string,unknown>).x)||!Number.isFinite((selected as Record<string,unknown>).y)))return false
+    }else if(output.pathKind!==undefined)return false
   }
   return true
 }
@@ -208,16 +234,32 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       &&occurrence.instance===(occurrence.frames.at(-1)?.instance??'entry')
       &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
       &&validSourceProjection(call.operation,occurrence.projection)
+      &&(call.operation==='reverse'?sourceMatchesPathKind('reverse',occurrence.pathKind):occurrence.pathKind===undefined)
   }
   const seen=new Set<string>()
+  const reverseKinds=new Map<string,NonNullable<SourceUse['pathKinds']>>()
   for(const use of uses){
     if(!use||typeof use.role!=='string'||!verify(use.target)||use.input!==undefined&&!verify(use.input)||use.target.projection!=='result')return false
+    const operation=calls.get(use.target.site)?.operation
+    if(operation==='reverse'){
+      const kinds=use.pathKinds
+      if(use.role!=='path'||!kinds||Object.keys(kinds).length!==2||!sourceMatchesPathKind('reverse',kinds.input)||kinds.input!==kinds.result||use.target.pathKind!==kinds.result||use.input&&use.input.projection!=='result')return false
+      const occurrence=occurrenceKey(use.target)
+      if(reverseKinds.has(occurrence))return false
+      reverseKinds.set(occurrence,kinds)
+    }else if(use.pathKinds!==undefined)return false
     const role=calls.get(use.target.site)?.arguments.find(a=>a.role===use.role&&a.referenceKind)
     // Opaque grouped arguments or unmatched roles carry no edit authority.
     if(!role)continue
     const key=JSON.stringify([use.target.instance,use.target.site,use.target.ordinal,use.role])
     if(seen.has(key))return false
     seen.add(key)
+  }
+  for(const use of uses){
+    if(!use.pathKinds||!use.input)continue
+    const producer=calls.get(use.input.site)?.operation
+    if(!producer||!sourceMatchesPathKind(producer,use.pathKinds.input))return false
+    if(producer==='reverse'&&(use.input.pathKind!==use.pathKinds.input||reverseKinds.get(occurrenceKey(use.input))?.result!==use.pathKinds.input))return false
   }
   return true
 }

@@ -9,6 +9,7 @@ import test from 'node:test'
 import { inspectPatternIdentity, inspectCanvasEntries, preparePattern, inspectReferencePick, referencePickExpressions, referenceCopyExpressions, referenceCopyCandidates, planSourceEdit, verifyReferenceProposal, inspectFreshReferenceDraft, inspectExistingReferenceDraft, freshReferenceExpressions, planFreshReference, verifyFreshReferenceProposal, verifyExistingReferenceProposal } from '../src/compiler.ts'
 import { inspectSourceEvaluation, validInspectionSites, validBindingInspectionSites } from '../src/source-inspection.ts'
 import type { PatternSnapshot } from '../src/compiler.ts'
+import { PatternSession } from '../src/session.ts'
 import type { Entry, ExecutionAuthority, PreparedPattern } from '../src/contracts.ts'
 
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -466,6 +467,109 @@ export const view=canvas({draw:()=>Drawing({})})
     if(nextPolyResult.status!=='success')throw Error('Polyline pick proposal failed')
     assert.equal(verifyReferenceProposal(polySites,nextPoly.sourceSites!,polyEdit,namedCall,pointRole.role,chosenCommon,polyResult.sourceUses!,nextPolyResult.sourceOutputs!,nextPolyResult.sourceUses!),true)
     assert.equal(nextPolyResult.canvasGeometry?.filter(g=>g.kind==='polyline').find(g=>g.path.join('.')==='first.named')?.length,13)
+    // A reverse call has a concrete result kind at each execution, not a
+    // statically assumed segment. The input receipt proves the exact Path.
+    const reverseSnapshot:PatternSnapshot={...preview,revision:'reverse-preview',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,arc,reverse} from '@nuinuicad/sdk'
+const common=arc({center:point(0,10),radius:5,startAngle:0,endAngle:90})
+const Piece=definePart(({x}:{x:number})=>{
+  const a=point(x,0),b=point(x+3,0)
+  const line=segment(a,b)
+  const reversed=reverse(line)
+  const named=reverse({path:reversed})
+  return {line,reversed,named}
+})
+const Drawing=definePart(()=>({common,first:Piece({x:0}),second:Piece({x:30})}))
+export const view=canvas({draw:()=>Drawing({})})
+`}]}
+    const reversePattern=await preparePattern(reverseSnapshot,entry,auth(reverseSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(reverseSnapshot))
+    const reverseResult=await run(reversePattern,{})
+    assert.equal(reverseResult.status,'success',JSON.stringify(reverseResult))
+    if(reverseResult.status!=='success')throw Error('Reverse Worker failed')
+    const reverseSites=reversePattern.sourceSites!,reverseOutputs=reverseResult.sourceOutputs!,reverseUses=reverseResult.sourceUses!
+    assert.equal(validInspectionSites(reverseSites,reverseResult.sourceInspections!),true)
+    const firstReverse=reverseOutputs.find(o=>o.path.join('.')==='first.reversed')!
+    assert.ok(firstReverse)
+    const reverseCall=reverseSites.calls.find(c=>c.id===firstReverse.site)!
+    assert.equal(reverseCall.operation,'reverse')
+    assert.equal(reverseCall.arguments.find(a=>a.role==='path')?.referenceKind,'path')
+    assert.equal(reverseUses.filter(u=>u.target.site===reverseCall.id).length,2)
+    for(const u of reverseUses.filter(u=>u.target.site===reverseCall.id)){
+      assert.deepEqual(u.pathKinds,{input:'segment',result:'segment'})
+      assert.equal(u.input?.site,reverseOutputs.find(o=>o.path.join('.')==='first.line')?.site)
+    }
+    // Replay the actual result at the session boundary with only the
+    // dynamic-kind evidence corrupted: ordinary geometry may remain, but
+    // the affected publication must not authorize navigation or edits.
+    const replay=async(reply:typeof reverseResult)=>{
+      const session=new PatternSession(()=>auth(reverseSnapshot),()=>({run:async()=>reply,dispose:()=>{}}),5000)
+      const accepted=await session.run(reversePattern,new Uint8Array(wasm),{})
+      return {accepted,occurrence:session.sourceOccurrence(['first','reversed'])}
+    }
+    assert.ok((await replay(reverseResult)).occurrence)
+    const targetUse=reverseUses.find(u=>u.target.site===reverseCall.id)!
+    for(const uses of [
+      reverseUses.filter(u=>u!==targetUse),
+      [...reverseUses,targetUse],
+      reverseUses.map(u=>u===targetUse?{...u,pathKinds:{input:'arc' as const,result:'segment' as const}}:u),
+      reverseUses.map(u=>u===targetUse?{...u,pathKinds:{input:'arc' as const,result:'arc' as const}}:u)
+    ]){
+      const rejected=await replay({...reverseResult,sourceUses:uses})
+      assert.equal(rejected.accepted.status,'success')
+      assert.equal(rejected.occurrence,undefined)
+    }
+    const firstReverseShape=reverseResult.canvasGeometry!.find(g=>g.path.join('.')==='first.reversed')!
+    assert.equal(firstReverseShape.kind,'segment')
+    if(firstReverseShape.kind!=='segment')throw Error('Expected reversed segment')
+    assert.deepEqual(firstReverseShape.start,{x:3,y:0})
+    assert.deepEqual(firstReverseShape.end,{x:0,y:0})
+    const firstLine=reverseOutputs.find(o=>o.path.join('.')==='first.line')!
+    assert.equal(referencePickExpressions(reverseSites,reverseSnapshot,entry,auth(reverseSnapshot),reverseCall.id,'path',firstLine,reverseUses).some(c=>c.expression==='line'),false)
+    const commonArc=reverseOutputs.find(o=>o.path.join('.')==='common')!
+    assert.ok(referencePickExpressions(reverseSites,reverseSnapshot,entry,auth(reverseSnapshot),reverseCall.id,'path',commonArc,reverseUses).some(c=>c.expression==='common'))
+    const reverseEdit=planSourceEdit(reverseSites,reverseSnapshot,entry,auth(reverseSnapshot),reverseCall.id,'path','common')!
+    assert.ok(reverseEdit)
+    const reverseText=reverseSnapshot.files[0]!.text
+    const reverseProposed:PatternSnapshot={...reverseSnapshot,revision:'reverse-pick',files:[{path:'entry.ts',text:reverseText.slice(0,reverseEdit.range.start)+reverseEdit.newText+reverseText.slice(reverseEdit.range.end)}]}
+    const nextReverse=await preparePattern(reverseProposed,entry,auth(reverseProposed),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(reverseProposed))
+    const nextReverseResult=await run(nextReverse,{})
+    assert.equal(nextReverseResult.status,'success',JSON.stringify(nextReverseResult))
+    if(nextReverseResult.status!=='success')throw Error('Reverse pick proposal failed')
+    assert.equal(verifyReferenceProposal(reverseSites,nextReverse.sourceSites!,reverseEdit,reverseCall,'path',commonArc,reverseUses,nextReverseResult.sourceOutputs!,nextReverseResult.sourceUses!),true)
+    const nextReverseShape=nextReverseResult.canvasGeometry!.find(g=>g.path.join('.')==='first.reversed')!
+    assert.equal(nextReverseShape.kind,'arc')
+    if(nextReverseShape.kind==='arc')assert.equal(nextReverseShape.sweepAngleDeg,-90)
+    const namedReverse=nextReverseResult.canvasGeometry!.find(g=>g.path.join('.')==='first.named')!
+    assert.equal(namedReverse.kind,'arc')
+    if(namedReverse.kind==='arc')assert.equal(namedReverse.sweepAngleDeg,90)
+    const nonPreview:PatternSnapshot={...preview,revision:'reverse-source-only',files:[{path:'entry.ts',text:`
+import {point,segment,reverse} from '@nuinuicad/sdk'
+export function view(){
+  const a=point(0,0),b=point(3,4),line=segment(a,b),back=reverse(line)
+  return {a,b,line,back}
+}
+`}]}
+    const navigationOnly=await preparePattern(nonPreview,entry,auth(nonPreview),{sourceIdentity:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(nonPreview))
+    const navResult=await run(navigationOnly,{})
+    assert.equal(navResult.status,'success')
+    if(navResult.status!=='success')throw Error('Reverse source-only execution failed')
+    assert.equal(navResult.sourceUses,undefined)
+    assert.ok(await occurrence(['a']))
+    assert.equal((await occurrence(['back']))?.occurrence.pathKind,'segment')
+    assert.equal((await occurrence(['back','start']))?.occurrence.pathKind,'segment')
+    const endpointOnly:PatternSnapshot={...reverseSnapshot,revision:'reverse-endpoint-only',files:[{path:'entry.ts',text:reverseText.replace('return {line,reversed,named}','return {tip:reversed.start}')}]}
+    const endpointPattern=await preparePattern(endpointOnly,entry,auth(endpointOnly),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(endpointOnly))
+    const endpointResult=await run(endpointPattern,{})
+    assert.equal(endpointResult.status,'success')
+    if(endpointResult.status!=='success')throw Error('Reverse endpoint execution failed')
+    assert.equal((await occurrence(['first','tip']))?.occurrence.pathKind,'segment')
+    const endpointSession=new PatternSession(()=>auth(endpointOnly),()=>({run:async()=>({...endpointResult,sourceUses:[]}),dispose:()=>{}}),5000)
+    assert.equal((await endpointSession.run(endpointPattern,new Uint8Array(wasm),{})).status,'success')
+    assert.equal(endpointSession.sourceOccurrence(['first','tip']),undefined)
     // Restore earlier actual Canvas for the existing pick/navigation assertions.
     await page.evaluate(a=>window.patternTest.reset(a,5000),auth(preview))
     assert.equal((await run(candidate,{})).status,'success')

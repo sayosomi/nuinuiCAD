@@ -106,7 +106,7 @@ function makePoint(x: unknown, y: unknown): Point {
   points.add(p)
   return markPartValue(p)
 }
-type ConsumedInput={role:string;value:Point|number|ArcDirection}
+type ConsumedInput={role:string;value:Point|Path|number|ArcDirection}
 const consumedInputs=new WeakMap<object,readonly ConsumedInput[]>()
 function captureInputs():ConsumedInput[]|undefined{return sourceCaptureActive()||sourceInspectionActive()?[]:undefined}
 function retainInputs<T extends object>(result:T,inputs:ConsumedInput[]|undefined):T{
@@ -266,10 +266,14 @@ export function bezier(input: unknown, ...rest: unknown[]): Bezier {
     return { point: tuple(knot.point,inputs,'intermediates['+index+'].point'), angle: measuredNumber(knot.angle,'intermediates['+index+'].angle',inputs,'angle'),
       incoming: measuredNumber(knot.incoming,'intermediates['+index+'].incoming',inputs,'incoming'), outgoing: measuredNumber(knot.outgoing,'intermediates['+index+'].outgoing',inputs,'outgoing') }
   })
-  const result = objectRecord(construct('bezier', {
+  const result = construct('bezier', {
     start: tuple(named ? o.start : input,inputs,'start'), startAngle: measuredNumber(o.startAngle,'startAngle',inputs), startLength: measuredNumber(o.startLength,'startLength',inputs),
     intermediates, end: tuple(named ? o.end : rest[0],inputs,'end'), endAngle: measuredNumber(o.endAngle,'endAngle',inputs), endLength: measuredNumber(o.endLength,'endLength',inputs),
-  }), [...pathFields, 'joins', 'segments'])
+  })
+  return retainInputs(bezierResult(result,intermediates.length),inputs)
+}
+function bezierResult(value:unknown,joinCount?:number):Bezier{
+  const result=objectRecord(value,[...pathFields,'joins','segments','publicStartAngle','publicEndAngle'])
   if (!Array.isArray(result.joins) || !Array.isArray(result.segments)) throw new Error('Invalid WASM Bezier result')
   const joins = Object.freeze(result.joins.map(pointFromPair))
   const segments = Object.freeze(result.segments.map((s: unknown) => {
@@ -277,12 +281,12 @@ export function bezier(input: unknown, ...rest: unknown[]): Bezier {
     return Object.freeze({ start: objectPoint(c.start), control1: objectPoint(c.control1),
       control2: objectPoint(c.control2), end: objectPoint(c.end) })
   }))
-  if (joins.length !== intermediates.length || segments.length !== joins.length + 1) {
+  if ((joinCount!==undefined&&joins.length!==joinCount) || segments.length !== joins.length + 1) {
     throw new Error('Invalid WASM Bezier topology')
   }
-  const curve = pathResult('bezier', result)
+  const curve = pathResult('bezier', {...result,startTangentAngle:result.publicStartAngle,endTangentAngle:result.publicEndAngle})
   bezierEvidence.set(curve, Object.freeze({ joins, segments }))
-  return retainInputs(curve,inputs)
+  return curve
 }
 
 // Only the development entry re-exports test evidence, not drafting code.
@@ -385,7 +389,8 @@ export function through(input:unknown,...rest:unknown[]):Arc{
 
 type PolylineSegment=Readonly<{start:Point;end:Point;length:number}>
 const polylineEvidence=new WeakMap<Polyline,readonly PolylineSegment[]>()
-function polylineResult(value:unknown):Polyline{
+const polylineReverseSum=new WeakMap<Polyline,boolean>()
+function polylineResult(value:unknown,reverseSum=false):Polyline{
   const raw=objectRecord(objectRecord(value,['path']).path,['kind','segments','closed','start','end','length','startTangentAngleDeg','endTangentAngleDeg'])
   if(raw.kind!=='polyline'||typeof raw.closed!=='boolean'||!Array.isArray(raw.segments)||!raw.segments.length)throw Error('Invalid WASM polyline')
   const start=objectPoint(raw.start),end=objectPoint(raw.end),length=finite(raw.length,'length')
@@ -399,7 +404,7 @@ function polylineResult(value:unknown):Polyline{
   }))
   if(length<0||(!raw.closed&&!same(previous,end))||(raw.closed&&!same(start,end)))throw Error('Invalid WASM polyline endpoints')
   const polyline:Polyline=Object.freeze({kind:'polyline',closed:raw.closed,start,end,length,startAngleDeg:direction(raw.startTangentAngleDeg),endAngleDeg:direction(raw.endTangentAngleDeg)})
-  paths.add(polyline);polylineEvidence.set(polyline,segments)
+  paths.add(polyline);polylineEvidence.set(polyline,segments);polylineReverseSum.set(polyline,reverseSum)
   return markPartValue(polyline)
 }
 /** Construct an open or closed straight-sided path in point traversal order. */
@@ -425,13 +430,63 @@ export function polyline(input:unknown,...rest:unknown[]):Polyline{
   return retainInputs(polylineResult(construct('polyline',{points,closed:closed??false})),inputs)
 }
 
+// Reuse the actual Rust-produced coordinates/control points and lengths.
+// The carrier never contains legacy document identities or recalculated
+// author geometry. The exact decimal wire preserves each binary64 value.
+function canonicalPath(path:Path):object{
+  const measured={startTangentAngleDeg:path.startAngleDeg??null,endTangentAngleDeg:path.endAngleDeg??null}
+  if(path.kind==='segment')return {kind:'line',start:inspectionPoint(path.start),end:inspectionPoint(path.end),length:path.length,
+    startAngleDeg:path.startAngleDeg??null,endAngleDeg:path.endAngleDeg??null,...measured}
+  if(path.kind==='bezier')return {kind:'bezierCurve',length:path.length,segments:inspectBezierEvidence(path as Bezier).segments.map(s=>({start:inspectionPoint(s.start),control1:inspectionPoint(s.control1),control2:inspectionPoint(s.control2),end:inspectionPoint(s.end)}))}
+  if(path.kind==='arc'){
+    const a=inspectArcEvidence(path as Arc)
+    return {...a,center:inspectionPoint(a.center),start:inspectionPoint(a.start),end:inspectionPoint(a.end)}
+  }
+  if(path.kind==='polyline'){
+    const p=path as Polyline
+    return {kind:'polyline',start:inspectionPoint(p.start),end:inspectionPoint(p.end),closed:p.closed,length:p.length,...measured,
+      segments:polylineEvidence.get(p)!.map(s=>({start:inspectionPoint(s.start),end:inspectionPoint(s.end),length:s.length}))}
+  }
+  throw new TypeError('Expected a constructed Path')
+}
+export type ReverseInput = Readonly<{path:Path}>
+/** Reverse traversal direction without recreating the original geometry. */
+export function reverse(path:Segment):Segment
+export function reverse(path:Bezier):Bezier
+export function reverse(path:Arc):Arc
+export function reverse(path:Polyline):Polyline
+export function reverse(path:Path):Path
+export function reverse(input:Readonly<{path:Segment}>):Segment
+export function reverse(input:Readonly<{path:Bezier}>):Bezier
+export function reverse(input:Readonly<{path:Arc}>):Arc
+export function reverse(input:Readonly<{path:Polyline}>):Polyline
+export function reverse(input:ReverseInput):Path
+export function reverse(input:unknown,...rest:unknown[]):Path{
+  if(rest.length)throw new TypeError('Too many reverse arguments')
+  if(!input||typeof input!=='object')throw new TypeError('Expected a constructed Path')
+  const pathValue=paths.has(input)?input:Object.hasOwn(input,'path')?objectRecord(input,['path']).path:undefined
+  if(typeof pathValue!=='object'||pathValue===null||!paths.has(pathValue))throw new TypeError('Expected a constructed Path')
+  const path=pathValue as Path
+  const inputs=captureInputs()
+  inputs?.push({role:'path',value:path})
+  const raw=construct('reverse',{path:canonicalPath(path),...(path.kind==='arc'?{direction:(path as Arc).direction}:{})})
+  let result:Path
+  switch(path.kind){
+    case 'segment': result=pathResult('segment',objectRecord(raw,pathFields));break
+    case 'bezier': result=bezierResult(raw);break
+    case 'arc': result=arcResult(raw,(path as Arc).center);break
+    case 'polyline': result=polylineResult(raw,!polylineReverseSum.get(path as Polyline));break
+  }
+  return retainInputs(result,inputs)
+}
+
 export type CanvasPosition = Readonly<{ x:number; y:number }>
 export type CanvasCubic = Readonly<{start:CanvasPosition;control1:CanvasPosition;control2:CanvasPosition;end:CanvasPosition}>
 export type CanvasGeometry = Readonly<{path:readonly string[]} & (
   {kind:'point';point:CanvasPosition} |
   {kind:'segment';start:CanvasPosition;end:CanvasPosition} |
   {kind:'bezier';segments:readonly CanvasCubic[]} |
-  {kind:'polyline';start:CanvasPosition;end:CanvasPosition;segments:readonly Readonly<{start:CanvasPosition;end:CanvasPosition;length:number}>[];closed:boolean;length:number;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
+  {kind:'polyline';start:CanvasPosition;end:CanvasPosition;segments:readonly Readonly<{start:CanvasPosition;end:CanvasPosition;length:number}>[];closed:boolean;length:number;reverseSum:boolean;startTangentAngleDeg:number|null;endTangentAngleDeg:number|null} |
   {kind:'arc';center:CanvasPosition;start:CanvasPosition;end:CanvasPosition;radius:number;startAngleDeg:number;endAngleDeg:number;sweepAngleDeg:number;startTangentAngleDeg:number;endTangentAngleDeg:number;length:number;presentationStartAngleDeg:number}
 )>
 const position = (p:Point):CanvasPosition => ({x:p.x,y:p.y})
@@ -443,7 +498,7 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
   const item=value as Path
   if(item.kind==='segment')return {kind:'segment',path,start:position(item.start),end:position(item.end)}
   if(item.kind==='arc'){const a=inspectArcEvidence(item as Arc);return {kind:'arc',path,center:position(a.center),start:position(a.start),end:position(a.end),radius:a.radius,startAngleDeg:a.startAngleDeg,endAngleDeg:a.endAngleDeg,sweepAngleDeg:a.sweepAngleDeg,startTangentAngleDeg:a.startTangentAngleDeg,endTangentAngleDeg:a.endTangentAngleDeg,length:a.length,presentationStartAngleDeg:arcPresentationStart.get(item as Arc)!}}
-  if(item.kind==='polyline'){const polyline=item as Polyline;return {kind:'polyline',path,start:position(item.start),end:position(item.end),closed:polyline.closed,length:item.length,startTangentAngleDeg:item.startAngleDeg??null,endTangentAngleDeg:item.endAngleDeg??null,segments:polylineEvidence.get(polyline)!.map(s=>({start:position(s.start),end:position(s.end),length:s.length}))}}
+  if(item.kind==='polyline'){const polyline=item as Polyline;return {kind:'polyline',path,start:position(item.start),end:position(item.end),closed:polyline.closed,length:item.length,reverseSum:polylineReverseSum.get(polyline)??false,startTangentAngleDeg:item.startAngleDeg??null,endTangentAngleDeg:item.endAngleDeg??null,segments:polylineEvidence.get(polyline)!.map(s=>({start:position(s.start),end:position(s.end),length:s.length}))}}
   return {kind:'bezier',path,segments:inspectBezierEvidence(item as Bezier).segments.map(c=>({
     start:position(c.start),control1:position(c.control1),control2:position(c.control2),end:position(c.end)
   }))}
@@ -497,15 +552,15 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
   const value=applySourceFunction(fn,undefined,args)
   if(fn===point||fn===offset||fn===polar)recordSourceGeometry(site,value as Point)
-  else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline){
+  else if(fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===reverse){
     const path=value as Path
-    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined)
+    recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
-      const references=inputs.filter((input):input is {role:string;value:Point}=>typeof input.value==='object')
-      if(references.length)recordSourceUses(value,references)
+      const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
+      if(references.length)recordSourceUses(value,fn===reverse?references.map(r=>({...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}})):references)
       if(sourceInspectionActive())recordSourceInspections(value,[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),
         {role:'result',value:inspectionValue(value as Point|Path)}])
       consumedInputs.delete(value)

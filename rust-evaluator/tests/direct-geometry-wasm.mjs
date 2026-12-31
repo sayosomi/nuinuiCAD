@@ -155,3 +155,61 @@ test('real wasm: polyline uses exact ordered segments, closure and failure recov
   for(const invalid of [{points:[[0,0]],closed:false},{points:[[0,0],[3,4]],closed:true},{points:[[-1e308,0],[1e308,0]],closed:false},{points:[[0,0],null],closed:false}])assert.equal(h.call({op:'polyline',...invalid}).ok,false);
   assert.equal(h.call({op:'polyline',points,closed:true}).ok,true);
 });
+
+test('real wasm exact decimal wire preserves JS binary64',async()=>{
+  const h=await host()
+  for(const x of [-958924274.6631385,989358246623.3817,-999990206550703.5,-961397491879556800000,Number.MIN_VALUE,-Number.MIN_VALUE,Number.MAX_VALUE,-Number.MAX_VALUE,-0]){
+    const r=h.call({op:'point',x:Object.is(x,-0)?'-0':x.toString(),y:'0'})
+    assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.geometry.point[0],x)
+  }
+  for(const x of ['NaN','inf','1e999','', ' 1'])assert.equal(h.call({op:'point',x,y:'0'}).ok,false)
+  assert.equal(h.call({op:'point',x:'2',y:'3'}).ok,true)
+})
+
+test('real wasm: reverse exact canonical paths and reject invalid carriers',async()=>{
+  const h=await host()
+  const exact=(geometry)=>h.raw(JSON.stringify({version:1,geometry},(_key,v)=>typeof v==='number'?(Object.is(v,-0)?'-0':String(v)):v).replace('"version":"1"','"version":1'))
+  const result=(geometry)=>{const r=exact(geometry);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  for(const direction of ['clockwise','counterclockwise']){
+    for(const [startAngle,endAngle] of [[0,90],[0,360],[0,0],[1e308,1e308]]){
+      const a=result({op:'arc',center:[0,0],radius:10,startAngle,endAngle,direction})
+      const b=result({op:'reverse',path:a.path,direction})
+      assert.deepEqual(b.path.start,a.path.end)
+      assert.deepEqual(b.path.end,a.path.start)
+      assert.equal(b.path.length,a.path.length)
+      assert.ok(b.path.sweepAngleDeg===-a.path.sweepAngleDeg)
+      assert.notEqual(b.direction,a.direction)
+      const c=result({op:'reverse',path:b.path,direction:b.direction})
+      assert.deepEqual(c.path.start,a.path.start)
+      assert.deepEqual(c.path.end,a.path.end)
+      assert.equal(c.path.length,a.path.length)
+      assert.equal(c.direction,a.direction)
+    }
+  }
+  for(const [points,closed] of [[[[0,0],[1e16,0],[1e16,1],[1e16,2]],false],[[[0,0],[3,4],[1e-10,0]],true]]){
+    const a=result({op:'polyline',points,closed}).path
+    const b=result({op:'reverse',path:a}).path
+    assert.equal(b.length,a.length)
+    assert.deepEqual(b.segments,a.segments.slice().reverse().map(s=>({...s,start:s.end,end:s.start})))
+    assert.equal(b.closed,closed)
+    const c=result({op:'reverse',path:b}).path
+    assert.deepEqual(c.segments,a.segments)
+    assert.equal(c.length,a.length)
+    assert.equal(exact({op:'reverse',path:{...a,length:a.length+10}}).ok,false)
+  }
+  const quarter=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  assert.equal(exact({op:'reverse',path:{...quarter,end:{x:100,y:0}},direction:'counterclockwise'}).ok,false)
+  assert.equal(exact({op:'reverse',path:{...quarter,end:{x:-10,y:0}},direction:'counterclockwise'}).ok,false)
+  const curve=result({op:'bezier',start:[0,0],startAngle:0,startLength:0,intermediates:[],end:[10,10],endAngle:0,endLength:0})
+  assert.equal(exact({op:'reverse',path:{kind:'bezierCurve',segments:curve.segments,length:0}}).ok,false)
+  const reversedCurve=result({op:'reverse',path:{kind:'bezierCurve',segments:curve.segments,length:curve.length}})
+  assert.equal(reversedCurve.length,curve.length)
+  const line={kind:'line',start:{x:0,y:0},end:{x:3,y:4},length:5,startAngleDeg:Math.atan2(4,3)*180/Math.PI,endAngleDeg:Math.atan2(-4,-3)*180/Math.PI}
+  const reversed=result({op:'reverse',path:line})
+  assert.deepEqual(reversed.start,[3,4]);assert.deepEqual(reversed.end,[0,0])
+  assert.equal(reversed.length,5)
+  assert.equal(exact({op:'reverse',path:{...line,length:4}}).ok,false)
+  assert.equal(exact({op:'reverse',path:{...line,start:{x:'NaN',y:0}}}).ok,false)
+  assert.equal(exact({op:'reverse',path:{kind:'polyline',start:{x:0,y:0},end:{x:8,y:0},length:2,closed:false,segments:[{start:{x:0,y:0},end:{x:1,y:0},length:1},{start:{x:7,y:0},end:{x:8,y:0},length:1}]}}).ok,false)
+  assert.deepEqual(result({op:'point',x:3,y:4}).point,[3,4])
+})

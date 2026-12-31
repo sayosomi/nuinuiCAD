@@ -40,7 +40,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         ||selected.startRadiusAngleDeg!==undefined&&selected.startRadiusAngleDeg!==row.presentationStartAngleDeg)return false
     }else if(row.kind==='polyline'){
       const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)
-      if(selected.kind!=='polyline'||typeof row.closed!=='boolean'||selected.closed!==row.closed||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)
+      if(selected.kind!=='polyline'||typeof row.reverseSum!=='boolean'||typeof row.closed!=='boolean'||selected.closed!==row.closed||!point(row.start)||!point(row.end)||!samePoint(selected.start,row.start)||!samePoint(selected.end,row.end)
         ||!finite(row.length)||row.length<0||selected.length!==row.length||!Array.isArray(row.segments)||!row.segments.length
         ||(row.startTangentAngleDeg!==null&&!finite(row.startTangentAngleDeg))||(row.endTangentAngleDeg!==null&&!finite(row.endTangentAngleDeg))
         ||(selected.startAngleDeg??null)!==row.startTangentAngleDeg||(selected.endAngleDeg??null)!==row.endTangentAngleDeg)return false
@@ -51,7 +51,7 @@ export function validCanvasGeometry(value:unknown,raw:unknown):raw is readonly C
         if(!isRecord(segment)||!point(segment.start)||!point(segment.end)||!samePoint(segment.start,previous)||!finite(segment.length)||segment.length<0)return false
         previous=segment.end;totalLength+=segment.length
       }
-      if(totalLength!==row.length)return false
+      if((row.reverseSum?row.segments.reduceRight((sum:number,s:{length:number})=>sum+s.length,0):totalLength)!==row.length)return false
       // Native decides whether a closing edge exists. This is only a
       // transport consistency check: Rust f64::hypot and JS Math.hypot
       // may round the same sub-nanometre gap on opposite sides of epsilon.

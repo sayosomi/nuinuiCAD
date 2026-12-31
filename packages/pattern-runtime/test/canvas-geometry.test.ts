@@ -21,7 +21,7 @@ test('arc canvas evidence agrees with the actual serialized result and rejects i
 
 test('polyline canvas evidence preserves ordered edges and native closure',()=>{
   const a={x:0,y:0},b={x:3,y:0},c={x:3,y:4}
-  const shape:CanvasGeometry={kind:'polyline',path:['shape'],start:a,end:a,closed:true,length:12,startTangentAngleDeg:0,endTangentAngleDeg:53.13010235415598,segments:[{start:a,end:b,length:3},{start:b,end:c,length:4},{start:c,end:a,length:5}]}
+  const shape:CanvasGeometry={kind:'polyline',path:['shape'],start:a,end:a,closed:true,reverseSum:false,length:12,startTangentAngleDeg:0,endTangentAngleDeg:53.13010235415598,segments:[{start:a,end:b,length:3},{start:b,end:c,length:4},{start:c,end:a,length:5}]}
   const value={shape:{kind:'polyline',start:a,end:a,closed:true,length:12,startAngleDeg:0,endAngleDeg:53.13010235415598}}
   assert.equal(validCanvasGeometry(value,[shape]),true)
   for(const bad of [{...shape,closed:false},{...shape,segments:[]},{...shape,segments:[shape.segments[1],shape.segments[0],shape.segments[2]]},
