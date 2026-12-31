@@ -798,7 +798,7 @@ export const view=canvas({draw:()=>Drawing({})})
     const inspectNamed=(reply:typeof measured,selected?:typeof selectedSector)=>inspectSourceEvaluation(measSites,reply.sourceInspections,
       {file:'entry.ts',offset:namedAngle.call.start,...namedAngle.call},reply.sourceOutputs!,selected,reply.bindingInspections)
     assert.equal(inspectNamed(measured).status,'ambiguous')
-    const {spreadAngleInvocations:_,...absent}=measured
+    const absent={...measured};delete absent.spreadAngleInvocations
     const uses=measured.sourceUses!,rows=measured.sourceInspections!
     const rejectAngle=async(reply:typeof measured)=>{
       const safe=await replayScalar(reply)
