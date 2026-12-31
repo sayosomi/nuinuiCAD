@@ -1058,17 +1058,17 @@ test('actual certified Canvas Bezier handles bind indexed controls and preserve 
 
 test('actual certified Canvas station drag retains hidden ordered paths, fixed operands and exact visits',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
   const template=text.replace('point,offset','point,onLine,between,polyline,arc,bezier,reverse,join,offsetLine,extract,offset')
-  for(const [kind,call] of [
-    ['segment',"onLine(segment(base,point(50,0)),+12,'end')"],
-    ['arc',"onLine(arc(base,50,0,90),{distance:-12})"],
-    ['bezier',"onLine({path:bezier(base,point(50,0),{startAngle:30,startLength:10,endAngle:10,endLength:10}),ratio:0.25,from:'end'})"],
-    ['polyline',"onLine(reverse(polyline([base,point(10,0),point(20,10),point(30,0),point(40,0)])),{ratio:0.25,from:'end'})"],
-    ['joinedPath',"onLine(join([segment(base,point(10,0)),arc(base,10,0,90)]),{distance:12})"],
-    ['offsetLine',"onLine(offsetLine([segment(base,point(50,0))],3),{ratio:0.25})"],
-    ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,350,400,'counterclockwise')],3),'end','start'),{ratio:0.25})"],
-    ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,10,-40,'clockwise')],3),'end','start'),{ratio:0.25})"],
-    ['segment',"between(base,point(50,0),{ratio:0.25})"],
-    ['segment',"between({start:base,end:point(50,0),distance:12})"],
+  for(const [kind,call,expectedFrom,expectedMode] of [
+    ['segment',"onLine(segment(base,point(50,0)),+12,'end')",'end','distance'],
+    ['arc',"onLine(arc(base,50,0,90),{distance:-12})",'start','distance'],
+    ['bezier',"onLine({path:bezier(base,point(50,0),{startAngle:30,startLength:10,endAngle:10,endLength:10}),ratio:0.25,from:'end'})",'end','ratio'],
+    ['polyline',"onLine(reverse(polyline([base,point(10,0),point(20,10),point(30,0),point(40,0)])),{ratio:0.25,from:'end'})",'end','ratio'],
+    ['joinedPath',"onLine(join([segment(base,point(10,0)),arc(base,10,0,90)]),{distance:12})",'start','distance'],
+    ['offsetLine',"onLine(offsetLine([segment(base,point(50,0))],3),{ratio:0.25})",'start','ratio'],
+    ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,350,400,'counterclockwise')],3),'end','start'),{ratio:0.25})",'start','ratio'],
+    ['joinedPath',"onLine(extract(offsetLine([arc(point(0,0),10,10,-40,'clockwise')],3),'end','start'),{ratio:0.25})",'start','ratio'],
+    ['segment',"between(base,point(50,0),{ratio:0.25})",'start','ratio'],
+    ['segment',"between({start:base,end:point(50,0),distance:12})",'start','distance'],
   ] as const){
     const source=template.replace('offset({from:base,dx:-18,dy:2})',call)
     const current={...snapshot,files:[{path:'entry.ts',text:source}]}
@@ -1088,8 +1088,8 @@ test('actual certified Canvas station drag retains hidden ordered paths, fixed o
     const target=prepared.stationDragTarget
     assert.ok(target&&prepared.reusable)
     assert.equal(target.geometry.kind,kind)
-    assert.equal(target.from,call.includes("'end'")?'end':'start')
-    assert.equal(target.mode,call.includes('ratio')?'ratio':'distance')
+    assert.equal(target.from,expectedFrom,call)
+    assert.equal(target.mode,expectedMode,call)
     const cold=await onPage(page,prepared,target.original)
     if(cold.status!=='success'||!cold.trace)assert.fail(call+': '+JSON.stringify(cold))
     assert.deepEqual(cold.canvasGeometry,before.canvasGeometry)
