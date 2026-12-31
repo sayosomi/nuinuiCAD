@@ -803,7 +803,7 @@ test('native whole-path offset preserves directed sign, concrete kind, warnings 
   assert.ok(reversedGeometry?.kind==='offsetLine')
   assert.equal(reversedGeometry.segments.length,geometry.segments.length)
   for(const [i,originalSegment] of geometry.segments.entries()){
-    const reversedSegment=reversedGeometry.segments[geometry.segments.length-i-1]!
+    const reversedSegment:(typeof geometry.segments)[number]=reversedGeometry.segments[geometry.segments.length-i-1]!
     assert.equal(reversedSegment.kind,originalSegment.kind)
     assert.equal(reversedSegment.length,originalSegment.length)
     xy(reversedSegment.start,originalSegment.end);xy(reversedSegment.end,originalSegment.start)
