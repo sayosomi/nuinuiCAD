@@ -810,7 +810,7 @@ const testBetween=async()=>{
   const at=updated.indexOf('return {')+8
   useEditor.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at))
   await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'between current Canvas')
-  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.generation>=next.generation?o:undefined},'current between geometry')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='mid')?.point?.x===15&&o.geometry?.find(g=>g.path.join('.')==='mid')?.point?.y===5?o:undefined},'current between geometry')
   await click(displayed,15,5)
   await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='mid'?o:undefined},'between actual point hit')
   await cmd('nuinuiCAD.copyCanvasReference')
