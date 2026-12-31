@@ -1255,15 +1255,23 @@ const testCommandMatrix=async(menu=false)=>{
     return
   }
   await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  await until(stateOf(doc,true,true),'Source association before native input focus')
+  const beforeInput=(await state()).commandEvents
+  const input=vscode.window.showInputBox({prompt:'Synthetic input focus check',value:'keep'})
+  write({step:'matrix input chord ready'})
+  assert.equal(await input,'keep-me')
+  assert.deepEqual((await state()).commandEvents,beforeInput,'Source commands are not dispatched from native input')
+  assert.equal(panels('nuinuiCAD.tsCanvas'),1);assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   const emitter=new vscode.EventEmitter()
   const terminal=vscode.window.createTerminal({name:'Synthetic command focus',pty:{onDidWrite:emitter.event,open:()=>emitter.fire('synthetic terminal> '),close:()=>{},handleInput:()=>{}}})
   terminal.show(false)
   await cmd('workbench.action.terminal.focus')
+  const beforeTerminal=(await state()).commandEvents
   write({step:'matrix terminal chord ready'})
   await until(()=>fs.existsSync(path.join(root,'matrix-terminal-key-done')),'actual terminal keyboard chord completed')
   // A real terminal focus key must not route to Canvas or edit Source.
   assert.equal(panels('nuinuiCAD.tsCanvas'),1);assert.equal(doc.getText(),original);assert.equal(doc.version,version)
-  assert.equal(await canvasActive(),false)
+  assert.equal(await canvasActive(),false);assert.deepEqual((await state()).commandEvents,beforeTerminal,'Source commands are not dispatched from terminal focus')
   terminal.dispose();emitter.dispose();await cmd('workbench.action.closePanel')
   const second=await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root,'second-canvas.ts')))
   await vscode.window.showTextDocument(second,{viewColumn:vscode.ViewColumn.Three,preserveFocus:false})
@@ -1283,7 +1291,7 @@ const testCommandMatrix=async(menu=false)=>{
   await vscode.window.showTextDocument(shared,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
   await until(stateOf(shared,false,true),'shared source becomes uniquely associated after closing second preview')
   assert.equal(panels('nuinuiCAD.tsCanvas'),1)
-  write({step:'actual readonly source chord Open/Reveal, terminal negative and two-to-one association',passGeometry:true,passSource:true})
+  write({step:'actual readonly source chord Open/Reveal, native input/terminal negatives and two-to-one association',passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
 const testLineAngle=async()=>{

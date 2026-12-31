@@ -455,6 +455,13 @@ try{
     if(testScenario==='commandMenu')await chooseSourceMenu('Reveal in Canvas')
     else{
       await window.keyboard.press('Control+Shift+C')
+      await waitStep('matrix input chord ready')
+      const input=window.locator('.quick-input-widget:visible .quick-input-box input').first()
+      await input.waitFor({state:'visible',timeout:15000})
+      await input.press('Control+Shift+C')
+      await input.press('End')
+      await input.pressSequentially('-me')
+      await input.press('Enter')
       await waitStep('matrix terminal chord ready')
       await window.keyboard.press('Control+Shift+C')
       writeFileSync(join(workspace,'matrix-terminal-key-done'),'yes')
