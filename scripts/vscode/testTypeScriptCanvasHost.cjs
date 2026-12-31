@@ -608,7 +608,7 @@ const testOffsetLine=async()=>{
   assert.equal(offset.kind,'offsetLine');assert.equal(first.warnings.length,2)
   const gap=offset.segments.slice(1).map((s,i)=>({a:offset.segments[i].end,b:s.start,d:Math.hypot(s.start.x-offset.segments[i].end.x,s.start.y-offset.segments[i].end.y)})).sort((a,b)=>b.d-a.d)[0]
   assert.ok(gap.d>100)
-  const click=(x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:first.size.width/2+first.viewport.panX+x*first.viewport.zoom,y:first.size.height/2+first.viewport.panY-y*first.viewport.zoom})
+  const click=(x,y,view=first)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
   await until(canvasActive,'offset Canvas focus')
   // Gap midpoint is over 60mm from every genuine primitive in this native
   // fixture; a fabricated chord would select the offset here.
@@ -624,6 +624,19 @@ const testOffsetLine=async()=>{
   assert.equal(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(0),doc.positionAt(original.length)),original.replaceAll('65','0'))),true)
   const next=await renderedAfter(first.generation)
   assert.ok(!next.diagnostic);assert.equal(next.warnings,undefined)
+  const joinedText=original.replace('bezier,offsetLine}', 'bezier,offsetLine,join}').replace('return {gap}', 'return {joined:join([gap])}')
+  assert.notEqual(joinedText,original)
+  assert.equal(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)),joinedText)),true)
+  const joinedView=await renderedAfter(next.generation)
+  const joined=joinedView.geometry.find(g=>g.path.join('.')==='joined')
+  assert.equal(joined.kind,'joinedPath');assert.equal(joined.offsetDerived,true)
+  assert.deepEqual(joined.segments,offset.segments);assert.equal(joined.length,offset.length)
+  await cmd('workbench.action.focusSecondEditorGroup')
+  await until(canvasActive,'joined offset Canvas focus')
+  await click(mid.x,mid.y,joinedView)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='joined'?o:undefined},'joined primitive hit')
+  await click((gap.a.x+gap.b.x)/2,(gap.a.y+gap.b.y)/2,joinedView)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path===null?o:undefined},'joined gap not selectable')
   write({step:'actual native offset geometry, two visible/hidden warning receipts, no gap hit, actual primitive hit, warning retirement after edit',passGeometry:true,passWarnings:true})
   await cmd('workbench.action.closeAllEditors')
 }

@@ -129,5 +129,10 @@ evaluations show actual native warnings even for nonreturned offsets.
 Native station, measurement and intersection readers use the real path.
 Offset results support reference Pick/Copy, Reveal/F12 and calculation inspection.
 `reverse` preserves the offset kind, stored native length, exact primitive controls
-and gaps without refitting or issuing a new trim warning. Offset split/join/extract
-and endpoint trim support remain deferred.
+and gaps without refitting or issuing a new trim warning. Direct offset splits retain
+the native measurements of each half. Joining offsets preserves internal gaps
+and sums stored primitive lengths in output order. Automatic orientation can
+remeasure reversed cubics, so an explicit `reverse` before joining can produce
+a different length. Offset-derived joins can be joined again or reversed.
+Splitting those joins, extracting from offsets or their joins, and trimming
+offset endpoints remain unsupported.

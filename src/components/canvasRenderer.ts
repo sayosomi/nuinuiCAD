@@ -105,7 +105,7 @@ type RenderCanvasGeometryArgs = {
   arcs: ComputedArcLine[];
   curves: Array<Pick<ComputedBezierCurve,"elementId"> & {segments:readonly {start:{x:number;y:number};control1:{x:number;y:number};control2:{x:number;y:number};end:{x:number;y:number}}[]}>;
   offsetLines: ComputedOffsetLine[];
-  joinedPaths?: ComputedJoinedPath[];
+  joinedPaths?: (ComputedJoinedPath & {preserveGaps?: boolean})[];
   polylines?: ComputedPolyline[];
   mirrorCopyPreviews?: ReadonlyMap<ElementId, MirrorCopyPreview>;
   images?: CanvasOverlayImage[];
@@ -445,10 +445,10 @@ export const renderCanvasGeometry = ({
     drawGeometryPath(curve.elementId, () => traceCanvasSegments(ctx, size, viewport, curve.segments));
   }};
 
-  const drawSegmentedPaths = (paths: readonly (ComputedOffsetLine | ComputedJoinedPath | ComputedPolyline)[]) => {
+  const drawSegmentedPaths = (paths: readonly (ComputedOffsetLine | (ComputedJoinedPath & {preserveGaps?: boolean}) | ComputedPolyline)[]) => {
     for (const path of paths) {
       if (!visibleElementIds.has(path.elementId)) continue;
-      drawGeometryPath(path.elementId, () => traceCanvasSegments(ctx, size, viewport, path.segments, path.kind==="offsetLine"), true);
+      drawGeometryPath(path.elementId, () => traceCanvasSegments(ctx, size, viewport, path.segments, path.kind==="offsetLine" || (path.kind==="joinedPath" && path.preserveGaps===true)), true);
     }
   };
 

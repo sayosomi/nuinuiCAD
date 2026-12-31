@@ -2,7 +2,7 @@
 // only the decoded receipt, after the native store allocated real tokens.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point, segment, offsetLine, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
+import { point, segment, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, nativePathReferenceStats, disposeNativePathReferences } from '@nuinuicad/sdk/development'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected real WASM')
@@ -52,6 +52,19 @@ for(const corrupt of reverseCorruptions){
   assert.equal(pathDistance(pair.near,pair.near.start,pair.near.end),4)
 }
 const reverseNear=reverse(pair.near);assert.equal(reverseNear.length,4)
+const joined=join([source])
+const joinedStats=stats()
+const joinReceipt=(g:any)=>g?.path?.kind==='joinedPath'
+for(const operation of [()=>join([source]),()=>join([joined]),()=>reverse(joined)]){
+  for(const corrupt of [(g:any)=>{delete g.offsetDerived},(g:any)=>{g.offsetDerived=1},
+    (g:any)=>{g.path.closed=true},(g:any)=>{g.path.start.x=999},(g:any)=>{g.extra=true},(g:any)=>{g.path.length=999}]){
+    assert.throws(()=>badReceipt(operation,joinReceipt,corrupt))
+    assert.deepEqual(stats(),joinedStats)
+    assert.deepEqual(onLine(joined,{ratio:.5}),point(5,-2))
+  }
+}
+const ordinary=segment(point(0,0),point(10,0))
+assert.throws(()=>badReceipt(()=>join([ordinary]),joinReceipt,g=>{g.offsetDerived=true}))
 // A malformed response that duplicates a still-live source's native token
 // must never revoke that source. A missing actual token cannot be recovered
 // from the malformed receipt; terminal disposal owns all remaining data.
@@ -59,6 +72,10 @@ let sourceToken:unknown
 const other=badReceipt(()=>offsetLine([segment(point(0,10),point(10,10))],2),offsetReceipt,
   g=>{sourceToken=g.reference})
 assert.ok(sourceToken)
+assert.throws(()=>badReceipt(()=>join([ordinary]),joinReceipt,g=>{g.reference=sourceToken}))
+assert.throws(()=>badReceipt(()=>join([source]),joinReceipt,g=>{delete g.reference}))
+assert.throws(()=>badReceipt(()=>reverse(joined),joinReceipt,g=>{g.reference=sourceToken}))
+assert.deepEqual(onLine(joined,{ratio:.5}),point(5,-2))
 assert.throws(()=>badReceipt(()=>split(source,cut),pairReceipt,g=>{g.near.reference=sourceToken}))
 assert.deepEqual(onLine(source,{ratio:.5}),point(5,-2))
 assert.deepEqual(onLine(other,{ratio:.5}),point(5,8))

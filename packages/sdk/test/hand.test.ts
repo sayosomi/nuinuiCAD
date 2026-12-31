@@ -815,7 +815,7 @@ test('native whole-path offset preserves directed sign, concrete kind, warnings 
   assert.deepEqual(canvasGeometry(reverse(reverse(allowance)),['closed']),canvasGeometry(allowance,['closed']))
   // Other offset mutations remain held until their length provenance is established.
   assert.throws(()=>split(trimmed,trimmed.start))
-  assert.throws(()=>extract(trimmed,'start','end'));assert.throws(()=>joinPaths([trimmed]))
+  assert.throws(()=>extract(trimmed,'start','end'));assert.deepEqual(canvasGeometry(joinPaths([trimmed]),['trimmed']),{...geometry,kind:'joinedPath',offsetDerived:true})
   xy(offsetLine([line],0).start,line.start)
 })
 
@@ -896,7 +896,47 @@ test('native offset split retains independent concrete halves and exact public m
   xy(again.near.end,again.far.start);xy(again.near.start,suffix.start);xy(again.far.end,suffix.end)
   for(const data of [JSON.stringify(pair),JSON.stringify(farGeometry)])assert.ok(!data.includes('nativeRef')&&!data.includes('"generation"')&&!data.includes('"instance"'))
   assert.throws(()=>split(root,root.start));assert.throws(()=>split(root,root.end));assert.throws(()=>split(root,point(1000,1000)))
-  assert.throws(()=>joinPaths([suffix]));assert.throws(()=>extract(suffix,'start','end'))
+  const joinedSuffix=joinPaths([suffix])
+  assert.equal(joinedSuffix.length,farGeometry.segments.reduce((n,s)=>n+s.length,0))
+  assert.notEqual(joinedSuffix.length,suffix.length)
+  assert.throws(()=>extract(suffix,'start','end'))
+  assert.throws(()=>split(joinedSuffix,onLine(joinedSuffix,{ratio:.5})))
+})
+
+test('native offset joins preserve stored primitives and distinguish automatic orientation from reverse',()=>{
+  const curve=bezier(point(0,0),point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})
+  for(const [side,distance,length,automatic] of [
+    ['left',30,94.91516722399469,104.91553724086606],
+    ['right',3,113.21845370992855,123.22419557661998],
+  ] as const){
+    const root=offsetLine([curve],distance,{side}),source=canvasGeometry(root,['out'])
+    assert.ok(source?.kind==='offsetLine')
+    const single=joinPaths([root]),chain=joinPaths({paths:[single]})
+    const expected={...source,kind:'joinedPath',offsetDerived:true}
+    near(chain.length,length)
+    for(const joined of [single,chain,reverse(reverse(chain))]){
+      assert.deepEqual(canvasGeometry(joined,['out']),expected)
+      assert.deepEqual(onLine(joined,{ratio:.25}),onLine(root,{ratio:.25}))
+      assert.ok(!Object.hasOwn(joined,'offsetDerived')&&!Object.hasOwn(joined,'reference'))
+    }
+    const lead=segment(point(root.end.x+10,root.end.y),root.end)
+    const auto=joinPaths([lead,chain]),flipped=reverse(chain),explicit=joinPaths([lead,flipped])
+    near(auto.length,automatic);assert.equal(flipped.length,chain.length);near(explicit.length,10+length)
+    assert.notEqual(auto.length,explicit.length)
+    assert.deepEqual(canvasGeometry(auto,[]),canvasGeometry(joinPaths([lead,root]),[]))
+    xy(auto.end,root.start)
+    const tail=segment(root.start,point(root.start.x-10,root.start.y))
+    const retried=joinPaths([chain,tail])
+    xy(retried.start,root.end);xy(retried.end,tail.end);near(retried.length,automatic)
+    assert.throws(()=>joinPaths([chain],true))
+    assert.throws(()=>joinPaths([chain,segment(point(900,900),point(910,900))]))
+    assert.throws(()=>joinPaths([{...chain}]))
+    assert.throws(()=>reverse({...chain}))
+    assert.equal(canvasGeometry({...chain,offsetDerived:true},[]),undefined)
+    assert.throws(()=>extract(chain,'start','end'))
+    const interior=onLine(chain,{ratio:.25})
+    assert.throws(()=>split(chain,interior))
+  }
 })
 
 test('native SDK offset split preserves closed, discontinuous and sampled mixed geometry',()=>{
@@ -906,6 +946,7 @@ test('native SDK offset split preserves closed, discontinuous and sampled mixed 
     point((s.start.x+s.end.x)/2,(s.start.y+s.end.y)/2)
   const rectangle=polyline([point(0,0),point(50,0),point(50,30),point(0,30)],true)
   const closed=offsetLine([rectangle],3,{closed:true}),closedGeometry=geometry(closed)
+  assert.deepEqual(canvasGeometry(joinPaths([closed],true),['out']),{...closedGeometry,kind:'joinedPath',offsetDerived:true})
   const opened=split(closed,midpoint(closedGeometry.segments[0]!))
   assert.equal(opened.near.closed,false);assert.equal(opened.far.closed,false)
   xy(opened.near.start,closed.start);xy(opened.far.end,closed.end);xy(opened.near.end,opened.far.start)
@@ -918,6 +959,9 @@ test('native SDK offset split preserves closed, discontinuous and sampled mixed 
   assert.deepEqual(geometry(gapped),gappedGeometry)
   const quarter=arc(point(0,0),10),continuation=bezier(quarter.end,point(50,60),{startAngle:30,startLength:20,endAngle:60,endLength:20})
   const mixed=offsetLine([quarter,continuation],3),mixedGeometry=geometry(mixed)
+  const joinedMixed=joinPaths([mixed])
+  assert.deepEqual(canvasGeometry(joinedMixed,['out']),{...mixedGeometry,kind:'joinedPath',offsetDerived:true})
+  assert.deepEqual(canvasGeometry(reverse(reverse(joinedMixed)),['out']),canvasGeometry(joinedMixed,['out']))
   const mixedPair=split(mixed,midpoint(mixedGeometry.segments[1]!)),mixedNear=geometry(mixedPair.near)
   assert.deepEqual(mixedNear.segments[0],mixedGeometry.segments[0])
   near(Math.hypot(mixedNear.segments[0]!.end.x,mixedNear.segments[0]!.end.y),13-0.004784357092608715)
