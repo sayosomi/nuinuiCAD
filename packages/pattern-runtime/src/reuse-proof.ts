@@ -117,7 +117,7 @@ function prove(sources:ReadonlyMap<string,string>,entry:Entry,canvasMode:boolean
           if (item.isTypeOnly) continue
           const imported = item.propertyName?.text ?? item.name.text
           if (specifier === '@nuinuicad/sdk') {
-            supported(imported === 'definePart' || GEOMETRY.has(imported) || canvasMode&&imported==='canvas')
+            supported(imported === 'definePart' || GEOMETRY.has(imported) || imported === 'group' || (canvasMode && imported === 'canvas'))
             bind(item.name.text, imported === 'definePart' ? 'definePart' : imported==='canvas'?'canvas':'geometry')
           } else {
             supported(target!==undefined)

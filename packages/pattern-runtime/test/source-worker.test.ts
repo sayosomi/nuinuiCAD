@@ -2882,3 +2882,121 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.ok(result.sourceOutputs?.some(o=>o.path.join('.')==='base'))
   assert.ok(!result.sourceOutputs?.some(o=>o.path[0]==='moved'||o.path[0]==='reflected'))
 }))
+
+test('explicit Group metadata does not add Canvas drawing bodies',async()=>{
+  const executable=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome',chromium.executablePath()].find(p=>p&&existsSync(p))
+  if(!executable)throw new Error('Chromium required')
+  const host=(await build({entryPoints:[join(root,'packages/pattern-runtime/test/browser-host.ts')],bundle:true,write:false,platform:'browser',format:'iife',target:'es2022'})).outputFiles[0]!.text
+  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
+  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+  const addr=server.address();assert.ok(addr&&typeof addr!=='string')
+  let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
+  try{
+    browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
+    const page=await browser.newPage()
+    await page.goto('http://127.0.0.1:'+addr.port)
+    await page.addScriptTag({content:host})
+    const text=`
+import {canvas,definePart,point,segment,arc,group} from '@nuinuicad/sdk'
+const Piece=definePart(({base}:{base:ReturnType<typeof point>})=>{
+  const edge=segment(base,point(8,1)),curve=arc(base,3),helper=point(99,99)
+  const outline=group([curve,edge,base,edge,helper])
+  return {edge,base,curve,outline}
+})
+const Hidden=definePart(({base}:{base:ReturnType<typeof point>})=>({held:group([base])}))
+const Root=definePart(()=>{
+  const base=point(0,0),left=Piece({base}),right=Piece({base})
+  const outlines=group([right.outline,left.outline,right.outline])
+  return {forward:right.outline,left,right,outlines,held:Hidden({base}).held,empty:group([])}
+})
+export const view=canvas({draw:()=>Root({})})
+`
+    const snapshot:PatternSnapshot={projectId:'explicit-group',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+    const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+    const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+    if(result.status!=='success')assert.fail(JSON.stringify(result))
+    assert.ok(tree&&result.canvasGeometry)
+    assert.deepEqual(tree.bodies.map(b=>b.path),[['left','edge'],['left','base'],['left','curve'],['right','edge'],['right','base'],['right','curve']])
+    assert.equal(tree.bodies[1]!.object,tree.bodies[4]!.object)
+    assert.notEqual(tree.bodies[0]!.object,tree.bodies[3]!.object)
+    assert.deepEqual(tree.groups,{
+      aliases:[
+        {path:['forward'],id:0},{path:['left','outline'],id:1},{path:['right','outline'],id:0},
+        {path:['outlines'],id:2},{path:['held'],id:3},{path:['empty'],id:4}
+      ],
+      members:[[3,4,5],[0,1,2],[0,1,2,3,4,5],null,[]]
+    })
+    assert.deepEqual(result.canvasGeometry.filter(g=>g.kind!=='point').map(g=>g.path),[['left','edge'],['left','curve'],['right','edge'],['right','curve']])
+    assert.ok(!result.canvasGeometry.some(g=>g.path.includes('outline')||g.path.includes('outlines')||g.path.includes('helper')))
+    const value=result.value as {left:{outline:object};right:{outline:object};outlines:object}
+    assert.deepEqual(value.left.outline,{})
+    assert.deepEqual(value.right.outline,{})
+    assert.deepEqual(value.outlines,{})
+
+    const plain={...snapshot,revision:'2',files:[{path:'entry.ts',text:`
+import {canvas,definePart,point,segment,arc} from '@nuinuicad/sdk'
+const Piece=definePart(({base}:{base:ReturnType<typeof point>})=>({
+  edge:segment(base,point(8,1)),base,curve:arc(base,3)
+}))
+const Root=definePart(()=>{
+  const base=point(0,0)
+  return {left:Piece({base}),right:Piece({base})}
+})
+export const view=canvas({draw:()=>Root({})})
+`}]}
+    const ordinary=await preparePattern(plain,entry,auth(plain),{canvasPreview:true})
+    const baseline=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern:ordinary,wasm})
+    assert.equal(baseline.result.status,'success')
+    assert.ok(baseline.tree)
+    assert.equal(baseline.tree.groups,undefined)
+    assert.deepEqual(baseline.tree.bodies,tree.bodies)
+    assert.deepEqual(baseline.result.canvasGeometry,result.canvasGeometry)
+  }finally{
+    await browser?.close()
+    await new Promise<void>(r=>server.close(()=>r()))
+  }
+})
+
+test('public Group properties across modules retain concrete membership in the Canvas Worker',()=>withSourceWorker(async page=>{
+  const piece=`
+import {definePart,point,segment,group} from '@nuinuicad/sdk'
+import type {Point} from '@nuinuicad/sdk'
+export const Piece=definePart(({base,width}:{base:Point;width:number})=>{
+  const tip=point(base.x+width,base.y),edge=segment(base,tip)
+  const helper=point(99,99),outline=group([edge,base,helper])
+  return {base,edge,outline}
+})
+`
+  const text=`
+import {canvas,definePart,point,group} from '@nuinuicad/sdk'
+import {Piece} from './piece.ts'
+const Drawing=definePart(()=>{
+  const base=point(0,0),left=Piece({base,width:8}),right=Piece({base,width:8})
+  const combined=group([right.outline,left.outline])
+  return {forward:left.outline,left,right,combined,base}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'group-module',revision:'1',dependencies:[],files:[{path:'entry.ts',text},{path:'piece.ts',text:piece}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree?.groups)
+  const groups=tree.groups
+  const bodies=tree.bodies.map(b=>b.path.join('.'))
+  assert.deepEqual(bodies,['left.base','left.edge','right.base','right.edge','base'])
+  const group=(path:string)=>{
+    const id=groups.aliases.find(a=>a.path.join('.')===path)?.id
+    assert.notEqual(id,undefined)
+    const members=groups.members[id!]
+    assert.ok(members)
+    return {id,members:members.map(index=>bodies[index])}
+  }
+  assert.deepEqual(group('forward'),group('left.outline'))
+  assert.notEqual(group('left.outline').id,group('right.outline').id)
+  assert.deepEqual(group('left.outline').members,['left.base','left.edge'])
+  assert.deepEqual(group('right.outline').members,['right.base','right.edge'])
+  assert.deepEqual(group('combined').members,['left.base','left.edge','right.base','right.edge'])
+  assert.equal(result.canvasGeometry?.filter(g=>g.kind!=='point').length,2)
+  assert.ok(!result.canvasGeometry?.some(g=>g.path.includes('helper')||g.path.includes('outline')))
+}))

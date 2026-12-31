@@ -1,3 +1,10 @@
+import type { Group, Path, Point } from './geometry.ts'
+
+export const groups = new WeakMap<object, Readonly<{
+  members: readonly (Point | Path | Group)[]
+  invocation: object | undefined
+}>>()
+
 // Transactional, same-bundle Worker-local reuse. Enabled exclusively by the
 // certified host bootstrap. The ordinary definePart path never consults a
 // cache. No geometry arithmetic or source interpretation lives here.
@@ -58,7 +65,8 @@ function symbolKey(symbol: symbol) {
 
 // Key all data, including producer receipts (not merely equal coordinates)
 // and SDK brands. No identity-observing author expressions are certified.
-function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(), budget = {nodes: 0, chars: 0}, inputObjects = new WeakSet<object>(), inputOrder: object[] = []): unknown {
+type InputSlots = { first: Map<object, number>; order: object[]; hasGroup: boolean }
+function keyFor(value: unknown, inputs: Set<string>, slots: InputSlots, visiting = new Set<object>(), budget = {nodes: 0, chars: 0}): unknown {
   if (++budget.nodes > 10000 || visiting.size > 128) throw new ReuseUnavailable('Part input proof exceeds development limit')
   if (value === null) return ['null']
   if (value === undefined) return ['undefined']
@@ -70,21 +78,30 @@ function keyFor(value: unknown, inputs: Set<string>, visiting = new Set<object>(
   if (typeof value === 'string' || typeof value === 'boolean') return [typeof value,value]
   if (typeof value !== 'object') throw new ReuseUnavailable('Unproven non-data part input')
   if (visiting.has(value)) throw new ReuseUnavailable('Cyclic data in part input')
-  inputObjects.add(value)
-  inputOrder.push(value)
+  const first = slots.first.get(value)
+  if (first === undefined) slots.first.set(value, slots.order.length)
+  slots.order.push(value)
   visiting.add(value)
   try {
+    const group = groups.get(value)
     const prototype = Object.getPrototypeOf(value)
-    if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) throw new ReuseUnavailable('Unproven part input prototype')
+    if (!group && prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) throw new ReuseUnavailable('Unproven part input prototype')
     const receipt=provenance.get(value)
     if(receipt)inputs.add(receipt.instance)
+    const producer = receipt ? [receipt.instance, receipt.version, receipt.ordinal] : null
+    const visit = (child: unknown): unknown => keyFor(child, inputs, slots, visiting, budget)
+    if (group) {
+      slots.hasGroup = true
+      if (first !== undefined) return ['groupRef', first]
+      return ['group', producer, group.members.map(visit)]
+    }
     const fields=Reflect.ownKeys(value).map(key=>{
       if(typeof key==='string'){budget.chars+=key.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part input proof exceeds development limit')}
       const descriptor=Object.getOwnPropertyDescriptor(value,key)
       if(!descriptor || !('value' in descriptor))throw new ReuseUnavailable('Unproven part input accessor')
-      return [typeof key==='symbol'?['symbol',symbolKey(key)]:['field',key],keyFor(descriptor.value,inputs,visiting,budget,inputObjects,inputOrder)]
+      return [typeof key==='symbol'?['symbol',symbolKey(key)]:['field',key],visit(descriptor.value)]
     })
-    return [Array.isArray(value)?'array':'record',receipt?[receipt.instance,receipt.version,receipt.ordinal]:null,fields]
+    return [Array.isArray(value)?'array':'record',producer,fields]
   } finally { visiting.delete(value) }
 }
 
@@ -95,20 +112,29 @@ export function markPartValue<T extends object>(value: T): T {
   return value
 }
 
-function freezeData(value: unknown, visiting=new Set<object>(), budget={nodes:0,chars:0}, onDataObject?: (value: object)=>void): void {
+function freezeData(value: unknown, visiting=new Set<object>(), budget={nodes:0,chars:0}, onDataObject?: (value: object)=>void, seenGroups = new Set<object>()): void {
   if (++budget.nodes>10000||visiting.size>128)throw new ReuseUnavailable('Part result proof exceeds development limit')
   if(typeof value==='string'){budget.chars+=value.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part result proof exceeds development limit')}
   if(value===null||value===undefined||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value))return
   if(typeof value!=='object'||visiting.has(value))throw new ReuseUnavailable('Unproven part result data')
   visiting.add(value)
   try{
+    const group = groups.get(value)
+    if (group) {
+      // Frozen SDK handles retain hidden members, including borrowed inputs.
+      if (seenGroups.has(value)) return
+      seenGroups.add(value)
+      for (const member of group.members) freezeData(member, visiting, budget, onDataObject, seenGroups)
+      onDataObject?.(value)
+      return
+    }
     const proto=Object.getPrototypeOf(value)
     if(proto!==Object.prototype&&proto!==Array.prototype&&proto!==null)throw new ReuseUnavailable('Unproven part result prototype')
     for(const key of Reflect.ownKeys(value)){
       if(typeof key==='string'){budget.chars+=key.length;if(budget.chars>MAX_KEY)throw new ReuseUnavailable('Part result proof exceeds development limit')}
       const descriptor=Object.getOwnPropertyDescriptor(value,key)
       if(!descriptor||!('value' in descriptor))throw new ReuseUnavailable('Unproven part result accessor')
-      freezeData(descriptor.value,visiting,budget,onDataObject)
+      freezeData(descriptor.value,visiting,budget,onDataObject,seenGroups)
     }
     Object.freeze(value)
     onDataObject?.(value)
@@ -176,9 +202,11 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
     }finally{pending.stack.pop()}
   }
   const inputs=new Set<string>()
-  const inputObjects=new WeakSet<object>()
-  const inputOrder:object[]=[]
-  const key=JSON.stringify(keyFor(input,inputs,new Set(),{nodes:0,chars:0},inputObjects,inputOrder))
+  const slots: InputSlots = { first: new Map(), order: [], hasGroup: false }
+  const data = keyFor(input, inputs, slots)
+  // Membership distinguishes repeated objects from equal-coordinate siblings,
+  // including aliases between a direct input and a nested Group member.
+  const key = JSON.stringify(slots.hasGroup ? [data, slots.order.map(item => slots.first.get(item))] : data)
   if(key.length>MAX_KEY)throw new ReuseUnavailable('Part input exceeds reuse proof limit')
   if(pending.stack.some(frame=>frame.definition===definition&&frame.key===key))throw new Error('Part dependency cycle')
   const cached=saved.get(instance)
@@ -195,7 +223,7 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
   // still denotes that exact object; otherwise draw again with current data.
   // Matching the set of objects is insufficient when equal-valued slots swap.
   if(!dirty&&cached?.definition===definition&&cached.key===key
-    &&cached.borrowedSlots.every(slot=>inputOrder[slot.index]===slot.value)){
+    &&cached.borrowedSlots.every(slot=>slots.order[slot.index]===slot.value)){
     copySubtree(instance,pending)
     return cached.value as O
   }
@@ -208,10 +236,10 @@ export function evaluateReusablePart<O extends object>(definition: number, site:
     freezeData(value,new Set(),budget,object=>{
       // New nested data produced by this part carries its receipt too.
       // Do not label borrowed input objects or overwrite child producers.
-      if(inputObjects.has(object))borrowed.add(object)
+      if(slots.first.has(object))borrowed.add(object)
       else markPartValue(object)
     })
-    const borrowedSlots=inputOrder.flatMap((object,index)=>borrowed.has(object)?[{index,value:object}]:[])
+    const borrowedSlots=slots.order.flatMap((object,index)=>borrowed.has(object)?[{index,value:object}]:[])
     const weight=key.length*2+budget.chars*2+budget.nodes*32+instance.length*2+borrowedSlots.length*32
     remember(instance,{definition,key,value,weight,borrowedSlots,children:frame.children,inputs:frame.inputs},pending)
     pending.trace.push({instance,definition,status:'evaluated',children:frame.children,inputs:frame.inputs})

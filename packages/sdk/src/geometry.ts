@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { groups, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -1703,7 +1703,213 @@ export function canvasGeometry(value:object,path:readonly string[]):CanvasGeomet
 
 const tracedPart = Symbol()
 const partFunctions = new WeakSet<object>()
-const partResults = new WeakSet<object>()
+const partResults = new WeakMap<object, object>()
+let activeInvocation: object | undefined
+
+declare const groupKind: unique symbol
+export type Group = Readonly<{ [groupKind]: true }>
+type GroupMember = Point | Path | Group
+// Membership lives outside the enumerable drawing result.
+const groupPrototype = Object.freeze(Object.create(null))
+let constructedGroup=false
+
+/** Collect actual SDK values without adding any drawing occurrences. */
+export function group(members: readonly GroupMember[]): Group {
+  if (!Array.isArray(members)) throw new TypeError('Expected a Group member array')
+  const snapshot: GroupMember[] = []
+  for (let i = 0; i < members.length; i++) {
+    const slot = Object.getOwnPropertyDescriptor(members, i)
+    const member = slot && 'value' in slot ? slot.value : undefined
+    if (!points.has(member) && !paths.has(member) && !groups.has(member))
+      throw new TypeError('Expected a constructed Point, Path or Group at member ' + i)
+    snapshot.push(member)
+  }
+  const handle: Group = Object.freeze(Object.create(groupPrototype))
+  groups.set(handle, { members: Object.freeze(snapshot), invocation: activeInvocation })
+  constructedGroup=true
+  return markPartValue(handle)
+}
+
+// Execution-local identity only. Forwarding a Group preserves its original owner.
+export function constructionInvocation(value: Group | Part<object>): object | undefined {
+  return partResults.get(value) ?? groups.get(value as Group)?.invocation
+}
+
+// Keep direct edges until expansion. Visit each shared subgraph only once,
+// in first-occurrence order, without recursion through deep authored nesting.
+export function expandGroup(handle: Group): readonly (Point | Path)[] {
+  if (!groups.has(handle)) throw new TypeError('Expected a constructed Group')
+  const targets = new Set<Point | Path>()
+  for (const { target } of groupLeaves(handle)) targets.add(target)
+  return Object.freeze([...targets])
+}
+
+function* groupLeaves(handle: Group) {
+  const pending: { member: GroupMember; owner: object | undefined }[] = [{ member: handle, owner: undefined }]
+  const seen = new Set<Group>()
+  while (pending.length) {
+    const { member, owner } = pending.pop()!
+    const nested = groups.get(member)
+    if (!nested) {
+      yield { target: member as Point | Path, owner }
+      continue
+    }
+    if (seen.has(member as Group)) continue
+    seen.add(member as Group)
+    for (let i = nested.members.length - 1; i >= 0; i--) pending.push({ member: nested.members[i]!, owner: nested.invocation })
+  }
+}
+
+type GroupBody = Readonly<{ value: Point | Path; path: CanvasGeometry['path'] }>
+type GroupObservation = Readonly<{ value: object; path: CanvasGeometry['path'] }>
+
+/** Exclude only the direct Point projections of an actually emitted path. */
+export function canvasBodyKeys(geometry:readonly CanvasGeometry[]){
+  const key=(path:readonly string[])=>JSON.stringify(path)
+  const drawnPaths = new Set(geometry.filter(item=>item.kind!=='point').map(item=>key(item.path)))
+  const result = new Set(geometry.map(item=>key(item.path)))
+  for(const item of geometry){
+    if(item.kind!=='point'||item.path.length<2)continue
+    const role=item.path.at(-1)
+    if((role==='start'||role==='end'||role==='center')&&drawnPaths.has(key(item.path.slice(0,-1))))result.delete(key(item.path))
+  }
+  return result
+}
+
+// Join one serialization's observations to its canonical canvasBodyKeys.
+// A forwarded handle keeps its construction identity. Every returned alias
+// has its own path, even when several paths name the same drawing object.
+function indexReturnedGroups(
+  observations: readonly GroupObservation[],
+  bodyKeys: ReadonlySet<string>,
+) {
+  const bodies = new Map<Point | Path, GroupBody[]>()
+  // Serialization visits parents first. Share the enclosing Part chain across
+  // bodies, including when one invocation appears at several result paths.
+  type Scope = { owner: object; depth: number; parent: Scope | undefined }
+  let scope: Scope | undefined
+  const locations = new Map<GroupBody, { scope: Scope | undefined; ordinal: number }>()
+  const returned = new Set<object>()
+  const occurrences: { group: Group; path: CanvasGeometry['path'] }[] = []
+  for (const { value, path } of observations) {
+    while (scope && scope.depth >= path.length) scope = scope.parent
+    const owner = partResults.get(value)
+    if (owner) {
+      returned.add(owner)
+      scope = { owner, depth: path.length, parent: scope }
+    }
+    if (groups.has(value)) occurrences.push({ group: value as Group, path })
+    else if ((points.has(value) || paths.has(value)) && bodyKeys.has(JSON.stringify(path))) {
+      const target = value as Point | Path
+      const aliases = bodies.get(target) ?? []
+      const body = { value: target, path }
+      locations.set(body, { scope, ordinal: locations.size })
+      aliases.push(body)
+      bodies.set(target, aliases)
+    }
+  }
+
+  function project(group: Group, scoped: boolean) {
+    const selected = new Set<GroupBody>()
+    for (const { target, owner } of groupLeaves(group)) {
+      const aliases = bodies.get(target)
+      if (!aliases) continue
+      // No observed origin to disambiguate a forwarded leaf. Hold the
+      // entire projection instead of silently returning partial membership.
+      if (scoped && owner && !returned.has(owner)) return undefined
+      if (scoped && !owner && aliases.length > 1) return undefined
+      for (const body of aliases) {
+        if (scoped && owner) {
+          let current = locations.get(body)!.scope
+          while (current && current.owner !== owner) current = current.parent
+          if (!current) continue
+        }
+        selected.add(body)
+      }
+    }
+    return selected
+  }
+  return { occurrences, project, ordinal: (body: GroupBody) => locations.get(body)!.ordinal }
+}
+
+// Evaluation-local. Ordinals index the filtered drawing roster in observation
+// order. Resolve requested groups once when preparing Canvas relationships.
+export function compactGroupIndex(observations: readonly GroupObservation[], bodyKeys: ReadonlySet<string>) {
+  const { occurrences, project, ordinal } = indexReturnedGroups(observations, bodyKeys)
+  const ids = new Map<Group, number>()
+  const handles: Group[] = []
+  const aliases = occurrences.map(({ group, path }) => {
+    if (!ids.has(group)) {
+      ids.set(group, handles.length)
+      handles.push(group)
+    }
+    return Object.freeze({ path: Object.freeze([...path]), id: ids.get(group)! })
+  })
+  const cache = new Map<number, readonly number[] | undefined>()
+  function members(id: number) {
+    const handle = handles[id]
+    if (!handle) return undefined
+    if (!cache.has(id)) {
+      const selected = project(handle, true)
+      cache.set(id, selected && Object.freeze(Array.from(selected, ordinal)))
+    }
+    return cache.get(id)
+  }
+  return Object.freeze({ aliases: Object.freeze(aliases), members })
+}
+
+// Record only objects relevant to invocation scope and drawing membership.
+// Avoid indexing the roster at all when no Group was returned.
+export function canvasGroupCapture() {
+  // Group-free Canvas evaluations need no extra membership observation list.
+  if(!constructedGroup)return undefined
+  const observations: GroupObservation[] = []
+  let aliases = 0
+  function observe(value: object, path: CanvasGeometry['path']) {
+    if (aliases > 10000) return
+    if (groups.has(value)) aliases++
+    else if (!partResults.has(value) && !points.has(value) && !paths.has(value)) return
+    observations.push({ value, path })
+  }
+  function finish(geometry: readonly CanvasGeometry[], returned: object, stringify: typeof JSON.stringify) {
+    if (!aliases || aliases > 10000) return
+    const index = compactGroupIndex(observations, canvasBodyKeys(geometry))
+    const members: (readonly number[] | null)[] = []
+    const relation = { aliases: index.aliases, members }
+    // Reserve the structural receipt first, then charge each distinct row once.
+    let remaining = 2 * 1024 * 1024 - stringify({ ...returned, groups: relation }).length
+    for (const { id } of index.aliases) {
+      if (remaining < 0) return
+      if (id < members.length) continue
+      const row = index.members(id) ?? null
+      remaining -= stringify(row).length + (id ? 1 : 0)
+      members.push(row)
+    }
+    return remaining >= 0 ? relation : undefined
+  }
+  return { observe, finish }
+}
+
+export function returnedGroupOccurrences(observations: readonly GroupObservation[], bodyKeys: ReadonlySet<string>) {
+  const { occurrences, project } = indexReturnedGroups(observations, bodyKeys)
+  const global = new Map<Group, readonly GroupBody[]>()
+  const concrete = new Map<Group, readonly GroupBody[] | undefined>()
+  return occurrences.map(({ group, path }) => ({
+    group, path,
+    get members() {
+      if (!global.has(group)) global.set(group, Object.freeze([...project(group, false)!]))
+      return global.get(group)!
+    },
+    get concreteMembers() {
+      if (!concrete.has(group)) {
+        const selected = project(group, true)
+        concrete.set(group, selected && Object.freeze([...selected]))
+      }
+      return concrete.get(group)
+    },
+  }))
+}
+
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
@@ -1712,11 +1918,17 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
     requireGeometryWasm()
     if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new TypeError('Expected named part input')
     return evaluateReusablePart(definition, site, input, () => {
-      const result = draw(input)
-      if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
-      const value = Object.freeze({ ...result, [partKind]: true as const })
-      partResults.add(value)
-      return value
+      const parent = activeInvocation
+      activeInvocation = Object.freeze({})
+      try {
+        const result = draw(input)
+        if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
+        const value = Object.freeze({ ...result, [partKind]: true as const })
+        partResults.set(value, activeInvocation)
+        return value
+      } finally {
+        activeInvocation = parent
+      }
     },token===tracedPart)
   }
   partFunctions.add(part)

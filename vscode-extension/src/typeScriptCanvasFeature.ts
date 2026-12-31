@@ -1226,6 +1226,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
             if(continuation?.changed&&continuation.fingerprint===raw.sourceFingerprint&&sameContinuationSelection(continuation,continuation.step.editor)
               &&continuation.step.tail!==0)requestStep(continuation.step.editor,continuation.step.tail)
           }
+        }else if(!disposed&&raw?.type==='chooseRange'){
+          const canChoose=()=>raw.generation===generation&&panel.active&&rangeSelectionAvailable&&current()
+          if(!canChoose()||!Array.isArray(raw.labels)||!raw.labels.every(label=>typeof label==='string'))return
+          const items=raw.labels.map((label,index)=>({label,index}))
+          void nativeShowQuickPick(items,{placeHolder:vscode.env.language.startsWith('ja')?'所属範囲を選択':'Select Belonging Range'}).then(choice=>{
+            if(canChoose())post({type:'rangeChoice',generation,request:raw.request,index:choice?.index})
+          })
         }else if(!disposed&&raw?.type==='selectionAvailability'){
           const rangeAvailable=raw.available===true&&raw.rangeAvailable===true
           if(raw.generation===generation&&typeof raw.available==='boolean'&&typeof raw.instanceAvailable==='boolean'&&(selectionAvailable!==raw.available||instanceSelectionAvailable!==raw.instanceAvailable||rangeSelectionAvailable!==rangeAvailable)){

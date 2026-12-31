@@ -8,21 +8,23 @@ import { PatternSession } from '../src/session.ts'
 
 export async function checkReturnedParts(run:(pattern:PreparedPattern,matching?:boolean)=>ReturnType<typeof captureParts>){
   const snapshot={projectId:'returned',revision:'1',dependencies:[],files:[{path:'entry.ts',text:`
-import {canvas,definePart,point,segment,arc} from '@nuinuicad/sdk'
+import {canvas,definePart,point,segment,arc,group} from '@nuinuicad/sdk'
 const Leaf=definePart((_:object)=>({dot:point(1,1)}))
 const Empty=definePart((_:object)=>({}))
 const Branch=definePart(({input}:{input:ReturnType<typeof point>})=>{
   const child=Leaf({})
   const flat=Leaf({})
   Leaf({})
-  point(99,99)
-  return {input,child,again:child,flat:flat.dot,empty:Empty({})}
+  const helper=point(99,99)
+  const outline=group([flat.dot,helper,group([input,flat.dot])])
+  return {outline,input,child,again:child,flat:flat.dot,empty:Empty({})}
 })
 const Root=definePart((_:object)=>{
   const input=point(1,1),branches=[]
   for(let i=0;i<3;i++)if(i!==1)branches.push(Branch({input}))
   const line=segment(input,point(8,1))
-  return {branches,input,line,endpoint:line.end,circle:arc(input,4),'branches.0.child':branches[0]!.child}
+  const combined=group(branches.map(branch=>branch.outline))
+  return {combined,branches,input,line,endpoint:line.end,circle:arc(input,4),'branches.0.child':branches[0]!.child}
 })
 export const view=canvas({draw:()=>Root({})})
 `}]}

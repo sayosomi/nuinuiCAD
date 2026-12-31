@@ -1169,3 +1169,11 @@ test('spreadAngle uses the existing radius/chord degree contract and drives an a
   }
   near(spreadAngle(50,50),60)
 })
+
+test('explicit Group membership, returned drawing order and Part reuse with native geometry', () => {
+  const result = spawnSync(process.execPath, ['--import', 'tsx', join(sdk, 'test/native-group.ts')], {
+    cwd: resolve(sdk, '../..'), env: { ...process.env, NUI_GEOMETRY_WASM: wasm }, encoding: 'utf8', timeout: 30000,
+  })
+  assert.equal(result.status, 0, result.stdout + '\n' + result.stderr)
+  assert.match(result.stdout, /PASS native Group/)
+})

@@ -63,8 +63,8 @@ const testBelongingRange=async()=>{
     await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')===name},name)
     await until(async()=>(await context()).selectParentGroup===enabled,'range eligibility '+name)
   }
-  const range=async(name,paths,larger)=>{
-    const result=await until(async()=>{const o=await observation();return o?.type==='rangeSelection'&&o.part.join('.')===name?o:undefined},name)
+  const range=async(name,paths,larger,kind='part')=>{
+    const result=await until(async()=>{const o=await observation();return o?.type==='rangeSelection'&&o[kind]?.join('.')===name?o:undefined},name)
     assert.equal(result.generation,accepted.generation)
     assert.deepEqual(result.paths.map(p=>p.join('.')),paths)
     await until(async()=>{const c=await context();return c.selectParentGroup===larger&&c.selectInstance===false},'logical range '+name)
@@ -79,10 +79,21 @@ const testBelongingRange=async()=>{
   write({step:'range parent'})
   await ordinary('far.leaf.mark',true)
   write({step:'range palette ready'})
-  await range('far.leaf',['far.leaf.mark','far.leaf.stroke'],true)
+  const farLeaf=['far.leaf.mark','far.leaf.stroke']
+  await range('forward',farLeaf,true,'group')
   write({step:'range palette'})
+  await range('far',[...farLeaf,'far.extra'],false)
+  write({step:'range group parent'})
   await until(()=>fs.existsSync(path.join(root,'range-root')),'root picked')
   await ordinary('root',false)
+  write({step:'range collision ready'})
+  await ordinary('clash',true)
+  write({step:'range collision selected'})
+  const collision=await until(async()=>{const o=await observation();return o?.type==='rangeSelection'&&o.group?.join('.')==='collision.outline'?o:undefined},'distinct collision Group selected')
+  assert.deepEqual(collision.group,['collision','outline'])
+  assert.deepEqual(collision.paths,[['clash']])
+  await until(async()=>(await context()).selectParentGroup===false,'equal-size distinct Group not a repeat expansion')
+  write({step:'range collision distinct chosen'})
   assert.equal(doc.getText(),original);assert.equal(doc.version,version)
   assert.equal((await cmd('nuinuiCAD.testTsCanvasHistory')).filter(o=>o.type==='rendered').length,1)
   write({step:'actual range shortcut, context ascent, palette and root exclusion PASS'})
