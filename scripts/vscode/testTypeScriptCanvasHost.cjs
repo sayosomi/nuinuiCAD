@@ -53,6 +53,30 @@ const panels=viewType=>vscode.window.tabGroups.all.flatMap(g=>g.tabs).filter(tab
 // forced focus in place of the command's own navigation.
 const canvasActive=async()=>{const o=await observation();return o?.panelActive===true&&vscode.window.tabGroups.activeTabGroup.activeTab?.input?.viewType?.endsWith('nuinuiCAD.tsCanvas')};
 
+const testBlankMenu=async()=>{
+  const barrier=name=>until(()=>fs.existsSync(path.join(root,name)),name)
+  const menuBarrier=async(lane,count=17)=>{for(let i=1;i<=count;i++)await barrier(lane+'-menu-'+i)}
+  const legacy=await open('display.nui'),legacyText=legacy.getText(),legacyVersion=legacy.version
+  await cmd('nuinuiCAD.openCanvas')
+  write({step:'legacy blank menu'});await menuBarrier('legacy');await barrier('legacy-blank-menu-done')
+  assert.equal(legacy.getText(),legacyText);assert.equal(legacy.version,legacyVersion)
+  await cmd('workbench.action.closeAllEditors')
+  const doc=await open('display.ts'),original=doc.getText(),version=doc.version
+  await cmd('nuinuiCAD.openCanvas');const initial=await renderedAfter(0);await until(canvasActive,'TS blank menu active')
+  write({step:'TS blank menu'});await menuBarrier('ts',16);await barrier('ts-blank-menu-state')
+  const end=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'final grid/display action observation')
+  assert.equal(end.type,'interaction')
+  assert.deepEqual(end.grid,initial.grid)
+  const config=vscode.workspace.getConfiguration('nuinuiCAD.canvas.display')
+  assert.deepEqual(end.display,{
+    showCanvasPoints:config.get('showPoints'),showCanvasPointNames:config.get('showPointNames'),
+    showCanvasGeometryNames:config.get('showGeometryNames'),showCanvasDirectionArrows:config.get('showDirectionArrows'),showCanvasFills:config.get('showFills')
+  })
+  write({step:'TS blank menu state recorded'});await barrier('ts-menu-17');await barrier('ts-blank-menu-done')
+  assert.equal(doc.getText(),original);assert.equal(doc.version,version)
+  write({step:'legacy and TS native blank view/display/grid menu commands PASS'})
+}
+
 const testKeyboardPick=async()=>{
   const doc=await open('keyboard.ts'),original=doc.getText(),version=doc.version
   await cmd('nuinuiCAD.openCanvas');const initial=await renderedAfter(0)
@@ -1725,6 +1749,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='blankMenu'){await testBlankMenu();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='keyboardPick'){await testKeyboardPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='spacePan'){await testSpacePan();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='viewportGrid'){await testViewportGrid();write({pass:true});return}

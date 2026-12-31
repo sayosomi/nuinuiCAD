@@ -261,6 +261,7 @@ const canvasBusySaveWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinui
 const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
+const sharedCanvasBlankWhen = "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'";
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
 const coordinatePointCreationKeybindingWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive && !inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasElementWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection";
@@ -980,9 +981,9 @@ describe("VS Code extension manifest command contributions", () => {
     ]);
     expect(manifest.contributes?.menus?.["webview/context"]).toEqual([
       { command: "nuinuiCAD.createFreePointAtPointer", when: coordinatePointCreationCanvasBlankWhen, group: "1_create@0" },
-      { submenu: "nuinuiCAD.webview.canvasViewport", when: canvasBlankWhen, group: "2_view@1" },
-      { submenu: "nuinuiCAD.webview.canvasDisplay", when: canvasBlankWhen, group: "2_view@2" },
-      { submenu: "nuinuiCAD.webview.canvasGrid", when: canvasBlankWhen, group: "2_view@3" },
+      { submenu: "nuinuiCAD.webview.canvasViewport", when: sharedCanvasBlankWhen, group: "2_view@1" },
+      { submenu: "nuinuiCAD.webview.canvasDisplay", when: sharedCanvasBlankWhen, group: "2_view@2" },
+      { submenu: "nuinuiCAD.webview.canvasGrid", when: sharedCanvasBlankWhen, group: "2_view@3" },
       { command: "nuinuiCAD.clearCanvasSelection", when: "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)))", group: "4_selection@1" },
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
       { command: "nuinuiCAD.convertGeometryToConst", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1", group: "1_modification@6" },
@@ -1002,31 +1003,31 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.clearOutputPreviewFocus", when: "webviewId == 'nuinuiCAD.outputPreview' && (webviewSection == 'blank' || webviewSection == 'place')", group: "4_selection@1" },
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.canvasViewport"]).toEqual([
-      { command: "nuinuiCAD.zoomOutCanvas", when: canvasBlankWhen, group: "1_view@1" },
-      { command: "nuinuiCAD.zoomInCanvas", when: canvasBlankWhen, group: "1_view@2" },
-      { command: "nuinuiCAD.resetCanvasView", when: canvasBlankWhen, group: "1_view@3" },
-      { command: "nuinuiCAD.fitDrawing", when: canvasBlankWhen, group: "1_view@4" }
+      { command: "nuinuiCAD.zoomOutCanvas", when: sharedCanvasBlankWhen, group: "1_view@1" },
+      { command: "nuinuiCAD.zoomInCanvas", when: sharedCanvasBlankWhen, group: "1_view@2" },
+      { command: "nuinuiCAD.resetCanvasView", when: sharedCanvasBlankWhen, group: "1_view@3" },
+      { command: "nuinuiCAD.fitDrawing", when: sharedCanvasBlankWhen, group: "1_view@4" }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.canvasDisplay"]).toEqual([
-      { command: "nuinuiCAD.webview.showCanvasPoints", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasPoints`, group: "1_display@1" },
-      { command: "nuinuiCAD.webview.hideCanvasPoints", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasPoints`, group: "1_display@1" },
-      { command: "nuinuiCAD.webview.showCanvasPointNames", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasPointNames`, group: "1_display@2" },
-      { command: "nuinuiCAD.webview.hideCanvasPointNames", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasPointNames`, group: "1_display@2" },
-      { command: "nuinuiCAD.webview.showCanvasGeometryNames", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasGeometryNames`, group: "1_display@3" },
-      { command: "nuinuiCAD.webview.hideCanvasGeometryNames", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasGeometryNames`, group: "1_display@3" },
-      { command: "nuinuiCAD.webview.showCanvasDirectionArrows", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
-      { command: "nuinuiCAD.webview.hideCanvasDirectionArrows", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
+      { command: "nuinuiCAD.webview.showCanvasPoints", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasPoints`, group: "1_display@1" },
+      { command: "nuinuiCAD.webview.hideCanvasPoints", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasPoints`, group: "1_display@1" },
+      { command: "nuinuiCAD.webview.showCanvasPointNames", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasPointNames`, group: "1_display@2" },
+      { command: "nuinuiCAD.webview.hideCanvasPointNames", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasPointNames`, group: "1_display@2" },
+      { command: "nuinuiCAD.webview.showCanvasGeometryNames", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasGeometryNames`, group: "1_display@3" },
+      { command: "nuinuiCAD.webview.hideCanvasGeometryNames", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasGeometryNames`, group: "1_display@3" },
+      { command: "nuinuiCAD.webview.showCanvasDirectionArrows", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
+      { command: "nuinuiCAD.webview.hideCanvasDirectionArrows", when: `${sharedCanvasBlankWhen} && nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
       { command: "nuinuiCAD.webview.showCanvasFills", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasFills`, group: "1_display@5" },
       { command: "nuinuiCAD.webview.hideCanvasFills", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasFills`, group: "1_display@5" },
       { command: "nuinuiCAD.webview.showCanvasDraggableTargets", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" },
       { command: "nuinuiCAD.webview.hideCanvasDraggableTargets", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.canvasGrid"]).toEqual([
-      { command: "nuinuiCAD.webview.showCanvasGrid", when: `${canvasBlankWhen} && !nuinuiCAD.canvasGridEnabled`, group: "1_grid@1" },
-      { command: "nuinuiCAD.webview.hideCanvasGrid", when: `${canvasBlankWhen} && nuinuiCAD.canvasGridEnabled`, group: "1_grid@1" },
-      { command: "nuinuiCAD.webview.canvasGridSettings", when: canvasBlankWhen, group: "1_grid@2" },
-      { command: "nuinuiCAD.webview.enableCanvasGridSnap", when: `${canvasBlankWhen} && !nuinuiCAD.canvasGridSnapEnabled`, group: "1_grid@3" },
-      { command: "nuinuiCAD.webview.disableCanvasGridSnap", when: `${canvasBlankWhen} && nuinuiCAD.canvasGridSnapEnabled`, group: "1_grid@3" }
+      { command: "nuinuiCAD.webview.showCanvasGrid", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.canvasGridEnabled`, group: "1_grid@1" },
+      { command: "nuinuiCAD.webview.hideCanvasGrid", when: `${sharedCanvasBlankWhen} && nuinuiCAD.canvasGridEnabled`, group: "1_grid@1" },
+      { command: "nuinuiCAD.webview.canvasGridSettings", when: sharedCanvasBlankWhen, group: "1_grid@2" },
+      { command: "nuinuiCAD.webview.enableCanvasGridSnap", when: `${sharedCanvasBlankWhen} && !nuinuiCAD.canvasGridSnapEnabled`, group: "1_grid@3" },
+      { command: "nuinuiCAD.webview.disableCanvasGridSnap", when: `${sharedCanvasBlankWhen} && nuinuiCAD.canvasGridSnapEnabled`, group: "1_grid@3" }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.convertPoint"]).toEqual([
       { command: "nuinuiCAD.convertPointToXYOffset", when: coordinatePointConversionCanvasContextWhen },

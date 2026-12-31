@@ -547,17 +547,17 @@
         },
         {
           "submenu": "nuinuiCAD.webview.canvasViewport",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "2_view@1"
         },
         {
           "submenu": "nuinuiCAD.webview.canvasDisplay",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "2_view@2"
         },
         {
           "submenu": "nuinuiCAD.webview.canvasGrid",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "2_view@3"
         },
         {
@@ -639,64 +639,64 @@
       "nuinuiCAD.webview.canvasViewport": [
         {
           "command": "nuinuiCAD.zoomOutCanvas",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "1_view@1"
         },
         {
           "command": "nuinuiCAD.zoomInCanvas",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "1_view@2"
         },
         {
           "command": "nuinuiCAD.resetCanvasView",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "1_view@3"
         },
         {
           "command": "nuinuiCAD.fitDrawing",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "1_view@4"
         }
       ],
       "nuinuiCAD.webview.canvasDisplay": [
         {
           "command": "nuinuiCAD.webview.showCanvasPoints",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.showCanvasPoints",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && !nuinuiCAD.showCanvasPoints",
           "group": "1_display@1"
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasPoints",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasPoints",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && nuinuiCAD.showCanvasPoints",
           "group": "1_display@1"
         },
         {
           "command": "nuinuiCAD.webview.showCanvasPointNames",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.showCanvasPointNames",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && !nuinuiCAD.showCanvasPointNames",
           "group": "1_display@2"
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasPointNames",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasPointNames",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && nuinuiCAD.showCanvasPointNames",
           "group": "1_display@2"
         },
         {
           "command": "nuinuiCAD.webview.showCanvasGeometryNames",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.showCanvasGeometryNames",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && !nuinuiCAD.showCanvasGeometryNames",
           "group": "1_display@3"
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasGeometryNames",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasGeometryNames",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && nuinuiCAD.showCanvasGeometryNames",
           "group": "1_display@3"
         },
         {
           "command": "nuinuiCAD.webview.showCanvasDirectionArrows",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.showCanvasDirectionArrows",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && !nuinuiCAD.showCanvasDirectionArrows",
           "group": "1_display@4"
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasDirectionArrows",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasDirectionArrows",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && nuinuiCAD.showCanvasDirectionArrows",
           "group": "1_display@4"
         },
         {
@@ -723,27 +723,27 @@
       "nuinuiCAD.webview.canvasGrid": [
         {
           "command": "nuinuiCAD.webview.showCanvasGrid",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.canvasGridEnabled",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && !nuinuiCAD.canvasGridEnabled",
           "group": "1_grid@1"
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasGrid",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.canvasGridEnabled",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && nuinuiCAD.canvasGridEnabled",
           "group": "1_grid@1"
         },
         {
           "command": "nuinuiCAD.webview.canvasGridSettings",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank'",
           "group": "1_grid@2"
         },
         {
           "command": "nuinuiCAD.webview.enableCanvasGridSnap",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.canvasGridSnapEnabled",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && !nuinuiCAD.canvasGridSnapEnabled",
           "group": "1_grid@3"
         },
         {
           "command": "nuinuiCAD.webview.disableCanvasGridSnap",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.canvasGridSnapEnabled",
+          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.tsCanvas') && webviewSection == 'blank' && nuinuiCAD.canvasGridSnapEnabled",
           "group": "1_grid@3"
         }
       ],

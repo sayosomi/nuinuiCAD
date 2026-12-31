@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -20,13 +20,13 @@ for(const file of [executable,native,join(extension,'dist/pattern-runtime/geomet
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'nui-ts-canvas-')));
 const workspace=join(scratch,'workspace'),profile=join(scratch,'profile'),extensions=join(scratch,'extensions'),log=join(scratch,'result.ndjson');
 for(const dir of [workspace,profile,extensions])mkdirSync(dir);
-if(testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'){
+if(testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='keyboardPick'||testScenario==='blankMenu'){
   // CDP synthesizes US keyCode/scan-code pairs, even on a Japanese physical
   // keyboard. Dispatch by the supplied logical keyCode in this test-only
   // profile so the actual VS Code keybinding table receives the intended key.
   // The product keeps the user's existing keyboard layout and settings.
   mkdirSync(join(profile,'User'),{recursive:true})
-  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
+  writeFileSync(join(profile,'User','settings.json'),JSON.stringify({'keyboard.dispatch':'keyCode',...(testScenario==='blankMenu'?{'window.menuStyle':'custom'}:{}),...(process.env.NUI_TS_CANVAS_TEST_THEME?{'workbench.colorTheme':process.env.NUI_TS_CANVAS_TEST_THEME}:{})}))
   mkdirSync(join(workspace,'.vscode'))
   writeFileSync(join(workspace,'.vscode','settings.json'),JSON.stringify({
     'nuinuiCAD.canvas.grid.enabled':true,'nuinuiCAD.canvas.grid.snapEnabled':false,
@@ -440,7 +440,7 @@ const Slow=definePart((_:object)=>{while(true){} return {marker:point(1,2)}})
 export const slow=canvas({draw:()=>Slow({})})
 `);
 console.log('Synthetic automated host evidence:',scratch);
-const args=['--new-window',...((testScenario==='viewportGrid'||testScenario==='spacePan')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
+const args=['--new-window',...((testScenario==='viewportGrid'||testScenario==='spacePan'||testScenario==='blankMenu')?['--locale=en']:[]),'--user-data-dir',profile,'--extensions-dir',extensions,'--extensionDevelopmentPath',extension,'--extensionTestsPath',join(repository,'scripts/vscode/testTypeScriptCanvasHost.cjs'),'--disable-extensions','--skip-welcome','--skip-release-notes','--disable-workspace-trust',workspace];
 // Workspace trust is disabled only in this disposable synthetic trusted test
 // profile. No user settings/profile, no manual Dogfood host, no external code.
 // Use the actual Electron test window's focus emulation instead of
@@ -474,6 +474,88 @@ try{
       await new Promise(r=>setTimeout(r,40))
     }
     throw Error('Native command matrix stage did not arrive: '+name)
+  }
+  if(testScenario==='blankMenu'){
+    const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
+    const menu=window.locator('.monaco-menu:visible')
+    let menuIndex=0,menuLane='legacy'
+    const choose=async(viewport,group,label,excluded=[])=>{
+      const box=await viewport.boundingBox()
+      await viewport.click({position:{x:box.width*.5,y:box.height*.82}})
+      const focusDeadline=Date.now()+5000
+      while(!await viewport.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el)){
+        if(Date.now()>focusDeadline)throw Error('Native Canvas focus not restored before context menu')
+        await new Promise(r=>setTimeout(r,30))
+      }
+      await viewport.click({button:'right',position:{x:box.width*.5,y:box.height*.82}})
+      if(menuLane==='ts')assert.equal(await viewport.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'blank','actual right-click blank context')
+      const category=menu.getByText(group,{exact:true}).first()
+      await category.waitFor({state:'visible',timeout:15000})
+      const categoryRow=category.locator('xpath=ancestor::*[@role="menuitem"][1]')
+      await categoryRow.hover()
+      await categoryRow.click({delay:150})
+      const item=menu.getByText(label,{exact:true}).first()
+      process.stdout.write(menuLane+' '+group+' '+label+' menu '+JSON.stringify(await menu.locator('.action-label').allTextContents())+'\n')
+      await item.waitFor({state:'visible',timeout:15000})
+      for(const name of excluded)assert.equal(await menu.getByText(name,{exact:true}).count(),0)
+      await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({button:'left',delay:150,timeout:15000})
+      await menu.first().waitFor({state:'hidden',timeout:10000})
+      writeFileSync(join(workspace,menuLane+'-menu-'+(++menuIndex)),'ok')
+    }
+    const exercise=async(viewport,ts)=>{
+      menuLane=ts?'ts':'legacy';menuIndex=0
+      const pressed=(id,state)=>frame.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor()
+      const x=name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')}).evaluate(el=>Number(el.getAttribute('x')))
+      const distance=async()=>Math.abs(await x('tip')-await x('base'))
+      const waitDistance=async(predicate)=>{
+        const deadline=Date.now()+5000
+        let actual
+        while(!predicate(actual=await distance())){
+          if(Date.now()>deadline)throw Error('Actual viewport did not change: '+actual)
+          await new Promise(r=>setTimeout(r,30))
+        }
+        return actual
+      }
+      const initial=await distance()
+      await choose(viewport,'Viewport','Zoom In');const zoomed=await waitDistance(v=>v>initial+1)
+      await choose(viewport,'Viewport','Zoom Out');await waitDistance(v=>Math.abs(v-initial)<1)
+      await choose(viewport,'Viewport','Reset View');await waitDistance(v=>Math.abs(v-40)<1)
+      const fitBox=await viewport.boundingBox()
+      const fitted=40*Math.min((fitBox.width-64)/40,(fitBox.height-64)/25,20)
+      await choose(viewport,'Viewport','Fit Drawing');await waitDistance(v=>Math.abs(v-fitted)<1)
+      for(const [name,id] of [['Point Names','toggleCanvasPointNames'],['Points','toggleCanvasPoints'],['Geometry Names','toggleCanvasGeometryNames'],['Direction Arrows','toggleCanvasDirectionArrows']]){
+        const current=await frame.locator(`[data-command-id="${id}"]`).getAttribute('aria-pressed')
+        const initial=current==='true'
+        const excluded=ts?['Show Fills','Hide Fills','Show Draggable Targets','Hide Draggable Targets']:[]
+        await choose(viewport,'Display',(initial?'Hide ':'Show ')+name,excluded)
+        await pressed(id,String(!initial))
+        await choose(viewport,'Display',(initial?'Show ':'Hide ')+name,excluded)
+        await pressed(id,String(initial))
+      }
+      await choose(viewport,'Grid','Hide Grid');await pressed('toggleCanvasGrid','false')
+      await choose(viewport,'Grid','Show Grid');await pressed('toggleCanvasGrid','true')
+      await choose(viewport,'Grid','Enable Grid Snap');await pressed('toggleCanvasGridSnap','true')
+      await choose(viewport,'Grid','Disable Grid Snap');await pressed('toggleCanvasGridSnap','false')
+      if(ts){writeFileSync(join(workspace,'ts-blank-menu-state'),'ok');await waitCommandStep('TS blank menu state recorded')}
+      await choose(viewport,'Grid','Grid Settings…')
+      const picker=window.locator('.quick-input-widget:visible')
+      await picker.getByText('Spacing: 10 mm',{exact:true}).waitFor()
+      await window.keyboard.press('Escape')
+      await picker.waitFor({state:'hidden'})
+      if(ts){
+        const base=frame.locator('text[data-element-identity]').filter({hasText:/^base$/})
+        const p=await base.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+        await viewport.click({button:'right',position:p})
+        assert.notEqual(await viewport.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'blank','actual geometry must not expose blank view menu')
+        await window.keyboard.press('Escape')
+      }
+    }
+    await waitCommandStep('legacy blank menu')
+    await exercise(frame.locator('[data-canvas-viewport]'),false)
+    writeFileSync(join(workspace,'legacy-blank-menu-done'),'ok')
+    await waitCommandStep('TS blank menu')
+    await exercise(frame.locator('canvas'),true)
+    writeFileSync(join(workspace,'ts-blank-menu-done'),'ok')
   }
   if(testScenario==='keyboardPick'){
     const frame=window.frameLocator('iframe.webview').frameLocator('iframe#active-frame')
