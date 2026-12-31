@@ -615,3 +615,16 @@ export function inspectReturnGeometry(snapshot:PatternSnapshot,file:string,offse
 export function proposeReturnGeometry(snapshot:PatternSnapshot,file:string,offset:number,selected:readonly string[]){
   return planReturnGeometryAddition(fileMap(snapshot.files),readSdk(),file,offset,selected)
 }
+
+import { coordinatePointPlan } from './coordinate-point.ts'
+import type { CoordinatePointEvidence, CoordinatePointPlan } from './coordinate-point.ts'
+export type { CoordinatePointEvidence, CoordinatePointPlan } from './coordinate-point.ts'
+export { verifyCoordinatePointCreation } from './coordinate-point.ts'
+
+export function planCoordinatePointCreation(table:SourceSites,snapshot:PatternSnapshot,entry:Entry,authority:ExecutionAuthority,
+  accepted:CoordinatePointEvidence,x:number,y:number):CoordinatePointPlan|undefined{
+  if(snapshot.dependencies.length||!Number.isFinite(x)||!Number.isFinite(y)||!authorized(authority,table.identity))return undefined
+  const sources=fileMap(snapshot.files)
+  if(!authorized(authority,identityFor(snapshot,entry,sources)))return undefined
+  return coordinatePointPlan(table,snapshot,sources,readSdk(),accepted,x,y)
+}

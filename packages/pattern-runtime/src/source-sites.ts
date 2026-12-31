@@ -1317,7 +1317,27 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
   if(!analysis||text===undefined||!selected.length||new Set(selected).size!==selected.length)return undefined
   const names=analysis.candidates.filter(candidate=>selected.includes(candidate.name)).map(candidate=>candidate.name)
   if(names.length!==selected.length)return undefined
-  const {source,object,program}=analysis,last=object.properties.at(-1),close=object.end-1
+  const {source,object,program}=analysis
+  const edits=returnMemberEdits(source,object,file,names)
+  if(!edits)return undefined
+  // Refuse additions that introduce syntax/type diagnostics (e.g. an
+  // explicit return type that doesn't permit an extra property). Existing
+  // diagnostics are allowed, but we never widen them by this operation.
+  const proposed=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
+  const patched=new Map(sources);patched.set(file,proposed)
+  const after=createProgram(patched,sdk,file),next=after.getSourceFile(AUTHOR+file)
+  if(!next||after.getSyntacticDiagnostics(next).length)return undefined
+  const key=(diagnostic:ts.Diagnostic)=>diagnostic.code+':'+ts.flattenDiagnosticMessageText(diagnostic.messageText,'\n')
+  const before=new Map<string,number>()
+  for(const diagnostic of program.getSemanticDiagnostics(source)){const k=key(diagnostic);before.set(k,(before.get(k)??0)+1)}
+  for(const diagnostic of after.getSemanticDiagnostics(next)){const k=key(diagnostic),count=before.get(k)??0;if(count===0)return undefined;before.set(k,count-1)}
+  return edits
+}
+
+// Internal compiler helpers shared with explicit coordinate creation.
+export {createProgram, AUTHOR, collectReturnGeometryTargets, sdkValue, unwrapReturnExpression}
+export function returnMemberEdits(source:ts.SourceFile,object:ts.ObjectLiteralExpression,file:string,names:readonly string[]){
+  const text=source.text,last=object.properties.at(-1),close=object.end-1
   if(text[close]!=='}')return undefined
   const edits:ArgumentEdit[]=[]
   const add=(at:number,value:string)=>{
@@ -1350,16 +1370,5 @@ export function planReturnGeometryAddition(sources:ReadonlyMap<string,string>,sd
     if(!/^\s*$/u.test(inside))return undefined
     add(close,(inside?'':' ')+names.join(', ')+' ')
   }
-  // Refuse additions that introduce syntax/type diagnostics (e.g. an
-  // explicit return type that doesn't permit an extra property). Existing
-  // diagnostics are allowed, but we never widen them by this operation.
-  const proposed=[...edits].reverse().reduce((value,edit)=>value.slice(0,edit.range.start)+edit.newText+value.slice(edit.range.end),text)
-  const patched=new Map(sources);patched.set(file,proposed)
-  const after=createProgram(patched,sdk,file),next=after.getSourceFile(AUTHOR+file)
-  if(!next||after.getSyntacticDiagnostics(next).length)return undefined
-  const key=(diagnostic:ts.Diagnostic)=>diagnostic.code+':'+ts.flattenDiagnosticMessageText(diagnostic.messageText,'\n')
-  const before=new Map<string,number>()
-  for(const diagnostic of program.getSemanticDiagnostics(source)){const k=key(diagnostic);before.set(k,(before.get(k)??0)+1)}
-  for(const diagnostic of after.getSemanticDiagnostics(next)){const k=key(diagnostic),count=before.get(k)??0;if(count===0)return undefined;before.set(k,count-1)}
   return edits
 }
