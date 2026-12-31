@@ -61,3 +61,17 @@ export const projectMixedPolarDrag = (constraint: MixedPolarDragConstraint, dx: 
     Number.isFinite(point.x) && Number.isFinite(point.y) &&
     (point.x !== start.x || point.y !== start.y) ? { value, point } : null;
 };
+
+/** Free polar motion uses the legacy normalized direction and nonnegative
+ * distance. An unchanged pointer preserves the authored input values. */
+export const projectFreePolarDrag = (origin: Point, start: Point, dx: number, dy: number) => {
+  const currentVector = { x: start.x - origin.x, y: start.y - origin.y };
+  const currentDistance = Math.hypot(currentVector.x, currentVector.y);
+  const currentAngleDeg = currentDistance === 0 ? 0 :
+    normalizeDegrees(radiansToDegrees(Math.atan2(currentVector.y, currentVector.x)));
+  const vector = { x: start.x + dx - origin.x, y: start.y + dy - origin.y };
+  const distance = Math.hypot(vector.x, vector.y);
+  const angleDeg = distance === 0 ? currentAngleDeg :
+    normalizeDegrees(radiansToDegrees(Math.atan2(vector.y, vector.x)));
+  return distance === currentDistance && angleDeg === currentAngleDeg ? null : { distance, angleDeg };
+};
