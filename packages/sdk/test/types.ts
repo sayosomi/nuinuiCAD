@@ -279,6 +279,14 @@ export function splitTypes(curve:ReturnType<typeof bezier>,cut:Point){
 
 const nativeOffset:OffsetPath=offsetLine([segment(point(0,0),point(10,0))],3,{side:'left',closed:false})
 const nativeOffsetNamed:OffsetPath=offsetLine({sources:[nativeOffset],distance:2,suppressTrimWarnings:true})
+const nativeOffsetPair=split(nativeOffset,point(5,3))
+const concreteNear:OffsetPath=nativeOffsetPair.near
+const concreteFar:OffsetPath=split({source:nativeOffset,at:point(5,3)}).far
+void concreteNear.warnings;void concreteFar.closed
+// @ts-expect-error concrete offset half is not a Bezier
+const offsetNotBezier:ReturnType<typeof bezier>=nativeOffsetPair.far
+void offsetNotBezier
+
 void nativeOffsetNamed
 // @ts-expect-error whole path source list is not a point
 offsetLine([point(0,0)],3)

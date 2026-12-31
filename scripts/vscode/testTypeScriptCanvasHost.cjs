@@ -719,6 +719,54 @@ const testSplitGeometry=async()=>{
   write({step:'native concrete split pair, actual cut repick, both independent cubic hits/Copy/F12/Reveal',passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testOffsetSplit=async()=>{
+  const doc=await open('offset-split.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const row=(view,half)=>view.geometry.find(g=>g.path.join('.')==='halves.'+half)
+  const check=(view,cut)=>{
+    const near=row(view,'near'),far=row(view,'far')
+    assert.equal(near.kind,'offsetLine');assert.equal(far.kind,'offsetLine')
+    assert.ok(near.measurement&&far.measurement)
+    assert.deepEqual(near.end,far.start)
+    assert.ok(Math.hypot(near.end.x-cut.x,near.end.y-cut.y)<1e-6)
+  }
+  const alternative=first.geometry.find(g=>g.path.join('.')==='alternative').point
+  check(first,first.geometry.find(g=>g.path.join('.')==='cut').point)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const slot=original.indexOf('split(source,cut')+'split(source,cu'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'offset split cut Canvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'offset split input ready')
+  const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,alternative.x,alternative.y)
+  await until(()=>doc.getText().includes('split(source,alternative)'),'actual offset cut selection written')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic);check(next,alternative)
+  const pos=doc.getText().indexOf('return {')+8
+  for(const half of ['near','far']){
+    const useEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    useEditor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+    await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'offset split use-site Canvas focus')
+    const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&row(o,half)?.kind==='offsetLine'?o:undefined},'actual offset split display')
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
+    const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'offset split current full viewport')
+    const segments=row(displayed,half).segments,segment=half==='near'?segments[0]:segments.at(-1)
+    assert.equal(segment.kind,'bezier')
+    const midpoint=axis=>(segment.start[axis]+3*segment.control1[axis]+3*segment.control2[axis]+segment.end[axis])/8
+    await click({...displayed,viewport:fitted.viewport},midpoint('x'),midpoint('y'))
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='halves.'+half?o:undefined},'actual offset split '+half+' hit')
+    await cmd('nuinuiCAD.copyCanvasReference')
+    const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='halves.'+half)},'actual offset split '+half+' copy')
+    assert.equal(copied.expression,'halves.'+half)
+    await until(canvasActive,'offset split F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+    await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='split(source,alternative)','offset split F12 actual call')
+    await cmd('nuinuiCAD.revealInCanvas')
+    await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='halves.'+half)?o:undefined},'exact offset '+half+' Reveal')
+    await until(canvasActive,'offset split Canvas after Reveal')
+  }
+  write({step:'native offset split pair actual Pick, both independent hits/Copy/F12/Reveal',passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testExtract=async()=>{
   const doc=await open('extract.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -1216,6 +1264,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSplit'){await testOffsetSplit();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='extract'){await testExtract();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierFeature'){await testBezierFeature();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentOffset'){await testTangentOffset();write({pass:true});return}

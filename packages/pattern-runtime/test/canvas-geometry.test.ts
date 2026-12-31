@@ -85,3 +85,16 @@ test('native offset carrier admits genuine discontinuities without relaxing join
   assert.equal(validCanvasGeometry(value,[{...shape,reverseSum:true}]),false)
   assert.equal(validCanvasGeometry(value,[{...shape,segments:[shape.segments[0]!,{...shape.segments[1]!,length:0}]}]),false)
 })
+
+test('native derived offset measurement is a bounded distinct transport lane',()=>{
+  const a={x:0,y:0},b={x:3,y:0},c={x:6,y:0},d={x:4,y:2},e={x:5,y:2}
+  const shape:Extract<CanvasGeometry,{kind:'offsetLine'}>={kind:'offsetLine',path:['far'],start:a,end:c,closed:false,length:7.25,reverseSum:false,startTangentAngleDeg:0,endTangentAngleDeg:0,
+    segments:[{kind:'line',start:a,end:b,length:3},{kind:'bezier',start:b,end:c,control1:d,control2:e,length:4.2}],measurement:{contributions:[3,4.25],reverseSum:false}}
+  const value={far:{kind:'offsetLine',start:a,end:c,closed:false,length:shape.length,startAngleDeg:0,endAngleDeg:0,warnings:[]}}
+  assert.equal(validCanvasGeometry(value,[shape]),true)
+  for(const measurement of [undefined,{contributions:[3,4.24],reverseSum:false},{contributions:[2,5.25],reverseSum:false},
+    {contributions:[3,4.25],reverseSum:true},{contributions:[7.25],reverseSum:false},{contributions:[3,Infinity],reverseSum:false},
+    {contributions:[3,4.25],reverseSum:false,nativeRef:'not a transport field'}])
+    assert.equal(validCanvasGeometry(value,[{...shape,measurement}]),false)
+  assert.equal(validCanvasGeometry({far:{...value.far,kind:'joinedPath'}},[{...shape,kind:'joinedPath'}]),false)
+})

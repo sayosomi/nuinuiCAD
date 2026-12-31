@@ -124,6 +124,14 @@ export function nativeOffsetRetention():object{
   }
   return {retention:'ifCapacity'}
 }
+export function nativeRequiredRetention():object{
+  if(!referenceNonce||referenceDisposed||!referenceHealthy)throw Error('Native path retention unavailable')
+  if(!referenceInitialized){
+    construct('nativePathInit',{instance:referenceNonce})
+    referenceInitialized=true
+  }
+  return {retention:'required'}
+}
 function checkedReference(value:unknown):NativeReference{
   const record=objectRecord(value,['kind','instance','slot','generation'])
   const decimal=(value:unknown)=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)
@@ -132,11 +140,22 @@ function checkedReference(value:unknown):NativeReference{
   return Object.freeze({...record}) as NativeReference
 }
 export function bindNativePath(owner:object,value:unknown):void{
-  const reference=checkedReference(value),key=referenceKey(reference)
-  if(nativeReferences.has(owner)||referenceOwners.has(key))throw Error('Duplicate native path reference result')
-  nativeReferences.set(owner,reference)
-  referenceOwners.set(key,{reference,owner:new WeakRef(owner)})
-  nativeReferenceFinalizers.register(owner,reference,reference)
+  bindNativePaths([{owner,value}])
+}
+// Validate the entire native result roster before binding either output.
+export function bindNativePaths(values:readonly {owner:object;value:unknown}[]):void{
+  const packet=values.map(({owner,value})=>({owner,reference:checkedReference(value)}))
+  const keys=new Set<string>(),owners=new Set<object>()
+  for(const {owner,reference} of packet){
+    const key=referenceKey(reference)
+    if(nativeReferences.has(owner)||referenceOwners.has(key)||keys.has(key)||owners.has(owner))throw Error('Duplicate native path reference result')
+    keys.add(key);owners.add(owner)
+  }
+  for(const {owner,reference} of packet){
+    nativeReferences.set(owner,reference)
+    referenceOwners.set(referenceKey(reference),{reference,owner:new WeakRef(owner)})
+    nativeReferenceFinalizers.register(owner,reference,reference)
+  }
 }
 export function nativePathReference(owner:object):object|undefined{
   const reference=nativeReferences.get(owner)
