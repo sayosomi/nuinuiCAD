@@ -1,7 +1,7 @@
 import { matchesSplitObject } from './split-invocation.ts'
 import type { SourceInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
-import { scalarMeasurementOperands, scalarOperandAcceptsProducer, resultProjection, endpointProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
+import { scalarMeasurementOperands, scalarInspectionChoices, scalarOperandAcceptsProducer, resultProjection, endpointProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
 
 const frameKey=(o:SourceInvocation)=>JSON.stringify(o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal]))
 export const resultReceiptKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),resultProjection(o.projection)])
@@ -17,7 +17,7 @@ export function completeScalarRosters(sites:SourceSites,items:readonly {target:S
     const op=calls.get(target.site),operands=op&&scalarMeasurementOperands(op)
     if(!operands){if(target.projection==='scalar')return false;continue}
     if(target.projection!=='scalar'||target.pathKind!==undefined||!Number.isSafeInteger(target.ordinal)||target.ordinal<0)return false
-    const expected=inspection?[...Object.keys(operands),'result']:Object.keys(operands)
+    const expected=inspection?[...Object.keys(operands),...scalarInspectionChoices(op!),'result']:Object.keys(operands)
     const key=resultReceiptKey(target)
     const group=groups.get(key)??{roles:new Set<string>(),expected}
     if(!expected.includes(role)||group.roles.has(role))return false
@@ -56,7 +56,7 @@ export function projectedSummary(value:InspectionValue|undefined,projection:NonN
 }
 export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspections:readonly SourceInspection[]|undefined):boolean{
   const u=(uses??[]).filter(item=>item.target.projection==='scalar')
-  const i=(inspections??[]).filter(item=>item.target.projection==='scalar'&&item.role!=='result')
+  const i=(inspections??[]).filter(item=>item.target.projection==='scalar'&&item.role!=='result'&&item.value.kind!=='choice')
   // Both are independently bounded ledgers. Missing either removes scalar
   // authority, without invalidating useful geometry or numeric bindings.
   if(u.length!==i.length)return false

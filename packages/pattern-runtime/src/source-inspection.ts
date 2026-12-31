@@ -1,5 +1,5 @@
 import { completeOffsetRosters, validOffsetInspection } from './offset-invocation.ts'
-import { sourceProducesPath, sourceReferenceKind, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands, isSplitProjection, isResultProjection, resultProjection, operandProjection, hasDynamicPathKind } from './source-operation.ts'
+import { sourceProducesPath, sourceReferenceKind, sourceMatchesPathKind, validSourceProjection, validInvocationProjection, scalarMeasurementOperands, scalarInspectionChoices, isSplitProjection, isResultProjection, resultProjection, operandProjection, hasDynamicPathKind } from './source-operation.ts'
 import type { InspectionValue, SourceInspection, SourceOccurrence, SourceInvocation, BindingInspection } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
 import { completeScalarRosters } from './scalar-invocation.ts'
@@ -79,6 +79,7 @@ export function validSourceInspections(values:unknown):values is readonly Source
 }
 
 function choiceDomain(operation:string,role:string):readonly string[]|undefined{
+  if(scalarInspectionChoices(operation).includes(role))return ['start','end']
   if(operation==='arc'&&role==='direction')return ['clockwise','counterclockwise']
   if(operation==='onLine'&&role==='from'||operation==='extract'&&(role==='left'||role==='right'))return ['start','end']
   if(operation==='tangentOffset'&&role==='curveSide')return ['convex','concave']
@@ -109,9 +110,11 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(call.operation!=='offsetLine'&&item.offsetSources!==undefined||call.operation!=='between'&&item.betweenSources!==undefined||call.operation!=='polarLine'&&item.polarLineSources!==undefined)return false
     const scalar=scalarMeasurementOperands(call.operation)
     if(scalar){
-      if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
+      const selector=scalarInspectionChoices(call.operation).includes(item.role)
+      if(target.pathKind!==undefined||item.value.kind!==(item.role==='result'?'number':selector?'choice':Object.hasOwn(scalar,item.role)?scalar[item.role]:undefined))return false
+      if(selector&&(item.value.kind!=='choice'||item.value.value!=='start'&&item.value.value!=='end'))return false
       if(call.operation==='lineDistance'&&item.role==='line'&&(item.value.kind!=='path'||item.value.pathKind!=='segment'))return false
-      if(item.role==='result'&&item.value.kind==='number'&&(item.value.value<0||(call.operation==='angle'||call.operation==='tangentAngle')&&item.value.value>360))return false
+      if(item.role==='result'&&item.value.kind==='number'&&(item.value.value<0||(call.operation==='angle'||call.operation==='tangentAngle')&&item.value.value>360||call.operation==='lineAngle'&&item.value.value>90))return false
       continue
     }
     if(call.operation==='offsetLine'){
@@ -421,5 +424,5 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
   if(matches.length!==1)return {status:'ambiguous'}
   const match=matches[0]!,output=outputs.find(output=>sameOccurrence(output,match.target)&&output.projection===match.target.projection)
   const rows=rowsFor(role,match.value)
-  return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
+  return {status:'ok',rows:role==='result'&&match.target.projection==='scalar'&&match.value.kind==='number'?rows.map(row=>({...row,unit:call.operation==='angle'||call.operation==='tangentAngle'||call.operation==='lineAngle'?'deg':'mm'})):rows,...(output?{path:output.path}:{})}
 }

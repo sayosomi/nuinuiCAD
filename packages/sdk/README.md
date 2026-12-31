@@ -24,6 +24,7 @@ commands.
 | Infinite-line distance (mm) | `lineDistance(p, line)` | `lineDistance({ point: p, line })` |
 | Direction (degrees) | `angle(a, b)` | `angle({ point1: a, point2: b })` |
 | Path distance (mm) | `pathDistance(path, a, b)` | `pathDistance({ path, point1: a, point2: b })` |
+| Angle between chosen endpoints (degrees, 0–90) | `lineAngle(a, 'start', b, 'end')` | `lineAngle({ line1: a, endpoint1: 'start', line2: b, endpoint2: 'end' })` |
 | Forward tangent (degrees) | `tangentAngle(path, a)` | `tangentAngle({ path, point: a })` |
 | Split path | `split(source, cut)` | `split({ source, at: cut })` |
 | Extract interval | `extract(source, 'start', cut)` | `extract({ source, left: cut, right: 'end' })` |

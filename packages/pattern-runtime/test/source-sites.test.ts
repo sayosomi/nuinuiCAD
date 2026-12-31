@@ -637,3 +637,15 @@ const x=lineDistance(a,line),y=lineDistance({point:b,line})
   assert.equal(calls.length,2)
   for(const c of calls)assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['point','point'],['line','path']])
 })
+
+test('lineAngle retains two separate path operand roles and explicit endpoints',()=>{
+  const calls=inspect(`import {point,segment,arc,lineAngle} from '@nuinuicad/sdk'
+const a=point(0,0),line=segment(a,point(10,0)),curve=arc(a,10)
+const x=lineAngle(line,'start',curve,'end'),y=lineAngle({line1:curve,endpoint1:'start',line2:line,endpoint2:'end'})
+`).calls.filter(c=>c.operation==='lineAngle')
+  assert.equal(calls.length,2)
+  for(const c of calls){
+    assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['line1','path'],['line2','path']])
+    assert.deepEqual(c.arguments.map(a=>a.role),['line1','endpoint1','line2','endpoint2'])
+  }
+})

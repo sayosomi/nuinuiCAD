@@ -42,11 +42,15 @@ const scalarOperands={
   distance:{point1:'point',point2:'point'},
   angle:{point1:'point',point2:'point'},
   lineDistance:{point:'point',line:'path'},
+  lineAngle:{line1:'path',line2:'path'},
   pathDistance:{path:'path',point1:'point',point2:'point'},
   tangentAngle:{path:'path',point:'point'},
 } as const
 export function scalarMeasurementOperands(operation:string):Readonly<Record<string,'point'|'path'>>|undefined{
   return Object.hasOwn(scalarOperands,operation)?scalarOperands[operation as keyof typeof scalarOperands]:undefined
+}
+export function scalarInspectionChoices(operation:string):readonly string[]{
+  return operation==='lineAngle'?['endpoint1','endpoint2']:[]
 }
 export function sourceProducesScalar(operation:string):boolean{return scalarMeasurementOperands(operation)!==undefined}
 export function validInvocationProjection(operation:string,projection:string):boolean{

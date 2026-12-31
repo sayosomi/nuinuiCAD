@@ -24,7 +24,7 @@ use super::line_intersections::find_line_intersections;
 use super::line_path::{geometry_length, point_at_distance_from_endpoint};
 use super::line_tangent_offset_point_evaluator::tangent_offset_point_geometry_kernel;
 use super::numeric_expression::{
-    arc_public_angles, bezier_public_angles, computed_reference_value,
+    arc_public_angles, bezier_public_angles, computed_reference_value, line_angle_between_endpoints,
 };
 use super::offset_bezier::approximate_bezier_length as offset_bezier_length;
 use super::offset_joins::arc_join_max_inward_error;
@@ -202,6 +202,13 @@ enum Geometry {
     LineDistance {
         point: [WireNumber; 2],
         line: Object<WirePath>,
+    },
+    #[serde(rename_all = "camelCase")]
+    LineAngle {
+        line1: Object<WirePath>,
+        endpoint1: PathEndpoint,
+        line2: Object<WirePath>,
+        endpoint2: PathEndpoint,
     },
     PathDistance {
         path: Object<WirePath>,
@@ -1526,6 +1533,27 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 native_point(&line, "end")?,
             )
             .ok_or_else(|| "lineDistance requires a nonzero line".to_owned())?;
+            scalar_result(value)
+        }
+        Geometry::LineAngle {
+            line1,
+            endpoint1,
+            line2,
+            endpoint2,
+        } => {
+            let first = traversal_path(line1.0)?;
+            let second = traversal_path(line2.0)?;
+            let property = |endpoint| match endpoint {
+                PathEndpoint::Start => "startAngleDeg",
+                PathEndpoint::End => "endAngleDeg",
+            };
+            let value = line_angle_between_endpoints(
+                &first,
+                property(endpoint1),
+                &second,
+                property(endpoint2),
+            )
+            .ok_or_else(|| "evaluation-geometry-endpoint-tangent-unavailable".to_owned())?;
             scalar_result(value)
         }
         Geometry::PathDistance {

@@ -683,6 +683,7 @@ export function onLine(input:unknown,...rest:unknown[]):Point{
 /** Two constructed points in the Y-up drafting plane. */
 export type PointMeasurementInput = Readonly<{point1:Point;point2:Point}>
 export type LineDistanceInput = Readonly<{point:Point;line:Segment}>
+export type LineAngleInput = Readonly<{line1:Path;endpoint1:PathEndpoint;line2:Path;endpoint2:PathEndpoint}>
 export type PathDistanceInput = PointMeasurementInput & Readonly<{path:Path}>
 export type TangentAngleInput = Readonly<{path:Path;point:Point}>
 function scalarResult(value:unknown):number {
@@ -693,7 +694,7 @@ function nativePathInput(value:unknown,inputs?:ConsumedInput[],role='path'):obje
   if(inputs)inputs.push({role,value:value as Path})
   return canonicalPath(value as Path)
 }
-type MeasurementOperation='distance'|'angle'|'lineDistance'|'pathDistance'|'tangentAngle'
+type MeasurementOperation='distance'|'angle'|'lineDistance'|'lineAngle'|'pathDistance'|'tangentAngle'
 type MeasurementTrace={operation:MeasurementOperation;inputs?:readonly ConsumedInput[]}
 let measurementTrace:MeasurementTrace|undefined
 function measure(operation:MeasurementOperation,input:unknown,rest:readonly unknown[],roles:readonly string[]):number{
@@ -706,7 +707,12 @@ function measure(operation:MeasurementOperation,input:unknown,rest:readonly unkn
       const value=o[role]
       if(!value||typeof value!=='object'||!paths.has(value)||(value as Path).kind!=='segment')throw new TypeError('lineDistance requires a constructed Segment')
       args[role]=nativePathInput(value,inputs,role)
-    }else args[role]=role==='path'?nativePathInput(o[role],inputs):tuple(o[role],inputs,role)
+    }else if(role==='endpoint1'||role==='endpoint2'){
+      const value=o[role]
+      if(value!=='start'&&value!=='end')throw new TypeError('Expected start or end endpoint')
+      args[role]=value
+      if(inputs)inputs.push({role,value})
+    }else args[role]=role==='path'||role==='line1'||role==='line2'?nativePathInput(o[role],inputs,role):tuple(o[role],inputs,role)
   }
   const value=scalarResult(construct(operation,args))
   // A named getter may call this operation recursively. Only the successful
@@ -819,6 +825,12 @@ export function lineDistance(point:Point,line:Segment):number
 export function lineDistance(input:LineDistanceInput):number
 export function lineDistance(input:unknown,...rest:unknown[]):number{
   return measure('lineDistance',input,rest,['point','line'])
+}
+/** Smaller directionless angle (0–90 degrees) between explicitly selected path endpoint tangents. */
+export function lineAngle(line1:Path,endpoint1:PathEndpoint,line2:Path,endpoint2:PathEndpoint):number
+export function lineAngle(input:LineAngleInput):number
+export function lineAngle(input:unknown,...rest:unknown[]):number{
+  return measure('lineAngle',input,rest,['line1','endpoint1','line2','endpoint2'])
 }
 export function pathDistance(path:Path,point1:Point,point2:Point):number
 export function pathDistance(input:PathDistanceInput):number
@@ -951,7 +963,7 @@ export function runCanvas(view: unknown): Part<object> {
 // against the actual SDK functions before recording a geometry occurrence.
 export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, args:never[]): unknown {
   if(partFunctions.has(fn)&&args.length===1)return fn(args[0]!,site as never)
-  const operation=fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
+  const operation=fn===distance?'distance':fn===angle?'angle':fn===lineDistance?'lineDistance':fn===lineAngle?'lineAngle':fn===pathDistance?'pathDistance':fn===tangentAngle?'tangentAngle':undefined
   if(operation&&(sourceCaptureActive()||sourceInspectionActive())){
     const previous=measurementTrace,trace:MeasurementTrace={operation}
     measurementTrace=trace
@@ -959,7 +971,7 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
       const value=applySourceFunction(fn,undefined,args) as number
       if(!trace.inputs)throw Error('Missing native measurement operands')
       const references=trace.inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
-      recordScalarInvocation(site,references,sourceInspectionActive()?[...references.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value)}]:[])
+      recordScalarInvocation(site,references,sourceInspectionActive()?[...trace.inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value)}]:[])
       return value
     }finally{measurementTrace=previous}
   }
