@@ -1,40 +1,74 @@
 use serde_json::{json, Value};
 
+use super::super::geometry_value_kernels::{
+    segment_geometry_kernel, StructuralPoint, StructuralSegment,
+};
 use super::super::point_anchor::computed_point;
 use super::super::types::Point as ComputedPoint;
-use super::primitives::{
-    angle_from_to, distance, line_distance, value_point, Point, EPSILON, TOLERANCE_MM,
-};
+use super::primitives::{line_distance, value_point, Point, EPSILON, TOLERANCE_MM};
 use super::EndpointMoveResult;
 
-pub(super) fn computed_line(
+fn computed_line(
     line: &Value,
-    start: Point,
-    end: Point,
+    shape: StructuralSegment,
     start_point_id: Value,
     end_point_id: Value,
 ) -> Option<Value> {
-    if distance(start, end) <= EPSILON {
-        return None;
-    }
     let element_id = line.get("elementId")?.as_str()?;
     let name = line.get("name")?.as_str()?;
-    let start_angle = angle_from_to(start, end);
-    let end_angle = angle_from_to(end, start);
     Some(json!({
         "kind": "line",
         "elementId": element_id,
         "name": name,
         "startPointId": start_point_id,
         "endPointId": end_point_id,
-        "start": computed_point(format!("{element_id}:start"), format!("{name}.始点"), start.x, start.y),
-        "end": computed_point(format!("{element_id}:end"), format!("{name}.終点"), end.x, end.y),
-        "length": distance(start, end),
-        "startAngleDeg": start_angle,
-        "endAngleDeg": end_angle,
-        "startTangentAngleDeg": start_angle,
-        "endTangentAngleDeg": end_angle
+        "start": computed_point(format!("{element_id}:start"), format!("{name}.始点"), shape.start.x, shape.start.y),
+        "end": computed_point(format!("{element_id}:end"), format!("{name}.終点"), shape.end.x, shape.end.y),
+        "length": shape.length,
+        "startAngleDeg": shape.start_angle_deg,
+        "endAngleDeg": shape.end_angle_deg,
+        "startTangentAngleDeg": shape.start_tangent_angle_deg,
+        "endTangentAngleDeg": shape.end_tangent_angle_deg
     }))
+}
+
+// Endpoint calculations intentionally use the legacy tolerance and preserve
+// the authored target (rather than projecting it onto the infinite line).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineEndpointError {
+    OffLine,
+    ZeroLength,
+}
+
+pub(super) fn moved_line_shape(
+    start: Point,
+    end: Point,
+    endpoint_key: &str,
+    target: Point,
+) -> Result<StructuralSegment, LineEndpointError> {
+    if line_distance(target, start, end).map_or(true, |value| value > TOLERANCE_MM) {
+        return Err(LineEndpointError::OffLine);
+    }
+    let next_start = if endpoint_key == "start" {
+        target
+    } else {
+        start
+    };
+    let next_end = if endpoint_key == "end" { target } else { end };
+    let shape = segment_geometry_kernel(
+        StructuralPoint {
+            x: next_start.x,
+            y: next_start.y,
+        },
+        StructuralPoint {
+            x: next_end.x,
+            y: next_end.y,
+        },
+    );
+    if shape.length <= EPSILON {
+        return Err(LineEndpointError::ZeroLength);
+    }
+    Ok(shape)
 }
 
 pub(super) fn move_line_endpoint(
@@ -53,29 +87,29 @@ pub(super) fn move_line_endpoint(
         x: target.x,
         y: target.y,
     };
-    if line_distance(target_point, start, end).map_or(true, |value| value > TOLERANCE_MM) {
-        return EndpointMoveResult::Error(format!(
-            "{} の{}は、指定点が直線上または延長線上にないため移動できません。",
-            line.get("name").and_then(Value::as_str).unwrap_or_default(),
-            if endpoint_key == "start" {
-                "始点"
-            } else {
-                "終点"
-            }
-        ));
-    }
+    let shape = match moved_line_shape(start, end, endpoint_key, target_point) {
+        Ok(endpoints) => endpoints,
+        Err(LineEndpointError::OffLine) => {
+            return EndpointMoveResult::Error(format!(
+                "{} の{}は、指定点が直線上または延長線上にないため移動できません。",
+                line.get("name").and_then(Value::as_str).unwrap_or_default(),
+                if endpoint_key == "start" {
+                    "始点"
+                } else {
+                    "終点"
+                }
+            ))
+        }
+        Err(LineEndpointError::ZeroLength) => {
+            return EndpointMoveResult::Error(format!(
+                "{} の端点移動後の長さが0になるため、変更できません。",
+                line.get("name").and_then(Value::as_str).unwrap_or_default()
+            ))
+        }
+    };
     let geometry = computed_line(
         line,
-        if endpoint_key == "start" {
-            target_point
-        } else {
-            start
-        },
-        if endpoint_key == "end" {
-            target_point
-        } else {
-            end
-        },
+        shape,
         if endpoint_key == "start" {
             target_point_id.clone()
         } else {

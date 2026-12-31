@@ -108,6 +108,30 @@ fn native_curve_split_and_trim_have_different_public_lengths_for_retained_contro
     assert_eq!(&segments(far)[1..], &segments(original)[1..]);
     close(length(near), 36.22995542087885);
     close(length(far), 76.99503420414575);
+    use super::split_line_evaluator::{
+        split_identity_free_measured, SplitOrigin, CUBIC_MEASUREMENTS,
+    };
+    let mut contributions = [vec![], vec![]];
+    CUBIC_MEASUREMENTS.with(|count| count.set(0));
+    let (left, right) = split_identity_free_measured(
+        original,
+        SplitOrigin::OffsetLine,
+        at,
+        &mut contributions,
+        &mut None,
+    )
+    .unwrap();
+    assert_eq!(CUBIC_MEASUREMENTS.with(|count| count.get()), 4);
+    for (index, (actual, expected)) in [(&left, near), (&right, far)].into_iter().enumerate() {
+        assert_eq!(length(actual), length(expected));
+        assert_eq!(
+            contributions[index],
+            segments(expected)
+                .iter()
+                .map(|s| approximate_segment_length(s, 32).unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
     close(stored_sum(far), 76.99246455062493);
     assert!(length(far) > stored_sum(far));
     close(
@@ -563,5 +587,245 @@ fn native_extract_closed_wrap_and_crossing_keep_source_stations() {
             .unwrap_err(),
             old
         );
+    }
+}
+
+#[test]
+fn retained_endpoints_match_materialized_trim_and_sequential_edges() {
+    use super::geometry_value_runtime::identity_free_geometry_value;
+    let call = |geometry: Value| {
+        let reply = super::direct_geometry::test_request(geometry);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["geometry"].clone()
+    };
+    call(json!({"op":"nativePathInit","instance":"36920000000000000000000000000000"}));
+    let offset = |source: Value, d: f64| {
+        call(
+            json!({"op":"offsetLine","sources":[source],"distance":d,"side":"right","closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        )
+    };
+    let moved = |source: &Value, key: &str, at: Point| {
+        call(
+            json!({"op":"extendTrim","source":source["reference"],"endpoint":key,"target":[at.x.to_string(),at.y.to_string()]}),
+        )
+    };
+    let elements = curve_elements("right", 3.);
+    let baseline = native(&elements);
+    let root = offset(
+        identity_free_geometry_value(geometry(&baseline, "curve")).unwrap(),
+        3.,
+    );
+    let at = cubic_midpoint(&segments(geometry(&baseline, "ofs"))[0]);
+    let trimmed = trim_start(&elements, "ofs", at);
+    let actual = moved(&root, "start", at);
+    assert_eq!(
+        actual["path"],
+        identity_free_geometry_value(geometry(&trimmed, "ofs")).unwrap()
+    );
+    assert_eq!(length(&actual["path"]), stored_sum(&actual["path"]));
+
+    let line = |id: &str, a, b, c, d| json!({"id":id,"name":id,"type":"line","activity":"visible","startPoint":coordinate(a,b),"endPoint":coordinate(c,d)});
+    let mut elements = vec![
+        line("base", 0., 0., 10., 0.),
+        json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["base"],"offset":2,"side":"right","closed":false}),
+        line("left", 2., -6., 2., 2.),
+        line("right", 9., -6., 7., 2.),
+    ];
+    let original = native(&elements);
+    let root = offset(
+        identity_free_geometry_value(geometry(&original, "base")).unwrap(),
+        2.,
+    );
+    let mut current = root.clone();
+    for (id, key, guide, x, len) in [
+        ("one", "start", "left", 2., 8.),
+        ("two", "end", "right", 7.999999999999999, 5.999999999999999),
+    ] {
+        elements.push(json!({"id":id,"name":id,"type":"edge","activity":"visible",
+            "endpoint1":{"lineId":"ofs","endpointKey":key},"endpoint2":{"lineId":guide,"endpointKey":"start"},"intersectionIndex":0}));
+        let legacy = native(&elements);
+        assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
+        let expected = geometry(&legacy, "ofs");
+        assert_eq!(expected[key]["x"], x);
+        assert_eq!(expected["length"], len);
+        assert_eq!(expected["start"]["x"], 2.);
+        same_point(&expected[key], &geometry(&legacy, guide)["start"]);
+        let next = moved(&current, key, Point { x, y: -2. });
+        assert_eq!(
+            next["path"],
+            identity_free_geometry_value(expected).unwrap()
+        );
+        assert_ne!(next["reference"], current["reference"]);
+        current = next;
+    }
+    assert_eq!(
+        moved(&root, "end", Point { x: 6., y: -2. })["path"]["length"],
+        6.
+    );
+}
+
+#[test]
+fn retained_endpoint_rejects_invalid_sources_without_allocating() {
+    use super::direct_geometry::test_request;
+    let call = |geometry: Value| {
+        let reply = test_request(geometry);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["geometry"].clone()
+    };
+    let instance = "36920000000000000000000000000001";
+    call(json!({"op":"nativePathInit","instance":instance}));
+    let offset = |source: Value, d: f64, side: &str| {
+        call(
+            json!({"op":"offsetLine","sources":[source],"distance":d,"side":side,"closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        )
+    };
+    let root = offset(
+        json!({"kind":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"length":10}),
+        2.,
+        "right",
+    );
+    let tail = call(json!({"op":"polyline","points":[[10,-2],[5,3],[5,-7]],"closed":false}));
+    let crossing = call(
+        json!({"op":"join","paths":[root["reference"],tail["path"]],"closed":false,"retention":"required"}),
+    );
+    let curve = native(&curve_elements("left", 30.));
+    let gap = offset(
+        super::geometry_value_runtime::identity_free_geometry_value(geometry(&curve, "curve"))
+            .unwrap(),
+        30.,
+        "left",
+    );
+    let stats = || call(json!({"op":"nativePathStats","instance":instance}));
+    let reject = |source: &Value, x: f64, message: &str| {
+        let before = stats();
+        let reply = test_request(
+            json!({"op":"extendTrim","source":source,"endpoint":"start","target":[x,-2]}),
+        );
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+        assert_eq!(stats(), before);
+    };
+    reject(&root["path"], 2., "Retained");
+    reject(&crossing["path"], 2., "Retained");
+    reject(&crossing["reference"], 5., "ambiguous-station");
+    reject(&gap["reference"], 5., "invalid-source");
+    reject(&root["reference"], 10., "zero-length");
+    let mut wrong = root["reference"].clone();
+    wrong["generation"] = crossing["reference"]["generation"].clone();
+    reject(&wrong, 2., "retired");
+    call(json!({"op":"nativePathRelease","reference":root["reference"]}));
+    reject(&root["reference"], 2., "retired");
+}
+
+#[test]
+fn certified_arc_consumers_match_materialized_unwrapped_split_and_offset() {
+    use super::direct_geometry::test_request;
+    use super::geometry_value_runtime::identity_free_geometry_value;
+    let run = |request| {
+        let reply = test_request(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["geometry"].clone()
+    };
+    let compare = |out: &Value, legacy: &Value| {
+        let shape = identity_free_geometry_value(legacy).unwrap();
+        assert_eq!(out["path"].to_string(), shape.to_string());
+    };
+    run(json!({"op":"nativePathInit","instance":"3692".repeat(8)}));
+    for (start, end, direction) in [(350, 400, "counterclockwise"), (10, -40, "clockwise")] {
+        let mut doc = vec![
+            json!({"id":"arc","name":"arc","type":"arcLine","activity":"visible","centerPoint":coordinate(0.,0.),"radius":10,"startAngleDeg":start,"endAngleDeg":end,"direction":direction}),
+            json!({"id":"back","name":"","type":"pathReverse","activity":"visible","targetLineId":"arc"}),
+            json!({"id":"ofs","name":"ofs","type":"offsetLine","activity":"visible","baseLineIds":["arc"],"offset":1,"side":"right","closed":false}),
+        ];
+        let legacy = native(&doc);
+        assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
+        let root = run(
+            json!({"op":"certifiedPrimitive","construction":{"op":"arc","center":[0,0],"radius":10,"startAngle":start,"endAngle":end,"direction":direction}}),
+        );
+        let arc = run(json!({"op":"ordinaryDerive","operation":{"kind":"reverse","source":root}}));
+        compare(&arc, geometry(&legacy, "arc"));
+        let parts = run(
+            json!({"op":"ordinaryDerive","operation":{"kind":"split","source":arc,"at":[10,0]}}),
+        );
+        let cut = split(&doc[..2], "arc", Point { x: 10., y: 0. });
+        assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+        compare(&parts["near"], geometry(&cut, "arc"));
+        compare(&parts["far"], geometry(&cut, "far"));
+        let request = json!({"op":"offsetLine","sources":[arc],"distance":1,"side":"right","closed":false,"suppressTrimWarnings":false});
+        let stats = || run(json!({"op":"nativePathStats","instance":"3692".repeat(8)}));
+        let before = stats();
+        let mut optional = request.clone();
+        optional["retention"] = json!("ifCapacity");
+        for invalid in [request, optional] {
+            assert_eq!(test_request(invalid)["ok"], false);
+            assert_eq!(stats(), before);
+        }
+        let offset = run(
+            json!({"op":"offsetLine","sources":[arc],"distance":1,"side":"right","closed":false,"suppressTrimWarnings":false,"retention":"required"}),
+        );
+        compare(&offset, geometry(&legacy, "ofs"));
+        let output = |value: &Value| {
+            let mut receipt = json!({"path":value["path"],"reference":value["reference"]});
+            if let Some(m) = value.get("measurement") {
+                receipt["measurement"] = m.clone();
+            }
+            receipt
+        };
+        let verify = |operation: Value, outputs: Vec<Value>| {
+            let request =
+                json!({"op":"nativePathVerifyExact","operation":operation,"outputs":outputs});
+            let before = stats();
+            run(request.clone());
+            assert_eq!(stats(), before);
+            request
+        };
+        let mut proof = verify(
+            json!({"kind":"offsetLine","sources":[arc],"distance":1,"side":"right","closed":false,"suppressTrimWarnings":false}),
+            vec![output(&offset)],
+        );
+        proof["operation"]["distance"] = json!(-1);
+        assert_eq!(test_request(proof)["ok"], false);
+        let joined = run(
+            json!({"op":"join","paths":[offset["reference"]],"closed":false,"exact":true,"retention":"required"}),
+        );
+        let mut proof = verify(
+            json!({"kind":"join","paths":[offset["reference"]],"closed":false}),
+            vec![output(&joined)],
+        );
+        proof["operation"]["closed"] = json!(true);
+        assert_eq!(test_request(proof)["ok"], false);
+        doc.push(json!({"id":"undo","name":"","type":"pathReverse","activity":"visible","targetLineId":"ofs"}));
+        let reversed = run(json!({"op":"reverse","path":offset["reference"],"exact":true}));
+        let legacy = native(&doc);
+        assert!(legacy.errors.is_empty(), "{:?}", legacy.errors);
+        compare(&reversed, geometry(&legacy, "ofs"));
+        let mut proof = verify(
+            json!({"kind":"reverse","path":offset["reference"]}),
+            vec![output(&reversed)],
+        );
+        proof["operation"]["path"] = joined["reference"].clone();
+        assert_eq!(test_request(proof)["ok"], false);
+        let x = if start == 350 { 9. } else { 11. };
+        let cut = split(&doc, "ofs", Point { x, y: 0. });
+        assert!(cut.errors.is_empty(), "{:?}", cut.errors);
+        let parts = run(
+            json!({"op":"split","source":reversed["reference"],"at":[x,0],"retention":"required","exact":true}),
+        );
+        let mut proof = verify(
+            json!({"kind":"split","source":reversed["reference"],"at":[x,0],"station":parts["station"]}),
+            vec![output(&parts["near"]), output(&parts["far"])],
+        );
+        proof["outputs"].as_array_mut().unwrap().reverse();
+        assert_eq!(test_request(proof)["ok"], false);
+        for (side, id) in [("near", "ofs"), ("far", "far")] {
+            compare(&parts[side], geometry(&cut, id));
+            assert_eq!(
+                parts[side]["measurement"]["contributions"][0],
+                geometry(&cut, id)["length"]
+            );
+        }
     }
 }

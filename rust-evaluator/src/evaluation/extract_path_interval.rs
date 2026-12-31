@@ -282,6 +282,12 @@ fn validated_segments(source: &Value) -> Result<Vec<Value>, ExtractError> {
     if segments.is_empty() {
         return Err(invalid());
     }
+    check_connectivity(&segments)?;
+    Ok(segments)
+}
+
+fn check_connectivity(segments: &[Value]) -> Result<(), ExtractError> {
+    let invalid = || error("invalid-source");
     for pair in segments.windows(2) {
         if distance(
             point_field(&pair[0], "end").ok_or_else(invalid)?,
@@ -291,7 +297,21 @@ fn validated_segments(source: &Value) -> Result<Vec<Value>, ExtractError> {
             return Err(invalid());
         }
     }
-    Ok(segments)
+    Ok(())
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) fn check_endpoint_stations(segments: &[Value], target: Point) -> Result<(), String> {
+    check_connectivity(segments).map_err(|e| e.code.to_owned())?;
+    // Zero hits can still be a valid tangent extension.
+    if stations_for(segments, target, false)
+        .map_err(|e| e.code.to_owned())?
+        .len()
+        > 1
+    {
+        return Err("ambiguous-station".into());
+    }
+    Ok(())
 }
 
 fn stations_for(segments: &[Value], p: Point, closed: bool) -> Result<Vec<f64>, ExtractError> {

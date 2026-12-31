@@ -551,11 +551,18 @@ fn bezier_segment_with_points(original: &Value, start: Value, end: Value) -> Val
     next
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static CUBIC_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn bezier_length(segment: &Value) -> f64 {
+    #[cfg(test)]
+    CUBIC_MEASUREMENTS.with(|count| count.set(count.get() + 1));
     approximate_segment_length(segment, 32).unwrap_or(0.0)
 }
 
-fn refresh_split_bezier_measurements(curve: &mut Value) -> Option<()> {
+pub(super) fn refresh_split_bezier_measurements(curve: &mut Value) -> Option<()> {
     let segments = curve.get("segments")?.as_array()?;
     let first = segments.first()?;
     let last = segments.last()?;
@@ -762,41 +769,32 @@ pub(crate) fn split_offset_segment(
     t: f64,
     split_point: Point,
 ) -> Option<(Value, Value)> {
+    split_offset_shape(segment, t, split_point, |key, point| {
+        let endpoint = &segment[key];
+        computed_point(
+            endpoint["elementId"].as_str().unwrap_or_default(),
+            endpoint["name"].as_str().unwrap_or_default(),
+            point.x,
+            point.y,
+        )
+    })
+}
+
+pub(super) fn split_offset_shape(
+    segment: &Value,
+    t: f64,
+    split_point: Point,
+    project: impl Fn(&str, Point) -> Value,
+) -> Option<(Value, Value)> {
     match segment.get("kind").and_then(Value::as_str)? {
         "line" => {
             let start = segment.get("start").and_then(value_point)?;
             let end = segment.get("end").and_then(value_point)?;
             let mut left = segment.clone();
-            left["end"] = computed_point(
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            left["end"] = project("end", split_point);
             left["length"] = json!(distance(start, split_point));
             let mut right = segment.clone();
-            right["start"] = computed_point(
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            right["start"] = project("start", split_point);
             right["length"] = json!(distance(split_point, end));
             Some((left, right))
         }
@@ -805,38 +803,12 @@ pub(crate) fn split_offset_segment(
             let mut left = segment.clone();
             left["control1"] = left_patch["control1"].clone();
             left["control2"] = left_patch["control2"].clone();
-            left["end"] = computed_point(
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                point.x,
-                point.y,
-            );
+            left["end"] = project("end", point);
             left["length"] = json!(bezier_length(&left));
             let mut right = segment.clone();
             right["control1"] = right_patch["control1"].clone();
             right["control2"] = right_patch["control2"].clone();
-            right["start"] = computed_point(
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                point.x,
-                point.y,
-            );
+            right["start"] = project("start", point);
             right["length"] = json!(bezier_length(&right));
             Some((left, right))
         }
@@ -845,36 +817,10 @@ pub(crate) fn split_offset_segment(
             let radius = segment.get("radius")?.as_f64()?;
             let mut left = segment.clone();
             left["sweepAngleDeg"] = json!(sweep);
-            left["end"] = computed_point(
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("end")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            left["end"] = project("end", split_point);
             left["length"] = json!(radius.max(0.0) * sweep.to_radians().abs());
             let mut right = segment.clone();
-            right["start"] = computed_point(
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("elementId"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                segment
-                    .get("start")
-                    .and_then(|point| point.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-                split_point.x,
-                split_point.y,
-            );
+            right["start"] = project("start", split_point);
             right["startAngleDeg"] = json!(segment.get("startAngleDeg")?.as_f64()? + sweep);
             right["sweepAngleDeg"] = json!(segment.get("sweepAngleDeg")?.as_f64()? - sweep);
             right["length"] = json!(
@@ -889,11 +835,24 @@ pub(crate) fn split_offset_segment(
     }
 }
 
+// The boundary pieces were measured by split_offset_shape. Inherited
+// cubics may carry a different sampling convention in their stored length.
+fn split_contributions(segments: &[Value], fresh: usize) -> impl Iterator<Item = f64> + '_ {
+    segments.iter().enumerate().map(move |(index, segment)| {
+        if index == fresh {
+            segment["length"].as_f64().unwrap_or(f64::NAN)
+        } else {
+            offset_segment_length(segment)
+        }
+    })
+}
+
 fn split_offset_line_geometry(
     line: &Value,
     split_point: &ComputedPoint,
     split_line_id: &str,
     split_line_name: &str,
+    measure: impl FnOnce([&[Value]; 2], (usize, f64)) -> [f64; 2],
 ) -> SplitGeometryResult {
     let Some(segments) = line.get("segments").and_then(Value::as_array) else {
         return SplitGeometryResult::NotOnLine;
@@ -956,15 +915,14 @@ fn split_offset_line_geometry(
     let far_segments = std::iter::once(right)
         .chain(segments[refined_hit.segment_index + 1..].iter().cloned())
         .collect::<Vec<_>>();
+    let [near_length, far_length] = measure(
+        [&near_segments, &far_segments],
+        (refined_hit.segment_index, refined_hit.local_t),
+    );
     let mut near = line.clone();
     near["closed"] = json!(false);
     near["segments"] = json!(near_segments);
-    near["length"] = json!(near["segments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(offset_segment_length)
-        .sum::<f64>());
+    near["length"] = json!(near_length);
     let (near_start, near_end, near_start_tangent, near_end_tangent) =
         offset_line_endpoint_measurements_from_values(&near_segments);
     near["start"] = near_start;
@@ -976,12 +934,7 @@ fn split_offset_line_geometry(
     far["name"] = json!(split_line_name);
     far["closed"] = json!(false);
     far["segments"] = json!(far_segments);
-    far["length"] = json!(far["segments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(offset_segment_length)
-        .sum::<f64>());
+    far["length"] = json!(far_length);
     let (far_start, far_end, far_start_tangent, far_end_tangent) =
         offset_line_endpoint_measurements_from_values(&far_segments);
     far["start"] = far_start;
@@ -1016,9 +969,18 @@ fn split_geometry(
             split_line_name,
             split_point_id,
         ),
-        Some("offsetLine" | "joinedPath") => {
-            split_offset_line_geometry(geometry, split_point, split_line_id, split_line_name)
-        }
+        Some("offsetLine" | "joinedPath") => split_offset_line_geometry(
+            geometry,
+            split_point,
+            split_line_id,
+            split_line_name,
+            |[near, far], _| {
+                [
+                    split_contributions(near, near.len() - 1).sum(),
+                    split_contributions(far, 0).sum(),
+                ]
+            },
+        ),
         Some("polyline") => {
             split_polyline_geometry(geometry, split_point, split_line_id, split_line_name)
         }
@@ -1043,6 +1005,23 @@ pub(crate) fn split_identity_free_geometry(
     origin: SplitOrigin,
     point: Point,
 ) -> Result<(Value, Value), &'static str> {
+    split_identity_free_measured(
+        geometry,
+        origin,
+        point,
+        &mut [Vec::new(), Vec::new()],
+        &mut None,
+    )
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn split_identity_free_measured(
+    geometry: &Value,
+    origin: SplitOrigin,
+    point: Point,
+    contributions: &mut [Vec<f64>; 2],
+    station: &mut Option<(usize, f64)>,
+) -> Result<(Value, Value), &'static str> {
     let split_point = ComputedPoint {
         element_id: String::new(),
         name: String::new(),
@@ -1057,30 +1036,39 @@ pub(crate) fn split_identity_free_geometry(
         ("bezierCurve", SplitOrigin::Ordinary) => {
             split_bezier_curve_impl(geometry, &split_point, "", "", Value::Null, false)
         }
-        ("line" | "arcLine" | "polyline", SplitOrigin::Ordinary)
-        | ("joinedPath", SplitOrigin::Ordinary | SplitOrigin::OffsetJoined)
-        | ("offsetLine", SplitOrigin::OffsetLine) => {
+        ("line" | "arcLine" | "polyline", SplitOrigin::Ordinary) => {
             split_geometry(geometry, &split_point, "", "", Value::Null)
+        }
+        ("joinedPath", SplitOrigin::Ordinary) => {
+            // Ordinary joins own the stored primitive lengths, even on reversal.
+            split_offset_line_geometry(geometry, &split_point, "", "", |halves, _| {
+                halves.map(|segments| {
+                    segments
+                        .iter()
+                        .map(|s| s["length"].as_f64().unwrap_or(f64::NAN))
+                        .sum()
+                })
+            })
+        }
+        ("joinedPath", SplitOrigin::OffsetJoined) | ("offsetLine", SplitOrigin::OffsetLine) => {
+            // Capture each materialized contribution at its numerical owner.
+            // A retained cubic's stored length can use a different sample count.
+            split_offset_line_geometry(geometry, &split_point, "", "", |halves, hit| {
+                *station = Some(hit);
+                let [near, far] = halves;
+                *contributions = [
+                    split_contributions(near, near.len() - 1).collect(),
+                    split_contributions(far, 0).collect(),
+                ];
+                contributions.each_ref().map(|lengths| lengths.iter().sum())
+            })
         }
         _ => return Err("invalid-source"),
     };
     match result {
-        SplitGeometryResult::Split(mut pair) => {
-            // Retained joined primitives already carry their exact native
-            // lengths, including prior reverse rounding. Sum the actual
-            // output list rather than recomputing original retained cubics.
-            // Offset descendants keep the materialized split's 32-step
-            // public total even when retained cubics carry 16-step lengths.
-            if kind == "joinedPath" && origin == SplitOrigin::Ordinary {
-                for path in [&mut pair.near, &mut pair.far] {
-                    let length = path["segments"]
-                        .as_array()
-                        .ok_or("invalid-result")?
-                        .iter()
-                        .map(|s| s["length"].as_f64().ok_or("invalid-result"))
-                        .sum::<Result<f64, _>>()?;
-                    path["length"] = json!(length);
-                }
+        SplitGeometryResult::Split(pair) => {
+            if !pair.near["length"].is_number() || !pair.far["length"].is_number() {
+                return Err("invalid-result");
             }
             Ok((pair.near, pair.far))
         }

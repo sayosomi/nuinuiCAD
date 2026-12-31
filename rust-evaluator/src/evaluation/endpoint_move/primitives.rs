@@ -1,6 +1,4 @@
-use serde_json::{json, Value};
-
-use super::super::math::normalize_degrees;
+use serde_json::Value;
 
 pub(super) const EPSILON: f64 = 1e-9;
 pub(super) const TOLERANCE_MM: f64 = 0.001;
@@ -28,15 +26,4 @@ pub(super) fn line_distance(point: Point, start: Point, end: Point) -> Option<f6
         ((end.x - start.x) * (start.y - point.y) - (start.x - point.x) * (end.y - start.y)).abs()
             / line_length
     })
-}
-
-pub(super) fn angle_from_to(start: Point, end: Point) -> Value {
-    let dx = end.x - start.x;
-    let dy = end.y - start.y;
-    let length = dx.hypot(dy);
-    if length <= EPSILON {
-        Value::Null
-    } else {
-        json!(normalize_degrees(dy.atan2(dx).to_degrees()))
-    }
 }

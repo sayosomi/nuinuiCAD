@@ -35,16 +35,21 @@ use super::offset_types::{
 };
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
 use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360};
-use super::split_line_evaluator::{
-    offset_segment_length, split_identity_free_geometry, SplitOrigin,
-};
+use super::split_line_evaluator::{split_identity_free_measured, SplitOrigin};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::fmt;
 use std::marker::PhantomData;
 
+mod bezier_operation;
+#[cfg(test)]
+mod bezier_tests;
+mod exact_receipt;
 mod native_path_reference;
+mod ordinary_descendant;
+mod retained_edge;
+use native_path_reference::OrdinaryToken;
 
 // Derived struct deserialization also accepts positional sequences. At this
 // JSON boundary named records must be objects, preserving the normal serde
@@ -121,11 +126,40 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Geometry {
+    BezierProcess {
+        operation: Object<bezier_operation::Operation>,
+    },
+    BezierVerify {
+        operation: Object<bezier_operation::Operation>,
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        side: Option<ordinary_descendant::Side>,
+    },
+    CertifiedPrimitive {
+        construction: Object<retained_edge::Construction>,
+    },
+    VerifyCertifiedPrimitive {
+        construction: Object<retained_edge::Construction>,
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+    },
+    RetainedEdge {
+        operation: Box<Object<retained_edge::Operation>>,
+    },
+    VerifyRetainedEdge {
+        operation: Box<Object<retained_edge::Operation>>,
+        target: [WireNumber; 2],
+        outputs: Box<[Object<retained_edge::Output>; 2]>,
+    },
     NativePathInit {
         instance: String,
     },
     NativePathRelease {
         reference: Object<WirePath>,
+    },
+    NativePathVerifyExact {
+        operation: Box<Object<exact_receipt::Operation>>,
+        outputs: Vec<Object<exact_receipt::Output>>,
     },
     NativePathVerifyOffsetJoined {
         reference: Object<WirePath>,
@@ -134,6 +168,50 @@ enum Geometry {
         source: Option<Box<Object<WirePath>>>,
         #[serde(rename = "extractionStations")]
         extraction_stations: Option<Object<WireExtractionStations>>,
+    },
+    NativePathVerifyEndpoint {
+        reference: Object<WirePath>,
+        path: Object<WirePath>,
+        measurement: Object<WireNativeMeasurement>,
+        source: Box<Object<WirePath>>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
+    OrdinaryDerive {
+        operation: Object<ordinary_descendant::Operation>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OrdinaryVerifyDerived {
+        operation: Object<ordinary_descendant::Operation>,
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        side: Option<ordinary_descendant::Side>,
+        extraction_stations: Option<Object<WireExtractionStations>>,
+    },
+    OrdinaryRelease {
+        certificate: Object<OrdinaryToken>,
+    },
+    OrdinaryVerifyJoin {
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        paths: Vec<Object<WirePath>>,
+        closed: bool,
+    },
+    OrdinaryStats {
+        instance: String,
+    },
+    OrdinaryExtendTrim {
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
+    OrdinaryVerifyEndpoint {
+        certificate: Object<OrdinaryToken>,
+        path: Object<WirePath>,
+        source: Object<OrdinaryToken>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
     },
     NativePathStats {
         instance: String,
@@ -173,35 +251,43 @@ enum Geometry {
         points: Vec<[WireNumber; 2]>,
         closed: bool,
     },
+    OrdinaryLength {
+        path: Object<WirePath>,
+        certificate: Object<OrdinaryToken>,
+    },
     OnLine {
+        #[serde(default, deserialize_with = "read_certificate")]
+        certificate: Option<Object<OrdinaryToken>>,
         path: Object<WirePath>,
         from: PathEndpoint,
         placement: Object<WirePlacement>,
     },
     Intersection {
-        line1: Object<WirePath>,
-        line2: Object<WirePath>,
+        line1: Object<PathInput>,
+        line2: Object<PathInput>,
         index: WireNumber,
         extensions: bool,
     },
     #[serde(rename_all = "camelCase")]
     BezierExtremePoint {
-        source: Object<WirePath>,
+        source: Object<PathInput>,
         segment_index: WireNumber,
         direction: WireNumber,
     },
     #[serde(rename_all = "camelCase")]
     BezierBulgePoint {
-        source: Object<WirePath>,
+        source: Object<PathInput>,
         segment_index: WireNumber,
     },
     TangentOffset {
-        line: Object<WirePath>,
+        line: Object<PathInput>,
         base: [WireNumber; 2],
         distance: WireNumber,
         mode: Object<TangentOffsetMode>,
     },
     Split {
+        #[serde(default)]
+        exact: bool,
         source: Object<WirePath>,
         at: [WireNumber; 2],
         retention: Option<NativeRetention>,
@@ -212,9 +298,14 @@ enum Geometry {
         right: Object<WireExtractBoundary>,
         retention: Option<NativeRetention>,
     },
+    ExtendTrim {
+        source: Object<WirePath>,
+        endpoint: PathEndpoint,
+        target: [WireNumber; 2],
+    },
     CommonTangent {
-        first: Object<WirePath>,
-        second: Object<WirePath>,
+        first: Object<PathInput>,
+        second: Object<PathInput>,
         kind: TangentKind,
         side: TangentSide,
     },
@@ -228,27 +319,33 @@ enum Geometry {
     },
     LineDistance {
         point: [WireNumber; 2],
-        line: Object<WirePath>,
+        line: Object<PathInput>,
     },
     #[serde(rename_all = "camelCase")]
     LineAngle {
-        line1: Object<WirePath>,
+        line1: Object<PathInput>,
         endpoint1: PathEndpoint,
-        line2: Object<WirePath>,
+        line2: Object<PathInput>,
         endpoint2: PathEndpoint,
     },
     PathDistance {
+        #[serde(default, deserialize_with = "read_certificate")]
+        certificate: Option<Object<OrdinaryToken>>,
         path: Object<WirePath>,
         point1: [WireNumber; 2],
         point2: [WireNumber; 2],
     },
     TangentAngle {
+        #[serde(default, deserialize_with = "read_certificate")]
+        certificate: Option<Object<OrdinaryToken>>,
         path: Object<WirePath>,
         point: [WireNumber; 2],
     },
     #[serde(rename_all = "camelCase")]
     OffsetLine {
-        sources: Vec<Object<WirePath>>,
+        #[serde(default)]
+        exact: bool,
+        sources: Vec<Object<PathInput>>,
         distance: WireNumber,
         side: TangentSide,
         closed: bool,
@@ -256,11 +353,16 @@ enum Geometry {
         retention: Option<NativeRetention>,
     },
     Join {
-        paths: Vec<Object<WirePath>>,
+        #[serde(default)]
+        exact: bool,
+        certificate: Option<JoinCertificate>,
+        paths: Vec<Object<PathInput>>,
         closed: bool,
         retention: Option<NativeRetention>,
     },
     Reverse {
+        #[serde(default)]
+        exact: bool,
         path: Object<WirePath>,
         direction: Option<ArcDirection>,
     },
@@ -307,7 +409,7 @@ impl WireNativeMeasurement {
                 .map(|value| value.0)
                 .collect(),
             reverse_sum: self.reverse_sum,
-            extraction: None,
+            proof: None,
         }
     }
 }
@@ -451,7 +553,7 @@ impl WireExtractionStations {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum WireExtractBoundary {
     Start {},
@@ -467,11 +569,16 @@ impl WireExtractBoundary {
         })
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum PathEndpoint {
     Start,
     End,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum JoinCertificate {
+    Ordinary,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -498,7 +605,7 @@ enum TangentKind {
     External,
     Internal,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum TangentSide {
     Left,
@@ -511,7 +618,7 @@ enum WirePlacement {
     Ratio { value: WireNumber },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum ArcDirection {
     Counterclockwise,
@@ -527,7 +634,7 @@ impl ArcDirection {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Knot {
     point: [WireNumber; 2],
@@ -951,8 +1058,51 @@ fn joined_result(path: &Value, fresh: bool) -> Result<Value, String> {
     }
     Ok(json!({"path":canonical}))
 }
+// A live receipt opts in automatically. Retained-only chains can opt in
+// explicitly. Neither mode allows stripped segmented paths as evidence.
+fn exact_inputs(inputs: &[Object<PathInput>], requested: bool) -> Result<bool, String> {
+    let certified = inputs
+        .iter()
+        .any(|p| matches!(p.0, PathInput::Certified(_)));
+    if !requested && !certified {
+        return Ok(false);
+    }
+    if !certified
+        && !inputs
+            .iter()
+            .any(|p| matches!(p.0, PathInput::Path(WirePath::NativeRef { .. })))
+    {
+        return Err("Exact output requires a native source".into());
+    }
+    if inputs.iter().any(|p| {
+        matches!(
+            p.0,
+            PathInput::Path(WirePath::OffsetLine { .. } | WirePath::JoinedPath { .. })
+        )
+    }) {
+        return Err("Exact output requires certified or retained segmented inputs".into());
+    }
+    Ok(true)
+}
+
+fn segmented_result(shape: &Value, exact: bool) -> Result<Value, String> {
+    if !exact {
+        return canonical_segmented_path(shape);
+    }
+    let path = identity_free_geometry_value(shape).ok_or("Invalid native path")?;
+    let wire = WirePath::deserialize(&path).map_err(|e| e.to_string())?;
+    if !matches!(
+        wire,
+        WirePath::OffsetLine { .. } | WirePath::JoinedPath { .. }
+    ) {
+        return Err("Invalid segmented result".into());
+    }
+    Ok(path)
+}
+
 fn offset_line_result(
-    sources: Vec<Object<WirePath>>,
+    exact: bool,
+    sources: Vec<Object<PathInput>>,
     distance: f64,
     side: TangentSide,
     closed: bool,
@@ -961,7 +1111,7 @@ fn offset_line_result(
     finite(&[distance])?;
     let sources = sources
         .into_iter()
-        .map(|p| traversal_path(p.0))
+        .map(|p| p.0.traversal())
         .collect::<Result<Vec<_>, _>>()?;
     if sources.is_empty() {
         return Err("Offset requires at least one source path".into());
@@ -985,18 +1135,61 @@ fn offset_line_result(
     let geometry = result
         .geometry
         .ok_or_else(|| "Missing offset geometry".to_owned())?;
-    let canonical = canonical_segmented_path(&geometry)?;
-    validate_offset(&canonical)?;
+    let canonical = segmented_result(&geometry, exact)?;
+    if !exact {
+        validate_offset(&canonical)?;
+    }
     Ok(json!({"path":canonical, "warnings":result.warnings}))
 }
 fn join_result(
-    paths: Vec<Object<WirePath>>,
+    exact: bool,
+    certificate: Option<JoinCertificate>,
+    paths: Vec<Object<PathInput>>,
     closed: bool,
     retention: Option<NativeRetention>,
 ) -> Result<Value, String> {
+    // A raw joined operand could equally be a stripped offset result.
+    if certificate.is_some()
+        && (retention.is_some()
+            || paths.iter().any(|p| {
+                matches!(
+                    p.0,
+                    PathInput::Certified(_)
+                        | PathInput::Path(
+                            WirePath::JoinedPath { .. }
+                                | WirePath::NativeRef { .. }
+                                | WirePath::OffsetLine { .. }
+                        )
+                )
+            }))
+    {
+        return Err("Ordinary certification requires original non-joined operands".into());
+    }
+    let origin = if certificate.is_some() {
+        Some(native_path_reference::ordinary_join_origin(
+            &json!({"paths":paths,"closed":closed}),
+        )?)
+    } else {
+        None
+    };
     let mut sources = Vec::with_capacity(paths.len());
     let mut offset_origins = Vec::with_capacity(paths.len());
-    for Object(path) in paths {
+    let exact = exact_inputs(&paths, exact)?;
+    if exact && !matches!(retention, Some(NativeRetention::Required)) {
+        return Err("Use ordinaryDerive for certified ordinary joins".into());
+    }
+    let proof = exact
+        .then(|| exact_receipt::join(&paths, closed))
+        .transpose()?;
+    for Object(input) in paths {
+        let path = match input {
+            PathInput::Certified(Object(receipt)) => {
+                sources.push(receipt.resolve()?);
+                offset_origins.push(false);
+                continue;
+            }
+            PathInput::Path(path) => path,
+        };
         let joined_origin = offset_joined_origin(&path)?;
         let resolved = resolved_path(path)?;
         let offset_origin = joined_origin || resolved["kind"] == "offsetLine";
@@ -1014,11 +1207,16 @@ fn join_result(
     }
     let joined = join_identity_free_paths(&sources, closed, &offset_origins)?;
     if derived {
-        let canonical = canonical_segmented_path(&joined)?;
-        let reference = native_path_reference::retain_offset_joined(&canonical)?;
+        let canonical = segmented_result(&joined, exact)?;
+        let reference =
+            native_path_reference::retain_packet(&[(&canonical, None)], true, proof)?.remove(0);
         return Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}));
     }
-    joined_result(&joined, true)
+    let mut result = joined_result(&joined, true)?;
+    if let Some(origin) = origin {
+        native_path_reference::certify(&mut result, origin)?;
+    }
+    Ok(result)
 }
 // Trusted SDK carriers are strict at the raw boundary too: reject absent,
 // disconnected or non-finite geometry before applying native mutations.
@@ -1172,7 +1370,66 @@ fn resolved_path(path: WirePath) -> Result<Value, String> {
     }
 }
 fn traversal_path(path: WirePath) -> Result<Value, String> {
-    let mut canonical = resolved_path(path)?;
+    traversal_geometry(resolved_path(path)?)
+}
+// Only omission selects raw validation. A present token must be an object.
+fn read_certificate<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Object<OrdinaryToken>>, D::Error> {
+    Object::deserialize(d).map(Some)
+}
+// Only consumers that understand certified inputs accept the envelope.
+// In particular it is never a WirePath or a candidate for raw issuance.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum PathInput {
+    Path(WirePath),
+    Certified(Object<Receipt>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    path: Object<WirePath>,
+    certificate: Object<OrdinaryToken>,
+}
+
+impl PathInput {
+    fn traversal(self) -> Result<Value, String> {
+        match self {
+            Self::Path(path) => traversal_path(path),
+            Self::Certified(Object(receipt)) => receipt.resolve(),
+        }
+    }
+}
+
+impl Receipt {
+    fn resolve(&self) -> Result<Value, String> {
+        certified_path(&self.path.0, &self.certificate.0)
+    }
+}
+
+// Preserve the numerical owner's stored angles, controls and totals.
+// Only Bezier origins carry handle authority, including signed lengths.
+fn certified_path(wire: &WirePath, token: &OrdinaryToken) -> Result<Value, String> {
+    let mut path = json!(wire);
+    match wire {
+        WirePath::BezierCurve { .. } => token.bezier(&path, None)?.apply(&mut path),
+        WirePath::Line { .. } | WirePath::ArcLine { .. } | WirePath::JoinedPath { .. } => {
+            token.verify(&path, None)?
+        }
+        _ => return Err("Unsupported certified path".into()),
+    }
+    Ok(path)
+}
+
+fn read_path(path: WirePath, certificate: Option<Object<OrdinaryToken>>) -> Result<Value, String> {
+    match certificate {
+        Some(token) => certified_path(&path, &token.0),
+        None => traversal_path(path),
+    }
+}
+fn traversal_geometry(mut canonical: Value) -> Result<Value, String> {
     if canonical["kind"] == "arcLine" {
         let (_, _, start, end) = arc_public_angles(&canonical);
         let start = start.unwrap_or_else(|| {
@@ -1188,11 +1445,10 @@ fn traversal_path(path: WirePath) -> Result<Value, String> {
     Ok(canonical)
 }
 fn on_line_result(
-    path: WirePath,
+    canonical: Value,
     from: PathEndpoint,
     placement: WirePlacement,
 ) -> Result<Value, String> {
-    let canonical = traversal_path(path)?;
     let distance = match placement {
         WirePlacement::Distance { value } => value.0,
         WirePlacement::Ratio { value } => {
@@ -1209,16 +1465,16 @@ fn on_line_result(
     Ok(json!({"point":pair(point([x,y])?)?}))
 }
 fn intersection_result(
-    line1: WirePath,
-    line2: WirePath,
+    line1: PathInput,
+    line2: PathInput,
     index: f64,
     extensions: bool,
 ) -> Result<Value, String> {
     if !index.is_finite() || index < 0.0 || index.fract() != 0.0 {
         return Err("Intersection index must be a finite non-negative integer".into());
     }
-    let first = traversal_path(line1)?;
-    let second = traversal_path(line2)?;
+    let first = line1.traversal()?;
+    let second = line2.traversal()?;
     let result = find_line_intersections(&first, &second, extensions)
         .ok_or_else(|| "Invalid intersection path geometry".to_owned())?;
     if let Some(error) = result.error {
@@ -1336,8 +1592,10 @@ fn split_path_result(shape: &Value) -> Result<Value, String> {
 fn actual_offset_split_path(
     shape: &Value,
     kind: &str,
+    exact: bool,
+    contributions: Vec<f64>,
 ) -> Result<(Value, native_path_reference::NativePathMeasurement), String> {
-    let path = canonical_segmented_path(shape)?;
+    let path = segmented_result(shape, exact)?;
     if path["kind"] != kind || path["closed"] != false || native_number(&path, "length")? <= 0.0 {
         return Err("Invalid native offset split result".into());
     }
@@ -1356,24 +1614,146 @@ fn actual_offset_split_path(
     ) {
         return Err("Invalid native offset split endpoints".into());
     }
-    let contributions = segments
-        .iter()
-        .map(offset_segment_length)
-        .collect::<Vec<_>>();
     Ok((
         path,
         native_path_reference::NativePathMeasurement {
             contributions,
             reverse_sum: false,
-            extraction: None,
+            proof: None,
         },
     ))
 }
+fn endpoint_proof(
+    source: &WirePath,
+    endpoint: &str,
+    target: Point,
+) -> native_path_reference::NativePathProof {
+    native_path_reference::NativePathProof::Endpoint(
+        json!({"source":source,"endpoint":endpoint,"target":[target.x,target.y]}),
+    )
+}
+fn line_path(g: Value) -> Value {
+    let position = |key: &str| json!({"x":g[key][0],"y":g[key][1]});
+    json!({"kind":"line","start":position("start"),"end":position("end"),"length":g["length"],
+    "startAngleDeg":g["startAngle"],"endAngleDeg":g["endAngle"],
+    "startTangentAngleDeg":g["startTangentAngle"],"endTangentAngleDeg":g["endTangentAngle"]})
+}
+
+fn simple_endpoint_path(path: &Value, end: &str, target: StructuralPoint) -> Result<Value, String> {
+    let mut result = simple_endpoint_result(path, end, target)?;
+    Ok(if path["kind"] == "line" {
+        line_path(result)
+    } else {
+        result["path"].take()
+    })
+}
+
+fn simple_endpoint_result(
+    source: &Value,
+    endpoint: &str,
+    target: StructuralPoint,
+) -> Result<Value, String> {
+    use super::endpoint_move::SimpleEndpointShape;
+    match super::endpoint_move::move_simple_endpoint(source, endpoint, target)? {
+        SimpleEndpointShape::Line(line) => segment_result(line),
+        SimpleEndpointShape::Arc(arc) => arc_result(
+            arc,
+            if arc.sweep_angle_deg < 0.0 {
+                "clockwise"
+            } else {
+                "counterclockwise"
+            },
+            false,
+        ),
+    }
+}
+
+fn moved_receipt(source: &Value, endpoint: &str, target: Point) -> Result<Value, String> {
+    let moved = super::endpoint_move::move_retained_endpoint(source, endpoint, target)?;
+    // Preserve unwrapped primitive angles and the stored sum, including after split.
+    let path = identity_free_geometry_value(&moved).ok_or("Invalid moved path")?;
+    if native_number(&path, "length")? <= 0. {
+        return Err("Zero-length moved path".into());
+    }
+    Ok(path)
+}
+fn ordinary_receipt(path: WirePath) -> Result<Value, String> {
+    if !matches!(path, WirePath::JoinedPath { .. }) {
+        return Err("Expected ordinary joined receipt".into());
+    }
+    serde_json::to_value(path).map_err(|e| e.to_string())
+}
+fn retained_endpoint_result(
+    source: WirePath,
+    endpoint: &str,
+    target: Point,
+) -> Result<Value, String> {
+    let WirePath::NativeRef {
+        instance,
+        slot,
+        generation,
+    } = source
+    else {
+        return Err("Retained endpoint source required".into());
+    };
+    let source_ref = WirePath::NativeRef {
+        instance: instance.clone(),
+        slot: slot.clone(),
+        generation: generation.clone(),
+    };
+    let proof = endpoint_proof(&source_ref, endpoint, target);
+    let joined = native_path_reference::offset_joined(&instance, &slot, &generation)?;
+    let source = native_path_reference::read(&instance, &slot, &generation)?;
+    let kind = if joined { "joinedPath" } else { "offsetLine" };
+    if source["kind"] != kind {
+        return Err("Invalid retained endpoint source".into());
+    }
+    let path = moved_receipt(&source, endpoint, target)?;
+    let measurement = moved_measurement(&path, proof)?;
+    let references = native_path_reference::retain_derived([(&path, &measurement)], joined)?;
+    Ok(moved_output(&path, &measurement, &references[0], joined))
+}
+fn moved_measurement(
+    path: &Value,
+    proof: native_path_reference::NativePathProof,
+) -> Result<native_path_reference::NativePathMeasurement, String> {
+    let measurement = native_path_reference::NativePathMeasurement {
+        contributions: path["segments"]
+            .as_array()
+            .ok_or("Missing moved primitives")?
+            .iter()
+            .map(|s| native_number(s, "length"))
+            .collect::<Result<_, _>>()?,
+        reverse_sum: false,
+        proof: Some(proof),
+    };
+    Ok(measurement)
+}
+fn moved_output(
+    path: &Value,
+    measurement: &native_path_reference::NativePathMeasurement,
+    reference: &Value,
+    joined: bool,
+) -> Value {
+    let mut result = json!({"path":path,"measurement":measurement,"reference":reference});
+    if joined {
+        result["offsetDerived"] = json!(true)
+    } else {
+        result["warnings"] = json!([])
+    }
+    result
+}
+
 fn split_result(
+    exact: bool,
     source: WirePath,
     at: [WireNumber; 2],
     retention: Option<NativeRetention>,
 ) -> Result<Value, String> {
+    if exact && !matches!(source, WirePath::NativeRef { .. }) {
+        return Err("Exact split requires a native reference".into());
+    }
+    let token = exact.then(|| json!(source));
     let offset_joined = offset_joined_origin(&source)?;
     let source = traversal_path(source)?;
     let origin = if offset_joined {
@@ -1390,29 +1770,62 @@ fn split_result(
     if !derived && retention.is_some() {
         return Err("Native split retention requires an offset path".into());
     }
-    let (near, far) = split_identity_free_geometry(&source, origin, measurement_point(at)?)
-        .map_err(|e| format!("Split failed: {e}"))?;
+    let mut station = None;
+    let mut contributions = [Vec::new(), Vec::new()];
+    let (near, far) = split_identity_free_measured(
+        &source,
+        origin,
+        measurement_point(at)?,
+        &mut contributions,
+        &mut station,
+    )
+    .map_err(|e| format!("Split failed: {e}"))?;
     if derived {
         let kind = if offset_joined {
             "joinedPath"
         } else {
             "offsetLine"
         };
-        let (near, nm) = actual_offset_split_path(&near, kind)?;
-        let (far, fm) = actual_offset_split_path(&far, kind)?;
-        let references =
-            native_path_reference::retain_derived([(&near, &nm), (&far, &fm)], offset_joined)?;
-        if offset_joined {
-            return Ok(json!({
-                "near":{"path":near,"offsetDerived":true,"measurement":nm,"reference":references[0]},
-                "far":{"path":far,"offsetDerived":true,"measurement":fm,"reference":references[1]}
-            }));
+        let [left, right] = contributions;
+        let (near, nm) = actual_offset_split_path(&near, kind, exact, left)?;
+        let (far, fm) = actual_offset_split_path(&far, kind, exact, right)?;
+        let (index, t) = station.ok_or("Missing split station")?;
+        let proof = token
+            .as_ref()
+            .map(|source| exact_receipt::split(source, at, index as f64, t))
+            .transpose()?;
+        let references = native_path_reference::retain_packet(
+            &[(&near, Some(&nm)), (&far, Some(&fm))],
+            offset_joined,
+            proof,
+        )?;
+        let mut result = json!({
+            "near":moved_output(&near,&nm,&references[0],offset_joined),
+            "far":moved_output(&far,&fm,&references[1],offset_joined)
+        });
+        if exact {
+            result["station"] = json!({"segmentIndex":index,"t":t});
         }
-        return Ok(
-            json!({"near":{"path":near,"warnings":[],"measurement":nm,"reference":references[0]},"far":{"path":far,"warnings":[],"measurement":fm,"reference":references[1]}}),
-        );
+        return Ok(result);
     }
     Ok(json!({"near":split_path_result(&near)?,"far":split_path_result(&far)?}))
+}
+
+fn extraction_error(e: super::extract_path_interval::ExtractError) -> String {
+    format!(
+        "Extract interval failed: {}{}",
+        e.code,
+        e.boundary
+            .map(|boundary| format!(" ({boundary})"))
+            .unwrap_or_default()
+    )
+}
+
+fn extraction_stations(result: &super::extract_path_interval::ExtractInterval) -> Value {
+    json!({
+        "left":{"segmentIndex":result.left.0,"t":result.left.1},
+        "right":{"segmentIndex":result.right.0,"t":result.right.1}
+    })
 }
 
 fn extract_result(
@@ -1438,16 +1851,8 @@ fn extract_result(
         }
         extract_identity_free_interval(&source, &left, &right).map(|result| (result, None))
     }
-    .map_err(|e| {
-        format!(
-            "Extract interval failed: {}{}",
-            e.code,
-            e.boundary
-                .map(|boundary| format!(" ({boundary})"))
-                .unwrap_or_default()
-        )
-    })?;
-    let stations = json!({"left":{"segmentIndex":result.left.0,"t":result.left.1},"right":{"segmentIndex":result.right.0,"t":result.right.1}});
+    .map_err(extraction_error)?;
+    let stations = extraction_stations(&result);
     if let Some((contributions, reverse_sum)) = measured {
         // Only the native interval assembler decides which sampled endpoints
         // survive. Strip identities without projecting or re-angling an arc.
@@ -1456,7 +1861,9 @@ fn extract_result(
         let measurement = native_path_reference::NativePathMeasurement {
             contributions,
             reverse_sum,
-            extraction: Some(json!({"source":token,"stations":stations})),
+            proof: Some(native_path_reference::NativePathProof::Extraction(
+                json!({"source":token,"stations":stations}),
+            )),
         };
         let references = native_path_reference::retain_derived([(&path, &measurement)], true)?;
         return Ok(
@@ -1468,11 +1875,11 @@ fn extract_result(
     Ok(joined)
 }
 fn bezier_feature_result(
-    source: WirePath,
+    source: PathInput,
     index: f64,
     direction: Option<f64>,
 ) -> Result<Value, String> {
-    let source = traversal_path(source)?;
+    let source = source.traversal()?;
     if source["kind"] != "bezierCurve" {
         return Err("Bezier feature point requires a computed Bezier curve".into());
     }
@@ -1502,12 +1909,12 @@ fn bezier_feature_result(
     Ok(json!({"point":pair(point([result.x,result.y])?)?}))
 }
 fn tangent_offset_result(
-    line: WirePath,
+    line: PathInput,
     base: [WireNumber; 2],
     distance: f64,
     mode: TangentOffsetMode,
 ) -> Result<Value, String> {
-    let line = traversal_path(line)?;
+    let line = line.traversal()?;
     let base = measurement_point(base)?;
     let (side, angle) = match mode {
         TangentOffsetMode::Angle { angle } => (None, Some(angle.0)),
@@ -1524,13 +1931,13 @@ fn tangent_offset_result(
     Ok(json!({"point":pair(point([result.x,result.y])?)?}))
 }
 fn common_tangent_result(
-    first: WirePath,
-    second: WirePath,
+    first: PathInput,
+    second: PathInput,
     kind: TangentKind,
     side: TangentSide,
 ) -> Result<Value, String> {
-    let first = traversal_path(first)?;
-    let second = traversal_path(second)?;
+    let first = first.traversal()?;
+    let second = second.traversal()?;
     if first["kind"] != "arcLine" || second["kind"] != "arcLine" {
         return Err("Common tangent requires two arc paths".into());
     }
@@ -1565,7 +1972,15 @@ fn scalar_result(value: f64) -> Result<Value, String> {
     Ok(json!({"value": value}))
 }
 
-fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Value, String> {
+fn reverse_result(
+    exact: bool,
+    path: WirePath,
+    direction: Option<ArcDirection>,
+) -> Result<Value, String> {
+    if exact && !matches!(path, WirePath::NativeRef { .. }) {
+        return Err("Exact reverse requires a native reference".into());
+    }
+    let proof = exact.then(|| exact_receipt::reverse(&path)).transpose()?;
     let offset_joined = offset_joined_origin(&path)?;
     let (canonical, measurement) = resolved_path_record(path)?;
     let kind = canonical
@@ -1578,32 +1993,30 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
     let next = reverse_identity_free_path(&canonical)
         .ok_or_else(|| "Cannot reverse canonical path".to_owned())?;
     match kind {
-        "joinedPath" if offset_joined => {
-            let canonical = canonical_segmented_path(&next)?;
-            if let Some(measurement) = measurement {
-                let reversed = measurement.reversed();
-                let references =
-                    native_path_reference::retain_derived([(&canonical, &reversed)], true)?;
-                return Ok(
-                    json!({"path":canonical,"offsetDerived":true,"measurement":reversed,"reference":references[0]}),
-                );
-            }
-            let reference = native_path_reference::retain_offset_joined(&canonical)?;
-            Ok(json!({"path":canonical,"offsetDerived":true,"reference":reference}))
-        }
-        "joinedPath" => joined_result(&next, false),
-        "offsetLine" => {
-            let canonical = canonical_segmented_path(&next)?;
-            if let Some(measurement) = measurement {
-                let reversed = measurement.reversed();
-                let references =
-                    native_path_reference::retain_derived([(&canonical, &reversed)], false)?;
-                Ok(
-                    json!({"path":canonical,"warnings":[],"measurement":reversed,"reference":references[0]}),
-                )
-            } else {
+        "joinedPath" if !offset_joined => joined_result(&next, false),
+        "joinedPath" | "offsetLine" => {
+            let canonical = segmented_result(&next, exact)?;
+            let reversed = measurement.map(|m| m.reversed());
+            if !offset_joined && !exact && reversed.is_none() {
                 validate_offset(&canonical)?;
-                Ok(json!({"path":canonical,"warnings":[]}))
+                return Ok(json!({"path":canonical,"warnings":[]}));
+            }
+            let references = native_path_reference::retain_packet(
+                &[(&canonical, reversed.as_ref())],
+                offset_joined,
+                proof,
+            )?;
+            if let Some(reversed) = reversed {
+                Ok(moved_output(
+                    &canonical,
+                    &reversed,
+                    &references[0],
+                    offset_joined,
+                ))
+            } else if offset_joined {
+                Ok(json!({"path":canonical,"offsetDerived":true,"reference":references[0]}))
+            } else {
+                Ok(json!({"path":canonical,"warnings":[],"reference":references[0]}))
             }
         }
         "line" => {
@@ -1681,6 +2094,90 @@ fn reverse_result(path: WirePath, direction: Option<ArcDirection>) -> Result<Val
 
 fn construct(geometry: Geometry) -> Result<Value, String> {
     match geometry {
+        Geometry::BezierProcess { operation } => operation.0.process(),
+        Geometry::BezierVerify {
+            operation,
+            certificate,
+            path,
+            side,
+        } => operation.0.verify(certificate.0, path.0, side),
+        Geometry::OrdinaryDerive { operation } => operation.0.derive(),
+        Geometry::OrdinaryVerifyDerived {
+            operation,
+            certificate,
+            path,
+            side,
+            extraction_stations,
+        } => operation
+            .0
+            .verify(certificate.0, path.0, side, extraction_stations),
+        Geometry::OrdinaryRelease { certificate } => certificate.0.release(),
+        Geometry::OrdinaryStats { instance } => native_path_reference::ordinary_stats(&instance),
+        Geometry::OrdinaryVerifyJoin {
+            certificate,
+            path,
+            paths,
+            closed,
+        } => {
+            let origin = native_path_reference::ordinary_join_origin(
+                &json!({"paths":paths,"closed":closed}),
+            )?;
+            certificate
+                .0
+                .verify(&ordinary_receipt(path.0)?, Some(origin))?;
+            Ok(json!({}))
+        }
+        Geometry::OrdinaryExtendTrim {
+            certificate,
+            path,
+            endpoint,
+            target,
+        } => {
+            let path = ordinary_receipt(path.0)?;
+            certificate.0.verify(&path, None)?;
+            let target = measurement_point(target)?;
+            let origin = certificate.0.endpoint(&endpoint, target)?;
+            let end = match endpoint {
+                PathEndpoint::Start => "start",
+                PathEndpoint::End => "end",
+            };
+            let mut result = json!({"path":moved_receipt(&path, end, target)?});
+            native_path_reference::certify(&mut result, origin)?;
+            if result["certificate"].is_null() {
+                return Err("Ordinary endpoint certificate capacity exceeded".into());
+            }
+            Ok(result)
+        }
+        Geometry::OrdinaryVerifyEndpoint {
+            certificate,
+            path,
+            source,
+            endpoint,
+            target,
+        } => {
+            let origin = source.0.endpoint(&endpoint, measurement_point(target)?)?;
+            certificate
+                .0
+                .verify(&ordinary_receipt(path.0)?, Some(origin))?;
+            Ok(json!({}))
+        }
+        Geometry::CertifiedPrimitive { construction } => construction.0.issue(),
+        Geometry::VerifyCertifiedPrimitive {
+            construction,
+            certificate,
+            path,
+        } => {
+            certificate
+                .0
+                .verify(&json!(path), Some(construction.0.origin()?))?;
+            Ok(json!({}))
+        }
+        Geometry::RetainedEdge { operation } => operation.0.execute(),
+        Geometry::VerifyRetainedEdge {
+            operation,
+            target,
+            outputs,
+        } => operation.0.verify(measurement_point(target)?, *outputs),
         Geometry::NativePathInit { instance } => native_path_reference::initialize(instance),
         Geometry::NativePathStats { instance } => native_path_reference::stats(&instance),
         Geometry::NativePathDispose { instance } => native_path_reference::dispose(&instance),
@@ -1693,6 +2190,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 }),
         } => native_path_reference::release(&instance, &slot, &generation),
         Geometry::NativePathRelease { .. } => Err("Expected a native path reference".into()),
+        Geometry::NativePathVerifyExact { operation, outputs } => operation.0.verify(outputs),
         Geometry::NativePathVerifyOffsetJoined {
             reference:
                 Object(WirePath::NativeRef {
@@ -1711,7 +2209,9 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 (Some(Object(source @ WirePath::NativeRef { .. })), Some(stations), Some(m)) => {
                     // Validate the source generation without cloning its geometry.
                     offset_joined_origin(source)?;
-                    m.extraction = Some(json!({"source":source,"stations":stations.0.receipt()?}));
+                    m.proof = Some(native_path_reference::NativePathProof::Extraction(
+                        json!({"source":source,"stations":stations.0.receipt()?}),
+                    ));
                 }
                 _ => return Err("Incomplete native extraction receipt".into()),
             }
@@ -1729,6 +2229,50 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
         }
         Geometry::NativePathVerifyOffsetJoined { .. } => {
             Err("Expected an offset-joined native path receipt".into())
+        }
+        Geometry::NativePathVerifyEndpoint {
+            reference:
+                Object(WirePath::NativeRef {
+                    instance,
+                    slot,
+                    generation,
+                }),
+            path: Object(path @ (WirePath::OffsetLine { .. } | WirePath::JoinedPath { .. })),
+            measurement: Object(measurement),
+            source,
+            endpoint,
+            target,
+        } => {
+            let Object(source) = *source;
+            if !matches!(source, WirePath::NativeRef { .. }) {
+                return Err("Retained endpoint source required".into());
+            }
+            let joined = offset_joined_origin(&source)?;
+            if joined != matches!(path, WirePath::JoinedPath { .. }) {
+                return Err("Endpoint origin mismatch".into());
+            }
+            let mut measurement = measurement.native();
+            let endpoint = match endpoint {
+                PathEndpoint::Start => "start",
+                PathEndpoint::End => "end",
+            };
+            measurement.proof = Some(endpoint_proof(
+                &source,
+                endpoint,
+                measurement_point(target)?,
+            ));
+            let receipt = serde_json::to_value(path).map_err(|e| e.to_string())?;
+            native_path_reference::verify_endpoint(
+                &instance,
+                &slot,
+                &generation,
+                &receipt,
+                &measurement,
+                joined,
+            )
+        }
+        Geometry::NativePathVerifyEndpoint { .. } => {
+            Err("Expected a retained endpoint receipt".into())
         }
         Geometry::Point { x, y } => Ok(json!({"point":pair(wire_point([x,y])?)?})),
         Geometry::Offset { from, dx, dy } => {
@@ -1788,11 +2332,16 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 .ok_or_else(|| "Polyline requires valid finite geometry and at least two open or three closed points".to_owned())?;
             Ok(json!({"path":value}))
         }
+        Geometry::OrdinaryLength { path, certificate } => scalar_result(native_number(
+            &read_path(path.0, Some(certificate))?,
+            "length",
+        )?),
         Geometry::OnLine {
+            certificate,
             path,
             from,
             placement,
-        } => on_line_result(path.0, from, placement.0),
+        } => on_line_result(read_path(path.0, certificate)?, from, placement.0),
         Geometry::Intersection {
             line1,
             line2,
@@ -1815,16 +2364,38 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             mode,
         } => tangent_offset_result(line.0, base, distance.0, mode.0),
         Geometry::Split {
+            exact,
             source,
             at,
             retention,
-        } => split_result(source.0, at, retention),
+        } => split_result(exact, source.0, at, retention),
         Geometry::Extract {
             source,
             left,
             right,
             retention,
         } => extract_result(source.0, left.0, right.0, retention),
+        Geometry::ExtendTrim {
+            source,
+            endpoint,
+            target,
+        } => {
+            let endpoint = match endpoint {
+                PathEndpoint::Start => "start",
+                PathEndpoint::End => "end",
+            };
+            // Raw joined values cannot prove that they are ordinary joins.
+            if matches!(
+                &source.0,
+                WirePath::NativeRef { .. }
+                    | WirePath::OffsetLine { .. }
+                    | WirePath::JoinedPath { .. }
+            ) {
+                return retained_endpoint_result(source.0, endpoint, measurement_point(target)?);
+            }
+            let source = resolved_path(source.0)?;
+            simple_endpoint_result(&source, endpoint, wire_point(target)?)
+        }
         Geometry::CommonTangent {
             first,
             second,
@@ -1841,7 +2412,7 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             scalar_result(atan2_degrees_360(b.y - a.y, b.x - a.x))
         }
         Geometry::LineDistance { point, line } => {
-            let line = traversal_path(line.0)?;
+            let line = line.0.traversal()?;
             if line["kind"] != "line" {
                 return Err("lineDistance requires a strict line".into());
             }
@@ -1859,8 +2430,8 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             line2,
             endpoint2,
         } => {
-            let first = traversal_path(line1.0)?;
-            let second = traversal_path(line2.0)?;
+            let first = line1.0.traversal()?;
+            let second = line2.0.traversal()?;
             let property = |endpoint| match endpoint {
                 PathEndpoint::Start => "startAngleDeg",
                 PathEndpoint::End => "endAngleDeg",
@@ -1875,11 +2446,12 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             scalar_result(value)
         }
         Geometry::PathDistance {
+            certificate,
             path,
             point1,
             point2,
         } => {
-            let path = traversal_path(path.0)?;
+            let path = read_path(path.0, certificate)?;
             let value = path_distance(
                 &path,
                 measurement_point(point1)?,
@@ -1894,13 +2466,18 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             })?;
             scalar_result(value)
         }
-        Geometry::TangentAngle { path, point } => {
-            let path = traversal_path(path.0)?;
+        Geometry::TangentAngle {
+            path,
+            point,
+            certificate,
+        } => {
+            let path = read_path(path.0, certificate)?;
             let value = tangent_angle(&path, measurement_point(point)?)
                 .map_err(|e| format!("evaluation-tangent-angle-{}", e.code))?;
             scalar_result(value)
         }
         Geometry::OffsetLine {
+            exact,
             sources,
             distance,
             side,
@@ -1908,9 +2485,28 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             suppress_trim_warnings,
             retention,
         } => {
-            let mut result =
-                offset_line_result(sources, distance.0, side, closed, suppress_trim_warnings)?;
-            if let Some(retention) = retention {
+            let exact = exact_inputs(&sources, exact)?;
+            if exact && !matches!(retention, Some(NativeRetention::Required)) {
+                return Err("Exact offset requires retention='required'".into());
+            }
+            let proof = exact
+                .then(|| {
+                    exact_receipt::offset(&sources, distance, &side, closed, suppress_trim_warnings)
+                })
+                .transpose()?;
+            let mut result = offset_line_result(
+                exact,
+                sources,
+                distance.0,
+                side,
+                closed,
+                suppress_trim_warnings,
+            )?;
+            if proof.is_some() {
+                result["reference"] =
+                    native_path_reference::retain_packet(&[(&result["path"], None)], false, proof)?
+                        .remove(0);
+            } else if let Some(retention) = retention {
                 match native_path_reference::try_insert(&result["path"])? {
                     Some(reference) => result["reference"] = reference,
                     None if matches!(retention, NativeRetention::IfCapacity) => {}
@@ -1920,14 +2516,17 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             Ok(result)
         }
         Geometry::Join {
+            exact,
+            certificate,
             paths,
             closed,
             retention,
-        } => join_result(paths, closed, retention),
+        } => join_result(exact, certificate, paths, closed, retention),
         Geometry::Reverse {
+            exact,
             path: Object(path),
             direction,
-        } => reverse_result(path, direction),
+        } => reverse_result(exact, path, direction),
         Geometry::Arc {
             center,
             radius,
@@ -2103,6 +2702,16 @@ mod wasm {
 }
 
 #[cfg(test)]
+pub(super) fn test_request(geometry: Value) -> Value {
+    execute(
+        &serde_json::to_vec(
+            &json!({"version":1,"geometry":native_controls::exact_wire(&geometry)}),
+        )
+        .unwrap(),
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -2195,7 +2804,7 @@ mod native_controls {
     fn anchor(p: &Value) -> Value {
         json!({"mode":"coordinate","x":p[0],"y":p[1]})
     }
-    fn exact_wire(value: &Value) -> Value {
+    pub(super) fn exact_wire(value: &Value) -> Value {
         match value {
             Value::Number(number) => json!(number.to_string()),
             Value::Array(items) => Value::Array(items.iter().map(exact_wire).collect()),
@@ -3267,6 +3876,72 @@ mod native_controls {
             let result =
                 execute(&serde_json::to_vec(&json!({"version":1,"geometry":input})).unwrap());
             assert_eq!(result["ok"], false, "{result}");
+        }
+    }
+
+    #[test]
+    fn simple_endpoint_adapter_matches_legacy_document_moves() {
+        let line = json!({"id":"shape","name":"shape","activity":"visible","type":"line",
+            "startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":10,"y":0}});
+        let arc = |direction| {
+            json!({"id":"shape","name":"shape","activity":"visible","type":"arcLine",
+            "centerPoint":{"mode":"coordinate","x":0,"y":0},"radius":10,
+            "startAngleDeg":0,"endAngleDeg":90,"direction":direction})
+        };
+        for (shape, endpoint, target, ok) in [
+            (line.clone(), "start", [-2., 0.], true),
+            (line.clone(), "end", [5., 0.0005], true),
+            (line.clone(), "end", [5., 0.002], false),
+            (line.clone(), "start", [10., 0.], false),
+            (arc("counterclockwise"), "end", [-10., 0.], true),
+            (arc("clockwise"), "start", [0., -10.], true),
+            (arc("clockwise"), "end", [0., -10.0005], true),
+            (arc("clockwise"), "end", [0., -10.002], false),
+            (arc("counterclockwise"), "end", [10., 0.], false),
+        ] {
+            let evaluate = |elements: Vec<Value>| {
+                evaluate_document_input(
+                    serde_json::from_value::<EvaluationInput>(json!({"elements":elements}))
+                        .unwrap(),
+                )
+            };
+            let original = evaluate(vec![shape.clone()]);
+            assert!(original.errors.is_empty(), "{:?}", original.errors);
+            let source = identity_free_geometry_value(&original.computed_geometry[0]).unwrap();
+            let expected = evaluate(vec![
+                shape,
+                json!({"id":"move","name":"move","activity":"visible","type":"extendTrim",
+                "endpoint":{"lineId":"shape","endpointKey":endpoint},
+                "point":{"mode":"coordinate","x":target[0],"y":target[1]}}),
+            ]);
+            let request = json!({"version":1,"geometry":{"op":"extendTrim","source":source,"endpoint":endpoint,"target":target}});
+            let actual = execute(&serde_json::to_vec(&request).unwrap());
+            assert_eq!(expected.errors.is_empty(), ok, "{:?}", expected.errors);
+            assert_eq!(actual["ok"], ok, "{actual}");
+            if ok {
+                let geometry =
+                    identity_free_geometry_value(&expected.computed_geometry[0]).unwrap();
+                if geometry["kind"] == "line" {
+                    let result = &actual["geometry"];
+                    for (name, key) in [("start", "start"), ("end", "end")] {
+                        assert_eq!(
+                            result[name],
+                            json!([geometry[key]["x"], geometry[key]["y"]])
+                        );
+                    }
+                    for (name, key) in [
+                        ("length", "length"),
+                        ("startAngle", "startAngleDeg"),
+                        ("endAngle", "endAngleDeg"),
+                        ("startTangentAngle", "startTangentAngleDeg"),
+                        ("endTangentAngle", "endTangentAngleDeg"),
+                    ] {
+                        assert_eq!(result[name], geometry[key], "{name}");
+                    }
+                } else {
+                    assert_eq!(actual["geometry"]["path"], geometry);
+                }
+            }
         }
     }
 

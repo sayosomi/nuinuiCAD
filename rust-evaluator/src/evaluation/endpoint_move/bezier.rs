@@ -44,56 +44,26 @@ fn truncate_bezier_at_body(
     curve: &Value,
     endpoint_key: &str,
     hit: &CurveProjection,
-    target_point_id: Value,
-) -> EndpointMoveResult {
-    let name = curve
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let element_id = curve
-        .get("elementId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    name: &str,
+    validate_slots: impl FnOnce(usize) -> Result<(), String>,
+) -> Result<Value, String> {
     let Some(segments) = curve.get("segments").and_then(Value::as_array) else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は区間がないため、端点を変更できません。"
-        ));
+        return Err(format!("{name} は区間がないため、端点を変更できません。"));
     };
     let original = &segments[hit.segment_index];
     let Some((split_point, left_patch, right_patch)) = split_bezier_like(original, hit.local_t)
     else {
-        return EndpointMoveResult::Error(format!("{name} の端点を変更できません。"));
+        return Err(format!("{name} の端点を変更できません。"));
     };
-    let intermediate = curve
-        .get("intermediatePointIds")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let Some(intermediate_slot_ids) = curve.get("intermediateSlotIds").and_then(Value::as_array)
-    else {
-        return EndpointMoveResult::Error(format!(
-            "{name} の中間点対応情報がないため、端点を変更できません。"
-        ));
-    };
-    if intermediate_slot_ids.len() != segments.len().saturating_sub(1) {
-        return EndpointMoveResult::Error(format!(
-            "{name} の中間点対応情報が不正なため、端点を変更できません。"
-        ));
-    }
+    validate_slots(segments.len())?;
     let mut geometry = curve.clone();
 
     if endpoint_key == "end" {
         let control2 = left_patch.get("control2").and_then(bm_value_point);
         let mut truncated = original.clone();
-        truncated["endPointId"] = target_point_id.clone();
         truncated["control1"] = left_patch["control1"].clone();
         truncated["control2"] = left_patch["control2"].clone();
-        truncated["end"] = computed_point(
-            format!("{element_id}:end"),
-            format!("{name}.終点"),
-            split_point.x,
-            split_point.y,
-        );
+        truncated["end"] = json!({"x":split_point.x,"y":split_point.y});
         let mut out: Vec<Value> = segments[..hit.segment_index].to_vec();
         out.push(truncated);
         let length: f64 = out
@@ -101,7 +71,7 @@ fn truncate_bezier_at_body(
             .filter_map(|segment| approximate_segment_length(segment, 32))
             .sum();
         if length <= EPSILON {
-            return EndpointMoveResult::Error(format!(
+            return Err(format!(
                 "{name} の端点移動後の長さが0になるため、変更できません。"
             ));
         }
@@ -113,16 +83,11 @@ fn truncate_bezier_at_body(
             .and_then(|c| angle_between(c, split_point))
             .unwrap_or(fallback);
         let end_handle_length = control2.map_or(0.0, |c| bm_distance(c, split_point));
-        let kept = intermediate[..hit.segment_index.min(intermediate.len())].to_vec();
-        geometry["endPointId"] = target_point_id;
         geometry["segments"] = json!(out);
         geometry["length"] = json!(length);
         geometry["endHandleAngleDeg"] = json!(end_handle_angle);
         geometry["endHandleLength"] = json!(end_handle_length);
         geometry["endTangentAngleDeg"] = json!(normalize_degrees(end_handle_angle + 180.0));
-        geometry["intermediatePointIds"] = json!(kept);
-        geometry["intermediateSlotIds"] =
-            json!(intermediate_slot_ids[..hit.segment_index].to_vec());
         if hit.segment_index == 0 {
             // The truncated segment is also the first segment, so the curve's
             // own start handle (segments[0].control1) shrank along with it.
@@ -141,20 +106,14 @@ fn truncate_bezier_at_body(
                 geometry["startTangentAngleDeg"] = json!(normalize_degrees(start_handle_angle));
             }
         }
-        return EndpointMoveResult::Geometry(geometry);
+        return Ok(geometry);
     }
 
     let control1 = right_patch.get("control1").and_then(bm_value_point);
     let mut truncated = original.clone();
-    truncated["startPointId"] = target_point_id.clone();
     truncated["control1"] = right_patch["control1"].clone();
     truncated["control2"] = right_patch["control2"].clone();
-    truncated["start"] = computed_point(
-        format!("{element_id}:start"),
-        format!("{name}.始点"),
-        split_point.x,
-        split_point.y,
-    );
+    truncated["start"] = json!({"x":split_point.x,"y":split_point.y});
     let mut out: Vec<Value> = vec![truncated];
     out.extend(segments[hit.segment_index + 1..].iter().cloned());
     let length: f64 = out
@@ -162,7 +121,7 @@ fn truncate_bezier_at_body(
         .filter_map(|segment| approximate_segment_length(segment, 32))
         .sum();
     if length <= EPSILON {
-        return EndpointMoveResult::Error(format!(
+        return Err(format!(
             "{name} の端点移動後の長さが0になるため、変更できません。"
         ));
     }
@@ -174,15 +133,11 @@ fn truncate_bezier_at_body(
         .and_then(|c| angle_between(split_point, c))
         .unwrap_or(fallback);
     let start_handle_length = control1.map_or(0.0, |c| bm_distance(split_point, c));
-    let kept = intermediate[hit.segment_index.min(intermediate.len())..].to_vec();
-    geometry["startPointId"] = target_point_id;
     geometry["segments"] = json!(out);
     geometry["length"] = json!(length);
     geometry["startHandleAngleDeg"] = json!(start_handle_angle);
     geometry["startHandleLength"] = json!(start_handle_length);
     geometry["startTangentAngleDeg"] = json!(normalize_degrees(start_handle_angle));
-    geometry["intermediatePointIds"] = json!(kept);
-    geometry["intermediateSlotIds"] = json!(intermediate_slot_ids[hit.segment_index..].to_vec());
     if hit.segment_index == segments.len() - 1 {
         // The truncated segment is also the last segment, so the curve's own
         // end handle (segments[last].control2) shrank along with it.
@@ -200,40 +155,28 @@ fn truncate_bezier_at_body(
             geometry["endTangentAngleDeg"] = json!(normalize_degrees(end_handle_angle + 180.0));
         }
     }
-    EndpointMoveResult::Geometry(geometry)
+    Ok(geometry)
 }
 
-pub(super) fn move_bezier_endpoint(
+pub(crate) fn move_bezier_shape(
     curve: &Value,
     endpoint_key: &str,
-    target: &ComputedPoint,
-    target_point_id: Value,
-) -> EndpointMoveResult {
-    let name = curve
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    [x, y]: [f64; 2],
+    name: &str,
+    validate_slots: impl FnOnce(usize) -> Result<(), String>,
+) -> Result<(Value, Option<usize>), String> {
     let Some(source_segments) = curve.get("segments").and_then(Value::as_array) else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は区間がないため、端点を変更できません。"
-        ));
+        return Err(format!("{name} は区間がないため、端点を変更できません。"));
     };
     let Some(first) = source_segments.first() else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は区間がないため、端点を変更できません。"
-        ));
+        return Err(format!("{name} は区間がないため、端点を変更できません。"));
     };
     let Some(last) = source_segments.last() else {
-        return EndpointMoveResult::Error(format!(
-            "{name} は区間がないため、端点を変更できません。"
-        ));
+        return Err(format!("{name} は区間がないため、端点を変更できません。"));
     };
 
     // On the curve body: shorten by truncating at the point.
-    let target_bm = BmPoint {
-        x: target.x,
-        y: target.y,
-    };
+    let target_bm = BmPoint { x, y };
     if let Some(hit) = project_point_onto_curve(source_segments, target_bm) {
         if hit.distance <= TOLERANCE_MM {
             let global_t = hit.segment_index as f64 + hit.local_t;
@@ -243,11 +186,12 @@ pub(super) fn move_bezier_endpoint(
                 global_t < source_segments.len() as f64 - EPSILON
             };
             if interior {
-                return truncate_bezier_at_body(curve, endpoint_key, &hit, target_point_id);
+                return truncate_bezier_at_body(curve, endpoint_key, &hit, name, validate_slots)
+                    .map(|shape| (shape, Some(hit.segment_index)));
             }
             // On the curve body but at (or past) the opposite endpoint: the
             // move would collapse the curve to zero length.
-            return EndpointMoveResult::Error(format!(
+            return Err(format!(
                 "{name} の端点移動後の長さが0になるため、変更できません。"
             ));
         }
@@ -259,7 +203,7 @@ pub(super) fn move_bezier_endpoint(
         last.get("end").and_then(value_point)
     };
     let Some(source_point) = source_point else {
-        return EndpointMoveResult::Error("端点を変更できません。".to_owned());
+        return Err("端点を変更できません。".to_owned());
     };
     let angle_deg = if endpoint_key == "start" {
         curve
@@ -272,12 +216,9 @@ pub(super) fn move_bezier_endpoint(
             .and_then(Value::as_f64)
             .unwrap_or(0.0)
     };
-    let target_point = Point {
-        x: target.x,
-        y: target.y,
-    };
+    let target_point = Point { x, y };
     if point_on_angle_line(target_point, source_point, angle_deg) > TOLERANCE_MM {
-        return EndpointMoveResult::Error(format!(
+        return Err(format!(
             "{name} の{}は、指定点が端点角度の直線上にないため移動できません。",
             if endpoint_key == "start" {
                 "始点"
@@ -286,10 +227,6 @@ pub(super) fn move_bezier_endpoint(
             }
         ));
     }
-    let element_id = curve
-        .get("elementId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
     let start_handle_angle = curve
         .get("startHandleAngleDeg")
         .and_then(Value::as_f64)
@@ -312,25 +249,13 @@ pub(super) fn move_bezier_endpoint(
         .map(|(index, segment)| {
             let mut next = segment.clone();
             if endpoint_key == "start" && index == 0 {
-                let start = computed_point(
-                    format!("{element_id}:start"),
-                    format!("{name}.始点"),
-                    target.x,
-                    target.y,
-                );
-                next["startPointId"] = target_point_id.clone();
+                let start = json!({"x":x,"y":y});
                 next["start"] = start;
                 next["control1"] =
                     handle_point(target_point, start_handle_angle, start_handle_length);
             }
             if endpoint_key == "end" && index == source_segments.len() - 1 {
-                let end = computed_point(
-                    format!("{element_id}:end"),
-                    format!("{name}.終点"),
-                    target.x,
-                    target.y,
-                );
-                next["endPointId"] = target_point_id.clone();
+                let end = json!({"x":x,"y":y});
                 next["control2"] =
                     handle_point(target_point, end_handle_angle + 180.0, end_handle_length);
                 next["end"] = end;
@@ -343,22 +268,70 @@ pub(super) fn move_bezier_endpoint(
         .filter_map(|segment| approximate_segment_length(segment, 32))
         .sum::<f64>();
     if length <= EPSILON {
-        return EndpointMoveResult::Error(format!(
+        return Err(format!(
             "{name} の端点移動後の長さが0になるため、変更できません。"
         ));
     }
     let mut geometry = curve.clone();
-    geometry["startPointId"] = if endpoint_key == "start" {
-        target_point_id.clone()
-    } else {
-        curve.get("startPointId").cloned().unwrap_or(Value::Null)
-    };
-    geometry["endPointId"] = if endpoint_key == "end" {
-        target_point_id
-    } else {
-        curve.get("endPointId").cloned().unwrap_or(Value::Null)
-    };
     geometry["segments"] = json!(segments);
     geometry["length"] = json!(length);
+    Ok((geometry, None))
+}
+
+// Only the document adapter owns slot validation, slicing and point identity.
+pub(super) fn move_bezier_endpoint(
+    curve: &Value,
+    endpoint_key: &str,
+    target: &ComputedPoint,
+    target_point_id: Value,
+) -> EndpointMoveResult {
+    let name = curve["name"].as_str().unwrap_or_default();
+    let slots = curve["intermediateSlotIds"].as_array();
+    let validate = |count: usize| {
+        let ids = slots
+            .ok_or_else(|| format!("{name} の中間点対応情報がないため、端点を変更できません。"))?;
+        if ids.len() != count.saturating_sub(1) {
+            return Err(format!(
+                "{name} の中間点対応情報が不正なため、端点を変更できません。"
+            ));
+        }
+        Ok(())
+    };
+    let (mut geometry, trim) =
+        match move_bezier_shape(curve, endpoint_key, [target.x, target.y], name, validate) {
+            Ok(result) => result,
+            Err(message) => return EndpointMoveResult::Error(message),
+        };
+    let start = endpoint_key == "start";
+    if let Some(index) = trim {
+        for key in ["intermediatePointIds", "intermediateSlotIds"] {
+            let ids = curve[key].as_array().map(Vec::as_slice).unwrap_or_default();
+            let (left, right) = ids.split_at(index.min(ids.len()));
+            geometry[key] = json!(if start { right } else { left });
+        }
+    } else {
+        for key in ["startPointId", "endPointId"] {
+            geometry[key] = curve[key].clone();
+        }
+    }
+    let id_key = if start { "startPointId" } else { "endPointId" };
+    geometry[id_key] = target_point_id.clone();
+    let segments = geometry["segments"]
+        .as_array_mut()
+        .expect("nonempty moved curve");
+    let index = if start { 0 } else { segments.len() - 1 };
+    let segment = &mut segments[index];
+    segment[id_key] = target_point_id;
+    let Some(point) = value_point(&segment[endpoint_key]) else {
+        return EndpointMoveResult::Error(format!("{name} の端点を変更できません。"));
+    };
+    let element_id = curve["elementId"].as_str().unwrap_or_default();
+    let label = if start { "始点" } else { "終点" };
+    segment[endpoint_key] = computed_point(
+        format!("{element_id}:{endpoint_key}"),
+        format!("{name}.{label}"),
+        point.x,
+        point.y,
+    );
     EndpointMoveResult::Geometry(geometry)
 }
