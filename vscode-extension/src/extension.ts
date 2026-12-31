@@ -7906,6 +7906,12 @@ export const activate = (
     ["nuinuiCAD.toggleCanvasPoints", "toggleCanvasPoints"],
     ["nuinuiCAD.duplicateAsSnapshot", "duplicateAsSnapshot"]
   ].map(([command, commandId]) => vscode.commands.registerCommand(command, () => {
+    // The retained legacy alias has always toggled point names (not both
+    // name settings). Route it through the same current TS display owner.
+    if (commandId === "toggleCanvasElementNames") {
+      const preview = typeScriptCanvas.activeCanvas();
+      if (preview) return preview.command("toggleCanvasPointNames");
+    }
     if (commandId === "zoomInCanvas" || commandId === "zoomOutCanvas" ||
         commandId === "resetCanvasView" || commandId === "fitDrawing" ||
         commandId === "toggleCanvasPoints" || commandId === "toggleCanvasPointNames" ||

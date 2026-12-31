@@ -950,7 +950,11 @@ function publishCurrentContext(){
       showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasDraggableTargets:showDraggableTargets,
       canvasGridEnabled:grid.enabled,canvasGridSnapEnabled:grid.snapEnabled
     })
-  }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:!overlap.preview&&selection.single&&!activePick&&!activeDrag?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable,'nuinuiCAD.tsCanvasCanSelectBelongingRange':rangeAvailable})
+  }else{
+    const element=!overlap.preview&&selection.single&&!activePick&&!activeDrag
+    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:element?'element':'canvas','nuinuiCAD.tsCanvasCanSelectInstance':instanceAvailable,'nuinuiCAD.tsCanvasCanSelectBelongingRange':rangeAvailable,
+      ...(element?{'nuinuiCAD.showCanvasDraggableTargets':showDraggableTargets}:{})})
+  }
 }
 function publishBlankContext(event:MouseEvent){
   // Existing blank viewport menus stay separate from the selected-context

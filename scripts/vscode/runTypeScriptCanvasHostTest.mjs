@@ -859,6 +859,71 @@ try{
       await check('modifiedBlank',1,'loner')
       await viewport.focus();await window.keyboard.press('Escape');await check('clear',0)
     }
+    const overlapSpace=async (viewport,ts=false)=>{
+      const primary=frame.locator('text.overlay-element-identity-primary-selected')
+      const loner=primary.filter({hasText:/^loner$/})
+      const focused=async target=>assert.ok(await target.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el))
+      const points=()=>frame.locator('text[data-element-identity]').evaluateAll(labels=>Object.fromEntries(
+        labels.filter(el=>['base','tip','loner'].includes(el.textContent)).map(el=>[el.textContent,
+          {x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}])))
+      await clickNamed(viewport,'loner')
+      await loner.waitFor()
+      const before=await points()
+      assert.deepEqual(Object.keys(before).sort(),['base','loner','tip'])
+      await clickNamed(viewport,'tip')
+      await ordinaryPopup.waitFor()
+      const active=ordinaryPopup.locator('button[role=option][aria-selected=true]')
+      const rows=ordinaryPopup.locator('button[role=option] strong')
+      // The TS fixture also exposes its actual path-end projection.
+      // Candidate roster parity is a separate owner; test keyboard
+      // precedence against each exact current normal roster.
+      assert.deepEqual((await rows.allTextContents()).sort(),ts?['edgeLine','edgeLine.end','tip']:['edgeLine','tip'])
+      const preview=await active.locator('strong').textContent()
+      // Opening keeps Canvas focus. A row also has its own Space route
+      // which must suppress native button activation on key release.
+      for(const target of [viewport,active]){
+        if(target===active)await active.focus()
+        await focused(target)
+        await window.keyboard.press('Space')
+        await focused(target)
+        assert.equal(await active.locator('strong').textContent(),preview)
+        assert.deepEqual(await points(),before)
+      }
+      await window.keyboard.press('Escape')
+      await ordinaryPopup.waitFor({state:'detached'})
+      await focused(viewport)
+      await loner.waitFor()
+      assert.deepEqual(await primary.allTextContents(),['loner'])
+      assert.deepEqual(await points(),before)
+      const fill=await loner.evaluate(el=>getComputedStyle(el).fill)
+      // No intervening click or focus repair. Start on geometry so a
+      // normal selection or point drag cannot masquerade as panning.
+      const box=await viewport.boundingBox(),x=box.x+before.base.x,y=box.y+before.base.y
+      await window.mouse.move(x,y)
+      await window.keyboard.down('Space')
+      await window.mouse.down()
+      await window.mouse.move(x+12,y-7,{steps:4})
+      await window.mouse.up()
+      await window.keyboard.up('Space')
+      const deadline=Date.now()+5000
+      let after
+      do{
+        after=await points()
+        if(Math.abs(after.base.x-before.base.x-12)<1)break
+        if(Date.now()>deadline)throw Error('Space drag after overlap Escape did not pan')
+        await viewport.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)))
+      }while(true)
+      for(const name of Object.keys(before)){
+        assert.ok(Math.abs(after[name].x-before[name].x-12)<1,name+' pan X')
+        assert.ok(Math.abs(after[name].y-before[name].y+7)<1,name+' pan Y')
+      }
+      assert.equal(await ordinaryPopup.count(),0)
+      assert.deepEqual(await primary.allTextContents(),['loner'])
+      assert.equal(await loner.evaluate(el=>getComputedStyle(el).fill),fill)
+      await window.keyboard.press('Escape')
+      await primary.waitFor({state:'detached'})
+      return fill
+    }
     const passiveHover=async viewport=>{
       const marker=name=>frame.locator('text[data-element-identity]').filter({hasText:new RegExp('^'+name+'$')})
       const position=name=>marker(name).evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
@@ -906,6 +971,7 @@ try{
       await ordinaryPopup.waitFor({state:'detached'});await oldSelected.first().waitFor({state:'visible'})
       await clear();await oldSelected.first().waitFor({state:'detached'})
     }
+    const legacySelectionFill=await overlapSpace(legacy)
     writeFileSync(join(workspace,'legacy-clear-done'),'ok')
     await waitCommandStep('TS clear selection ready')
     const chooseTip=async()=>{
@@ -925,6 +991,7 @@ try{
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
       await clear();await tsSelected.first().waitFor({state:'detached'})
     }
+    assert.equal(await overlapSpace(canvas,true),legacySelectionFill,'restored selection appearance after overlap Escape')
     for(const mode of ['middle','space','capture-loss']){
       await frame.locator('[data-command-id="fitDrawing"]').click()
       await chooseTip();await tsSelected.first().waitFor({state:'visible'})
@@ -1077,6 +1144,35 @@ try{
         assert.notEqual(await viewport.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'blank','actual geometry must not expose blank view menu')
         await window.keyboard.press('Escape')
       }
+      // The global marker toggle is also part of the actual element context.
+      // Use the isolated point, not an overlapping line endpoint.
+      if(ts)await waitCommandStep('TS element menu ready')
+      const loner=frame.locator('text[data-element-identity]').filter({hasText:/^loner$/})
+      const position=await loner.evaluate(el=>({x:Number(el.getAttribute('x'))-8,y:Number(el.getAttribute('y'))+8}))
+      await viewport.click({position})
+      const selectedLoner=frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^loner$/})
+      await selectedLoner.waitFor({state:'visible'})
+      const markers=frame.locator('[data-draggable-point]')
+      for(const [action,opposite,on] of [['Show Draggable Targets','Hide Draggable Targets',true],['Hide Draggable Targets','Show Draggable Targets',false]]){
+        await viewport.click({button:'right',position})
+        if(ts){
+          const context=await viewport.evaluate(el=>JSON.parse(el.dataset.vscodeContext))
+          assert.equal(context.webviewSection,'element')
+          assert.equal(context['nuinuiCAD.showCanvasDraggableTargets'],!on)
+        }
+        const item=menu.getByText(new RegExp('^(nuinuiCAD: )?'+action+'$')).first()
+        await item.waitFor({state:'visible',timeout:15000})
+        assert.equal(await menu.getByText(new RegExp('^(nuinuiCAD: )?'+opposite+'$')).count(),0)
+        await item.locator('xpath=ancestor::*[@role="menuitem"][1]').click({button:'left',delay:150,timeout:15000})
+        await menu.first().waitFor({state:'hidden',timeout:10000})
+        await pressed('toggleCanvasDraggableTargets',String(on))
+        if(on)await markers.first().waitFor({state:'visible'})
+        else await markers.first().waitFor({state:'detached'})
+        await selectedLoner.waitFor({state:'visible'})
+        writeFileSync(join(workspace,menuLane+'-element-'+(on?'shown':'hidden')),'ok')
+        if(ts)await waitCommandStep('TS element menu '+(on?'shown':'hidden')+' verified')
+      }
+      await viewport.focus();await window.keyboard.press('Escape')
     }
     await waitCommandStep('legacy blank menu')
     await exercise(frame.locator('[data-canvas-viewport]'),false)
@@ -1413,6 +1509,101 @@ try{
       await probe.dispose()
     }
     writeFileSync(join(workspace,'legacy-zoom'),'ok')
+    const palette=window.locator('.quick-input-widget:visible')
+    const focusForPalette=async(frame,lane)=>{
+      const target=lane==='legacy'?frame.locator('[data-canvas-viewport]'):frame.locator('canvas').first()
+      await target.focus()
+      const deadline=Date.now()+10000
+      while(!await target.evaluate(el=>el.ownerDocument.hasFocus()&&el.ownerDocument.activeElement===el)){
+        if(Date.now()>deadline)throw Error('Canvas focus did not return before opening native palette: '+lane)
+        await new Promise(r=>setTimeout(r,30))
+      }
+    }
+    const viewportPaletteCommand=async(title,frame,lane)=>{
+      await focusForPalette(frame,lane)
+      await window.keyboard.press('F1')
+      await palette.waitFor({state:'visible'})
+      const field=palette.locator('.quick-input-box input').first()
+      await field.fill('>nuinuiCAD: '+title)
+      // Match the complete command label, not a highlighted search
+      // substring (e.g. Toggle Grid also occurs inside Toggle Grid Snap).
+      const label=palette.locator('a').filter({hasText:new RegExp('^nuinuiCAD: '+title+'$','u')})
+      await label.waitFor({state:'visible',timeout:15000})
+      const row=label.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+      assert.equal(await row.count(),1,'exact native palette row '+title)
+      process.stdout.write('Palette action '+title+': '+JSON.stringify(await row.innerText())+'\n')
+      await label.click()
+      await palette.waitFor({state:'hidden',timeout:15000})
+    }
+    const paletteGridSettings=async(frame,lane)=>{
+      await focusForPalette(frame,lane)
+      await window.keyboard.press('F1')
+      const field=palette.locator('.quick-input-box input').first()
+      await field.fill('>Configure Canvas Grid')
+      const label=palette.locator('a').filter({hasText:/^nuinuiCAD: Configure Canvas Grid…$/u})
+      await label.waitFor({state:'visible',timeout:15000})
+      await label.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]').click()
+      await palette.getByText(/^Spacing: /u).first().waitFor({state:'visible',timeout:15000})
+      await palette.getByText(/^Major interval: /u).first().waitFor({state:'visible',timeout:15000})
+      await window.keyboard.press('Escape')
+      await palette.waitFor({state:'hidden'})
+    }
+    const verifyPalette=async(frame,expectedFit,gridOn,snapOn,leaveCentered,lane)=>{
+      let step=0
+      const done=()=>writeFileSync(join(workspace,lane+'-palette-step-'+(++step)),'ok')
+      const ribbon=frame.locator('[data-ribbon-id="viewport"]')
+      const percent=async(value)=>ribbon.getByText(value+'%',{exact:true}).waitFor({state:'visible',timeout:15000})
+      const button=(id,state)=>frame.locator(`[data-command-id="${id}"][aria-pressed="${state}"]`).waitFor({state:'visible',timeout:15000})
+      await viewportPaletteCommand('Reset View',frame,lane);await percent(100);done()
+      await viewportPaletteCommand('Zoom In',frame,lane);await percent(110);done()
+      await viewportPaletteCommand('Zoom Out',frame,lane);await percent(100);done()
+      await viewportPaletteCommand('Fit Drawing',frame,lane);await percent(expectedFit);done()
+      if(leaveCentered){await viewportPaletteCommand('Zoom In',frame,lane);done()}
+      await viewportPaletteCommand('Toggle Grid',frame,lane);await button('toggleCanvasGrid',!gridOn);done()
+      await viewportPaletteCommand('Toggle Grid',frame,lane);await button('toggleCanvasGrid',gridOn);done()
+      await viewportPaletteCommand('Toggle Grid Snap',frame,lane);await button('toggleCanvasGridSnap',!snapOn);done()
+      await viewportPaletteCommand('Toggle Grid Snap',frame,lane);await button('toggleCanvasGridSnap',snapOn);done()
+      await paletteGridSettings(frame,lane);done()
+    }
+    const hiddenPaletteTitles=['nuinuiCAD: Toggle Canvas Element Names (Legacy)','Show Point Names','Hide Point Names',
+      'Show Geometry Names','Hide Geometry Names','Show Direction Arrows','Hide Direction Arrows',
+      'Show Draggable Targets','Hide Draggable Targets','Show Points','Hide Points','Show Grid','Hide Grid',
+      'Grid Settings…','Enable Grid Snap','Disable Grid Snap']
+    const auditHiddenPalette=async(frame,lane)=>{
+      await focusForPalette(frame,lane)
+      await window.keyboard.press('F1')
+      await palette.waitFor({state:'visible'})
+      const field=palette.locator('.quick-input-box input').first()
+      const sentinel=palette.locator('a').filter({hasText:/^nuinuiCAD: Reset View$/u})
+      for(const [index,title] of hiddenPaletteTitles.entries()){
+        // Establish that the native palette has processed the previous
+        // known visible command, then require the next filter to replace it.
+        await field.fill('>nuinuiCAD: Reset View')
+        await sentinel.waitFor({state:'visible'})
+        await field.fill('>'+title)
+        await sentinel.waitFor({state:'hidden'})
+        await palette.evaluate(el=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+        assert.equal(await field.inputValue(),'>'+title)
+        const hiddenTitles=[title,...(!title.startsWith('nuinuiCAD: ')?['nuinuiCAD: '+title]:[])]
+        for(const hidden of hiddenTitles)
+          assert.equal(await palette.getByText(hidden,{exact:true}).count(),0,lane+' hidden palette alias '+title)
+        writeFileSync(join(workspace,lane+'-hidden-palette-'+(index+1)),'ok')
+      }
+      await field.press('Escape')
+      await palette.waitFor({state:'hidden'})
+    }
+    await waitStep('legacy viewport palette commands')
+    await verifyPalette(legacy,Math.round(100*Math.min((rect.width-64)/10,(rect.height-64)/5)),true,false,false,'legacy')
+    await auditHiddenPalette(legacy,'legacy')
+    writeFileSync(join(workspace,'legacy-viewport-palette-done'),'ok')
+    await waitStep('legacy element alias before')
+    const pointNames=legacy.locator('[data-command-id="toggleCanvasPointNames"]')
+    const initialPointNames=(await pointNames.getAttribute('aria-pressed'))==='true'
+    writeFileSync(join(workspace,'legacy-element-alias-before'),'ok')
+    await pressed('toggleCanvasPointNames',!initialPointNames)
+    writeFileSync(join(workspace,'legacy-element-alias-toggled'),'ok')
+    await pressed('toggleCanvasPointNames',initialPointNames)
+    writeFileSync(join(workspace,'legacy-element-alias-restored'),'ok')
     await pressed('toggleCanvasGrid',false)
     await pressed('toggleCanvasGridSnap',true)
     writeFileSync(join(workspace,'legacy-grid'),'ok')
@@ -1428,9 +1619,8 @@ try{
     await preview.locator('[data-ribbon-id="grid"]').waitFor()
     assert.deepEqual(await ribbonStyle(preview),legacyRibbonStyle,'actual old/TS shared ribbon appearance')
 
-    for(const id of ['toggleCanvasFills','toggleCanvasDraggableTargets']){
-      assert.equal(await ribbonButton(id).isDisabled(),true,`unimplemented display command ${id} must be disabled`)
-    }
+    assert.equal(await ribbonButton('toggleCanvasFills').isDisabled(),true,'unimplemented fill display command must be disabled')
+    assert.equal(await ribbonButton('toggleCanvasDraggableTargets').isDisabled(),false,'restored draggable-target command is available')
     await ribbonButton('zoomOutCanvas').click()
     await waitStep('ribbon zoom in')
     await ribbonButton('zoomInCanvas').click()
@@ -1475,6 +1665,11 @@ try{
     await input.press('Escape')
     await picker.waitFor({state:'hidden'})
     writeFileSync(join(workspace,'ribbon-config-done'),'ok')
+    await waitStep('TS viewport palette commands')
+    const tsRect=await preview.locator('[data-preview-viewport]').boundingBox()
+    await verifyPalette(preview,Math.round(100*Math.min((tsRect.width-64)/10,(tsRect.height-64)/5)),true,true,true,'ts')
+    await auditHiddenPalette(preview,'ts')
+    writeFileSync(join(workspace,'ts-viewport-palette-done'),'ok')
     await waitStep('grid input')
     await input.press('=')
     await input.press('Enter')
@@ -1569,6 +1764,24 @@ try{
     await label('edgeLine').waitFor()
     await arrows.first().waitFor()
     writeFileSync(join(workspace,'display-defaults-verified'),'ok')
+    await waitStep('hidden point revealed')
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    const centerPixels=()=>displayCanvas.evaluate(el=>{
+      const dpr=el.width/el.clientWidth,radius=Math.ceil(7*dpr),ctx=el.getContext('2d')
+      return Array.from(ctx.getImageData(Math.round(el.width/2)-radius,Math.round(el.height/2)-radius,radius*2+1,radius*2+1).data)
+    })
+    const revealedPixels=await centerPixels()
+    await displayCanvas.focus()
+    assert.equal(await displayCanvas.evaluate(el=>document.activeElement===el),true)
+    await window.keyboard.press('Escape')
+    const clearDeadline=Date.now()+10000
+    while(markerContrast(revealedPixels,await centerPixels())<=12){
+      if(Date.now()>clearDeadline)throw Error('Revealed point marker did not disappear on Escape')
+      await new Promise(r=>setTimeout(r,30))
+    }
+    await preview.locator('[data-command-id="toggleCanvasPoints"][aria-pressed="false"]').waitFor()
+    writeFileSync(join(workspace,'hidden-point-reveal-cleared'),'ok')
+
 
 
   }
