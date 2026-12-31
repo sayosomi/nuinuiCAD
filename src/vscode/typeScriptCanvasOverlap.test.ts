@@ -1,3 +1,5 @@
+import * as directionArrow from '../components/canvasDirectionArrow'
+import * as hitTesting from '../components/DrawingCanvasHitTest'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { PreviewViewMessage } from './typeScriptCanvas'
@@ -362,4 +364,162 @@ it('direct ordinary click changes primary without expanding single-output author
   expect(state.primary).toBe(JSON.stringify(b));expect(state.single).toBeNull()
   state=rectangleSelection(state,visible,[JSON.stringify(b)],'toggle')
   expect(state.primary).toBe(JSON.stringify(a));expect(state.paths).toEqual([a,c])
+})
+
+const hoveredLabels=()=>Array.from(document.querySelectorAll('.overlay-element-identity-hovered'),el=>el.getAttribute('data-element-identity'))
+const hoverRows=()=>Array.from(document.querySelectorAll('.canvas-hover-identity-candidate-menu [role=option]'),el=>[el.firstElementChild?.textContent,el.lastElementChild?.textContent])
+function hoverFrames(){
+  const callbacks:FrameRequestCallback[]=[]
+  const raf=vi.spyOn(window,'requestAnimationFrame').mockImplementation(cb=>callbacks.push(cb))
+  return {callbacks,flush:(index=callbacks.length-1)=>act(()=>callbacks[index]!(0)),restore:()=>raf.mockRestore()}
+}
+it('coalesces passive moves and retains coincident actual owners without messages or canvas redraw',()=>{
+  const frames=hoverFrames()
+  try{
+    const count=messages.length,draws=paint.mock.calls.length
+    pointer('pointermove',400,280);pointer('pointermove')
+    expect(frames.callbacks).toHaveLength(1)
+    frames.flush()
+    expect(hoveredLabels()).toEqual([JSON.stringify(first),JSON.stringify(second)])
+    expect(hoverRows()).toEqual([['right.edge','line · right']])
+    pointer('pointermove',400,330);frames.flush()
+    expect(hoverRows()).toEqual([['piece.edge','line · piece'],['piece.edge','line · ::']])
+    pointer('pointerleave')
+    expect(hoverRows()).toEqual([])
+    expect(messages).toHaveLength(count)
+    expect(paint.mock.calls).toHaveLength(draws)
+    command('toggleCanvasPointNames')
+    try{
+      pointer('pointermove');frames.flush()
+      expect(hoverRows().map(r=>r[0])).toEqual(['right.mark','left.mark','right.edge'])
+      pointer('pointermove',400,280);frames.flush()
+      expect(hoveredLabels()).toEqual([JSON.stringify(single)])
+      expect(hoverRows()).toEqual([])
+    }finally{command('toggleCanvasPointNames')}
+  }finally{frames.restore()}
+})
+it('retires painted and pending hover on visibility, viewport, overlap, pick and generation changes',()=>{
+  const frames=hoverFrames()
+  try{
+    pointer('pointermove');frames.flush()
+    expect(hoverRows()).toHaveLength(1)
+    pointer('pointermove')
+    command('toggleCanvasPoints')
+    try{
+      expect(hoveredLabels()).toEqual([])
+      pointer('pointermove')
+      frames.flush(1)
+      expect(hoveredLabels()).toEqual([])
+      frames.flush()
+      expect(hoveredLabels()).toEqual([JSON.stringify(line)])
+      command('resetCanvasView')
+      expect(hoveredLabels()).toEqual([])
+    }finally{command('toggleCanvasPoints')}
+    click();pointer('pointermove')
+    expect(hoverRows()).toEqual([])
+    key('Escape')
+    host({type:'startReferencePick',request:9,kind:'point',site:'s',role:'r'})
+    const count=frames.callbacks.length
+    pointer('pointermove')
+    expect(frames.callbacks).toHaveLength(count)
+    host({type:'finishReferencePick',request:9})
+    pointer('pointermove')
+    host({type:'invalidate',generation:++generation})
+    frames.flush()
+    expect(hoveredLabels()).toEqual([])
+    expect(hoverRows()).toEqual([])
+    expect(selections()).toEqual([])
+  }finally{frames.restore()}
+})
+it('emphasizes the primary without repeating it in a passive menu and cancels on pan or resize',()=>{
+  const frames=hoverFrames()
+  try{
+    click();key('Enter')
+    command('toggleCanvasPointNames')
+    try{
+      pointer('pointermove');frames.flush()
+      expect(hoveredLabels()).toEqual([JSON.stringify(second)])
+      expect(hoverRows().map(r=>r[0])).toEqual(['left.mark','right.edge'])
+      pointer('pointerdown',400,300,{button:1})
+      expect(hoverRows()).toEqual([])
+      const count=frames.callbacks.length
+      pointer('pointermove',410)
+      expect(frames.callbacks).toHaveLength(count)
+      pointer('pointerup',410,300,{button:1})
+      command('resetCanvasView')
+      pointer('pointermove')
+      Object.defineProperty(canvas,'clientWidth',{value:820})
+      frames.flush()
+      expect(hoveredLabels()).toEqual([])
+      expect(hoverRows()).toEqual([])
+      expect(selections().map(m=>m.path)).toEqual([second])
+    }finally{
+      Object.defineProperty(canvas,'clientWidth',{value:800})
+      command('toggleCanvasPointNames')
+    }
+  }finally{frames.restore()}
+})
+
+it('reuses committed geometry, curve samples and draggable resolution across changed hover sets',async()=>{
+  const a=['A'],b=['B'],start=vi.fn(()=>({x:100,y:100})),operation=vi.fn(()=>'offset')
+  const bodies=[
+    {kind:'point',path:a,point:{x:0,y:0}},{kind:'point',path:b,point:{x:50,y:0}},
+    {kind:'segment',path:['far'],get start(){return start()},end:{x:180,y:100}},
+    {kind:'bezier',path:['curve'],segments:[{start:{x:0,y:80},control1:{x:20,y:80},control2:{x:60,y:80},end:{x:80,y:80}}]}
+  ]
+  const sourceSites={...sites,calls:[{id:'A',get operation(){return operation()}}]}
+  generation++;host({type:'invalidate'})
+  run.mockResolvedValueOnce({status:'success',canvasGeometry:bodies,sourceOutputs:[{...outputs[0],site:'A',path:a}],sourceUses:[]})
+  await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites},authority:{},wasm:[]}}))})
+  host({type:'accept'});command('resetCanvasView')
+  command('toggleCanvasGeometryNames');command('toggleCanvasDirectionArrows');command('toggleCanvasDraggableTargets')
+  const request=messages.find(m=>m.type==='draggableRosterRequest')
+  const frames=hoverFrames(),sample=vi.spyOn(hitTesting,'sampleBezierCurveScreenPoints')
+  const arrow=vi.spyOn(directionArrow,'canvasDirectionArrowGeometryForPath')
+  const midpoint=vi.spyOn(hitTesting,'screenSpaceCumulativeLengthMidpoint')
+  const counters=[start,sample,operation,arrow,midpoint]
+  const work=()=>counters.map(counter=>counter.mock.calls.length)
+  const reset=()=>counters.forEach(counter=>counter.mockClear())
+  const move=(x:number,y:number,name:string)=>{
+    pointer('pointermove',x,y);frames.flush()
+    expect(hoveredLabels()).toEqual([JSON.stringify([name])])
+    expect(document.querySelector('.overlay-element-identity-hovered')?.textContent).toBe(name)
+  }
+  try{
+    reset()
+    host({type:'draggableRoster',request:request?.request,paths:[a]})
+    expect(work()).toEqual([1,1,1,2,2])
+    expect(document.querySelector('[data-draggable-point]')?.getAttribute('data-draggable-point')).toBe(JSON.stringify(a))
+    expect(document.querySelector('[data-canvas-direction-arrow]')).toBeInTheDocument()
+    const count=messages.length
+    move(400,300,'A')
+    expect(work()).toEqual([1,1,1,2,2])
+    reset()
+    move(450,300,'B');move(440,220,'curve');move(400,300,'A')
+    expect(work()).toEqual([0,0,0,0,0])
+    expect(messages).toHaveLength(count)
+    pointer('pointermove',450,300)
+    command('zoomInCanvas')
+    frames.flush()
+    expect(hoveredLabels()).toEqual([])
+    expect(work()).toEqual([1,1,1,2,2])
+    move(400,300,'A')
+    expect(work()).toEqual([1,1,1,2,2])
+    reset()
+    pointer('pointerleave');move(400,300,'A')
+    expect(work()).toEqual([0,0,0,0,0])
+    command('toggleCanvasGeometryNames')
+    try{
+      expect(hoveredLabels()).toEqual([])
+      expect(work()).toEqual([1,1,1,2,0])
+      command('resetCanvasView')
+      reset()
+      move(440,220,'curve');move(450,300,'B')
+      expect(document.querySelector('[data-element-identity=\'["curve"]\']')).toBeNull()
+      expect(work()).toEqual([0,0,0,0,1])
+    }finally{command('toggleCanvasGeometryNames')}
+  }finally{
+    frames.restore();sample.mockRestore();arrow.mockRestore();midpoint.mockRestore()
+    command('toggleCanvasDraggableTargets');command('toggleCanvasDirectionArrows');command('toggleCanvasGeometryNames')
+  }
 })

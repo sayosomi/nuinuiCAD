@@ -1,3 +1,6 @@
+import { createPortal } from 'react-dom'
+import { CanvasHoverIdentityMenu } from '../components/CanvasHoverIdentityMenu'
+import { createCanvasHover } from './typeScriptCanvasHover'
 import { canvasSelection, clickSelection, rectangleBodyPaths, rectangleSelection } from './typeScriptCanvasSelection'
 import { canvasRectangleMemberIds, RECTANGLE_DRAG_THRESHOLD_PX, rectangleUpdateMode, screenSelectionRectangleBetween } from '../components/canvasRectangleSelection'
 import { CanvasSelectionRectangle } from '../components/CanvasSelectionRectangle'
@@ -28,7 +31,7 @@ import { pickCandidateIndex, pickOptionIndex } from '../model/pickCursorIndex'
 import { vscodeCanvasContextDataFor } from './protocol'
 import { CanvasSpaceInput, isCanvasSpaceKey } from '../components/canvasSpaceInput'
 import { createTypeScriptCanvasOverlap } from './typeScriptCanvasOverlap'
-import { TypeScriptCanvasDisplayOverlay, type TypeScriptDisplayPath } from './typeScriptCanvasDisplayOverlay'
+import { TypeScriptCanvasDisplayOverlay, type TypeScriptDisplayPath, type TypeScriptDisplayPoint } from './typeScriptCanvasDisplayOverlay'
 import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { VSCodeCanvasRibbonOverlay } from './VSCodeCanvasRibbonOverlay'
@@ -323,31 +326,35 @@ const previewSelection=()=>{
   const path=keyboard?.items&&keyboard.index>=0?keyboard.items[keyboard.index]?.selected.path:undefined
   return path?canvasSelection([path]):undefined
 }
-let displayFrame:{geometry:readonly CanvasGeometry[];viewport:Viewport;display:CanvasDisplayDefaults;draggable?:ReadonlySet<string>;selected:string|null;size:ViewportSize;theme:string}|undefined
+const committedInputs=()=>({generation,geometry,viewport,display,selection,authority,navigationData})
+function isCommitted(frame:ReturnType<typeof committedInputs>,bounds:ViewportSize){
+  return generation===frame.generation&&geometry===frame.geometry&&viewport===frame.viewport&&
+    display===frame.display&&selection===frame.selection&&authority===frame.authority&&navigationData===frame.navigationData&&
+    bounds.width===canvas.clientWidth&&bounds.height===canvas.clientHeight
+}
+let displayFrame:ReturnType<typeof createDisplayFrame>|undefined
 function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme){
-  const themeKey=JSON.stringify(theme),preview=previewSelection(),displaySelected=preview?preview.primary:selection.primary
+  const themeKey=JSON.stringify(theme),preview=previewSelection(),selected=preview?preview.primary:selection.primary
   const draggable=showDraggableTargets&&display.showCanvasPoints&&navigationData&&!activePick&&!activeDrag&&!provisionalDisplay&&!commitDisplay?draggableRoster:undefined
-  if(displayFrame&&displayFrame.geometry===geometry&&displayFrame.viewport===viewport&&displayFrame.display===display&&displayFrame.draggable===draggable&&displayFrame.selected===displaySelected&&displayFrame.size.width===s.width&&displayFrame.size.height===s.height&&displayFrame.theme===themeKey)return
-  if(displayFrame?.theme!==themeKey){
+  if(displayFrame&&displayFrame.current()&&displayFrame.draggable===draggable&&displayFrame.selected===selected&&displayFrame.themeKey===themeKey){
+    displayFrame.labels(new Set())
+    return
+  }
+  if(displayFrame?.themeKey!==themeKey){
     for(const [key,value] of Object.entries(canvasThemeCssVariables(theme)))viewportElement.style.setProperty(key,value)
   }
-  displayFrame={geometry,viewport,display,draggable,selected:displaySelected,size:s,theme:themeKey}
-  const toScreen=(p:CanvasPosition)=>worldToScreen(p,s,viewport)
-  const paths:TypeScriptDisplayPath[]=[]
-  const needed=(id:string)=>display.showCanvasGeometryNames||display.showCanvasDirectionArrows||id===displaySelected
-  const add=(path:{elementId:string;name:string},points:readonly CanvasPosition[])=>paths.push({id:path.elementId,name:path.name,points})
-  for(const line of d.lines)if(needed(line.elementId))add(line,[toScreen(line.start),toScreen(line.end)])
-  for(const arc of d.arcs)if(needed(arc.elementId))add(arc,sampleArcLineScreenPoints(arc,toScreen))
-  for(const curve of d.curves)if(needed(curve.elementId))add(curve,sampleBezierCurveScreenPoints(curve,toScreen))
-  for(const line of d.offsetLines)if(needed(line.elementId)){
-    const runs=sampleOffsetLineScreenRuns(line,toScreen);add(line,representativeCanvasScreenRun(runs,runs[0]??[]))
-  }
-  for(const line of d.joinedPaths)if(needed(line.elementId)){
-    if(line.preserveGaps){const runs=sampleOffsetLineScreenRuns(line,toScreen);add(line,representativeCanvasScreenRun(runs,runs[0]??[]))}
-    else add(line,sampleOffsetLineScreenPoints(line,toScreen))
-  }
-  for(const line of d.polylines)if(needed(line.elementId))add(line,samplePolylineScreenPoints(line,toScreen))
-  const points=d.points.filter(p=>display.showCanvasPointNames||p.elementId===displaySelected).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
+  displayFrame=createDisplayFrame(d,s,theme,themeKey,selected,draggable)
+}
+function createDisplayFrame(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme,themeKey:string,selected:string|null,draggable:ReadonlySet<string>|undefined){
+  const frame=committedInputs()
+  const toScreen=(p:CanvasPosition)=>worldToScreen(p,s,frame.viewport)
+  // Ordinary hits share the displayed samples, including disconnected runs.
+  // With names and arrows off, defer the full projection until the first hit.
+  let projection:ReturnType<typeof hitProjection>|undefined
+  const ordinary=()=>projection??=hitProjection(d,null)
+  const allPaths=display.showCanvasGeometryNames||display.showCanvasDirectionArrows
+  const paths=allPaths?displayPaths(ordinary()):selected?displayPaths(screenPaths(d,toScreen,selected)):[]
+  const points=d.points.filter(p=>display.showCanvasPointNames||p.elementId===selected).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
   const resolver=draggable&&navigationData?createNumericDragCandidates(d,s,navigationData,true):undefined
   const draggablePoints=resolver&&draggable?d.points.flatMap(p=>{
     if(!draggable.has(p.elementId))return []
@@ -356,7 +363,27 @@ function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme
     // coincident fixed/other point and selected alias. No new drag model.
     return candidate&&JSON.stringify(candidate.output.path)===p.elementId?[{id:p.elementId,name:p.name,screen}]:[]
   }):[]
-  displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,{size:s,theme,display,paths,points,selected:displaySelected,draggablePoints,testRosterGeneration:observe&&draggable!==undefined?generation:undefined}))
+  const props={size:s,theme,display,paths,points,selected,draggablePoints,testRosterGeneration:observe&&draggable!==undefined?generation:undefined}
+  let byId:Map<string,TypeScriptDisplayPath|TypeScriptDisplayPoint>|undefined
+  function transient(id:string){
+    if(!byId){
+      byId=new Map()
+      if(!frame.display.showCanvasGeometryNames)for(const path of allPaths?paths:displayPaths(ordinary()))byId.set(path.id,path)
+      if(!frame.display.showCanvasPointNames)for(const {point,screen} of ordinary().points)
+        byId.set(point.elementId,{id:point.elementId,name:point.name,screen})
+    }
+    return byId.get(id)
+  }
+  let showingHover=false
+  function labels(hovered:ReadonlySet<string>){
+    if(!showingHover&&!hovered.size)return
+    showingHover=hovered.size>0
+    const id=hovered.size===1?hovered.values().next().value:undefined
+    displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,{...props,hovered,transient:id&&id!==selected?transient(id):undefined}))
+  }
+  displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,props))
+  return {current:()=>isCommitted(frame,s),selected,draggable,themeKey,labels,paths:d.paths,
+    hits:(pointer:CanvasPosition)=>hitTestAt(d,pointer,ordinary()).all()}
 }
 const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
   toggleCanvasPoints:'showCanvasPoints',toggleCanvasPointNames:'showCanvasPointNames',
@@ -374,6 +401,7 @@ let blankContextEligible=false
 let clearContextLane:'selection-blank'|'selection-element'|undefined
 let lastSelectionAvailability:{generation:number;available:boolean;instanceAvailable:boolean}|undefined
 function paint(){
+  hover.clear(true)
   overlap.invalidate()
   publishCurrentContext()
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
@@ -416,6 +444,7 @@ window.addEventListener('message',async event=>{
   if(message.type==='canvasRibbonPresentation'){
     if(message.generation!==generation||!message.presentation)return
     ribbonPositions=normalizeVscodeCanvasRibbonPositions(message.positions)
+    hover.clear()
     ribbonPresentation=message.presentation
     if(!displayInitialized&&message.display){display={...message.display};displayInitialized=true;paint()}
     else paintRibbon(size())
@@ -542,7 +571,7 @@ window.addEventListener('message',async event=>{
       send({type:'referenceCopyChoice',generation,request:message.request!,uses:[]})
       return
     }
-    clearPendingPointer();resetCopy(true)
+    hover.clear();clearPendingPointer();resetCopy(true)
     const selectedOutput=selection.single&&navigationData?.outputs.find(o=>JSON.stringify(o.path)===selection.single)
     if(selectedOutput&&selection.single)activeCopy={request:message.request!,selection:selection.single,claimed:false}
     publishCurrentContext()
@@ -592,7 +621,7 @@ window.addEventListener('message',async event=>{
   if(message.type==='revealSource'||message.type==='definitionSource'){
     if(message.generation!==generation||!Number.isSafeInteger(message.request)||activePick||activeDrag)return
     if(overlap.preview){send({type:'navigation',generation,request:message.request!});return}
-    clearPendingPointer();resetCopy(true);pendingReveal=undefined
+    hover.clear();clearPendingPointer();resetCopy(true);pendingReveal=undefined
     const index=currentNavigation()
     const prior=selection.navigation??(selection.single?index?.fromCanvas(selection.paths[0]!):undefined)
     const value=message.type==='revealSource'&&typeof message.file==='string'&&Number.isSafeInteger(message.offset)
@@ -767,28 +796,61 @@ function clearPendingPointer(publish=true){
 
 // The same geometry and paint-order hit test serves clicks and the actual
 // blank context menu. Context probing never changes a selection or source.
-function screenGeometry(d:ReturnType<typeof data>){
+function screenPaths(d:ReturnType<typeof data>,toScreen:(p:CanvasPosition)=>CanvasPosition,only?:string|null){
+  const included=<T extends {elementId:string}>(items:T[])=>only===null?[]:only===undefined?items:items.filter(p=>p.elementId===only)
+  const lines=included(d.lines).map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)}))
+  const curves=included(d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
+  const arcs=included(d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
+  const polylines=included(d.polylines).map(polyline=>({polyline,points:samplePolylineScreenPoints(polyline,toScreen)}))
+  const joinedPaths=included(d.joinedPaths).map(line=>line.preserveGaps?
+    {line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}:{line,points:sampleOffsetLineScreenPoints(line,toScreen)})
+  const offsetLines=included(d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
+  return {lines,curves,arcs,polylines,joinedPaths,offsetLines}
+}
+function displayPaths(samples:ReturnType<typeof screenPaths>){
+  const paths:TypeScriptDisplayPath[]=[]
+  const add=(path:{elementId:string;name:string},points:readonly CanvasPosition[])=>paths.push({id:path.elementId,name:path.name,points})
+  for(const {line,start,end} of samples.lines)add(line,[start,end])
+  for(const {arc,points} of samples.arcs)add(arc,points)
+  for(const {curve,points} of samples.curves)add(curve,points)
+  for(const {line,runs} of samples.offsetLines)add(line,representativeCanvasScreenRun(runs,runs[0]??[]))
+  for(const path of samples.joinedPaths)add(path.line,path.runs?representativeCanvasScreenRun(path.runs,path.runs[0]??[]):path.points)
+  for(const {polyline,points} of samples.polylines)add(polyline,points)
+  return paths
+}
+function screenGeometry(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind){
   const bounds=size()
   const toScreen=(p:CanvasPosition)=>worldToScreen(p,bounds,viewport)
-  const lines=(activePick?.kind==='point'?[]:d.lines).map(line=>({line,start:toScreen(line.start),end:toScreen(line.end)}))
-  const curves=(activePick?.kind==='point'?[]:d.curves).map(curve=>({curve,points:sampleBezierCurveScreenPoints(curve,toScreen)}))
-  const arcs=(activePick?.kind==='point'?[]:d.arcs).map(arc=>({arc,points:sampleArcLineScreenPoints(arc,toScreen)}))
-  const polylines=(activePick?.kind==='point'?[]:d.polylines).map(polyline=>({polyline,points:samplePolylineScreenPoints(polyline,toScreen)}))
-  const joinedPaths=(activePick?.kind==='point'?[]:d.joinedPaths).map(line=>line.preserveGaps?
-    {line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}:{line,points:sampleOffsetLineScreenPoints(line,toScreen)})
-  const offsetLines=(activePick?.kind==='point'?[]:d.offsetLines).map(line=>({line,points:[],runs:sampleOffsetLineScreenRuns(line,toScreen)}))
-  const points=(activePick?.kind==='path'||(!display.showCanvasPoints&&activePick?.kind!=='point')?[]:d.points).map(point=>({point,screen:toScreen(point)}))
-  return {lines,curves,arcs,polylines,joinedPaths,offsetLines,points}
+  const points=(pick==='path'||(!display.showCanvasPoints&&pick!=='point')?[]:d.points).map(point=>({point,screen:toScreen(point)}))
+  return {...screenPaths(d,toScreen,pick==='point'?null:undefined),points}
 }
-function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
-  const {lines,curves,arcs,polylines,joinedPaths,offsetLines,points}=screenGeometry(d)
-  const rank=new Map(d.ids.map((id,index)=>[id,index]))
-  const input={screen:position,lines,curves,arcs,polylines,joinedPaths,offsetLines,points,paintRank:rank}
+function hitProjection(d:ReturnType<typeof data>,pick:ActivePick['kind']|null|undefined=activePick?.kind){
+  return {...screenGeometry(d,pick),paintRank:new Map(d.ids.map((id,index)=>[id,index]))}
+}
+function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition,projection=hitProjection(d)){
+  const {lines,curves,arcs,polylines,joinedPaths,offsetLines,points,paintRank:rank}=projection
+  const input={screen:position,...projection}
   const first=(exclude?:ReadonlySet<string>)=>exclude?hitTestCanvasGeometry({screen:position,
     lines:lines.filter(v=>!exclude.has(v.line.elementId)),curves:curves.filter(v=>!exclude.has(v.curve.elementId)),arcs:arcs.filter(v=>!exclude.has(v.arc.elementId)),polylines:polylines.filter(v=>!exclude.has(v.polyline.elementId)),
     joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank}):hitTestCanvasGeometry(input)
   return {first,all:()=>hitTestCanvasGeometryAll(input)}
 }
+const hoverRoot=createRoot(document.createDocumentFragment())
+const ordinaryHover=()=>geometry.length>0&&!overlap.preview&&!activePick&&!activeDrag&&!activeCopy&&!drag&&
+  !commitDisplay&&!provisionalDisplay&&!spaceInput.held&&document.visibilityState!=='hidden'
+const hover=createCanvasHover(()=>{
+  const frame=displayFrame
+  return {
+    current:()=>ordinaryHover()&&frame===displayFrame&&!!frame?.current(),
+    paths:frame?.paths??new Map(),display,primary:selection.primary,
+    hits:pointer=>frame?.hits(pointer)??[]
+  }
+},(ids,repainting)=>{
+  if(!repainting)displayFrame?.labels(ids)
+},popup=>hoverRoot.render(popup?createPortal(createElement(CanvasHoverIdentityMenu,{
+  popup,viewportSize:size(),presentation:webviewCanvasChromePresentationFor(ribbonPresentation)
+}),viewportElement):null))
+
 const hasContextSelection=()=>selection.paths.length>0
 const canClearSelection=()=>!overlap.preview&&hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
 let instanceAvailabilityCache:{data:NonNullable<typeof navigationData>;selected:string;target:CanvasNavigationSelection['target']|undefined;available:boolean}|undefined
@@ -846,8 +908,11 @@ function publishBlankContext(event:MouseEvent){
   clearContextLane=canClearSelection()?(hit?selection.paths.length>1?'selection-element':undefined:'selection-blank'):undefined
   publishCurrentContext()
 }
-canvas.addEventListener('contextmenu',publishBlankContext,{capture:true})
+canvas.addEventListener('contextmenu',event=>{hover.clear();publishBlankContext(event)},{capture:true})
+canvas.addEventListener('pointerleave',()=>hover.clear())
+canvas.addEventListener('pointercancel',()=>hover.clear())
 canvas.addEventListener('pointerdown',event=>{
+  hover.clear()
   const dismissedOverlap=!!overlap.preview
   overlap.cancel()
   if(event.button===2){publishBlankContext(event);return}
@@ -873,6 +938,11 @@ canvas.addEventListener('pointerdown',event=>{
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
 })
 canvas.addEventListener('pointermove',event=>{
+  if(!drag){
+    if(!event.buttons&&ordinaryHover())hover.move(screen(event))
+    else hover.clear()
+    return
+  }
   if(drag?.id!==event.pointerId)return
   const p=screen(event),delta={x:p.x-drag.start.x,y:p.y-drag.start.y}
   if(drag.rectangle){
@@ -974,6 +1044,7 @@ window.addEventListener('keyup',event=>{
   if(pending&&activePick===pending&&!pending.claimed&&document.activeElement===canvas)requestKeyboardPick('apply')
 },{capture:true})
 const cancelFocusedGesture=()=>{
+  hover.clear()
   overlap.cancel()
   clearSpacePan();cancelQueuedKeyboardPick()
   if(drag){clearPendingPointer();if(activeDrag&&!activeDrag.released)resetNumericDrag(true,true)}
@@ -989,6 +1060,7 @@ canvas.addEventListener('keydown',event=>{
   if(overlap.key(event))return
   if(isCanvasSpaceKey(event)&&document.activeElement===canvas){
     event.preventDefault();event.stopPropagation()
+    hover.clear()
     spaceInput.press(event.repeat,!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey,activePick&&!activePick.claimed?activePick:null)
     return
   }
@@ -1011,5 +1083,5 @@ canvas.addEventListener('keydown',event=>{
     if(clearSelection()){event.preventDefault();event.stopPropagation()}
   }
 })
-window.addEventListener('pagehide',()=>{clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();rectangleRoot.unmount();displayRoot.unmount()})
+window.addEventListener('pagehide',()=>{hover.clear(true);hoverRoot.unmount();clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();overlap.dispose();ribbonRoot.unmount();rectangleRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})

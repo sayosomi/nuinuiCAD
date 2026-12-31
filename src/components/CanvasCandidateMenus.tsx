@@ -1,4 +1,4 @@
-import { CanvasOwnerPath } from "./CanvasOwnerCaption";
+import { CanvasHoverIdentityMenu } from "./CanvasHoverIdentityMenu";
 import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { createElementNameContext, type ElementNameContext } from "@nuinuicad/nui-language";
@@ -16,7 +16,6 @@ import type {
 import type { ViewportSize } from "./canvasViewport";
 import { placeCanvasPopup } from "./canvasPopupPlacement";
 import { numericReferenceLabel, numericReferenceValue } from "./geometryDisplay";
-import { CanvasMeasuredPopup } from "./CanvasMeasuredPopup";
 import { CanvasOverlapCandidateMenu } from "./CanvasOverlapCandidateMenu";
 import type { CanvasPresentation } from "./canvasPresentation";
 import { CANVAS_ORDINARY_OVERLAP_ROW_PREFIX, canvasOverlapRowIdentity, canvasOverlapRowId, type CanvasOverlapRowIdentity } from "./canvasOverlapIdentity";
@@ -217,23 +216,7 @@ export const CanvasCandidateMenus = ({
       ? createPortal(ordinaryOverlapMenu, overlapPopupViewport)
       : ordinaryOverlapMenu}
     {hoverIdentityCandidatePopup ? (
-      <CanvasMeasuredPopup
-        className="canvas-hover-identity-candidate-menu"
-        pointer={hoverIdentityCandidatePopup.pointer}
-        measurementKey={hoverIdentityCandidatePopup.candidates.map(({ elementId, name, kind, ownerPath,ownerCaptions }) =>
-          `${elementId}:${name ?? ""}:${kind}:${ownerPath ?? ""}:${JSON.stringify(ownerCaptions)}`).join("|")}
-        viewportSize={viewportSize}
-        role="listbox"
-        ariaLabel={presentation?.text("canvas.candidate.overlapNames", "重なった要素の名前") ?? "重なった要素の名前"}
-      >
-        {hoverIdentityCandidatePopup.candidates.map((candidate) => (
-          <div key={candidate.elementId} role="option">
-            <strong>{candidate.name}</strong>
-            <small>{candidate.kind}{candidate.ownerCaptions!==undefined?<>{" · "}<CanvasOwnerPath captions={candidate.ownerCaptions}/></>
-              :candidate.ownerPath?` · ${candidate.ownerPath}`:null}</small>
-          </div>
-        ))}
-      </CanvasMeasuredPopup>
+      <CanvasHoverIdentityMenu popup={hoverIdentityCandidatePopup} viewportSize={viewportSize} presentation={presentation}/>
     ) : null}
   </>
   );
