@@ -254,6 +254,7 @@ export function extractTypes(source:ReturnType<typeof bezier>,cut:Point){
   const back:JoinedPath=reverse(interval)
   const station:number=direct.extractionStations.left.segmentIndex
   const length:number=pathDistance(back,back.start,back.end)
+  void station;void length
   const good=extract(source,'start',cut)
   extract({source,left:cut,right:'end'})
   extract(source,cut,cut)
