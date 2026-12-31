@@ -64,6 +64,15 @@ xy(mirrorMove(point(1,2),zero,point(1e150,0)),1,-2)
 assert.throws(()=>mirrorMove(point(1,2),zero,point(1e155,0)),/axis metric/)
 assert.throws(()=>mirrorMove(line,zero,point(1e155,0)),/axis metric/)
 assert.throws(()=>mirrorMove(a,point(-Number.MAX_VALUE,0),point(Number.MAX_VALUE,0)),/axis metric/)
+// Check finite cancellation, not just overflow. Exact identity cannot move
+// the input or change the length at a large unrepresentable pivot.
+for(const pivot of [1e16,1e20]){
+  assert.throws(()=>transform(point(1,2),{from:point(pivot,0)}),/precision/)
+  assert.throws(()=>transform(segment(point(1,2),point(3,4)),{from:point(pivot,0)}),/precision/)
+}
+assert.throws(()=>transform(point(1,2),{from:zero,to:point(1e16,0)}),/precision/)
+xy(transform(point(1,2),{from:point(1000000,0)}),1,2)
+
 
 assert.throws(()=>transform(point(Number.MAX_VALUE,0),{from:zero,scale:2}))
 assert.throws(()=>transform(segment(point(-1,0),point(1,0)),{from:zero,scale:Number.MAX_VALUE}))

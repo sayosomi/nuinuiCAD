@@ -2,7 +2,7 @@
 use super::super::line_transform::{transform_line_like_geometry, LineTransform};
 use super::*;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Spec {
     #[serde(rename_all = "camelCase")]
@@ -24,7 +24,76 @@ fn position([x, y]: [WireNumber; 2]) -> OffsetPoint {
     OffsetPoint { x: x.0, y: y.0 }
 }
 
+// Numerical admission checks, not an alternative transformation. The
+// underlying legacy owner is still the only producer of transformed geometry.
+// Use its CAD epsilon with a small relative binary64 rounding allowance.
+fn consistent(a: f64, b: f64) -> bool {
+    a.is_finite()
+        && b.is_finite()
+        && (a - b).abs()
+            <= super::super::offset_types::EPSILON.max(a.abs().max(b.abs()) * f64::EPSILON * 16.0)
+}
+fn local_coordinate(point: OffsetPoint, origin: OffsetPoint) -> Result<OffsetPoint, String> {
+    let local = OffsetPoint {
+        x: point.x - origin.x,
+        y: point.y - origin.y,
+    };
+    if !consistent(point.x, origin.x + local.x) || !consistent(point.y, origin.y + local.y) {
+        return Err("Transform local coordinate loses precision".into());
+    }
+    Ok(local)
+}
+fn endpoint(value: &Value, key: &str) -> Result<OffsetPoint, String> {
+    let point = native_point(value, key)?;
+    Ok(OffsetPoint {
+        x: point.x,
+        y: point.y,
+    })
+}
+
 impl Spec {
+    fn validate_result(self, input: OffsetPoint, output: OffsetPoint) -> Result<(), String> {
+        let (origin, destination, scale) = match self {
+            Self::Move {
+                from, to, scale, ..
+            } => (position(from), position(to), scale.0),
+            Self::Reflect { axis_point1, .. } => {
+                (position(axis_point1), position(axis_point1), 1.0)
+            }
+        };
+        let local = local_coordinate(input, origin)?;
+        let actual = local_coordinate(output, destination)?;
+        if let Self::Move {
+            angle, mirror_x, ..
+        } = self
+        {
+            // Legacy translation precedes a center-relative transform. Check
+            // that translation has not already erased the local displacement.
+            let moved = OffsetPoint {
+                x: input.x + (destination.x - origin.x),
+                y: input.y + (destination.y - origin.y),
+            };
+            let moved_local = local_coordinate(moved, destination)?;
+            if !consistent(local.x, moved_local.x) || !consistent(local.y, moved_local.y) {
+                return Err("Transform translation loses local precision".into());
+            }
+            if angle.0 == 0.0
+                && !mirror_x
+                && scale == 1.0
+                && (!consistent(moved.x, output.x) || !consistent(moved.y, output.y))
+            {
+                return Err("Transform translation result loses precision".into());
+            }
+        }
+        // Rotation and reflection preserve radius around their center, while
+        // positive scaling changes it by exactly scale. Reject incoherent
+        // finite outputs caused by cancellation in the shared legacy math.
+        if !consistent(local.x.hypot(local.y) * scale, actual.x.hypot(actual.y)) {
+            return Err("Transform radius loses precision".into());
+        }
+        Ok(())
+    }
+
     fn native(self) -> Result<LineTransform, String> {
         match self {
             Self::Move {
@@ -71,6 +140,7 @@ impl Spec {
             .apply(position(source))
             .ok_or("Cannot transform point")?;
         finite(&[result.x, result.y])?;
+        self.validate_result(position(source), result)?;
         Ok(json!({"point":[result.x,result.y]}))
     }
 
@@ -86,6 +156,19 @@ impl Spec {
             "endTangentAngleDeg",
         ] {
             native_number(&result, field)?;
+        }
+        for key in ["start", "end"] {
+            self.validate_result(endpoint(source, key)?, endpoint(&result, key)?)?;
+        }
+        let scale = match self {
+            Self::Move { scale, .. } => scale.0,
+            Self::Reflect { .. } => 1.0,
+        };
+        if !consistent(
+            native_number(source, "length")? * scale,
+            native_number(&result, "length")?,
+        ) {
+            return Err("Transform segment length loses precision".into());
         }
         Ok(result)
     }
