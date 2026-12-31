@@ -11,9 +11,9 @@ use super::extract_path_interval::{
 };
 use super::geometry_value_kernels::{
     common_tangent_geometry_kernel, coordinate_geometry_kernel, direct_arc_geometry_kernel,
-    division_point_geometry_kernel, offset_point_geometry_kernel, polar_line_geometry_kernel,
-    polar_point_geometry_kernel, segment_geometry_kernel, through_arc_geometry_kernel,
-    StructuralArcLine, StructuralPoint, StructuralSegment,
+    division_point_geometry_kernel, line_distance_geometry_kernel, offset_point_geometry_kernel,
+    polar_line_geometry_kernel, polar_point_geometry_kernel, segment_geometry_kernel,
+    through_arc_geometry_kernel, StructuralArcLine, StructuralPoint, StructuralSegment,
 };
 use super::geometry_value_runtime::identity_free_geometry_value;
 use super::geometry_value_runtime::{
@@ -198,6 +198,10 @@ enum Geometry {
     Angle {
         point1: [WireNumber; 2],
         point2: [WireNumber; 2],
+    },
+    LineDistance {
+        point: [WireNumber; 2],
+        line: Object<WirePath>,
     },
     PathDistance {
         path: Object<WirePath>,
@@ -1510,6 +1514,19 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             let a = measurement_point(point1)?;
             let b = measurement_point(point2)?;
             scalar_result(atan2_degrees_360(b.y - a.y, b.x - a.x))
+        }
+        Geometry::LineDistance { point, line } => {
+            let line = traversal_path(line.0)?;
+            if line["kind"] != "line" {
+                return Err("lineDistance requires a strict line".into());
+            }
+            let value = line_distance_geometry_kernel(
+                wire_point(point)?,
+                native_point(&line, "start")?,
+                native_point(&line, "end")?,
+            )
+            .ok_or_else(|| "lineDistance requires a nonzero line".to_owned())?;
+            scalar_result(value)
         }
         Geometry::PathDistance {
             path,

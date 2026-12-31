@@ -1,7 +1,7 @@
 import { completeBetweenUses, completeFixedConstructionUses } from './fixed-construction-invocation.ts'
 import { completeOffsetRosters } from './offset-invocation.ts'
 import { completeSplitUseRosters, directSplitBindingValidator } from './split-invocation.ts'
-import { sourceReferenceKind, sourceProducesScalar } from './source-operation.ts'
+import { sourceReferenceKind, sourceProducesScalar, scalarOperandAcceptsProducer } from './source-operation.ts'
 import type { BindingReference, SourceOccurrence, SourceInvocation, SourceOutput, SourceUse } from '@nuinuicad/sdk/development'
 import { completeScalarRosters } from './scalar-invocation.ts'
 import type { ArgumentEdit, ArgumentSite, CallSite, SourceSites, ExistingDraftChange } from './source-sites.ts'
@@ -23,6 +23,7 @@ export function applicableReferenceBindings(table:SourceSites,target:CallSite,ro
   selected:SourceOutput,uses:readonly SourceUse[]):readonly BindingReference[]{
   const argument=target.arguments.find(a=>a.role===role)
   if(!argument?.referenceKind||referenceKind(table,selected)!==argument.referenceKind)return []
+  if(sourceProducesScalar(target.operation)&&!scalarOperandAcceptsProducer(target.operation,role,table.calls.find(c=>c.id===selected.site)?.operation??'',selected))return []
   const slots=uses.filter(use=>use.target.site===target.id&&use.role===role)
   if(!slots.length||slots.some(use=>!use.input)||sourceProducesScalar(target.operation)&&!completeScalarRosters(table,uses,false)||target.operation==='split'&&!completeSplitUseRosters(table,uses)||target.operation==='offsetLine'&&!completeOffsetRosters(table,uses,false)||target.operation==='between'&&!completeBetweenUses(table,uses)||target.operation==='polarLine'&&!completeFixedConstructionUses(table,uses,'polarLine'))return []
   const validSplitBinding=directSplitBindingValidator(table,uses)

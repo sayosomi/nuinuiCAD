@@ -1,7 +1,7 @@
 import { matchesSplitObject } from './split-invocation.ts'
 import type { SourceInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
-import { scalarMeasurementOperands, sourceReferenceKind, resultProjection, endpointProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
+import { scalarMeasurementOperands, scalarOperandAcceptsProducer, resultProjection, endpointProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
 
 const frameKey=(o:SourceInvocation)=>JSON.stringify(o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal]))
 export const resultReceiptKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),resultProjection(o.projection)])
@@ -35,7 +35,7 @@ export function validScalarUse(use:SourceUse,operation:string,producer:string|un
   const operands=scalarMeasurementOperands(operation)
   if(!operands||!Object.hasOwn(operands,use.role)||use.pathKinds!==undefined||use.target.projection!=='scalar')return false
   if(!use.input)return true // actual consumed but not a proven geometry reference
-  return !!producer&&sourceReferenceKind(producer,use.input.projection)===operands[use.role]
+  return !!producer&&scalarOperandAcceptsProducer(operation,use.role,producer,use.input)
 }
 
 // Summaries are independently validated bounded records. Compare them only

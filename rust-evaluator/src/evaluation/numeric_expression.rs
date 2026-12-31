@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::errors::numeric_error;
+use super::geometry_value_kernels::{line_distance_geometry_kernel, StructuralPoint};
 use super::point_anchor::{point_from_geometry, point_from_value, resolve_derived_point};
 use super::types::{
     element_id, element_name, find_element_name, EvaluationState, NumericEvalError, Point, Token,
@@ -1250,16 +1251,23 @@ impl<'a, const OBSERVE: bool> Parser<'a, OBSERVE> {
             .get("end")
             .and_then(point_from_value)
             .ok_or_else(|| self.dependency_error(&args[1]))?;
-        let dx = end.x - start.x;
-        let dy = end.y - start.y;
-        let length = dx.hypot(dy);
-        if length <= 1e-9 {
-            return Err(self.simple_error(&format!(
+        line_distance_geometry_kernel(
+            StructuralPoint {
+                x: point.x,
+                y: point.y,
+            },
+            StructuralPoint {
+                x: start.x,
+                y: start.y,
+            },
+            StructuralPoint { x: end.x, y: end.y },
+        )
+        .ok_or_else(|| {
+            self.simple_error(&format!(
                 "{} は長さ0のため点線距離を計算できません。",
                 line.get("name").and_then(Value::as_str).unwrap_or(&args[1])
-            )));
-        }
-        Ok((dx * (start.y - point.y) - (start.x - point.x) * dy).abs() / length)
+            ))
+        })
     }
 
     /// `expression_id` is ambiguous by construction: it may be a plain

@@ -214,6 +214,22 @@ pub(crate) fn common_tangent_geometry_kernel(
     Ok(line)
 }
 
+/// Perpendicular distance to the infinite supporting line of the exact
+/// endpoints. Preserve the native evaluator formula and degenerate cutoff.
+pub(crate) fn line_distance_geometry_kernel(
+    point: StructuralPoint,
+    start: StructuralPoint,
+    end: StructuralPoint,
+) -> Option<f64> {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let length = dx.hypot(dy);
+    if length <= CIRCLE_EPSILON {
+        return None;
+    }
+    Some((dx * (start.y - point.y) - (start.x - point.x) * dy).abs() / length)
+}
+
 pub(crate) fn polar_line_geometry_kernel(
     start: StructuralPoint,
     angle_deg: f64,
