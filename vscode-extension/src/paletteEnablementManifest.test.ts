@@ -63,7 +63,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.findUnusedItems", sourceWhen],
   ["nuinuiCAD.showEvaluationResult", sourceRevealWhen],
   ["nuinuiCAD.copySourceGeometryReference", `${sourceWhen} && !editorHasMultipleSelections`],
-  ["nuinuiCAD.clearCanvasSelection", `${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)`],
+  ["nuinuiCAD.clearCanvasSelection", `(${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)) || (${tsCanvasWhen} && nuinuiCAD.tsCanvasHasSelection)`],
   ["nuinuiCAD.selectParentGroup", `${canvasWhen} && nuinuiCAD.canvasCanSelectBelongingRange`],
   ["nuinuiCAD.selectInstance", `${canvasWhen} && nuinuiCAD.canvasCanSelectInstance`],
   ["nuinuiCAD.exportCurrentOutput", "nuinuiCAD.outputPreviewExportAvailable"],
@@ -94,7 +94,7 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.findUnusedItems", sourceWhen],
   ["nuinuiCAD.showEvaluationResult", sourceRevealWhen],
   ["nuinuiCAD.copySourceGeometryReference", sourceWhen],
-  ["nuinuiCAD.clearCanvasSelection", canvasWhen],
+  ["nuinuiCAD.clearCanvasSelection", canvasDefinitionWhen],
   ["nuinuiCAD.selectParentGroup", canvasWhen],
   ["nuinuiCAD.selectInstance", canvasWhen],
   ["nuinuiCAD.exportCurrentOutput", outputPreviewWhen],
@@ -118,6 +118,33 @@ describe("VS Code contextual Command Palette enablement", () => {
         expectedPaletteScope.get(commandId)
       );
     }
+  });
+
+  it("keeps Clear Selection availability separate across legacy and current TS Canvas panels", async () => {
+    const manifest = await readManifest();
+    const id = "nuinuiCAD.clearCanvasSelection";
+    const enablement = manifest.contributes?.commands?.find(c => c.command === id)?.enablement;
+    const palette = manifest.contributes?.menus?.commandPalette?.find(c => c.command === id)?.when;
+    const key = manifest.contributes?.keybindings?.find(c => c.command === id)?.when;
+    const context = (surface: "legacy"|"ts"|"source", legacyHas = false, tsHas = false,
+      {inputFocus=false, terminalFocus=false, inQuickOpen=false, editable=false} = {}) => ({
+      activeCustomEditorId: surface === "legacy" ? "nuinuiCAD.canvas" : undefined,
+      activeWebviewPanelId: surface === "ts" ? "nuinuiCAD.tsCanvas" : undefined,
+      inputFocus, terminalFocus, inQuickOpen,
+      nuinuiCAD: {canvasHasSelection:legacyHas,canvasHasGeneratedSelection:false,canvasHasMultipleSelection:false,canvasHasRangeSelection:false,
+        tsCanvasHasSelection:tsHas,webviewEditableFocus:editable}
+    });
+    const evaluate=(when:string|undefined,scope:ReturnType<typeof context>)=>Boolean(runInNewContext(when??"false",scope));
+    expect(evaluate(palette,context("ts"))).toBe(true);
+    expect(evaluate(enablement,context("ts",true,false))).toBe(false);
+    expect(evaluate(enablement,context("ts",false,true))).toBe(true);
+    expect(evaluate(enablement,context("legacy",false,true))).toBe(false);
+    expect(evaluate(enablement,context("legacy",true,false))).toBe(true);
+    expect(evaluate(palette,context("source",true,true))).toBe(false);
+    expect(evaluate(key,context("ts",false,true))).toBe(true);
+    for(const guard of [{inputFocus:true},{terminalFocus:true},{inQuickOpen:true},{editable:true}])
+      expect(evaluate(key,context("ts",false,true,guard))).toBe(false);
+    expect(evaluate(key,context("source",true,true))).toBe(false);
   });
 
   it("does not add other enablement or target conditions to surface-only Reference Pick", async () => {
