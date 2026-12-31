@@ -22,19 +22,19 @@ export type SpreadAngleInvocation=Readonly<{
   length:number;spread:number;result:number
 }>
 type NumericUse={role:string;numeric:Readonly<{operand:number;result:number}>;value?:never;pathKinds?:never;cornerArguments?:never}
-export type SourceUse = Readonly<{target:SourceInvocation;numeric?:NumericUse['numeric'];cornerArguments?:CornerArguments;role:string;invocationCount?:number;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
+export type SourceUse = Readonly<{emptyOrdinals?:readonly number[];target:SourceInvocation;numeric?:NumericUse['numeric'];cornerArguments?:CornerArguments;role:string;invocationCount?:number;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
 export type InspectionPoint = Readonly<{x:number;y:number}>
 export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number;center?:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
+export type SourceInspection = Readonly<{emptyOrdinals?:readonly number[];target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number;center?:number}>;offsetSources?:readonly (SourceOccurrence|null)[];betweenSources?:readonly (SourceOccurrence|null)[];endpointSources?:readonly (SourceOccurrence|null)[];polarLineSources?:readonly (SourceOccurrence|null)[]}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
 type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
-type SourceRecording = { partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { emptyTransforms:Map<string,number[]>; partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -313,7 +313,7 @@ export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unkno
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={emptyTransforms:new Map(),partCount:0,returned:new WeakMap(),receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,offsetWarnings:[],warningChars:0,spreadAngles:{values:[],chars:0,overflow:false},invocationCensuses:{transform:{values:[],chars:0,overflow:false},offset:{values:[],chars:0,overflow:false},between:{values:[],chars:0,overflow:false},endpoint:{values:[],chars:0,overflow:false},polarLine:{values:[],chars:0,overflow:false}},bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -335,14 +335,44 @@ function allocateSourceCoordinate(site:string):SourceCoordinate|undefined {
 }
 export function sourceRecordingActive(){return !!transaction?.source&&!transaction.source.disabled}
 
+const transformLane=({instance,site}:SourceCoordinate)=>instance.length+':'+instance+site
+
+// A zero-member call has no geometry receipt. Carry its ordinal once per
+// ledger on the first actual aggregate source in the same site and frame.
+function includeEmptyTransforms(source:SourceRecording,rows:(SourceUse|SourceInspection)[],totals?:Map<string,number>){
+  if(!source.emptyTransforms.size)return
+  const pending=new Map(source.emptyTransforms)
+  for(const [index,row] of rows.entries()){
+    if(row.role!=='source'||row.target.member!==0)continue
+    const key=transformLane(row.target),emptyOrdinals=pending.get(key)
+    if(!emptyOrdinals)continue
+    pending.delete(key)
+    rows[index]={...row,emptyOrdinals}
+    const site=row.target.site
+    if(totals)totals.set(site,(totals.get(site)??0)+emptyOrdinals.length)
+  }
+}
+
 // Allocate once per author call. Member ordinals belong to this coordinate,
 // including members reachable only through a nondrawing Group.
-export function beginCollectionSource(site:string){
+export function beginCollectionSource(site:string,empty:boolean){
   const source=transaction?.source,coordinate=allocateSourceCoordinate(site)
   if(!source||!coordinate)return
+  if(empty&&source.bindingMode){
+    const key=transformLane(coordinate)
+    const ordinals=source.emptyTransforms.get(key)??[]
+    ordinals.push(coordinate.ordinal)
+    source.emptyTransforms.set(key,ordinals)
+  }
   let geometry=0,parts=0
   return {
-    geometry(){return {...coordinate,member:geometry++}},
+    geometry(){
+      if(source.disabled)return undefined
+      // The call already reserves its first geometry receipt. Additional
+      // distinct members share the same cumulative recording budget.
+      if(geometry>0&&++source.recorded>10000){source.disabled=true;return undefined}
+      return {...coordinate,member:geometry++}
+    },
     part(original:object,result:object){
       if(!source.bindingMode||++source.partCount>10000)return
       const input=source.returned.get(original)
@@ -686,6 +716,8 @@ export function serializeSourceResult(value:unknown,stringify:typeof JSON.string
   const totals=new Map<string,number>()
   for(const {site} of source.invocationCensuses.endpoint.values)totals.set(site,(totals.get(site)??0)+1)
   for(const {site} of source.invocationCensuses.transform.values)totals.set(site,(totals.get(site)??0)+1)
+  includeEmptyTransforms(source,source.uses,totals)
+  includeEmptyTransforms(source,source.inspections)
   const uses=totals.size?source.uses.map(use=>totals.has(use.target.site)?{...use,invocationCount:totals.get(use.target.site)!}:use):source.uses
   return {json,returned:source.disabled?undefined:traversal?.finish(),...(spreadAngleCaptureActive()&&source.spreadAngles.values.length?{spreadAngleInvocations:source.spreadAngles.values.slice()}:{}),pairPaths:source.disabled?[]:pairPaths,...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.endpoint.overflow?{endpointInvocations:source.invocationCensuses.endpoint.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.offset.overflow?{offsetInvocations:source.invocationCensuses.offset.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.between.overflow?{betweenInvocations:source.invocationCensuses.between.values}:{}),...(source.bindingMode&&!source.disabled&&!source.invocationCensuses.polarLine.overflow?{polarLineInvocations:source.invocationCensuses.polarLine.values}:{}),...(source.bindingMode&&source.offsetWarnings.length?{offsetWarnings:source.offsetWarnings}:{}),outputs:source.disabled?[]:source.bindingOverflow?outputs.map(output=>{const unbound={...output};delete unbound.bindings;return unbound}):outputs,uses:source.disabled||source.usesOverflow?[]:uses,...(source.bindingMode&&!source.disabled&&!source.inspectionsOverflow?{inspections:source.inspections}:{}),...(source.bindingMode&&!source.disabled&&!source.bindingInspectionsOverflow?{bindingInspections:source.bindingInspections}:{})}
 }

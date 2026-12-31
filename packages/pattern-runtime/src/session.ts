@@ -284,6 +284,10 @@ function matchingConstructionLedgers(sites:SourceSites,census:readonly NonNullab
     for(const use of operands){
       const row=group.find(r=>r.role===use.role),v=row?.value
       if(!row||!v||!sameSummary(row.target,use.target))return false
+      if(isTransform(op)&&(row.emptyOrdinals||use.emptyOrdinals)){
+        if(!row.emptyOrdinals||row.emptyOrdinals.length!==use.emptyOrdinals?.length
+          ||row.emptyOrdinals.some((ordinal,i)=>ordinal!==use.emptyOrdinals![i]))return false
+      }
       if(op==='corner'&&(v.kind!=='path'||v.pathKind!==use.pathKinds?.input))return false
       if(isEndpointOperation(op)){
         const origin=exactResults.get(resultReceiptKey(use.target))?.endpointSources?.[use.role==='target'?1:0]

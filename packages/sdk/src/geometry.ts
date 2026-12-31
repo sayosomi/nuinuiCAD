@@ -1559,7 +1559,7 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
     }
     const result=copies.get(source)!
     if(sourceRecordingActive())transformedCollections.set(result,site=>{
-      const call=beginCollectionSource(site)
+      const call=beginCollectionSource(site,selected.size===0)
       if(!call)return
       for(const [original,shape] of shapes){
         if(shape.kind==='fields'&&shape.identity)call.part(original,copies.get(original)!)
@@ -1569,6 +1569,7 @@ function transformCollection(source:object,transform:object,options:ConsumedInpu
         if(projections.has(original as Point))continue
         const output=copies.get(original) as TransformSource
         const coordinate=call.geometry()
+        if(!coordinate)break
         const path=paths.has(output)?output as Path:undefined
         if(path)recordSourceGeometry(coordinate,path,[path.start,path.end],path.kind==='arc'?(path as Arc).center:undefined,path.kind)
         else recordSourceGeometry(coordinate,output,undefined,undefined,'point')

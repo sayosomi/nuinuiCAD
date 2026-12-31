@@ -3099,3 +3099,81 @@ export const view=canvas({draw:()=>Drawing({})})
   assert.deepEqual(reflected.edge.end,{x:-10,y:3})
   assert.deepEqual(reflected.right.edge.end,{x:-7,y:3})
 }))
+
+test('empty aggregate calls preserve later same-site navigation',()=>withSourceWorker(async page=>{
+  const text=`
+import {canvas,definePart,point,segment,group,transform} from '@nuinuicad/sdk'
+const Label=definePart(()=>({size:7}))
+const Piece=definePart(()=>({edge:segment(point(0,0),point(4,0))}))
+const Drawing=definePart(()=>{
+  const label=Label({}),piece=Piece({})
+  const move=(item:typeof label|typeof piece|ReturnType<typeof group>)=>transform(item,{from:point(0,0),to:point(2,3)})
+  const empty=move(group([])),note=move(label),moved=move(piece)
+  return {empty,note,moved}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+  const snapshot:PatternSnapshot={projectId:'empty',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const pattern=await preparePattern(snapshot,entry,auth(snapshot),{canvasPreview:true})
+  const {result,tree}=await page.evaluate(({pattern,wasm})=>window.patternTest.parts(pattern,wasm),{pattern,wasm})
+  if(result.status!=='success')assert.fail(JSON.stringify(result))
+  assert.ok(tree&&result.sourceOutputs&&result.sourceUses&&result.sourceInspections)
+  assert.deepEqual(tree.bodies.map(b=>b.path),[['moved','edge']])
+  assert.deepEqual(tree.parts.map(p=>p.path),[[],['note'],['moved']])
+  const note=tree.parts[1]!.derived!
+  assert.equal(note.steps[0]!.ordinal,1)
+  assert.equal((result.value as {note:{size:number}}).note.size,7)
+  const output=result.sourceOutputs.find(o=>o.path.join('.')==='moved.edge')!
+  assert.equal(output.site,note.steps[0]!.site)
+  assert.equal(output.ordinal,2)
+  assert.equal(output.member,0)
+  for(const rows of [result.sourceUses,result.sourceInspections]){
+    assert.deepEqual(rows.filter(r=>r.target.site===output.site&&r.role==='source').map(r=>[r.target.ordinal,r.emptyOrdinals]),[[2,[0,1]]])
+  }
+  assert.equal(result.sourceUses.find(r=>r.target.site===output.site)!.invocationCount,3)
+  const navigation=createCanvasNavigation(pattern.sourceSites!,result.sourceOutputs,tree.bodies.map(b=>b.path))
+  assert.equal(navigation.fromCanvas(output.path)?.target.site,output.site)
+}))
+
+test('ordinary transformed Part dependencies reuse unchanged geometry',()=>withSourceWorker(async page=>{
+  const text=`
+import {definePart,point,segment,group,transform,mirrorMove} from '@nuinuicad/sdk'
+const Piece=definePart(({width}:{width:number})=>{
+  const edge=segment(point(0,0),point(width,0))
+  return {edge,outline:group([edge,point(0,1)]),length:edge.length}
+})
+const Layout=definePart(({piece}:{piece:ReturnType<typeof Piece>})=>{
+  const origin=point(0,0)
+  const moved=transform(piece,{from:origin,scale:2})
+  const flipped=mirrorMove(moved,origin,point(0,1))
+  return {flipped,measured:flipped.edge.length}
+})
+export function view(input:{width:number}){
+  const left=Piece({width:input.width}),right=Piece({width:5})
+  return {left:Layout({piece:left}),right:Layout({piece:right})}
+}
+`
+  const snapshot:PatternSnapshot={projectId:'layout',revision:'1',dependencies:[],files:[{path:'entry.ts',text}]}
+  const a=auth(snapshot),pattern=await preparePattern(snapshot,entry,a)
+  const fresh=await preparePattern(snapshot,entry,a,{forceFresh:true})
+  assert.equal(pattern.reusable,true)
+  assert.equal(fresh.reusable,undefined)
+  await page.evaluate(a=>window.patternTest.reset(a,5000),a)
+  for(const [width,left,right] of [[5,'evaluated','evaluated'],[5,'reused','reused'],[8,'evaluated','reused']] as const){
+    const result=await page.evaluate(({pattern,wasm,width})=>window.patternTest.run(pattern,wasm,{width}),{pattern,wasm,width})
+    const expected=await page.evaluate(({fresh,wasm,width})=>window.patternTest.fresh(fresh,wasm,{width}),{fresh,wasm,width})
+    if(result.status!=='success'||expected.status!=='success')assert.fail(JSON.stringify({result,expected}))
+    assert.deepEqual(result.value,expected.value)
+    assert.equal(result.reuseFallback,false)
+    assert.deepEqual(result.trace?.map(t=>t.status),[left,right,left,right])
+    type LayoutValue={measured:number;flipped:{length:number;edge:{end:{x:number}}}}
+    const layouts=result.value as Record<'left'|'right',LayoutValue>
+    for(const [side,index,length] of [['left',0,width],['right',1,5]] as const){
+      assert.deepEqual(result.trace![index+2]!.inputs,[result.trace![index]!.instance])
+      const layout:LayoutValue=layouts[side]
+      assert.equal(layout.flipped.length,length)
+      assert.equal(layout.measured,2*length)
+      assert.equal(layout.flipped.edge.end.x,-2*length)
+    }
+  }
+}))

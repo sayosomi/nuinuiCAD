@@ -78,8 +78,12 @@ export function validSourceInspections(values:unknown):values is readonly Source
   if(!Array.isArray(values)||values.length>10000)return false
   let chars=0
   return Array.from(values).every((item:unknown)=>{
-    if(!record(item)||!only(item,['target','role','value','splitEndpoints','endpointSources','offsetSources','betweenSources','polarLineSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
+    if(!record(item)||!only(item,['target','role','value','emptyOrdinals','splitEndpoints','endpointSources','offsetSources','betweenSources','polarLineSources'])||!boundedText(item.role)||!validTarget(item.target,true)||(!isResultProjection(item.target.projection)&&item.target.projection!=='scalar')||!validInspectionValue(item.value))return false
     const target=item.target
+    if(item.emptyOrdinals!==undefined){
+      if(item.role!=='source'||target.member!==0||!Array.isArray(item.emptyOrdinals)||item.emptyOrdinals.length>10000||!item.emptyOrdinals.every(ordinal))return false
+      chars+=item.emptyOrdinals.length*8
+    }
     if(item.splitEndpoints!==undefined&&(!record(item.splitEndpoints)||!only(item.splitEndpoints,['start','end','center'])||(target.projection==='arc'?!ordinal(item.splitEndpoints.center):'center' in item.splitEndpoints)||!ordinal(item.splitEndpoints.start)||!ordinal(item.splitEndpoints.end)))return false
     if((item.splitEndpoints!==undefined)!==(isPairProjection(target.projection)&&target.projection!=='intersection'&&item.role==='result'))return false
     if(item.offsetSources!==undefined){

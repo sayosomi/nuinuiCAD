@@ -32,8 +32,10 @@ export function completeTransformRosters(sites:SourceSites,items:readonly (Sourc
     if(inspection)required.push('result')
     rosters.set(call.id,{required,opaque})
   }
+  let emptyCount=0
   for(const item of items){
     const {target,role}=item,roster=rosters.get(target.site)
+    if(item.emptyOrdinals!==undefined&&(!roster||role!=='source'||target.member!==0))return false
     if(!roster)continue
     const op=calls.get(target.site)!,{opaque}=roster
     // Shared options occur once on member zero. Later members have
@@ -49,6 +51,15 @@ export function completeTransformRosters(sites:SourceSites,items:readonly (Sourc
     }
     if(role==='source'&&!secondary){
       const lane=JSON.stringify([target.site,target.instance]),ordinals=lanes.get(lane)??new Set<number>()
+      if(item.emptyOrdinals!==undefined){
+        const empty=item.emptyOrdinals
+        if(ordinals.size||!Array.isArray(empty)||!empty.length||(emptyCount+=empty.length)>10000)return false
+        for(const ordinal of empty){
+          if(!Number.isSafeInteger(ordinal)||ordinal<0||ordinals.has(ordinal))return false
+          ordinals.add(ordinal)
+        }
+        counts.set(target.site,(counts.get(target.site)??0)+empty.length)
+      }
       if(ordinals.has(target.ordinal)||!Number.isSafeInteger(target.ordinal)||target.ordinal<0)return false
       ordinals.add(target.ordinal);lanes.set(lane,ordinals)
       counts.set(target.site,(counts.get(target.site)??0)+1)
