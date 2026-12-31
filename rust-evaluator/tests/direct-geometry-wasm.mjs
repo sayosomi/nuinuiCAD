@@ -498,6 +498,24 @@ test('real WASM whole-path offset directed side, exact native warning and strict
   const suppressed=result(construct([source],30,'left',true))
   assert.deepEqual(suppressed.warnings,[]);assert.deepEqual(suppressed.path,trimmed.path)
   assert.ok(trimmed.path.segments.slice(1).some((s,i)=>Math.hypot(s.start.x-trimmed.path.segments[i].end.x,s.start.y-trimmed.path.segments[i].end.y)>7))
+  const flipped=result({op:'reverse',path:trimmed.path})
+  assert.equal(flipped.path.kind,'offsetLine')
+  assert.deepEqual(flipped.warnings,[])
+  assert.equal(flipped.path.length,trimmed.path.length)
+  assert.deepEqual(flipped.path.start,trimmed.path.end)
+  assert.deepEqual(flipped.path.end,trimmed.path.start)
+  for(const [i,original] of trimmed.path.segments.entries()){
+    const actual=flipped.path.segments[trimmed.path.segments.length-i-1]
+    assert.equal(actual.kind,original.kind);assert.equal(actual.length,original.length)
+    assert.deepEqual(actual.start,original.end);assert.deepEqual(actual.end,original.start)
+    if(original.kind==='bezier'){
+      assert.deepEqual(actual.control1,original.control2);assert.deepEqual(actual.control2,original.control1)
+    }
+  }
+  assert.deepEqual(result({op:'reverse',path:flipped.path}).path,trimmed.path)
+  const forgedReverse=structuredClone(flipped.path);forgedReverse.segments[0].length+=1;forgedReverse.length+=1
+  assert.equal(exact({op:'reverse',path:forgedReverse}).ok,false)
+  assert.equal(exact({op:'reverse',path:trimmed.path,direction:'clockwise'}).ok,false)
   const malformed=structuredClone(trimmed.path);malformed.segments[0].length+=1;malformed.length+=1
   assert.equal(exact({op:'onLine',path:malformed,from:'start',placement:{kind:'ratio',value:.5}}).ok,false)
   assert.equal(exact(construct([],3)).ok,false)
