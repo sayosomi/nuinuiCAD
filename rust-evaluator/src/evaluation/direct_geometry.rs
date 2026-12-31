@@ -1877,7 +1877,7 @@ mod native_controls {
             let input:EvaluationInput=serde_json::from_value(json!({"elements":[
                 {"id":"p","name":"p","type":"freePoint","activity":"visible","x":point[0],"y":point[1]},
                 {"id":"line","name":"line","type":"line","activity":"visible","startPoint":anchor(&start),"endPoint":anchor(&end)},
-                {"id":"measured","name":"measured","type":"freePoint","activity":"visible","x":{"expression":"lineDistance(@p,@line)"},"y":0}
+                {"id":"measured","name":"measured","type":"freePoint","activity":"visible","x":{"expression":"lineDistance(p,line)"},"y":0}
             ]})).unwrap();
             let result = evaluate_document_input(input);
             let line = result
