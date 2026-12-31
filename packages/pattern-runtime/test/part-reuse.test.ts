@@ -172,7 +172,6 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
     const workerCreated=page.waitForEvent('worker')
     const first=result(await run(p,input))
     const retained=await workerCreated
-    const retainedClosed=retained.waitForEvent('close')
     assert.deepEqual(first.counts,{evaluated:5,reused:0})
     const sameDefinition=first.trace.filter(t=>first.trace.filter(x=>x.definition===t.definition).length===2)
     assert.equal(sameDefinition.length,2)
@@ -217,11 +216,14 @@ test('real same-revision Worker reuses independent instances, tracks branch and 
     assert.equal((await stats()).frames,1)
     assert.ok(page.workers().includes(retained))
     const failed={...shared,fail:true}
-    const failure=await run(p,failed)
+    // Arm the actual terminal event immediately before the operation that
+    // must close this still-active Worker. Starting the 30s timer at
+    // creation measured unrelated successful comparison work instead, and
+    // could reject before the failure/cancellation condition even existed.
+    const [failure]=await Promise.all([run(p,failed),retained.waitForEvent('close')])
     assert.deepEqual(failure,await fresh(p,failed))
     assert.deepEqual(failure,await fresh(ordinary,failed))
     assert.equal(failure.status,'error')
-    await retainedClosed
     assert.equal((await stats()).frames,0)
     await verify(shared,{evaluated:5,reused:0})
     const cyclic={...shared,cycle:true}
