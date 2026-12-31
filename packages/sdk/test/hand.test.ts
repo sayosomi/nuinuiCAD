@@ -1119,6 +1119,14 @@ test('native Point, certified ordinary and retained path transformations',()=>{
   assert.match(result.stdout,/PASS native transforms/)
 })
 
+test('native transforms preserve actual Part and Group graphs',()=>{
+  const result=spawnSync(process.execPath,['--import','tsx',join(sdk,'test/native-transform-graph.ts')],{
+    cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,
+  })
+  assert.equal(result.status,0,result.stdout+'\n'+result.stderr)
+  assert.match(result.stdout,/PASS native transform graph/)
+})
+
 test('ordinary construction provenance is lazy and verifies actual original SDK arguments',()=>{
   const result=spawnSync(process.execPath,['--import','tsx',join(sdk,'test/native-ordinary-origin.ts')],{
     cwd:resolve(sdk,'../..'),env:{...process.env,NUI_GEOMETRY_WASM:wasm},encoding:'utf8',timeout:30000,

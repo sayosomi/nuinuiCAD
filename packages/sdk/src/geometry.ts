@@ -1421,62 +1421,102 @@ type TransformSource = Point | Segment | Arc | Bezier | Polyline | JoinedPath | 
 type TransformLeafResult<S extends TransformSource> = S extends Point ? Point : S extends Arc ? Arc : S extends Bezier ? Bezier : S extends Polyline ? Polyline : S extends JoinedPath ? JoinedPath : S extends OffsetPath ? OffsetPath : Segment
 type TransformCollection = readonly TransformTarget[]
 type TransformRecord = Readonly<{[name:string]:TransformTarget;[partKind]?:never}>
-type TransformTarget = TransformSource | TransformCollection | TransformRecord
-type TransformResult<S extends TransformTarget> = TransformTarget extends S ? TransformTarget
+type TransformTarget = TransformSource | Group | Part<object> | TransformCollection | TransformRecord
+type TransformResult<S> = TransformTarget extends S ? S
+  : S extends Group ? Group
+  : S extends Part<object> ? {readonly [K in keyof S]: TransformResult<S[K]>}
   : S extends TransformSource ? TransformLeafResult<S>
-  : S extends TransformCollection|TransformRecord
-  ? {readonly [K in keyof S]: S[K] extends TransformTarget ? TransformResult<S[K]> : never}
-  : never
+  : S extends object ? {readonly [K in keyof S]: TransformResult<S[K]>}
+  : S
 export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scale?:number;mirrorX?:boolean}>
 export type TransformInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
 const transformedCollections=new WeakSet<object>()
-// Capture only the supplied dense ordinary collection. Reading an accessor
-// could change the target roster between validation and native preparation.
-type CollectionShape=Readonly<{array:boolean;entries:readonly (readonly [string,TransformSource|CollectionShape])[]}>
+type SelectionField = object | number | string | boolean | null | undefined
+type CollectionShape =
+  | {kind:'group';members:readonly GroupMember[];owner:object|undefined}
+  | {kind:'fields';array:boolean;entries:[string,SelectionField][];identity:object|undefined}
 
 function transformCollection(source:object,transform:object):TransformTarget{
-  const targets:TransformSource[]=[]
-  const seen=new Map<object,CollectionShape>()
+  const selected=new Set<TransformSource>()
+  // Postorder snapshots retain direct edges. Resolve ownership only after
+  // capture, since a forwarded Group can precede its Part in the selection.
+  const shapes=new Map<object,CollectionShape>()
+  const derived=new Map<object,object>()
   const visiting=new Set<object>()
-  function capture(value:unknown):TransformSource|CollectionShape{
-    if(!value||typeof value!=='object')throw new TypeError('Expected a geometry collection member')
-    if(points.has(value)||paths.has(value)){
-      const leaf=value as TransformSource
-      targets.push(leaf)
-      return leaf
+  // A plain container with scalar descendants may also be selected outside
+  // its Part. Recheck that boundary even on a memoized visit.
+  const requiresPart=new Set<object>()
+  let hasGroup=false
+
+  function captureGroup(root:Group){
+    // Group edges are already immutable and acyclic. Keep deep shared DAGs
+    // off the call stack, visiting members in authored order.
+    const stack=[{handle:root,index:0}]
+    while(stack.length){
+      const frame=stack[stack.length-1]!
+      const {members,invocation}=groups.get(frame.handle)!
+      if(frame.index===members.length){
+        shapes.set(frame.handle,{kind:'group',members,owner:invocation})
+        stack.pop()
+        continue
+      }
+      const member=members[frame.index++]!
+      if(groups.has(member)){
+        if(!shapes.has(member))stack.push({handle:member as Group,index:0})
+      }else selected.add(member as TransformSource)
     }
-    if(partResults.has(value))throw new TypeError('A Part requires its own transform correspondence')
+    hasGroup=true
+  }
+
+  function capture(value:object,insidePart:boolean){
+    if(points.has(value)||paths.has(value)){
+      selected.add(value as TransformSource)
+      return
+    }
     if(visiting.has(value))throw new TypeError('Expected an acyclic geometry collection')
-    const known=seen.get(value)
-    if(known)return known
+    if(shapes.has(value)){
+      if(!insidePart&&requiresPart.has(value))throw new TypeError('Expected a geometry collection member')
+      return
+    }
+    if(groups.has(value))return captureGroup(value as Group)
+    const owner=partResults.get(value)
+    const identity=owner&&Object.freeze({})
+    if(owner&&identity)derived.set(owner,identity)
     const array=Array.isArray(value)
     if(Object.getPrototypeOf(value)!==(array?Array.prototype:Object.prototype))
       throw new TypeError('Expected an array or named geometry record')
     const keys=Reflect.ownKeys(value)
     if(array&&keys.length!==value.length+1)throw new TypeError('Expected a dense geometry array')
     const names=array?Array.from({length:value.length},(_,i)=>String(i)):keys
-    const entries:[string,TransformSource|CollectionShape][]=[]
+    const entries:[string,SelectionField][]=[]
     visiting.add(value)
-    try{
-      for(const name of names){
-        if(typeof name!=='string')throw new TypeError('Expected named geometry fields')
-        const descriptor=Object.getOwnPropertyDescriptor(value,name)
-        if(!descriptor||!('value' in descriptor)||!descriptor.enumerable)throw new TypeError('Expected a geometry field: '+name)
-        entries.push([name,capture(descriptor.value)])
+    const metadata=insidePart||!!owner
+    for(const name of names){
+      if(owner&&name===partKind)continue
+      if(typeof name!=='string')throw new TypeError('Expected named geometry fields')
+      // Never invoke an accessor while determining the native target roster.
+      const descriptor=Object.getOwnPropertyDescriptor(value,name)
+      if(!descriptor||!('value' in descriptor)||!descriptor.enumerable)throw new TypeError('Expected a geometry field: '+name)
+      const field=descriptor.value
+      if(field!==null&&typeof field==='object'){
+        capture(field,metadata)
+        if(!owner&&requiresPart.has(field))requiresPart.add(value)
+      }else{
+        if(!metadata||!(field==null||['number','string','boolean'].includes(typeof field)))
+          throw new TypeError('Expected a geometry collection member')
+        if(!owner)requiresPart.add(value)
       }
-    }finally{visiting.delete(value)}
-    const shape={array,entries}
-    seen.set(value,shape)
-    return shape
+      entries.push([name,field])
+    }
+    visiting.delete(value)
+    shapes.set(value,{kind:'fields',array,entries,identity})
   }
-  const shape=capture(source) as CollectionShape
-  if(!targets.length)throw new TypeError('Expected a nonempty geometry collection')
-  const distinct=[...new Set(targets)]
-  const selected=new Set(distinct)
+  capture(source,false)
+  if(!selected.size&&!hasGroup&&!derived.size)throw new TypeError('Expected a nonempty geometry collection')
   const projections=new Map<Point,{path:TransformSource;role:'start'|'end'|'center'}>()
-  for(const candidate of distinct){
+  for(const candidate of selected){
     if(!paths.has(candidate))continue
     const path=candidate as Path
     const entries:[Point,'start'|'end'|'center'][]=[[path.start,'start'],[path.end,'end']]
@@ -1491,31 +1531,33 @@ function transformCollection(source:object,transform:object):TransformTarget{
     }
   }
   const values=withTransformCustody(transform,prepare=>{
-    const results=new Map<TransformSource,TransformSource>()
+    const copies=new Map<object,object>()
     // Projected Points use their actual transformed path owner regardless
     // of whether the Point or the path arrived first in the authored array.
-    for(const target of distinct)if(paths.has(target))results.set(target,prepare(target))
-    for(const target of distinct)if(points.has(target)){
+    for(const target of selected)if(paths.has(target))copies.set(target,prepare(target))
+    for(const target of selected)if(points.has(target)){
       const projection=projections.get(target as Point)
-      if(!projection)results.set(target,prepare(target))
+      if(!projection)copies.set(target,prepare(target))
       else{
-        const owner=results.get(projection.path) as Path
-        results.set(target,projection.role==='center'?(owner as Arc).center:owner[projection.role])
+        const owner=copies.get(projection.path) as Path
+        copies.set(target,projection.role==='center'?(owner as Arc).center:owner[projection.role])
       }
     }
-    const copies=new Map<CollectionShape,TransformTarget>()
-    function rebuild(node:TransformSource|CollectionShape):TransformTarget{
-      if(points.has(node)||paths.has(node))return results.get(node as TransformSource)!
-      const structure=node as CollectionShape
-      const prior=copies.get(structure)
-      if(prior)return prior
-      const result=structure.array
-        ? Object.freeze(structure.entries.map(([,member])=>rebuild(member)))
-        : Object.freeze(Object.fromEntries(structure.entries.map(([name,member])=>[name,rebuild(member)])))
-      copies.set(structure,result)
-      return result
+    function resolve(field:SelectionField){
+      return field!==null&&typeof field==='object'?copies.get(field)!:field
     }
-    return rebuild(shape)
+    for(const [original,shape] of shapes){
+      if(shape.kind==='group'){
+        const owner=(shape.owner&&derived.get(shape.owner))??activeInvocation
+        copies.set(original,registerGroup(shape.members.map(member=>copies.get(member) as GroupMember),owner))
+      }else if(shape.array){
+        copies.set(original,Object.freeze(shape.entries.map(([,member])=>resolve(member))))
+      }else{
+        const fields=Object.fromEntries(shape.entries.map(([name,member])=>[name,resolve(member)]))
+        copies.set(original,shape.identity?registerPart(fields,shape.identity):Object.freeze(fields))
+      }
+    }
+    return copies.get(source) as TransformTarget
   })
   transformedCollections.add(values as object)
   return values
@@ -1568,7 +1610,9 @@ function prepareTransform(source:unknown,transform:object,pending:PendingPathCus
   }catch(error){discardPacket(raw);throw error}
 }
 
-/** Translate, optionally mirror X, scale and rotate in Y-up degrees around the destination. */
+/** Translate, optionally mirror X, scale and rotate in Y-up degrees around the destination.
+ * Part scalar fields retain their original values. Read measurements from
+ * the transformed geometry for updated lengths and angles. */
 export function transform<S extends TransformTarget>(source:S,options:TransformOptions):TransformResult<S>
 export function transform<S extends TransformTarget>(input:TransformInput<S>):TransformResult<S>
 export function transform(input:unknown,...rest:unknown[]):unknown{
@@ -1724,8 +1768,12 @@ export function group(members: readonly GroupMember[]): Group {
       throw new TypeError('Expected a constructed Point, Path or Group at member ' + i)
     snapshot.push(member)
   }
+  return registerGroup(snapshot,activeInvocation)
+}
+
+function registerGroup(snapshot: GroupMember[], invocation: object | undefined): Group {
   const handle: Group = Object.freeze(Object.create(groupPrototype))
-  groups.set(handle, { members: Object.freeze(snapshot), invocation: activeInvocation })
+  groups.set(handle, { members: Object.freeze(snapshot), invocation })
   constructedGroup=true
   return markPartValue(handle)
 }
@@ -1910,6 +1958,12 @@ export function returnedGroupOccurrences(observations: readonly GroupObservation
   }))
 }
 
+function registerPart<O extends object>(result: O, identity: object): Part<O> {
+  const value = Object.freeze({ ...result, [partKind]: true as const })
+  partResults.set(value, identity)
+  return value
+}
+
 const applySourceFunction=Reflect.apply
 export function definePart<I extends object, O extends object>(draw: (input: I) => O): (input: I) => Part<O> {
   if (typeof draw !== 'function') throw new TypeError('Expected a part definition function')
@@ -1923,9 +1977,7 @@ export function definePart<I extends object, O extends object>(draw: (input: I) 
       try {
         const result = draw(input)
         if (typeof result !== 'object' || result === null || Array.isArray(result)) throw new TypeError('Expected named part result')
-        const value = Object.freeze({ ...result, [partKind]: true as const })
-        partResults.set(value, activeInvocation)
-        return value
+        return registerPart(result, activeInvocation)
       } finally {
         activeInvocation = parent
       }
