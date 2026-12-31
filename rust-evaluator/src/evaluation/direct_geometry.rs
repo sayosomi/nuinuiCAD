@@ -124,6 +124,10 @@ enum Geometry {
     NativePathRelease {
         reference: Object<WirePath>,
     },
+    NativePathVerifyOffsetJoined {
+        reference: Object<WirePath>,
+        path: Object<WirePath>,
+    },
     NativePathStats {
         instance: String,
     },
@@ -1585,6 +1589,24 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
                 }),
         } => native_path_reference::release(&instance, &slot, &generation),
         Geometry::NativePathRelease { .. } => Err("Expected a native path reference".into()),
+        Geometry::NativePathVerifyOffsetJoined {
+            reference:
+                Object(WirePath::NativeRef {
+                    instance,
+                    slot,
+                    generation,
+                }),
+            path: Object(path @ WirePath::JoinedPath { .. }),
+        } => {
+            // Evidence only: this does not admit raw geometry, allocate a
+            // token, remeasure or perform any construction. Compare the exact
+            // decoded receipt against the live native-owned record.
+            let receipt = serde_json::to_value(path).map_err(|e| e.to_string())?;
+            native_path_reference::verify_offset_joined(&instance, &slot, &generation, &receipt)
+        }
+        Geometry::NativePathVerifyOffsetJoined { .. } => {
+            Err("Expected an offset-joined native path receipt".into())
+        }
         Geometry::Point { x, y } => Ok(json!({"point":pair(wire_point([x,y])?)?})),
         Geometry::Offset { from, dx, dy } => {
             let (dx, dy) = (dx.0, dy.0);

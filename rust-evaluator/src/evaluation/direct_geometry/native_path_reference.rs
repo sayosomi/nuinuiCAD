@@ -230,6 +230,20 @@ impl Store {
         let slot = self.locate(instance, slot, generation)?;
         Ok(self.slots[slot].as_ref().ok_or_else(invalid)?.offset_joined)
     }
+    fn verify_offset_joined(
+        &self,
+        instance: &str,
+        slot: &str,
+        generation: &str,
+        receipt: &Value,
+    ) -> Result<Value, String> {
+        let slot = self.locate(instance, slot, generation)?;
+        let entry = self.slots[slot].as_ref().ok_or_else(invalid)?;
+        if !entry.offset_joined || entry.geometry != *receipt {
+            return Err("Native offset join receipt inconsistent with retained geometry".into());
+        }
+        Ok(json!({}))
+    }
     fn release(&mut self, instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
         let slot = self.locate(instance, slot, generation)?;
         let entry = self.slots[slot].take().ok_or_else(invalid)?;
@@ -290,6 +304,17 @@ pub(super) fn retain_offset_joined(geometry: &Value) -> Result<Value, String> {
 }
 pub(super) fn offset_joined(instance: &str, slot: &str, generation: &str) -> Result<bool, String> {
     STORE.with(|s| s.borrow().offset_joined(instance, slot, generation))
+}
+pub(super) fn verify_offset_joined(
+    instance: &str,
+    slot: &str,
+    generation: &str,
+    receipt: &Value,
+) -> Result<Value, String> {
+    STORE.with(|s| {
+        s.borrow()
+            .verify_offset_joined(instance, slot, generation, receipt)
+    })
 }
 pub(super) fn release(instance: &str, slot: &str, generation: &str) -> Result<Value, String> {
     STORE.with(|s| s.borrow_mut().release(instance, slot, generation))

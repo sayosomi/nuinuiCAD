@@ -2,7 +2,7 @@
 // only the decoded receipt, after the native store allocated real tokens.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { point, segment, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
+import { point, segment, bezier, offsetLine, join, split, reverse, pathDistance, onLine } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, nativePathReferenceStats, disposeNativePathReferences } from '@nuinuicad/sdk/development'
 const artifact=process.env.NUI_GEOMETRY_WASM
 if(!artifact)throw Error('Expected real WASM')
@@ -54,7 +54,7 @@ for(const corrupt of reverseCorruptions){
 const reverseNear=reverse(pair.near);assert.equal(reverseNear.length,4)
 const joined=join([source])
 const joinedStats=stats()
-type JoinReceipt=NativePeer & {path:NativePeer['path'] & {closed:boolean;start:{x:number;y:number};segments:{length:number}[]};offsetDerived?:unknown}
+type JoinReceipt=NativePeer & {path:NativePeer['path'] & {closed:boolean;start:{x:number;y:number};startTangentAngleDeg:number|null;segments:{length:number}[]};offsetDerived?:unknown}
 const joinReceipt=(g:unknown):g is JoinReceipt=>record(g)&&record(g.path)&&g.path.kind==='joinedPath'
 const joinCorruptions:((g:JoinReceipt)=>void)[]=[g=>{delete g.offsetDerived},g=>{g.offsetDerived=1},
   g=>{g.path.closed=true},g=>{g.path.start.x=999},g=>{g.extra=true},g=>{g.path.length=999},g=>{g.path.segments[0]!.length=999;g.path.length=999}]
@@ -65,6 +65,26 @@ for(const operation of [()=>join([source]),()=>join([joined]),()=>reverse(joined
     assert.deepEqual(onLine(joined,{ratio:.5}),point(5,-2))
   }
 }
+// Interior geometry can be permuted without changing endpoints or the
+// primitive sum. The retained native token must prove the exact order.
+const gap=offsetLine([bezier(point(0,0),point(100,0),{startAngle:0,startLength:65,endAngle:45,endLength:65})],30,{side:'left'})
+const gapJoined=join([gap])
+const gapStats=stats()
+const reorder=(g:JoinReceipt)=>{
+  const segments=g.path.segments
+  assert.ok(segments.length>=4)
+  ;[segments[1],segments[2]]=[segments[2]!,segments[1]!]
+  g.path.length=segments.reduce((sum,s)=>sum+s.length,0)
+}
+for(const operation of [()=>join([gap]),()=>join([gapJoined])]){
+  assert.throws(()=>badReceipt(operation,joinReceipt,reorder),/Native offset join receipt inconsistent/)
+  assert.deepEqual(stats(),gapStats)
+  assert.deepEqual(onLine(gapJoined,{ratio:.25}),onLine(gap,{ratio:.25}))
+}
+assert.throws(()=>badReceipt(()=>reverse(gapJoined),joinReceipt,g=>{
+  g.path.startTangentAngleDeg=g.path.startTangentAngleDeg===0?1:0
+}),/Native offset join receipt inconsistent/)
+assert.deepEqual(stats(),gapStats)
 const ordinary=segment(point(0,0),point(10,0))
 assert.throws(()=>badReceipt(()=>join([ordinary]),joinReceipt,g=>{g.offsetDerived=true}))
 // A malformed response that duplicates a still-live source's native token

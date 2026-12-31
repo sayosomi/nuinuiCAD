@@ -816,6 +816,20 @@ test('native offset-origin join preserves gaps, chain lineage, exact stored prim
       assert.deepEqual(output.path.segments,root.path.segments)
     }
     close(Math.max(0,...single.path.segments.slice(1).map((s,i)=>Math.hypot(s.start.x-single.path.segments[i].end.x,s.start.y-single.path.segments[i].end.y))),gap)
+    const verify=(reference,path)=>exact({op:'nativePathVerifyOffsetJoined',reference,path})
+    const retainedBefore=result({op:'nativePathStats',instance})
+    assert.equal(verify(single.reference,single.path).ok,true)
+    if(gap>0){
+      const reordered=structuredClone(single.path)
+      assert.ok(reordered.segments.length>=4)
+      ;[reordered.segments[1],reordered.segments[2]]=[reordered.segments[2],reordered.segments[1]]
+      reordered.length=reordered.segments.reduce((sum,s)=>sum+s.length,0)
+      assert.equal(verify(single.reference,reordered).ok,false)
+    }
+    assert.equal(verify(root.reference,single.path).ok,false)
+    assert.equal(verify(single.path,single.path).ok,false)
+    assert.equal(verify(single.reference,{...single.path,startTangentAngleDeg:single.path.startTangentAngleDeg===0?1:0}).ok,false)
+    assert.deepEqual(result({op:'nativePathStats',instance}),retainedBefore)
     const end=root.path.end,lead={kind:'line',start:{x:end.x+10,y:end.y},end,length:10,startAngleDeg:180,endAngleDeg:180}
     const automatic=join([lead,root.reference]),automaticChain=join([lead,chain.reference])
     close(automatic.path.length,autoLength)
@@ -838,6 +852,7 @@ test('native offset-origin join preserves gaps, chain lineage, exact stored prim
     assert.equal(exact({op:'split',source:single.reference,at:xy(single.path.start),retention:'required'}).ok,false)
     assert.equal(exact({op:'extract',source:single.reference,left:{kind:'start'},right:{kind:'end'}}).ok,false)
     result({op:'nativePathRelease',reference:single.reference})
+    assert.equal(verify(single.reference,single.path).ok,false)
     assert.equal(exact({op:'reverse',path:single.reference}).ok,false)
     assert.equal(result({...station,path:chain.reference}).point.length,2)
   }

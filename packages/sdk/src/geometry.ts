@@ -572,6 +572,10 @@ function segmentedPathResult(value:unknown,kind:'joinedPath'|'offsetLine',statio
       if(raw.closed!==mode.closed||!exactPoint(start,first)||!exactPoint(end,last)||
         raw.closed&&Math.hypot(start.x-end.x,start.y-end.y)>1e-9*(1+8*Number.EPSILON)||
         (mode.reverseOf?length!==mode.reverseOf.length:reverseSum))throw Error('Inconsistent native offset join result')
+      // Retained native geometry is the authority, including the exact
+      // primitive order, all measurements and deliberate internal gaps.
+      // This is a local WASM evidence comparison, not a second evaluator.
+      objectRecord(construct('nativePathVerifyOffsetJoined',{reference:result.reference,path:raw}),[])
       if(mode.reverseOf){
         const old=joinedEvidence.get(mode.reverseOf)!.segments
         if(old.length!==segments.length||!segments.every((s,i)=>{
