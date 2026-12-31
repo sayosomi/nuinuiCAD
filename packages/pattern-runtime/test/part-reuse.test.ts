@@ -1055,3 +1055,79 @@ test('actual certified Canvas Bezier handles bind indexed controls and preserve 
     assert.equal((await onPage(page,step,{angle:1,length:7})).status,'error')
   }
 }))
+
+test('actual certified Canvas station drag retains hidden ordered paths, fixed operands and exact visits',()=>withCertifiedDragWorker(async({text,snapshot,page,oracle,onPage})=>{
+  const template=text.replace('point,offset','point,onLine,between,polyline,arc,bezier,reverse,join,offsetLine,offset')
+  for(const [kind,call] of [
+    ['segment',"onLine(segment(base,point(50,0)),+12,'end')"],
+    ['arc',"onLine(arc(base,50,0,90),{distance:-12})"],
+    ['bezier',"onLine({path:bezier(base,point(50,0),{startAngle:30,startLength:10,endAngle:10,endLength:10}),ratio:0.25,from:'end'})"],
+    ['polyline',"onLine(reverse(polyline([base,point(10,0),point(20,10),point(30,0),point(40,0)])),{ratio:0.25,from:'end'})"],
+    ['joinedPath',"onLine(join([segment(base,point(10,0)),arc(base,10,0,90)]),{distance:12})"],
+    ['offsetLine',"onLine(offsetLine([segment(base,point(50,0))],3),{ratio:0.25})"],
+    ['segment',"between(base,point(50,0),{ratio:0.25})"],
+    ['segment',"between({start:base,end:point(50,0),distance:12})"],
+  ] as const){
+    const source=template.replace('offset({from:base,dx:-18,dy:2})',call)
+    const current={...snapshot,files:[{path:'entry.ts',text:source}]}
+    const ordinary=await preparePattern(current,entry,auth(current),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(current))
+    const before=await onPage(page,ordinary,{})
+    if(before.status!=='success')assert.fail(JSON.stringify(before))
+    const selected=before.sourceOutputs?.find(o=>o.path.join('.')==='parent.leaf.tip')
+    const sites=ordinary.sourceSites,inspections=before.sourceInspections
+    assert.ok(selected&&sites&&inspections)
+    const eligible=(rows:typeof inspections)=>inspectNumericDragRoster(sites,current,entry,auth(current),before.sourceOutputs!,rows)
+      .some(path=>path.join('.')==='parent.leaf.tip')
+    assert.ok(eligible(inspections),call)
+    assert.ok(!eligible(inspections.filter(r=>r.target.site!==selected.site||r.role!=='result')))
+    assert.ok(!eligible([...inspections,...inspections.filter(r=>r.target.site===selected.site)]))
+    const prepared=await preparePattern(current,entry,auth(current),{numericDrag:{sites,selected,inspections}})
+    const target=prepared.stationDragTarget
+    assert.ok(target&&prepared.reusable)
+    assert.equal(target.geometry.kind,kind)
+    assert.equal(target.from,call.includes("'end'")?'end':'start')
+    assert.equal(target.mode,call.includes('ratio')?'ratio':'distance')
+    const cold=await onPage(page,prepared,target.original)
+    if(cold.status!=='success'||!cold.trace)assert.fail(JSON.stringify(cold))
+    assert.deepEqual(cold.canvasGeometry,before.canvasGeometry)
+    assert.deepEqual(counts(cold.trace),{evaluated:6,reused:0})
+    const motion={station:target.mode==='ratio'?0.625:17}
+    const moved=await onPage(page,prepared,motion)
+    if(moved.status!=='success'||!moved.trace)assert.fail(JSON.stringify(moved))
+    assert.deepEqual(counts(moved.trace),{evaluated:4,reused:2})
+    assert.equal(moved.sourceInspections,undefined)
+    const edits=planNumericDragEdits(target,source,motion)
+    assert.ok(edits&&edits.length===1)
+    const next=source.replace(call,call.replace(/[-+]?12|0\.25/u,(call.includes('+')?'+':'')+motion.station))
+    const edit=edits[0]!
+    assert.equal(source.slice(0,edit.range.start)+edit.newText+source.slice(edit.range.end),next)
+    const proposal={...current,revision:'station-next',files:[{path:'entry.ts',text:next}]}
+    const fresh=await preparePattern(proposal,entry,auth(proposal),{canvasPreview:true})
+    await oracle.evaluate(a=>window.patternTest.reset(a,5000),auth(proposal))
+    const after=await onPage(oracle,fresh,{})
+    if(after.status!=='success')assert.fail(JSON.stringify(after))
+    assert.deepEqual(moved.canvasGeometry,after.canvasGeometry)
+    assert.deepEqual(moved.value,after.value)
+    assert.ok(fresh.sourceSites&&after.sourceOutputs&&after.sourceInspections)
+    const verify=(rows:typeof inspections)=>verifyNumericDragProposal(sites,fresh.sourceSites!,target,selected,edits,next,motion,after.sourceOutputs!,rows)
+    assert.ok(verify(after.sourceInspections))
+    assert.ok(!verify(after.sourceInspections.filter(r=>r.role!==target.mode)))
+    assert.ok(!verify(after.sourceInspections.map(row=>row.role==='from'?{...row,value:{kind:'choice',value:target.from==='end'?'start':'end'}}:
+      row.role==='start'&&row.value.kind==='point'?{...row,value:{kind:'point',point:{...row.value.point,x:999}}}:row)))
+    if(kind==='polyline'){
+      await assert.rejects(preparePattern(current,entry,auth(current),{numericDrag:{sites,selected:{...selected,instance:'stale'},inspections}}))
+      assert.ok(!eligible(inspections.map(row=>row.onLineSource?{...row,onLineSource:{...row.onLineSource,instance:'stale'}}:row)))
+      // Mirror only the interior knot. Endpoints, tangents and total length stay equal.
+      const mirror=(rows:typeof inspections)=>rows.map(row=>{
+        if(row.onLinePath?.kind!=='polyline')return row
+        const onLinePath=structuredClone(row.onLinePath)
+        for(const segment of onLinePath.segments)for(const p of [segment.start,segment.end])if(p.y===10)Object.assign(p,{y:-10})
+        return {...row,onLinePath}
+      })
+      assert.ok(!verify(mirror(after.sourceInspections)))
+      const forged=await preparePattern(current,entry,auth(current),{numericDrag:{sites,selected,inspections:mirror(inspections)}})
+      assert.equal((await onPage(page,forged,target.original)).status,'error')
+    }
+  }
+}))
