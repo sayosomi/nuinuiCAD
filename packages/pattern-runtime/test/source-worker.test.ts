@@ -1066,6 +1066,9 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.deepEqual(pairOutputs.filter(o=>o.path[0]==='halves').map(o=>o.projection).sort(),['far','far.end','far.start','near','near.end','near.start'])
     assert.ok(pairOutputs.every(o=>o.ordinal===nearOutput.ordinal&&o.instance===nearOutput.instance&&o.pathKind==='bezier'))
     assert.equal(nearOutput.projection,'near');assert.equal(farOutput.projection,'far')
+    const nearEnd=pairOutputs.find(o=>o.path.join('.')==='halves.near.end')!,farStart=pairOutputs.find(o=>o.path.join('.')==='halves.far.start')!
+    assert.notEqual(nearEnd.splitId,farStart.splitId)
+    assert.equal(new Set(pairOutputs.filter(o=>o.path[0]==='halves').map(o=>o.splitId)).size,6)
     const pairRows=splitInspections.filter(r=>r.target.site===splitCall.id)
     assert.equal(pairRows.length,4);assert.equal(splitUses.filter(u=>u.target.site===splitCall.id).length,2)
     assert.ok(validInspectionSites(splitSites,splitInspections))
@@ -1079,6 +1082,8 @@ export const view=canvas({draw:()=>Drawing({})})
       assert.equal(validInspectionSites(splitSites,splitInspections.filter(x=>x!==r)),false)
       assert.equal(validInspectionSites(splitSites,[...splitInspections,r]),false)
     }
+    const nearRow=pairRows.find(r=>r.target.projection==='near'&&r.role==='result')!,farRow=pairRows.find(r=>r.target.projection==='far'&&r.role==='result')!
+    assert.equal(validInspectionSites(splitSites,splitInspections.map(r=>r===farRow?{...r,splitEndpoints:{...r.splitEndpoints!,start:nearRow.splitEndpoints!.end}}:r)),false)
     const wrongFar=splitInspections.map(r=>r.target.site===splitCall.id&&r.target.projection==='far'?{...r,target:{...r.target,projection:'near' as const}}:r)
     assert.equal(validInspectionSites(splitSites,wrongFar),false)
     const copyOffset=splitText.indexOf('return {')
@@ -1100,6 +1105,13 @@ export const view=canvas({draw:()=>Drawing({})})
     }
     const swapped=splitOutputs.map(o=>o===nearOutput?{...o,projection:'far' as const}:o)
     assert.equal((await replaySplit({...splitRun,sourceOutputs:swapped})).sourceOutputs,undefined)
+    const wrongCut=splitOutputs.map(o=>o===nearEnd?{...o,projection:'far.start' as const}:o)
+    assert.equal((await replaySplit({...splitRun,sourceOutputs:wrongCut})).sourceOutputs,undefined,'coincident cut endpoints do not share identity')
+    const cutUse=splitUses.find(u=>u.target.projection==='scalar'&&u.input?.projection==='near.end')!
+    assert.ok(cutUse)
+    const wrongCutUse=splitUses.map(u=>u===cutUse?{...u,input:{...u.input!,projection:'far.start' as const}}:u)
+    assert.equal(matchingScalarLedgers(wrongCutUse,splitInspections),false,'same-coordinate wrong-half scalar input')
+    assert.equal((await replaySplit({...splitRun,sourceUses:wrongCutUse})).sourceOutputs,undefined)
     const scalarPathUse=splitUses.find(u=>u.target.projection==='scalar'&&u.role==='path'&&u.input?.projection==='near')!
     const wrongScalar=splitUses.map(u=>u===scalarPathUse?{...u,input:farOutput}:u)
     // Same kind, different result: use an asymmetric cut below for the

@@ -889,8 +889,8 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
       recordSourceUses(pair.near,references.map(r=>r.role==='source'?{...r,pathKinds:{input:(r.value as Path).kind,result:pair.near.kind}}:r))
       if(sourceInspectionActive()){
-        recordSourceInspections(pair.near,[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(pair.near)}])
-        recordSourceInspections(pair.far,[{role:'result',value:inspectionValue(pair.far)}])
+        recordSourceInspections(pair.near,[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(pair.near)}],[pair.near.start,pair.near.end])
+        recordSourceInspections(pair.far,[{role:'result',value:inspectionValue(pair.far)}],[pair.far.start,pair.far.end])
       }
       consumedInputs.delete(pair)
     }

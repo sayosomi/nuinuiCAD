@@ -1,6 +1,7 @@
+import { matchesSplitObject } from './split-invocation.ts'
 import type { SourceInvocation, SourceUse, SourceInspection, InspectionValue } from '@nuinuicad/sdk/development'
 import type { SourceSites } from './source-sites.ts'
-import { scalarMeasurementOperands, sourceReferenceKind, resultProjection, endpointProjection, isResultProjection } from './source-operation.ts'
+import { scalarMeasurementOperands, sourceReferenceKind, resultProjection, endpointProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
 
 const frameKey=(o:SourceInvocation)=>JSON.stringify(o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal]))
 export const resultReceiptKey=(o:SourceInvocation)=>JSON.stringify([o.site,o.instance,o.ordinal,frameKey(o),resultProjection(o.projection)])
@@ -61,12 +62,14 @@ export function matchingScalarLedgers(uses:readonly SourceUse[]|undefined,inspec
   if(u.length!==i.length)return false
   if(!u.length)return true
   const slots=new Map(i.map(item=>[slotKey(item.target,item.role),item.value]))
-  const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r.value]))
+  const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r]))
   return u.every(use=>{
     const value=slots.get(slotKey(use.target,use.role))
     if(!value)return false
     if(!use.input)return true // genuine operand, no accessible reference proof
-    const expected=projectedSummary(producers.get(resultReceiptKey(use.input)),use.input.projection)
+    const producer=producers.get(resultReceiptKey(use.input))
+    if(isSplitProjection(use.input.projection)&&!matchesSplitObject(use.input,producer))return false
+    const expected=projectedSummary(producer?.value,use.input.projection)
     return expected!==undefined&&sameSummary(expected,value)
   })
 }

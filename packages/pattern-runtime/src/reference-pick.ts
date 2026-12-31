@@ -118,7 +118,7 @@ export function referenceDraftHole(table:SourceSites,before:ReadonlyMap<string,s
 }
 
 export function sameReferenceOccurrence(a:SourceInvocation,b:SourceInvocation):boolean{
-  return a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection
+  return a.instance===b.instance&&a.site===b.site&&a.ordinal===b.ordinal&&a.projection===b.projection&&a.splitId===b.splitId
     &&a.frames.length===b.frames.length&&a.frames.every((f,i)=>sameFrame(f,b.frames[i]!))
 }
 

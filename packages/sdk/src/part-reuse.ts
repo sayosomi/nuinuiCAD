@@ -5,8 +5,8 @@ type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
 type SourceCoordinate = Readonly<{instance:string;site:string;ordinal:number;frames:readonly SourceFrame[]}>
 export type SourceProjection='result'|'start'|'end'|'center'|'near'|'far'|'near.start'|'near.end'|'far.start'|'far.end'
-export type SourceOccurrence = Readonly<SourceCoordinate & {projection:SourceProjection;pathKind?:SourcePathKind}>
-export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';pathKind?:never}>
+export type SourceOccurrence = Readonly<SourceCoordinate & {projection:SourceProjection;pathKind?:SourcePathKind;splitId?:number}>
+export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';pathKind?:never;splitId?:never}>
 export type BindingReference = Readonly<{binding:string;members:readonly string[];instance:string;ordinal:number;count:number;totalCount:number;frames:readonly SourceFrame[]}>
 export type SourcePathKind='segment'|'bezier'|'arc'|'polyline'|'joinedPath'
 export type SourceUse = Readonly<{target:SourceInvocation;role:string;input?:SourceOccurrence;pathKinds?:Readonly<{input:SourcePathKind;result:SourcePathKind}>}>
@@ -15,11 +15,11 @@ export type InspectionValue = Readonly<
   {kind:'number';value:number} | {kind:'boolean';value:boolean} | {kind:'choice';value:'clockwise'|'counterclockwise'|'start'|'end'|'external'|'internal'|'left'|'right'|'convex'|'concave'} | {kind:'point';point:InspectionPoint} |
   {kind:'path';pathKind:SourcePathKind;start:InspectionPoint;end:InspectionPoint;length:number;startAngleDeg?:number;endAngleDeg?:number;center?:InspectionPoint;radius?:number;sweepAngleDeg?:number;direction?:'clockwise'|'counterclockwise';startRadiusAngleDeg?:number;endRadiusAngleDeg?:number}
 >
-export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue}>
+export type SourceInspection = Readonly<{target:SourceInvocation;role:string;value:InspectionValue;splitEndpoints?:Readonly<{start:number;end:number}>}>
 export type BindingInspection = Readonly<{binding:string;instance:string;ordinal:number;frames:readonly SourceFrame[];value:InspectionValue|{kind:'unavailable'};geometry?:SourceOccurrence}>
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
-type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type SourceRecording = { receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -270,7 +270,7 @@ export function runNumericDragEvaluation<T>(target:NumericDragTarget,input:unkno
 // transaction. It never keys, freezes, or replays author values for caching.
 export function beginSourceEvaluation(bindingMode=false) {
   beginPartEvaluation()
-  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
+  transaction!.source={receipts:new WeakMap(),calls:new Map(),disabled:false,recorded:0,splitObjects:0,bindings:[],bindingCalls:new Map(),bindingOverflow:false,uses:[],usesOverflow:false,usesChars:0,inspections:[],inspectionsOverflow:false,inspectionChars:0,bindingInspections:[],bindingInspectionCalls:new Map(),bindingInspectionChars:0,bindingInspectionsOverflow:false,bindingMode}
 }
 export function endSourceEvaluation() {
   finishPartEvaluation(false)
@@ -309,9 +309,9 @@ export function recordSplitGeometry(site:string,near:{start:object;end:object;ki
   if(!source||!coordinate)return
   for(const [projection,path] of [['near',near],['far',far]] as const){
     const evidence={...coordinate,pathKind:path.kind}
-    source.receipts.set(path,{...evidence,projection})
-    source.receipts.set(path.start,{...evidence,projection:`${projection}.start`})
-    source.receipts.set(path.end,{...evidence,projection:`${projection}.end`})
+    source.receipts.set(path,{...evidence,projection,splitId:source.splitObjects++})
+    source.receipts.set(path.start,{...evidence,projection:`${projection}.start`,splitId:source.splitObjects++})
+    source.receipts.set(path.end,{...evidence,projection:`${projection}.end`,splitId:source.splitObjects++})
   }
 }
 
@@ -323,22 +323,27 @@ export function sourceInspectionActive():boolean {
   const source=transaction?.source
   return !!source&&source.bindingMode&&!source.disabled&&!source.inspectionsOverflow
 }
-export function recordSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[]):void{
+export function recordSourceInspections(result:object,values:readonly {role:string;value:InspectionValue}[],endpoints?:readonly [object,object]):void{
   const source=transaction?.source
   if(!source||!sourceInspectionActive())return
-  appendSourceInspections(source.receipts.get(result),values)
+  const target=source.receipts.get(result)
+  if(endpoints){
+    const start=source.receipts.get(endpoints[0])?.splitId,end=source.receipts.get(endpoints[1])?.splitId
+    if(start===undefined||end===undefined||target?.splitId===undefined){source.inspectionsOverflow=true;source.inspections=[];return}
+    appendSourceInspections(target,values.map(v=>v.role==='result'?{...v,splitEndpoints:{start,end}}:v))
+  }else appendSourceInspections(target,values)
 }
-function appendSourceInspections(target:SourceInvocation|undefined,values:readonly {role:string;value:InspectionValue}[]):void{
+function appendSourceInspections(target:SourceInvocation|undefined,values:readonly Omit<SourceInspection,'target'>[]):void{
   const source=transaction?.source
   if(!source||!sourceInspectionActive())return
   if(!target){source.inspectionsOverflow=true;source.inspections=[];return}
   const targetChars=target.site.length+target.instance.length+target.frames.reduce((n,f)=>n+f.site.length+f.instance.length,0)
-  for(const {role,value} of values){
+  for(const {role,value,splitEndpoints} of values){
     // The trusted caller constructs bounded, primitive geometry summaries.
     // Keep the independent inspection ledger all-or-nothing.
     source.inspectionChars+=targetChars+role.length+128
     if(source.inspections.length>=10000||source.inspectionChars>2*1024*1024){source.inspectionsOverflow=true;source.inspections=[];return}
-    source.inspections.push({target,role,value})
+    source.inspections.push({target,role,value,...(splitEndpoints?{splitEndpoints}:{})})
   }
 }
 export function bindingInspectionActive():boolean{

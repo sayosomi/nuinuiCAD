@@ -1,6 +1,6 @@
-import { completeSplitUseRosters } from './split-invocation.ts'
+import { completeSplitUseRosters, matchesSplitObject } from './split-invocation.ts'
 import { completeScalarRosters, matchingScalarLedgers, validScalarUse, projectedSummary, sameSummary, resultReceiptKey } from './scalar-invocation.ts'
-import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection } from './source-operation.ts'
+import { validSourceProjection, sourceMatchesPathKind, sourceProducesScalar, validInvocationProjection, sourceReferenceKind, hasDynamicPathKind, operandProjection, isResultProjection, isSplitProjection } from './source-operation.ts'
 import { authorized } from './contracts.ts'
 import { validCanvasGeometry } from './canvas-geometry.ts'
 import { validInspectionSites, validBindingInspectionSites } from './source-inspection.ts'
@@ -213,6 +213,12 @@ function matchingSplitLedgers(sites:SourceSites,value:unknown,outputs:readonly S
   }
   if(groups.size!==byInvocation.size)return false
   const producers=new Map((inspections??[]).filter(r=>isResultProjection(r.target.projection)&&r.role==='result').map(r=>[resultReceiptKey(r.target),r.value]))
+  const exactResults=new Map(rows.filter(r=>r.role==='result').map(r=>[resultReceiptKey(r.target),r]))
+  const exactObject=(o:SourceUse['target'])=>matchesSplitObject(o,exactResults.get(resultReceiptKey(o)))
+  for(const use of uses??[]){
+    if(ids.has(use.target.site)&&!exactObject(use.target))return false
+    if(use.input&&ids.has(use.input.site)&&!exactObject(use.input))return false
+  }
   for(const [key,{source,at}] of groups){
     const group=byInvocation.get(key)
     if(!at||!group||group.length!==4)return false
@@ -239,14 +245,14 @@ function matchingSplitLedgers(sites:SourceSites,value:unknown,outputs:readonly S
   }
   for(const output of outputs??[])if(ids.has(output.site)){
     const expected=summary(output)
-    if(!groups.has(anchor(output))||!expected)return false
+    if(!groups.has(anchor(output))||!expected||!exactObject(output))return false
     let actual=value
     for(const key of output.path){if(!actual||typeof actual!=='object'||!Object.hasOwn(actual,key))return false;actual=(actual as Record<string,unknown>)[key]}
     if(!comparable(expected,actual))return false
   }
   for(const binding of bindings??[])if(binding.geometry&&ids.has(binding.geometry.site)){
     const expected=summary(binding.geometry)
-    if(!expected||!groups.has(anchor(binding.geometry))||!sameSummary(expected,binding.value))return false
+    if(!expected||!groups.has(anchor(binding.geometry))||!exactObject(binding.geometry)||!sameSummary(expected,binding.value))return false
   }
   return true
 }
@@ -273,7 +279,7 @@ function validOutputs(sites: SourceSites,value:unknown,outputs:readonly SourceOu
           :calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition)
         ||!Array.isArray(b.members)||b.members.length>16||b.members.some((m:unknown)=>typeof m!=='string')))return false
     }
-    if(!validSourceProjection(call.operation,output.projection))return false
+    if(!validSourceProjection(call.operation,output.projection)||(isSplitProjection(output.projection)?!Number.isSafeInteger(output.splitId)||output.splitId!<0:output.splitId!==undefined))return false
     const path=JSON.stringify(output.path)
     if(seen.has(path))return false
     seen.add(path)
@@ -304,6 +310,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
       &&occurrence.instance===(occurrence.frames.at(-1)?.instance??'entry')
       &&occurrence.frames.every((frame:SourceOutput['frames'][number])=>calls.get(frame.site)?.operation==='part')
       &&(target?validInvocationProjection(call.operation,occurrence.projection):validSourceProjection(call.operation,occurrence.projection))
+      &&(isSplitProjection(occurrence.projection)?Number.isSafeInteger(occurrence.splitId)&&occurrence.splitId!>=0:occurrence.splitId===undefined)
       &&(hasDynamicPathKind(call.operation)?sourceMatchesPathKind(call.operation,occurrence.pathKind):occurrence.pathKind===undefined)
   }
   const seen=new Set<string>()
