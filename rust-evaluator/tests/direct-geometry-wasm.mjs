@@ -663,3 +663,38 @@ test('native reference lane retains actual immutable offset across buffer reset,
   assert.deepEqual(wire(a,offset),ordinary)
   assert.equal(wire(b,{...station,path:other.geometry.reference}).ok,true)
 })
+
+test('retained native mixed offset preserves sampled junction and primitive measurements',async()=>{
+  const h=await host(),exact=g=>h.raw('{"version":1,"geometry":'+JSON.stringify(g,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const instance='31415926535897932384626433832795'
+  result({op:'nativePathInit',instance})
+  const arc=result({op:'arc',center:[0,0],radius:10,startAngle:0,endAngle:90,direction:'counterclockwise'}).path
+  const cubic=result({op:'bezier',start:xy(arc.end),startAngle:30,startLength:20,intermediates:[],end:[50,60],endAngle:60,endLength:20})
+  const request={op:'offsetLine',sources:[arc,{kind:'bezierCurve',segments:cubic.segments,length:cubic.length}],distance:3,side:'right',closed:false,suppressTrimWarnings:false}
+  const raw=result(request),{reference,...retained}=result({...request,retention:'required'})
+  assert.deepEqual(retained,raw)
+  const endpoint=raw.path.segments[0].end
+  close(Math.hypot(endpoint.x,endpoint.y),13-0.004784357092608715)
+  close(xy(endpoint),xy(raw.path.segments[1].start))
+  close(raw.path.length,79.26070908420937)
+  for(const from of ['start','end'])for(const ratio of [0,.05,.25,.5,.95,1]){
+    const op={op:'onLine',from,placement:{kind:'ratio',value:ratio}}
+    assert.deepEqual(result({...op,path:reference}),result({...op,path:raw.path}))
+  }
+  const measure={op:'pathDistance',point1:xy(raw.path.start),point2:xy(raw.path.end)}
+  assert.deepEqual(result({...measure,path:reference}),result({...measure,path:raw.path}))
+  const reversed=result({op:'reverse',path:reference})
+  assert.deepEqual(reversed,result({op:'reverse',path:raw.path}))
+  assert.equal(reversed.path.length,raw.path.length)
+  assert.deepEqual(reversed.path.start,raw.path.end)
+  assert.deepEqual(reversed.path.end,raw.path.start)
+  const forged=structuredClone(raw.path);forged.segments[0].end.x*=.9;forged.segments[0].end.y*=.9
+  const station={op:'onLine',from:'start',placement:{kind:'ratio',value:.5}}
+  assert.equal(exact({...station,path:forged}).ok,false)
+  assert.equal(exact({...station,path:{...reference,segments:raw.path.segments}}).ok,false)
+  assert.equal(result({op:'nativePathStats',instance}).primitives,raw.path.segments.length)
+  result({op:'nativePathRelease',reference})
+  assert.equal(exact({...station,path:reference}).ok,false)
+  result({op:'nativePathDispose',instance})
+})
