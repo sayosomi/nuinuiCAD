@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
 const scenario=process.argv.slice(2)
-if(scenario.length>1||(scenario.length===1&&!['--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
-const testScenario=scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
+if(scenario.length>1||(scenario.length===1&&!['--endpoint-processing','--clear-selection','--blank-menu','--keyboard-pick','--space-pan','--viewport-grid','--command-boundary','--command-matrix','--command-menu','--numeric-drag','--numeric-step','--return-geometry','--inspection','--arc','--polyline','--reverse','--join','--on-line','--between','--polar-line','--line-distance','--line-angle','--scalar-measure','--path-pick','--intersection','--common-tangent','--tangent-offset','--bezier-feature','--extract','--split-geometry','--offset-split','--offset-line','--offset-source'].includes(scenario[0])))throw Error('Usage: runTypeScriptCanvasHostTest.mjs [--endpoint-processing|--clear-selection|--blank-menu|--keyboard-pick|--space-pan|--viewport-grid|--command-boundary|--command-matrix|--command-menu|--numeric-drag|--numeric-step|--return-geometry|--inspection|--arc|--polyline|--reverse|--join|--on-line|--between|--polar-line|--line-distance|--line-angle|--scalar-measure|--path-pick|--intersection|--common-tangent|--tangent-offset|--bezier-feature|--extract|--split-geometry|--offset-split|--offset-line|--offset-source]')
+const testScenario=scenario[0]==='--endpoint-processing'?'endpointProcessing':scenario[0]==='--clear-selection'?'clearSelection':scenario[0]==='--blank-menu'?'blankMenu':scenario[0]==='--keyboard-pick'?'keyboardPick':scenario[0]==='--space-pan'?'spacePan':scenario[0]==='--viewport-grid'?'viewportGrid':scenario[0]==='--command-boundary'?'commandBoundary':scenario[0]==='--command-matrix'?'commandMatrix':scenario[0]==='--command-menu'?'commandMenu':scenario[0]==='--numeric-drag'?'numericDrag':scenario[0]==='--numeric-step'?'numericStep':scenario[0]==='--return-geometry'?'returnGeometry':scenario[0]==='--inspection'?'inspection':scenario[0]==='--arc'?'arc':scenario[0]==='--polyline'?'polyline':scenario[0]==='--reverse'?'reverse':scenario[0]==='--join'?'join':scenario[0]==='--on-line'?'onLine':scenario[0]==='--between'?'between':scenario[0]==='--polar-line'?'polarLine':scenario[0]==='--line-distance'?'lineDistance':scenario[0]==='--line-angle'?'lineAngle':scenario[0]==='--scalar-measure'?'scalarMeasure':scenario[0]==='--path-pick'?'pathPick':scenario[0]==='--intersection'?'intersection':scenario[0]==='--common-tangent'?'commonTangent':scenario[0]==='--tangent-offset'?'tangentOffset':scenario[0]==='--bezier-feature'?'bezierFeature':scenario[0]==='--extract'?'extract':scenario[0]==='--split-geometry'?'splitGeometry':scenario[0]==='--offset-split'?'offsetSplit':scenario[0]==='--offset-line'?'offsetLine':scenario[0]==='--offset-source'?'offsetSource':'canvas'
 
 const extension=join(repository,'vscode-extension');
 const executable=process.env.NUI_VSCODE_EXECUTABLE??'/Applications/Visual Studio Code.app/Contents/MacOS/Code';
@@ -196,6 +196,20 @@ const Drawing=definePart(()=>{
   const gap=offsetLine([source],65,{side:'left'})
   const hidden=offsetLine([source],65,{side:'left'})
   return {gap}
+})
+export const drawing=canvas({draw:()=>Drawing({})})
+`);
+writeFileSync(join(workspace,'endpoint-processing.ts'),`import {canvas,definePart,point,segment,edge,extendTrim} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const source=segment(point(0,0),point(10,0))
+  const guide=segment(point(6,-5),point(6,12))
+  const otherGuide=segment(point(8,-5),point(8,12))
+  const pair=edge(source,'end',guide,'start')
+  const witness=pair.intersection
+  const lowerSource=segment(point(0,-15),point(10,-15))
+  const target=point(12,-15),alternative=point(14,-15)
+  const moved=extendTrim(lowerSource,'end',target)
+  return {pair,witness,otherGuide,moved,alternative}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
@@ -1228,6 +1242,15 @@ try{
     await waitStep('return cancel quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await picker.locator('.quick-input-box input').first().press('Escape')
     await waitStep('return stale quickpick ready');await picker.waitFor({state:'visible'});writeFileSync(join(workspace,'return-stale-ready'),'ready');await waitStep('return stale source updated');await choose('p');await accept()
     await waitStep('return readonly quickpick ready');await picker.waitFor({state:'visible'});await choose('p');await accept()
+  }
+  if(testScenario==='endpointProcessing'){
+    await waitCommandStep('edge endpoint quickpick ready')
+    const picker=window.locator('.quick-input-widget:visible')
+    const text=picker.getByText('end',{exact:true})
+    await text.waitFor({state:'visible',timeout:15000})
+    const row=text.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," monaco-list-row ")][1]')
+    await row.getByText('= endpoint1',{exact:true}).waitFor({state:'visible',timeout:15000})
+    await row.click()
   }
   if(testScenario==='offsetSource'){
     const picker=window.locator('.quick-input-widget:visible')

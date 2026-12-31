@@ -56,3 +56,20 @@ test('projection priority never erases a different visible ordinal of the same c
  assert.deepEqual(nav.fromSource('piece.ts',22,exact)?.paths,[['endpoint']])
  assert.deepEqual(createCanvasNavigation(sites,[whole,start],[whole.path,start.path]).fromSource('piece.ts',22)?.paths,[['whole']])
 })
+
+test('actual direct alias receipt reveals only the exact pair object at a coincident endpoint',()=>{
+ const site={...line,id:'edge',operation:'edge'}
+ const first={...receipt('a','a1',['pair','first','end'],'end'),site:'edge',projection:'first.end' as const,splitId:1,pathKind:'segment' as const}
+ const exact={...receipt('a','a1',['pair','intersection']),site:'edge',projection:'intersection' as const,splitId:5}
+ const binding={binding:'witness',instance:'a1',ordinal:0,count:1,totalCount:1,frames:exact.frames,members:[]}
+ const withBinding={...exact,bindings:[binding]}
+ const alias={...withBinding,path:['witness']}
+ const table={...sites,calls:[site],bindings:[{id:'witness',file:'main.ts',fileHash:'hash',name:{start:100,end:107},initializer:{start:110,end:127},arrayLiteral:false,inspection:'point' as const,directReference:true as const}]}
+ const rows=[first,withBinding,alias]
+ const nav=createCanvasNavigation(table,rows,rows.map(o=>o.path))
+ assert.deepEqual(nav.fromSource('main.ts',116)?.paths,[['pair','intersection'],['witness']])
+ assert.deepEqual(nav.fromSource('main.ts',102)?.paths,[['pair','intersection'],['witness']])
+ assert.equal(createCanvasNavigation({...table,bindings:table.bindings.map(({directReference:_,...b})=>b)},rows,rows.map(o=>o.path)).fromSource('main.ts',116),undefined)
+ const foreign={...alias,splitId:99}
+ assert.equal(createCanvasNavigation(table,[first,withBinding,foreign],rows.map(o=>o.path)).fromSource('main.ts',116),undefined)
+})

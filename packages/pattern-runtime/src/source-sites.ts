@@ -19,7 +19,7 @@ export type CallSite = Readonly<{
   calleeEnd: number; argsStart: number; definition?:Definition
   arguments: readonly ArgumentSite[]
 }>
-export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string}>
+export type BindingSite = Readonly<{id:string;file:string;fileHash:string;name:Span;initializer:Span;arrayLiteral:boolean;arrayMap?:{receiverEnd:number;argsStart:number};inspection?:'number'|'point'|'path';inspectionName?:string;directReference?:true}>
 export type SourceSites = Readonly<{
   identity: ExecutionIdentity; calls: readonly CallSite[]; entryDefinition?:Definition
   helpers: readonly {file:string;name:string;bindingName?:string;mapName?:string}[]
@@ -340,13 +340,14 @@ function analyzeProgramSites(identity:ExecutionIdentity,program:ts.Program,bindi
         // scalar consts and non-direct geometry aliases need this lane.
         const directGeometry=!!directOperation&&ts.isCallExpression(init)&&sdkValue(checker,init.expression,directOperation)
         const inspection=clean?(numberOnly(type)?'number':directGeometry?undefined:referenceType(checker,type)):undefined
+        const directReference=(inspection==='point'||inspection==='path')&&reference(init)&&!!definitionOf(checker,init)
         if(referenceContainer(checker,type)||inspection==='number'){
           const arrayMap=ts.isCallExpression(init)&&ts.isPropertyAccessExpression(init.expression)&&!init.questionDotToken
             &&!init.expression.questionDotToken&&init.expression.name.text==='map'&&ts.isArrayLiteralExpression(init.expression.expression)
             &&init.arguments.length===1&&(ts.isArrowFunction(init.arguments[0]!)||ts.isFunctionExpression(init.arguments[0]!))
             ?{receiverEnd:init.expression.expression.end,argsStart:init.arguments.pos}:undefined
           bindings.push({id:path+':binding:'+node.name.getStart(file),file:path,fileHash,name:range(node.name),
-            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{})})
+            initializer:range(init),arrayLiteral:ts.isArrayLiteralExpression(init),...(arrayMap?{arrayMap}:{}),...(inspection?{inspection,inspectionName:node.name.text}:{}),...(directReference?{directReference:true as const}:{})})
         }
       }
       if (ts.isCallExpression(node) && !node.questionDotToken) {

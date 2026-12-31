@@ -1,4 +1,5 @@
 import { isResultProjection, resultProjection } from './source-operation.ts'
+import { sameReferenceOccurrence } from './reference-pick.ts'
 import type { SourceOutput } from '@nuinuicad/sdk/development'
 import type { CallSite, Definition, SourceSites } from './source-sites.ts'
 
@@ -30,6 +31,37 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
     return {paths:[output.path],target:{site:output.site,kind:'call'}}
   }
 
+  // A direct immutable typed reference declaration receives actual binding
+  // object receipts. Reveal the exact occurrence/aliases of that value, not
+  // another equal-coordinate endpoint or an arbitrary expression branch.
+  const fromDirectBinding=(file:string,offset:number,previous?:CanvasNavigationSelection):CanvasNavigationSelection|undefined=>{
+    const candidates=(sites.bindings??[]).flatMap(binding=>{
+      if(binding.file!==file||binding.directReference!==true)return []
+      const spans=[binding.name,binding.initializer]
+      return spans.filter(span=>hit(span,offset)!=='none').map(span=>({binding,span,hit:hit(span,offset)}))
+    })
+    if(!candidates.length)return undefined
+    const active=candidates.some(c=>c.hit==='inside')?candidates.filter(c=>c.hit==='inside'):candidates
+    const minimum=Math.min(...active.map(c=>c.span.end-c.span.start))
+    const bindings=active.filter(c=>c.span.end-c.span.start===minimum)
+    if(bindings.length!==1)return undefined
+    const binding=bindings[0]!.binding
+    const groups=new Map<string,{origin:SourceOutput;paths:(readonly string[])[]}>()
+    for(const output of visibleOutputs)for(const receipt of output.bindings??[]){
+      if(receipt.binding!==binding.id||receipt.members.length!==0||!calls.has(output.site))continue
+      const key=JSON.stringify([receipt.instance,receipt.ordinal,receipt.frames])
+      const group=groups.get(key)
+      if(group){
+        if(!sameReferenceOccurrence(group.origin,output))return undefined
+        if(!group.paths.some(path=>pathKey(path)===pathKey(output.path)))group.paths.push(output.path)
+      }else groups.set(key,{origin:output,paths:[output.path]})
+    }
+    const prior=new Set(previous?.paths.map(pathKey)??[])
+    const all=[...groups.values()]
+    const matches=all.length===1?all:all.filter(group=>group.paths.some(path=>prior.has(pathKey(path))))
+    return matches.length===1?{paths:matches[0]!.paths,target:{site:matches[0]!.origin.site,kind:'call'}}:undefined
+  }
+
   const fromSource = (file: string, offset: number, previous?: CanvasNavigationSelection, selectedRange?: {start:number;end:number}): CanvasNavigationSelection | undefined => {
     if (!Number.isSafeInteger(offset) || offset < 0) return undefined
     // An exact range selected by a current Canvas-to-Source jump can round
@@ -48,7 +80,7 @@ export function createCanvasNavigation(sites: SourceSites, outputs: readonly Sou
         if(defHit!=='none')matches.push({call,kind:'definition',size:def.range.end-def.range.start,hit:defHit})
       }
     }
-    if (!matches.length) return undefined
+    if (!matches.length) return fromDirectBinding(file,offset,previous)
     const strongest=matches.some(m=>m.hit==='inside')?matches.filter(m=>m.hit==='inside'):matches
     const minimum=strongest.reduce((value,m)=>Math.min(value,m.size),Infinity)
     const best=strongest.filter(m=>m.size===minimum)

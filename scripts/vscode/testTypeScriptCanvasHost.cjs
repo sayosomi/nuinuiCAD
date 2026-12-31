@@ -1075,6 +1075,76 @@ const testOffsetLine=async()=>{
   write({step:'actual native offset geometry, two visible/hidden warning receipts, no gap hit, actual primitive hit, warning retirement after edit',passGeometry:true,passWarnings:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testEndpointProcessing=async()=>{
+  const doc=await open('endpoint-processing.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas');const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const pathOf=(view,name)=>view.geometry.find(g=>g.path.join('.')===name)
+  const check=(view,x,lower)=>{
+    const a=pathOf(view,'pair.first'),b=pathOf(view,'pair.second'),c=pathOf(view,'pair.intersection'),d=pathOf(view,'moved')
+    assert.equal(a.kind,'segment');assert.equal(b.kind,'segment');assert.equal(d.kind,'segment');assert.equal(c.kind,'point')
+    assert.deepEqual(a.end,{x,y:0});assert.deepEqual(b.start,{x,y:0});assert.deepEqual(c.point,{x,y:0})
+    assert.deepEqual(d.end,{x:lower,y:-15})
+    assert.ok(!JSON.stringify(view.geometry).includes('nativeRef')&&!JSON.stringify(view.geometry).includes('certificate'))
+  }
+  check(first,6,12)
+  const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const endpoint=original.indexOf("'end',guide")
+  source.selection=new vscode.Selection(doc.positionAt(endpoint),doc.positionAt(endpoint+5))
+  write({step:'edge endpoint quickpick ready'});await cmd('nuinuiCAD.showEvaluationResult')
+  const inspected=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='inspectionCopied'&&o.copy==='end')},'actual endpoint string inspection')
+  assert.equal(inspected.copy,'end');assert.equal(doc.getText(),original)
+  const click=(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  // Select actual distinct edges away from their shared intersection.
+  source.selection=new vscode.Selection(doc.positionAt(original.indexOf('return {')+8),doc.positionAt(original.indexOf('return {')+8))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'endpoint Canvas active')
+  const initial=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='pair.first')?o:undefined},'endpoint Canvas rendered')
+  for(const [member,x,y] of [['first',3,0],['second',6,6]]){
+    const useEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const pos=original.indexOf('return {')+8;useEditor.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+    await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'edge use-site Canvas focus')
+    await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.some(g=>g.path.join('.')==='pair.'+member)?o:undefined},'current edge geometry')
+    await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
+    const fitted=await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'current full endpoint viewport')
+    await click({...initial,viewport:fitted.viewport,size:fitted.size},x,y)
+    await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='pair.'+member?o:undefined},'actual edge '+member+' hit')
+    await cmd('nuinuiCAD.copyCanvasReference')
+    await until(async()=>{const rows=await cmd('nuinuiCAD.testTsCanvasHistory');return rows.some(o=>o.type==='referenceCopyResult'&&o.expression==='pair.'+member)},'actual edge '+member+' copy')
+    await until(canvasActive,'edge F12 focus')
+    await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+    await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==="edge(source,'end',guide,'start')",'edge F12 exact call')
+    await cmd('nuinuiCAD.revealInCanvas')
+    await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='pair.'+member)?o:undefined},'edge member Reveal')
+    await until(canvasActive,'edge Canvas after Reveal')
+  }
+  const revealEditor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const witnessOffset=original.indexOf('pair.intersection')+'pair.inter'.length
+  revealEditor.selection=new vscode.Selection(doc.positionAt(witnessOffset),doc.positionAt(witnessOffset))
+  await cmd('nuinuiCAD.revealInCanvas')
+  const witness=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>['pair.intersection','witness'].includes(p.join('.')))?o:undefined},'exact coincident intersection Reveal')
+  assert.ok(witness.paths.every(p=>['pair.intersection','witness'].includes(p.join('.'))),'no same-coordinate sibling endpoint revealed')
+  await until(canvasActive,'intersection Canvas active')
+  await cmd('nuinuiCAD.testTsCanvasInput',{action:'fit',x:0,y:0})
+  await until(async()=>{const o=await observation();return o?.type==='interaction'?o:undefined},'full Canvas before path repick')
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const slot=original.indexOf("guide,'start'")+2
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'edge second operand Canvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'edge second path pick ready')
+  await click(ready,8,6)
+  const repicked=original.replace("edge(source,'end',guide,'start')","edge(source,'end',otherGuide,'start')")
+  await until(()=>doc.getText()===repicked,'edge second operand exact write')
+  const next=await renderedAfter(initial.generation);check(next,8,12)
+  const editor2=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One})
+  const target=repicked.indexOf("target)")+2;editor2.selection=new vscode.Selection(doc.positionAt(target),doc.positionAt(target))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'extendTrim point Canvas')
+  const ready2=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'extendTrim target pick ready')
+  await click(ready2,14,-15)
+  const finished=repicked.replace("extendTrim(lowerSource,'end',target)","extendTrim(lowerSource,'end',alternative)")
+  await until(()=>doc.getText()===finished,'extendTrim exact target write')
+  const final=await renderedAfter(next.generation);check(final,8,14)
+  write({step:'actual endpoint processing geometry, endpoint inspection, pair hit/Copy/F12/Reveal and exact edge/extendTrim source repick',passGeometry:true,passSource:true})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testOffsetSource=async()=>{
   const doc=await open('offset-source.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas');const first=await renderedAfter(0);assert.ok(!first.diagnostic)
@@ -1857,6 +1927,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='keyboardPick'){await testKeyboardPick();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='spacePan'){await testSpacePan();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='viewportGrid'){await testViewportGrid();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='endpointProcessing'){await testEndpointProcessing();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetSource'){await testOffsetSource();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='offsetLine'){await testOffsetLine();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='splitGeometry'){await testSplitGeometry();write({pass:true});return}
