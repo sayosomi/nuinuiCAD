@@ -1741,6 +1741,49 @@ const testTransform=async()=>{
   write({step:'native transform named Point and positional Path Pick; mirror axis Pick; actual Point and Path Copy/F12/Reveal',passGeometry:true,passSource:true})
   await cmd('workbench.action.closeAllEditors')
 }
+const testCopyIdentity=async()=>{
+  const doc=await open('copy-identity.ts'),original=doc.getText()
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const ret=original.indexOf('return {original')+8
+  editor.selection=new vscode.Selection(doc.positionAt(ret),doc.positionAt(ret))
+  await cmd('nuinuiCAD.openCanvas')
+  let view=await renderedAfter(0),text=original
+  const geometry=(v,name)=>v.geometry.find(g=>g.path.join('.')===name)
+  assert.ok(!view.diagnostic)
+  assert.deepEqual(geometry(view,'first.edge').start,{x:20,y:0})
+  assert.deepEqual(geometry(view,'second.edge').start,{x:20,y:0})
+  const click=(v,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:v.size.width/2+v.viewport.panX+x*v.viewport.zoom,y:v.size.height/2+v.viewport.panY-y*v.viewport.zoom})
+  await click(view,22.5,0)
+  write({step:'copy identity ordinary overlap'})
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='second.edge'?o:undefined},'second actual overlapping copy selected')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult'&&o.expression==='second.edge')},'second actual overlapping copy expression')
+  await until(canvasActive,'independent copy F12 focus');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  const second=original.indexOf('transform(original,{from,to})',original.indexOf('const second='))
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.offsetAt(vscode.window.activeTextEditor.selection.start)===second,'F12 second producer not coincident first')
+  await cmd('nuinuiCAD.revealInCanvas')
+  await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='second.edge')?o:undefined},'Reveal second actual copy')
+  for(const [prefix,operand,replacement,x,marker,consumer] of [
+    ['consumer=segment(base,','end','second.edge.end',25,'copy identity independent endpoint overlap','consumer'],
+    ['other=segment(base,','otherEnd','batch.right.edge.end',45,'copy identity aggregate endpoint overlap','other']
+  ]){
+    const source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+    const at=text.indexOf(prefix+operand)+prefix.length
+    assert.ok(at>=prefix.length&&text.slice(at,at+operand.length)===operand)
+    source.selection=new vscode.Selection(doc.positionAt(at),doc.positionAt(at+operand.length))
+    await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'overlap endpoint Pick focus')
+    const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'overlap endpoint Pick ready')
+    await click(ready,x,0);write({step:marker})
+    text=text.slice(0,at)+replacement+text.slice(at+operand.length)
+    await until(()=>doc.getText()===text,'overlap exact selected endpoint reference')
+    view=await renderedAfter(view.generation);assert.ok(!view.diagnostic)
+    assert.deepEqual(geometry(view,consumer).end,{x,y:0})
+  }
+  assert.deepEqual(geometry(view,'original.edge').start,{x:0,y:0})
+  assert.equal(doc.getText(),text)
+  write({step:'independent overlapping copies and same-call distinct aggregate members Copy/Pick/F12/Reveal PASS'})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testAggregateTransform=async()=>{
   const doc=await open('aggregate-transform.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -2299,6 +2342,7 @@ exports.run=async()=>{try{
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='lineAngle'){await testLineAngle();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='scalarMeasure'){await testScalarMeasure();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='polarLine'){await testPolarLine();write({pass:true});return}
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='copyIdentity'){await testCopyIdentity();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transformInspection'){await testTransformInspection();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='transform'){await testTransform();await testAggregateTransform();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='between'){await testBetween();write({pass:true});return}
