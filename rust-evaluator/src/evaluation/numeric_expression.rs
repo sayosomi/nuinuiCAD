@@ -558,6 +558,7 @@ fn arc_endpoint_directions(geometry: &Value) -> (Option<f64>, Option<f64>) {
 }
 
 /// Shared public arc measurement convention, independent of document IDs.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn arc_public_angles(
     geometry: &Value,
 ) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
