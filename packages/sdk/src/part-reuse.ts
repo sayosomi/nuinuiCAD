@@ -10,7 +10,7 @@ export const groups = new WeakMap<object, Readonly<{
 // cache. No geometry arithmetic or source interpretation lives here.
 type Status = 'evaluated' | 'reused'
 export type SourceFrame = Readonly<{ instance:string; site:string; definition:number; ordinal:number }>
-type SourceCoordinate = Readonly<{instance:string;site:string;ordinal:number;frames:readonly SourceFrame[]}>
+type SourceCoordinate = Readonly<{member?:number;instance:string;site:string;ordinal:number;frames:readonly SourceFrame[]}>
 export type SourceProjection='result'|'start'|'end'|'center'|'near'|'far'|'near.start'|'near.end'|'far.start'|'far.end'|'first'|'second'|'intersection'|'first.start'|'first.end'|'second.start'|'second.end'|'arc'|'arc.start'|'arc.end'|'arc.center'
 export type SourceOccurrence = Readonly<SourceCoordinate & {projection:SourceProjection;resultKind?:'point';pathKind?:SourcePathKind;splitId?:number}>
 export type SourceInvocation = SourceOccurrence | Readonly<SourceCoordinate & {projection:'scalar';resultKind?:never;pathKind?:never;splitId?:never}>
@@ -33,7 +33,8 @@ export type BindingInspection = Readonly<{binding:string;instance:string;ordinal
 export type SourceOutput = Readonly<SourceOccurrence & { path:readonly string[];bindings?:readonly BindingReference[] }>
 type CapturedBinding = Omit<BindingReference,'members'|'count'|'totalCount'> & {value:object}
 type ReturnedCall = { frame:SourceFrame; caller:ReturnedCall|undefined }
-type SourceRecording = { partCount:number; returned:WeakMap<object,ReturnedCall|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
+type DerivedOrigin = {producer:SourceCoordinate;input:ReturnedCall|DerivedOrigin}
+type SourceRecording = { partCount:number; returned:WeakMap<object,ReturnedCall|DerivedOrigin|null>; receipts: WeakMap<object,SourceOccurrence>; calls:Map<string,number>; disabled:boolean; recorded:number;splitObjects:number;offsetWarnings:string[];warningChars:number;spreadAngles:{values:SpreadAngleInvocation[];chars:number;overflow:boolean};invocationCensuses:Record<'offset'|'between'|'polarLine'|'endpoint'|'transform',{values:SourceOccurrence[];chars:number;overflow:boolean}>;bindings:CapturedBinding[];bindingCalls:Map<string,number>;bindingOverflow:boolean;uses:SourceUse[];usesOverflow:boolean;usesChars:number;inspections:SourceInspection[];inspectionsOverflow:boolean;inspectionChars:number;bindingInspections:BindingInspection[];bindingInspectionCalls:Map<string,number>;bindingInspectionChars:number;bindingInspectionsOverflow:boolean;bindingMode:boolean }
 
 // Trusted development-only drag contract: original source sites and
 // unique call-site chain, never the ordinary source-recording frame string.
@@ -332,8 +333,25 @@ function allocateSourceCoordinate(site:string):SourceCoordinate|undefined {
   }
   return {instance,site,ordinal,frames}
 }
-export function recordSourceGeometry(site:string, value:object, endpoints?:readonly [object,object],generatedCenter?:object,kind?:SourcePathKind|'point') {
+export function sourceRecordingActive(){return !!transaction?.source&&!transaction.source.disabled}
+
+// Allocate once per author call. Member ordinals belong to this coordinate,
+// including members reachable only through a nondrawing Group.
+export function beginCollectionSource(site:string){
   const source=transaction?.source,coordinate=allocateSourceCoordinate(site)
+  if(!source||!coordinate)return
+  let geometry=0,parts=0
+  return {
+    geometry(){return {...coordinate,member:geometry++}},
+    part(original:object,result:object){
+      if(!source.bindingMode||++source.partCount>10000)return
+      const input=source.returned.get(original)
+      source.returned.set(result,input?{producer:{...coordinate,member:parts++},input}:null)
+    }
+  }
+}
+export function recordSourceGeometry(site:string|SourceCoordinate, value:object, endpoints?:readonly [object,object],generatedCenter?:object,kind?:SourcePathKind|'point') {
+  const source=transaction?.source,coordinate=typeof site==='string'?allocateSourceCoordinate(site):site
   if(!source||!coordinate)return
   const kindEvidence=kind==='point'?{resultKind:kind} as const:kind?{pathKind:kind}:{}
   source.receipts.set(value,{...coordinate,projection:'result',...kindEvidence})
@@ -587,18 +605,29 @@ function returnedTraversal(source:SourceRecording,stringify:typeof JSON.stringif
     const container=owners[path.length-1]
     if(path.length&&container?.value!==holder){overflow=true;return}
     const parent=container?.owner??-1
-    const call=source.returned.get(current)
+    let call=source.returned.get(current)
     if(call===null||(!path.length&&(current!==root||!call))){overflow=true;return}
     owners[path.length]={value:current,owner:call?parts++:parent}
     if(!call&&!kind)return
     let id=objects.get(current)
     if(id===undefined){id=nextObject++;objects.set(current,id)}
     const frames:SourceFrame[]=[]
+    const derived:SourceCoordinate[]=[]
+    while(call&&'producer' in call){
+      if(derived.length>=128){overflow=true;return}
+      derived.push(call.producer)
+      call=call.input
+    }
     for(let node=call;node;node=node.caller){
       if(frames.length>=128){overflow=true;return}
       frames.push(node.frame)
     }
-    const evidence=kind||frames.reverse()
+    frames.reverse()
+    // Flatten each step alongside its real enclosing frames so the
+    // manifest keeps the same nesting bound as constructed Part rows.
+    const evidence=kind||(derived.length?{frames,derived:derived.reverse().map(
+      ({site,ordinal,member,frames})=>[site,ordinal,member,...frames]
+    )}:frames)
     const observation=stringify([path,id,evidence])
     const row=[path,parent,id,evidence]
     chars+=observation.length+stringify(row).length+2

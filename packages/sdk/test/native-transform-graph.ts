@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { arc, canvas, definePart, group, mirrorMove, offsetLine, point, segment, transform, type Group, type Segment } from '@nuinuicad/sdk'
-import { beginSourceEvaluation, canvasGeometry, endSourceEvaluation, ensureOrdinaryPathCertificate, initializeGeometryWasm, nativePathReferenceStats, ordinaryPathCertificateStats, runCanvas, serializeSourceResult } from '@nuinuicad/sdk/development'
+import { beginSourceEvaluation, canvasGeometry, endSourceEvaluation, ensureOrdinaryPathCertificate, initializeGeometryWasm, nativePathReferenceStats, ordinaryPathCertificateStats, runCanvas, runReusableEvaluation, serializeSourceResult } from '@nuinuicad/sdk/development'
 import { constructionInvocation, expandGroup } from '../src/geometry.ts'
 import { groups } from '../src/part-reuse.ts'
 
@@ -102,4 +102,25 @@ const recovered = transform(batch, options)
 assert.equal(recovered.allowance.length, 40)
 assert.equal(recovered.left.edge.length, 10)
 assert.deepEqual(expandGroup(recovered.hidden)[0], transform(farQuarter, options))
+// Exercise the SDK transaction directly. Compiler eligibility for retained
+// author modules is a separate contract from reuse of ordinary Part objects.
+const Panel = definePart(({ width }: { width: number }) => {
+  const edge = segment(from, point(width, 0))
+  return { edge, outline: group([edge, point(9, 9)]) }
+})
+function drawing(width: number) {
+  const left = Panel({ width }), right = Panel({ width: 5 })
+  const moved = transform({ left, right, alias: left.edge }, options)
+  return { left, right, moved, reflected: mirrorMove(moved, from, point(0, 1)) }
+}
+const cold = runReusableEvaluation(() => drawing(5))
+assert.deepEqual(cold.trace.map(row => row.status), ['evaluated', 'evaluated'])
+const changed = runReusableEvaluation(() => drawing(8))
+assert.deepEqual(changed.trace.map(row => row.status), ['evaluated', 'reused'])
+assert.equal(changed.value.right, cold.value.right)
+assert.notEqual(changed.value.left, cold.value.left)
+assert.equal(changed.value.reflected.left.edge, changed.value.reflected.alias)
+assert.equal(changed.value.reflected.left.edge.end.x, -16)
+assert.equal(changed.value.reflected.right.edge.end.x, -10)
+assert.deepEqual(changed.value, drawing(8))
 console.log('PASS native transform graph')

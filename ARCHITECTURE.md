@@ -660,6 +660,12 @@ the sidecar only for the admitted current execution and resolves selection
 against the matching source table. For traced Canvas previews the same
 serialization records actual returned Part objects, their invocation frames
 and emitted containment separately from geometry construction provenance.
+An aggregate transform has one invocation with distinct geometry members.
+Aliases and path projections resolve through those members during serialization.
+Derived Parts retain the original construction frames and each transform
+producer, including its actual enclosing frames. They add no callback frames.
+Group membership continues to use actual returned objects and structural
+containment, including when only some transformed members are drawn.
 The private Browser Worker channel pins the actual returned-Part/body manifest
 against the exact admitted bundle, WASM, export, input and original reply. Generic transports cannot
 mint membership authority. The session independently verifies nearest structural

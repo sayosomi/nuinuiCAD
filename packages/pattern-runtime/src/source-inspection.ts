@@ -34,7 +34,7 @@ function validFrames(value:unknown):value is SourceOccurrence['frames']{
     &&boundedText(frame.site)&&boundedText(frame.instance)&&ordinal(frame.definition)&&ordinal(frame.ordinal))
 }
 function validTarget(value:unknown,scalarAllowed=false):value is SourceInvocation{
-  return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind','splitId','resultKind'])&&(value.resultKind===undefined||value.resultKind==='point'&&value.projection==='result'&&value.pathKind===undefined)&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
+  return record(value)&&only(value,['site','instance','ordinal','projection','frames','pathKind','splitId','resultKind','member'])&&(value.member===undefined||ordinal(value.member))&&(value.resultKind===undefined||value.resultKind==='point'&&value.projection==='result'&&value.pathKind===undefined)&&(value.pathKind===undefined||sourceMatchesPathKind('reverse',value.pathKind))&&boundedText(value.site)&&boundedText(value.instance)
     &&ordinal(value.ordinal)&&(value.projection==='result'||value.projection==='start'||value.projection==='end'||value.projection==='center'||isPairProjection(value.projection)||scalarAllowed&&value.projection==='scalar'&&value.pathKind===undefined)&&validFrames(value.frames)&&(isPairProjection(value.projection)?ordinal(value.splitId):value.splitId===undefined)
 }
 export function validSpreadAngleCensus(values:unknown):values is readonly SpreadAngleInvocation[]{
@@ -140,7 +140,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     if(!call||call.operation==='part'||!validInvocationProjection(call.operation,target.projection)||typeof target.instance!=='string'||!Number.isSafeInteger(target.ordinal)||target.ordinal<0
       ||target.frames.length>128||target.instance!==(target.frames.at(-1)?.instance??'entry')
       ||target.frames.some(frame=>calls.get(frame.site)?.operation!=='part'||!calls.get(frame.site)?.definition))return false
-    const key=JSON.stringify([target.instance,target.site,target.ordinal,target.projection,item.role])
+    const key=JSON.stringify([target.instance,target.site,target.ordinal,target.member,target.projection,item.role])
     if(seen.has(key))return false
     seen.add(key)
     if(call.operation!=='offsetLine'&&item.offsetSources!==undefined||call.operation!=='between'&&item.betweenSources!==undefined||call.operation!=='polarLine'&&item.polarLineSources!==undefined)return false
@@ -351,8 +351,9 @@ export type InspectionQuery = Readonly<{status:'ok';rows:readonly InspectionRow[
   Readonly<{status:'outside'|'not-executed'|'ambiguous'|'unavailable'}>
 
 const hit=(range:{start:number;end:number},offset:number)=>range.start<=offset&&offset<range.end
-const sameOccurrence=(a:SourceInvocation,b:SourceInvocation)=>a.site===b.site&&a.ordinal===b.ordinal&&a.instance===b.instance
+const sameCall=(a:SourceInvocation,b:SourceInvocation)=>a.site===b.site&&a.ordinal===b.ordinal&&a.instance===b.instance
   &&JSON.stringify(a.frames)===JSON.stringify(b.frames)
+const sameOccurrence=(a:SourceInvocation,b:SourceInvocation)=>sameCall(a,b)&&a.member===b.member
 const numberText=(value:number)=>Object.is(value,-0)?'-0':String(value)
 const coordinate=(point:{x:number;y:number})=>'('+numberText(point.x)+', '+numberText(point.y)+')'
 function rowsFor(role:string,value:InspectionValue,binding=false):readonly InspectionRow[]{
@@ -522,6 +523,13 @@ export function inspectSourceEvaluation(sites:SourceSites,receipts:readonly Sour
     if(selected.site===call.id&&(call.operation==='edge'||call.operation==='corner')){
       const result=receipts.find(r=>r.role==='result'&&sameOccurrence(r.target,selected)&&r.target.projection===resultProjection(selected.projection))
       if(!matchesPairObject(selected,result))return {status:'unavailable'}
+    }
+    // Shared settings belong to the call. Resolve the selected member's
+    // own result before choosing its display path or checking its kind.
+    if(selected.site===call.id&&selected.member!==undefined&&role!=='source'&&role!=='result'&&isTransform(call.operation)){
+      const result=receipts.find(r=>r.role==='result'&&sameOccurrence(r.target,selected))
+      if(!result)return {status:'unavailable'}
+      matches=matches.filter(r=>sameCall(r.target,selected)).map(r=>({...r,target:result.target}))
     }
     const same=matches.filter(receipt=>sameOccurrence(receipt.target,selected)
       &&(call.operation!=='edge'&&call.operation!=='corner'||role!=='result'||receipt.target.projection===resultProjection(selected.projection))

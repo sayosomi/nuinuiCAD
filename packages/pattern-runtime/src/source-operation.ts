@@ -74,10 +74,11 @@ export function validInvocationProjection(operation:string,projection:string):bo
   return sourceProducesScalar(operation)?projection==='scalar':validSourceProjection(operation,projection)&&isResultProjection(projection)
 }
 
-type Evidence={projection:string;pathKind?:unknown;resultKind?:unknown}
+type Evidence={member?:unknown;projection:string;pathKind?:unknown;resultKind?:unknown}
 // A transformed Point carries positive evidence. Absence of Path evidence
 // alone cannot distinguish a Point from an incomplete Path receipt.
 export function validResultKind(operation:string,o:Evidence):boolean{
+  if(o.member!==undefined&&(!isTransform(operation)||typeof o.member!=='number'||!Number.isSafeInteger(o.member)||o.member<0||o.member>=10000))return false
   if(o.resultKind!==undefined)return isTransform(operation)&&o.resultKind==='point'&&o.projection==='result'&&o.pathKind===undefined
   if(!hasDynamicPathKind(operation)||o.projection==='intersection')return o.pathKind===undefined
   return sourceMatchesPathKind(operation,o.pathKind)&&(o.projection!=='center'||o.pathKind==='arc')

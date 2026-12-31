@@ -1,6 +1,6 @@
 import type { CornerArguments, InspectionValue } from './part-reuse.ts'
 import { discardPacket, bindNativePath, bindNativePaths, bindPathCustody, bindOrdinaryPathCertificate, ordinaryPathCertificate, discardUnownedOrdinaryCertificate, requireNativePathStore, discardUnownedNativePath, nativeOffsetRetention, nativeRequiredRetention, nativePathReference, construct, finite, objectRecord, requireGeometryWasm, sameNativeValue } from './binding.ts'
-import { groups, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
+import { beginCollectionSource, sourceRecordingActive, groups, recordNumericDragPoint, allocatePartDefinition, evaluateReusablePart, markPartValue, recordSourceGeometry, recordOffsetWarnings, recordGeometryInvocation, recordPairGeometry, recordSourceBinding, recordSourceUses, sourceCaptureActive, sourceInspectionActive, recordSourceInspections, recordOperandSourceInspections, recordScalarInvocation, spreadAngleCaptureActive, bindingInspectionActive, recordBindingInspection } from './part-reuse.ts'
 
 const pointKind: unique symbol = Symbol('point')
 const partKind: unique symbol = Symbol('part')
@@ -1432,13 +1432,13 @@ export type TransformOptions = Readonly<{from:Point;to?:Point;angle?:number;scal
 export type TransformInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S}> & TransformOptions
 export type MirrorMoveInput<S extends TransformTarget=TransformTarget> = Readonly<{source:S;axisPoint1:Point;axisPoint2:Point}>
 
-const transformedCollections=new WeakSet<object>()
+const transformedCollections=new WeakMap<object,(site:string)=>void>()
 type SelectionField = object | number | string | boolean | null | undefined
 type CollectionShape =
   | {kind:'group';members:readonly GroupMember[];owner:object|undefined}
   | {kind:'fields';array:boolean;entries:[string,SelectionField][];identity:object|undefined}
 
-function transformCollection(source:object,transform:object):TransformTarget{
+function transformCollection(source:object,transform:object,options:ConsumedInput[]|undefined):TransformTarget{
   const selected=new Set<TransformSource>()
   // Postorder snapshots retain direct edges. Resolve ownership only after
   // capture, since a forwarded Group can precede its Part in the selection.
@@ -1557,14 +1557,36 @@ function transformCollection(source:object,transform:object):TransformTarget{
         copies.set(original,shape.identity?registerPart(fields,shape.identity):Object.freeze(fields))
       }
     }
-    return copies.get(source) as TransformTarget
+    const result=copies.get(source)!
+    if(sourceRecordingActive())transformedCollections.set(result,site=>{
+      const call=beginCollectionSource(site)
+      if(!call)return
+      for(const [original,shape] of shapes){
+        if(shape.kind==='fields'&&shape.identity)call.part(original,copies.get(original)!)
+      }
+      for(const original of selected){
+        // Explicit path projections already share the path's receipt.
+        if(projections.has(original as Point))continue
+        const output=copies.get(original) as TransformSource
+        const coordinate=call.geometry()
+        const path=paths.has(output)?output as Path:undefined
+        if(path)recordSourceGeometry(coordinate,path,[path.start,path.end],path.kind==='arc'?(path as Arc).center:undefined,path.kind)
+        else recordSourceGeometry(coordinate,output,undefined,undefined,'point')
+        if(coordinate.member===0)recordGeometryInvocation(output,'transform')
+        if(options){
+          const inputs:ConsumedInput[]=[{role:'source',value:original}]
+          if(coordinate.member===0)inputs.push(...options)
+          recordConsumedInputs(output,inputs,true)
+        }
+      }
+    })
+    return result as TransformTarget
   })
-  transformedCollections.add(values as object)
   return values
 }
 
 function applyTransform(source:unknown,transform:object,inputs:ConsumedInput[]|undefined):TransformTarget{
-  if(source&&typeof source==='object'&&!points.has(source)&&!paths.has(source))return transformCollection(source,transform)
+  if(source&&typeof source==='object'&&!points.has(source)&&!paths.has(source))return transformCollection(source,transform,inputs)
   const result=withTransformCustody(transform,prepare=>prepare(source))
   // Successful native construction has checked the exact branded source.
   inputs?.unshift({role:'source',value:source as TransformSource})
@@ -2074,10 +2096,14 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     return value
   }
   const transformed=fn===transform||fn===mirrorMove
-  // Collection member provenance needs its own actual invocation roster.
-  // Do not fabricate several independent scalar geometry occurrences from
-  // this one author call. Explicit returned geometry remains drawable.
-  if(transformed&&typeof value==='object'&&value!==null&&transformedCollections.has(value))return value
+  if(transformed&&typeof value==='object'&&value!==null){
+    const record=transformedCollections.get(value)
+    if(!points.has(value)&&!paths.has(value)){
+      transformedCollections.delete(value)
+      record?.(site)
+      return value
+    }
+  }
   if(transformed&&typeof value==='object'&&value!==null&&points.has(value)){
     recordSourceGeometry(site,value,undefined,undefined,'point')
   }else if(fn===point||fn===offset||fn===polar||fn===between||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection){
@@ -2094,22 +2120,26 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
   if(typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
-      const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
-      if(references.length)recordSourceUses(value,references.map(r=>{
-        if(fn===reverse||fn===extendTrim&&r.role==='source'||transformed&&r.role==='source'&&paths.has(value))
-          return {...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}}
-        return r
-      }))
-      if(sourceInspectionActive()){
-        const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
-        if(fn===offsetLine||fn===between||fn===polarLine)recordOperandSourceInspections(value,rows,references,fn===offsetLine?'offsetSources':fn===between?'betweenSources':'polarLineSources')
-        else if(fn===extendTrim)recordOperandSourceInspections(value,rows,references,'endpointSources')
-        else recordSourceInspections(value,rows)
-      }
+      recordConsumedInputs(value,inputs,transformed,fn)
       consumedInputs.delete(value)
     }
   }
   return value
+}
+
+function recordConsumedInputs(value:object,inputs:readonly ConsumedInput[],transformed:boolean,operation?:(...args:never[])=>unknown){
+  const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')
+  if(references.length)recordSourceUses(value,references.map(r=>{
+    if(operation===reverse||operation===extendTrim&&r.role==='source'||transformed&&r.role==='source'&&paths.has(value))
+      return {...r,pathKinds:{input:(r.value as Path).kind,result:(value as Path).kind}}
+    return r
+  }))
+  if(sourceInspectionActive()){
+    const rows=[...inputs.map(input=>({role:input.role,value:inspectionValue(input.value)})),{role:'result',value:inspectionValue(value as Point|Path)}]
+    if(operation===offsetLine||operation===between||operation===polarLine)recordOperandSourceInspections(value,rows,references,operation===offsetLine?'offsetSources':operation===between?'betweenSources':'polarLineSources')
+    else if(operation===extendTrim)recordOperandSourceInspections(value,rows,references,'endpointSources')
+    else recordSourceInspections(value,rows)
+  }
 }
 
 // The certified transient variant records the actual branded SDK point

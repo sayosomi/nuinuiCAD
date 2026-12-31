@@ -205,7 +205,7 @@ export class PatternSession {
   }
 }
 
-const occurrenceKey=(o:Pick<SourceUse['target'],'site'|'instance'|'ordinal'|'frames'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
+const occurrenceKey=(o:Pick<SourceUse['target'],'site'|'instance'|'ordinal'|'frames'|'member'>&{projection:string})=>JSON.stringify([o.site,o.instance,o.ordinal,o.member,o.projection,o.frames.map(f=>[f.site,f.instance,f.definition,f.ordinal])])
 function matchingDynamicPathInspections(sites:SourceSites,uses:readonly SourceUse[],inspections:readonly SourceInspection[]|undefined,bindings:readonly BindingInspection[]|undefined):boolean{
   const calls=new Map(sites.calls.map(c=>[c.id,c.operation]))
   const kinds=new Map(uses.filter(u=>u.pathKinds).map(u=>[occurrenceKey(u.target),u.pathKinds!]))
@@ -421,7 +421,7 @@ function validUses(sites:SourceSites,uses:readonly SourceUse[]):boolean{
     const role=calls.get(use.target.site)?.arguments.find(a=>a.role===use.role&&a.referenceKind)
     // Opaque grouped arguments or unmatched roles carry no edit authority.
     if(!role)continue
-    const key=JSON.stringify([use.target.instance,use.target.site,use.target.ordinal,use.role])
+    const key=JSON.stringify([use.target.instance,use.target.site,use.target.ordinal,use.target.member,use.role])
     if(seen.has(key))return false
     seen.add(key)
   }
