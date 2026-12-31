@@ -59,12 +59,15 @@ beforeEach(async()=>{
     ],
     bodies:geometry.map(({path},i)=>({path,owner:i===0?1:i<4?2:0}))
   })
+  await publishFixture()
+})
+async function publishFixture(){
   messages.length=0
   host({type:'invalidate'})
   await act(async()=>{window.dispatchEvent(new MessageEvent('message',{data:{generation,type:'preview',pattern:{entry:{file:'sample',exportName:'sample'},sourceSites:sites},authority:{},wasm:[]}}))})
   host({type:'accept'})
   command('resetCanvasView')
-})
+}
 afterAll(()=>{
   act(()=>{window.dispatchEvent(new Event('pagehide'))})
   document.body.replaceChildren()
@@ -597,4 +600,33 @@ it('keeps the committed single context target on a blank right click and cancels
   selectedPaths(first,second)
   fireEvent.contextMenu(canvas,{clientX:100,clientY:120})
   expect(JSON.parse(canvas.dataset.vscodeContext!)).toMatchObject({webviewSection:'selection-blank','nuinuiCAD.tsCanvasContextSingleTarget':false})
+})
+
+it('chooses a forwarded range once and expands across equal-coordinate siblings',async()=>{
+  returnedParts.mockReturnValue({...returnedParts(),groups:{
+    aliases:[{id:0,path:['forward']},{id:0,path:['left','outline']},{id:1,path:['pair']}],
+    members:[[0],[0,1]]
+  }})
+  generation++
+  await publishFixture()
+  click();key('ArrowDown');key('Enter')
+  command('selectParentGroup')
+  const cancelled=messages.filter(m=>m.type==='chooseRange').at(-1)!
+  host({type:'rangeChoice',request:cancelled.request})
+  expect(highlight()).toEqual(new Set([JSON.stringify(first)]))
+  command('selectParentGroup')
+  const choice=messages.filter(m=>m.type==='chooseRange').at(-1)!
+  expect(choice.request).not.toBe(cancelled.request)
+  expect(choice.labels).toEqual(['Part · left','Group · forward','Group · pair'])
+  expect(messages.some(m=>m.type==='rangeSelection')).toBe(false)
+  host({type:'rangeChoice',request:choice.request,index:1})
+  expect(messages.at(-1)).toMatchObject({type:'rangeSelection',group:['forward'],paths:[first]})
+  expect(document.querySelector('[data-belonging-range-frame] text')).toHaveTextContent('forward')
+  host({type:'definitionSource',request:71})
+  expect(messages.at(-1)).toMatchObject({type:'navigation',target:undefined})
+  command('selectParentGroup')
+  expect(messages.at(-1)).toMatchObject({type:'rangeSelection',group:['pair'],paths:[first,second]})
+  expect(messages.filter(m=>m.type==='selectionAvailability').at(-1)?.rangeAvailable).toBe(false)
+  key('Escape')
+  expect(document.querySelector('[data-belonging-range-frame]')).toBeNull()
 })

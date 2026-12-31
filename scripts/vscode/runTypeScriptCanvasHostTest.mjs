@@ -242,7 +242,7 @@ const Drawing=definePart(()=>{
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
-writeFileSync(join(workspace,'select-instance.ts'),`import {canvas,definePart,point,segment} from '@nuinuicad/sdk'
+writeFileSync(join(workspace,'select-instance.ts'),`import {canvas,definePart,point,segment${testScenario==='belongingRange'?',group':''}} from '@nuinuicad/sdk'
 const Leaf=definePart(({x}:{x:number})=>{
   const mark=point(x,0),stroke=segment(mark,point(x+10,3))
   return {mark,stroke}
@@ -251,7 +251,8 @@ const Parent=definePart(({x}:{x:number})=>({leaf:Leaf({x}),extra:point(x,15)}))
 const Unique=definePart(()=>({marker:point(70,0),other:point(70,10)}))
 const Drawing=definePart(()=>{
   const first=Parent({x:10}),second=Parent({x:10}),far=Parent({x:45}),root=point(-20,0),unique=Unique({})
-  return {first,second,far,root,unique}
+  ${testScenario==='belongingRange'?`const outline=group([far.leaf.stroke,far.leaf.mark,far.leaf.stroke])
+  return {forward:outline,first,second,far,root,unique,outline,empty:group([])}`:'return {first,second,far,root,unique}'}
 })
 export const drawing=canvas({draw:()=>Drawing({})})
 `);
@@ -601,13 +602,36 @@ try{
     await outline.waitFor({state:'detached'})
     await pick('far.leaf.mark')
     await waitCommandStep('range palette ready')
-    await window.keyboard.press('F1')
     const palette=window.locator('.quick-input-widget:visible')
+    // Group choices share the registered element-context entry too.
+    // Cancel the native chooser and verify the original selection survives.
+    await canvas.click({button:'right',position:await center('far.leaf.mark')})
+    assert.equal(await canvas.evaluate(el=>JSON.parse(el.dataset.vscodeContext).webviewSection),'element')
+    await menu.getByText(/^(nuinuiCAD: )?Select Belonging Range$/).first().click()
+    await palette.getByText('Group · forward',{exact:true}).waitFor()
+    await palette.getByText('Part · far.leaf',{exact:true}).waitFor()
+    assert.equal(await palette.locator('.monaco-list-row').count(),2)
+    await window.keyboard.press('Escape')
+    await palette.waitFor({state:'hidden'})
+    await frame.locator('text.overlay-element-identity-primary-selected').filter({hasText:/^far.leaf.mark$/}).waitFor()
+    await outline.waitFor({state:'detached'})
+    await canvas.focus()
+    await window.keyboard.press('F1')
     await palette.locator('input').fill('>nuinuiCAD: Select Belonging Range')
     await palette.getByText('nuinuiCAD: Select Belonging Range',{exact:true}).first().waitFor()
     await window.keyboard.press('Enter')
+    await palette.getByText('Group · forward',{exact:true}).waitFor()
+    await palette.getByText('Part · far.leaf',{exact:true}).waitFor()
+    assert.equal(await palette.locator('.monaco-list-row').count(),2)
+    await window.keyboard.press('ArrowDown')
+    await window.keyboard.press('Enter')
     await waitCommandStep('range palette')
-    await checkFrame('far.leaf',await center('far.leaf.mark'),await center('far.leaf.stroke.end'))
+    const farLow=await center('far.leaf.mark'),farEnd=await center('far.leaf.stroke.end')
+    await checkFrame('forward',farLow,farEnd)
+    await canvas.focus()
+    await window.keyboard.press(process.platform==='darwin'?'Control+Shift+u':'Control+Shift+Alt+u')
+    await waitCommandStep('range group parent')
+    await checkFrame('far',farLow,{x:farEnd.x,y:(await center('far.extra')).y})
     await canvas.click({position:await center('root')})
     await outline.waitFor({state:'detached'})
     writeFileSync(join(workspace,'range-root'),'ok')

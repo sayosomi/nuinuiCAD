@@ -63,12 +63,13 @@ export function createCanvasRanges(tree:ReturnedParts,geometry:readonly CanvasGe
     }
     return cached.next
   }
-  function select(value:NonNullable<ReturnType<typeof next>>){
-    if(value!==cached?.next)return
+  function select(value:NonNullable<ReturnType<typeof next>>[number]){
+    if(!cached?.next?.includes(value))return
     const {items}=projection()
-    const members=value.paths.map(path=>items.get(JSON.stringify(path))!)
+    const paths=value.paths
+    const members=paths.map(path=>items.get(JSON.stringify(path))!)
     const bounds=drawingBounds(members)
-    if(bounds)return canvasSelection(value.paths,undefined,{...value.range,bounds})
+    if(bounds)return canvasSelection(paths,undefined,{...value.range,path:value.path,bounds})
   }
   return {geometry,next,select}
 }

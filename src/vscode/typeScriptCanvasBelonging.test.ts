@@ -25,31 +25,31 @@ const resolver=createPartRangeResolver(tree,geometry)
 const path=tree.bodies.map(b=>b.path)
 describe('returned structural Part selection',()=>{
   it('selects the nearest actual Part and ascends only to a strictly larger canonical range',()=>{
-    const first=resolver.resolve({paths:[path[0]!]},all)!
+    const first=resolver.resolve({paths:[path[0]!]},all)![0]!
     expect(first.range.part).toBe(3);expect(first.paths).toEqual(path.slice(0,2))
-    const next=resolver.resolve(first,all)!
+    const next=resolver.resolve(first,all)![0]!
     expect(next.range.part).toBe(1);expect(next.paths).toEqual(path.slice(0,4))
     expect(resolver.resolve(next,all)).toBeUndefined()
-    expect(resolver.resolve({paths:[path[0]!,path[1]!]},all)?.range.part).toBe(3)
+    expect(resolver.resolve({paths:[path[0]!,path[1]!]},all)?.[0]?.range.part).toBe(3)
   })
   it('resolves emitted aliases by structural occurrence, not shared object identity',()=>{
-    expect(resolver.resolve({paths:[path[2]!]},all)?.range.part).toBe(4)
-    expect(resolver.resolve({paths:[path[0]!,path[2]!]},all)?.range.part).toBe(1)
+    expect(resolver.resolve({paths:[path[2]!]},all)?.[0]?.range.part).toBe(4)
+    expect(resolver.resolve({paths:[path[0]!,path[2]!]},all)?.[0]?.range.part).toBe(1)
     expect(resolver.resolve({paths:[path[0]!,path[4]!]},all)).toBeUndefined()
   })
   it('uses actual synthetic endpoint owner without inventing a new canonical body',()=>{
-    expect(resolver.resolve({paths:[[...path[0]!,'end']]},all)?.paths).toEqual(path.slice(0,2))
+    expect(resolver.resolve({paths:[[...path[0]!,'end']]},all)?.[0]?.paths).toEqual(path.slice(0,2))
     expect(resolver.resolve({paths:[['outer.only.leaf','edge']]},all)).toBeUndefined()
   })
   it('keeps hidden bodies in the canonical containment but selects visible bodies only',()=>{
     const visible=new Set(all);visible.delete(key(path[1]!));visible.delete(key(path[3]!))
-    const first=resolver.resolve({paths:[path[0]!]},visible)!
+    const first=resolver.resolve({paths:[path[0]!]},visible)![0]!
     expect(first.paths).toEqual([path[0]])
-    expect(resolver.resolve(first,visible)?.paths).toEqual([path[0],path[2]])
+    expect(resolver.resolve(first,visible)?.[0]?.paths).toEqual([path[0],path[2]])
     expect(resolver.resolve({paths:[path[1]!]},visible)).toBeUndefined()
   })
   it('requires current concrete instance and current logical range identity',()=>{
-    expect(resolver.resolve({paths:path.slice(0,2),instanceSite:'leaf'},all)?.range.part).toBe(1)
+    expect(resolver.resolve({paths:path.slice(0,2),instanceSite:'leaf'},all)?.[0]?.range.part).toBe(1)
     expect(resolver.resolve({paths:[path[0]!,path[2]!],instanceSite:'leaf'},all)).toBeUndefined()
     expect(resolver.resolve({paths:path.slice(0,2),range:{tree:{...tree},part:3}},all)).toBeUndefined()
     expect(resolver.resolve({paths:[path[4]!],range:{tree,part:3}},all)).toBeUndefined()
@@ -57,6 +57,34 @@ describe('returned structural Part selection',()=>{
 })
 
 describe('accepted Canvas range projection',()=>{
+  it('uses complete sibling occurrences and hidden bodies for strict Group expansion',()=>{
+    const scoped={...tree,groups:{
+      aliases:[{path:['forward'],id:0},{path:['outer','only','outline'],id:0},
+        {path:['otherOutline'],id:1},{path:['edges'],id:2},{path:['both'],id:3},
+        {path:['held'],id:4},{path:['empty'],id:5},{path:['duplicate'],id:6}],
+      members:[[0,1],[2,3],[0,2],[0,1,2,3],null,[],[0,1]]
+    }}
+    const ranges=createCanvasRanges(scoped,geometry,()=>false)
+    const choices=ranges.next(canvasSelection([path[0]!]),false)!
+    expect(choices.map(c=>c.path)).toEqual([['outer','only','leaf'],['forward'],['edges'],['both'],['duplicate']])
+    const outline=ranges.select(choices[1]!)!
+    expect(outline.paths).toEqual([path[0]])
+    expect(outline.single).toBeNull()
+    const larger=ranges.next(outline,false)!
+    expect(larger.map(c=>c.path)).toEqual([['outer'],['both']])
+    const both=ranges.select(larger[1]!)!
+    expect(both.paths).toEqual([path[0],path[2]])
+    expect(ranges.next(both,false)).toBeUndefined()
+    expect(ranges.next(canvasSelection([path[0]!,path[2]!]),true)?.map(c=>c.path)).toEqual([['outer'],['edges'],['both']])
+    const edges=ranges.next(canvasSelection([path[0]!,path[2]!]),false)![1]!
+    const expanded=ranges.next(ranges.select(edges)!,false)!
+    expect(expanded.map(c=>c.path)).toEqual([['outer'],['both']])
+    expect(expanded[1]!.paths).toEqual(edges.paths)
+    const part=ranges.next(canvasSelection([path[2]!]),false)![0]!
+    expect(ranges.next(ranges.select(part)!,false)?.map(c=>c.path)).toEqual([['outer'],['both']])
+    expect(ranges.next(canvasSelection([path[4]!]),true)).toBeUndefined()
+  })
+
   it('reuses eligibility, measures only the committed curve and keeps fixed world bounds',()=>{
     let reads=0
     const curve:CanvasGeometry={kind:'bezier',path:path[0]!,get segments(){
@@ -65,33 +93,33 @@ describe('accepted Canvas range projection',()=>{
     }}
     const ranges=createCanvasRanges(tree,[curve,...geometry.slice(1)],()=>false)
     const ordinary=canvasSelection([path[0]!])
-    const next=ranges.next(ordinary,false)!
-    expect(ranges.next(ordinary,false)).toBe(next)
+    const next=ranges.next(ordinary,false)![0]!
+    expect(ranges.next(ordinary,false)?.[0]).toBe(next)
     expect(reads).toBe(0)
     const selected=ranges.select(next)!
     expect(selected.paths).toEqual([path[0]])
     expect(selected.single).toBeNull()
     expect(selected.range?.bounds).toEqual({minX:0,minY:0,maxX:8,maxY:9})
-    expect(ranges.next(selected,false)?.range.part).toBe(1)
-    expect(ranges.next(selected,false)?.range.part).toBe(1)
+    expect(ranges.next(selected,false)?.[0]?.range.part).toBe(1)
+    expect(ranges.next(selected,false)?.[0]?.range.part).toBe(1)
     expect(reads).toBe(1)
     expect(ranges.select(next)).toBeUndefined()
-    expect(ranges.next(ordinary,true)?.paths).toEqual(path.slice(0,2))
+    expect(ranges.next(ordinary,true)?.[0]?.paths).toEqual(path.slice(0,2))
   })
   it('refuses a partial frame when another selected body lacks a curve extent',()=>{
     const ranges=createCanvasRanges(tree,[{kind:'bezier',path:path[0]!,segments:[]},...geometry.slice(1)],()=>false)
-    const next=ranges.next(canvasSelection([path[1]!]),true)!
+    const next=ranges.next(canvasSelection([path[1]!]),true)![0]!
     expect(next.paths).toEqual(path.slice(0,2))
     expect(ranges.select(next)).toBeUndefined()
   })
   it('ascends only a matched instance and rejects foreign logical subjects',()=>{
     const ranges=createCanvasRanges(tree,geometry,site=>site==='leaf')
     const instance=canvasSelection({paths:path.slice(0,2),target:{kind:'call',site:'leaf'}})
-    expect(ranges.next(instance,true)?.range.part).toBe(1)
-    expect(ranges.next(canvasSelection(instance.paths),true)?.range.part).toBe(3)
+    expect(ranges.next(instance,true)?.[0]?.range.part).toBe(1)
+    expect(ranges.next(canvasSelection(instance.paths),true)?.[0]?.range.part).toBe(3)
     const mismatch=canvasSelection({paths:[path[0]!],target:{kind:'call',site:'leaf'}})
     expect(ranges.next(mismatch,true)).toBeUndefined()
-    const selected=ranges.select(ranges.next(canvasSelection(instance.paths),true)!)!
+    const selected=ranges.select(ranges.next(canvasSelection(instance.paths),true)![0]!)!
     expect(createCanvasRanges({...tree},geometry,()=>false).next(selected,true)).toBeUndefined()
   })
 })

@@ -1,4 +1,4 @@
-import type { PartRange } from './typeScriptCanvasBelonging'
+import type { LogicalRange } from './typeScriptCanvasBelonging'
 import type { CanvasDrawingBounds } from '../geometry/canvasDrawingBounds'
 import { canvasBodyKeys } from '../../packages/pattern-runtime/src/canvas-geometry'
 import type { CanvasGeometry } from '@nuinuicad/sdk/development'
@@ -10,7 +10,7 @@ const key = (path: readonly string[]) => JSON.stringify(path)
 
 // Only a real navigation result carries a Source target. The primary paint
 // identity of a rectangle does not confer single-output command authority.
-export function canvasSelection(value: Paths | CanvasNavigationSelection = [], primary?:string, range?:PartRange & {bounds:CanvasDrawingBounds}) {
+export function canvasSelection(value: Paths | CanvasNavigationSelection = [], primary?:string, range?:LogicalRange & {path:readonly string[];bounds:CanvasDrawingBounds}) {
   const navigation = 'target' in value ? value : undefined
   const paths = 'target' in value ? value.paths : value
   const ids = new Set(paths.map(key))
