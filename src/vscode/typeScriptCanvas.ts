@@ -7,7 +7,7 @@ import { inspectSourceEvaluation, type InspectionQuery } from '../../packages/pa
 import type { ExecutionAuthority, ExecutionResult, PreparedPattern } from '../../packages/pattern-runtime/src/contracts'
 import type { CanvasGeometry, CanvasPosition, CanvasCubic, SourceOutput, SourceUse, SourceInspection, BindingInspection, NumericDragValues, PartTrace } from '@nuinuicad/sdk/development'
 import { renderCanvasGeometry } from '../components/canvasRenderer'
-import { hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
+import { POINT_HIT_RADIUS_PX, hitTestCanvasGeometry, hitTestCanvasGeometryAll, sampleBezierCurveScreenPoints, sampleArcLineScreenPoints, samplePolylineScreenPoints, sampleOffsetLineScreenPoints, sampleOffsetLineScreenRuns } from '../components/DrawingCanvasHitTest'
 import { DEFAULT_CANVAS_VIEWPORT, MAX_CANVAS_ZOOM, VIEWPORT_ZOOM_STEP, normalizeCanvasZoom, worldToScreen, panViewportByScreenDelta, zoomViewportAt, type Viewport, type ViewportSize } from '../geometry/viewport'
 import { fitCanvasViewportToBounds } from '../geometry/canvasViewportFit'
 import { canvasPathSegmentsDrawingBounds } from '../geometry/canvasDrawingBounds'
@@ -51,6 +51,7 @@ export type PreviewHostMessage =
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage = {type:'inspectionResult';generation:number;request:number;sourceFingerprint:string;query:InspectionQuery} | {type:'inspectionCopied';generation:number;request:number;copy:string} | {type:'returnGeometryStatus';generation:number;state:string} | {type:'numericStepStatus';generation:number;request:number;state:string} | {type:'numericStepUnavailable';generation:number;request:number} | {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput;stepRequest?:number}
   | {type:'draggableRosterRequest';generation:number;request:number;outputs:readonly SourceOutput[]}
+  | {type:'draggableRosterCancel';generation:number;request:number}
   | {type:'draggableRosterObserved';generation:number;request:number;paths:readonly (readonly string[])[]}
   | {type:'numericDragCommit';generation:number;request:number;values:NumericDragValues;geometry:readonly CanvasGeometry[]}
   | {type:'numericDragVerified';generation:number;request:number;sourceFingerprint:string;outputs?:readonly SourceOutput[];geometry?:readonly CanvasGeometry[]}
@@ -67,7 +68,7 @@ if(!api)throw Error('VS Code Webview API required')
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='draggableRosterRequest'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='draggableRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -93,6 +94,7 @@ function requestDraggableRoster(){
   draggableRoster=undefined
   const request=++draggableRosterRequest
   if(showDraggableTargets&&navigationData)send({type:'draggableRosterRequest',generation,request,outputs:navigationData.outputs})
+  else if(!showDraggableTargets)send({type:'draggableRosterCancel',generation,request})
 }
 function toggleDraggableTargets(){
   if(activeDrag)return
@@ -316,7 +318,14 @@ function paintDisplay(d:ReturnType<typeof data>,s:ViewportSize,theme:CanvasTheme
   }
   for(const line of d.polylines)if(needed(line.elementId))add(line,samplePolylineScreenPoints(line,toScreen))
   const points=d.points.filter(p=>display.showCanvasPointNames||p.elementId===displaySelected).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)}))
-  const draggablePoints=draggable?d.points.filter(p=>draggable.has(p.elementId)).map(p=>({id:p.elementId,name:p.name,screen:toScreen(p)})):[]
+  const resolver=draggable&&navigationData?createNumericDragCandidates(d,s,navigationData,true):undefined
+  const draggablePoints=resolver&&draggable?d.points.flatMap(p=>{
+    if(!draggable.has(p.elementId))return []
+    const screen=toScreen(p),candidate=resolver(screen)
+    // Same actual center hit admission as ordinary drag, including any
+    // coincident fixed/other point and selected alias. No new drag model.
+    return candidate&&JSON.stringify(candidate.output.path)===p.elementId?[{id:p.elementId,name:p.name,screen}]:[]
+  }):[]
   displayRoot.render(createElement(TypeScriptCanvasDisplayOverlay,{size:s,theme,display,paths,points,selected:displaySelected,draggablePoints}))
 }
 const displayCommandSetting:Record<PreviewDisplayCommand,keyof CanvasDisplayDefaults>={
@@ -614,29 +623,60 @@ type PointCandidate={output:SourceOutput;origin:CanvasPosition}
 function numericDragCandidate(screenPoint:CanvasPosition):PointCandidate|undefined{
   const normal=navigationData
   if(!normal||!display.showCanvasPoints||activePick||activeDrag||provisionalDisplay||commitDisplay)return undefined
-  const d=data(),rank=new Map(d.ids.map((id,index)=>[id,index]))
+  return createNumericDragCandidates(data(),size(),normal)(screenPoint)
+}
+function createNumericDragCandidates(d:ReturnType<typeof data>,s:ViewportSize,normal:NonNullable<typeof navigationData>,batch=false){
+  const rank=new Map(d.ids.map((id,index)=>[id,index]))
   const outputs=new Map(normal.outputs.map(output=>[JSON.stringify(output.path),output]))
   const offsets=new Set(normal.sites.calls.filter(call=>call.operation==='offset').map(call=>call.id))
   const editable=normal.outputs.filter(output=>output.projection==='result'&&offsets.has(output.site))
+  const editableBySite=new Map<string,SourceOutput[]>(),usesBySite=new Map<string,SourceUse[]>()
+  if(batch){
+    for(const output of editable){const lane=editableBySite.get(output.site)??[];lane.push(output);editableBySite.set(output.site,lane)}
+    for(const use of normal.uses){const lane=usesBySite.get(use.target.site)??[];lane.push(use);usesBySite.set(use.target.site,lane)}
+  }
   const worldPoints=new Map(d.points.map(point=>[point.elementId,point]))
-  const points=d.points.map(point=>({point,screen:worldToScreen(point,size(),viewport)}))
-  const hits=hitTestCanvasGeometryAll({screen:screenPoint,lines:[],curves:[],points,paintRank:rank})
+  const points=d.points.map(point=>({point,screen:worldToScreen(point,s,viewport)}))
+  // Grid is only an index for the existing exact hit test, not a second
+  // spatial authority. In batch mode avoid a scan of all points per ring.
+  const buckets=new Map<string,typeof points>(),cell=(v:number)=>Math.floor(v/POINT_HIT_RADIUS_PX)
+  if(batch)for(const item of points){
+    const x=cell(item.screen.x),y=cell(item.screen.y)
+    if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y))continue
+    const key=x+','+y,lane=buckets.get(key)??[];lane.push(item);buckets.set(key,lane)
+  }
+  const near=(screen:CanvasPosition)=>{
+    if(!batch)return points
+    const x=cell(screen.x),y=cell(screen.y),result:typeof points=[]
+    if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y))return result
+    for(const dy of [-1,0,1])for(const dx of [-1,0,1])result.push(...(buckets.get((x+dx)+','+(y+dy))??[]))
+    return result
+  }
+  const resolutions=new Map<string,SourceOutput|undefined>()
+
   // An endpoint may be an actual SDK input alias of the visible offset
   // point. Coincident coordinates alone are not enough: the current
   // ordinary use receipt must establish the exact input occurrence.
-  const resolve=(id:string)=>{
+  const resolveOne=(id:string)=>{
     const output=outputs.get(id),point=worldPoints.get(id)
     if(!output||!point)return undefined
     if(output.projection==='result')return offsets.has(output.site)?output:undefined
-    const input=normal.uses.filter(use=>use.role===output.projection
+    const input=(batch?usesBySite.get(output.site)??[]:normal.uses).filter(use=>use.role===output.projection
       &&sameReferenceOccurrence(use.target,{...output,projection:'result'}))
     if(input.length!==1||!input[0]!.input)return undefined
-    const candidates=editable.filter(candidate=>sameReferenceOccurrence(candidate,input[0]!.input!))
+    const candidates=(batch?editableBySite.get(input[0]!.input!.site)??[]:editable).filter(candidate=>sameReferenceOccurrence(candidate,input[0]!.input!))
     return candidates.find(candidate=>{
       const original=worldPoints.get(JSON.stringify(candidate.path))
       return original!==undefined&&original.x===point.x&&original.y===point.y
     })
   }
+  const resolve=(id:string)=>{
+    if(!batch)return resolveOne(id)
+    if(!resolutions.has(id))resolutions.set(id,resolveOne(id))
+    return resolutions.get(id)
+  }
+  return (screenPoint:CanvasPosition):PointCandidate|undefined=>{
+  const hits=hitTestCanvasGeometryAll({screen:screenPoint,lines:[],curves:[],points:near(screenPoint),paintRank:rank})
   // Resolve the complete visible hit set (not a prefiltered offset list).
   // Explicitly selected non-editable/ambiguous points never edit another.
   const chosen=selected&&hits.find(hit=>hit.elementId===selected)
@@ -647,6 +687,7 @@ function numericDragCandidate(screenPoint:CanvasPosition):PointCandidate|undefin
   if(chosen)return capture(resolve(chosen.elementId))
   const candidates=hits.map(hit=>resolve(hit.elementId)),first=candidates[0]
   return first&&candidates.every(candidate=>candidate&&sameReferenceOccurrence(candidate,first))?capture(first):undefined
+  }
 }
 const spaceInput=new CanvasSpaceInput<ActivePick>()
 let drag:{id:number;start:CanvasPosition;last:CanvasPosition;moved:boolean;candidate?:PointCandidate;zoom:number;mode:'ordinary'|'space-primary'|'middle'}|undefined
