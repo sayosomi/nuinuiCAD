@@ -38,8 +38,9 @@ export type PreviewTestInput = {action:'click'|'pan'|'zoom'|'fit'|'cancel';x:num
 export type PreviewGridCommand = 'toggleCanvasGrid'|'toggleCanvasGridSnap'|'configureCanvasGrid'
 export type PreviewDisplayCommand = 'toggleCanvasPoints'|'toggleCanvasPointNames'|'toggleCanvasGeometryNames'|'toggleCanvasDirectionArrows'
 export type PreviewViewportCommand = 'zoomInCanvas'|'zoomOutCanvas'|'resetCanvasView'|'fitDrawing'
+export type PreviewCanvasCommand = PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'|'clearCanvasSelection'
 export type PreviewHostMessage =
-  | {type:'canvasCommand';generation:number;commandId:PreviewViewportCommand|PreviewDisplayCommand|'toggleCanvasDraggableTargets'}
+  | {type:'canvasCommand';generation:number;commandId:PreviewCanvasCommand}
   | {type:'canvasGrid';generation:number;grid:CanvasGridSettings}
   | {type:'draggableRoster';generation:number;request:number;paths:readonly (readonly string[])[]}
   | {type:'keyboardPickRoster';generation:number;request:number;roster:number;retry?:boolean;candidates:readonly PreviewKeyboardPickCandidate[]}
@@ -50,6 +51,7 @@ export type PreviewHostMessage =
   | {type:'finishReferenceCopy';generation:number;request:number} | {type:'finishReferencePick';generation:number;request:number} | {type:'revealSource';generation:number;request:number;file:string;offset:number;selectionStart:number;selectionEnd:number} | {type:'definitionSource';generation:number;request:number} | {type:'applyReveal';generation:number;request:number} | {type:'testInput';generation:number;input:PreviewTestInput} | {type:'invalidate';generation:number;diagnostic?:string;retainNumericDrag?:number} | {type:'accept';generation:number} |
   {type:'preview';generation:number;pattern:PreparedPattern;authority:ExecutionAuthority;wasm:number[]}
 export type PreviewViewMessage = {type:'inspectionResult';generation:number;request:number;sourceFingerprint:string;query:InspectionQuery} | {type:'inspectionCopied';generation:number;request:number;copy:string} | {type:'returnGeometryStatus';generation:number;state:string} | {type:'numericStepStatus';generation:number;request:number;state:string} | {type:'numericStepUnavailable';generation:number;request:number} | {type:'numericDragInputProcessed';generation:number;action:'dragStart'|'dragMove'|'dragEnd'} | {type:'numericDragPrepared';generation:number;request:number} | {type:'numericDragCommitDisplay';generation:number;request:number;geometry:readonly CanvasGeometry[]} | {type:'numericDragStart';generation:number;request:number;selected:SourceOutput;stepRequest?:number}
+  | {type:'selectionAvailability';generation:number;available:boolean}
   | {type:'draggableRosterRequest';generation:number;request:number;outputs:readonly SourceOutput[]}
   | {type:'draggableRosterCancel';generation:number;request:number}
   | {type:'draggableRosterObserved';generation:number;request:number;paths:readonly (readonly string[])[]}
@@ -68,7 +70,7 @@ if(!api)throw Error('VS Code Webview API required')
 const nonce=document.documentElement.dataset.previewNonce
 if(!nonce)throw Error('Trusted Canvas isolation nonce missing')
 const observe=document.documentElement.dataset.previewObservation==='true'
-const send=(m:PreviewViewMessage)=>{if(m.type==='draggableRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
+const send=(m:PreviewViewMessage)=>{if(m.type==='selectionAvailability'||m.type==='draggableRosterRequest'||m.type==='draggableRosterCancel'||m.type==='keyboardPickRequest'||m.type==='ribbonGridCommand'||m.type==='ribbonPositionCommit'||m.type==='ready'||m.type==='acceptedDisplay'||m.type==='candidate'||m.type==='navigation'||m.type==='revealApplied'||m.type==='inspectionResult'||m.type==='referenceCopyChoice'||m.type==='referencePickChoice'||m.type==='referencePickVerified'||m.type==='referenceCopyVerified'||m.type==='referenceCopyCancelled'||m.type==='referencePickCancelled'||m.type==='numericStepUnavailable'||m.type==='numericDragStart'||m.type==='numericDragCommit'||m.type==='numericDragVerified'||m.type==='numericDragCancelled'||observe)api.postMessage(m)}
 const canvas=document.querySelector<HTMLCanvasElement>('canvas')!
 const status=document.querySelector<HTMLElement>('[role=status]')!
 const diagnostic=document.querySelector<HTMLElement>('[role=alert]')!
@@ -170,12 +172,13 @@ function updateNumericDrag(drag:ActiveDrag,delta:CanvasPosition){
 }
 function releaseNumericDrag(drag:ActiveDrag){if(activeDrag===drag){drag.released=true;drag.runner?.release()}}
 
-function resetCopy(notify=false){
+function resetCopy(notify=false,publish=true){
   const copy=activeCopy
   if(!copy)return
   activeCopy=undefined
   if(copy.claimed){proofSession?.stop();proofSession=undefined}
   if(notify)send({type:'referenceCopyCancelled',generation,request:copy.request})
+  if(publish)publishCurrentContext()
 }
 const pickUses=(pick:ActivePick)=>{
   const completeRoster=pick.data.sites.calls.some(c=>c.id===pick.site&&(c.operation==='offsetLine'||c.operation==='between'))
@@ -233,7 +236,7 @@ function cancelQueuedKeyboardPick(){
     status.textContent=activePick.kind==='point'?'Select a reference point · Esc to cancel':'Select a reference path · Esc to cancel'
   }
 }
-function resetPick(){if(activePick?.provisional&&!navigationData){geometry=[];selected=null;provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined}
+function resetPick(publish=true){const wasActive=!!activePick;if(activePick?.provisional&&!navigationData){geometry=[];selected=null;provisionalDisplay=false}activePick=undefined;proofSession?.stop();proofSession=undefined;if(wasActive&&publish)publishCurrentContext()}
 const currentNavigation=()=>navigation??(navigationData?(navigation=createCanvasNavigation(navigationData.sites,navigationData.outputs,geometry.map(item=>item.path))):undefined)
 let selectedNavigation:CanvasNavigationSelection|undefined
 let pendingReveal:{request:number;selection:CanvasNavigationSelection}|undefined
@@ -341,6 +344,8 @@ function toggleDisplay(command:PreviewDisplayCommand){
   reportInteraction()
 }
 let blankContextEligible=false
+let clearContextLane:'selection-blank'|'selection-element'|undefined
+let lastSelectionAvailability:{generation:number;available:boolean}|undefined
 function paint(){
   publishCurrentContext()
   const d=data(),s=size(),dpr=window.devicePixelRatio||1
@@ -362,7 +367,7 @@ function paint(){
 }
 const observer=new ResizeObserver(paint);observer.observe(canvas)
 const themeObserver=new MutationObserver(paint);themeObserver.observe(document.body,{attributes:true,attributeFilter:['class','style']})
-function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer();resetNumericDrag(false);resetCopy();resetPick();session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
+function clear(message='Updating Canvas…',retained?:readonly CanvasGeometry[],request?:number){blankContextEligible=false;clearContextLane=undefined;draggableRoster=undefined;draggableRosterRequest++;clearPendingPointer(false);resetNumericDrag(false);resetCopy(false,false);resetPick(false);session.stop();authority=undefined;pending=undefined;provisionalDisplay=false;commitDisplay=retained!==undefined;commitDisplayRequest=retained?request:undefined;geometry=retained??[];selected=null;navigation=undefined;navigationData=undefined;selectedNavigation=undefined;pendingReveal=undefined;diagnostic.textContent='';status.textContent=message;paint()}
 function report(error:string){if(commitDisplay){geometry=[];commitDisplay=false;commitDisplayRequest=undefined;paint()}diagnostic.textContent=error;status.textContent='Canvas unavailable';send({type:'rendered',generation,paths:[],diagnostic:error})}
 window.addEventListener('message',async event=>{
   const message=event.data as Partial<PreviewHostMessage>
@@ -404,6 +409,7 @@ window.addEventListener('message',async event=>{
       const command=message.commandId
       if(command==='toggleCanvasPoints'||command==='toggleCanvasPointNames'||command==='toggleCanvasGeometryNames'||command==='toggleCanvasDirectionArrows')toggleDisplay(command)
       else if(command==='toggleCanvasDraggableTargets')toggleDraggableTargets()
+      else if(command==='clearCanvasSelection')clearSelection()
       else runViewportCommand(command)
     }
     return
@@ -502,6 +508,7 @@ window.addEventListener('message',async event=>{
     clearPendingPointer();resetCopy(true)
     const selectedOutput=selected&&navigationData?.outputs.find(o=>JSON.stringify(o.path)===selected)
     if(selectedOutput&&selected)activeCopy={request:message.request!,selection:selected,claimed:false}
+    publishCurrentContext()
     send({type:'referenceCopyChoice',generation,request:message.request!,selected:selectedOutput||undefined,uses:navigationData?.uses??[]})
     return
   }
@@ -700,11 +707,12 @@ function movePoint(pointer:NonNullable<typeof drag>,position:CanvasPosition){
   })
   updateNumericDrag(activeDrag,{x:dx,y:dy})
 }
-function clearPendingPointer(){
+function clearPendingPointer(publish=true){
   const pointer=drag
   drag=undefined
   viewportElement.classList.remove('is-panning')
   if(pointer&&canvas.hasPointerCapture(pointer.id))canvas.releasePointerCapture(pointer.id)
+  if(pointer&&publish)publishCurrentContext()
 }
 
 // The same geometry and paint-order hit test serves clicks and the actual
@@ -725,9 +733,25 @@ function hitTestAt(d:ReturnType<typeof data>,position:CanvasPosition){
     joinedPaths:joinedPaths.filter(v=>!exclude.has(v.line.elementId)),offsetLines:offsetLines.filter(v=>!exclude.has(v.line.elementId)),points:points.filter(v=>!exclude.has(v.point.elementId)),paintRank:rank})
 }
 const hasContextSelection=()=>selected!==null||!!selectedNavigation?.paths.length
+const canClearSelection=()=>hasContextSelection()&&!activePick&&!activeDrag&&!activeCopy&&!drag&&!provisionalDisplay&&!commitDisplay
+function clearSelection(){
+  if(!canClearSelection())return false
+  clearPendingPointer();pendingReveal=undefined;selectedNavigation=undefined;selected=null
+  clearContextLane=undefined;blankContextEligible=false
+  status.textContent=initialEntry?.split(':').at(-1)??''
+  paint();send({type:'selection',generation,path:null,viewport})
+  return true
+}
 function publishCurrentContext(){
+  const available=canClearSelection()
+  if(lastSelectionAvailability?.generation!==generation||lastSelectionAvailability.available!==available){
+    lastSelectionAvailability={generation,available};send({type:'selectionAvailability',generation,available})
+  }
+  if(!available)clearContextLane=undefined
   if(activePick||activeDrag||activeCopy||drag||hasContextSelection()||commitDisplay||provisionalDisplay)blankContextEligible=false
-  if(blankContextEligible){
+  if(clearContextLane){
+    canvas.dataset.vscodeContext=JSON.stringify({webviewSection:clearContextLane})
+  }else if(blankContextEligible){
     canvas.dataset.vscodeContext=vscodeCanvasContextDataFor('blank',false,undefined,false,false,{
       showCanvasPoints:display.showCanvasPoints,showCanvasPointNames:display.showCanvasPointNames,
       showCanvasGeometryNames:display.showCanvasGeometryNames,showCanvasDirectionArrows:display.showCanvasDirectionArrows,showCanvasDraggableTargets:showDraggableTargets,
@@ -736,18 +760,19 @@ function publishCurrentContext(){
   }else canvas.dataset.vscodeContext=JSON.stringify({webviewSection:selected&&!activePick&&!activeDrag?'element':'canvas'})
 }
 function publishBlankContext(event:MouseEvent){
-  // The native event's hit classification survives unrelated paint updates
-  // between pointerdown and menu dispatch. Flags always reflect current state.
-  // Selection/overlap priority and modal context menus belong to later stages.
-  blankContextEligible=!activePick&&!activeDrag&&!activeCopy&&!drag&&!hasContextSelection()&&!commitDisplay&&!provisionalDisplay&&
-      !hitTestAt(data(),screen(event))()
+  // Existing blank viewport menus stay separate from the selected-context
+  // clear action. Do not expose unimplemented selected-element menus.
+  const ordinary=!activePick&&!activeDrag&&!activeCopy&&!drag&&!commitDisplay&&!provisionalDisplay
+  const hit=ordinary?hitTestAt(data(),screen(event))():undefined
+  blankContextEligible=ordinary&&!hasContextSelection()&&!hit
+  clearContextLane=canClearSelection()?(hit?(selectedNavigation?.paths.length??0)>1?'selection-element':undefined:'selection-blank'):undefined
   publishCurrentContext()
 }
 canvas.addEventListener('contextmenu',publishBlankContext,{capture:true})
 canvas.addEventListener('pointerdown',event=>{
   if(event.button===2){publishBlankContext(event);return}
   if(event.button!==0&&event.button!==1)return
-  blankContextEligible=false;publishCurrentContext()
+  blankContextEligible=false;clearContextLane=undefined;publishCurrentContext()
   if(activeDrag?.step)resetNumericDrag(true,true)
   if(activeDrag)return
   clearPendingPointer()
@@ -755,6 +780,7 @@ canvas.addEventListener('pointerdown',event=>{
   if(mode!=='ordinary'){spaceInput.cancelTap();cancelQueuedKeyboardPick();event.preventDefault()}
   const p=screen(event),candidate=mode==='ordinary'&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey?numericDragCandidate(p):undefined
   drag={id:event.pointerId,start:p,last:p,moved:mode!=='ordinary',zoom:viewport.zoom,mode,...(candidate?{candidate}:{})}
+  publishCurrentContext()
   if(mode!=='ordinary')viewportElement.classList.add('is-panning')
   if(event.isTrusted)canvas.setPointerCapture(event.pointerId)
 })
@@ -784,7 +810,7 @@ canvas.addEventListener('pointerup',event=>{
   if(mode!=='ordinary'){clearPendingPointer();reportInteraction();return}
   if(moved&&activeDrag){movePoint(drag,screen(event));releaseNumericDrag(activeDrag)}
   drag=undefined
-  if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick)return
+  if(moved||event.button!==0||commitDisplay||provisionalDisplay&&!activePick){publishCurrentContext();return}
   const d=data(),hit=hitTestAt(d,screen(event))
   resetCopy(true);selected=hit()
   const path=selected?d.paths.get(selected)??null:null
@@ -842,7 +868,12 @@ canvas.addEventListener('keydown',event=>{
     if(!activePick&&!activeCopy){event.preventDefault();return}
   }
   if(event.key==='Escape'&&activeCopy){resetCopy(true);status.textContent=initialEntry?.split(':').at(-1)??'';paint();event.preventDefault();return}
-  if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault()}
+  if(event.key==='Escape'&&activePick){const request=activePick.request;resetPick();status.textContent=initialEntry?.split(':').at(-1)??'';paint();send({type:'referencePickCancelled',generation,request});event.preventDefault();return}
+  if(event.key==='Escape'&&document.activeElement===canvas&&!event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey){
+    if(event.repeat){event.preventDefault();event.stopPropagation();return}
+    if(showDraggableTargets&&!provisionalDisplay&&!commitDisplay){toggleDraggableTargets();event.preventDefault();event.stopPropagation();return}
+    if(clearSelection()){event.preventDefault();event.stopPropagation()}
+  }
 })
 window.addEventListener('pagehide',()=>{clearSpacePan();resetNumericDrag(false);resetCopy();resetPick();session.stop();observer.disconnect();themeObserver.disconnect();ribbonRoot.unmount();displayRoot.unmount()})
 paint();send({type:'ready'})
