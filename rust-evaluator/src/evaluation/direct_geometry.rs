@@ -1846,7 +1846,7 @@ mod native_controls {
     #[test]
     fn polar_line_matches_drawable_native_signed_length_and_direction() {
         for (start, angle, length) in [
-            (json!([2, 3]), 0.0, 12.0),
+            (json!([2, 3]), 0.0, 12.0_f64),
             (json!([2, 3]), 90.0, -4.0),
             (json!([-5, 9]), 450.0, 5.0),
             (json!([2, 3]), 25.0, 0.0),
