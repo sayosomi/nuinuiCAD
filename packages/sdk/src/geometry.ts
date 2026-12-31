@@ -29,6 +29,10 @@ export type OnLineOptions = Readonly<{from?:PathEndpoint} & ({distance:number;ra
 export type OnLineInput = Readonly<{path:Path}> & OnLineOptions
 export type IntersectionOptions = Readonly<{index?:number;extensions?:boolean}>
 export type IntersectionInput = Readonly<{line1:Path;line2:Path}> & IntersectionOptions
+export type BezierFeatureOptions = Readonly<{segmentIndex?:number}>
+export type BezierExtremeOptions = Readonly<{direction:number}> & BezierFeatureOptions
+export type BezierExtremeInput = Readonly<{source:Path}> & BezierExtremeOptions
+export type BezierBulgeInput = Readonly<{source:Path}> & BezierFeatureOptions
 export type CurveSide = 'convex' | 'concave'
 export type TangentOffsetOptions = Readonly<{distance:number} & ({angle?:number;curveSide?:never}|{curveSide:CurveSide;angle?:never})>
 export type TangentOffsetInput = Readonly<{line:Path;base:Point}> & TangentOffsetOptions
@@ -599,6 +603,39 @@ export function intersection(input:unknown,...rest:unknown[]):Point{
   if(inputs&&sourceInspectionActive())inputs.push({role:'extensions',value:extensions})
   return retainInputs(pointResult(construct('intersection',{line1,line2,index,extensions})),inputs)
 }
+function featureSegmentIndex(o:Record<string,unknown>,inputs?:ConsumedInput[]):number{
+  const raw=Object.hasOwn(o,'segmentIndex')?o.segmentIndex:undefined
+  const index=measuredNumber(raw===undefined?0:raw,'segmentIndex',inputs)
+  if(!Number.isSafeInteger(index)||index<0)throw new TypeError('segmentIndex must be a non-negative safe integer')
+  return index
+}
+/** Maximum projection of a selected cubic in the specified Y-up direction (degrees). */
+export function bezierExtremePoint(input:BezierExtremeInput):Point
+export function bezierExtremePoint(source:Path,direction:number,segmentIndex?:number):Point
+export function bezierExtremePoint<O extends BezierExtremeOptions>(source:Path,options:CheckedAngularOptions<O,BezierExtremeOptions>):Point
+export function bezierExtremePoint(input:unknown,...rest:unknown[]):Point{
+  const named=rest.length===0
+  if(rest.length>2)throw new TypeError('Too many Bezier feature arguments')
+  const o=named?objectRecord(input,['source','direction'],['segmentIndex']):
+    rest.length===1&&typeof rest[0]==='object'&&rest[0]!==null?objectRecord(rest[0],['direction'],['segmentIndex']):
+      {direction:rest[0],segmentIndex:rest[1]}
+  const inputs=captureInputs()
+  const source=nativePathInput(named?o.source:input,inputs,'source')
+  const direction=measuredNumber(o.direction,'direction',inputs),segmentIndex=featureSegmentIndex(o,inputs)
+  return retainInputs(pointResult(construct('bezierExtremePoint',{source,direction,segmentIndex})),inputs)
+}
+/** Maximum unsigned deviation of the selected cubic from its endpoint chord. */
+export function bezierBulgePoint(input:BezierBulgeInput):Point
+export function bezierBulgePoint(source:Path,segmentIndex?:number):Point
+export function bezierBulgePoint<O extends BezierFeatureOptions>(source:Path,options:CheckedAngularOptions<O,BezierFeatureOptions>):Point
+export function bezierBulgePoint(input:unknown,...rest:unknown[]):Point{
+  // A real constructed Path passed alone selects the default segment.
+  const named=rest.length===0&&!(typeof input==='object'&&input!==null&&paths.has(input))
+  const o=named?objectRecord(input,['source'],['segmentIndex']):positionalOrNamedOptions(rest,['segmentIndex'])
+  const inputs=captureInputs()
+  const source=nativePathInput(named?o.source:input,inputs,'source'),segmentIndex=featureSegmentIndex(o,inputs)
+  return retainInputs(pointResult(construct('bezierBulgePoint',{source,segmentIndex})),inputs)
+}
 /** Offset from a path at a base point, using relative tangent angle or cubic curvature side. */
 export function tangentOffset(input:TangentOffsetInput):Point
 export function tangentOffset(line:Path,base:Point,distance:number,angle?:number):Point
@@ -789,12 +826,12 @@ export function traceSourceCall(site:string, fn: (...args:never[])=>unknown, arg
     }finally{measurementTrace=previous}
   }
   const value=applySourceFunction(fn,undefined,args)
-  if(fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===intersection)recordSourceGeometry(site,value as Point)
+  if(fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection)recordSourceGeometry(site,value as Point)
   else if(fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse){
     const path=value as Path
     recordSourceGeometry(site,path,[path.start,path.end],fn===through?(path as Arc).center:undefined,fn===reverse?path.kind:undefined)
   }
-  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===intersection||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
+  if((fn===point||fn===offset||fn===polar||fn===onLine||fn===tangentOffset||fn===bezierExtremePoint||fn===bezierBulgePoint||fn===intersection||fn===commonTangent||fn===segment||fn===bezier||fn===arc||fn===through||fn===polyline||fn===join||fn===reverse)&&typeof value==='object'&&value!==null){
     const inputs=consumedInputs.get(value)
     if(inputs){
       const references=inputs.filter((input):input is {role:string;value:Point|Path}=>typeof input.value==='object')

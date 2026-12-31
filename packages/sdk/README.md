@@ -22,6 +22,8 @@ commands.
 | Direction (degrees) | `angle(a, b)` | `angle({ point1: a, point2: b })` |
 | Path distance (mm) | `pathDistance(path, a, b)` | `pathDistance({ path, point1: a, point2: b })` |
 | Forward tangent (degrees) | `tangentAngle(path, a)` | `tangentAngle({ path, point: a })` |
+| Bézier extreme | `bezierExtremePoint(source, 90, 0)` | `bezierExtremePoint({ source, direction: 90, segmentIndex: 0 })` |
+| Bézier bulge | `bezierBulgePoint(source, 0)` | `bezierBulgePoint({ source, segmentIndex: 0 })` |
 | Tangent offset point | `tangentOffset(line, base, 3, 90)` | `tangentOffset({ line, base, distance: 3, curveSide: 'convex' })` |
 | Common tangent | `commonTangent(first, second, 'external', 'left')` | `commonTangent({ first, second, kind: 'external', side: 'left' })` |
 | Intersection | `intersection(line1, line2, { index: 0, extensions: false })` | `intersection({ line1, line2, index: 0, extensions: false })` |
@@ -100,3 +102,5 @@ are run with Node's test runner rather than the browser-facing Vitest suite.
 Common tangent requires two actual arc paths, including reversed and through arcs. It uses the underlying circles rather than their selected sweeps. Choose both `kind` (`external` or `internal`) and `side` (`left` or `right`); impossible or degenerate tangents are errors.
 
 Tangent offset accepts signed distance and relative tangent angle (default 0) or a mutually exclusive cubic curvature side (convex/concave). Curvature mode uses the existing native projection and is valid only for eligible cubic paths, including all-cubic joined paths.
+
+Bezier feature points require an actual computed cubic Bezier path, not an arbitrary joined path. Segment indices are zero-based and default to 0; extrema use Y-up degrees, and bulge uses unsigned chord deviation. Native candidate selection and tie order are preserved. Unrepresentable native candidate arithmetic is rejected rather than treated as an absent stationary point.

@@ -945,6 +945,47 @@ export const view=canvas({draw:()=>Drawing({})})
     assert.equal(verifyReferenceProposal(offsetSites,changedOffsetPattern.sourceSites!,offsetEdit,offsetCall,'line',replacementLine,offsetUses,offsetAfter.sourceOutputs!,offsetAfter.sourceUses!),true)
     const displaced=offsetAfter.canvasGeometry!.find(g=>g.path.join('.')==='displaced')
     assert.ok(displaced?.kind==='point');assert.ok(Math.abs(displaced.point.x-(5-Math.SQRT2))<1e-9&&Math.abs(displaced.point.y-Math.SQRT2)<1e-9)
+    const featureText=`import {canvas,definePart,point,segment,bezier,bezierExtremePoint,bezierBulgePoint} from '@nuinuicad/sdk'
+const Drawing=definePart(()=>{
+  const a=point(0,0),b=point(10,0),curve=bezier(a,b,{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  const alternative=bezier(point(20,0),point(30,0),{startAngle:90,startLength:8,endAngle:270,endLength:8})
+  const wrong=segment(a,b)
+  const extreme=bezierExtremePoint(curve,{direction:450,segmentIndex:0})
+  const bulge=bezierBulgePoint(alternative)
+  return {curve,alternative,wrong,extreme,bulge}
+})
+export const view=canvas({draw:()=>Drawing({})})
+`
+    const featureSnapshot={...preview,revision:'bezier-feature-preview',files:[{path:'entry.ts',text:featureText}]}
+    const featurePattern=await preparePattern(featureSnapshot,entry,auth(featureSnapshot),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(featureSnapshot))
+    const featureRun=await run(featurePattern,{})
+    assert.equal(featureRun.status,'success',JSON.stringify(featureRun))
+    if(featureRun.status!=='success')throw Error('Bezier feature Worker failed')
+    const featureSites=featurePattern.sourceSites!,featureOutputs=featureRun.sourceOutputs!,featureUses=featureRun.sourceUses!,featureInspections=featureRun.sourceInspections!
+    const extremeCall=featureSites.calls.find(c=>c.operation==='bezierExtremePoint')!,extremeOutput=featureOutputs.find(o=>o.path.join('.')==='extreme')!
+    const bulgeCall=featureSites.calls.find(c=>c.operation==='bezierBulgePoint')!
+    assert.equal(validInspectionSites(featureSites,featureInspections),true)
+    for(const [role,value,unit] of [['direction','450','deg'],['segmentIndex','0','none']] as const){
+      const span=extremeCall.arguments.find(a=>a.role===role)!.value
+      assert.deepEqual(inspectSourceEvaluation(featureSites,featureInspections,{file:'entry.ts',offset:span.start,start:span.start,end:span.end},featureOutputs,extremeOutput),{status:'ok',rows:[{role,value,copy:value,unit}],path:['extreme']})
+    }
+    const wrongReceipt=featureInspections.find(r=>r.target.site===featureSites.calls.find(c=>c.operation==='segment')!.id&&r.role==='result')!
+    assert.equal(validInspectionSites(featureSites,featureInspections.map(r=>r.target.site===extremeCall.id&&r.role==='source'?{...r,value:wrongReceipt.value}:r)),false)
+    assert.equal(validInspectionSites(featureSites,featureInspections.filter(r=>!(r.target.site===bulgeCall.id&&r.role==='segmentIndex'))),false)
+    assert.equal(validInspectionSites(featureSites,featureInspections.map(r=>r.target.site===extremeCall.id&&r.role==='segmentIndex'?{...r,value:{kind:'number',value:.5}}:r)),false)
+    const replacementCurve=featureOutputs.find(o=>o.path.join('.')==='alternative')!
+    assert.ok(referencePickExpressions(featureSites,featureSnapshot,entry,auth(featureSnapshot),extremeCall.id,'source',replacementCurve,featureUses).some(c=>c.expression==='alternative'))
+    const featureEdit=planSourceEdit(featureSites,featureSnapshot,entry,auth(featureSnapshot),extremeCall.id,'source','alternative')!
+    const changedFeature={...featureSnapshot,revision:'bezier-feature-pick',files:[{path:'entry.ts',text:featureText.slice(0,featureEdit.range.start)+featureEdit.newText+featureText.slice(featureEdit.range.end)}]}
+    const changedFeaturePattern=await preparePattern(changedFeature,entry,auth(changedFeature),{canvasPreview:true})
+    await page.evaluate(a=>window.patternTest.reset(a,5000),auth(changedFeature))
+    const featureAfter=await run(changedFeaturePattern,{})
+    assert.equal(featureAfter.status,'success',JSON.stringify(featureAfter))
+    if(featureAfter.status!=='success')throw Error('Bezier feature pick failed')
+    assert.equal(verifyReferenceProposal(featureSites,changedFeaturePattern.sourceSites!,featureEdit,extremeCall,'source',replacementCurve,featureUses,featureAfter.sourceOutputs!,featureAfter.sourceUses!),true)
+    const extreme=featureAfter.canvasGeometry!.find(g=>g.path.join('.')==='extreme')
+    assert.ok(extreme?.kind==='point');assert.ok(Math.abs(extreme.point.x-25)<1e-9&&Math.abs(extreme.point.y-6)<1e-9)
     const stationSnapshot:PatternSnapshot={...preview,revision:'on-line-preview',files:[{path:'entry.ts',text:`
 import {canvas,definePart,point,segment,arc,join,onLine} from '@nuinuicad/sdk'
 const line=segment(point(0,0),point(10,0))

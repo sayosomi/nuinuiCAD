@@ -21,6 +21,32 @@ fn derivative_cross(segment: &Value, chord: Point, t: f64) -> Option<f64> {
 }
 
 pub(crate) fn bezier_extreme_point_at(segment: &Value, direction: Point) -> Option<Point> {
+    bezier_extreme_point_impl(segment, direction, false)
+}
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn checked_bezier_extreme_point_at(segment: &Value, direction: Point) -> Option<Point> {
+    bezier_extreme_point_impl(segment, direction, true)
+}
+fn feature_roots(a: f64, b: f64, c: f64, checked: bool) -> Option<Vec<f64>> {
+    // The existing solver's polynomial arithmetic is authoritative; reject
+    // unrepresentable intermediates for the direct SDK rather than mistaking
+    // overflow for "no interior candidate" and publishing an endpoint.
+    if checked
+        && (![a, b, c].iter().all(|v| v.is_finite())
+            || a.abs() > EPSILON
+                && (!(b * b).is_finite()
+                    || !(4.0 * a * c).is_finite()
+                    || !(b * b - 4.0 * a * c).is_finite()))
+    {
+        return None;
+    }
+    let roots = solve_real_quadratic(a, b, c);
+    if checked && roots.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(roots)
+}
+fn bezier_extreme_point_impl(segment: &Value, direction: Point, checked: bool) -> Option<Point> {
     let f0 = derivative_projection(segment, direction, 0.0)?;
     let f_half = derivative_projection(segment, direction, 0.5)?;
     let f1 = derivative_projection(segment, direction, 1.0)?;
@@ -35,7 +61,7 @@ pub(crate) fn bezier_extreme_point_at(segment: &Value, direction: Point) -> Opti
             score: dot(point, direction),
         });
     }
-    for root in solve_real_quadratic(a, b, c) {
+    for root in feature_roots(a, b, c, checked)? {
         if root > 0.0 && root < 1.0 {
             let point = cubic_point(segment, root)?;
             candidates.push(BezierFeatureCandidate {
@@ -51,11 +77,25 @@ pub(crate) fn bezier_extreme_point_at(segment: &Value, direction: Point) -> Opti
             score: dot(point, direction),
         });
     }
+    if checked
+        && candidates
+            .iter()
+            .any(|candidate| !candidate.score.is_finite())
+    {
+        return None;
+    }
     let best = select_best_bezier_feature_candidate(&candidates)?;
     cubic_point(segment, best.t)
 }
 
 pub(crate) fn bezier_bulge_point_at(segment: &Value) -> Option<Point> {
+    bezier_bulge_point_impl(segment, false)
+}
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn checked_bezier_bulge_point_at(segment: &Value) -> Option<Point> {
+    bezier_bulge_point_impl(segment, true)
+}
+fn bezier_bulge_point_impl(segment: &Value, checked: bool) -> Option<Point> {
     let start = segment.get("start").and_then(value_point)?;
     let end = segment.get("end").and_then(value_point)?;
     let chord = Point {
@@ -63,7 +103,7 @@ pub(crate) fn bezier_bulge_point_at(segment: &Value) -> Option<Point> {
         y: end.y - start.y,
     };
     let chord_length = chord.x.hypot(chord.y);
-    if chord_length <= EPSILON {
+    if chord_length <= EPSILON || checked && !chord_length.is_finite() {
         return None;
     }
 
@@ -88,7 +128,7 @@ pub(crate) fn bezier_bulge_point_at(segment: &Value) -> Option<Point> {
         )
     };
     let mut candidates = Vec::with_capacity(3);
-    for root in solve_real_quadratic(a, b, c) {
+    for root in feature_roots(a, b, c, checked)? {
         if root > 0.0 && root < 1.0 {
             let score = score_at(root)?;
             candidates.push(BezierFeatureCandidate { t: root, score });
@@ -97,6 +137,13 @@ pub(crate) fn bezier_bulge_point_at(segment: &Value) -> Option<Point> {
     if q0.abs() <= EPSILON && q_half.abs() <= EPSILON && q1.abs() <= EPSILON {
         let score = score_at(0.5)?;
         candidates.push(BezierFeatureCandidate { t: 0.5, score });
+    }
+    if checked
+        && candidates
+            .iter()
+            .any(|candidate| !candidate.score.is_finite())
+    {
+        return None;
     }
     let best = select_best_bezier_feature_candidate(&candidates)?;
     cubic_point(segment, best.t)

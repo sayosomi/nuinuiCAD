@@ -59,6 +59,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
   const seen=new Set<string>()
   const reverseKinds=new Map<string,{input?:string;result?:string}>()
   const tangentOffsets=new Map<string,{roles:Set<string>;lineKind?:string}>()
+  const featurePoints=new Map<string,{roles:Set<string>;extreme:boolean}>()
   for(const item of values){
     const target=item.target,call=target&&calls.get(target.site)
     if(!call||call.operation==='part'||!validInvocationProjection(call.operation,target.projection)||typeof target.instance!=='string'||!Number.isSafeInteger(target.ordinal)||target.ordinal<0
@@ -81,6 +82,19 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
       else kinds.input=item.value.pathKind
       reverseKinds.set(occurrence,kinds)
     }else if(target.pathKind!==undefined)return false
+    if(call.operation==='bezierExtremePoint'||call.operation==='bezierBulgePoint'){
+      const extreme=call.operation==='bezierExtremePoint'
+      if(item.role==='source'){
+        if(item.value.kind!=='path'||item.value.pathKind!=='bezier')return false
+      }else if(item.role==='segmentIndex'){
+        if(item.value.kind!=='number'||!Number.isSafeInteger(item.value.value)||item.value.value<0)return false
+      }else if(item.role==='direction'&&extreme){
+        if(item.value.kind!=='number')return false
+      }else if(item.role!=='result'||item.value.kind!=='point')return false
+      const key=JSON.stringify([target.instance,target.site,target.ordinal,target.frames])
+      const feature=featurePoints.get(key)??{roles:new Set<string>(),extreme}
+      feature.roles.add(item.role);featurePoints.set(key,feature)
+    }
     if(call.operation==='tangentOffset'){
       const expected:Readonly<Record<string,string>>={line:'path',base:'point',distance:'number',angle:'number',curveSide:'choice',result:'point'}
       if(!Object.hasOwn(expected,item.role)||expected[item.role]!==item.value.kind)return false
@@ -107,7 +121,7 @@ export function validInspectionSites(sites:SourceSites,values:readonly SourceIns
     // exact authored source slot. Only matching typed slots can be queried.
     if(argument&&((argument.referenceKind==='point'&&item.value.kind!=='point')||(argument.referenceKind==='path'&&item.value.kind!=='path')||(argument.type==='number'&&item.value.kind!=='number')))return false
   }
-  return [...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
+  return [...featurePoints.values()].every(({roles,extreme})=>roles.size===(extreme?4:3)&&['source','segmentIndex','result'].every(role=>roles.has(role))&&(!extreme||roles.has('direction')))&&[...tangentOffsets.values()].every(({roles,lineKind})=>roles.size===5&&['line','base','distance','result'].every(role=>roles.has(role))&&roles.has('angle')!==roles.has('curveSide')&&(!roles.has('curveSide')||lineKind==='bezier'||lineKind==='joinedPath'))&&[...reverseKinds.values()].every(k=>k.input!==undefined&&k.input===k.result)&&completeScalarRosters(sites,values,true)
 }
 
 const unavailableValue=(value:unknown):value is {kind:'unavailable'}=>record(value)&&only(value,['kind'])&&value.kind==='unavailable'
@@ -168,7 +182,7 @@ function rowsFor(role:string,value:InspectionValue,binding=false):readonly Inspe
     const copy=coordinate(point);return {role,value:copy,unit:'mm',copy}
   }
   if(value.kind==='choice'||value.kind==='boolean'){const text=String(value.value);return [{role,value:text,copy:text,unit:'none'}]}
-  if(value.kind==='number')return [numeric(role,value.value,binding||role==='ratio'||role==='index'?'none':/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role)?'deg':'mm')]
+  if(value.kind==='number')return [numeric(role,value.value,binding||role==='ratio'||role==='index'||role==='segmentIndex'?'none':(role==='direction'||/(?:^|\.)angle$|(?:start|end)Angle$/u.test(role))?'deg':'mm')]
   if(value.kind==='point')return [pointRow(role,value.point),numeric(role+'.x',value.point.x),numeric(role+'.y',value.point.y)]
   return [numeric('length',value.length),pointRow('start',value.start),pointRow('end',value.end),
     ...(value.startAngleDeg===undefined?[]:[numeric('startAngle',value.startAngleDeg,'deg')]),
