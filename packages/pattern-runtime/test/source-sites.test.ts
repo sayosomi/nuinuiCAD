@@ -566,3 +566,17 @@ const x=tangentOffset(line,a,3,90),y=tangentOffset({line,base:a,distance:3,curve
     assert.equal(c.arguments.some(a=>a.role==='curveSide'),c===calls[1])
   }
 })
+
+test('Bezier feature point forms preserve exact source, direction and segmentIndex slots',()=>{
+  const calls=inspect(`import {point,bezier,bezierExtremePoint,bezierBulgePoint} from '@nuinuicad/sdk'
+const c=bezier(point(0,0),point(10,0),{startAngle:90,startLength:10,endAngle:270,endLength:10})
+const a=bezierExtremePoint(c,90,0),b=bezierExtremePoint({source:c,direction:90,segmentIndex:0}),d=bezierExtremePoint(c,{direction:90,segmentIndex:0})
+const e=bezierBulgePoint(c),f=bezierBulgePoint({source:c,segmentIndex:0}),g=bezierBulgePoint(c,{segmentIndex:0})
+`).calls.filter(c=>c.operation==='bezierExtremePoint'||c.operation==='bezierBulgePoint')
+  assert.equal(calls.length,6)
+  for(const c of calls){
+    assert.deepEqual(c.arguments.filter(a=>a.referenceKind).map(a=>[a.role,a.referenceKind]),[['source','path']])
+    assert.equal(c.arguments.some(a=>a.role==='direction'),c.operation==='bezierExtremePoint')
+  }
+  assert.equal(calls[0]?.arguments.find(a=>a.role==='segmentIndex')?.type,'number')
+})

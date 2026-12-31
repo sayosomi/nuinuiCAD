@@ -404,3 +404,19 @@ test('real wasm: tangent offset angle and cubic curvature side, failure and reco
   ])assert.equal(exact({op:'tangentOffset',...bad}).ok,false,JSON.stringify(bad))
   close(solve(line,[5,0],1,{kind:'angle',angle:0}),[6,0])
 })
+
+test('real wasm Bezier feature points: native cubic extrema, bulge, invalid indices and overflow',async()=>{
+  const h=await host()
+  const exact=geometry=>h.raw('{"version":1,"geometry":'+JSON.stringify(geometry,(_k,v)=>typeof v==='number'?String(v):v)+'}')
+  const result=g=>{const r=exact(g);assert.equal(r.ok,true,JSON.stringify(r));return r.geometry}
+  const curve=(size,a,b)=>{const c=result({op:'bezier',start:[0,0],startAngle:90,startLength:a,intermediates:[],end:[size,0],endAngle:270,endLength:b});return {kind:'bezierCurve',segments:c.segments,length:c.length}}
+  const source=curve(10,10,10)
+  const extreme=(direction,segmentIndex=0)=>result({op:'bezierExtremePoint',source,direction,segmentIndex}).point
+  close(extreme(90),[5,7.5]);close(extreme(-270),[5,7.5]);close(extreme(0),[10,0]);close(extreme(270),[0,0])
+  close(result({op:'bezierBulgePoint',source,segmentIndex:0}).point,[5,7.5])
+  for(const bad of [{segmentIndex:-1},{segmentIndex:.5},{segmentIndex:1},{direction:'NaN'},{source:{...source,length:0}},{source:curve(1e155,1e155,2e155)}]){
+    assert.equal(exact({op:'bezierExtremePoint',source,direction:90,segmentIndex:0,...bad}).ok,false,JSON.stringify(bad))
+  }
+  assert.equal(exact({op:'bezierBulgePoint',source:curve(1e155,1e155,2e155),segmentIndex:0}).ok,false)
+  close(extreme(90),[5,7.5])
+})

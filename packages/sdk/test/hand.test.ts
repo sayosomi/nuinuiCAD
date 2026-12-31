@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import ts from 'typescript'
-import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset } from '@nuinuicad/sdk'
+import { bezier, offset, point, polar, segment, arc, through, polyline, reverse, join as joinPaths, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint } from '@nuinuicad/sdk'
 import { initializeGeometryWasm, inspectBezierEvidence, inspectArcEvidence, canvasGeometry } from '@nuinuicad/sdk/development'
 import { drawMeasuredHand } from '../examples/measure.ts'
 import { DartMixed, DartNamed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -243,7 +243,7 @@ test('strict SDK types reject invalid author arguments at the intended lines', (
   const typeFile = join(sdk, 'test/types.ts')
   const source = readFileSync(typeFile, 'utf8')
   const expected = source.split('\n').flatMap((line, i) => line.includes('// @ts-expect-error ') ? [i + 2] : [])
-  assert.equal(expected.length, 62)
+  assert.equal(expected.length, 67)
   const positive = ts.getPreEmitDiagnostics(ts.createProgram(parsed.fileNames, parsed.options, host))
   assert.deepEqual(positive.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), [])
   const read = host.readFile.bind(host)
@@ -634,4 +634,34 @@ test('native tangentOffset has signed angle displacement and physical cubic curv
   const flat=bezier(a,b,{startAngle:0,startLength:3,endAngle:0,endLength:3})
   assert.throws(()=>tangentOffset(flat,mid,{distance:0,curveSide:'convex'}))
   xy(tangentOffset(line,mid,2),{x:7,y:0})
+})
+
+test('native Bezier extrema and bulge use exact selected cubic and tie order',()=>{
+  const a=point(0,0),b=point(10,0),curve=bezier(a,b,{startAngle:90,startLength:10,endAngle:270,endLength:10})
+  xy(bezierExtremePoint(curve,90),{x:5,y:7.5})
+  xy(bezierExtremePoint({source:curve,direction:450}),{x:5,y:7.5})
+  xy(bezierExtremePoint(curve,{direction:-270}),{x:5,y:7.5})
+  xy(bezierExtremePoint(curve,0),b)
+  xy(bezierExtremePoint(curve,270),a)
+  xy(bezierBulgePoint(curve),{x:5,y:7.5})
+  xy(bezierBulgePoint({source:reverse(curve)}),{x:5,y:7.5})
+  const flat=bezier(a,b,{startAngle:0,startLength:1,endAngle:0,endLength:2})
+  xy(bezierBulgePoint(flat,{segmentIndex:0}),{x:37/8,y:0})
+  xy(bezierExtremePoint(flat,90),{x:37/8,y:0})
+  const sCurve=bezier(a,b,{startAngle:90,startLength:10,endAngle:90,endLength:10})
+  const t=(3-Math.sqrt(3))/6
+  const x=10*(3*t*t-2*t*t*t),y=5/Math.sqrt(3)
+  xy(bezierBulgePoint(sCurve),{x,y})
+  xy(bezierBulgePoint(reverse(sCurve)),{x:10-x,y:-y})
+  const multiple=bezier(a,point(20,0),{startAngle:0,startLength:1,intermediates:[{point:b,angle:0,incoming:1,outgoing:1}],endAngle:270,endLength:10})
+  xy(bezierExtremePoint(multiple,0,1),{x:20,y:0})
+  assert.ok(bezierBulgePoint(multiple,1).x>10)
+  const huge=bezier(a,point(1e155,0),{startAngle:90,startLength:1e155,endAngle:270,endLength:2e155})
+  assert.throws(()=>bezierExtremePoint(huge,90))
+  assert.throws(()=>bezierBulgePoint(huge))
+  for(const src of [segment(a,b),arc(a,5),joinPaths([curve]),{...curve}])assert.throws(()=>Reflect.apply(bezierBulgePoint,undefined,[{source:src}]))
+  for(const index of [-1,.5,2,Number.MAX_VALUE])assert.throws(()=>bezierExtremePoint(curve,90,index))
+  assert.throws(()=>bezierExtremePoint(curve,Infinity))
+  assert.throws(()=>bezierBulgePoint(bezier(a,a,{startAngle:0,startLength:2,endAngle:0,endLength:2})))
+  xy(bezierBulgePoint(curve),{x:5,y:7.5})
 })

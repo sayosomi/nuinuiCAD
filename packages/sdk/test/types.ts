@@ -1,4 +1,4 @@
-import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset } from '@nuinuicad/sdk'
+import { bezier, point, polar, offset, segment, arc, through, onLine, distance, angle, pathDistance, tangentAngle, intersection, commonTangent, tangentOffset, bezierExtremePoint, bezierBulgePoint } from '@nuinuicad/sdk'
 import type { BezierOptions, Point } from '@nuinuicad/sdk'
 import { Hand } from '../examples/hand.ts'
 import { DartMixed, drawMeasuredHandPositional } from '../examples/argumentForms.ts'
@@ -224,5 +224,25 @@ export function tangentOffsetTypes(line:ReturnType<typeof arc>,base:Point){
   tangentOffset(line,base,{distance:3,line})
   // @ts-expect-error distance numeric
   tangentOffset(line,base,'3')
+  return good
+}
+
+export function bezierFeatureTypes(source:ReturnType<typeof bezier>){
+  const good=bezierExtremePoint(source,90)
+  bezierExtremePoint({source,direction:90,segmentIndex:1})
+  bezierExtremePoint(source,{direction:90,segmentIndex:1})
+  bezierBulgePoint(source)
+  bezierBulgePoint({source,segmentIndex:0})
+  bezierBulgePoint(source,{segmentIndex:0})
+  // @ts-expect-error direction required
+  bezierExtremePoint(source)
+  // @ts-expect-error direction numeric
+  bezierExtremePoint(source,'up')
+  // @ts-expect-error index numeric
+  bezierBulgePoint(source,{segmentIndex:'0'})
+  // @ts-expect-error options cannot duplicate source
+  bezierExtremePoint(source,{direction:0,source})
+  // @ts-expect-error bulge has no direction parameter
+  bezierBulgePoint(source,{direction:90})
   return good
 }

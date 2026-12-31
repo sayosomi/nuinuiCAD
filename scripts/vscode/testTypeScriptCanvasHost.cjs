@@ -580,6 +580,41 @@ const testJoin=async()=>{
   write({step:'real joined mixed and closed paths, arc/Bezier hit, Copy, Reveal/F12',copied,revealed})
   await cmd('workbench.action.closeAllEditors')
 }
+const testBezierFeature=async()=>{
+  const doc=await open('bezier-feature.ts'),original=doc.getText()
+  await cmd('nuinuiCAD.openCanvas')
+  const first=await renderedAfter(0);assert.ok(!first.diagnostic)
+  const check=(rendered,x,y)=>{
+    const p=rendered.geometry.find(g=>g.path.join('.')==='extreme').point
+    assert.ok(Math.abs(p.x-x)<1e-9&&Math.abs(p.y-y)<1e-9,JSON.stringify(p))
+  }
+  check(first,5,7.5)
+  const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const slot=original.indexOf('bezierExtremePoint(curve')+'bezierExtremePoint(cur'.length
+  editor.selection=new vscode.Selection(doc.positionAt(slot),doc.positionAt(slot))
+  await cmd('nuinuiCAD.pickReferenceFromCanvas');await until(canvasActive,'feature Path pick Canvas')
+  const ready=await until(async()=>{const o=await observation();return o?.type==='referencePickStatus'&&o.status==='ready'?o:undefined},'feature input ready')
+  const click=async(view,x,y)=>cmd('nuinuiCAD.testTsCanvasInput',{action:'click',x:view.size.width/2+view.viewport.panX+x*view.viewport.zoom,y:view.size.height/2+view.viewport.panY-y*view.viewport.zoom})
+  await click(ready,21.5625,4.5)
+  await until(()=>doc.getText().includes('bezierExtremePoint(alternative,{direction:450,segmentIndex:0})'),'selected new Bezier written')
+  const next=await renderedAfter(first.generation);assert.ok(!next.diagnostic)
+  check(next,25,6)
+  const text=doc.getText(),source=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false})
+  const pos=text.indexOf('return {')+8;source.selection=new vscode.Selection(doc.positionAt(pos),doc.positionAt(pos))
+  await cmd('nuinuiCAD.openCanvas');await until(canvasActive,'feature Canvas focus')
+  const displayed=await until(async()=>{const o=await observation();return o?.type==='rendered'&&o.geometry?.find(g=>g.path.join('.')==='extreme')?.point?.x>20?o:undefined},'current feature Canvas')
+  await click(displayed,25,6)
+  await until(async()=>{const o=await observation();return o?.type==='selection'&&o.path?.join('.')==='extreme'?o:undefined},'actual feature Point hit')
+  await cmd('nuinuiCAD.copyCanvasReference')
+  const copied=await until(async()=>{const h=await cmd('nuinuiCAD.testTsCanvasHistory');return h.find(o=>o.type==='referenceCopyResult')},'feature copy')
+  assert.equal(copied.expression,'extreme')
+  await until(canvasActive,'feature F12');await cmd('nuinuiCAD.goToSourceDefinitionFromCanvasShortcut')
+  await until(()=>vscode.window.activeTextEditor?.document===doc&&doc.getText(vscode.window.activeTextEditor.selection)==='bezierExtremePoint(alternative,{direction:450,segmentIndex:0})','feature F12 source')
+  await cmd('nuinuiCAD.revealInCanvas')
+  const revealed=await until(async()=>{const o=await observation();return o?.type==='revealApplied'&&o.paths?.some(p=>p.join('.')==='extreme')?o:undefined},'feature Reveal')
+  write({step:'native Bezier feature Point actual Path repick, hit, Copy/F12/Reveal',copied,revealed})
+  await cmd('workbench.action.closeAllEditors')
+}
 const testTangentOffset=async()=>{
   const doc=await open('tangent-offset.ts'),original=doc.getText()
   await cmd('nuinuiCAD.openCanvas')
@@ -852,6 +887,7 @@ const testOnLine=async()=>{
 }
 exports.run=async()=>{try{
   const extension=vscode.extensions.getExtension('yosomi.nuinuicad');assert.ok(extension);await extension.activate();
+  if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='bezierFeature'){await testBezierFeature();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='tangentOffset'){await testTangentOffset();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='commonTangent'){await testCommonTangent();write({pass:true});return}
   if(process.env.NUI_TS_CANVAS_TEST_SCENARIO==='intersection'){await testIntersection();write({pass:true});return}

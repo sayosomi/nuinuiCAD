@@ -35,5 +35,5 @@ export function validInvocationProjection(operation:string,projection:string):bo
 export function sourceReferenceKind(operation:string,projection:string):'point'|'path'|undefined{
   if(operation==='part'||!validSourceProjection(operation,projection))return undefined
   if(sourceProducesPath(operation))return projection==='result'?'path':'point'
-  return projection==='result'&&['point','offset','polar','onLine','tangentOffset','intersection'].includes(operation)?'point':undefined
+  return projection==='result'&&['point','offset','polar','onLine','tangentOffset','bezierExtremePoint','bezierBulgePoint','intersection'].includes(operation)?'point':undefined
 }

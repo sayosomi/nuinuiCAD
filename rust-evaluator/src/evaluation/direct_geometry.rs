@@ -1,5 +1,8 @@
 //! Private, versioned construction adapter. No document or host evaluation.
 use super::bezier_evaluator::{resolved_bezier_geometry, ResolvedKnot, BEZIER_LENGTH_STEPS};
+use super::bezier_feature_point_evaluator::{
+    checked_bezier_bulge_point_at, checked_bezier_extreme_point_at,
+};
 use super::bezier_math::{distance, Point};
 use super::bezier_path::approximate_segment_length;
 use super::extract_path_interval::{path_distance, tangent_angle};
@@ -21,7 +24,7 @@ use super::numeric_expression::{
 };
 use super::offset_types::offset_line_endpoint_measurements_from_values;
 use super::path_reverse_geometry::{reverse_bezier_segment_shape, reverse_identity_free_path};
-use super::scalars::atan2_degrees_360;
+use super::scalars::{atan2_degrees_360, degrees_to_radians, normalize_degrees_360};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
@@ -135,6 +138,17 @@ enum Geometry {
         line2: Object<WirePath>,
         index: WireNumber,
         extensions: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    BezierExtremePoint {
+        source: Object<WirePath>,
+        segment_index: WireNumber,
+        direction: WireNumber,
+    },
+    #[serde(rename_all = "camelCase")]
+    BezierBulgePoint {
+        source: Object<WirePath>,
+        segment_index: WireNumber,
     },
     TangentOffset {
         line: Object<WirePath>,
@@ -865,6 +879,40 @@ fn segment_result(segment: StructuralSegment) -> Result<Value, String> {
     )
 }
 
+fn bezier_feature_result(
+    source: WirePath,
+    index: f64,
+    direction: Option<f64>,
+) -> Result<Value, String> {
+    let source = traversal_path(source)?;
+    if source["kind"] != "bezierCurve" {
+        return Err("Bezier feature point requires a computed Bezier curve".into());
+    }
+    let segments = source["segments"]
+        .as_array()
+        .ok_or_else(|| "Missing Bezier segments".to_owned())?;
+    if index.fract() != 0.0 || index < 0.0 || index >= segments.len() as f64 {
+        return Err(
+            "Bezier segmentIndex must be a non-negative integer within the source segment range"
+                .into(),
+        );
+    }
+    let segment = &segments[index as usize];
+    let result = if let Some(direction) = direction {
+        let angle = degrees_to_radians(normalize_degrees_360(direction));
+        checked_bezier_extreme_point_at(
+            segment,
+            Point {
+                x: angle.cos(),
+                y: angle.sin(),
+            },
+        )
+    } else {
+        checked_bezier_bulge_point_at(segment)
+    }
+    .ok_or_else(|| "Cannot determine Bezier feature point".to_owned())?;
+    Ok(json!({"point":pair(point([result.x,result.y])?)?}))
+}
 fn tangent_offset_result(
     line: WirePath,
     base: [WireNumber; 2],
@@ -1060,6 +1108,15 @@ fn construct(geometry: Geometry) -> Result<Value, String> {
             index,
             extensions,
         } => intersection_result(line1.0, line2.0, index.0, extensions),
+        Geometry::BezierExtremePoint {
+            source,
+            segment_index,
+            direction,
+        } => bezier_feature_result(source.0, segment_index.0, Some(direction.0)),
+        Geometry::BezierBulgePoint {
+            source,
+            segment_index,
+        } => bezier_feature_result(source.0, segment_index.0, None),
         Geometry::TangentOffset {
             line,
             base,
@@ -1518,6 +1575,43 @@ mod native_controls {
         let result = find_line_intersections(&circle, &cut, false).unwrap();
         assert_eq!(result.intersections.len(), 2);
         assert_eq!(solve(&circle, &cut, 2.0, false)["ok"], false);
+    }
+
+    #[test]
+    fn bezier_feature_adapter_matches_drawable_native_points() {
+        let input:EvaluationInput=serde_json::from_value(json!({"elements":[
+            {"id":"curve","name":"curve","activity":"visible","type":"bezierCurve","startPoint":{"mode":"coordinate","x":0,"y":0},"startHandleAngleDeg":90,"startHandleLength":10,"intermediatePoints":[],"endPoint":{"mode":"coordinate","x":10,"y":0},"endHandleAngleDeg":270,"endHandleLength":10},
+            {"id":"extreme","name":"extreme","activity":"visible","type":"bezierExtremePoint","baseLineId":"curve","segmentIndex":0,"directionDeg":450},
+            {"id":"bulge","name":"bulge","activity":"visible","type":"bezierBulgePoint","baseLineId":"curve","segmentIndex":0}
+        ]})).unwrap();
+        let native = evaluate_document_input(input);
+        assert!(native.errors.is_empty(), "{:?}", native.errors);
+        let get = |id: &str| {
+            native
+                .computed_geometry
+                .iter()
+                .find(|g| g["elementId"] == id)
+                .unwrap()
+        };
+        let source = exact_wire(&identity_free_geometry_value(get("curve")).unwrap());
+        for (id, request) in [
+            (
+                "extreme",
+                json!({"op":"bezierExtremePoint","source":source,"segmentIndex":0,"direction":450}),
+            ),
+            (
+                "bulge",
+                json!({"op":"bezierBulgePoint","source":source,"segmentIndex":0}),
+            ),
+        ] {
+            let reply =
+                execute(&serde_json::to_vec(&json!({"version":1,"geometry":request})).unwrap());
+            assert_eq!(reply["ok"], true, "{reply}");
+            close(
+                &reply["geometry"]["point"],
+                &json!([get(id)["x"], get(id)["y"]]),
+            );
+        }
     }
 
     #[test]
